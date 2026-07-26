@@ -5,6 +5,7 @@ import pytest
 from doc_processing.references.identity import (
     AbsoluteReferenceIdentity,
     ReferenceIdentity,
+    StructuredTargetIdentity,
 )
 from doc_processing.references.signatures import (
     ReferenceSignature,
@@ -46,6 +47,40 @@ def test_absolute_reference_payload_normalizes_target_separately() -> None:
     assert identity.target_label == "4.2"
 
 
+def test_structured_target_identity_round_trips_remapped_provenance() -> None:
+    payload = {
+        "namespace": "chunk_system_number",
+        "source_part": "paper_part_002.json",
+        "source_statement_index": 4,
+        "source_system_number": "2.3",
+        "status": "resolved",
+        "statement_index": 17,
+    }
+
+    identity = StructuredTargetIdentity.from_reference_payload(
+        {"target_identity": payload}
+    )
+
+    assert identity is not None
+    assert identity.to_dict() == payload
+
+
+def test_structured_target_identity_rejects_unqualified_final_index() -> None:
+    with pytest.raises(ValueError, match="namespace must be 'chunk_system_number'"):
+        StructuredTargetIdentity.from_reference_payload(
+            {
+                "target_identity": {
+                    "namespace": "system_number",
+                    "source_part": "part.json",
+                    "source_statement_index": 0,
+                    "source_system_number": "1",
+                    "status": "resolved",
+                    "statement_index": 2,
+                }
+            }
+        )
+
+
 def test_semantic_locator_payload_identity_requires_citation_items() -> None:
     ref = {
         "citation_statement_type": "Thm.",
@@ -69,7 +104,7 @@ def test_semantic_locator_constructor_canonicalizes_citation_items() -> None:
     identity = ReferenceIdentity.semantic_locator(
         statement_type="theorem",
         locator="1.6",
-        citation_items=["Fixture11", " Other24 ", "Fixture11"],
+        citation_items=["Synth11", " Other24 ", "Synth11"],
     )
 
     assert identity.to_dict() == {

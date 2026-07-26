@@ -7,8 +7,7 @@ import pytest
 
 from doc_processing.references.contracts import (
     ReferenceResolverStatementPayload,
-    ResolverSemanticLocatorComponents,
-    resolver_semantic_locator_components_from_payload,
+    has_complete_semantic_locator_payload,
 )
 from doc_processing.references.identity import AbsoluteReferenceIdentity
 from doc_processing.references.resolution_state import ReferenceResolutionState
@@ -51,10 +50,7 @@ class _IndexReadCountingStatement(dict[str, Any]):
                 "citation_statement_type": "Theorem",
                 "citation_statement_number": "2.1",
             },
-            ResolverSemanticLocatorComponents(
-                statement_type="theorem",
-                locator="2.1",
-            ),
+            True,
         ),
         (
             {
@@ -62,10 +58,7 @@ class _IndexReadCountingStatement(dict[str, Any]):
                 "citation_statement_type": "Theorem",
                 "citation_locator": "2.1",
             },
-            ResolverSemanticLocatorComponents(
-                statement_type="theorem",
-                locator="2.1",
-            ),
+            True,
         ),
         (
             {
@@ -73,7 +66,7 @@ class _IndexReadCountingStatement(dict[str, Any]):
                 "citation_statement_type": "Theorem",
                 "citation_statement_number": "2.1",
             },
-            None,
+            False,
         ),
         (
             {
@@ -81,10 +74,7 @@ class _IndexReadCountingStatement(dict[str, Any]):
                 "citation_statement_type": "Theorem",
                 "citation_statement_number": "2.1(a)",
             },
-            ResolverSemanticLocatorComponents(
-                statement_type="theorem",
-                locator="2.1",
-            ),
+            True,
         ),
         (
             {
@@ -92,10 +82,7 @@ class _IndexReadCountingStatement(dict[str, Any]):
                 "citation_statement_type": "Theorem",
                 "citation_statement_number": "2.1.",
             },
-            ResolverSemanticLocatorComponents(
-                statement_type="theorem",
-                locator="2.1",
-            ),
+            True,
         ),
         (
             {
@@ -103,15 +90,15 @@ class _IndexReadCountingStatement(dict[str, Any]):
                 "citation_statement_type": "Theorem",
                 "citation_statement_number": ".",
             },
-            None,
+            False,
         ),
     ],
 )
-def test_resolver_semantic_locator_components_from_payload(
+def test_has_complete_semantic_locator_payload(
     reference: dict[str, Any],
-    expected: ResolverSemanticLocatorComponents | None,
+    expected: bool,
 ) -> None:
-    assert resolver_semantic_locator_components_from_payload(reference) == expected
+    assert has_complete_semantic_locator_payload(reference) is expected
 
 
 @pytest.mark.parametrize(
@@ -145,6 +132,36 @@ def test_resolve_references_rejects_malformed_reference_lists_at_entrypoint(
     match: str,
 ) -> None:
     with pytest.raises(ValueError, match=match):
+        resolve_references(
+            [statement],
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+
+
+def test_resolve_references_rejects_malformed_structured_target_identity() -> None:
+    statement = _resolver_statement(
+        references=[
+            {
+                "raw": "Lemma 1",
+                "kind": "absolute",
+                "target": "1",
+                "target_identity": {
+                    "namespace": "system_number",
+                    "source_part": "part.json",
+                    "source_statement_index": 0,
+                    "source_system_number": "1",
+                    "status": "resolved",
+                    "statement_index": 0,
+                },
+            }
+        ]
+    )
+
+    with pytest.raises(ValueError, match="namespace must be 'chunk_system_number'"):
         resolve_references(
             [statement],
             bbox_index=None,
@@ -549,7 +566,13 @@ def test_resolve_references_preserves_nested_reference_provenance() -> None:
     candidate_ref = result.statements[0]["references"][0]
     absolute_ref = result.statements[0]["references"][1]
     assert candidate_ref["candidate_resolutions"] == [{"index": True}]
-    assert absolute_ref["equation_link"] == {"status": 3}
+    equation_link = absolute_ref["equation_link"]
+    assert equation_link["status"] == "unresolved"
+    assert equation_link["equation_labels"] == ["1"]
+    assert equation_link["semantic_resolution"]["method"] == (
+        "semantic_owner_not_found"
+    )
+    assert equation_link["geometry_resolution"]["method"] == "geometry_disabled"
     assert absolute_ref["comparison_identities"][0]["signature"] == "statement:lemma|2"
 
 
@@ -669,8 +692,8 @@ def test_resolve_references_keeps_structured_unresolved_references_as_domain_out
             "index": 0,
             "raw": "Lemma 99",
             "target": "99",
-            "resolution_method": "absolute_not_found",
-            "resolution_confidence": "low",
+            "resolution_method": "not_found",
+            "resolution_confidence": None,
             "candidate_resolutions": None,
         }
     ]

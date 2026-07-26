@@ -246,7 +246,7 @@ def test_resolver_preserves_validated_resolver_statement_fields(
     )
 
     statement = result.statements[0]
-    assert result.stats["references_total"] == 1
+    assert result.stats.as_raw_dict()["references_total"] == 1
     assert statement is not original_statement
     assert "used_by" not in original_statement
     assert statement["type"] == "Theorem"

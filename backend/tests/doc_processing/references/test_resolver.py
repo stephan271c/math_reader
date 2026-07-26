@@ -11,6 +11,7 @@ from doc_processing.references.contracts import (
     ReferenceResolverStatementPayload,
 )
 from doc_processing.references.resolver import resolve_directory, resolve_references
+from doc_processing.references.stats import ResolutionStats
 
 
 def _resolver_statement(**overrides: Any) -> ReferenceResolverStatementPayload:
@@ -27,6 +28,14 @@ def _resolver_statement(**overrides: Any) -> ReferenceResolverStatementPayload:
     }
     payload.update(overrides)
     return payload
+
+
+def _resolution_diagnostic(reference: dict[str, Any]) -> dict[str, Any]:
+    diagnostics = reference["candidate_resolutions"]
+    assert isinstance(diagnostics, list) and len(diagnostics) == 1
+    diagnostic = diagnostics[0]
+    assert diagnostic["schema_version"] == "absolute-reference-resolution-v2"
+    return diagnostic
 
 
 def test_live_resolver_builds_one_canonical_statement_index(
@@ -53,6 +62,7 @@ def test_live_resolver_builds_one_canonical_statement_index(
     )
 
     assert calls == 1
+    assert isinstance(result.stats, ResolutionStats)
     assert [statement["index"] for statement in result.graph.publish()] == [4, 9]
 
 
@@ -67,6 +77,8 @@ def test_resolve_references_projects_raw_extraction_shape_at_entrypoint() -> Non
             "proof_source_offsets": None,
             "programmatic_references": [],
             "reference_audit": {"status": "debug"},
+            "statement_location": {"schema_version": "audit-only"},
+            "proof_location": {"schema_version": "audit-only"},
             "debug_payload": {"ignored": True},
             "type": "Lemma",
             "author_label": "1",
@@ -116,6 +128,7 @@ def test_resolve_references_projects_raw_extraction_shape_at_entrypoint() -> Non
         bbox_anchor_topk=3,
     )
 
+    assert isinstance(result.stats, ResolutionStats)
     allowed_output_fields = set(RESOLVER_STATEMENT_FIELDS) | {"used_by"}
     forbidden_fields = {
         "part_file",
@@ -125,6 +138,8 @@ def test_resolve_references_projects_raw_extraction_shape_at_entrypoint() -> Non
         "proof_source_offsets",
         "programmatic_references",
         "reference_audit",
+        "statement_location",
+        "proof_location",
         "debug_payload",
     }
     assert result.statements[1]["references"][0]["resolved_index"] == 0
@@ -179,8 +194,7 @@ def test_resolve_references_keeps_structured_refs_and_projects_shared_fields() -
                     "raw": "Lemma 1",
                     "kind": "absolute",
                     "resolved_type": "Lemma",
-                    "resolution_method": "absolute_target_registry",
-                    "resolution_confidence": "high",
+                    "resolution_method": "exact_unique_author_label",
                 }
             ],
         }
@@ -237,8 +251,7 @@ def test_resolve_references_uses_non_dense_statement_identity() -> None:
                     "raw": "Lemma 1",
                     "kind": "absolute",
                     "resolved_type": "Lemma",
-                    "resolution_method": "absolute_target_registry",
-                    "resolution_confidence": "high",
+                    "resolution_method": "exact_unique_author_label",
                 }
             ],
         }
@@ -295,7 +308,7 @@ def test_resolve_references_preserves_assumption_primary_for_range() -> None:
     assert resolved_ref["resolved_index"] == 10
     assert resolved_ref["resolved_indices"] == [10, 20]
     assert resolved_ref["resolved_type"] == "Assumption"
-    assert resolved_ref["resolution_method"] == "absolute_assumption_registry"
+    assert resolved_ref["resolution_method"] == "exact_unique_author_label"
 
 
 def test_resolve_references_preserves_assumption_primary_after_equation_link(
@@ -458,11 +471,30 @@ def test_resolve_references_prefers_closest_markdown_offset_without_ambiguity() 
 
     resolved_ref = result.statements[2]["references"][0]
     assert resolved_ref["resolved_index"] == 0
-    assert resolved_ref["resolution_method"] == "absolute_target_registry"
-    assert "candidate_resolutions" not in resolved_ref
+    assert resolved_ref["resolution_method"] == "duplicate_nearest_offset"
+    diagnostic = _resolution_diagnostic(resolved_ref)
+    assert set(diagnostic) == {
+        "schema_version",
+        "identity",
+        "mention_context",
+        "guards",
+        "outcome",
+        "candidates",
+    }
+    assert diagnostic["outcome"]["selected_index"] == 0
+    assert "selected" not in diagnostic["candidates"][0]
+    assert set(diagnostic["candidates"][0]) == {
+        "index",
+        "type",
+        "typed_label_suffix_match",
+        "semantic_cluster_indices",
+        "signed_distance",
+        "rank",
+        "rejection_reason",
+    }
 
 
-def test_ambiguous_candidate_diagnostics_use_neutral_locality_fields() -> None:
+def test_exact_distance_tie_prefers_preceding_candidate_with_diagnostics() -> None:
     statements = [
         _resolver_statement(
             index=0, statement="First lemma.", markdown_start_offset=100
@@ -477,7 +509,7 @@ def test_ambiguous_candidate_diagnostics_use_neutral_locality_fields() -> None:
             type="Theorem",
             author_label="2",
             system_number="2",
-            statement="The theorem uses Lemma 1.",
+            statement="The theorem uses the cited result.",
             markdown_start_offset=200,
             references=[
                 {
@@ -500,12 +532,790 @@ def test_ambiguous_candidate_diagnostics_use_neutral_locality_fields() -> None:
     )
 
     resolved_ref = result.statements[2]["references"][0]
-    assert resolved_ref["resolution_method"] == "absolute_ambiguous_candidates"
-    assert resolved_ref["candidate_resolutions"]
-    for candidate in resolved_ref["candidate_resolutions"]:
-        assert candidate["locality_field"] == "markdown_start_offset"
-        assert candidate["locality_distance"] == 100
-        assert "same_part" not in candidate
+    assert resolved_ref["resolved_index"] == 0
+    assert resolved_ref["resolution_method"] == "duplicate_direction_tiebreak"
+    diagnostic = _resolution_diagnostic(resolved_ref)
+    assert diagnostic["mention_context"]["locality_basis"] == "offset"
+    assert diagnostic["outcome"]["tie_breaker"] == "preceding_on_equal_distance"
+    for candidate in diagnostic["candidates"]:
+        assert abs(candidate["signed_distance"]) == 100
+        assert "native_distance" not in candidate
+
+
+def test_visible_author_label_namespace_wins_over_near_generated_number() -> None:
+    statements = [
+        _resolver_statement(
+            index=0,
+            author_label="3",
+            system_number="1",
+            statement="The visible Lemma 3.",
+            markdown_start_offset=10,
+        ),
+        _resolver_statement(
+            index=1,
+            author_label="unrelated",
+            system_number="3",
+            statement="An unrelated generated ordinal.",
+            markdown_start_offset=990,
+        ),
+        _resolver_statement(
+            index=2,
+            type="Theorem",
+            author_label="4",
+            system_number="4",
+            statement="Theorem 4 uses Lemma 3.",
+            markdown_start_offset=1000,
+            references=[
+                {
+                    "raw": "Lemma 3",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": "3",
+                    "target_identity": {
+                        "namespace": "chunk_system_number",
+                        "source_part": "part.json",
+                        "source_statement_index": 2,
+                        "source_system_number": "3",
+                        "status": "resolved",
+                        "statement_index": 1,
+                    },
+                }
+            ],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    reference = result.statements[2]["references"][0]
+    assert reference["resolved_index"] == 0
+    assert reference["resolution_method"] == "exact_unique_author_label"
+    assert _resolution_diagnostic(reference)["identity"]["namespace"] == (
+        "author_label"
+    )
+
+
+def test_remapped_target_identity_resolves_without_reusing_stale_target() -> None:
+    target_identity = {
+        "namespace": "chunk_system_number",
+        "source_part": "part.json",
+        "source_statement_index": 1,
+        "source_system_number": "old-7",
+        "status": "resolved",
+        "statement_index": 0,
+    }
+    statements = [
+        _resolver_statement(
+            index=0,
+            author_label=None,
+            system_number="1",
+            statement="The durable target.",
+        ),
+        _resolver_statement(
+            index=1,
+            type="Theorem",
+            author_label="2",
+            system_number="2",
+            statement="The theorem uses an earlier result.",
+            references=[
+                {
+                    "raw": "the earlier result",
+                    "kind": "absolute",
+                    "target": "old-7",
+                    "target_identity": target_identity,
+                }
+            ],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    reference = result.statements[1]["references"][0]
+    assert reference["resolved_index"] == 0
+    assert reference["resolution_method"] == "exact_remapped_target"
+    assert _resolution_diagnostic(reference)["identity"]["namespace"] == (
+        "remapped_target"
+    )
+
+
+def test_remapped_target_candidates_share_semantic_identity_collapse() -> None:
+    statements = [
+        _resolver_statement(
+            index=0,
+            author_label=None,
+            statement="Durable target.",
+            markdown_start_offset=10,
+            markdown_end_offset=30,
+        ),
+        _resolver_statement(
+            index=1,
+            author_label=None,
+            statement="Duplicate durable target.",
+            markdown_start_offset=10,
+            markdown_end_offset=30,
+        ),
+        _resolver_statement(
+            index=2,
+            type="Theorem",
+            statement="The theorem uses the durable target.",
+            references=[
+                {
+                    "raw": "the durable target",
+                    "kind": "absolute",
+                    "target": "old-7",
+                    "target_identity": {
+                        "namespace": "chunk_system_number",
+                        "source_part": "part.json",
+                        "source_statement_index": 2,
+                        "source_system_number": "old-7",
+                        "status": "ambiguous",
+                        "candidate_statement_indices": [0, 1],
+                    },
+                }
+            ],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    reference = result.statements[2]["references"][0]
+    diagnostic = _resolution_diagnostic(reference)
+    assert reference["resolved_index"] == 0
+    assert reference["resolution_method"] == "exact_remapped_target"
+    assert diagnostic["candidates"][0]["semantic_cluster_indices"] == [0, 1]
+
+
+def test_generated_number_is_an_explicit_fallback_namespace() -> None:
+    statements = [
+        _resolver_statement(
+            index=0,
+            author_label=None,
+            system_number="3",
+            statement="An unlabeled generated statement.",
+        ),
+        _resolver_statement(
+            index=1,
+            type="Theorem",
+            author_label="4",
+            system_number="4",
+            statement="Theorem 4 uses Lemma 3.",
+            references=[{"raw": "Lemma 3", "kind": "absolute", "target": None}],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    reference = result.statements[1]["references"][0]
+    assert reference["resolved_index"] == 0
+    assert reference["resolution_method"] == "system_number_fallback"
+    assert _resolution_diagnostic(reference)["identity"]["namespace"] == (
+        "system_number"
+    )
+
+
+def test_self_candidate_is_removed_before_non_self_duplicate_choice() -> None:
+    statements = [
+        _resolver_statement(
+            index=0,
+            author_label="1",
+            system_number="1",
+            statement="Lemma 1 refers to another Lemma 1.",
+            references=[{"raw": "Lemma 1", "kind": "absolute", "target": "1"}],
+        ),
+        _resolver_statement(
+            index=1,
+            author_label="1",
+            system_number="2",
+            statement="The other Lemma 1.",
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    reference = result.statements[0]["references"][0]
+    assert reference["resolved_index"] == 1
+    assert reference["resolution_method"] == "exact_unique_author_label"
+    assert _resolution_diagnostic(reference)["guards"]["self_removed_indices"] == [0]
+
+
+def test_author_self_only_does_not_fall_through_to_generated_number() -> None:
+    statements = [
+        _resolver_statement(
+            index=0,
+            author_label="3",
+            system_number="1",
+            statement="Lemma 3 refers to itself.",
+            references=[{"raw": "Lemma 3", "kind": "absolute", "target": "3"}],
+        ),
+        _resolver_statement(
+            index=2,
+            author_label=None,
+            system_number="3",
+            statement="An unrelated generated ordinal.",
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    reference = result.statements[0]["references"][0]
+    assert reference["resolved_index"] is None
+    assert reference["resolution_method"] == "self_only"
+    diagnostic = _resolution_diagnostic(reference)
+    assert diagnostic["guards"]["self_removed_indices"] == [0]
+    assert diagnostic["candidates"] == []
+    assert result.statements[1]["used_by"] == []
+
+
+def test_duplicate_record_of_source_occurrence_is_removed_as_semantic_self() -> None:
+    statements = [
+        _resolver_statement(
+            index=0,
+            statement="Lemma 1 refers to itself.",
+            markdown_start_offset=100,
+            markdown_end_offset=130,
+            references=[{"raw": "Lemma 1", "kind": "absolute", "target": "1"}],
+        ),
+        _resolver_statement(
+            index=1,
+            statement="Duplicate extraction of Lemma 1.",
+            markdown_start_offset=100,
+            markdown_end_offset=130,
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    reference = result.statements[0]["references"][0]
+    assert reference["resolved_index"] is None
+    assert reference["resolution_method"] == "self_only"
+    assert result.statements[1]["used_by"] == []
+
+
+def test_remapped_target_duplicate_of_source_is_removed_as_semantic_self() -> None:
+    target_identity = {
+        "namespace": "chunk_system_number",
+        "source_part": "part.json",
+        "source_statement_index": 0,
+        "source_system_number": "old-2",
+        "status": "resolved",
+        "statement_index": 1,
+    }
+    statements = [
+        _resolver_statement(
+            index=0,
+            author_label=None,
+            statement="The current result.",
+            markdown_start_offset=100,
+            markdown_end_offset=130,
+            references=[
+                {
+                    "raw": "the current result",
+                    "kind": "absolute",
+                    "target": "old-2",
+                    "target_identity": target_identity,
+                }
+            ],
+        ),
+        _resolver_statement(
+            index=1,
+            author_label=None,
+            system_number="2",
+            statement="Duplicate extraction of the current result.",
+            markdown_start_offset=100,
+            markdown_end_offset=130,
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    reference = result.statements[0]["references"][0]
+    assert reference["resolved_index"] is None
+    assert reference["resolution_method"] == "self_only"
+    assert result.statements[1]["used_by"] == []
+
+
+def test_same_span_candidates_collapse_before_locality() -> None:
+    statements = [
+        _resolver_statement(
+            index=0,
+            statement="One semantic occurrence.",
+            markdown_start_offset=100,
+            markdown_end_offset=130,
+        ),
+        _resolver_statement(
+            index=1,
+            statement="Duplicated extraction record.",
+            markdown_start_offset=100,
+            markdown_end_offset=130,
+        ),
+        _resolver_statement(
+            index=2,
+            type="Theorem",
+            author_label="2",
+            system_number="3",
+            references=[{"raw": "Lemma 1", "kind": "absolute", "target": "1"}],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    reference = result.statements[2]["references"][0]
+    assert reference["resolved_index"] == 0
+    assert reference["resolution_method"] == "exact_unique_author_label"
+    diagnostic = _resolution_diagnostic(reference)
+    assert diagnostic["candidates"][0]["semantic_cluster_indices"] == [0, 1]
+
+
+def test_structured_statement_and_proof_restatement_collapse_before_locality() -> None:
+    statements = [
+        _resolver_statement(
+            index=0,
+            statement=(
+                "Let alpha be positive and suppose the structured hypothesis "
+                "holds for every admissible input. Then the conclusion follows."
+            ),
+            markdown_start_offset=10,
+            markdown_end_offset=140,
+        ),
+        _resolver_statement(
+            index=1,
+            statement=(
+                "Let alpha be positive, and suppose the structured hypothesis "
+                "holds for every admissible input. Then the conclusion follows."
+            ),
+            proof="Proof. Apply the preceding construction.",
+            markdown_start_offset=300,
+            markdown_end_offset=430,
+        ),
+        _resolver_statement(
+            index=2,
+            type="Theorem",
+            author_label="2",
+            system_number="3",
+            markdown_start_offset=250,
+            references=[{"raw": "Lemma 1", "kind": "absolute", "target": "1"}],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    reference = result.statements[2]["references"][0]
+    diagnostic = _resolution_diagnostic(reference)
+    assert reference["resolved_index"] == 0
+    assert reference["resolution_method"] == "exact_unique_author_label"
+    assert diagnostic["candidates"][0]["semantic_cluster_indices"] == [0, 1]
+
+
+def test_explicit_proof_projection_collapses_with_named_statement() -> None:
+    statements = [
+        _resolver_statement(
+            index=0,
+            type="Proposition",
+            author_label="2.8",
+            system_number="2.8",
+            statement="The main proposition has a deliberately distinct body.",
+            proof=None,
+        ),
+        _resolver_statement(
+            index=1,
+            type="Proposition",
+            author_label="2.8",
+            system_number="61",
+            statement="Proof of Proposition 2.8.",
+            proof="A projected proof occurrence.",
+        ),
+        _resolver_statement(
+            index=2,
+            type="Theorem",
+            author_label="3",
+            system_number="3",
+            references=[
+                {"raw": "Proposition 2.8", "kind": "absolute", "target": "2.8"}
+            ],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    diagnostic = _resolution_diagnostic(result.statements[2]["references"][0])
+    assert diagnostic["candidates"][0]["semantic_cluster_indices"] == [0, 1]
+
+
+def test_identical_text_at_distinct_locations_does_not_prove_equivalence() -> None:
+    statements = [
+        _resolver_statement(
+            index=0,
+            statement="A genuinely repeated statement.",
+            markdown_start_offset=10,
+            markdown_end_offset=40,
+        ),
+        _resolver_statement(
+            index=1,
+            statement="A genuinely repeated statement.",
+            markdown_start_offset=100,
+            markdown_end_offset=130,
+        ),
+        _resolver_statement(
+            index=2,
+            type="Theorem",
+            author_label="2",
+            system_number="3",
+            markdown_start_offset=90,
+            references=[{"raw": "Lemma 1", "kind": "absolute", "target": "1"}],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    reference = result.statements[2]["references"][0]
+    diagnostic = _resolution_diagnostic(reference)
+    assert reference["resolved_index"] == 1
+    assert reference["resolution_method"] == "duplicate_nearest_offset"
+    assert [
+        candidate["semantic_cluster_indices"] for candidate in diagnostic["candidates"]
+    ] == [[1], [0]]
+
+
+def test_duplicate_locality_uses_one_line_basis_when_any_offset_is_missing() -> None:
+    statements = [
+        _resolver_statement(
+            index=0,
+            statement="Line-near lemma.",
+            markdown_start_offset=10,
+            markdown_start_line=90,
+        ),
+        _resolver_statement(
+            index=1,
+            statement="Index-near but line-far lemma.",
+            markdown_start_line=10,
+        ),
+        _resolver_statement(
+            index=2,
+            type="Theorem",
+            author_label="2",
+            system_number="3",
+            markdown_start_offset=1000,
+            markdown_start_line=100,
+            references=[{"raw": "Lemma 1", "kind": "absolute", "target": "1"}],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    reference = result.statements[2]["references"][0]
+    assert reference["resolved_index"] == 0
+    assert reference["resolution_method"] == "duplicate_nearest_line"
+    assert (
+        _resolution_diagnostic(reference)["mention_context"]["locality_basis"] == "line"
+    )
+
+
+def test_unique_statement_mention_drives_locality_without_synthetic_fields() -> None:
+    statements = [
+        _resolver_statement(index=0, markdown_start_offset=100),
+        _resolver_statement(index=1, markdown_start_offset=250),
+        _resolver_statement(
+            index=2,
+            type="Theorem",
+            author_label="2",
+            system_number="3",
+            statement="0123456789Lemma 1 is used here.",
+            markdown_start_offset=100,
+            references=[
+                {
+                    "raw": "Lemma 1",
+                    "kind": "absolute",
+                    "target": "1",
+                    "mention_markdown_offset": 240,
+                    "mention_markdown_line": 999,
+                }
+            ],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    reference = result.statements[2]["references"][0]
+    assert reference["resolved_index"] == 0
+    assert _resolution_diagnostic(reference)["mention_context"]["locality_origin"] == (
+        "derived_statement_mention"
+    )
+    assert "mention_markdown_offset" not in reference
+    assert "mention_markdown_line" not in reference
+
+
+def test_explicit_following_direction_controls_duplicate_choice() -> None:
+    statements = [
+        _resolver_statement(index=0, markdown_start_offset=190),
+        _resolver_statement(index=1, markdown_start_offset=260),
+        _resolver_statement(
+            index=2,
+            type="Theorem",
+            author_label="2",
+            system_number="3",
+            markdown_start_offset=200,
+            references=[
+                {
+                    "raw": "the following Lemma 1",
+                    "kind": "absolute",
+                    "target": "1",
+                }
+            ],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    reference = result.statements[2]["references"][0]
+    assert reference["resolved_index"] == 1
+    assert reference["resolution_method"] == "duplicate_direction_tiebreak"
+    diagnostic = _resolution_diagnostic(reference)
+    assert diagnostic["mention_context"]["direction"] == "following"
+    assert diagnostic["outcome"]["tie_breaker"] == "explicit_following"
+    rejected = next(
+        candidate for candidate in diagnostic["candidates"] if candidate["index"] == 0
+    )
+    assert rejected["rejection_reason"] == "direction_mismatch"
+
+
+def test_explicit_previous_direction_can_choose_farther_preceding_duplicate() -> None:
+    statements = [
+        _resolver_statement(index=0, markdown_start_offset=100),
+        _resolver_statement(index=1, markdown_start_offset=210),
+        _resolver_statement(
+            index=2,
+            type="Theorem",
+            author_label="2",
+            system_number="3",
+            statement="The theorem cites a result.",
+            markdown_start_offset=200,
+            references=[
+                {
+                    "raw": "the previous Lemma 1",
+                    "kind": "absolute",
+                    "target": "1",
+                }
+            ],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    reference = result.statements[2]["references"][0]
+    assert reference["resolved_index"] == 0
+    assert reference["resolution_method"] == "duplicate_direction_tiebreak"
+    diagnostic = _resolution_diagnostic(reference)
+    assert diagnostic["mention_context"]["direction"] == "preceding"
+    assert diagnostic["outcome"]["runner_up_gap"] == -90
+
+
+def test_equal_same_direction_distances_use_stable_document_order() -> None:
+    statements = [
+        _resolver_statement(index=0, markdown_start_line=5),
+        _resolver_statement(index=1, markdown_start_line=5),
+        _resolver_statement(
+            index=2,
+            type="Theorem",
+            author_label="2",
+            system_number="3",
+            statement="The theorem cites a result.",
+            markdown_start_line=10,
+            references=[{"raw": "Lemma 1", "kind": "absolute", "target": "1"}],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    reference = result.statements[2]["references"][0]
+    assert reference["resolved_index"] == 0
+    assert reference["resolution_method"] == "deterministic_tie_break"
+    assert "resolution_confidence" not in reference
+    assert _resolution_diagnostic(reference)["outcome"]["tie_breaker"] == (
+        "stable_document_order"
+    )
+
+
+def test_missing_offsets_and_lines_fall_back_uniformly_to_indices() -> None:
+    statements = [
+        _resolver_statement(index=0, markdown_start_offset=100),
+        _resolver_statement(index=5, markdown_start_line=2),
+        _resolver_statement(
+            index=6,
+            type="Theorem",
+            author_label="2",
+            system_number="3",
+            references=[{"raw": "Lemma 1", "kind": "absolute", "target": "1"}],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    reference = result.statements[2]["references"][0]
+    assert reference["resolved_index"] == 5
+    assert reference["resolution_method"] == "duplicate_nearest_index"
+    assert (
+        _resolution_diagnostic(reference)["mention_context"]["locality_basis"]
+        == "index"
+    )
+
+
+def test_external_citation_locator_never_creates_same_document_edge() -> None:
+    statements = [
+        _resolver_statement(index=0),
+        _resolver_statement(
+            index=1,
+            type="Theorem",
+            author_label="2",
+            system_number="2",
+            references=[
+                {
+                    "raw": "Lemma 1 in [AB12]",
+                    "kind": "absolute",
+                    "citation": "AB12",
+                    "target": "1",
+                }
+            ],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    reference = result.statements[1]["references"][0]
+    assert reference["resolved_index"] is None
+    assert reference["resolution_method"] == "external_locator"
+    assert result.statements[0]["used_by"] == []
 
 
 def test_resolve_references_counts_list_only_resolved_indices_as_resolved() -> None:
@@ -530,9 +1340,10 @@ def test_resolve_references_counts_list_only_resolved_indices_as_resolved() -> N
 
     resolved_ref = result.statements[0]["references"][0]
     assert resolved_ref["analysis_status"] == "success"
-    assert result.stats["analysis_success_total"] == 1
+    raw_stats = result.stats.as_raw_dict()
+    assert raw_stats["analysis_success_total"] == 1
     assert (
-        result.stats["unresolved_resolution_method_counts"].get(
+        raw_stats["unresolved_resolution_method_counts"].get(
             "non_absolute_unresolved",
             0,
         )

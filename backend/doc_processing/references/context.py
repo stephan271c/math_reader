@@ -2,25 +2,58 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from doc_processing.layout.bbox_index import DocumentBboxIndex
 
 from .contracts import InternalReferenceResolverStatementPayload
+
+StatementRegistryNamespace = Literal["author_label", "system_number"]
+
+
+@dataclass(frozen=True, slots=True)
+class StatementIdentityIndexes:
+    """Disjoint statement-name indexes with explicit query provenance."""
+
+    author_labels: dict[tuple[str, str], tuple[int, ...]]
+    system_numbers: dict[tuple[str, str], tuple[int, ...]]
+
+    def candidates(
+        self,
+        *,
+        namespace: StatementRegistryNamespace,
+        statement_type: str,
+        label: str,
+    ) -> tuple[int, ...]:
+        registry = (
+            self.author_labels if namespace == "author_label" else self.system_numbers
+        )
+        return registry.get((statement_type, label), ())
 
 
 @dataclass(slots=True)
 class ResolutionContext:
     """Shared resolver state built once per document traversal.
 
-    Registries are keyed by normalized labels, while ``anchor_cache`` is a
+    Name indexes are keyed by normalized labels, while ``anchor_cache`` is a
     per-statement memo for expensive bbox anchor searches during equation linking.
     """
 
     statements: Sequence[InternalReferenceResolverStatementPayload]
     statement_by_index: dict[int, InternalReferenceResolverStatementPayload]
-    registry: dict[tuple[str, str], list[int]]
+    statement_identities: StatementIdentityIndexes
     equation_statement_registry: dict[str, list[int]]
     bbox_index: DocumentBboxIndex | None
     statement_norms: dict[int, str]
+    bbox_page_meta: dict[int, dict[str, float]] = field(default_factory=dict)
     anchor_cache: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
+
+    def existing_statement_indices(
+        self,
+        statement_indices: tuple[int, ...],
+    ) -> tuple[int, ...]:
+        """Validate remapped identities against the canonical statement index."""
+
+        return tuple(
+            index for index in statement_indices if index in self.statement_by_index
+        )

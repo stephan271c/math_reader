@@ -24,6 +24,169 @@ REFERENCE_IDENTITY_CATEGORIES: set[ReferenceIdentityCategory] = {
     "semantic_locator",
 }
 
+StructuredTargetStatus = Literal["resolved", "ambiguous", "not_found"]
+STRUCTURED_TARGET_STATUSES: set[StructuredTargetStatus] = {
+    "resolved",
+    "ambiguous",
+    "not_found",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class StructuredTargetIdentity:
+    """Provenance for an extraction target after reconciliation.
+
+    ``target`` in the extraction response names a statement by the target
+    chunk's temporary ``system_number``.  Reconciliation may insert statements
+    and always assigns new final system numbers, so that source string is never
+    a final-document ordinal.  This object retains the source namespace and, when
+    possible, carries the remapped final statement identity.
+    """
+
+    source_part: str
+    source_statement_index: int
+    source_system_number: str
+    status: StructuredTargetStatus
+    statement_index: int | None = None
+    candidate_statement_indices: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.source_part:
+            raise ValueError("structured target source_part must be non-empty")
+        if (
+            isinstance(self.source_statement_index, bool)
+            or not isinstance(self.source_statement_index, int)
+            or self.source_statement_index < 0
+        ):
+            raise ValueError(
+                "structured target source_statement_index must be a non-negative integer"
+            )
+        if not self.source_system_number:
+            raise ValueError("structured target source_system_number must be non-empty")
+        if self.status not in STRUCTURED_TARGET_STATUSES:
+            raise ValueError(
+                "structured target status must be one of "
+                f"{sorted(STRUCTURED_TARGET_STATUSES)}"
+            )
+        for index in self.candidate_statement_indices:
+            if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+                raise ValueError(
+                    "structured target candidate indices must be non-negative integers"
+                )
+        object.__setattr__(
+            self,
+            "candidate_statement_indices",
+            tuple(sorted(set(self.candidate_statement_indices))),
+        )
+        if self.status == "resolved":
+            if (
+                isinstance(self.statement_index, bool)
+                or not isinstance(self.statement_index, int)
+                or self.statement_index < 0
+            ):
+                raise ValueError(
+                    "resolved structured target requires a non-negative statement_index"
+                )
+            if self.candidate_statement_indices not in {
+                (),
+                (self.statement_index,),
+            }:
+                raise ValueError(
+                    "resolved structured target candidates must contain only statement_index"
+                )
+        elif self.statement_index is not None:
+            raise ValueError(
+                "unresolved structured target cannot contain statement_index"
+            )
+        if self.status == "ambiguous" and len(self.candidate_statement_indices) < 2:
+            raise ValueError(
+                "ambiguous structured target requires at least two candidate indices"
+            )
+        if self.status == "not_found" and self.candidate_statement_indices:
+            raise ValueError(
+                "not-found structured target cannot contain candidate indices"
+            )
+
+    @classmethod
+    def from_reference_payload(
+        cls,
+        reference: Mapping[str, Any],
+        *,
+        context: str = "reference target_identity",
+    ) -> "StructuredTargetIdentity | None":
+        payload = reference.get("target_identity")
+        if payload is None:
+            return None
+        if not isinstance(payload, Mapping):
+            raise ValueError(f"{context} must be an object")
+        allowed = {
+            "namespace",
+            "source_part",
+            "source_statement_index",
+            "source_system_number",
+            "status",
+            "statement_index",
+            "candidate_statement_indices",
+        }
+        unexpected = set(payload) - allowed
+        if unexpected:
+            raise ValueError(f"{context} has unexpected key(s): {sorted(unexpected)}")
+        if payload.get("namespace") != "chunk_system_number":
+            raise ValueError(f"{context} namespace must be 'chunk_system_number'")
+        source_part = payload.get("source_part")
+        source_statement_index = payload.get("source_statement_index")
+        source_system_number = payload.get("source_system_number")
+        status = payload.get("status")
+        if not isinstance(source_part, str) or not source_part:
+            raise ValueError(f"{context} source_part must be a non-empty string")
+        if (
+            isinstance(source_statement_index, bool)
+            or not isinstance(source_statement_index, int)
+            or source_statement_index < 0
+        ):
+            raise ValueError(
+                f"{context} source_statement_index must be a non-negative integer"
+            )
+        if not isinstance(source_system_number, str) or not source_system_number:
+            raise ValueError(
+                f"{context} source_system_number must be a non-empty string"
+            )
+        if not isinstance(status, str) or status not in STRUCTURED_TARGET_STATUSES:
+            raise ValueError(
+                f"{context} status must be one of {sorted(STRUCTURED_TARGET_STATUSES)}"
+            )
+        statement_index = payload.get("statement_index")
+        raw_candidates = payload.get("candidate_statement_indices", [])
+        if not isinstance(raw_candidates, list):
+            raise ValueError(f"{context} candidate_statement_indices must be a list")
+        try:
+            return cls(
+                source_part=source_part,
+                source_statement_index=source_statement_index,
+                source_system_number=source_system_number,
+                status=status,
+                statement_index=statement_index,
+                candidate_statement_indices=tuple(raw_candidates),
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{context} is invalid: {exc}") from exc
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "namespace": "chunk_system_number",
+            "source_part": self.source_part,
+            "source_statement_index": self.source_statement_index,
+            "source_system_number": self.source_system_number,
+            "status": self.status,
+        }
+        if self.statement_index is not None:
+            payload["statement_index"] = self.statement_index
+        if self.candidate_statement_indices:
+            payload["candidate_statement_indices"] = list(
+                self.candidate_statement_indices
+            )
+        return payload
+
 
 @dataclass(frozen=True, slots=True)
 class ReferenceIdentity:
@@ -201,7 +364,7 @@ class ReferenceIdentity:
 
 @dataclass(frozen=True, slots=True)
 class AbsoluteReferenceIdentity:
-    """Normalized absolute-reference parse with target labels taking precedence."""
+    """Independent normalized views of visible prose and structured target text."""
 
     statement_type: str | None
     parsed_label: str | None
@@ -242,6 +405,8 @@ class AbsoluteReferenceIdentity:
 
     @property
     def preferred_locator(self) -> str | None:
+        """Legacy display/signature preference; resolution uses explicit namespaces."""
+
         return self.target_label or self.parsed_label
 
 

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+import re
+from typing import Any, Literal
 
 from doc_processing.latex_utils.references.labels import parse_typed_label_suffix
 from doc_processing.latex_utils.references.normalization import (
@@ -12,36 +13,65 @@ from doc_processing.latex_utils.references.parsing import (
     parse_assumption_labels,
     parse_sub_locator,
 )
-from doc_processing.references.identity import AbsoluteReferenceIdentity
+from doc_processing.latex_utils.statements.normalization import normalize_statement_text
+from doc_processing.layout.bbox_index import is_formula_classified_bbox_block
+from doc_processing.matching.content import (
+    ContentGateThresholds,
+    PreparedStatementContent,
+    score_content,
+)
+from doc_processing.references.identity import (
+    AbsoluteReferenceIdentity,
+    StructuredTargetIdentity,
+)
+from doc_processing.references.equation_locator import parse_equation_locator
 
-from .context import ResolutionContext
+from .classification import is_citation_reference
+from .context import ResolutionContext, StatementRegistryNamespace
 from .contracts import InternalReferenceResolverStatementPayload
 from .equation_link import equation_link_is_bbox_only
 from .equations import _link_equation_reference
 from .resolution_state import ReferenceResolutionState
+from .resolution_diagnostics import ABSOLUTE_RESOLUTION_DIAGNOSTIC_VERSION
 from .stats import ResolutionStats
 
-RESOLUTION_MARGIN_MIN = 15.0
-RESOLUTION_HIGH_CONFIDENCE_SCORE = 135.0
-RESOLUTION_HIGH_CONFIDENCE_MARGIN = 25.0
+Direction = Literal["preceding", "following"]
+LocalityBasis = Literal["offset", "line", "index"]
+
+_PRECEDING_CUE = re.compile(
+    r"\b(?:previous|previously|preceding|above|earlier|prior|former)\b",
+    re.IGNORECASE,
+)
+_FOLLOWING_CUE = re.compile(
+    r"\b(?:following|below|next|subsequent|later|latter)\b",
+    re.IGNORECASE,
+)
+_PROOF_DUPLICATE_GATE = ContentGateThresholds(8, 0.92, 0.92, 0.92)
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class CandidateResolutionDecision:
     chosen_index: int | None
     reason: str
-    confidence: str
-    candidate_resolutions: list[dict[str, Any]]
+    diagnostics: tuple[dict[str, Any], ...]
 
 
 @dataclass(frozen=True, slots=True)
 class CandidateLocality:
-    field: str
-    distance: int
-    distance_units: float
+    basis: LocalityBasis
+    source_coordinate: int
+    source_coordinate_origin: str
+
+
+@dataclass(frozen=True, slots=True)
+class _CandidateCluster:
+    representative_index: int
+    member_indices: tuple[int, ...]
 
 
 def choose_nearest_candidate(source_index: int, candidates: list[int]) -> int | None:
+    """Legacy primary selection for references that intentionally resolve in bulk."""
+
     if not candidates:
         return None
     return min(
@@ -56,7 +86,6 @@ def _resolution_state_from_indices(
     context: ResolutionContext,
     preferred_primary: int | None = None,
     method: str | None = None,
-    confidence: str | None = None,
     candidate_resolutions: tuple[dict[str, Any], ...] = (),
     sub_locator: str | None = None,
 ) -> ReferenceResolutionState:
@@ -77,36 +106,9 @@ def _resolution_state_from_indices(
         primary_index=primary_index,
         resolved_type=resolved_type,
         method=method,
-        confidence=confidence,
         candidate_resolutions=candidate_resolutions,
         sub_locator=sub_locator,
     )
-
-
-def _statement_label_keys(
-    statement: InternalReferenceResolverStatementPayload,
-) -> set[str]:
-    keys: set[str] = set()
-    for label_field in ("author_label", "system_number"):
-        normalized = normalize_label(statement.get(label_field))
-        if normalized:
-            keys.add(normalized)
-    return keys
-
-
-def _typed_label_suffix_match(
-    statement: InternalReferenceResolverStatementPayload,
-    parsed_type: str | None,
-    parsed_label: str | None,
-) -> bool:
-    if not parsed_type or not parsed_label:
-        return False
-
-    for raw_label in _statement_label_keys(statement):
-        typed_suffix = parse_typed_label_suffix(raw_label)
-        if typed_suffix == (parsed_type, parsed_label):
-            return True
-    return False
 
 
 def _strict_int_or_none(value: object) -> int | None:
@@ -115,169 +117,660 @@ def _strict_int_or_none(value: object) -> int | None:
     return value if isinstance(value, int) else None
 
 
-def _candidate_locality(
-    source_statement: InternalReferenceResolverStatementPayload,
-    candidate_statement: InternalReferenceResolverStatementPayload,
-) -> CandidateLocality:
-    source_offset = _strict_int_or_none(source_statement.get("markdown_start_offset"))
-    candidate_offset = _strict_int_or_none(
-        candidate_statement.get("markdown_start_offset")
-    )
-    if source_offset is not None and candidate_offset is not None:
-        distance = abs(candidate_offset - source_offset)
-        return CandidateLocality(
-            field="markdown_start_offset",
-            distance=distance,
-            distance_units=distance / 100.0,
-        )
-
-    source_line = _strict_int_or_none(source_statement.get("markdown_start_line"))
-    candidate_line = _strict_int_or_none(candidate_statement.get("markdown_start_line"))
-    if source_line is not None and candidate_line is not None:
-        distance = abs(candidate_line - source_line)
-        return CandidateLocality(
-            field="markdown_start_line",
-            distance=distance,
-            distance_units=float(distance),
-        )
-
-    distance = abs(candidate_statement["index"] - source_statement["index"])
-    return CandidateLocality(
-        field="index",
-        distance=distance,
-        distance_units=float(distance),
-    )
+def _statement_label(
+    statement: InternalReferenceResolverStatementPayload,
+    namespace: StatementRegistryNamespace,
+) -> str | None:
+    return normalize_label(statement.get(namespace))
 
 
-def _candidate_resolution_score(
+def _typed_label_suffix_match(
+    statement: InternalReferenceResolverStatementPayload,
     *,
-    source_statement: InternalReferenceResolverStatementPayload,
-    candidate_statement: InternalReferenceResolverStatementPayload,
-    requested_label: str | None,
-    parsed_label: str | None,
+    namespace: StatementRegistryNamespace,
     parsed_type: str | None,
-) -> dict[str, Any]:
-    candidate_labels = _statement_label_keys(candidate_statement)
-    locality = _candidate_locality(source_statement, candidate_statement)
-    index_distance = abs(candidate_statement["index"] - source_statement["index"])
-    self_link = candidate_statement["index"] == source_statement["index"]
-    label_match_target = bool(requested_label and requested_label in candidate_labels)
-    label_match_raw = bool(parsed_label and parsed_label in candidate_labels)
-    typed_suffix_match = _typed_label_suffix_match(
-        candidate_statement, parsed_type, requested_label or parsed_label
-    )
-
-    score = 0.0
-    if label_match_target:
-        score += 120.0
-    if label_match_raw:
-        score += 95.0 if parsed_label != requested_label else 20.0
-    if typed_suffix_match:
-        score += 30.0
-    score += max(16.0 - locality.distance_units, 0.0)
-    score -= min(locality.distance_units, 80.0) * 8.0
-    if self_link:
-        score -= 160.0
-
-    return {
-        "index": candidate_statement["index"],
-        "type": candidate_statement.get("type"),
-        "labels": sorted(candidate_labels),
-        "index_distance": index_distance,
-        "locality_field": locality.field,
-        "locality_distance": locality.distance,
-        "locality_distance_units": round(locality.distance_units, 3),
-        "self_link": self_link,
-        "label_match_target": label_match_target,
-        "label_match_raw": label_match_raw,
-        "typed_suffix_match": typed_suffix_match,
-        "score": round(score, 3),
-    }
-
-
-def _has_strict_locality_preference(
-    top: dict[str, Any], runner_up: dict[str, Any]
+    parsed_label: str | None,
 ) -> bool:
-    return (
-        top["locality_field"] == runner_up["locality_field"]
-        and top["locality_distance_units"] < runner_up["locality_distance_units"]
+    if not parsed_type or not parsed_label:
+        return False
+    raw_label = _statement_label(statement, namespace)
+    if raw_label is None:
+        return False
+    return parse_typed_label_suffix(raw_label) == (parsed_type, parsed_label)
+
+
+def _locations_overlap(
+    first: InternalReferenceResolverStatementPayload,
+    second: InternalReferenceResolverStatementPayload,
+) -> bool:
+    first_start = _strict_int_or_none(first.get("markdown_start_offset"))
+    first_end = _strict_int_or_none(first.get("markdown_end_offset"))
+    second_start = _strict_int_or_none(second.get("markdown_start_offset"))
+    second_end = _strict_int_or_none(second.get("markdown_end_offset"))
+    if None not in (first_start, first_end, second_start, second_end):
+        assert first_start is not None
+        assert first_end is not None
+        assert second_start is not None
+        assert second_end is not None
+        return first_start < second_end and second_start < first_end
+
+    first_start_line = _strict_int_or_none(first.get("markdown_start_line"))
+    first_end_line = _strict_int_or_none(first.get("markdown_end_line"))
+    second_start_line = _strict_int_or_none(second.get("markdown_start_line"))
+    second_end_line = _strict_int_or_none(second.get("markdown_end_line"))
+    if None in (
+        first_start_line,
+        first_end_line,
+        second_start_line,
+        second_end_line,
+    ):
+        return False
+    assert first_start_line is not None
+    assert first_end_line is not None
+    assert second_start_line is not None
+    assert second_end_line is not None
+    return first_start_line <= second_end_line and second_start_line <= first_end_line
+
+
+def _same_trustworthy_span(
+    first: InternalReferenceResolverStatementPayload,
+    second: InternalReferenceResolverStatementPayload,
+) -> bool:
+    first_span = (
+        _strict_int_or_none(first.get("markdown_start_offset")),
+        _strict_int_or_none(first.get("markdown_end_offset")),
     )
+    second_span = (
+        _strict_int_or_none(second.get("markdown_start_offset")),
+        _strict_int_or_none(second.get("markdown_end_offset")),
+    )
+    return None not in first_span and first_span == second_span
+
+
+def _same_semantic_occurrence(
+    first: InternalReferenceResolverStatementPayload,
+    second: InternalReferenceResolverStatementPayload,
+) -> bool:
+    if _same_trustworthy_span(first, second):
+        return True
+    first_content = normalize_statement_text(first.get("statement", ""))
+    second_content = normalize_statement_text(second.get("statement", ""))
+    if bool(
+        first_content
+        and first_content == second_content
+        and _locations_overlap(first, second)
+    ):
+        return True
+    return _same_proven_statement_proof_identity(first, second)
+
+
+def _same_proven_statement_proof_identity(
+    first: InternalReferenceResolverStatementPayload,
+    second: InternalReferenceResolverStatementPayload,
+) -> bool:
+    """Recognize only structurally identified statement/proof projections."""
+
+    first_type = normalize_type(first.get("type"))
+    second_type = normalize_type(second.get("type"))
+    first_label = normalize_label(first.get("author_label"))
+    second_label = normalize_label(second.get("author_label"))
+    if (
+        first_type is None
+        or first_type != second_type
+        or first_label is None
+        or first_label != second_label
+    ):
+        return False
+    assert second_type is not None
+    assert second_label is not None
+
+    first_has_proof = bool(str(first.get("proof") or "").strip())
+    second_has_proof = bool(str(second.get("proof") or "").strip())
+    if _is_explicit_proof_projection(first, first_type, first_label):
+        return first_has_proof
+    if _is_explicit_proof_projection(second, second_type, second_label):
+        return second_has_proof
+    if first_has_proof == second_has_proof:
+        return False
+
+    scores = score_content(
+        PreparedStatementContent.from_text(str(first.get("statement") or "")),
+        PreparedStatementContent.from_text(str(second.get("statement") or "")),
+    )
+    return _PROOF_DUPLICATE_GATE.accepts(scores)
+
+
+def _is_explicit_proof_projection(
+    statement: InternalReferenceResolverStatementPayload,
+    statement_type: str,
+    author_label: str,
+) -> bool:
+    if not str(statement.get("proof") or "").strip():
+        return False
+    content = normalize_statement_text(statement.get("statement", ""))
+    proof_heading = normalize_statement_text(
+        f"Proof of {statement_type} {author_label}"
+    )
+    return content == proof_heading or (
+        "stated in main text" in content and "proof provided here" in content
+    )
+
+
+def _collapse_semantic_candidates(
+    candidate_indices: tuple[int, ...],
+    statement_by_index: dict[int, InternalReferenceResolverStatementPayload],
+) -> tuple[_CandidateCluster, ...]:
+    parents = {index: index for index in candidate_indices}
+
+    def find(index: int) -> int:
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    def union(first: int, second: int) -> None:
+        first_root = find(first)
+        second_root = find(second)
+        if first_root != second_root:
+            parents[max(first_root, second_root)] = min(first_root, second_root)
+
+    for position, first_index in enumerate(candidate_indices):
+        for second_index in candidate_indices[position + 1 :]:
+            if _same_semantic_occurrence(
+                statement_by_index[first_index], statement_by_index[second_index]
+            ):
+                union(first_index, second_index)
+
+    members_by_root: dict[int, list[int]] = {}
+    for candidate_index in candidate_indices:
+        members_by_root.setdefault(find(candidate_index), []).append(candidate_index)
+    return tuple(
+        _CandidateCluster(
+            representative_index=min(members),
+            member_indices=tuple(sorted(members)),
+        )
+        for _, members in sorted(members_by_root.items())
+    )
+
+
+def _unique_text_position(haystack: object, needle: object) -> int | None:
+    if not isinstance(haystack, str) or not isinstance(needle, str) or not needle:
+        return None
+    folded_haystack = haystack.casefold()
+    folded_needle = needle.casefold()
+    first = folded_haystack.find(folded_needle)
+    if first < 0 or folded_haystack.find(folded_needle, first + 1) >= 0:
+        return None
+    return first
+
+
+def _mention_coordinate(
+    reference: dict[str, Any],
+    source_statement: InternalReferenceResolverStatementPayload,
+    *,
+    basis: Literal["offset", "line"],
+) -> tuple[int | None, str]:
+    raw = reference.get("raw")
+    for text_field, start_field, origin in (
+        (
+            "statement",
+            f"markdown_start_{'offset' if basis == 'offset' else 'line'}",
+            "derived_statement_mention",
+        ),
+        (
+            "proof",
+            f"proof_markdown_start_{'offset' if basis == 'offset' else 'line'}",
+            "derived_proof_mention",
+        ),
+    ):
+        relative_position = _unique_text_position(source_statement.get(text_field), raw)
+        base = _strict_int_or_none(source_statement.get(start_field))
+        if relative_position is None or base is None:
+            continue
+        if basis == "offset":
+            return base + relative_position, origin
+        source_text = source_statement.get(text_field)
+        assert isinstance(source_text, str)
+        return base + source_text[:relative_position].count("\n"), origin
+
+    fallback_field = (
+        "markdown_start_offset" if basis == "offset" else "markdown_start_line"
+    )
+    fallback = _strict_int_or_none(source_statement.get(fallback_field))
+    return fallback, "statement_start"
+
+
+def _common_locality(
+    *,
+    reference: dict[str, Any],
+    source_statement: InternalReferenceResolverStatementPayload,
+    clusters: tuple[_CandidateCluster, ...],
+    statement_by_index: dict[int, InternalReferenceResolverStatementPayload],
+) -> CandidateLocality:
+    source_offset, offset_origin = _mention_coordinate(
+        reference, source_statement, basis="offset"
+    )
+    candidate_offsets = [
+        _strict_int_or_none(
+            statement_by_index[cluster.representative_index].get(
+                "markdown_start_offset"
+            )
+        )
+        for cluster in clusters
+    ]
+    if source_offset is not None and all(
+        value is not None for value in candidate_offsets
+    ):
+        return CandidateLocality("offset", source_offset, offset_origin)
+
+    source_line, line_origin = _mention_coordinate(
+        reference, source_statement, basis="line"
+    )
+    candidate_lines = [
+        _strict_int_or_none(
+            statement_by_index[cluster.representative_index].get("markdown_start_line")
+        )
+        for cluster in clusters
+    ]
+    if source_line is not None and all(value is not None for value in candidate_lines):
+        return CandidateLocality("line", source_line, line_origin)
+
+    return CandidateLocality("index", source_statement["index"], "statement_index")
+
+
+def _candidate_coordinate(
+    statement: InternalReferenceResolverStatementPayload,
+    basis: LocalityBasis,
+) -> int:
+    if basis == "offset":
+        coordinate = _strict_int_or_none(statement.get("markdown_start_offset"))
+    elif basis == "line":
+        coordinate = _strict_int_or_none(statement.get("markdown_start_line"))
+    else:
+        coordinate = statement["index"]
+    if coordinate is None:
+        raise ValueError(f"candidate is missing selected locality basis {basis!r}")
+    return coordinate
+
+
+def _direction_cue(raw: object) -> Direction | None:
+    if not isinstance(raw, str):
+        return None
+    preceding = bool(_PRECEDING_CUE.search(raw))
+    following = bool(_FOLLOWING_CUE.search(raw))
+    if preceding == following:
+        return None
+    return "preceding" if preceding else "following"
+
+
+def _resolution_diagnostic_envelope(
+    *,
+    parsed_type: str | None,
+    parsed_label: str | None,
+    clusters: tuple[_CandidateCluster, ...],
+    ranked_clusters: tuple[_CandidateCluster, ...],
+    chosen_index: int | None,
+    reason: str,
+    namespace: str,
+    matching_fields: tuple[str, ...],
+    locality: CandidateLocality | None,
+    direction: Direction | None,
+    self_removed_indices: tuple[int, ...],
+    statement_by_index: dict[int, InternalReferenceResolverStatementPayload],
+    tie_breaker: str | None,
+    direction_used: bool = False,
+) -> dict[str, Any]:
+    rank_by_index = {
+        cluster.representative_index: rank
+        for rank, cluster in enumerate(ranked_clusters, start=1)
+    }
+    distances: dict[int, int] = {}
+    if locality is not None:
+        distances = {
+            cluster.representative_index: _candidate_coordinate(
+                statement_by_index[cluster.representative_index], locality.basis
+            )
+            - locality.source_coordinate
+            for cluster in clusters
+        }
+    ordered_distances = [
+        abs(distances[cluster.representative_index])
+        for cluster in ranked_clusters
+        if cluster.representative_index in distances
+    ]
+    runner_up_gap = (
+        ordered_distances[1] - ordered_distances[0]
+        if len(ordered_distances) > 1
+        else None
+    )
+    candidates: list[dict[str, Any]] = []
+    for cluster in sorted(
+        clusters,
+        key=lambda item: rank_by_index.get(item.representative_index, 10**9),
+    ):
+        index = cluster.representative_index
+        statement = statement_by_index[index]
+        signed_distance = distances.get(index)
+        typed_suffix_match = False
+        if namespace == "author_label":
+            typed_suffix_match = _typed_label_suffix_match(
+                statement,
+                namespace="author_label",
+                parsed_type=parsed_type,
+                parsed_label=parsed_label,
+            )
+        elif namespace == "system_number":
+            typed_suffix_match = _typed_label_suffix_match(
+                statement,
+                namespace="system_number",
+                parsed_type=parsed_type,
+                parsed_label=parsed_label,
+            )
+        rejection_reason: str | None = None
+        if index != chosen_index:
+            if direction_used and direction is not None and signed_distance is not None:
+                candidate_direction: Direction = (
+                    "preceding" if signed_distance < 0 else "following"
+                )
+                rejection_reason = (
+                    "direction_mismatch"
+                    if candidate_direction != direction
+                    else "lower_rank"
+                )
+            else:
+                rejection_reason = "lower_rank"
+        candidates.append(
+            {
+                "index": index,
+                "type": statement.get("type"),
+                "typed_label_suffix_match": typed_suffix_match,
+                "semantic_cluster_indices": list(cluster.member_indices),
+                "signed_distance": signed_distance,
+                "rank": rank_by_index.get(index, 1),
+                "rejection_reason": rejection_reason,
+            }
+        )
+    return {
+        "schema_version": ABSOLUTE_RESOLUTION_DIAGNOSTIC_VERSION,
+        "identity": {
+            "namespace": namespace,
+            "matching_fields": list(matching_fields),
+            "parsed_type": parsed_type,
+            "parsed_label": parsed_label,
+        },
+        "mention_context": {
+            "locality_basis": locality.basis if locality is not None else None,
+            "locality_origin": (
+                locality.source_coordinate_origin if locality is not None else None
+            ),
+            "direction": direction,
+        },
+        "guards": {
+            "self_removed_indices": list(self_removed_indices),
+            "uniform_locality": locality is not None or len(clusters) <= 1,
+        },
+        "outcome": {
+            "selected_index": chosen_index,
+            "reason": reason,
+            "tie_breaker": tie_breaker,
+            "runner_up_gap": runner_up_gap,
+        },
+        "candidates": candidates,
+    }
 
 
 def _resolve_candidate_choice(
     *,
+    reference: dict[str, Any],
     source_statement: InternalReferenceResolverStatementPayload,
     statement_by_index: dict[int, InternalReferenceResolverStatementPayload],
-    candidate_indices: list[int],
-    requested_label: str | None,
-    parsed_label: str | None,
+    candidate_indices: tuple[int, ...],
+    namespace: str,
+    matching_fields: tuple[str, ...],
+    unique_reason: str,
     parsed_type: str | None,
+    parsed_label: str | None,
 ) -> CandidateResolutionDecision:
-    if not candidate_indices:
+    existing_candidates = tuple(
+        sorted({index for index in candidate_indices if index in statement_by_index})
+    )
+    if not existing_candidates:
+        diagnostic = _resolution_diagnostic_envelope(
+            parsed_type=parsed_type,
+            parsed_label=parsed_label,
+            clusters=(),
+            ranked_clusters=(),
+            chosen_index=None,
+            reason="not_found",
+            namespace=namespace,
+            matching_fields=matching_fields,
+            locality=None,
+            direction=_direction_cue(reference.get("raw")),
+            self_removed_indices=(),
+            statement_by_index=statement_by_index,
+            tie_breaker=None,
+        )
         return CandidateResolutionDecision(
             chosen_index=None,
             reason="not_found",
-            confidence="low",
-            candidate_resolutions=[],
+            diagnostics=(diagnostic,),
         )
 
-    ranked = sorted(
+    clustering_indices = tuple(
+        sorted({*existing_candidates, source_statement["index"]})
+    )
+    all_clusters = _collapse_semantic_candidates(clustering_indices, statement_by_index)
+    source_cluster = next(
         (
-            _candidate_resolution_score(
-                source_statement=source_statement,
-                candidate_statement=statement_by_index[idx],
-                requested_label=requested_label,
-                parsed_label=parsed_label,
-                parsed_type=parsed_type,
+            cluster
+            for cluster in all_clusters
+            if source_statement["index"] in cluster.member_indices
+        ),
+        None,
+    )
+    self_removed = (
+        tuple(
+            index
+            for index in source_cluster.member_indices
+            if index in existing_candidates
+        )
+        if source_cluster is not None
+        else ()
+    )
+    clusters = tuple(
+        cluster for cluster in all_clusters if cluster is not source_cluster
+    )
+    if not clusters:
+        reason = "self_only" if self_removed else "not_found"
+        diagnostic = _resolution_diagnostic_envelope(
+            parsed_type=parsed_type,
+            parsed_label=parsed_label,
+            clusters=(),
+            ranked_clusters=(),
+            chosen_index=None,
+            reason=reason,
+            namespace=namespace,
+            matching_fields=matching_fields,
+            locality=None,
+            direction=_direction_cue(reference.get("raw")),
+            self_removed_indices=self_removed,
+            statement_by_index=statement_by_index,
+            tie_breaker=None,
+        )
+        return CandidateResolutionDecision(
+            chosen_index=None,
+            reason=reason,
+            diagnostics=(diagnostic,),
+        )
+    if len(clusters) == 1:
+        chosen = clusters[0].representative_index
+        diagnostic = _resolution_diagnostic_envelope(
+            parsed_type=parsed_type,
+            parsed_label=parsed_label,
+            clusters=clusters,
+            ranked_clusters=clusters,
+            chosen_index=chosen,
+            reason=unique_reason,
+            namespace=namespace,
+            matching_fields=matching_fields,
+            locality=None,
+            direction=_direction_cue(reference.get("raw")),
+            self_removed_indices=self_removed,
+            statement_by_index=statement_by_index,
+            tie_breaker=None,
+        )
+        return CandidateResolutionDecision(
+            chosen_index=chosen,
+            reason=unique_reason,
+            diagnostics=(diagnostic,),
+        )
+
+    locality = _common_locality(
+        reference=reference,
+        source_statement=source_statement,
+        clusters=clusters,
+        statement_by_index=statement_by_index,
+    )
+    signed_distances = {
+        cluster.representative_index: _candidate_coordinate(
+            statement_by_index[cluster.representative_index], locality.basis
+        )
+        - locality.source_coordinate
+        for cluster in clusters
+    }
+    direction = _direction_cue(reference.get("raw"))
+    direction_pool = clusters
+    direction_used = False
+    if direction is not None:
+        directed = tuple(
+            cluster
+            for cluster in clusters
+            if (
+                signed_distances[cluster.representative_index] < 0
+                if direction == "preceding"
+                else signed_distances[cluster.representative_index] > 0
             )
-            for idx in candidate_indices
-        ),
-        key=lambda item: (
-            -item["score"],
-            item["locality_distance_units"],
-            item["index_distance"],
-            item["index"],
-        ),
+        )
+        if directed:
+            direction_pool = directed
+            direction_used = len(directed) != len(clusters)
+
+    ranked_pool = tuple(
+        sorted(
+            direction_pool,
+            key=lambda cluster: (
+                abs(signed_distances[cluster.representative_index]),
+                0 if signed_distances[cluster.representative_index] < 0 else 1,
+                _candidate_coordinate(
+                    statement_by_index[cluster.representative_index], locality.basis
+                ),
+                cluster.representative_index,
+            ),
+        )
+    )
+    remaining = tuple(
+        cluster for cluster in clusters if cluster not in set(ranked_pool)
+    )
+    ranked = ranked_pool + tuple(
+        sorted(
+            remaining,
+            key=lambda cluster: (
+                abs(signed_distances[cluster.representative_index]),
+                cluster.representative_index,
+            ),
+        )
+    )
+    chosen = ranked[0].representative_index
+    minimum_distance = abs(signed_distances[chosen])
+    tied = tuple(
+        cluster
+        for cluster in direction_pool
+        if abs(signed_distances[cluster.representative_index]) == minimum_distance
+    )
+    tie_breaker: str | None = None
+    if direction_used:
+        reason = "duplicate_direction_tiebreak"
+        tie_breaker = f"explicit_{direction}"
+    elif len(tied) > 1 and {
+        signed_distances[cluster.representative_index] < 0 for cluster in tied
+    } == {False, True}:
+        reason = "duplicate_direction_tiebreak"
+        tie_breaker = "preceding_on_equal_distance"
+    elif len(tied) > 1:
+        reason = "deterministic_tie_break"
+        tie_breaker = "stable_document_order"
+    else:
+        reason = f"duplicate_nearest_{locality.basis}"
+
+    diagnostic = _resolution_diagnostic_envelope(
+        parsed_type=parsed_type,
+        parsed_label=parsed_label,
+        clusters=clusters,
+        ranked_clusters=ranked,
+        chosen_index=chosen,
+        reason=reason,
+        namespace=namespace,
+        matching_fields=matching_fields,
+        locality=locality,
+        direction=direction,
+        self_removed_indices=self_removed,
+        statement_by_index=statement_by_index,
+        tie_breaker=tie_breaker,
+        direction_used=direction_used,
+    )
+    return CandidateResolutionDecision(
+        chosen_index=chosen,
+        reason=reason,
+        diagnostics=(diagnostic,),
     )
 
-    top = ranked[0]
-    runner_up = ranked[1] if len(ranked) > 1 else None
-    margin = top["score"] - runner_up["score"] if runner_up is not None else None
 
-    if top["self_link"]:
-        return CandidateResolutionDecision(
-            chosen_index=None,
-            reason="self_link_conflict",
-            confidence="low",
-            candidate_resolutions=ranked[:3],
-        )
+def _state_for_decisions(
+    *,
+    decisions: list[CandidateResolutionDecision],
+    source_statement: InternalReferenceResolverStatementPayload,
+    context: ResolutionContext,
+    sub_locator: str | None,
+) -> ReferenceResolutionState | None:
+    resolved_indices: list[int] = []
+    diagnostics: list[dict[str, Any]] = []
+    methods: list[str] = []
+    for decision in decisions:
+        diagnostics.extend(decision.diagnostics)
+        if decision.chosen_index is not None:
+            resolved_indices.append(decision.chosen_index)
+            methods.append(decision.reason)
+    if not resolved_indices:
+        return None
+    method = next(
+        (
+            item
+            for item in methods
+            if item
+            not in {
+                "exact_unique_author_label",
+                "exact_remapped_target",
+                "system_number_fallback",
+            }
+        ),
+        methods[0],
+    )
+    return _resolution_state_from_indices(
+        indices=list(dict.fromkeys(resolved_indices)),
+        source_statement=source_statement,
+        context=context,
+        preferred_primary=resolved_indices[0],
+        method=method,
+        candidate_resolutions=tuple(diagnostics),
+        sub_locator=sub_locator,
+    )
 
-    if (
-        runner_up is not None
-        and margin is not None
-        and margin < RESOLUTION_MARGIN_MIN
-        and not _has_strict_locality_preference(top, runner_up)
-    ):
-        return CandidateResolutionDecision(
-            chosen_index=None,
-            reason="ambiguous_candidates",
-            confidence="low",
-            candidate_resolutions=ranked[:3],
-        )
 
-    confidence = "medium"
-    if top["score"] >= RESOLUTION_HIGH_CONFIDENCE_SCORE and (
-        runner_up is None
-        or margin is None
-        or margin >= RESOLUTION_HIGH_CONFIDENCE_MARGIN
-    ):
-        confidence = "high"
-
-    return CandidateResolutionDecision(
-        chosen_index=top["index"],
-        reason="resolved",
-        confidence=confidence,
-        candidate_resolutions=ranked[:3],
+def _diagnostics_for_decisions(
+    decisions: list[CandidateResolutionDecision],
+) -> tuple[dict[str, Any], ...]:
+    return tuple(
+        diagnostic for decision in decisions for diagnostic in decision.diagnostics
     )
 
 
@@ -288,101 +781,163 @@ def _resolve_primary_absolute_reference(
     context: ResolutionContext,
 ) -> tuple[ReferenceResolutionState, AbsoluteReferenceIdentity]:
     reference_identity = AbsoluteReferenceIdentity.from_reference_payload(ref_copy)
-    parsed_type = reference_identity.statement_type
-    parsed_label_from_raw = reference_identity.parsed_label
-    target_label = reference_identity.target_label
     sub_locator = parse_sub_locator(ref_copy.get("raw"))
+    ref_copy.pop("resolution_confidence", None)
+    ref_copy.pop("mention_markdown_offset", None)
+    ref_copy.pop("mention_markdown_line", None)
 
-    selected_labels: list[str] = []
-    method = "absolute_parse_failure"
-    if target_label:
-        selected_labels = [target_label]
-        method = "absolute_target_registry"
-    elif parsed_type == "assumption":
-        assumption_labels = [
-            normalize_label(lbl) for lbl in parse_assumption_labels(ref_copy.get("raw"))
-        ]
-        selected_labels = [lbl for lbl in assumption_labels if lbl]
-        method = "absolute_assumption_registry"
-    elif parsed_label_from_raw:
-        selected_labels = [parsed_label_from_raw]
-        method = "absolute_raw_registry"
-
-    resolved_indices: list[int] = []
-    seen_indices: set[int] = set()
-    candidate_resolutions: list[dict[str, Any]] = []
-    failure_reason = "not_found"
-    confidence = "low"
-    if parsed_type and selected_labels:
-        for label in selected_labels:
-            key = (parsed_type, label)
-            candidates = context.registry.get(key, [])
-            decision = _resolve_candidate_choice(
-                source_statement=statement,
-                statement_by_index=context.statement_by_index,
-                candidate_indices=candidates,
-                requested_label=label,
-                parsed_label=parsed_label_from_raw,
-                parsed_type=parsed_type,
-            )
-            if (
-                decision.chosen_index is not None
-                and decision.chosen_index not in seen_indices
-            ):
-                seen_indices.add(decision.chosen_index)
-                resolved_indices.append(decision.chosen_index)
-                confidence = (
-                    "high"
-                    if decision.confidence == "high" and confidence != "medium"
-                    else "medium"
-                )
-                continue
-
-            failure_reason = decision.reason
-            for candidate in decision.candidate_resolutions:
-                enriched = dict(candidate)
-                enriched["requested_label"] = label
-                candidate_resolutions.append(enriched)
-
-    preferred_primary: int | None = None
-    if parsed_type == "assumption" and len(selected_labels) > 1 and resolved_indices:
-        preferred_primary = resolved_indices[0]
-
-    if resolved_indices:
-        final_confidence = (
-            "high"
-            if confidence == "high" and len(resolved_indices) == len(selected_labels)
-            else "medium"
-        )
-        state = _resolution_state_from_indices(
-            indices=resolved_indices,
-            source_statement=statement,
-            context=context,
-            preferred_primary=preferred_primary,
-            method=method,
-            confidence=final_confidence,
+    if is_citation_reference(ref_copy):
+        state = ReferenceResolutionState(
+            indices=(),
+            primary_index=None,
+            resolved_type=None,
+            method="external_locator",
             sub_locator=sub_locator,
         )
         state.apply_to_payload(ref_copy)
         return state, reference_identity
 
-    unresolved_method = method
-    if method == "absolute_parse_failure":
-        unresolved_method = "absolute_parse_failure"
-    elif failure_reason == "ambiguous_candidates":
-        unresolved_method = "absolute_ambiguous_candidates"
-    elif failure_reason == "self_link_conflict":
-        unresolved_method = "absolute_self_link_conflict"
-    else:
-        unresolved_method = "absolute_not_found"
+    parsed_type = reference_identity.statement_type
+    parsed_label = reference_identity.parsed_label
+    attempted_decisions: list[CandidateResolutionDecision] = []
+    author_labels: list[str] = []
+    if parsed_type == "assumption":
+        author_labels = [
+            label
+            for raw_label in parse_assumption_labels(ref_copy.get("raw"))
+            if (label := normalize_label(raw_label)) is not None
+        ]
+    elif parsed_label is not None:
+        author_labels = [parsed_label]
+
+    if parsed_type is not None and author_labels:
+        author_decisions: list[CandidateResolutionDecision] = []
+        for label in author_labels:
+            candidates = context.statement_identities.candidates(
+                namespace="author_label",
+                statement_type=parsed_type,
+                label=label,
+            )
+            if not candidates:
+                continue
+            decision = _resolve_candidate_choice(
+                reference=ref_copy,
+                source_statement=statement,
+                statement_by_index=context.statement_by_index,
+                candidate_indices=candidates,
+                namespace="author_label",
+                matching_fields=("canonical_type", "author_label"),
+                unique_reason="exact_unique_author_label",
+                parsed_type=parsed_type,
+                parsed_label=parsed_label,
+            )
+            author_decisions.append(decision)
+        attempted_decisions.extend(author_decisions)
+        author_state = _state_for_decisions(
+            decisions=author_decisions,
+            source_statement=statement,
+            context=context,
+            sub_locator=sub_locator,
+        )
+        if author_state is not None:
+            author_state.apply_to_payload(ref_copy)
+            return author_state, reference_identity
+        if any(decision.reason == "self_only" for decision in author_decisions):
+            state = ReferenceResolutionState(
+                indices=(),
+                primary_index=None,
+                resolved_type=None,
+                method="self_only",
+                candidate_resolutions=_diagnostics_for_decisions(author_decisions),
+                sub_locator=sub_locator,
+            )
+            state.apply_to_payload(ref_copy)
+            return state, reference_identity
+
+    structured_target = StructuredTargetIdentity.from_reference_payload(ref_copy)
+    if structured_target is not None and structured_target.status != "not_found":
+        target_candidates = (
+            (structured_target.statement_index,)
+            if structured_target.statement_index is not None
+            else structured_target.candidate_statement_indices
+        )
+        target_candidates = context.existing_statement_indices(target_candidates)
+        target_decision = _resolve_candidate_choice(
+            reference=ref_copy,
+            source_statement=statement,
+            statement_by_index=context.statement_by_index,
+            candidate_indices=target_candidates,
+            namespace="remapped_target",
+            matching_fields=("target_identity.statement_index",),
+            unique_reason="exact_remapped_target",
+            parsed_type=parsed_type,
+            parsed_label=parsed_label,
+        )
+        attempted_decisions.append(target_decision)
+        target_state = _state_for_decisions(
+            decisions=[target_decision],
+            source_statement=statement,
+            context=context,
+            sub_locator=sub_locator,
+        )
+        if target_state is not None:
+            target_state.apply_to_payload(ref_copy)
+            return target_state, reference_identity
+        if target_decision.reason == "self_only":
+            state = ReferenceResolutionState(
+                indices=(),
+                primary_index=None,
+                resolved_type=None,
+                method="self_only",
+                candidate_resolutions=target_decision.diagnostics,
+                sub_locator=sub_locator,
+            )
+            state.apply_to_payload(ref_copy)
+            return state, reference_identity
+
+    system_decisions: list[CandidateResolutionDecision] = []
+    if parsed_type is not None and author_labels:
+        for label in author_labels:
+            candidates = context.statement_identities.candidates(
+                namespace="system_number",
+                statement_type=parsed_type,
+                label=label,
+            )
+            if not candidates:
+                continue
+            decision = _resolve_candidate_choice(
+                reference=ref_copy,
+                source_statement=statement,
+                statement_by_index=context.statement_by_index,
+                candidate_indices=candidates,
+                namespace="system_number",
+                matching_fields=("canonical_type", "system_number"),
+                unique_reason="system_number_fallback",
+                parsed_type=parsed_type,
+                parsed_label=parsed_label,
+            )
+            system_decisions.append(decision)
+        attempted_decisions.extend(system_decisions)
+        system_state = _state_for_decisions(
+            decisions=system_decisions,
+            source_statement=statement,
+            context=context,
+            sub_locator=sub_locator,
+        )
+        if system_state is not None:
+            system_state.apply_to_payload(ref_copy)
+            return system_state, reference_identity
 
     state = ReferenceResolutionState(
         indices=(),
         primary_index=None,
         resolved_type=None,
-        method=unresolved_method,
-        confidence="low",
-        candidate_resolutions=tuple(candidate_resolutions),
+        method=(
+            "self_only"
+            if any(decision.reason == "self_only" for decision in system_decisions)
+            else "not_found"
+        ),
+        candidate_resolutions=_diagnostics_for_decisions(attempted_decisions),
         sub_locator=sub_locator,
     )
     state.apply_to_payload(ref_copy)
@@ -406,7 +961,36 @@ def resolve_single_absolute_reference(
         context=context,
     )
 
-    if ref_copy.get("equation_reference") and link_equation_bboxes:
+    if state.method == "external_locator":
+        return state, reference_identity
+
+    provisional_locator = (
+        parse_equation_locator(ref_copy.get("raw"), equation_typed=True)
+        if ref_copy.get("equation_reference") is not True
+        else None
+    )
+    if (
+        provisional_locator is not None
+        and provisional_locator.surface_kind == "bare_parenthetical"
+    ):
+        label = provisional_locator.canonical_label
+        bbox_index = context.bbox_index if link_equation_bboxes else None
+        formula_paren_corroboration = bool(
+            bbox_index
+            and any(
+                is_formula_classified_bbox_block(bbox_index["blocks"][position])
+                for position in bbox_index["paren_eq_to_blocks"].get(label, [])
+            )
+        )
+        corroborated = bool(context.equation_statement_registry.get(label)) or bool(
+            bbox_index
+            and (bbox_index["tag_to_blocks"].get(label) or formula_paren_corroboration)
+        )
+        if corroborated:
+            ref_copy["equation_reference"] = True
+            ref_copy["equation_labels"] = [label]
+
+    if ref_copy.get("equation_reference"):
         parsed_type = reference_identity.statement_type or normalize_type(
             ref_copy.get("_parsed_type")
         )
@@ -426,11 +1010,12 @@ def resolve_single_absolute_reference(
             bbox_global_fallback=bbox_global_fallback,
             bbox_anchor_topk=bbox_anchor_topk,
             allow_statement_links=not prefer_statement_target,
+            locate_geometry=link_equation_bboxes,
         )
 
-        combined = set(state.indices)
-        if not prefer_statement_target:
-            combined.update(linked_indices)
+        combined = (
+            set(state.indices) if prefer_statement_target else set(linked_indices)
+        )
         combined_indices = sorted(combined)
         state = _resolution_state_from_indices(
             indices=combined_indices,
@@ -438,7 +1023,6 @@ def resolve_single_absolute_reference(
             context=context,
             preferred_primary=state.primary_index,
             method=state.method,
-            confidence=state.confidence,
             candidate_resolutions=state.candidate_resolutions,
             sub_locator=state.sub_locator,
         )
@@ -454,7 +1038,6 @@ def resolve_single_absolute_reference(
                 primary_index=state.primary_index,
                 resolved_type=state.resolved_type,
                 method="equation_fallback_rejected_statement_preferred",
-                confidence="low",
                 candidate_resolutions=state.candidate_resolutions,
                 sub_locator=state.sub_locator,
             )

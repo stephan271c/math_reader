@@ -4,6 +4,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from .stats import ResolutionStats
+
 if TYPE_CHECKING:
     from .contracts import InternalReferenceResolverStatementPayload
 
@@ -47,6 +49,6 @@ class UnresolvedReferenceRecord:
 class ReferenceResolutionResult:
     """In-memory result returned by resolver entry points before summary rendering."""
 
-    stats: dict[str, Any]
+    stats: ResolutionStats
     unresolved: list[UnresolvedReferenceRecord]
     statements: list[InternalReferenceResolverStatementPayload]

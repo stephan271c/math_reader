@@ -13,6 +13,8 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_source_label_key,
     normalize_type,
 )
+from doc_processing.references.equation_locator import canonical_equation_label
+from doc_processing.references.equation_locator import parse_equation_locator
 from doc_processing.reconciliation.contracts import ReconciliationResult
 from doc_processing.tex_source.contracts import (
     TexExtractionResult,
@@ -36,6 +38,7 @@ TexEdgeDecisionKind = Literal[
     "ambiguous_locator_appended",
     "self_target",
     "non_statement_target",
+    "equation_target_retained",
     "source_absent",
     "target_absent",
     "orphaned",
@@ -108,6 +111,7 @@ class TexReferenceProjectionTotals:
     self_targets_dropped: int
     non_statement_targets_dropped: int
     missing_or_excluded_targets: int
+    equation_targets_retained: int = 0
 
     def __post_init__(self) -> None:
         for field_name, value in self.to_payload().items():
@@ -127,6 +131,7 @@ class TexReferenceProjectionTotals:
             "self_targets_dropped": self.self_targets_dropped,
             "non_statement_targets_dropped": self.non_statement_targets_dropped,
             "missing_or_excluded_targets": self.missing_or_excluded_targets,
+            "equation_targets_retained": self.equation_targets_retained,
         }
 
     @classmethod
@@ -153,6 +158,7 @@ class TexReferenceProjectionTotals:
             missing_or_excluded_targets=(
                 counts["source_absent"] + counts["target_absent"]
             ),
+            equation_targets_retained=counts["equation_target_retained"],
         )
 
 
@@ -196,6 +202,165 @@ def _require_index(
     if value < 0 or (upper_bound is not None and value >= upper_bound):
         raise ValueError(f"{field} is outside its valid range")
     return value
+
+
+def _tex_equation_target_payload(
+    *,
+    mention: TexReferenceMention,
+    target: Any,
+    owner_final_index: int | None,
+) -> dict[str, Any]:
+    return {
+        "mention_id": mention.mention_id,
+        "target_id": target.target_id,
+        "semantic_id": target.semantic_id,
+        "source_label": normalize_source_label_key(target.latex_label),
+        "display_label": canonical_equation_label(target.display_number),
+        "owner_statement_id": target.statement_id,
+        "owner_statement_index": owner_final_index,
+        "provenance": target.provenance or "tex_source",
+        "raw_tex": target.raw_tex,
+        "content_excerpt": target.content_excerpt,
+    }
+
+
+def _reference_equation_labels(
+    reference: Mapping[str, Any],
+    *,
+    corroborating_labels: set[str] | None = None,
+) -> set[str]:
+    labels: set[str] = set()
+    raw_labels = reference.get("equation_labels")
+    if isinstance(raw_labels, list):
+        for raw_label in raw_labels:
+            canonical = canonical_equation_label(raw_label)
+            if canonical:
+                labels.add(canonical)
+    raw = reference.get("raw")
+    locator = parse_equation_locator(
+        raw,
+        equation_typed=reference.get("equation_reference") is True,
+    )
+    if locator is not None:
+        labels.add(locator.canonical_label)
+    elif corroborating_labels:
+        # A bare parenthetical becomes eligible only because this exact TeX/AUX
+        # target independently corroborates its equation identity.
+        canonical = canonical_equation_label(raw)
+        if canonical in corroborating_labels:
+            labels.add(canonical)
+    return labels
+
+
+def project_reconciled_tex_equation_evidence(
+    statements: Sequence[dict[str, Any]],
+    *,
+    tex_result: TexExtractionResult,
+    reconciliation: ReconciliationResult,
+) -> tuple[TexEdgeDecision, ...]:
+    """Retain linked TeX equation identity/owner evidence before OCR resolution.
+
+    Equation targets are projected onto the matching equation reference for their
+    reconciled source statement. When extraction omitted the mention, a typed
+    equation reference is appended so an exact TeX target is never discarded.
+    This pass intentionally does not create theorem edges.
+    """
+
+    statement_index_by_id = {
+        statement.tex_id: index for index, statement in enumerate(tex_result.statements)
+    }
+    proof_decisions = {
+        decision.proof_id: decision for decision in reconciliation.proof_decisions
+    }
+    mapping = dict(reconciliation.tex_to_final_index)
+    target_by_id = {target.target_id: target for target in tex_result.reference_targets}
+    decisions: list[TexEdgeDecision] = []
+
+    for mention in sorted(tex_result.reference_mentions, key=_mention_order_key):
+        if mention.resolution_status != "linked" or not mention.target_ids:
+            continue
+        target = target_by_id[mention.target_ids[0]]
+        if target.target_kind != "equation":
+            continue
+
+        if mention.owner_kind == "statement":
+            source_tex_index = statement_index_by_id[mention.owner_id]
+        else:
+            proof = proof_decisions.get(mention.owner_id)
+            if proof is None or not proof.accepted or proof.owner_tex_index is None:
+                continue
+            source_tex_index = proof.owner_tex_index
+        source_final_index = mapping.get(source_tex_index)
+        if source_final_index is None or not 0 <= source_final_index < len(statements):
+            continue
+
+        owner_final_index: int | None = None
+        if target.statement_id is not None:
+            owner_tex_index = statement_index_by_id.get(target.statement_id)
+            if owner_tex_index is not None:
+                owner_final_index = mapping.get(owner_tex_index)
+
+        target_payload = _tex_equation_target_payload(
+            mention=mention,
+            target=target,
+            owner_final_index=owner_final_index,
+        )
+        target_label = target_payload["display_label"]
+        mention_labels = {
+            label
+            for raw_label in mention.equation_labels
+            if (label := canonical_equation_label(raw_label)) is not None
+        }
+        if isinstance(target_label, str):
+            mention_labels.add(target_label)
+
+        references = statements[source_final_index].get("references")
+        if not isinstance(references, list):
+            raise ValueError("reconciled statement references must be a list")
+        candidates = [
+            reference
+            for reference in references
+            if isinstance(reference, dict)
+            and mention_labels.intersection(
+                _reference_equation_labels(
+                    reference,
+                    corroborating_labels=mention_labels,
+                )
+            )
+        ]
+        if len(candidates) == 1:
+            reference = candidates[0]
+        else:
+            labels = sorted(mention_labels)
+            reference = {
+                "raw": mention.raw_tex,
+                "kind": "absolute",
+                "citation": None,
+                "target": labels[0] if labels else target.latex_label,
+                "equation_reference": True,
+                "equation_labels": labels,
+                "tex_mention_id": mention.mention_id,
+            }
+            references.append(reference)
+        reference["equation_reference"] = True
+        if mention_labels:
+            reference["equation_labels"] = sorted(
+                _reference_equation_labels(reference) | mention_labels
+            )
+        reference["_tex_equation_target"] = target_payload
+        decisions.append(
+            TexEdgeDecision(
+                mention_id=mention.mention_id,
+                owner_kind=mention.owner_kind,
+                decision="equation_target_retained",
+                source_tex_index=source_tex_index,
+                source_final_index=source_final_index,
+                target_final_index=owner_final_index,
+                target_kind="equation",
+                reason="typed TeX equation identity retained for equation resolver",
+            )
+        )
+    return tuple(decisions)
 
 
 def _authoritative_edge_locators(
@@ -355,6 +520,25 @@ def build_tex_edges(
             )
             continue
         target = target_by_id[mention.target_ids[0]]
+        if target.target_kind == "equation":
+            owner_final_index: int | None = None
+            if target.statement_id is not None:
+                owner_tex_index = statement_index_by_id.get(target.statement_id)
+                if owner_tex_index is not None:
+                    owner_final_index = mapping.get(owner_tex_index)
+            items.append(
+                TexEdgeDecision(
+                    mention_id=mention.mention_id,
+                    owner_kind=mention.owner_kind,
+                    decision="equation_target_retained",
+                    source_tex_index=source_tex_index,
+                    source_final_index=source_final_index,
+                    target_final_index=owner_final_index,
+                    target_kind="equation",
+                    reason="typed equation target is handled by equation resolution",
+                )
+            )
+            continue
         if target.target_kind != "statement":
             items.append(
                 TexEdgeDecision(
@@ -601,4 +785,5 @@ __all__ = [
     "merge_reference_graph_edges",
     "project_reconciled_tex_statement_reference_graph",
     "project_reconciled_tex_statement_reference_edges",
+    "project_reconciled_tex_equation_evidence",
 ]

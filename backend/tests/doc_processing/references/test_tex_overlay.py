@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 
 from app.statement_index.sanitization import AppResolvedStatements
+from doc_processing.matching.content import ContentMatchScores
 from doc_processing.references import tex_overlay
 from doc_processing.references import resolved_graph
 from doc_processing.reconciliation.contracts import (
@@ -13,6 +14,7 @@ from doc_processing.reconciliation.contracts import (
     ProofDecisionKind,
     ReconciliationResult,
     StatementDecision,
+    StatementFidelityDecision,
 )
 from doc_processing.references.identity import AbsoluteReferenceIdentity
 from doc_processing.references.resolver import resolve_reference_graph
@@ -20,6 +22,7 @@ from doc_processing.references.tex_overlay import (
     TexReferenceEdge,
     build_tex_edges,
     merge_reference_edges,
+    project_reconciled_tex_equation_evidence,
     project_reconciled_tex_statement_reference_graph,
     project_reconciled_tex_statement_reference_edges,
 )
@@ -166,10 +169,28 @@ def _reconciliation(
         )
         for index, statement in enumerate(tex_result.statements)
     )
+    fidelity_decisions = tuple(
+        StatementFidelityDecision(
+            tex_index=index,
+            tex_id=statement.tex_id,
+            llm_index=selected_mapping[index],
+            final_index=selected_mapping[index],
+            outcome="equivalent",
+            action="keep_llm",
+            final_text_origin="llm",
+            reason_codes=("fixture",),
+            tex_llm_scores=ContentMatchScores(2, 1, 1, 1),
+            tex_source_tree_hash=tex_result.source_tree_hash or "fixture-hash",
+        )
+        for index, statement in enumerate(tex_result.statements)
+        if index in selected_mapping
+    )
     return ReconciliationResult(
         statements=final,  # type: ignore[arg-type]
+        statement_text_origins=("llm",) * len(final),
         tex_to_final_index=tuple(sorted(selected_mapping.items())),
         statement_decisions=decisions,
+        fidelity_decisions=fidelity_decisions,
         proof_decisions=proof_decisions,
     )
 
@@ -1055,7 +1076,6 @@ def test_citations_are_preserved_and_do_not_create_reverse_edges() -> None:
 @pytest.mark.parametrize(
     "kind",
     [
-        "equation",
         "bibliography",
         "label",
         "non_math",
@@ -1073,6 +1093,94 @@ def test_non_statement_targets_do_not_enter_theorem_graph(
 
     assert result.decisions[0].decision == "non_statement_target"
     assert result.statements[1]["references"] == []
+
+
+def test_statement_owned_equation_target_is_retained_and_wins_semantically() -> None:
+    target = replace(
+        _target(0, "equation"),
+        latex_label="eq:inside",
+        display_number="4",
+        statement_id="tex-0",
+    )
+    mention = replace(
+        _mention(source=1, target=target),
+        command="eqref",
+        equation_labels=("4",),
+    )
+    tex_result = _tex_result(mention, targets=(target,))
+    statements = [
+        _final_statement(0, references=[]),
+        _final_statement(
+            1,
+            references=[
+                {
+                    "raw": "(4)",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": None,
+                }
+            ],
+        ),
+        _final_statement(2, references=[]),
+    ]
+
+    decisions = project_reconciled_tex_equation_evidence(
+        statements,  # type: ignore[arg-type]
+        tex_result=tex_result,
+        reconciliation=_reconciliation(tex_result),
+    )
+    resolved = resolve_reference_graph(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=5,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=2,
+    ).graph.publish()
+
+    reference = resolved[1]["references"][0]
+    assert len(resolved[1]["references"]) == 1
+    assert decisions[0].decision == "equation_target_retained"
+    assert reference["resolved_index"] == 0
+    assert (
+        reference["equation_link"]["semantic_resolution"]["method"]
+        == "tex_aux_equation_owner"
+    )
+
+
+def test_ownerless_tex_equation_target_survives_without_theorem_edge() -> None:
+    target = replace(
+        _target(0, "equation"),
+        latex_label="eq:standalone",
+        display_number="4",
+        statement_id=None,
+    )
+    mention = replace(
+        _mention(source=1, target=target),
+        command="eqref",
+        equation_labels=("4",),
+    )
+    tex_result = _tex_result(mention, targets=(target,))
+    statements = [_final_statement(index) for index in range(3)]
+
+    project_reconciled_tex_equation_evidence(
+        statements,  # type: ignore[arg-type]
+        tex_result=tex_result,
+        reconciliation=_reconciliation(tex_result),
+    )
+    resolved = resolve_reference_graph(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=5,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=2,
+    ).graph.publish()
+
+    reference = resolved[1]["references"][0]
+    assert reference["equation_link"]["status"] == "linked_equation"
+    assert reference["resolved_index"] is None
+    assert resolved[0]["used_by"] == []
 
 
 @pytest.mark.parametrize(

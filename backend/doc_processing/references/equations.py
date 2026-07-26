@@ -9,27 +9,29 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from doc_processing.latex_utils.references.normalization import (
-    normalize_label_canonical as normalize_label,
-)
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 from doc_processing.layout.bbox_index import (
     DocumentBboxIndex,
     IndexedOcrBlock,
     build_document_statement_bbox_index,
-    is_equation_like_bbox_block,
+    is_formula_classified_bbox_block,
     parse_external_ocr_blocks_payload,
 )
+from doc_processing.layout.geometry import bbox_to_rect, scale_ocr_1000_bbox_to_page
 from doc_processing.matching.scoring import score_statements
 from doc_processing.references.equation_link import (
-    EquationLabelMatch,
+    EquationGeometryResolution,
     EquationLink,
+    EquationSemanticResolution,
     equation_bbox_ref_identity_key,
 )
+from doc_processing.references.equation_locator import parse_equation_locator
 
 if TYPE_CHECKING:
     from .context import ResolutionContext
@@ -190,6 +192,8 @@ def _build_anchor_candidates(
             -item["match_score"]["composite"],
             -item["match_score"]["token_set_ratio"],
             -item["match_score"]["partial_ratio"],
+            -item["match_score"]["token_precision"],
+            abs(item["match_score"]["len_ratio"] - 1.0),
             item["start_global_block_index"],
         )
     )
@@ -313,6 +317,8 @@ def _associate_bbox_to_statement(
     accepted: list[tuple[int, dict[str, float]]] = []
     for statement in statements:
         statement_index = statement["index"]
+        if statement_index == referring_statement_index:
+            continue
         target_norm = statement_norms.get(statement_index, "")
         if not target_norm:
             continue
@@ -349,6 +355,500 @@ def _dedupe_bbox_refs(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return deduped
 
 
+_PRECEDING_EQUATION_CUE = re.compile(
+    r"\b(?:previous|previously|preceding|above|earlier|prior|former)\b",
+    re.IGNORECASE,
+)
+_FOLLOWING_EQUATION_CUE = re.compile(
+    r"\b(?:following|below|next|subsequent|later|latter)\b",
+    re.IGNORECASE,
+)
+
+
+def _statement_coordinate(statement: Mapping[str, Any]) -> int | None:
+    value = statement.get("markdown_start_offset")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _select_owner_candidate(
+    candidates: Sequence[int],
+    *,
+    source_statement: InternalReferenceResolverStatementPayload,
+    context: ResolutionContext,
+    raw_reference: object,
+) -> tuple[int | None, list[dict[str, Any]], dict[str, Any], bool]:
+    unique = sorted(set(candidates))
+    if not unique:
+        return None, [], {}, False
+
+    source_index = source_statement["index"]
+    source_coordinate = _statement_coordinate(source_statement)
+    raw = raw_reference if isinstance(raw_reference, str) else ""
+    cue = (
+        "preceding"
+        if _PRECEDING_EQUATION_CUE.search(raw)
+        else "following"
+        if _FOLLOWING_EQUATION_CUE.search(raw)
+        else None
+    )
+
+    def _facts(index: int) -> dict[str, Any]:
+        statement = context.statement_by_index.get(index, {})
+        coordinate = _statement_coordinate(statement)
+        return {
+            "owner_statement_index": index,
+            "direction": (
+                "preceding"
+                if index < source_index
+                else "following"
+                if index > source_index
+                else "same_statement"
+            ),
+            "markdown_offset_distance": (
+                abs(coordinate - source_coordinate)
+                if coordinate is not None and source_coordinate is not None
+                else None
+            ),
+            "statement_index_distance": abs(index - source_index),
+        }
+
+    facts = [_facts(index) for index in unique]
+
+    def _rank(item: dict[str, Any]) -> tuple[int, int, int, int, int]:
+        index = int(item["owner_statement_index"])
+        direction = item["direction"]
+        cue_penalty = 0 if cue is None or direction == cue else 1
+        preceding_penalty = 0 if index <= source_index else 1
+        offset_distance = item["markdown_offset_distance"]
+        return (
+            cue_penalty,
+            preceding_penalty,
+            offset_distance if isinstance(offset_distance, int) else 10**12,
+            int(item["statement_index_distance"]),
+            index,
+        )
+
+    facts.sort(key=_rank)
+    chosen = int(facts[0]["owner_statement_index"])
+    locality = {
+        "direction_cue": cue,
+        "source_statement_index": source_index,
+        "source_markdown_offset": source_coordinate,
+        "selected_owner_statement_index": chosen,
+    }
+    return chosen, facts[1:], locality, len(facts) > 1
+
+
+def _statement_pages(statement: Mapping[str, Any]) -> set[int]:
+    pages: set[int] = set()
+    for field_name in (
+        "pdf_regions",
+        "line_regions",
+        "proof_pdf_regions",
+        "proof_line_regions",
+    ):
+        regions = statement.get(field_name)
+        if not isinstance(regions, list):
+            continue
+        for region in regions:
+            if not isinstance(region, Mapping):
+                continue
+            page = region.get("page_index")
+            if isinstance(page, int) and not isinstance(page, bool):
+                pages.add(page)
+    return pages
+
+
+def _statement_owner_regions(statement: Mapping[str, Any]) -> list[dict[str, Any]]:
+    regions: list[dict[str, Any]] = []
+    for field_name in (
+        "pdf_regions",
+        "line_regions",
+        "proof_pdf_regions",
+        "proof_line_regions",
+    ):
+        value = statement.get(field_name)
+        if not isinstance(value, list):
+            continue
+        for raw_region in value:
+            if isinstance(raw_region, Mapping):
+                region = dict(raw_region)
+                region["region_role"] = field_name
+                regions.append(region)
+    return regions
+
+
+def _trusted_statement_block_positions(
+    statement: Mapping[str, Any], context: ResolutionContext
+) -> set[int]:
+    positions: set[int] = set()
+    bbox_index = context.bbox_index
+    if bbox_index is None:
+        return positions
+    blocks = bbox_index["blocks"]
+    for field_name in (
+        "pdf_regions",
+        "line_regions",
+        "proof_pdf_regions",
+        "proof_line_regions",
+    ):
+        regions = statement.get(field_name)
+        if not isinstance(regions, list):
+            continue
+        for region in regions:
+            if not isinstance(region, Mapping):
+                continue
+            global_index = region.get("global_block_index")
+            if (
+                isinstance(global_index, int)
+                and not isinstance(global_index, bool)
+                and 0 <= global_index < len(blocks)
+            ):
+                positions.add(global_index)
+                continue
+            page = region.get("page_index")
+            block_index = region.get("block_index")
+            if not isinstance(page, int) or isinstance(page, bool):
+                continue
+            if not isinstance(block_index, int) or isinstance(block_index, bool):
+                block_index = None
+            if block_index is not None:
+                positions.update(
+                    block["global_block_index"]
+                    for block in blocks
+                    if block["page_index"] == page
+                    and block["block_index"] == block_index
+                )
+
+            bbox = region.get("bbox_2d")
+            page_meta = context.bbox_page_meta.get(page)
+            if not isinstance(bbox, list) or page_meta is None:
+                continue
+            page_width = page_meta.get("width")
+            page_height = page_meta.get("height")
+            if not page_width or not page_height:
+                continue
+            try:
+                region_rect = bbox_to_rect(
+                    bbox,
+                    page_width=page_width,
+                    page_height=page_height,
+                )
+            except ValueError:
+                continue
+            for block in blocks:
+                if block["page_index"] != page:
+                    continue
+                block_rect = scale_ocr_1000_bbox_to_page(
+                    block["bbox_2d"],
+                    page_width=page_width,
+                    page_height=page_height,
+                )
+                if block_rect is None:
+                    continue
+                overlap_width = min(region_rect.x1, block_rect.x1) - max(
+                    region_rect.x0, block_rect.x0
+                )
+                overlap_height = min(region_rect.y1, block_rect.y1) - max(
+                    region_rect.y0, block_rect.y0
+                )
+                if overlap_width > 0 and overlap_height > 0:
+                    positions.add(block["global_block_index"])
+    return positions
+
+
+def _bbox_owner_candidates(
+    bbox_refs: Sequence[Mapping[str, Any]],
+    *,
+    context: ResolutionContext,
+) -> list[int]:
+    candidates: list[int] = []
+    for statement in context.statements:
+        regions = _trusted_statement_block_positions(statement, context)
+        if any(ref.get("global_block_index") in regions for ref in bbox_refs):
+            candidates.append(statement["index"])
+    return candidates
+
+
+def _bbox_refs_at_positions(
+    positions: Sequence[int],
+    *,
+    label: str,
+    bbox_index: DocumentBboxIndex,
+    anchor_global_index: int | None,
+) -> list[dict[str, Any]]:
+    refs: list[dict[str, Any]] = []
+    for position in positions:
+        block = bbox_index["blocks"][position]
+        refs.append(
+            _bbox_snapshot(
+                block,
+                matched_equation_label=label,
+                distance_to_anchor=(
+                    abs(position - anchor_global_index)
+                    if anchor_global_index is not None
+                    else None
+                ),
+            )
+        )
+    return refs
+
+
+def _geometry_for_known_owner(
+    label: str,
+    *,
+    owner_index: int,
+    context: ResolutionContext,
+    excluded_positions: set[int],
+    owner_anchor_index: int | None,
+    near_window: int,
+    equation_body: str | None = None,
+) -> tuple[str, list[dict[str, Any]], int]:
+    bbox_index = context.bbox_index
+    if bbox_index is None:
+        return "owner_marker_omitted", [], 0
+    owner = context.statement_by_index.get(owner_index)
+    if owner is None:
+        return "owner_marker_omitted", [], 0
+    owner_pages = _statement_pages(owner)
+    trusted_owner_positions = _trusted_statement_block_positions(owner, context)
+    for source, lookup in (
+        ("owner_region_bbox_tag", bbox_index["tag_to_blocks"]),
+        ("owner_region_bbox_paren", bbox_index["paren_eq_to_blocks"]),
+    ):
+        all_positions = list(lookup.get(label, []))
+        positions = [
+            position
+            for position in all_positions
+            if position not in excluded_positions
+            and (
+                position in trusted_owner_positions
+                if trusted_owner_positions
+                else bbox_index["blocks"][position]["page_index"] in owner_pages
+                if owner_pages
+                else owner_anchor_index is not None
+                and abs(position - owner_anchor_index) <= near_window
+            )
+        ]
+        if positions:
+            occurrence_count = len(positions)
+            if source == "owner_region_bbox_paren":
+                formula_positions = [
+                    position
+                    for position in positions
+                    if is_formula_classified_bbox_block(bbox_index["blocks"][position])
+                ]
+                if formula_positions:
+                    positions = formula_positions
+                else:
+                    source = "owner_region_bbox_paren_text_mention"
+            positions.sort(
+                key=lambda position: (
+                    abs(position - owner_anchor_index)
+                    if owner_anchor_index is not None
+                    else 10**9,
+                    position,
+                )
+            )
+            return (
+                source,
+                _bbox_refs_at_positions(
+                    positions[:1],
+                    label=label,
+                    bbox_index=bbox_index,
+                    anchor_global_index=owner_anchor_index,
+                ),
+                occurrence_count,
+            )
+    body_norm = normalize_statement_text(equation_body or "")
+    if body_norm:
+        scoped_positions = (
+            sorted(trusted_owner_positions)
+            if trusted_owner_positions
+            else [
+                block["global_block_index"]
+                for block in bbox_index["blocks"]
+                if block["global_block_index"] not in excluded_positions
+                and block["label"] == "formula"
+                and (
+                    block["page_index"] in owner_pages
+                    if owner_pages
+                    else owner_anchor_index is not None
+                    and abs(block["global_block_index"] - owner_anchor_index)
+                    <= near_window
+                )
+            ]
+        )
+        body_matches: list[tuple[tuple[int, ...], dict[str, float]]] = []
+        scoped_set = set(scoped_positions) - excluded_positions
+        for page_positions in bbox_index["page_to_blocks"].values():
+            for start in range(len(page_positions)):
+                for length in (1, 2, 3):
+                    positions = tuple(page_positions[start : start + length])
+                    if len(positions) != length or not set(positions) <= scoped_set:
+                        continue
+                    blocks = [bbox_index["blocks"][position] for position in positions]
+                    if any(block["label"] != "formula" for block in blocks):
+                        continue
+                    candidate_norm = normalize_statement_text(
+                        "\n".join(block["content"] for block in blocks)
+                    )
+                    scores = score_statements(body_norm, candidate_norm)
+                    if body_norm == candidate_norm or (
+                        scores.token_set_ratio >= 88.0 and scores.partial_ratio >= 92.0
+                    ):
+                        body_matches.append((positions, scores.as_dict(precision=4)))
+        if body_matches:
+            body_matches.sort(
+                key=lambda item: (
+                    -item[1]["token_set_ratio"],
+                    -item[1]["partial_ratio"],
+                    abs(item[1]["len_ratio"] - 1.0),
+                    len(item[0]),
+                    item[0],
+                )
+            )
+            matched_positions, match_score = body_matches[0]
+            return (
+                "owner_region_equation_body",
+                [
+                    _bbox_snapshot(
+                        bbox_index["blocks"][position],
+                        matched_equation_label=label,
+                        distance_to_anchor=(
+                            abs(position - owner_anchor_index)
+                            if owner_anchor_index is not None
+                            else None
+                        ),
+                        match_score=match_score,
+                    )
+                    for position in matched_positions
+                ],
+                len(body_matches),
+            )
+    return "owner_marker_omitted", [], 0
+
+
+def _structural_bbox_fallback(
+    label: str,
+    *,
+    context: ResolutionContext,
+    source_anchor_indices: Sequence[int],
+    excluded_positions: set[int],
+    global_fallback: bool,
+    near_window: int,
+) -> tuple[str, list[dict[str, Any]], int, bool]:
+    bbox_index = context.bbox_index
+    if bbox_index is None:
+        return "unmatched", [], 0, False
+    primary_anchor = source_anchor_indices[0] if source_anchor_indices else None
+
+    for kind, lookup in (
+        ("tag", bbox_index["tag_to_blocks"]),
+        ("paren", bbox_index["paren_eq_to_blocks"]),
+    ):
+        positions = [
+            position
+            for position in lookup.get(label, [])
+            if position not in excluded_positions
+            and any(
+                abs(position - anchor) <= near_window
+                for anchor in source_anchor_indices
+            )
+        ]
+        if positions:
+            occurrence_count = len(positions)
+            if kind == "paren":
+                formula_positions = [
+                    position
+                    for position in positions
+                    if is_formula_classified_bbox_block(bbox_index["blocks"][position])
+                ]
+                if formula_positions:
+                    positions = formula_positions
+                else:
+                    kind = "paren_text_mention"
+            preceding = (
+                [position for position in positions if position <= primary_anchor]
+                if primary_anchor is not None
+                else []
+            )
+            selected = max(preceding) if preceding else min(positions)
+            direction = "preceding" if preceding else "following"
+            source = f"near_bbox_{kind}_{direction}"
+            return (
+                source,
+                _bbox_refs_at_positions(
+                    [selected],
+                    label=label,
+                    bbox_index=bbox_index,
+                    anchor_global_index=primary_anchor,
+                ),
+                occurrence_count,
+                False,
+            )
+    if not global_fallback:
+        return "unmatched", [], 0, False
+
+    for kind, lookup in (
+        ("tag", bbox_index["tag_to_blocks"]),
+        ("paren", bbox_index["paren_eq_to_blocks"]),
+    ):
+        positions = [
+            position
+            for position in lookup.get(label, [])
+            if position not in excluded_positions
+        ]
+        if not positions:
+            continue
+        occurrence_count = len(positions)
+        if kind == "paren":
+            formula_positions = [
+                position
+                for position in positions
+                if is_formula_classified_bbox_block(bbox_index["blocks"][position])
+            ]
+            if formula_positions:
+                positions = formula_positions
+            else:
+                kind = "paren_text_mention"
+        if len(positions) == 1:
+            source = f"global_unique_bbox_{kind}"
+            selected = positions[0]
+        else:
+            preceding = (
+                [position for position in positions if position <= primary_anchor]
+                if primary_anchor is not None
+                else []
+            )
+            if preceding:
+                selected = max(preceding)
+                source = f"global_preceding_bbox_{kind}"
+            else:
+                selected = min(
+                    positions,
+                    key=lambda position: (
+                        abs(position - primary_anchor)
+                        if primary_anchor is not None
+                        else 10**9,
+                        position,
+                    ),
+                )
+                source = f"global_block_distance_bbox_{kind}"
+        return (
+            source,
+            _bbox_refs_at_positions(
+                [selected],
+                label=label,
+                bbox_index=bbox_index,
+                anchor_global_index=primary_anchor,
+            ),
+            occurrence_count,
+            True,
+        )
+    return "unmatched", [], 0, False
+
+
 def _link_equation_reference(
     ref_copy: dict[str, Any],
     *,
@@ -359,34 +859,75 @@ def _link_equation_reference(
     bbox_global_fallback: bool,
     bbox_anchor_topk: int,
     allow_statement_links: bool,
+    locate_geometry: bool = True,
 ) -> list[int]:
-    """Attach equation-link payload and return statement indices, if any."""
+    """Resolve semantic ownership first, then independently locate geometry."""
     stats.record_equation_reference()
 
     raw_labels = ref_copy.get("equation_labels")
     normalized_labels: list[str] = []
     seen_labels: set[str] = set()
+    raw_mention_locator = parse_equation_locator(
+        ref_copy.get("group_member_raw") or ref_copy.get("raw"),
+        equation_typed=True,
+    )
     if isinstance(raw_labels, list):
-        for label in raw_labels:
-            normalized = normalize_label(label)
-            if normalized and normalized not in seen_labels:
-                seen_labels.add(normalized)
-                normalized_labels.append(normalized)
+        for raw_label in raw_labels:
+            locator = parse_equation_locator(raw_label, equation_typed=True)
+            if locator is None or locator.canonical_label in seen_labels:
+                continue
+            if (
+                raw_mention_locator is not None
+                and raw_mention_locator.canonical_label == locator.canonical_label
+            ):
+                locator = raw_mention_locator
+            seen_labels.add(locator.canonical_label)
+            normalized_labels.append(locator.canonical_label)
+            stats.record_equation_locator(locator.surface_kind)
 
-    search_mode = "near_then_global" if bbox_global_fallback else "near_only"
+    tex_target = ref_copy.pop("_tex_equation_target", None)
+    tex_target_payload = dict(tex_target) if isinstance(tex_target, Mapping) else None
+    if tex_target_payload is not None:
+        display_label = tex_target_payload.get("display_label")
+        locator = parse_equation_locator(display_label, equation_typed=True)
+        if locator is not None and locator.canonical_label not in seen_labels:
+            seen_labels.add(locator.canonical_label)
+            normalized_labels.append(locator.canonical_label)
+            stats.record_equation_locator(locator.surface_kind)
 
-    if not normalized_labels:
+    search_mode = (
+        "semantic_only"
+        if not locate_geometry
+        else "owner_region_then_structural_global"
+        if bbox_global_fallback
+        else "owner_region_then_near"
+    )
+
+    if not normalized_labels and tex_target_payload is None:
         stats.record_equation_reference_unresolved()
+        semantic = EquationSemanticResolution(
+            status="unresolved",
+            method="locator_unavailable",
+        )
+        geometry = EquationGeometryResolution(exactness="none", method="not_searched")
+        stats.record_equation_semantic(semantic.method, status=semantic.status)
+        stats.record_equation_geometry(
+            method=geometry.method,
+            exactness=geometry.exactness,
+            status=geometry.status,
+        )
         ref_copy["equation_link"] = EquationLink.unresolved(
             equation_labels=normalized_labels,
             search_mode=search_mode,
-        ).to_payload()
+            semantic_resolution=semantic,
+            geometry_resolution=geometry,
+        ).to_compatibility_payload()
         return []
 
     stats.record_equation_labels(len(normalized_labels))
 
     statement_index = statement["index"]
-    document_bbox_index = context.bbox_index
+    document_bbox_index = context.bbox_index if locate_geometry else None
     anchors: list[dict[str, Any]] = []
     if document_bbox_index is not None:
         if statement_index not in context.anchor_cache:
@@ -397,11 +938,21 @@ def _link_equation_reference(
             )
         anchors = context.anchor_cache.get(statement_index, [])
 
-    primary_anchor_index = anchors[0]["anchor_global_block_index"] if anchors else None
+    source_anchor_indices = [
+        int(anchor["anchor_global_block_index"])
+        for anchor in anchors
+        if isinstance(anchor.get("anchor_global_block_index"), int)
+    ]
     excluded_positions: set[int] = set()
+    if document_bbox_index is not None:
+        excluded_positions.update(
+            _trusted_statement_block_positions(statement, context)
+        )
     if document_bbox_index is not None and anchors:
         max_index = len(document_bbox_index["blocks"]) - 1
-        for anchor in anchors:
+        # Only the best prose span is source evidence. Lower-ranked anchors still
+        # inform locality, but excluding all of them can erase a real target.
+        for anchor in anchors[:1]:
             start = int(
                 anchor.get(
                     "start_global_block_index",
@@ -412,43 +963,166 @@ def _link_equation_reference(
             if start < 0:
                 continue
             for pos in range(max(0, start), min(max_index, end) + 1):
-                block = document_bbox_index["blocks"][pos]
-                if not is_equation_like_bbox_block(block):
-                    excluded_positions.add(pos)
-            if start - 1 >= 0:
-                prev_block = document_bbox_index["blocks"][start - 1]
-                if not is_equation_like_bbox_block(prev_block):
-                    excluded_positions.add(start - 1)
-            if end + 1 <= max_index:
-                next_block = document_bbox_index["blocks"][end + 1]
-                if not is_equation_like_bbox_block(next_block):
-                    excluded_positions.add(end + 1)
+                excluded_positions.add(pos)
 
-    linked_statement_indices: set[int] = set()
+    semantic: EquationSemanticResolution
+    owner_index: int | None = None
+    target_identity: dict[str, Any] | None = None
+    if tex_target_payload is not None:
+        raw_owner = tex_target_payload.get("owner_statement_index")
+        if (
+            isinstance(raw_owner, int)
+            and not isinstance(raw_owner, bool)
+            and raw_owner in context.statement_by_index
+            and allow_statement_links
+        ):
+            owner_index = raw_owner
+            method = "tex_aux_equation_owner"
+            status = "resolved_owner"
+        else:
+            method = "tex_aux_equation_target"
+            status = "resolved_target"
+        target_identity = {
+            key: tex_target_payload.get(key)
+            for key in (
+                "target_id",
+                "semantic_id",
+                "source_label",
+                "display_label",
+                "provenance",
+                "raw_tex",
+                "content_excerpt",
+            )
+            if tex_target_payload.get(key) is not None
+        }
+        semantic = EquationSemanticResolution(
+            status=status,
+            method=method,
+            owner_statement_index=owner_index,
+            owner_statement_id=(
+                str(tex_target_payload["owner_statement_id"])
+                if tex_target_payload.get("owner_statement_id") is not None
+                else None
+            ),
+            target_identity=target_identity,
+        )
+    else:
+        registry_candidates = [
+            index
+            for label in normalized_labels
+            for index in context.equation_statement_registry.get(label, [])
+        ]
+        if registry_candidates and allow_statement_links:
+            owner_index, alternatives, _locality, _locality_selected = (
+                _select_owner_candidate(
+                    registry_candidates,
+                    source_statement=statement,
+                    context=context,
+                    raw_reference=ref_copy.get("raw"),
+                )
+            )
+            semantic = EquationSemanticResolution(
+                status="resolved_owner",
+                method="exact_statement_equation_registry",
+                owner_statement_index=owner_index,
+                alternatives=tuple(alternatives),
+            )
+        else:
+            semantic = EquationSemanticResolution(
+                status="unresolved",
+                method="semantic_owner_not_found",
+            )
+
     linked_bbox_refs: list[dict[str, Any]] = []
-    equation_bbox_matches: list[EquationLabelMatch] = []
+    geometry_source = "unmatched"
+    geometry_occurrence_count = 0
+    geometry_global_fallback = False
 
     for label in normalized_labels:
         bbox_refs: list[dict[str, Any]] = []
         source = "unmatched"
-        if document_bbox_index is not None:
-            source, bbox_refs = _match_equation_label_to_bboxes(
+        occurrence_count = 0
+        used_global = False
+        if document_bbox_index is not None and owner_index is not None:
+            owner_anchor_index: int | None = None
+            owner_statement = context.statement_by_index.get(owner_index)
+            if owner_statement is not None and owner_index not in context.anchor_cache:
+                context.anchor_cache[owner_index] = _build_anchor_candidates(
+                    owner_statement.get("statement", ""),
+                    document_bbox_index,
+                    topk=bbox_anchor_topk,
+                )
+            owner_anchors = context.anchor_cache.get(owner_index, [])
+            if owner_anchors:
+                raw_anchor = owner_anchors[0].get("anchor_global_block_index")
+                if isinstance(raw_anchor, int):
+                    owner_anchor_index = raw_anchor
+            source, bbox_refs, occurrence_count = _geometry_for_known_owner(
                 label,
-                document_bbox_index,
-                anchor_global_index=primary_anchor_index,
-                near_window=bbox_near_window,
-                global_fallback=bbox_global_fallback,
+                owner_index=owner_index,
+                context=context,
                 excluded_positions=excluded_positions,
+                owner_anchor_index=owner_anchor_index,
+                near_window=bbox_near_window,
+                equation_body=(
+                    str(target_identity.get("content_excerpt") or "")
+                    if target_identity is not None
+                    else None
+                ),
+            )
+        elif document_bbox_index is not None:
+            source, bbox_refs, occurrence_count, used_global = (
+                _structural_bbox_fallback(
+                    label,
+                    context=context,
+                    source_anchor_indices=source_anchor_indices,
+                    excluded_positions=excluded_positions,
+                    global_fallback=bbox_global_fallback,
+                    near_window=bbox_near_window,
+                )
             )
 
-        label_statement_indices: set[int] = set()
         if bbox_refs:
             if source.startswith("near_bbox"):
                 stats.record_equation_label_near_bbox()
-            elif source.startswith("global_bbox"):
+            elif source.startswith("global_"):
                 stats.record_equation_label_global_bbox()
 
-            if allow_statement_links and document_bbox_index is not None:
+            if (
+                owner_index is None
+                and allow_statement_links
+                and document_bbox_index is not None
+                and "paren_text_mention" not in source
+            ):
+                region_candidates = _bbox_owner_candidates(
+                    bbox_refs,
+                    context=context,
+                )
+                if region_candidates:
+                    owner_index, alternatives, _locality, _locality_selected = (
+                        _select_owner_candidate(
+                            region_candidates,
+                            source_statement=statement,
+                            context=context,
+                            raw_reference=ref_copy.get("raw"),
+                        )
+                    )
+                    semantic = EquationSemanticResolution(
+                        status="resolved_owner",
+                        method=(
+                            "ocr_tag_owner_region"
+                            if "tag" in source
+                            else "ocr_formula_label_owner_region"
+                        ),
+                        owner_statement_index=owner_index,
+                        alternatives=tuple(alternatives),
+                    )
+
+            if (
+                owner_index is None
+                and allow_statement_links
+                and document_bbox_index is not None
+            ):
                 association_candidates: list[tuple[int, dict[str, float]]] = []
                 for bbox_ref in bbox_refs:
                     match_idx, match_score = _associate_bbox_to_statement(
@@ -470,57 +1144,124 @@ def _link_equation_reference(
                             item[0],
                         )
                     )
-                    label_statement_indices.add(association_candidates[0][0])
+                    semantic = EquationSemanticResolution(
+                        status="ambiguous",
+                        method=(
+                            "global_fuzzy_ocr_context_owner_suggestion"
+                            if used_global
+                            else "fuzzy_ocr_context_owner_suggestion"
+                        ),
+                        alternatives=tuple(
+                            {
+                                "owner_statement_index": candidate_index,
+                                "match_score": match_score,
+                            }
+                            for candidate_index, match_score in association_candidates
+                        ),
+                    )
 
-        else:
-            fallback_indices = list(context.equation_statement_registry.get(label, []))
-            if fallback_indices and allow_statement_links:
+        if semantic.method == "exact_statement_equation_registry":
+            stats.record_equation_label_statement_fallback()
+            if not bbox_refs:
                 source = "statement_equations_fallback"
-                stats.record_equation_label_statement_fallback()
-                label_statement_indices.update(fallback_indices)
 
         if source == "unmatched":
             stats.record_equation_label_unmatched()
 
-        equation_bbox_matches.append(
-            EquationLabelMatch(
-                equation_label=label,
-                source=source,
-                bbox_refs=bbox_refs,
-                statement_indices=sorted(label_statement_indices),
-            )
-        )
-
-        linked_statement_indices.update(label_statement_indices)
         linked_bbox_refs.extend(bbox_refs)
+        if bbox_refs and not linked_bbox_refs[: -len(bbox_refs)]:
+            geometry_source = source
+            geometry_occurrence_count = occurrence_count or len(bbox_refs)
+            geometry_global_fallback = used_global
 
-    sorted_statement_indices = sorted(linked_statement_indices)
+    if owner_index is not None and semantic.owner_statement_index != owner_index:
+        semantic = replace(
+            semantic,
+            owner_statement_index=owner_index,
+            status="resolved_owner",
+        )
+    stats.record_equation_semantic(
+        semantic.method,
+        status=semantic.status,
+        duplicate=bool(semantic.alternatives),
+    )
+
+    owner_regions = (
+        _statement_owner_regions(context.statement_by_index[owner_index])
+        if owner_index is not None and owner_index in context.statement_by_index
+        else []
+    )
+    deduped_bbox_refs = _dedupe_bbox_refs(linked_bbox_refs)
+    if deduped_bbox_refs:
+        text_mention_geometry = "paren_text_mention" in geometry_source
+        geometry = EquationGeometryResolution(
+            exactness=(
+                "inferred_bbox"
+                if geometry_source == "owner_region_equation_body"
+                or text_mention_geometry
+                else "exact_bbox"
+            ),
+            method=geometry_source,
+            bbox_refs=tuple(deduped_bbox_refs),
+            label_occurrence_count=geometry_occurrence_count,
+            status="suggested" if text_mention_geometry else None,
+        )
+    elif owner_index is not None and owner_regions:
+        geometry = EquationGeometryResolution(
+            exactness="owner_region",
+            method="owner_region_marker_omitted",
+            owner_regions=tuple(owner_regions),
+            marker_omitted=True,
+        )
+    else:
+        geometry = EquationGeometryResolution(
+            exactness="none",
+            method=(
+                "geometry_disabled" if not locate_geometry else "geometry_not_found"
+            ),
+            marker_omitted=owner_index is not None,
+        )
+    stats.record_equation_geometry(
+        method=geometry.method,
+        exactness=geometry.exactness,
+        status=geometry.status,
+        marker_omitted=geometry.marker_omitted,
+        global_fallback=geometry_global_fallback,
+    )
+
+    sorted_statement_indices = [owner_index] if owner_index is not None else []
     if sorted_statement_indices:
         equation_link = EquationLink.linked_statement(
             equation_labels=normalized_labels,
             search_mode=search_mode,
-            statement_anchor_bboxes=anchors,
-            equation_bbox_matches=equation_bbox_matches,
-            linked_statement_indices=sorted_statement_indices,
+            semantic_resolution=semantic,
+            geometry_resolution=geometry,
         )
         stats.record_equation_reference_linked_statement()
-    elif linked_bbox_refs:
+    elif semantic.status == "resolved_target":
+        equation_link = EquationLink.linked_equation(
+            equation_labels=normalized_labels,
+            search_mode=search_mode,
+            semantic_resolution=semantic,
+            geometry_resolution=geometry,
+        )
+        stats.record_equation_reference_linked_target_only()
+    elif deduped_bbox_refs and geometry.status == "resolved":
         equation_link = EquationLink.linked_bbox_only(
             equation_labels=normalized_labels,
             search_mode=search_mode,
-            statement_anchor_bboxes=anchors,
-            equation_bbox_matches=equation_bbox_matches,
-            linked_bbox_refs=_dedupe_bbox_refs(linked_bbox_refs),
+            semantic_resolution=semantic,
+            geometry_resolution=geometry,
         )
         stats.record_equation_reference_linked_bbox_only()
     else:
         equation_link = EquationLink.unresolved(
             equation_labels=normalized_labels,
             search_mode=search_mode,
-            statement_anchor_bboxes=anchors,
-            equation_bbox_matches=equation_bbox_matches,
+            semantic_resolution=semantic,
+            geometry_resolution=geometry,
         )
         stats.record_equation_reference_unresolved()
 
-    ref_copy["equation_link"] = equation_link.to_payload()
+    ref_copy["equation_link"] = equation_link.to_compatibility_payload()
     return sorted_statement_indices

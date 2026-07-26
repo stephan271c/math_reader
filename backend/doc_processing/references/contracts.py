@@ -9,7 +9,6 @@ Malformed reference identities fail loudly instead of being repaired.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from typing import Any, NotRequired, TypedDict, cast
 
 from doc_processing.latex_utils.references.normalization import (
@@ -21,6 +20,8 @@ from doc_processing.layout.region_payloads import (
     line_region_list_from_payload,
     pdf_region_list_from_payload,
 )
+
+from .identity import StructuredTargetIdentity
 
 
 class UsedByReferencePayload(TypedDict, total=False):
@@ -39,12 +40,6 @@ class UsedByStatementPayload(TypedDict):
 
 
 ResolverReferencePayload = dict[str, Any]
-
-
-@dataclass(frozen=True, slots=True)
-class ResolverSemanticLocatorComponents:
-    statement_type: str
-    locator: str
 
 
 RESOLVER_REFERENCE_KINDS = frozenset(
@@ -68,7 +63,11 @@ _RESOLVER_REFERENCE_OPTIONAL_STRING_FIELDS = frozenset(
         "resolved_system_number",
     }
 )
-_RESOLVER_REFERENCE_INT_FIELDS = frozenset({"resolved_index"})
+_RESOLVER_REFERENCE_INT_FIELDS = frozenset(
+    {
+        "resolved_index",
+    }
+)
 _RESOLVER_REFERENCE_INT_LIST_FIELDS = frozenset({"resolved_indices"})
 _RESOLVER_REFERENCE_STRING_LIST_FIELDS = frozenset(
     {"citation_items", "equation_labels"}
@@ -294,6 +293,10 @@ def _validate_resolver_reference_scalar_fields(
         value = reference[field_name]
         if value is not None and not _is_strict_int(value):
             raise ValueError(f"{context} field {field_name!r} must be integer|null")
+        if field_name.startswith("mention_") and isinstance(value, int) and value < 0:
+            raise ValueError(
+                f"{context} field {field_name!r} must be non-negative or null"
+            )
 
 
 def _validate_resolver_reference_list_fields(
@@ -336,23 +339,18 @@ def _has_resolver_reference_scalar_identity(reference: Mapping[str, Any]) -> boo
     return False
 
 
-def resolver_semantic_locator_components_from_payload(
+def has_complete_semantic_locator_payload(
     reference: Mapping[str, Any],
-) -> ResolverSemanticLocatorComponents | None:
-    """Return normalized semantic citation identity when the payload is complete."""
+) -> bool:
+    """Return whether a semantic reference contains a normalizable locator."""
     if reference.get("kind") != "semantic":
-        return None
+        return False
 
     statement_type = normalize_type(reference.get("citation_statement_type"))
     locator = normalize_reference_label(
         reference.get("citation_statement_number") or reference.get("citation_locator")
     )
-    if not statement_type or not locator:
-        return None
-    return ResolverSemanticLocatorComponents(
-        statement_type=statement_type,
-        locator=locator,
-    )
+    return bool(statement_type and locator)
 
 
 def _has_equation_reference_payload(reference: Mapping[str, Any]) -> bool:
@@ -370,7 +368,7 @@ def _has_meaningful_resolver_reference_field(reference: Mapping[str, Any]) -> bo
     if _has_resolver_reference_scalar_identity(reference):
         return True
 
-    if resolver_semantic_locator_components_from_payload(reference) is not None:
+    if has_complete_semantic_locator_payload(reference):
         return True
 
     if _has_equation_reference_payload(reference):
@@ -405,6 +403,7 @@ def _validate_resolver_reference_payload(
         value = reference["equation_reference"]
         if not isinstance(value, bool):
             raise ValueError(f"{context} field 'equation_reference' must be a boolean")
+    StructuredTargetIdentity.from_reference_payload(reference, context=context)
     if not _has_meaningful_resolver_reference_field(reference):
         raise ValueError(f"{context} must contain a supported reference identity field")
     return dict(reference)
@@ -537,11 +536,10 @@ __all__ = [
     "ReferenceResolverStatementPayload",
     "RESOLVER_STATEMENT_FIELDS",
     "ResolverReferencePayload",
-    "ResolverSemanticLocatorComponents",
     "UsedByReferencePayload",
     "UsedByStatementPayload",
     "build_internal_reference_resolver_statements",
     "build_reference_resolver_statements",
+    "has_complete_semantic_locator_payload",
     "required_resolver_reference_list",
-    "resolver_semantic_locator_components_from_payload",
 ]

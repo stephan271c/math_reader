@@ -118,6 +118,42 @@ def test_reference_resolution_state_detaches_nested_candidates_at_boundaries() -
     assert state.candidate_resolutions == ({"index": 2, "evidence": {"labels": ["2"]}},)
 
 
+def test_reference_resolution_state_hydrates_only_valid_versioned_diagnostics() -> None:
+    valid = {
+        "schema_version": "absolute-reference-resolution-v2",
+        "identity": {"namespace": "author_label"},
+        "mention_context": {"locality_basis": "offset"},
+        "guards": {"self_removed_indices": []},
+        "outcome": {"selected_index": 4, "reason": "duplicate_nearest_offset"},
+        "candidates": [
+            {
+                "index": 4,
+                "rank": 1,
+                "signed_distance": -5,
+                "rejection_reason": None,
+            }
+        ],
+    }
+    malformed = {
+        **valid,
+        "outcome": {"selected_index": 4, "reason": "contradictory_rank"},
+        "candidates": [{**valid["candidates"][0], "rank": 2}],
+    }
+    state = ReferenceResolutionState.from_payload(
+        {
+            "candidate_resolutions": [
+                {"schema_version": "absolute-reference-resolution-v999"},
+                malformed,
+                valid,
+            ]
+        }
+    )
+
+    assert state.indices == ()
+    assert state.primary_index is None
+    assert state.candidate_resolutions == (valid,)
+
+
 def test_reference_resolution_state_clears_absent_metadata_on_apply() -> None:
     ref = {
         "candidate_resolutions": [{"index": 99}],
