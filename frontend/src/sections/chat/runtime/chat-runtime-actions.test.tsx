@@ -409,7 +409,7 @@ test(
     const retainedForm = composer.closest("form");
     assert.ok(retainedForm);
     await panel.findByRole("group", {
-      name: "Pending selection: Retained no-op selection",
+      name: "Selection: Retained no-op selection",
     });
 
     fireEvent.click(
@@ -445,7 +445,7 @@ test(
     );
     assert.ok(
       panel.getByRole("group", {
-        name: "Pending selection: Retained no-op selection",
+        name: "Selection: Retained no-op selection",
       }),
     );
 
@@ -523,7 +523,7 @@ test(
     );
     assert.equal(
       panel.queryByRole("group", {
-        name: "Pending selection: Consumed failed selection",
+        name: "Selection: Consumed failed selection",
       }),
       null,
     );
@@ -565,7 +565,7 @@ test(
       "Ask about the open PDFs...",
     );
     await panel.findByRole("group", {
-      name: "Pending selection: Transferred selection",
+      name: "Selection: Transferred selection",
     });
     await userEvent.setup().type(input, "Send the selected context");
 
@@ -582,7 +582,7 @@ test(
     assert.equal(request.selections?.[0]?.text, "Transferred selection");
     assert.equal(
       panel.queryByRole("group", {
-        name: "Pending selection: Transferred selection",
+        name: "Selection: Transferred selection",
       }),
       null,
     );
@@ -639,24 +639,26 @@ test(
     });
     assert.ok(
       panel.getByRole("group", {
-        name: "Resolving selection: Selection added and resolved before admission",
+        name: "Selection: Selection added and resolved before admission",
       }),
     );
     await act(async () => {
       harness.completePendingSelection(addedSelectionId);
     });
     await panel.findByRole("group", {
-      name: "Pending selection: Selection added and resolved before admission",
+      name: "Selection: Selection added and resolved before admission",
     });
     const pendingSelection = panel.getByRole("group", {
-      name: "Pending selection: Selection removed before admission",
+      name: "Selection: Selection removed before admission",
     });
     fireEvent.click(
-      within(pendingSelection).getByRole("button", { name: "Clear" }),
+      within(pendingSelection).getByRole("button", {
+        name: "Clear selection",
+      }),
     );
     assert.equal(
       panel.queryByRole("group", {
-        name: "Pending selection: Selection removed before admission",
+        name: "Selection: Selection removed before admission",
       }),
       null,
     );
@@ -684,7 +686,7 @@ test(
     );
     assert.equal(
       panel.queryByRole("group", {
-        name: "Pending selection: Selection added and resolved before admission",
+        name: "Selection: Selection added and resolved before admission",
       }),
       null,
     );
@@ -730,7 +732,7 @@ test(
     assert.equal(harness.streamBodies.length, 0);
     assert.ok(
       panel.getByRole("group", {
-        name: "Pending selection: Whitespace selection",
+        name: "Selection: Whitespace selection",
       }),
     );
   },
@@ -818,7 +820,7 @@ test(
     assert.equal(harness.streamBodies.length, 0);
     assert.ok(
       panel.getByRole("group", {
-        name: "Pending selection: Unrelated pending selection",
+        name: "Selection: Unrelated pending selection",
       }),
     );
   },
@@ -850,7 +852,7 @@ test(
       "Ask about the open PDFs...",
     );
     await panel.findByRole("group", {
-      name: "Pending selection: Selection retained across initialization",
+      name: "Selection: Selection retained across initialization",
     });
     await userEvent.setup().type(input, "First initialization attempt");
 
@@ -881,7 +883,7 @@ test(
     );
     assert.ok(
       panel.getByRole("group", {
-        name: "Pending selection: Selection retained across initialization",
+        name: "Selection: Selection retained across initialization",
       }),
     );
 
@@ -919,7 +921,7 @@ test(
     );
     assert.equal(
       panel.queryByRole("group", {
-        name: "Pending selection: Selection retained across initialization",
+        name: "Selection: Selection retained across initialization",
       }),
       null,
     );

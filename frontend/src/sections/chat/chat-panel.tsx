@@ -19,10 +19,7 @@ import {
 } from "@/lib/workspace/visible-scope";
 import { ChatComposer } from "@/sections/chat/chat-composer";
 import { ChatHeader } from "@/sections/chat/chat-header";
-import {
-  MessageList,
-  ScrollToBottom,
-} from "@/sections/chat/messages/message-list";
+import { MessageList } from "@/sections/chat/messages/message-list";
 import { PendingSelectionCard } from "@/sections/chat/pending-selection-card";
 import { useAgentSettingsSnapshot } from "@/sections/chat/run/agent-settings";
 import { useWorkspaceCaptureRef } from "@/sections/chat/run/chat-surface-context";
@@ -277,8 +274,6 @@ export function ChatPanel() {
                 ))}
               </div>
             ) : null}
-
-            <ScrollToBottom className="absolute bottom-full mb-4 animate-in fade-in-0 zoom-in-95" />
 
             <ChatComposer
               hideToolCalls={hideToolCalls ?? false}

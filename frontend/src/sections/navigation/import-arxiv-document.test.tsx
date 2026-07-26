@@ -87,7 +87,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-test("dialog manages focus and exposes labels, help, examples, and attribution", async (t) => {
+test("dialog manages focus and shows only the concise description", async (t) => {
   const client = createQueryClient();
   t.after(() => client.clear());
   const user = userEvent.setup();
@@ -97,15 +97,14 @@ test("dialog manages focus and exposes labels, help, examples, and attribution",
   await user.click(trigger);
   const input = view.getByLabelText("arXiv ID or URL");
   await waitFor(() => assert.equal(document.activeElement, input));
-  assert.ok(input.getAttribute("aria-describedby"));
-  assert.ok(view.getByText("/abs/2012.40013"));
-  assert.ok(view.getByText("/pdf/2012.40013"));
-  assert.ok(view.getByText(/TeX source and AUX enrichment are best effort/));
-  assert.ok(
-    view.getByText(
-      "Thank you to arXiv for use of its open access interoperability.",
-    ),
+  assert.equal(input.getAttribute("aria-describedby"), null);
+  assert.ok(view.getByText("Enter an arXiv ID or URL"));
+  assert.equal(view.queryByText(/Supported examples include/), null);
+  assert.equal(
+    view.queryByText(/TeX source and AUX enrichment are best effort/),
+    null,
   );
+  assert.equal(view.queryByText(/Thank you to arXiv/), null);
 
   await user.keyboard("{Escape}");
   await waitFor(() => {
@@ -276,9 +275,6 @@ test("a successful PDF import tolerates source fallback and closes the dialog", 
   const user = userEvent.setup();
   const view = renderImport(client);
   await user.click(view.getByRole("button", { name: "Add from arXiv" }));
-  assert.ok(
-    view.getByText(/PDF extraction continues when either is unavailable/),
-  );
   await user.type(view.getByLabelText("arXiv ID or URL"), "2012.40013");
   await user.click(view.getByRole("button", { name: "Import paper" }));
 

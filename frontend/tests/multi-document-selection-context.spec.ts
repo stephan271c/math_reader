@@ -182,12 +182,12 @@ async function openOrActivateDocument(
 function pendingCard(page: Page, text: string): Locator {
   return page.getByRole("group", {
     exact: true,
-    name: `Pending selection: ${text}`,
+    name: `Selection: ${text}`,
   });
 }
 
 async function pendingCardTexts(page: Page): Promise<string[]> {
-  const cards = page.getByRole("group", { name: /^Pending selection: / });
+  const cards = page.getByRole("group", { name: /^Selection: / });
   return cards.evaluateAll((elements) =>
     elements.map((element) => element.textContent ?? ""),
   );
@@ -258,9 +258,7 @@ async function addSelection(
   await expect(addButton).toBeHidden();
   await expect(nativeHighlight).toBeHidden();
   await expect.poll(() => readPdfSelectionProbe(page)).toBeNull();
-  await expect(pendingCard(page, probe.text)).toContainText(
-    "Pending selection",
-  );
+  await expect(pendingCard(page, probe.text)).toContainText("Selection");
   return probe.text;
 }
 
@@ -381,7 +379,7 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
   await openOrActivateDocument(page, "Indexed Paper");
   await expect.poll(() => readTransientHighlightCount(page)).toBe(1);
   await pendingCard(page, alphaText)
-    .getByRole("button", { name: "Clear" })
+    .getByRole("button", { name: "Clear selection" })
     .click();
   await expect(pendingCard(page, alphaText)).toBeHidden();
   await expect(pendingCard(page, betaText)).toBeVisible();
@@ -456,7 +454,9 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
   await sentAlpha.click();
   await expect(sentAlpha).toHaveAttribute("aria-expanded", "false");
   await expect(sentBeta).toHaveAttribute("aria-expanded", "true");
-  await expect(page.getByRole("button", { name: "Clear" })).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Clear selection" }),
+  ).toHaveCount(0);
 
   const humanMessageId = startBody.message?.id;
   expect(humanMessageId).toEqual(expect.any(String));
@@ -492,9 +492,7 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
   await page.reload();
   await expect(sentAlpha).toBeVisible();
   await expect(sentBeta).toBeVisible();
-  await expect(
-    page.getByText("Pending selection", { exact: true }),
-  ).toHaveCount(0);
+  await expect(page.getByText("Selection", { exact: true })).toHaveCount(0);
   await expect(page.getByTestId("workspace-probe")).toHaveAttribute(
     "data-open-document-ids",
     `${DOC_INDEXED_ID},${DOC_SECOND_ID}`,
@@ -559,7 +557,7 @@ test("two locations in one PDF append highlights and clear independently", async
   }
 
   await pendingCard(page, firstText)
-    .getByRole("button", { name: "Clear" })
+    .getByRole("button", { name: "Clear selection" })
     .click();
   await expect(pendingCard(page, firstText)).toBeHidden();
   await expect(pendingCard(page, secondText)).toBeVisible();
@@ -612,7 +610,9 @@ test("two locations in one PDF append highlights and clear independently", async
     },
   ]);
   await expect(sentSelectionButton(page, "Indexed Paper")).toHaveCount(2);
-  await expect(page.getByRole("button", { name: "Clear" })).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Clear selection" }),
+  ).toHaveCount(0);
   await expect.poll(() => readTransientHighlightCount(page)).toBe(0);
 });
 

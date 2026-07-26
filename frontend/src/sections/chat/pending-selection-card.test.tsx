@@ -36,7 +36,7 @@ function entry(status: PendingSelectionEntry["status"]): PendingSelectionEntry {
   };
 }
 
-test("pending card exposes resolution state, provenance, and its own Clear action", async () => {
+test("selection card shows compact provenance and its own clear action", async () => {
   let clearCount = 0;
   const view = render(
     createElement(PendingSelectionCard, {
@@ -49,14 +49,21 @@ test("pending card exposes resolution state, provenance, and its own Clear actio
   );
   assert.ok(
     view.getByRole("group", {
-      name: "Resolving selection: Raw selected text",
+      name: "Selection: Raw selected text",
     }),
   );
-  assert.match(view.container.textContent ?? "", /Resolving selection/);
+  assert.match(view.container.textContent ?? "", /Selection/);
   assert.match(view.container.textContent ?? "", /Raw selected text/);
   assert.match(view.container.textContent ?? "", /Paper A\.pdf, page 2/);
+  assert.doesNotMatch(
+    view.container.textContent ?? "",
+    /This selection will be sent|Preparing context/,
+  );
+  assert.ok(view.container.querySelector(".line-clamp-2"));
 
-  await userEvent.setup().click(view.getByRole("button", { name: "Clear" }));
+  await userEvent
+    .setup()
+    .click(view.getByRole("button", { name: "Clear selection" }));
   assert.equal(clearCount, 1);
 
   view.rerender(
@@ -70,9 +77,9 @@ test("pending card exposes resolution state, provenance, and its own Clear actio
   );
   assert.ok(
     view.getByRole("group", {
-      name: "Pending selection: Resolved selected text",
+      name: "Selection: Resolved selected text",
     }),
   );
-  assert.match(view.container.textContent ?? "", /Pending selection/);
+  assert.doesNotMatch(view.container.textContent ?? "", /Pending selection/);
   assert.match(view.container.textContent ?? "", /Resolved selected text/);
 });

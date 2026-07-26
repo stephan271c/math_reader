@@ -38,13 +38,11 @@ export function ImportArxivDocument({
   const inputRef = useRef<HTMLInputElement>(null);
   const submissionInFlightRef = useRef(false);
   const inputId = useId();
-  const helpId = useId();
   const errorId = useId();
   const mutation = useImportArxivDocument(apiUrl);
   const errorMessage = mutation.error
     ? arxivImportErrorMessage(mutation.error)
     : null;
-  const describedBy = errorMessage ? `${helpId} ${errorId}` : helpId;
 
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
@@ -95,10 +93,7 @@ export function ImportArxivDocument({
       >
         <DialogHeader>
           <DialogTitle>Add a paper from arXiv</DialogTitle>
-          <DialogDescription>
-            Enter an arXiv ID or URL. The exact PDF is saved directly to this
-            project and follows the normal processing flow.
-          </DialogDescription>
+          <DialogDescription>Enter an arXiv ID or URL</DialogDescription>
         </DialogHeader>
 
         <form className="grid gap-4" onSubmit={handleSubmit}>
@@ -111,7 +106,7 @@ export function ImportArxivDocument({
               value={reference}
               required
               autoComplete="off"
-              aria-describedby={describedBy}
+              aria-describedby={errorMessage ? errorId : undefined}
               aria-invalid={errorMessage ? true : undefined}
               onChange={(event) => {
                 setReference(event.target.value);
@@ -119,23 +114,6 @@ export function ImportArxivDocument({
               }}
               placeholder="2012.40013 or https://arxiv.org/abs/2012.40013"
             />
-            <div
-              id={helpId}
-              className="space-y-2 text-xs text-muted-foreground"
-            >
-              <p>
-                Supported examples include <code>/abs/2012.40013</code> and{" "}
-                <code>/pdf/2012.40013</code>. Validation is performed by the
-                server.
-              </p>
-              <p>
-                TeX source and AUX enrichment are best effort. PDF extraction
-                continues when either is unavailable.
-              </p>
-              <p>
-                Thank you to arXiv for use of its open access interoperability.
-              </p>
-            </div>
             {errorMessage ? (
               <p id={errorId} role="alert" className="text-sm text-destructive">
                 {errorMessage}

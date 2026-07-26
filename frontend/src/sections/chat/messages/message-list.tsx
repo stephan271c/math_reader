@@ -7,7 +7,7 @@ import {
   useAui,
   useAuiState,
 } from "@assistant-ui/react";
-import { ArrowDown, Check, X } from "lucide-react";
+import { Check, X } from "lucide-react";
 import {
   createContext,
   use,
@@ -16,7 +16,6 @@ import {
   type SubmitEvent,
 } from "react";
 
-import { Button } from "@/components/ui/button";
 import type { DocumentRead } from "@/lib/api/backend";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import { useStatementCitationTargets } from "@/sections/chat/citations/statement-citation-targets";
@@ -99,18 +98,6 @@ export function MessageList(props: MessageListProps) {
         </ThreadPrimitive.Viewport>
       </ThreadPrimitive.Root>
     </MessageListContext.Provider>
-  );
-}
-
-export function ScrollToBottom(props: { className?: string }) {
-  return (
-    <ThreadPrimitive.ScrollToBottom
-      className={props.className}
-      render={<Button variant="outline" />}
-    >
-      <ArrowDown className="h-4 w-4" />
-      <span>Scroll to bottom</span>
-    </ThreadPrimitive.ScrollToBottom>
   );
 }
 
