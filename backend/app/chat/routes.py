@@ -26,7 +26,6 @@ from app.chat.runs.commands import (
     ChatEditCommand,
     ChatRegenerateCommand,
     ChatSubmitCommand,
-    ChatWorkspaceInput,
     ExplicitEditSelections,
     OmittedEditSelections,
 )
@@ -512,7 +511,9 @@ def _project_submit_stream_command(
         message=payload.message.text,
         message_id=payload.message.id,
         selections=tuple(payload.selections),
-        workspace_state=ChatWorkspaceInput.from_request(payload.workspace_state),
+        workspace_open_document_ids=tuple(payload.workspace_state.open_document_ids),
+        workspace_active_document_id=payload.workspace_state.active_document_id,
+        workspace_page_by_document_id=payload.workspace_state.page_by_document_id,
         agent_runtime_override=payload.agent_runtime_override,
     )
 
@@ -520,7 +521,9 @@ def _project_submit_stream_command(
 def _project_edit_stream_command(payload: ChatStreamSubmitRequest) -> ChatEditCommand:
     return ChatEditCommand(
         message=payload.message.text,
-        workspace_state=ChatWorkspaceInput.from_request(payload.workspace_state),
+        workspace_open_document_ids=tuple(payload.workspace_state.open_document_ids),
+        workspace_active_document_id=payload.workspace_state.active_document_id,
+        workspace_page_by_document_id=payload.workspace_state.page_by_document_id,
         selection_intent=(
             ExplicitEditSelections(payload.selections)
             if "selections" in payload.model_fields_set

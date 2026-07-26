@@ -831,6 +831,14 @@ def test_stream_projection_preserves_two_ordered_submit_and_edit_selections() ->
         "type": "edit",
         "targetMessageId": str(uuid4()),
     }
+    workspace_document_id = uuid4()
+    workspace_state = {
+        "openDocumentIds": [str(workspace_document_id)],
+        "activeDocumentId": str(workspace_document_id),
+        "pageByDocumentId": {str(workspace_document_id): 4},
+    }
+    submit_body["workspaceState"] = workspace_state
+    edit_body["workspaceState"] = workspace_state
 
     submit = ChatStreamRequest.model_validate(submit_body).root
     edit = ChatStreamRequest.model_validate(edit_body).root
@@ -854,6 +862,14 @@ def test_stream_projection_preserves_two_ordered_submit_and_edit_selections() ->
     assert submit_command.selections[0].source_offsets.start == 3
     assert submit_command.selections[1].pages[0].page_index == 5
     assert submit_command.selections[1].sentence_indices == [1, 3]
+    assert submit_command.workspace_open_document_ids == (workspace_document_id,)
+    assert submit_command.workspace_active_document_id == workspace_document_id
+    assert submit_command.workspace_page_by_document_id == {workspace_document_id: 4}
+    assert edit_command.workspace_open_document_ids == (workspace_document_id,)
+    submit.workspace_state.open_document_ids.clear()
+    submit.workspace_state.page_by_document_id.clear()
+    assert submit_command.workspace_open_document_ids == (workspace_document_id,)
+    assert submit_command.workspace_page_by_document_id == {workspace_document_id: 4}
 
 
 @pytest.mark.parametrize("required_field", ["message", "workspaceState"])

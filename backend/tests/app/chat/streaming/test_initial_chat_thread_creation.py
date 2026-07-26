@@ -20,8 +20,8 @@ from tests.app.chat_streaming_helpers import (
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
     chat_submit_command,
-    chat_workspace_input,
     selection_requests,
+    workspace_command_fields,
 )
 
 
@@ -245,7 +245,7 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
                 message="Explain this selection",
                 message_id=message_id,
                 selections=selection_requests(_selection_payload(document_id)),
-                workspace_state=chat_workspace_input(
+                **workspace_command_fields(
                     open_document_ids=(document_id,),
                     active_document_id=document_id,
                     page_by_document_id={document_id: 2},

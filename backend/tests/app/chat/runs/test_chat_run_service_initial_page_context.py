@@ -25,8 +25,8 @@ from doc_processing.selection.alignment import (
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
     chat_submit_command,
-    chat_workspace_input,
     checkpoint_history_dependency,
+    workspace_command_fields,
 )
 from tests.app.chat_run_service_helpers import (
     _page_alignment_json,
@@ -47,7 +47,7 @@ async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(
             thread_id=thread_id,
             payload=chat_submit_command(
                 message="Explain this page",
-                workspace_state=chat_workspace_input(
+                **workspace_command_fields(
                     open_document_ids=(document_id,),
                     active_document_id=document_id,
                     page_by_document_id={document_id: 7},
@@ -150,7 +150,7 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
             thread_id=thread_id,
             payload=chat_submit_command(
                 message="Explain this page",
-                workspace_state=chat_workspace_input(
+                **workspace_command_fields(
                     open_document_ids=(document_id,),
                     active_document_id=document_id,
                     page_by_document_id={document_id: 7},
@@ -263,7 +263,7 @@ async def test_prepare_new_run_returns_unavailable_when_alignment_summary_missin
             thread_id=thread_id,
             payload=chat_submit_command(
                 message="Explain this page",
-                workspace_state=chat_workspace_input(
+                **workspace_command_fields(
                     open_document_ids=(document_id,),
                     active_document_id=document_id,
                     page_by_document_id={document_id: 3},
@@ -372,7 +372,7 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_bui
             thread_id=thread_id,
             payload=chat_submit_command(
                 message="Explain this page",
-                workspace_state=chat_workspace_input(
+                **workspace_command_fields(
                     open_document_ids=(document_id,),
                     active_document_id=document_id,
                     page_by_document_id={document_id: 3},
@@ -451,7 +451,7 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
             thread_id=thread_id,
             payload=chat_submit_command(
                 message="Explain this page",
-                workspace_state=chat_workspace_input(
+                **workspace_command_fields(
                     open_document_ids=(document_id,),
                     active_document_id=document_id,
                     page_by_document_id={document_id: 3},

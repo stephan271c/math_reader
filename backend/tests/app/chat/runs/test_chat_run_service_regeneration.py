@@ -29,9 +29,9 @@ from app.projects.models import ProjectDocument
 from tests.app.chat_request_helpers import (
     chat_regenerate_command,
     chat_submit_command,
-    chat_workspace_input,
     checkpoint_history_dependency,
     selection_requests,
+    workspace_command_fields,
 )
 from tests.app.chat_run_service_helpers import _FakeCheckpointHistory
 from tests.app.factories import AppTestFactory
@@ -322,7 +322,7 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
                         base_url="https://admitted.example.test/v1",
                     )
                 ),
-                workspace_state=chat_workspace_input(
+                **workspace_command_fields(
                     open_document_ids=(original_document_id, second_document_id),
                     active_document_id=original_document_id,
                     page_by_document_id={
@@ -498,12 +498,6 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
         "document_id": original_document_id_string,
         "page": frozen_page_context,
     }
-    assert [
-        selection.to_metadata() for selection in regenerated.context.selections
-    ] == [
-        frozen_selection,
-        second_frozen_selection,
-    ]
     regenerated_route = regenerated.context.agent_runtime_override.route
     assert regenerated_route is not None
     assert regenerated_route.model == "current-model"

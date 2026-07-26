@@ -45,10 +45,10 @@ from tests.app.chat_request_helpers import (
     chat_edit_command,
     chat_regenerate_command,
     chat_submit_command,
-    chat_workspace_input,
     checkpoint_history_dependency,
     empty_workspace_state_payload,
     selection_requests,
+    workspace_command_fields,
 )
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
@@ -120,23 +120,7 @@ def test_prepared_chat_run_detaches_all_mutable_prompt_input() -> None:
         response_metadata={"usage": {"input_tokens": 2}},
         custom_extension={"labels": ["human"]},
     )
-    snapshot = admitted_chat_selection(
-        {
-            "document_id": str(uuid4()),
-            "text": "Selected",
-            "pages": [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
-                }
-            ],
-        }
-    )
-    caller_selections = [snapshot]
-    context = _prepared_pdf_chat_context(
-        project_id=uuid4(),
-        selections=caller_selections,
-    )
+    context = _prepared_pdf_chat_context(project_id=uuid4())
     prepared = PreparedChatRun(
         thread_id=uuid4(),
         human_message_id=uuid4(),
@@ -154,7 +138,6 @@ def test_prepared_chat_run_detaches_all_mutable_prompt_input() -> None:
     human_message.additional_kwargs["human"]["flags"].append("caller")
     human_message.response_metadata["usage"]["input_tokens"] = 99
     getattr(human_message, "custom_extension")["labels"].append("caller")
-    caller_selections.clear()
     first_input = prepared.agent_input
     first_context = prepared.context
     owned_system, owned_human = first_input["messages"]
@@ -187,8 +170,6 @@ def test_prepared_chat_run_detaches_all_mutable_prompt_input() -> None:
     assert human_message.content == [{"type": "text", "text": "Caller human mutation"}]
     second_context = prepared.context
     assert second_context is first_context
-    assert second_context.selections == (snapshot,)
-    assert second_context.selections[0].text == "Selected"
     assert second_context.baseline.initial_current_pdf.name is None
 
 
@@ -563,9 +544,9 @@ async def test_null_only_offsets_persist_as_null_and_survive_edit_regeneration(
     )
     assert edited_anchor is not None
     assert edited_anchor.source_offsets_json is None
-    regenerated_offsets = regenerated.context.selections[0].source_offsets
-    assert regenerated_offsets is not None
-    assert regenerated_offsets.to_metadata() == null_offsets
+    regenerated_system = regenerated.agent_input["messages"][0]
+    assert isinstance(regenerated_system, SystemMessage)
+    assert "offset-free selection" in regenerated_system.content
 
 
 async def test_later_new_run_uses_latest_canonical_assistant_base(
@@ -731,7 +712,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
                 payload=chat_submit_command(
                     message="Explain the proof",
                     message_id=message_id,
-                    workspace_state=chat_workspace_input(
+                    **workspace_command_fields(
                         open_document_ids=(document_id,),
                         active_document_id=document_id,
                         page_by_document_id={document_id: 4},
@@ -762,9 +743,6 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert prepared.canonical_base == CanonicalRunBase.initial()
     assert prepared.turn_id is not None
     assert prepared.context.project_id == project_id
-    assert [selection.to_metadata() for selection in prepared.context.selections] == [
-        enriched_selection
-    ]
     assert prepared.context.current_pdf.to_metadata() == {
         "name": "Scoped document",
         "document_id": str(document_id),
@@ -1026,11 +1004,6 @@ async def test_prepare_new_run_preserves_full_cross_document_and_repeated_order(
         )
         await session.commit()
 
-    assert [item.text for item in prepared.context.selections] == expected_texts
-    assert [item.document_title for item in prepared.context.selections] == [
-        "Document B" if document_id == document_b_id else "Document A"
-        for document_id in document_ids
-    ]
     prompt = prepared.agent_input["messages"][0].content
     assert '<active_selections count="32">' in prompt
     assert prompt.index("selection 00") < prompt.index("selection 31")
@@ -1057,12 +1030,13 @@ async def test_prepare_new_run_preserves_full_cross_document_and_repeated_order(
         "active_selections"
     ]
     assert context_messages[0].metadata_json is None
-    assert human_messages[0].metadata_json == {
-        "message_schema_version": 1,
-        "selections": [
-            selection.to_metadata() for selection in prepared.context.selections
-        ],
-    }
+    assert human_messages[0].metadata_json is not None
+    persisted_selections = human_messages[0].metadata_json["selections"]
+    assert [item["text"] for item in persisted_selections] == expected_texts
+    assert [item["document_title"] for item in persisted_selections] == [
+        "Document B" if document_id == document_b_id else "Document A"
+        for document_id in document_ids
+    ]
     assert [anchor.selection_index for anchor in anchors] == list(range(32))
     assert [anchor.document_id for anchor in anchors] == document_ids
     assert [anchor.selected_text for anchor in anchors] == expected_texts
@@ -1084,7 +1058,7 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
             thread_id=thread_id,
             payload=chat_submit_command(
                 message="Create the baseline",
-                workspace_state=chat_workspace_input(
+                **workspace_command_fields(
                     open_document_ids=(initial_document_id,),
                     active_document_id=initial_document_id,
                 ),
@@ -1121,13 +1095,6 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
         )
         await session.commit()
 
-    admitted = prepared.context.selections[0]
-    assert admitted.document_title == "Later Document"
-    assert admitted.to_metadata() == {
-        **later_selection,
-        "document_title": "Later Document",
-    }
-
     async with session_factory() as session:
         thread = await ChatRepository(session).get_thread_basic(thread_id)
         human = await ChatRepository(session).get_message(
@@ -1154,9 +1121,10 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
     }
     assert baseline_ids == {str(initial_document_id)}
     assert human is not None
+    admitted_selection = {**later_selection, "document_title": "Later Document"}
     assert human.metadata_json == {
         "message_schema_version": 1,
-        "selections": [admitted.to_metadata()],
+        "selections": [admitted_selection],
     }
     active_context = next(
         message
@@ -1348,7 +1316,7 @@ async def test_invalid_run_workspace_admits_neither_workspace_nor_human_turn(
                 thread_id=thread_id,
                 payload=chat_submit_command(
                     message="Do not admit",
-                    workspace_state=chat_workspace_input(
+                    **workspace_command_fields(
                         open_document_ids=(foreign_document_id,),
                         active_document_id=foreign_document_id,
                         page_by_document_id={foreign_document_id: 3},
@@ -1423,7 +1391,6 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
                 payload=chat_submit_command(
                     message="Explain the proof",
                     message_id=message_id,
-                    workspace_state=chat_workspace_input(),
                     selections=[
                         _admit_public_submit_selection(selection),
                         _admit_public_submit_selection(second_selection),
@@ -1432,10 +1399,6 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
             )
             await session.commit()
 
-    assert [snapshot.to_metadata() for snapshot in prepared.context.selections] == [
-        expected_selection,
-        expected_second_selection,
-    ]
     assert "debug_metrics" not in prepared.agent_input["messages"][0].content
 
     async with session_factory() as session:

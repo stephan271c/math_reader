@@ -44,10 +44,10 @@ from app.projects.snapshots import ProjectDocumentSnapshot
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
     chat_edit_command,
-    chat_workspace_input,
     checkpoint_history_dependency,
     empty_workspace_state_payload,
     selection_requests,
+    workspace_command_fields,
 )
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
@@ -540,7 +540,7 @@ async def test_edit_admission_atomically_replaces_workspace_snapshot(
             human_message_id=human_id,
             payload=chat_edit_command(
                 message="new question",
-                workspace_state=chat_workspace_input(
+                **workspace_command_fields(
                     open_document_ids=(document_id,),
                     active_document_id=document_id,
                     page_by_document_id={document_id: 6},
@@ -601,7 +601,7 @@ async def test_invalid_edit_workspace_rolls_back_without_changing_snapshot(
                 human_message_id=human_id,
                 payload=chat_edit_command(
                     message="new question",
-                    workspace_state=chat_workspace_input(
+                    **workspace_command_fields(
                         open_document_ids=(foreign_document_id,),
                         active_document_id=foreign_document_id,
                     ),
@@ -835,7 +835,7 @@ async def test_edit_rejects_invalid_later_selection_without_side_effects(
                     payload=chat_edit_command(
                         message="rejected replacement",
                         selection_intent=ExplicitEditSelections(ordered_requests),
-                        workspace_state=chat_workspace_input(
+                        **workspace_command_fields(
                             open_document_ids=(document_id,),
                             active_document_id=document_id,
                             page_by_document_id={document_id: 7},
@@ -1083,10 +1083,6 @@ async def test_prepare_edit_reuses_ordered_historical_selections_after_unlink(
             payload=chat_edit_command(message="edited after unlink"),
         )
 
-    assert [selection.text for selection in prepared.context.selections] == [
-        "first historical excerpt",
-        "second historical excerpt",
-    ]
     assert prepared.replacement_plan is not None
     resolved = prepared.replacement_plan.human_message_update.resolved_selections
     assert resolved.selection_was_explicit is False
@@ -1179,13 +1175,6 @@ async def test_prepare_edit_replaces_complete_collection_and_preserves_metadata(
             ),
         )
 
-    assert [item.text for item in prepared.context.selections] == [
-        "B replacement",
-        "A replacement",
-    ]
-    assert [
-        item.to_metadata() for item in prepared.context.selections
-    ] == admitted_replacement_selections
     assert prepared.replacement_plan is not None
     resolved = prepared.replacement_plan.human_message_update.resolved_selections
     assert resolved.selection_was_explicit is True
@@ -1243,7 +1232,6 @@ async def test_prepare_edit_explicit_empty_clears_malformed_stored_selections(
             ),
         )
 
-    assert prepared.context.selections == ()
     assert prepared.replacement_plan is not None
     resolved = prepared.replacement_plan.human_message_update.resolved_selections
     assert resolved.selections == ()

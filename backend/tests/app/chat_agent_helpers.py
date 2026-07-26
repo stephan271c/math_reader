@@ -98,14 +98,12 @@ def _pdf_chat_context_baseline(
 def _prepared_pdf_chat_context(
     *,
     project_id: UUID,
-    selections: list[ChatSelectionSnapshot] | None = None,
     agent_runtime_override: AgentRuntimeOverride = AgentRuntimeOverride(),
     current_pdf: CurrentPdfContext = CurrentPdfContext(),
     context_baseline: PdfChatContextBaselineMetadata | None = None,
 ) -> PreparedPdfChatContext:
     return PreparedPdfChatContext(
         project_id=project_id,
-        selections=() if selections is None else selections,
         current_pdf=current_pdf,
         baseline=PdfChatContextBaseline.from_metadata(
             context_baseline or _pdf_chat_context_baseline(current_pdf=current_pdf)

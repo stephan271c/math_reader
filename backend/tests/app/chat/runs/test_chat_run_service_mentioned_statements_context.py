@@ -18,8 +18,8 @@ from app.statement_index.sanitization import AppResolvedStatements
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
     chat_submit_command,
-    chat_workspace_input,
     checkpoint_history_dependency,
+    workspace_command_fields,
 )
 
 
@@ -72,7 +72,7 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
             payload=chat_submit_command(
                 message="How does Lemma 4.5 depend on Theorem 4.1?",
                 message_id=human_message_id,
-                workspace_state=chat_workspace_input(
+                **workspace_command_fields(
                     open_document_ids=(document_id,),
                     active_document_id=document_id,
                 ),
@@ -194,7 +194,7 @@ async def test_prepare_new_run_injects_mentions_for_document_added_after_baselin
             thread_id=thread_id,
             payload=chat_submit_command(
                 message="Can you locate Lemma 4.5?",
-                workspace_state=chat_workspace_input(
+                **workspace_command_fields(
                     open_document_ids=(second_document_id,),
                     active_document_id=second_document_id,
                 ),

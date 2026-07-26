@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 from collections.abc import Sequence
 from uuid import UUID, uuid4
 
@@ -9,7 +8,6 @@ from langchain_core.messages import HumanMessage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-import app.chat.runs.service as chat_run_service_module
 from app.chat.context.message_metadata_types import ChatMessageMetadata
 from app.chat.context.selection_types import (
     ChatSelectionSnapshot,
@@ -189,7 +187,7 @@ def test_prepared_replacement_plan_retains_one_immutable_selection_owner() -> No
         human_message_id=human_message_id,
         turn_id=turn_id,
         agent_input={"messages": [HumanMessage(content="edited")]},
-        context=_prepared_pdf_chat_context(project_id=uuid4(), selections=selections),
+        context=_prepared_pdf_chat_context(project_id=uuid4()),
         canonical_base=CanonicalRunBase.clean_root(),
         replacement_plan=plan,
     )
@@ -365,17 +363,43 @@ async def test_unanswered_regeneration_settlement_reads_no_transcript(
         )
 
 
-def test_prepared_run_keeps_replacement_plan_typed_without_snapshot_hydration() -> None:
-    source = inspect.getsource(chat_run_service_module.PreparedChatRun)
+@pytest.mark.parametrize(
+    "mismatched_identity",
+    ["human_message_id", "turn_id"],
+)
+def test_prepared_run_rejects_each_replacement_identity_mismatch(
+    mismatched_identity: str,
+) -> None:
+    human_message_id = uuid4()
+    turn_id = uuid4()
+    plan = EditReplacementPlan(
+        human_message_id=(
+            uuid4() if mismatched_identity == "human_message_id" else human_message_id
+        ),
+        turn_id=uuid4() if mismatched_identity == "turn_id" else turn_id,
+        delete_message_ids=(),
+        human_message_update=ChatMessageUpdatePlan(
+            content="edited",
+            resolved_selections=ResolvedEditSelections(
+                selections=(),
+                selection_was_explicit=False,
+            ),
+        ),
+    )
 
-    assert "hydrate_generated_context_snapshot" not in source
-    for removed_name in (
-        "_serialized_context_drafts",
-        "_serialize_replacement_plan",
-        "_deserialize_context_drafts",
-        "_deserialize_replacement_plan",
+    with pytest.raises(
+        ValueError,
+        match="Prepared replacement identity does not match the run snapshot",
     ):
-        assert not hasattr(chat_run_service_module, removed_name)
+        PreparedChatRun(
+            thread_id=uuid4(),
+            human_message_id=human_message_id,
+            turn_id=turn_id,
+            agent_input={"messages": [HumanMessage(content="edited")]},
+            context=_prepared_pdf_chat_context(project_id=uuid4()),
+            canonical_base=CanonicalRunBase.clean_root(),
+            replacement_plan=plan,
+        )
 
 
 @pytest.mark.parametrize("explicit_empty", [False, True], ids=["non-empty", "empty"])

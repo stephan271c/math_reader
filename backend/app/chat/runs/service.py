@@ -249,9 +249,9 @@ class ChatRunService:
         valid_document_ids = await document_loader.document_ids()
         workspace_state = await self.repository.replace_thread_workspace_state(
             thread,
-            open_document_ids=payload.workspace_state.open_document_ids,
-            active_document_id=payload.workspace_state.active_document_id,
-            page_by_document_id=payload.workspace_state.page_by_document_id,
+            open_document_ids=payload.workspace_open_document_ids,
+            active_document_id=payload.workspace_active_document_id,
+            page_by_document_id=payload.workspace_page_by_document_id,
             valid_document_ids=valid_document_ids,
         )
         with self.session.no_autoflush:
@@ -427,9 +427,9 @@ class ChatRunService:
         valid_document_ids = await document_loader.document_ids()
         workspace_state = await self.repository.replace_thread_workspace_state(
             thread,
-            open_document_ids=payload.workspace_state.open_document_ids,
-            active_document_id=payload.workspace_state.active_document_id,
-            page_by_document_id=payload.workspace_state.page_by_document_id,
+            open_document_ids=payload.workspace_open_document_ids,
+            active_document_id=payload.workspace_active_document_id,
+            page_by_document_id=payload.workspace_page_by_document_id,
             valid_document_ids=valid_document_ids,
         )
         with self.session.no_autoflush:

@@ -17,8 +17,8 @@ from app.projects.repository import ProjectsRepository
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
     chat_submit_command,
-    chat_workspace_input,
     checkpoint_history_dependency,
+    workspace_command_fields,
 )
 from tests.app.chat_run_service_helpers import _FakeCheckpointHistory
 
@@ -92,7 +92,7 @@ async def test_ledger_backed_new_run_does_not_hydrate_malformed_historical_conte
             payload=chat_submit_command(
                 message="First",
                 message_id=first_human_message_id,
-                workspace_state=chat_workspace_input(
+                **workspace_command_fields(
                     open_document_ids=(document_id,),
                     active_document_id=document_id,
                 ),

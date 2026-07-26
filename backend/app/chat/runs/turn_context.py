@@ -83,7 +83,6 @@ class ResolvedRegenerationTurnContext:
 def chat_context(
     *,
     project_id: UUID,
-    selections: Sequence[ChatSelectionSnapshot],
     current_pdf: CurrentPdfContext,
     baseline: PdfChatContextBaseline,
     payload: ChatSubmitCommand | ChatRegenerateCommand | ChatEditCommand,
@@ -92,7 +91,6 @@ def chat_context(
 
     return PreparedPdfChatContext(
         project_id=project_id,
-        selections=selections,
         current_pdf=current_pdf,
         baseline=baseline,
         agent_runtime_override=payload.agent_runtime_override,
@@ -167,7 +165,6 @@ async def resolve_new_turn_context(
         generated_context_drafts=generated_context_drafts,
         chat_context=chat_context(
             project_id=project_id,
-            selections=selections,
             current_pdf=resolved_current_pdf.context,
             baseline=baseline,
             payload=payload,
@@ -244,7 +241,6 @@ async def resolve_replay_turn_context(
         generated_context_drafts=generated_context_drafts,
         chat_context=chat_context(
             project_id=project_id,
-            selections=selections,
             current_pdf=resolved_current_pdf.context,
             baseline=baseline,
             payload=payload,
@@ -288,7 +284,6 @@ async def resolve_regeneration_turn_context(
         generated_context_drafts=drafts,
         chat_context=chat_context(
             project_id=project_id,
-            selections=selections,
             current_pdf=current_pdf,
             baseline=baseline,
             payload=payload,

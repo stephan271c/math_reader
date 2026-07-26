@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from typing import TypedDict
 from uuid import UUID, uuid4
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
@@ -10,7 +11,6 @@ from app.chat.runs.commands import (
     ChatEditCommand,
     ChatRegenerateCommand,
     ChatSubmitCommand,
-    ChatWorkspaceInput,
     EditSelectionIntent,
     OmittedEditSelections,
 )
@@ -59,19 +59,25 @@ def checkpoint_history_dependency(
     return NoopChatCheckpointHistory()
 
 
-def chat_workspace_input(
+class WorkspaceCommandFields(TypedDict):
+    workspace_open_document_ids: tuple[UUID, ...]
+    workspace_active_document_id: UUID | None
+    workspace_page_by_document_id: Mapping[UUID, int]
+
+
+def workspace_command_fields(
     *,
     open_document_ids: Sequence[UUID] = (),
     active_document_id: UUID | None = None,
     page_by_document_id: Mapping[UUID, int] | None = None,
-) -> ChatWorkspaceInput:
-    """Build the immutable workspace value consumed by chat commands."""
+) -> WorkspaceCommandFields:
+    """Build direct immutable-workspace command arguments for service tests."""
 
-    return ChatWorkspaceInput(
-        open_document_ids=tuple(open_document_ids),
-        active_document_id=active_document_id,
-        page_by_document_id=page_by_document_id or {},
-    )
+    return {
+        "workspace_open_document_ids": tuple(open_document_ids),
+        "workspace_active_document_id": active_document_id,
+        "workspace_page_by_document_id": page_by_document_id or {},
+    }
 
 
 def selection_requests(
@@ -92,7 +98,9 @@ def chat_submit_command(
     message: str,
     message_id: UUID | None = None,
     selections: Sequence[ActiveSelectionRequest] = (),
-    workspace_state: ChatWorkspaceInput | None = None,
+    workspace_open_document_ids: Sequence[UUID] = (),
+    workspace_active_document_id: UUID | None = None,
+    workspace_page_by_document_id: Mapping[UUID, int] | None = None,
     agent_runtime_override: AgentRuntimeOverride | None = None,
 ) -> ChatSubmitCommand:
     """Build the actual command consumed by submit service methods."""
@@ -101,7 +109,9 @@ def chat_submit_command(
         message=message,
         message_id=message_id or uuid4(),
         selections=tuple(selections),
-        workspace_state=workspace_state or chat_workspace_input(),
+        workspace_open_document_ids=tuple(workspace_open_document_ids),
+        workspace_active_document_id=workspace_active_document_id,
+        workspace_page_by_document_id=workspace_page_by_document_id or {},
         agent_runtime_override=agent_runtime_override or AgentRuntimeOverride(),
     )
 
@@ -112,7 +122,9 @@ def chat_edit_command(
     selection_intent: EditSelectionIntent[
         ActiveSelectionRequest
     ] = OmittedEditSelections(),
-    workspace_state: ChatWorkspaceInput | None = None,
+    workspace_open_document_ids: Sequence[UUID] = (),
+    workspace_active_document_id: UUID | None = None,
+    workspace_page_by_document_id: Mapping[UUID, int] | None = None,
     agent_runtime_override: AgentRuntimeOverride | None = None,
 ) -> ChatEditCommand:
     """Build the actual command consumed by Edit service methods."""
@@ -120,7 +132,9 @@ def chat_edit_command(
     return ChatEditCommand(
         message=message,
         selection_intent=selection_intent,
-        workspace_state=workspace_state or chat_workspace_input(),
+        workspace_open_document_ids=tuple(workspace_open_document_ids),
+        workspace_active_document_id=workspace_active_document_id,
+        workspace_page_by_document_id=workspace_page_by_document_id or {},
         agent_runtime_override=agent_runtime_override or AgentRuntimeOverride(),
     )
 

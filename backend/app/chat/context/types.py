@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import ClassVar, Literal, NotRequired, TypedDict
 from uuid import UUID
@@ -14,7 +14,6 @@ from app.chat.context.current_pdf import (
     CurrentPdfContextMetadata,
     CurrentPdfStateInvariantError,
 )
-from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.projects.snapshots import (
     ProjectDocumentSnapshot,
@@ -148,7 +147,6 @@ class PreparedPdfChatContext:
     """Immutable domain context retained from turn admission through execution."""
 
     project_id: UUID
-    selections: tuple[ChatSelectionSnapshot, ...]
     current_pdf: CurrentPdfContext
     baseline: PdfChatContextBaseline
     agent_runtime_override: AgentRuntimeOverride
@@ -157,7 +155,6 @@ class PreparedPdfChatContext:
         self,
         *,
         project_id: UUID,
-        selections: Sequence[ChatSelectionSnapshot],
         current_pdf: CurrentPdfContext,
         baseline: PdfChatContextBaseline,
         agent_runtime_override: AgentRuntimeOverride,
@@ -170,14 +167,7 @@ class PreparedPdfChatContext:
             raise TypeError("prepared PDF chat baseline has an invalid type")
         if not isinstance(agent_runtime_override, AgentRuntimeOverride):
             raise TypeError("prepared PDF chat runtime override has an invalid type")
-        immutable_selections = tuple(selections)
-        if not all(
-            isinstance(selection, ChatSelectionSnapshot)
-            for selection in immutable_selections
-        ):
-            raise TypeError("prepared PDF chat selections have an invalid type")
         object.__setattr__(self, "project_id", project_id)
-        object.__setattr__(self, "selections", immutable_selections)
         object.__setattr__(self, "current_pdf", current_pdf)
         object.__setattr__(self, "baseline", baseline)
         object.__setattr__(self, "agent_runtime_override", agent_runtime_override)
