@@ -1,29 +1,32 @@
-"""Execute, assemble, and canonically commit one retained assistant turn.
-
-Thread-event HTTP delivery is owned by ``app.chat.routes``. This module runs
-independently of command requests and subscribers. It publishes the start,
-streamed content, and tool-lifecycle chunks before the canonical assistant
-commit, then publishes standalone message metadata and finish chunks after
-successful persistence.
-"""
+"""Execute and canonically commit one assistant turn for a retained producer."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from time import perf_counter
 from typing import Any, Awaitable, Protocol, TypeGuard
 from uuid import UUID
 
-from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
+from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.agent.runtime_config import (
     PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
     pdf_chat_agent_config,
 )
-from app.chat.context.types import PdfChatModelCallContext
-from app.chat.correlation import parse_optional_uuid_boundary
-from app.chat.observability import record_chat_stream_timing
+from app.chat.context.types import (
+    PdfChatModelCallContext,
+    project_pdf_chat_context,
+)
+from app.chat.observability import (
+    ChatStreamTimingRecorder,
+    ChatStreamDeliveryStatus,
+    record_chat_stream_timing,
+)
+from app.chat.runs.retained import (
+    RetainedChatRunExecution,
+    RetainedChatRunOutcome,
+)
 from app.chat.runs.service import CanonicalRunBaseKind, PreparedChatRun
 from app.chat.streaming.mapper import (
     AssistantStreamState,
@@ -41,12 +44,16 @@ from app.chat.streaming.protocol import (
     StreamChunk,
 )
 from app.observability.contracts import CorrelationSnapshot
-from app.observability.service import ObservabilityService
 from app.observability.timing import duration_ms_since
+from starlette.background import BackgroundTask
+from starlette.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 __all__ = [
-    "execute_chat_run",
+    "ReaderStreamingResponse",
+    "stream_chat_run",
     "stream_headers",
+    "ui_message_stream_headers",
 ]
 
 AGENT_STREAM_CLOSE_TIMEOUT_SECONDS = 1.0
@@ -55,7 +62,7 @@ logger = logging.getLogger(__name__)
 
 
 def stream_headers() -> dict[str, str]:
-    """Return headers required by browsers and proxies for thread events."""
+    """Return headers required by browsers and proxies for streaming responses."""
 
     return {
         "Cache-Control": "no-cache",
@@ -64,8 +71,78 @@ def stream_headers() -> dict[str, str]:
     }
 
 
+def ui_message_stream_headers() -> dict[str, str]:
+    """Return the complete AI SDK 7 UI Message Stream header contract."""
+
+    return {
+        **stream_headers(),
+        "X-Vercel-AI-UI-Message-Stream": "v1",
+    }
+
+
 class _AsyncClosable(Protocol):
     def aclose(self) -> Awaitable[object]: ...
+
+
+class _ReaderAsyncBody(AsyncIterator[str | bytes], Protocol):
+    def aclose(self) -> Awaitable[object]: ...
+
+
+class _CompletedAssistantCheckpointHistory(Protocol):
+    async def canonical_ref_for_completed_assistant(
+        self,
+        *,
+        thread_id: UUID,
+        turn_id: UUID,
+        assistant_run_id: UUID,
+    ) -> CanonicalCheckpointRef: ...
+
+
+class ReaderStreamingResponse(StreamingResponse):
+    """Detach one disposable stream reader on every response termination path."""
+
+    body_iterator: _ReaderAsyncBody
+
+    def __init__(
+        self,
+        content: _ReaderAsyncBody,
+        status_code: int = 200,
+        headers: Mapping[str, str] | None = None,
+        media_type: str | None = None,
+        background: BackgroundTask | None = None,
+    ) -> None:
+        super().__init__(
+            content,
+            status_code=status_code,
+            headers=headers,
+            media_type=media_type,
+            background=background,
+        )
+        self._body_closed = False
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        except BaseException:
+            await self._close_body_preserving_primary_exception()
+            raise
+        else:
+            await self._close_body()
+
+    async def _close_body(self) -> None:
+        if self._body_closed:
+            return
+        self._body_closed = True
+        await self.body_iterator.aclose()
+
+    async def _close_body_preserving_primary_exception(self) -> None:
+        try:
+            await self._close_body()
+        except BaseException:
+            logger.warning(
+                "Retained chat response reader cleanup failed.",
+                exc_info=True,
+            )
 
 
 def _supports_async_close(value: object) -> TypeGuard[_AsyncClosable]:
@@ -89,36 +166,36 @@ async def _close_agent_stream_best_effort(agent_stream: object) -> None:
     if not _supports_async_close(agent_stream):
         return
 
+    task = asyncio.current_task()
+    cancelling_before = task.cancelling() if task is not None else 0
     try:
         async with asyncio.timeout(AGENT_STREAM_CLOSE_TIMEOUT_SECONDS):
             await agent_stream.aclose()
+    except asyncio.CancelledError:
+        if task is not None and task.cancelling() > cancelling_before:
+            raise
+        logger.warning("Agent stream close failed.")
     except TimeoutError:
         logger.warning("Agent stream close timed out.")
     except Exception:
-        logger.warning("Agent stream close failed.", exc_info=True)
+        logger.warning("Agent stream close failed.")
 
 
-async def execute_chat_run(
+async def stream_chat_run(
     *,
     agent: Any,
-    observability_service: ObservabilityService,
+    observability_service: ChatStreamTimingRecorder,
     request_id: str,
     prepared: PreparedChatRun,
-    publish: Callable[[StreamChunk], Awaitable[None]],
-    committed: Callable[[], Awaitable[None]],
-    checkpoint_history: PdfChatCheckpointHistory,
-) -> None:
-    """Execute one detached run independently from its command request."""
+    checkpoint_history: _CompletedAssistantCheckpointHistory,
+    execution: RetainedChatRunExecution,
+) -> AsyncGenerator[StreamChunk, None]:
+    """Execute one run for its process-owned retained producer."""
 
     state = AssistantStreamState()
     correlation: CorrelationSnapshot | None = None
     started_at = perf_counter()
-    status: str | None = None
-    error_type: str | None = None
-    error_message: str | None = None
     agent_stream: AsyncIterator[object] | None = None
-    durable_committed = False
-    cancelled = False
     try:
         thread_id = prepared.thread_id
         correlation = _stream_correlation(
@@ -133,11 +210,9 @@ async def execute_chat_run(
             citation_context=citation_context,
         )
 
-        await publish(
-            StartChunk(
-                messageId=str(state.assistant_message_id),
-                messageMetadata=message_metadata,
-            )
+        yield StartChunk(
+            messageId=str(state.assistant_message_id),
+            messageMetadata=message_metadata,
         )
 
         # Updates carry tool lifecycle messages; messages carry token-level
@@ -172,18 +247,18 @@ async def execute_chat_run(
         agent_stream = stream
         async for chunk in stream:
             for event_chunk in mapper.events_from_agent_chunk(chunk):
-                await publish(event_chunk)
+                yield event_chunk
 
         for event_chunk in mapper.finish_uncompleted_tool_steps():
-            await publish(event_chunk)
+            yield event_chunk
 
         # Reasoning is live-only: do not persist private thinking text in message
         # content or metadata_json.ui_parts for historical rehydration.
         for event_chunk in state.finish_active_content_parts():
-            await publish(event_chunk)
+            yield event_chunk
 
-        # A provider iterator may catch CancelledError internally.  The retained
-        # task still records the Stop request, so honor it before any canonical
+        # A provider iterator may catch CancelledError internally. The retained
+        # producer task remains cancelling, so honor it before any canonical
         # checkpoint lookup or assistant database write begins.
         current_task = asyncio.current_task()
         if current_task is not None and current_task.cancelling():
@@ -203,56 +278,85 @@ async def execute_chat_run(
             )
         )
 
-        async def persist_and_notify() -> None:
-            nonlocal durable_committed
+        async def persist_canonical_assistant() -> None:
             await persist_assistant_message(
                 thread_id=thread_id,
                 assistant_message_id=state.assistant_message_id,
                 turn_id=prepared.turn_id,
                 emitted_text=completed_assistant.emitted_text,
-                persisted_ui_parts=completed_assistant.detached_ui_parts(),
+                persisted_ui_parts=completed_assistant.persisted_ui_parts,
                 citation_context=citation_context,
                 replacement_plan=prepared.replacement_plan,
                 canonical_checkpoint=canonical_checkpoint,
             )
-            durable_committed = True
-            await committed()
+            execution.mark_durable_commit_won()
 
-        # Commit and lifecycle notification are one cancellation-shielded
-        # linearization boundary.  Cancellation is propagated only after both
-        # have settled, so the hub cannot report cancellation for durable data.
-        await _finish_before_propagating_cancellation(persist_and_notify())
+        # Stop intent is ordered against this shielded SQL commit. Once it returns,
+        # the committed assistant wins even if browser-visible metadata and finish
+        # bytes are still pending; the run-owned execution lets the retained manager
+        # settle that race as completed without taking persistence ownership.
+        await _finish_before_propagating_cancellation(persist_canonical_assistant())
 
-        await publish(MessageMetadataChunk(messageMetadata=message_metadata))
-        await publish(FinishChunk(finishReason="stop"))
-        status = "completed"
+        yield MessageMetadataChunk(messageMetadata=message_metadata)
+        yield FinishChunk(finishReason="stop")
+        execution.select_delivery_terminal(RetainedChatRunOutcome.COMPLETED)
     except (asyncio.CancelledError, GeneratorExit) as exc:
-        cancelled = True
-        status = "completed" if durable_committed else "cancelled"
-        if durable_committed:
+        outcome = (
+            RetainedChatRunOutcome.COMPLETED
+            if execution.durable_commit_won
+            else RetainedChatRunOutcome.CANCELLED
+        )
+        terminal = execution.delivery_terminal or execution.select_delivery_terminal(
+            outcome,
+            error_type=(
+                None
+                if outcome is RetainedChatRunOutcome.COMPLETED
+                else type(exc).__name__
+            ),
+        )
+        if terminal.outcome is RetainedChatRunOutcome.FAILED:
             return
-        error_type = type(exc).__name__
-        error_message = str(exc) or None
+        if terminal.outcome is RetainedChatRunOutcome.COMPLETED:
+            return
         raise
     except Exception as exc:
-        status = "failed"
-        error_type = type(exc).__name__
-        error_message = str(exc)
+        execution.select_delivery_terminal(
+            RetainedChatRunOutcome.FAILED,
+            error_type=type(exc).__name__,
+        )
         raise
     finally:
-        if agent_stream is not None:
-            await _close_agent_stream_best_effort(agent_stream)
-        if correlation is not None and not cancelled:
-            await _record_timing_bounded(
-                record_chat_stream_timing(
-                    service=observability_service,
-                    correlation=correlation,
-                    status=status or "failed",
-                    duration_ms=duration_ms_since(started_at),
-                    error_type=error_type,
-                    error_message=error_message,
+        try:
+            if agent_stream is not None:
+                await _close_agent_stream_best_effort(agent_stream)
+        finally:
+            # Timing is a separate run-owned boundary from best-effort provider
+            # cleanup and must still be attempted if close propagates cancellation.
+            if correlation is not None:
+                terminal = (
+                    execution.delivery_terminal
+                    or execution.select_delivery_terminal(
+                        RetainedChatRunOutcome.FAILED,
+                        error_type="RuntimeError",
+                    )
                 )
-            )
+                await _record_timing_bounded(
+                    record_chat_stream_timing(
+                        service=observability_service,
+                        correlation=correlation,
+                        status=_timing_status(terminal.outcome),
+                        duration_ms=duration_ms_since(started_at),
+                        error_type=terminal.error_type,
+                    )
+                )
+
+
+def _timing_status(outcome: RetainedChatRunOutcome) -> ChatStreamDeliveryStatus:
+    if outcome is RetainedChatRunOutcome.COMPLETED:
+        return "completed"
+    if outcome is RetainedChatRunOutcome.CANCELLED:
+        return "cancelled"
+    return "failed"
 
 
 async def _finish_before_propagating_cancellation(
@@ -274,10 +378,7 @@ def _stream_correlation(
 ) -> CorrelationSnapshot:
     return CorrelationSnapshot(
         request_id=request_id,
-        project_id=parse_optional_uuid_boundary(
-            prepared.context["project_id"],
-            "project_id",
-        ),
+        project_id=prepared.context.project_id,
         thread_id=prepared.thread_id,
         chat_message_id=assistant_message_id,
         chat_turn_id=prepared.turn_id,
@@ -290,7 +391,7 @@ def _agent_context_with_observability(
     correlation: CorrelationSnapshot,
 ) -> PdfChatModelCallContext:
     return {
-        **prepared.context,
+        **project_pdf_chat_context(prepared.context),
         "observabilityRequestId": _required_observability_request_id(correlation),
         "observabilityThreadId": str(
             _required_observability_uuid(correlation.thread_id, "thread_id")

@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.enums import ChatMessageRole
 from app.chat.context.page_context import resolve_current_page_context
+from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
 from app.documents.alignment.service import AlignmentIndexService
@@ -23,7 +24,8 @@ from doc_processing.selection.alignment import (
 )
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
-    chat_run_request,
+    chat_submit_command,
+    chat_workspace_input,
     checkpoint_history_dependency,
 )
 from tests.app.chat_run_service_helpers import (
@@ -43,13 +45,13 @@ async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="Explain this page",
-                workspaceState={
-                    "openDocumentIds": [document_id],
-                    "activeDocumentId": document_id,
-                    "pageByDocumentId": {document_id: 7},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                    page_by_document_id={document_id: 7},
+                ),
             ),
         )
         await session.commit()
@@ -57,7 +59,7 @@ async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(
     assert len(prepared.agent_input["messages"]) == 2
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
     assert "<reading_position>" not in prepared.agent_input["messages"][0].content
-    baseline_page = prepared.context["contextBaseline"]["initialCurrentPdf"]["page"]
+    baseline_page = prepared.context.baseline.to_metadata()["initialCurrentPdf"]["page"]
     assert baseline_page == {
         "page_index": 6,
         "markdown_window": None,
@@ -76,7 +78,13 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
     project_id, document_id = await app_factory.create_project_with_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
     list_document_calls = 0
+    membership_calls = 0
+    initial_thread_loads: list[UUID] = []
+    thread_reloads: list[UUID] = []
     original_list_document_snapshots = ProjectsRepository.list_document_snapshots
+    original_list_project_document_ids = ProjectsRepository.list_project_document_ids
+    original_get_thread_basic = ChatRepository.get_thread_basic
+    original_reload_thread = ChatRepository.reload_thread_for_metadata_mutation
 
     async def counted_list_document_snapshots(
         self: ProjectsRepository,
@@ -86,10 +94,53 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
         list_document_calls += 1
         return await original_list_document_snapshots(self, project_id)
 
+    async def counted_list_project_document_ids(
+        self: ProjectsRepository,
+        project_id: UUID,
+    ) -> list[UUID]:
+        nonlocal membership_calls
+        membership_calls += 1
+        return await original_list_project_document_ids(self, project_id)
+
+    async def counted_get_thread_basic(
+        self: ChatRepository,
+        loaded_thread_id: UUID,
+    ) -> ChatThread | None:
+        initial_thread_loads.append(loaded_thread_id)
+        return await original_get_thread_basic(self, loaded_thread_id)
+
+    async def counted_reload_thread(
+        self: ChatRepository,
+        loaded_thread_id: UUID,
+        *,
+        project_id: UUID | None = None,
+    ) -> ChatThread:
+        thread_reloads.append(loaded_thread_id)
+        return await original_reload_thread(
+            self,
+            loaded_thread_id,
+            project_id=project_id,
+        )
+
     monkeypatch.setattr(
         ProjectsRepository,
         "list_document_snapshots",
         counted_list_document_snapshots,
+    )
+    monkeypatch.setattr(
+        ProjectsRepository,
+        "list_project_document_ids",
+        counted_list_project_document_ids,
+    )
+    monkeypatch.setattr(
+        ChatRepository,
+        "get_thread_basic",
+        counted_get_thread_basic,
+    )
+    monkeypatch.setattr(
+        ChatRepository,
+        "reload_thread_for_metadata_mutation",
+        counted_reload_thread,
     )
 
     async with session_factory() as session:
@@ -97,19 +148,23 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="Explain this page",
-                workspaceState={
-                    "openDocumentIds": [document_id],
-                    "activeDocumentId": document_id,
-                    "pageByDocumentId": {document_id: 7},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                    page_by_document_id={document_id: 7},
+                ),
             ),
         )
 
     assert list_document_calls == 1
-    assert "projectDocumentIds" not in prepared.context["contextBaseline"]
-    snapshots = prepared.context["contextBaseline"]["projectDocumentSnapshots"]
+    assert membership_calls == 0
+    assert initial_thread_loads == [thread_id]
+    assert thread_reloads == []
+    baseline_metadata = prepared.context.baseline.to_metadata()
+    assert "projectDocumentIds" not in baseline_metadata
+    snapshots = baseline_metadata["projectDocumentSnapshots"]
     assert len(snapshots) == 1
     assert snapshots[0]["id"] == str(document_id)
     assert snapshots[0]["title"] == "Scoped document"
@@ -119,7 +174,7 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
     assert snapshots[0]["source_pdf_sha256"] is None
     assert snapshots[0]["ocr_markdown_sha256"] is None
     assert snapshots[0]["ocr_blocks_sha256"] is None
-    assert prepared.context["contextBaseline"]["initialCurrentPdf"]["page"] == {
+    assert prepared.context.baseline.to_metadata()["initialCurrentPdf"]["page"] == {
         "page_index": 6,
         "markdown_window": None,
     }
@@ -206,17 +261,17 @@ async def test_prepare_new_run_returns_unavailable_when_alignment_summary_missin
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="Explain this page",
-                workspaceState={
-                    "openDocumentIds": [document_id],
-                    "activeDocumentId": document_id,
-                    "pageByDocumentId": {document_id: 3},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                    page_by_document_id={document_id: 3},
+                ),
             ),
         )
 
-    baseline_page = prepared.context["contextBaseline"]["initialCurrentPdf"]["page"]
+    baseline_page = prepared.context.baseline.to_metadata()["initialCurrentPdf"]["page"]
     assert baseline_page == {
         "page_index": 2,
         "markdown_window": None,
@@ -315,17 +370,17 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_bui
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="Explain this page",
-                workspaceState={
-                    "openDocumentIds": [document_id],
-                    "activeDocumentId": document_id,
-                    "pageByDocumentId": {document_id: 3},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                    page_by_document_id={document_id: 3},
+                ),
             ),
         )
 
-    assert prepared.context["contextBaseline"]["initialCurrentPdf"]["page"] == {
+    assert prepared.context.baseline.to_metadata()["initialCurrentPdf"]["page"] == {
         "page_index": 2,
         "markdown_window": {
             "start_line": 2,
@@ -394,17 +449,17 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="Explain this page",
-                workspaceState={
-                    "openDocumentIds": [document_id],
-                    "activeDocumentId": document_id,
-                    "pageByDocumentId": {document_id: 3},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                    page_by_document_id={document_id: 3},
+                ),
             ),
         )
 
-    assert prepared.context["contextBaseline"]["initialCurrentPdf"]["page"] == {
+    assert prepared.context.baseline.to_metadata()["initialCurrentPdf"]["page"] == {
         "page_index": 2,
         "markdown_window": None,
     }

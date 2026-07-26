@@ -15,6 +15,7 @@ from app.chat.streaming.tool_parts import (
 def test_tool_step_ledger_tracks_each_tool_lifecycle_once() -> None:
     ledger = ToolStepLedger()
 
+    assert ledger.owns_tool_call("call-list") is False
     started = ledger.start_tool_call(
         tool_call_id="call-list",
         tool_name="list_project_documents",
@@ -44,6 +45,7 @@ def test_tool_step_ledger_tracks_each_tool_lifecycle_once() -> None:
     assert started is True
     assert duplicate is False
     assert repeated_completion is False
+    assert ledger.owns_tool_call("call-list") is True
     assert ledger.is_completed("call-list") is True
 
 

@@ -437,7 +437,11 @@ def test_selection_metadata_round_trips_complete_current_writer_shape() -> None:
     ).to_metadata()
     human_metadata = message_metadata_from_selections((selection,))
 
-    assert generated_metadata == human_metadata == {"selections": [metadata]}
+    assert generated_metadata == {"selections": [metadata]}
+    assert human_metadata == {
+        "message_schema_version": 1,
+        "selections": [metadata],
+    }
     assert hydrate_chat_selection_snapshots([metadata])[0].to_metadata() == metadata
     assert metadata["source_offsets"] == {"start": None, "end": None}
     assert metadata["statements"][0]["markdown_location"] == {

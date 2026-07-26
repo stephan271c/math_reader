@@ -1,14 +1,14 @@
-import { expect, type Page, type Route } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import type { DocumentRead, ProjectRead } from "../../src/lib/api/backend";
 import type {
   ChatForkRequest,
   ChatMessageRead,
-  ChatRegenerateRequest,
-  ChatRunRequest,
+  ChatStreamRegenerateRequest,
+  ChatStreamRequest,
+  ChatStreamSubmitRequest,
   ChatThreadCreate,
   ChatThreadRead,
-  ChatThreadRunStatusEventRead,
   ChatThreadWorkspaceStateUpdate,
 } from "../../src/lib/api-client/types.gen";
 import {
@@ -23,6 +23,7 @@ import {
   documentFixture as baseDocumentFixture,
   projectFixture,
   threadFixture,
+  threadSummaryFixture,
   twoPagePdfBuffer,
 } from "./api-factories";
 import { apiRoutes, matchApiRoute } from "./api-routes";
@@ -62,8 +63,8 @@ export type WorkspacePersistenceRequestLog = {
     forkedThreadId: string;
     sourceThreadId: string;
   }>;
-  regenerateBodies: ChatRegenerateRequest[];
-  startBodies: ChatRunRequest[];
+  regenerateBodies: ChatStreamRegenerateRequest[];
+  startBodies: ChatStreamSubmitRequest[];
   threadCreateBodies: Array<{
     body: ChatThreadCreate;
     projectId: string;
@@ -309,51 +310,18 @@ function workspaceStateRead(
   };
 }
 
-function runStatus(
-  state: WorkspacePersistenceState,
-  threadId: string,
-): ChatThreadRunStatusEventRead {
-  const messages = state.messagesByThread[threadId] ?? [];
-  const human = [...messages]
-    .reverse()
-    .find((message) => message.role === "human");
-  const assistant = [...messages]
-    .reverse()
-    .find((message) => message.role === "ai");
-  return {
-    activeRunId: null,
-    activity: "idle",
-    error: null,
-    regeneration: human
-      ? {
-          availability: "eligible",
-          target: {
-            expectedAssistantMessageId: assistant?.id ?? null,
-            humanMessageId: human.id,
-          },
-        }
-      : { availability: "ineligible" },
-    threadId,
-  };
-}
-
-async function fulfillThreadEvents(
-  route: Route,
-  state: WorkspacePersistenceState,
-  threadId: string,
-) {
-  const status = runStatus(state, threadId);
-  await route.fulfill({
-    body: [
-      `event: thread.run.status\ndata: ${JSON.stringify({ type: "thread.run.status", ...status })}\n\n`,
-      `event: thread.messages.changed\ndata: ${JSON.stringify({ type: "thread.messages.changed", threadId })}\n\n`,
-    ].join(""),
-    headers: {
-      ...corsHeaders,
-      "content-type": "text/event-stream",
-    },
-    status: 200,
-  });
+function uiMessageStream(messageId: string, text: string): string {
+  return (
+    [
+      { type: "start", messageId },
+      { type: "text-start", id: "text-1" },
+      { type: "text-delta", id: "text-1", delta: text },
+      { type: "text-end", id: "text-1" },
+      { type: "finish", finishReason: "stop" },
+    ]
+      .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`)
+      .join("") + "data: [DONE]\n\n"
+  );
 }
 
 function projectHandlers(): MockApiHandler[] {
@@ -449,7 +417,10 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         offset,
         projectId: threadsMatch.projectId,
       });
-      await fulfillJson(route, projectThreads.slice(offset, offset + limit));
+      await fulfillJson(
+        route,
+        projectThreads.slice(offset, offset + limit).map(threadSummaryFixture),
+      );
       return true;
     },
     async (context) => {
@@ -549,11 +520,9 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
     },
     async (context) => {
       const { request, route } = context;
-      const startMatch = matchApiRoute(context, apiRoutes.startChatRun);
-      if (!startMatch) {
-        return false;
-      }
-      const thread = findThread(state, startMatch.threadId);
+      const streamMatch = matchApiRoute(context, apiRoutes.streamChatResponse);
+      if (!streamMatch) return false;
+      const thread = findThread(state, streamMatch.threadId);
       if (!thread) {
         await fulfillJson(
           route,
@@ -562,90 +531,66 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         );
         return true;
       }
-      const body = request.postDataJSON() as ChatRunRequest;
-      state.log.startBodies.push(body);
-      thread.workspaceState = workspaceStateRead(body.workspaceState);
-      thread.preview = body.message;
-      thread.updated_at = now;
-      const submittedMessage = body.message;
-      const responseText = `Persisted answer for ${submittedMessage}`;
-      state.messagesByThread[startMatch.threadId] = [
-        ...(state.messagesByThread[startMatch.threadId] ?? []),
-        {
+      const body = request.postDataJSON() as ChatStreamRequest;
+      const messages = state.messagesByThread[streamMatch.threadId] ?? [];
+      let canonicalBase = messages;
+      let responseText = "Regenerated workspace answer";
+      if (body.trigger === "submit-message") {
+        const submittedMessage = body.message.parts
+          .map((part) => part.text)
+          .join("");
+        const targetId = body.action?.targetMessageId;
+        const targetIndex = targetId
+          ? messages.findIndex((message) => message.id === targetId)
+          : -1;
+        const human = {
           content: submittedMessage,
           created_at: now,
-          id: body.message_id,
+          id: targetId ?? body.message.id,
           metadata_json: null,
-          role: "human",
-          thread_id: startMatch.threadId,
+          role: "human" as const,
+          thread_id: streamMatch.threadId,
           updated_at: now,
-        },
+        };
+        canonicalBase =
+          targetIndex >= 0
+            ? [...messages.slice(0, targetIndex), human]
+            : [...messages, human];
+        state.log.startBodies.push(body);
+        thread.workspaceState = workspaceStateRead(body.workspaceState);
+        thread.preview = submittedMessage;
+        thread.updated_at = now;
+        responseText = `Persisted answer for ${submittedMessage}`;
+      } else {
+        state.log.regenerateBodies.push(body);
+        const humanIndex = messages.findLastIndex(
+          (message) => message.role === "human",
+        );
+        canonicalBase = messages.slice(0, humanIndex + 1);
+      }
+      const assistantId = `workspace-assistant-message-${state.log.startBodies.length + state.log.regenerateBodies.length}`;
+      state.messagesByThread[streamMatch.threadId] = [
+        ...canonicalBase,
         {
           content: responseText,
           created_at: now,
-          id: `workspace-assistant-message-${state.log.startBodies.length}`,
+          id: assistantId,
           metadata_json: null,
           role: "ai",
-          thread_id: startMatch.threadId,
+          thread_id: streamMatch.threadId,
           updated_at: now,
         },
       ];
-      await fulfillJson(
-        route,
-        {
-          humanMessageId: body.message_id,
-          threadId: startMatch.threadId,
+      await route.fulfill({
+        body: uiMessageStream(assistantId, responseText),
+        headers: {
+          ...corsHeaders,
+          "content-type": "text/event-stream",
+          "x-resumable-stream-id": `stream-${assistantId}`,
+          "x-vercel-ai-ui-message-stream": "v1",
         },
-        202,
-      );
-      return true;
-    },
-    async (context) => {
-      const { request, route } = context;
-      const regenerateMatch = matchApiRoute(
-        context,
-        apiRoutes.regenerateChatResponse,
-      );
-      if (!regenerateMatch) {
-        return false;
-      }
-      const thread = findThread(state, regenerateMatch.threadId);
-      const messages = state.messagesByThread[regenerateMatch.threadId] ?? [];
-      const humanIndex = messages.findIndex(
-        (message) =>
-          message.role === "human" &&
-          message.id === regenerateMatch.humanMessageId,
-      );
-      if (!thread || humanIndex < 0) {
-        await fulfillJson(
-          route,
-          errorResponse("message_not_found", "Message not found."),
-          404,
-        );
-        return true;
-      }
-      const body = request.postDataJSON() as ChatRegenerateRequest;
-      state.log.regenerateBodies.push(body);
-      state.messagesByThread[regenerateMatch.threadId] = [
-        ...messages.slice(0, humanIndex + 1),
-        {
-          content: "Regenerated workspace answer",
-          created_at: now,
-          id: `workspace-regenerated-assistant-${state.log.regenerateBodies.length}`,
-          metadata_json: null,
-          role: "ai",
-          thread_id: regenerateMatch.threadId,
-          updated_at: now,
-        },
-      ];
-      await fulfillJson(
-        route,
-        {
-          humanMessageId: regenerateMatch.humanMessageId,
-          threadId: regenerateMatch.threadId,
-        },
-        202,
-      );
+        status: 200,
+      });
       return true;
     },
     async (context) => {
@@ -699,27 +644,6 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         sourceThreadId: forkMatch.threadId,
       });
       await fulfillJson(route, forkedThread);
-      return true;
-    },
-    async (context) => {
-      const { route } = context;
-      const eventsMatch = matchApiRoute(
-        context,
-        apiRoutes.observeChatThreadEvents,
-      );
-      if (!eventsMatch) {
-        return false;
-      }
-      const thread = findThread(state, eventsMatch.threadId);
-      if (!thread) {
-        await fulfillJson(
-          route,
-          errorResponse("thread_not_found", "Thread not found."),
-          404,
-        );
-        return true;
-      }
-      await fulfillThreadEvents(route, state, eventsMatch.threadId);
       return true;
     },
   ];
@@ -870,9 +794,9 @@ function documentCard(page: Page, title: string) {
     );
 }
 
-function threadButton(page: Page, preview: string) {
+function threadButton(page: Page, title: string) {
   return page
-    .getByText(preview, { exact: true })
+    .getByText(title, { exact: true })
     .locator("xpath=ancestor::button[1]");
 }
 
@@ -925,9 +849,9 @@ export async function openProjectDocumentsView(
 
 export async function selectThreadFromVisibleHistory(
   page: Page,
-  preview: string,
+  title: string,
 ) {
-  const button = threadButton(page, preview);
+  const button = threadButton(page, title);
   await expect(button).toBeVisible({ timeout: 15000 });
   await button.click();
 }
@@ -935,10 +859,10 @@ export async function selectThreadFromVisibleHistory(
 export async function selectThreadViaProject(
   page: Page,
   projectName: string,
-  preview: string,
+  title: string,
 ) {
   await openSelectedProjectDetail(page, projectName);
-  await selectThreadFromVisibleHistory(page, preview);
+  await selectThreadFromVisibleHistory(page, title);
 }
 
 export async function openDocumentFromProjects(page: Page, title: string) {

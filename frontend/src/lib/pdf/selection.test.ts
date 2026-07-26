@@ -371,9 +371,12 @@ test("builds pending selection from resolved OCR markdown", () => {
     pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
     text: "raw pdf text",
   });
+  const rawSnapshot = structuredClone(rawSelection);
 
-  assert.deepEqual(
-    pendingSelectionFromResolvedSelection(rawSelection, "doc-1", {
+  const resolvedSelection = pendingSelectionFromResolvedSelection(
+    rawSelection,
+    "doc-1",
+    {
       document_id: "doc-1",
       text: "resolved markdown",
       raw_pdf_text: "raw pdf text",
@@ -412,46 +415,48 @@ test("builds pending selection from resolved OCR markdown", () => {
         resolution_method: "alignment",
         text_match_score: 0.95,
       },
-    }),
-    {
-      identity: {
-        type: "backend",
-        backendDocumentId: "doc-1",
-        viewerDocumentId: "viewer-doc",
-      },
-      document_title: "Active Paper.pdf",
-      pages: [{ page_index: 1, rects: [{ x0: 4, y0: 5, x1: 6, y1: 7 }] }],
-      text: "resolved markdown",
-      raw_pdf_text: "raw pdf text",
-      sentence_indices: [2],
-      source_offsets: { start: 10, end: 30 },
-      statements: [
-        {
-          statement_index: 2,
-          name: "Theorem 2",
-          statement_type: "Theorem",
-          system_number: "2",
-          references: [1],
-          used_by: [3],
-          reference_names: ["Lemma 1"],
-          used_by_names: ["Corollary 3"],
-          matched_parts: ["statement"],
-          coverage: 0.75,
-        },
-      ],
-      selection_expansion: {
-        original_offsets: { start: 10, end: 30 },
-        expanded_offsets: { start: 10, end: 60 },
-        threshold: 0.5,
-        expanded_statement_indices: [2],
-        expanded_statement_names: ["Theorem 2"],
-      },
-      debug_metrics: {
-        resolution_method: "alignment",
-        text_match_score: 0.95,
-      },
     },
   );
+
+  assert.deepEqual(resolvedSelection, {
+    identity: {
+      type: "backend",
+      backendDocumentId: "doc-1",
+      viewerDocumentId: "viewer-doc",
+    },
+    document_title: "Active Paper.pdf",
+    pages: [{ page_index: 1, rects: [{ x0: 4, y0: 5, x1: 6, y1: 7 }] }],
+    text: "resolved markdown",
+    raw_pdf_text: "raw pdf text",
+    sentence_indices: [2],
+    source_offsets: { start: 10, end: 30 },
+    statements: [
+      {
+        statement_index: 2,
+        name: "Theorem 2",
+        statement_type: "Theorem",
+        system_number: "2",
+        references: [1],
+        used_by: [3],
+        reference_names: ["Lemma 1"],
+        used_by_names: ["Corollary 3"],
+        matched_parts: ["statement"],
+        coverage: 0.75,
+      },
+    ],
+    selection_expansion: {
+      original_offsets: { start: 10, end: 30 },
+      expanded_offsets: { start: 10, end: 60 },
+      threshold: 0.5,
+      expanded_statement_indices: [2],
+      expanded_statement_names: ["Theorem 2"],
+    },
+    debug_metrics: {
+      resolution_method: "alignment",
+      text_match_score: 0.95,
+    },
+  });
+  assert.deepEqual(rawSelection, rawSnapshot);
 });
 
 test("applies explicit empty and null resolved OCR metadata", () => {

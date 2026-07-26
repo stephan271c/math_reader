@@ -1,4 +1,4 @@
-import type { ChatMessageSelection, Message } from "@/lib/chat/types";
+import type { ChatMessageSelection } from "@/lib/chat/types";
 import type {
   ActiveSelectionRequest,
   ActiveSelectionExpansionRequest,
@@ -7,14 +7,7 @@ import type {
 } from "@/lib/api-client/types.gen";
 
 export type AgentReasoningEffort =
-  | ""
-  | "default"
-  | "none"
-  | "minimal"
-  | "low"
-  | "medium"
-  | "high"
-  | "xhigh";
+  "" | "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
 export const LITELLM_CHAT_PROVIDERS = [
   "zai",
   "openai",
@@ -372,82 +365,26 @@ export function createPendingSelection<const T extends PendingSelectionInput>(
   ) as unknown as PendingSelection;
 }
 
-function toPendingSelectionInput(
-  selection: PendingSelection,
-): PendingSelectionInput {
-  return { ...selection };
-}
-
-export interface ResolvedPendingSelectionData {
-  pages?: SelectionPage[] | null;
-  raw_pdf_text?: string | null;
-  selection_expansion?: ActiveSelectionExpansionRequest | null;
-  text: string;
-  sentence_indices?: number[];
-  source_offsets?: { start: number | null; end: number | null };
-  statements?: SelectionStatementInput[] | null;
-  debug_metrics?: SelectionDebugMetricsInput | null;
-}
-
 export function reidentifyPendingSelection(
   selection: PendingSelection,
   identity: PendingSelectionDocumentIdentity,
 ): PendingSelection {
-  return createPendingSelection({
-    ...toPendingSelectionInput(selection),
-    identity,
-  });
-}
-
-export function applyResolvedPendingSelectionData(
-  selection: PendingSelection,
-  resolved: ResolvedPendingSelectionData,
-): PendingSelection {
-  return createPendingSelection({
-    ...toPendingSelectionInput(selection),
-    pages: resolved.pages ?? selection.pages,
-    text: resolved.text,
-    ...(resolved.raw_pdf_text !== undefined
-      ? { raw_pdf_text: resolved.raw_pdf_text }
-      : {}),
-    ...(resolved.sentence_indices !== undefined
-      ? { sentence_indices: resolved.sentence_indices }
-      : {}),
-    ...(resolved.source_offsets !== undefined
-      ? { source_offsets: resolved.source_offsets }
-      : {}),
-    ...(resolved.statements !== undefined
-      ? { statements: resolved.statements }
-      : {}),
-    ...(resolved.selection_expansion !== undefined
-      ? { selection_expansion: resolved.selection_expansion }
-      : {}),
-    ...(resolved.debug_metrics !== undefined
-      ? { debug_metrics: resolved.debug_metrics }
-      : {}),
-  });
+  return Object.defineProperty(
+    {
+      ...selection,
+      identity: canonicalizePendingSelectionIdentity(identity),
+    },
+    pendingSelectionBrand,
+    {
+      enumerable: false,
+      value: true,
+    },
+  ) as unknown as PendingSelection;
 }
 
 export interface SelectionDocumentTitleSource {
   id: string;
   title?: string | null;
-}
-
-export interface ChatRunContext {
-  selections: ActiveSelectionRequest[];
-  agentModel: string | null;
-  agentApiKey: string | null;
-  agentProvider: string | null;
-  agentBaseUrl: string | null;
-  agentReasoningEffort: Exclude<AgentReasoningEffort, ""> | null;
-}
-
-export interface AgentSettingsInput {
-  agentModel?: string | null;
-  agentApiKey?: string | null;
-  agentProvider?: string | null;
-  agentBaseUrl?: string | null;
-  agentReasoningEffort?: AgentReasoningEffort;
 }
 
 export function formatSelectionPages(pages: SelectionPage[]): string {
@@ -522,50 +459,6 @@ export function parseDocumentIds(value: string): string[] {
 
 export function serializeDocumentIds(value: string[]): string {
   return [...new Set(value)].join(",");
-}
-
-function blankToNull(value: string | null | undefined): string | null {
-  const trimmed = value?.trim();
-  return trimmed ? trimmed : null;
-}
-
-function emptyToNull<T extends string>(value: T | "" | undefined): T | null {
-  return value ? value : null;
-}
-
-function providerToNull(value: string | null | undefined): string | null {
-  const trimmed = value?.trim();
-  return trimmed ? trimmed : null;
-}
-
-export function buildRunContextFromBackendSelections(
-  selections: readonly ActiveSelectionRequest[],
-  settings: AgentSettingsInput = {},
-): ChatRunContext {
-  return {
-    selections: structuredClone([...selections]),
-    agentModel: blankToNull(settings.agentModel),
-    agentApiKey: blankToNull(settings.agentApiKey),
-    agentProvider: providerToNull(settings.agentProvider),
-    agentBaseUrl: blankToNull(settings.agentBaseUrl),
-    agentReasoningEffort: emptyToNull(settings.agentReasoningEffort),
-  };
-}
-
-export function buildHumanMessage(
-  id: string,
-  content: string,
-  selections: ActiveSelectionRequest[],
-): Message {
-  return {
-    id,
-    role: "user",
-    parts: [{ type: "text", text: content }],
-    metadata: {
-      backend_message_id: id,
-      ...(selections.length > 0 ? { selections } : {}),
-    },
-  };
 }
 
 export function backendSelectionsForChat(

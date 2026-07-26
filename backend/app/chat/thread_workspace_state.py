@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from copy import deepcopy
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
@@ -45,10 +44,14 @@ def empty_thread_workspace_state() -> ThreadWorkspaceState:
     )
 
 
-def thread_metadata_dict(raw_metadata: object) -> dict[str, Any]:
-    if not isinstance(raw_metadata, dict):
+def thread_metadata_mapping(raw_metadata: object) -> Mapping[str, Any]:
+    if raw_metadata is None:
         return {}
-    return deepcopy(raw_metadata)
+    if not isinstance(raw_metadata, dict):
+        raise ThreadWorkspaceStateInvariantError(
+            "Persisted chat thread metadata must be an object."
+        )
+    return MappingProxyType(raw_metadata)
 
 
 def workspace_state_from_input(

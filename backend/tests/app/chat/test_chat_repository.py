@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -14,10 +14,12 @@ from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.enums import ChatMessageRole
+from app.chat.exceptions import ChatWorkspaceStateInvalidError
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatMessagesMissingError, ChatRepository
 from app.chat.thread_workspace_state import ThreadWorkspaceStateInvariantError
 from app.projects.models import Project
+from app.projects.snapshots import ProjectDocumentSnapshot
 from tests.app.factories import AppTestFactory
 from tests.app.chat.generated_context_helpers import generated_context_draft
 
@@ -111,13 +113,17 @@ def _selection(text: str) -> dict[str, object]:
     }
 
 
-def _project_document_events_metadata(document_id: str) -> dict[str, object]:
+def _project_document_events_metadata(
+    document_id: str,
+    *,
+    title: str = "Paper.pdf",
+) -> dict[str, object]:
     return {
         "project_document_events": [
             {
                 "snapshot": {
                     "id": document_id,
-                    "title": "Paper.pdf",
+                    "title": title,
                     "status": "uploaded",
                     "checksum_sha256": None,
                     "source_pdf_sha256": None,
@@ -171,6 +177,161 @@ async def test_update_thread_workspace_state_merges_only_workspace_metadata(
             "open_document_ids": [str(document_id)],
             "active_document_id": str(document_id),
             "page_by_document_id": {str(document_id): 7},
+        },
+    }
+
+
+@pytest.mark.parametrize("inconsistency", ["duplicate", "active", "page", "project"])
+async def test_update_thread_workspace_state_keeps_raw_input_validation_boundary(
+    inconsistency: str,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    other_document_id = await app_factory.create_document(title="Other document")
+    await app_factory.link_document(project_id, other_document_id)
+    foreign_document_id = await app_factory.create_document(title="Foreign document")
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    open_document_ids = [document_id]
+    active_document_id = document_id
+    page_by_document_id = {document_id: 2}
+    if inconsistency == "duplicate":
+        open_document_ids.append(document_id)
+    elif inconsistency == "active":
+        active_document_id = other_document_id
+    elif inconsistency == "page":
+        page_by_document_id = {other_document_id: 2}
+    else:
+        open_document_ids = [foreign_document_id]
+        active_document_id = foreign_document_id
+        page_by_document_id = {foreign_document_id: 2}
+
+    async with session_factory() as session:
+        with pytest.raises(ChatWorkspaceStateInvalidError):
+            await ChatRepository(session).update_thread_workspace_state(
+                thread_id,
+                open_document_ids=open_document_ids,
+                active_document_id=active_document_id,
+                page_by_document_id=page_by_document_id,
+            )
+
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread_basic(thread_id)
+
+    assert thread is not None
+    assert thread.metadata_json is None
+
+
+async def test_unchanged_workspace_updates_only_recency_without_json_rewrite(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.update_thread_workspace_state(
+            thread_id,
+            open_document_ids=[document_id],
+            active_document_id=document_id,
+            page_by_document_id={document_id: 3},
+        )
+        thread = await repository.get_thread_basic(thread_id)
+        assert thread is not None
+        thread.metadata_json = {
+            **thread.metadata_json,
+            "retained": {"nested": ["value"]},
+        }
+        await session.commit()
+
+    statements: list[str] = []
+    engine = session_factory.kw["bind"]
+
+    def capture_sql(
+        _connection: object,
+        _cursor: object,
+        statement: str,
+        _parameters: object,
+        _context: object,
+        _executemany: object,
+    ) -> None:
+        statements.append(" ".join(statement.split()))
+
+    event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
+    try:
+        async with session_factory() as session:
+            repository = ChatRepository(session)
+            thread = await repository.reload_thread_for_metadata_mutation(thread_id)
+            original_metadata = thread.metadata_json
+            original_nested = original_metadata["retained"]
+            await repository.replace_thread_workspace_state(
+                thread,
+                open_document_ids=[document_id],
+                active_document_id=document_id,
+                page_by_document_id={document_id: 3},
+                valid_document_ids=[document_id],
+            )
+            assert thread.metadata_json is original_metadata
+            assert thread.metadata_json["retained"] is original_nested
+            await session.commit()
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
+
+    updates = [
+        statement for statement in statements if "UPDATE chat_threads" in statement
+    ]
+    assert len(updates) == 1
+    assert "metadata_json" not in updates[0]
+    assert "updated_at" in updates[0]
+
+
+async def test_changed_workspace_shallow_copies_metadata_and_rolls_back_atomically(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    async with session_factory() as session:
+        thread = await session.get(ChatThread, thread_id)
+        assert thread is not None
+        thread.metadata_json = {
+            "retained": {"nested": ["value"]},
+            "thread_workspace_state": {
+                "schema_version": 1,
+                "open_document_ids": [],
+                "active_document_id": None,
+                "page_by_document_id": {},
+            },
+        }
+        await session.commit()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        thread = await repository.reload_thread_for_metadata_mutation(thread_id)
+        original_metadata = thread.metadata_json
+        original_nested = original_metadata["retained"]
+        await repository.replace_thread_workspace_state(
+            thread,
+            open_document_ids=[document_id],
+            active_document_id=document_id,
+            page_by_document_id={document_id: 5},
+            valid_document_ids=[document_id],
+        )
+        assert thread.metadata_json is not original_metadata
+        assert thread.metadata_json["retained"] is original_nested
+        await session.flush()
+        await session.rollback()
+
+    async with session_factory() as session:
+        persisted = await session.get(ChatThread, thread_id)
+    assert persisted is not None
+    assert persisted.metadata_json == {
+        "retained": {"nested": ["value"]},
+        "thread_workspace_state": {
+            "schema_version": 1,
+            "open_document_ids": [],
+            "active_document_id": None,
+            "page_by_document_id": {},
         },
     }
 
@@ -494,6 +655,11 @@ async def test_visible_message_queries_ignore_context_and_preserve_order(
 
     async with session_factory() as session:
         repository = ChatRepository(session)
+        visible_messages = await repository.list_visible_messages(thread_id)
+        visible_tail = await repository.list_visible_messages(
+            thread_id,
+            from_message_id=assistant_id,
+        )
         latest_visible = await repository.get_latest_visible_message(thread_id)
         latest_human = await repository.get_latest_human_message(thread_id)
         assert latest_visible is not None
@@ -512,6 +678,15 @@ async def test_visible_message_queries_ignore_context_and_preserve_order(
     assert UUID(str(latest_visible.id)) == human_2_id
     assert UUID(str(latest_human.id)) == human_2_id
     assert UUID(str(previous_human.id)) == human_1_id
+    assert [UUID(str(message.id)) for message in visible_messages] == [
+        human_1_id,
+        assistant_id,
+        human_2_id,
+    ]
+    assert [UUID(str(message.id)) for message in visible_tail] == [
+        assistant_id,
+        human_2_id,
+    ]
     assert [UUID(str(message.id)) for message in following_visible] == [
         assistant_id,
         human_2_id,
@@ -634,6 +809,94 @@ async def test_replace_context_messages_for_human_persists_all_literal_drafts(
     assert {message.context_human_message_id for message in messages} == {human_id}
 
 
+async def test_context_replacement_and_document_ledger_rollback_together(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _, thread_id = await _seed_thread(session_factory)
+    human_id = uuid4()
+    turn_id = uuid4()
+    old_snapshot = ProjectDocumentSnapshot(
+        id="doc-ledger",
+        title="Before.pdf",
+        status="uploaded",
+        checksum_sha256=None,
+        source_pdf_sha256=None,
+        ocr_markdown_sha256=None,
+        ocr_blocks_sha256=None,
+    )
+    old_draft = generated_context_draft(
+        event="project_document_added",
+        content="old frozen document context",
+        metadata_json=_project_document_events_metadata(
+            "doc-ledger",
+            title="Before.pdf",
+        ),
+    )
+    changed_draft = generated_context_draft(
+        event="project_document_changed",
+        content="changed frozen document context",
+        metadata_json=_project_document_events_metadata(
+            "doc-ledger",
+            title="After.pdf",
+        ),
+    )
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        thread = await repository.get_thread_basic(thread_id)
+        assert thread is not None
+        repository.set_thread_project_document_snapshot_ledger(
+            thread,
+            snapshots=(old_snapshot,),
+        )
+        await repository.create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.human,
+            content="human",
+            message_id=human_id,
+            turn_id=turn_id,
+        )
+        await repository.create_context_messages_for_human(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            turn_id=turn_id,
+            generated_context_drafts=(old_draft,),
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.replace_context_messages_for_human(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            turn_id=turn_id,
+            generated_context_drafts=(changed_draft,),
+        )
+        thread = await repository.get_thread_basic(thread_id)
+        assert thread is not None
+        assert (
+            repository.get_thread_project_document_snapshot_ledger(thread)[0].title
+            == "After.pdf"
+        )
+        await session.rollback()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        thread = await repository.get_thread_basic(thread_id)
+        assert thread is not None
+        ledger = repository.get_thread_project_document_snapshot_ledger(thread)
+        frozen = await repository.list_frozen_generated_context_for_human_turn(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            turn_id=turn_id,
+        )
+
+    assert ledger is not None and ledger[0].title == "Before.pdf"
+    assert [(message.event, message.content) for message in frozen] == [
+        ("project_document_added", "old frozen document context")
+    ]
+
+
 async def test_generated_context_rows_cascade_with_deleted_human_message(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
@@ -742,69 +1005,7 @@ async def test_list_messages_by_ids_rejects_missing_requested_ids(
     assert exc_info.value.missing_message_ids == (missing_id,)
 
 
-async def test_list_generated_context_records_for_human_ignores_metadata_only_rows(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    _, thread_id = await _seed_thread(session_factory)
-    human_id = uuid4()
-    base_time = datetime(2026, 1, 1, tzinfo=UTC)
-
-    async with session_factory() as session:
-        session.add_all(
-            [
-                ChatMessage(
-                    id=human_id,
-                    thread_id=thread_id,
-                    role=ChatMessageRole.human,
-                    content="human",
-                    created_at=base_time,
-                    updated_at=base_time,
-                ),
-                ChatMessage(
-                    id=uuid4(),
-                    thread_id=thread_id,
-                    role=ChatMessageRole.context,
-                    content="<active_selections>selected</active_selections>",
-                    metadata_json={
-                        "generated_context": True,
-                        "context_event": "active_selections",
-                        "human_message_id": str(human_id),
-                    },
-                    is_generated_context=False,
-                    created_at=base_time + timedelta(seconds=1),
-                    updated_at=base_time + timedelta(seconds=1),
-                ),
-                ChatMessage(
-                    id=uuid4(),
-                    thread_id=thread_id,
-                    role=ChatMessageRole.context,
-                    content="projected context",
-                    metadata_json={"selections": [_selection("selected text")]},
-                    is_generated_context=True,
-                    context_event="active_selections",
-                    context_human_message_id=human_id,
-                    created_at=base_time + timedelta(seconds=2),
-                    updated_at=base_time + timedelta(seconds=2),
-                ),
-            ]
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        records = await ChatRepository(
-            session
-        ).list_generated_context_records_for_human(
-            thread_id=thread_id,
-            human_message_id=human_id,
-        )
-
-    assert [record.event for record in records] == ["active_selections"]
-    assert [record.snapshot.to_metadata() for record in records] == [
-        {"selections": [_selection("selected text")]}
-    ]
-
-
-async def test_list_generated_context_records_for_human_turn_filters_in_sql(
+async def test_list_project_document_context_for_human_turn_filters_in_sql(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     project_id, thread_id = await _seed_thread(session_factory)
@@ -850,13 +1051,26 @@ async def test_list_generated_context_records_for_human_turn_filters_in_sql(
                     thread_id=thread_id,
                     role=ChatMessageRole.context,
                     content="source projected context",
-                    metadata_json={"selections": [_selection("source selected text")]},
+                    metadata_json=_project_document_events_metadata("source-doc"),
+                    turn_id=source_turn_id,
+                    is_generated_context=True,
+                    context_event="project_document_added",
+                    context_human_message_id=human_id,
+                    created_at=base_time + timedelta(seconds=1),
+                    updated_at=base_time + timedelta(seconds=1),
+                ),
+                ChatMessage(
+                    id=uuid4(),
+                    thread_id=thread_id,
+                    role=ChatMessageRole.context,
+                    content="large unrelated selection context",
+                    metadata_json={"selections": "malformed and must not hydrate"},
                     turn_id=source_turn_id,
                     is_generated_context=True,
                     context_event="active_selections",
                     context_human_message_id=human_id,
-                    created_at=base_time + timedelta(seconds=1),
-                    updated_at=base_time + timedelta(seconds=1),
+                    created_at=base_time + timedelta(seconds=2),
+                    updated_at=base_time + timedelta(seconds=2),
                 ),
                 ChatMessage(
                     id=uuid4(),
@@ -868,8 +1082,8 @@ async def test_list_generated_context_records_for_human_turn_filters_in_sql(
                     is_generated_context=True,
                     context_event="active_selections",
                     context_human_message_id=human_id,
-                    created_at=base_time + timedelta(seconds=2),
-                    updated_at=base_time + timedelta(seconds=2),
+                    created_at=base_time + timedelta(seconds=3),
+                    updated_at=base_time + timedelta(seconds=3),
                 ),
                 ChatMessage(
                     id=uuid4(),
@@ -881,8 +1095,8 @@ async def test_list_generated_context_records_for_human_turn_filters_in_sql(
                     is_generated_context=True,
                     context_event="active_selections",
                     context_human_message_id=other_human_id,
-                    created_at=base_time + timedelta(seconds=3),
-                    updated_at=base_time + timedelta(seconds=3),
+                    created_at=base_time + timedelta(seconds=4),
+                    updated_at=base_time + timedelta(seconds=4),
                 ),
                 ChatMessage(
                     id=uuid4(),
@@ -894,8 +1108,8 @@ async def test_list_generated_context_records_for_human_turn_filters_in_sql(
                     is_generated_context=True,
                     context_event="active_selections",
                     context_human_message_id=human_id,
-                    created_at=base_time + timedelta(seconds=4),
-                    updated_at=base_time + timedelta(seconds=4),
+                    created_at=base_time + timedelta(seconds=5),
+                    updated_at=base_time + timedelta(seconds=5),
                 ),
             ]
         )
@@ -904,16 +1118,102 @@ async def test_list_generated_context_records_for_human_turn_filters_in_sql(
     async with session_factory() as session:
         records = await ChatRepository(
             session
-        ).list_generated_context_records_for_human_turn(
+        ).list_project_document_context_for_human_turn(
             thread_id=thread_id,
             human_message_id=human_id,
             turn_id=source_turn_id,
         )
 
-    assert [record.event for record in records] == ["active_selections"]
+    assert [record.event for record in records] == ["project_document_added"]
     assert [record.snapshot.to_metadata() for record in records] == [
-        {"selections": [_selection("source selected text")]}
+        _project_document_events_metadata("source-doc")
     ]
+
+
+async def test_list_frozen_generated_context_projects_content_without_metadata(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _, thread_id = await _seed_thread(session_factory)
+    human_id = uuid4()
+    turn_id = uuid4()
+    base_time = datetime(2026, 1, 1, tzinfo=UTC)
+    async with session_factory() as session:
+        session.add(
+            ChatMessage(
+                id=human_id,
+                thread_id=thread_id,
+                role=ChatMessageRole.human,
+                content="human",
+                turn_id=turn_id,
+                created_at=base_time,
+                updated_at=base_time,
+            )
+        )
+        await session.flush()
+        session.add_all(
+            [
+                ChatMessage(
+                    id=uuid4(),
+                    thread_id=thread_id,
+                    role=ChatMessageRole.context,
+                    content="frozen selection bytes",
+                    metadata_json={"selections": "large malformed legacy payload"},
+                    turn_id=turn_id,
+                    is_generated_context=True,
+                    context_event="active_selections",
+                    context_human_message_id=human_id,
+                    created_at=base_time + timedelta(seconds=1),
+                    updated_at=base_time + timedelta(seconds=1),
+                ),
+                ChatMessage(
+                    id=uuid4(),
+                    thread_id=thread_id,
+                    role=ChatMessageRole.context,
+                    content="frozen document bytes",
+                    metadata_json=_project_document_events_metadata("doc-1"),
+                    turn_id=turn_id,
+                    is_generated_context=True,
+                    context_event="project_document_changed",
+                    context_human_message_id=human_id,
+                    created_at=base_time + timedelta(seconds=2),
+                    updated_at=base_time + timedelta(seconds=2),
+                ),
+            ]
+        )
+        await session.commit()
+
+    statements: list[str] = []
+    engine = session_factory.kw["bind"]
+
+    def capture_sql(
+        _connection: object,
+        _cursor: object,
+        statement: str,
+        _parameters: object,
+        _context: object,
+        _executemany: object,
+    ) -> None:
+        statements.append(" ".join(statement.split()))
+
+    event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
+    try:
+        async with session_factory() as session:
+            frozen = await ChatRepository(
+                session
+            ).list_frozen_generated_context_for_human_turn(
+                thread_id=thread_id,
+                human_message_id=human_id,
+                turn_id=turn_id,
+            )
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
+
+    assert [(message.event, message.content) for message in frozen] == [
+        ("project_document_changed", "frozen document bytes"),
+        ("active_selections", "frozen selection bytes"),
+    ]
+    assert len(statements) == 1
+    assert "metadata_json" not in statements[0]
 
 
 async def test_replace_context_messages_for_human_deletes_projected_rows_only(
@@ -980,211 +1280,25 @@ async def test_replace_context_messages_for_human_deletes_projected_rows_only(
         await session.commit()
 
     async with session_factory() as session:
-        records = await ChatRepository(
-            session
-        ).list_generated_context_records_for_human(
-            thread_id=thread_id,
-            human_message_id=human_id,
-        )
-
-    assert [record.event for record in records] == ["active_selections"]
-    assert [record.snapshot.to_metadata() for record in records] == [
-        {"selections": [_selection("new selected text")]}
-    ]
-
-    async with session_factory() as session:
-        all_context_contents = await session.scalars(
-            select(ChatMessage.content)
+        all_context_rows = await session.scalars(
+            select(ChatMessage)
             .where(ChatMessage.thread_id == thread_id)
             .where(ChatMessage.role == ChatMessageRole.context)
             .order_by(ChatMessage.created_at.asc())
         )
 
-    assert list(all_context_contents) == ["legacy context", "new context"]
-
-
-async def test_list_project_document_generated_context_records_rejects_null_human_id(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    _, thread_id = await _seed_thread(session_factory)
-    current_human_id = uuid4()
-    prior_human_id = uuid4()
-    base_time = datetime(2026, 1, 1, tzinfo=UTC)
-
-    async with session_factory() as session:
-        session.add_all(
-            [
-                ChatMessage(
-                    id=prior_human_id,
-                    thread_id=thread_id,
-                    role=ChatMessageRole.human,
-                    content="prior human",
-                    created_at=base_time,
-                    updated_at=base_time,
-                ),
-                ChatMessage(
-                    id=current_human_id,
-                    thread_id=thread_id,
-                    role=ChatMessageRole.human,
-                    content="current human",
-                    created_at=base_time,
-                    updated_at=base_time,
-                ),
-                ChatMessage(
-                    id=uuid4(),
-                    thread_id=thread_id,
-                    role=ChatMessageRole.context,
-                    content="null human id context",
-                    metadata_json=_project_document_events_metadata("doc-null"),
-                    is_generated_context=True,
-                    context_event="project_document_added",
-                    context_human_message_id=None,
-                    created_at=base_time,
-                    updated_at=base_time,
-                ),
-                ChatMessage(
-                    id=uuid4(),
-                    thread_id=thread_id,
-                    role=ChatMessageRole.context,
-                    content="prior human context",
-                    metadata_json=_project_document_events_metadata("doc-prior"),
-                    is_generated_context=True,
-                    context_event="project_document_added",
-                    context_human_message_id=prior_human_id,
-                    created_at=base_time + timedelta(seconds=1),
-                    updated_at=base_time + timedelta(seconds=1),
-                ),
-                ChatMessage(
-                    id=uuid4(),
-                    thread_id=thread_id,
-                    role=ChatMessageRole.context,
-                    content="current human context",
-                    metadata_json=_project_document_events_metadata("doc-current"),
-                    is_generated_context=True,
-                    context_event="project_document_added",
-                    context_human_message_id=current_human_id,
-                    created_at=base_time + timedelta(seconds=2),
-                    updated_at=base_time + timedelta(seconds=2),
-                ),
-            ]
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        with pytest.raises(
-            GeneratedContextInvariantError,
-            match="generated context human message id is missing",
-        ):
-            await ChatRepository(
-                session
-            ).list_project_document_generated_context_records(
-                thread_id=thread_id,
-            )
-
-
-async def test_list_project_document_generated_context_records_returns_parsed_candidates(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    _, thread_id = await _seed_thread(session_factory)
-    current_human_id = uuid4()
-    prior_human_id = uuid4()
-    base_time = datetime(2026, 1, 1, tzinfo=UTC)
-
-    async with session_factory() as session:
-        session.add_all(
-            [
-                ChatMessage(
-                    id=prior_human_id,
-                    thread_id=thread_id,
-                    role=ChatMessageRole.human,
-                    content="prior human",
-                    created_at=base_time,
-                    updated_at=base_time,
-                ),
-                ChatMessage(
-                    id=current_human_id,
-                    thread_id=thread_id,
-                    role=ChatMessageRole.human,
-                    content="current human",
-                    created_at=base_time,
-                    updated_at=base_time,
-                ),
-                ChatMessage(
-                    id=uuid4(),
-                    thread_id=thread_id,
-                    role=ChatMessageRole.context,
-                    content="legacy metadata-only context",
-                    metadata_json={
-                        "generated_context": True,
-                        "context_event": "project_document_added",
-                        "human_message_id": str(prior_human_id),
-                    },
-                    is_generated_context=False,
-                    context_event="project_document_added",
-                    context_human_message_id=None,
-                    created_at=base_time + timedelta(seconds=1),
-                    updated_at=base_time + timedelta(seconds=1),
-                ),
-                ChatMessage(
-                    id=uuid4(),
-                    thread_id=thread_id,
-                    role=ChatMessageRole.context,
-                    content="unrelated malformed active selection",
-                    metadata_json={"selections": "bad"},
-                    is_generated_context=True,
-                    context_event="active_selections",
-                    context_human_message_id=None,
-                    created_at=base_time + timedelta(seconds=2),
-                    updated_at=base_time + timedelta(seconds=2),
-                ),
-                ChatMessage(
-                    id=uuid4(),
-                    thread_id=thread_id,
-                    role=ChatMessageRole.context,
-                    content="prior human context",
-                    metadata_json=_project_document_events_metadata("doc-prior"),
-                    is_generated_context=True,
-                    context_event="project_document_added",
-                    context_human_message_id=prior_human_id,
-                    created_at=base_time + timedelta(seconds=3),
-                    updated_at=base_time + timedelta(seconds=3),
-                ),
-                ChatMessage(
-                    id=uuid4(),
-                    thread_id=thread_id,
-                    role=ChatMessageRole.context,
-                    content="current human context",
-                    metadata_json=_project_document_events_metadata("doc-current"),
-                    is_generated_context=True,
-                    context_event="project_document_added",
-                    context_human_message_id=current_human_id,
-                    created_at=base_time + timedelta(seconds=4),
-                    updated_at=base_time + timedelta(seconds=4),
-                ),
-            ]
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        records = await ChatRepository(
-            session
-        ).list_project_document_generated_context_records(
-            thread_id=thread_id,
-        )
-
-    assert [record.event for record in records] == [
-        "project_document_added",
-        "project_document_added",
-    ]
-    assert [record.human_message_id for record in records] == [
-        prior_human_id,
-        current_human_id,
-    ]
     assert [
-        event["snapshot"]["id"]
-        for record in records
-        for event in record.snapshot.to_metadata()["project_document_events"]
-    ] == ["doc-prior", "doc-current"]
+        (
+            row.content,
+            row.is_generated_context,
+            row.context_event,
+            row.context_human_message_id,
+        )
+        for row in all_context_rows
+    ] == [
+        ("legacy context", False, None, None),
+        ("new context", True, "active_selections", human_id),
+    ]
 
 
 async def test_get_latest_reading_position_context_rejects_malformed_latest_context(

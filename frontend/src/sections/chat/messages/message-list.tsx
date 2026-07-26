@@ -1,222 +1,324 @@
 "use client";
 
-/* eslint-disable react-hooks/refs -- use-stick-to-bottom intentionally exposes DOM refs for render-time attachment. */
-
-import type { ReactNode } from "react";
-import { ArrowDown } from "lucide-react";
-import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
+import {
+  ComposerPrimitive,
+  getExternalStoreMessages,
+  ThreadPrimitive,
+  useAui,
+  useAuiState,
+} from "@assistant-ui/react";
+import { ArrowDown, Check, X } from "lucide-react";
+import {
+  createContext,
+  use,
+  useMemo,
+  type ReactNode,
+  type SubmitEvent,
+} from "react";
 
 import { Button } from "@/components/ui/button";
 import type { DocumentRead } from "@/lib/api/backend";
-import type {
-  CitationTarget,
-  StatementCitationTarget,
-} from "@/sections/chat/citations/targets";
-import type { AssistantChatMessage, Message } from "@/lib/chat/types";
-import { cn } from "@/lib/utils";
-import { chatMessageTail } from "@/sections/chat/messages/chat-message-transforms";
-import { requireRenderableMessageId } from "@/sections/chat/messages/renderable-message-id";
-import type {
-  RegenerateResponseTarget,
-  ThreadRegenerationState,
-} from "@/sections/chat/run/use-thread-live-state";
+import type { PdfChatMessage } from "@/lib/chat/types";
+import { useStatementCitationTargets } from "@/sections/chat/citations/statement-citation-targets";
 import {
   AssistantMessage,
+  AssistantMessageErrorFallback,
   AssistantMessageLoading,
 } from "@/sections/chat/thread/messages/ai";
 import { HumanMessage } from "@/sections/chat/thread/messages/human";
+import { TooltipIconButton } from "@/sections/chat/thread/tooltip-icon-button";
+import type { MathReaderRunContext } from "@/sections/chat/runtime/chat-runtime-provider";
+import { regenerationRunConfig } from "@/sections/chat/runtime/stream-request";
+import {
+  appendRuntimeUserEdit,
+  canonicalAssistantRetryTarget,
+} from "./assistant-action-admission";
 
-function StickyToBottomContent(props: {
-  content: ReactNode;
-  footer?: ReactNode;
-  className?: string;
-  contentClassName?: string;
-}) {
-  const context = useStickToBottomContext();
+type MessageListContextValue = Readonly<{
+  assistantRendering: Readonly<{
+    apiUrl: string;
+    hideToolCalls: boolean;
+    showReasoning: boolean;
+  }>;
+  createEditRunContext: () => MathReaderRunContext | null;
+  onFork: (assistantMessageId: string) => void;
+  projectDocuments: DocumentRead[];
+}>;
+
+const MessageListContext = createContext<MessageListContextValue | null>(null);
+
+interface MessageListProps extends MessageListContextValue {
+  chatStarted: boolean;
+  footer: ReactNode;
+}
+
+export function MessageList(props: MessageListProps) {
+  const value = useMemo<MessageListContextValue>(
+    () => ({
+      assistantRendering: props.assistantRendering,
+      createEditRunContext: props.createEditRunContext,
+      onFork: props.onFork,
+      projectDocuments: props.projectDocuments,
+    }),
+    [
+      props.assistantRendering,
+      props.createEditRunContext,
+      props.onFork,
+      props.projectDocuments,
+    ],
+  );
 
   return (
-    <div
-      ref={context.scrollRef}
-      style={{ width: "100%", height: "100%" }}
-      className={props.className}
-    >
-      <div ref={context.contentRef} className={props.contentClassName}>
-        {props.content}
-      </div>
-      {props.footer}
-    </div>
+    <MessageListContext.Provider value={value}>
+      <ThreadPrimitive.Root className="relative min-w-0 flex-1 overflow-hidden">
+        <ThreadPrimitive.Viewport
+          autoScroll
+          className="absolute inset-0 min-w-0 overflow-x-hidden overflow-y-auto px-4 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-300 [&::-webkit-scrollbar]:w-1.5"
+        >
+          <div
+            className={`mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4 pt-6 pb-20 ${!props.chatStarted ? "pt-24" : ""}`}
+          >
+            <ThreadPrimitive.Messages>
+              {({ message }) => {
+                if (message.role === "user") {
+                  return message.composer.isEditing ? (
+                    <RuntimeUserEditComposer />
+                  ) : (
+                    <RuntimeHumanMessage />
+                  );
+                }
+                if (message.role === "assistant") {
+                  return <RuntimeAssistantMessage />;
+                }
+                return null;
+              }}
+            </ThreadPrimitive.Messages>
+            <RuntimeStatus />
+          </div>
+          {props.footer}
+        </ThreadPrimitive.Viewport>
+      </ThreadPrimitive.Root>
+    </MessageListContext.Provider>
   );
 }
 
 export function ScrollToBottom(props: { className?: string }) {
-  const { isAtBottom, scrollToBottom } = useStickToBottomContext();
-  if (isAtBottom) return null;
-
   return (
-    <Button
-      variant="outline"
+    <ThreadPrimitive.ScrollToBottom
       className={props.className}
-      onClick={() => scrollToBottom()}
+      render={<Button variant="outline" />}
     >
       <ArrowDown className="h-4 w-4" />
       <span>Scroll to bottom</span>
-    </Button>
+    </ThreadPrimitive.ScrollToBottom>
   );
 }
 
-type MessageListPresentation = Readonly<{
-  generationError: string | null;
-  isBusy: boolean;
-  isRunning: boolean;
-  liveAssistant: Message | null;
-  regeneration: ThreadRegenerationState;
-  showBackgroundGeneration: boolean;
-  showLoadingAssistantMessage: boolean;
-}>;
-
-type AssistantRendering = Readonly<{
-  hideToolCalls: boolean;
-  hydrateCitationTarget: (target: CitationTarget) => Promise<CitationTarget>;
-  showReasoning: boolean;
-  statementCitationTargetsByDocument: Record<string, StatementCitationTarget[]>;
-}>;
-
-type MessageActions = Readonly<{
-  onFork: (assistantMessageId: string) => void;
-  onRegenerate: (target: RegenerateResponseTarget) => void;
-  onSubmitEdit: (messageId: string, content: string) => Promise<boolean>;
-}>;
-
-interface MessageListProps {
-  actions: MessageActions;
-  assistantRendering: AssistantRendering;
-  canonicalMessages: Message[];
-  chatStarted: boolean;
-  footer: ReactNode;
-  presentation: MessageListPresentation;
-  projectDocuments: DocumentRead[];
-}
-
-export function MessageList(props: MessageListProps) {
-  const tail = chatMessageTail(props.canonicalMessages);
-  const eligibleTarget =
-    props.presentation.regeneration.availability === "eligible"
-      ? props.presentation.regeneration.target
-      : null;
-  const liveAssistant =
-    props.presentation.isRunning &&
-    props.presentation.liveAssistant?.role === "assistant" &&
-    !props.canonicalMessages.some(
-      (message) => message.id === props.presentation.liveAssistant?.id,
-    )
-      ? (props.presentation.liveAssistant as AssistantChatMessage)
-      : null;
-  const onFork = props.presentation.isBusy ? undefined : props.actions.onFork;
-
+function RuntimeHumanMessage() {
+  const context = useMessageListContext();
+  const aui = useAui();
+  const message = usePdfChatMessage();
+  const isRunning = useAuiState((state) => state.thread.isRunning);
+  const isLast = useAuiState((state) => state.message.isLast);
+  if (!message || message.role !== "user") return null;
   return (
-    <StickToBottom className="relative min-w-0 flex-1 overflow-hidden">
-      <StickyToBottomContent
-        className={cn(
-          "absolute inset-0 min-w-0 overflow-x-hidden overflow-y-auto px-4 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-300 [&::-webkit-scrollbar]:w-1.5",
-          !props.chatStarted && "flex flex-col items-stretch pt-24",
-        )}
-        contentClassName="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4 pt-6 pb-20"
-        content={
-          <>
-            {props.canonicalMessages.map((message) => {
-              switch (message.role) {
-                case "user": {
-                  const messageId = requireRenderableMessageId(message);
-                  const onSubmitEdit =
-                    !props.presentation.isBusy && messageId === tail.human?.id
-                      ? props.actions.onSubmitEdit
-                      : undefined;
-                  const regenerateTarget =
-                    !props.presentation.isBusy &&
-                    eligibleTarget?.expectedAssistantMessageId === null &&
-                    eligibleTarget.humanMessageId === messageId
-                      ? eligibleTarget
-                      : undefined;
-                  return (
-                    <HumanMessage
-                      key={messageId}
-                      messageId={messageId}
-                      message={message}
-                      isLoading={props.presentation.isBusy}
-                      projectDocuments={props.projectDocuments}
-                      onSubmitEdit={onSubmitEdit}
-                      onRegenerate={props.actions.onRegenerate}
-                      regenerateTarget={regenerateTarget}
-                    />
-                  );
-                }
-
-                case "assistant": {
-                  const messageId = requireRenderableMessageId(message);
-                  const regenerateTarget =
-                    !props.presentation.isBusy &&
-                    eligibleTarget?.expectedAssistantMessageId === messageId
-                      ? eligibleTarget
-                      : undefined;
-                  return (
-                    <AssistantMessage
-                      key={messageId}
-                      messageId={messageId}
-                      message={message}
-                      isLoading={props.presentation.isBusy}
-                      onFork={onFork}
-                      onRegenerate={props.actions.onRegenerate}
-                      regenerateTarget={regenerateTarget}
-                      hideToolCalls={props.assistantRendering.hideToolCalls}
-                      showReasoning={props.assistantRendering.showReasoning}
-                      statementCitationTargetsByDocument={
-                        props.assistantRendering
-                          .statementCitationTargetsByDocument
-                      }
-                      hydrateCitationTarget={
-                        props.assistantRendering.hydrateCitationTarget
-                      }
-                    />
-                  );
-                }
-
-                case "system":
-                  return null;
-              }
-            })}
-            {liveAssistant ? (
-              <AssistantMessage
-                messageId={requireRenderableMessageId(liveAssistant)}
-                message={liveAssistant}
-                isLoading
-                onRegenerate={props.actions.onRegenerate}
-                hideToolCalls={props.assistantRendering.hideToolCalls}
-                showReasoning={props.assistantRendering.showReasoning}
-                statementCitationTargetsByDocument={
-                  props.assistantRendering.statementCitationTargetsByDocument
-                }
-                hydrateCitationTarget={
-                  props.assistantRendering.hydrateCitationTarget
-                }
-              />
-            ) : null}
-            {props.presentation.generationError ? (
-              <p className="text-sm text-amber-800" role="status">
-                {props.presentation.generationError}
-              </p>
-            ) : null}
-            {props.presentation.showBackgroundGeneration ? (
-              <p className="text-sm text-muted-foreground" role="status">
-                Generating in background...
-              </p>
-            ) : null}
-            {props.presentation.showLoadingAssistantMessage ? (
-              <AssistantMessageLoading />
-            ) : null}
-          </>
-        }
-        footer={props.footer}
-      />
-    </StickToBottom>
+    <HumanMessage
+      messageId={message.id}
+      message={message}
+      isLoading={isRunning}
+      onRetry={
+        isLast && !isRunning
+          ? () => {
+              runThreadActionIfIdle(aui.thread(), () => {
+                aui.thread().startRun({
+                  parentId: message.id,
+                  runConfig: regenerationRunConfig(message.id),
+                });
+              });
+            }
+          : undefined
+      }
+      projectDocuments={context.projectDocuments}
+    />
   );
+}
+
+function RuntimeAssistantMessage() {
+  const context = useMessageListContext();
+  const aui = useAui();
+  const message = usePdfChatMessage();
+  const isRunning = useAuiState((state) => state.thread.isRunning);
+  const isLast = useAuiState((state) => state.message.isLast);
+  const statementDocumentId =
+    message?.role === "assistant"
+      ? (message.metadata?.citation_context?.current_pdf_document_id ?? null)
+      : null;
+  const { hydrateStatementCitationTarget, statementCitationTargetsByDocument } =
+    useStatementCitationTargets({
+      apiUrl: context.assistantRendering.apiUrl,
+      documentId: statementDocumentId,
+    });
+  if (!message || message.role !== "assistant") {
+    return <RuntimeAssistantMessageErrorFallback />;
+  }
+  return (
+    <AssistantMessage
+      canReload={isLast && !isRunning}
+      onReload={() => {
+        runThreadActionIfIdle(aui.thread(), () =>
+          aui.message().reload({
+            runConfig: regenerationRunConfig(message.id),
+          }),
+        );
+      }}
+      messageId={message.id}
+      message={message}
+      isLoading={isLast && isRunning}
+      onFork={context.onFork}
+      hideToolCalls={context.assistantRendering.hideToolCalls}
+      showReasoning={context.assistantRendering.showReasoning}
+      statementCitationTargetsByDocument={statementCitationTargetsByDocument}
+      hydrateCitationTarget={hydrateStatementCitationTarget}
+    />
+  );
+}
+
+function RuntimeAssistantMessageErrorFallback() {
+  const aui = useAui();
+  const retryTargetId = useAuiState((state) =>
+    canonicalAssistantRetryTarget(
+      state.message.parentId,
+      state.thread.messages,
+    ),
+  );
+  return (
+    <AssistantMessageErrorFallback
+      onRetry={
+        retryTargetId
+          ? () => {
+              runThreadActionIfIdle(aui.thread(), () => {
+                aui.thread().startRun({
+                  parentId: retryTargetId,
+                  runConfig: regenerationRunConfig(retryTargetId),
+                });
+              });
+            }
+          : undefined
+      }
+    />
+  );
+}
+
+type ThreadActionStateSource = Readonly<{
+  getState: () => Readonly<{ isRunning: boolean }>;
+}>;
+
+export function runThreadActionIfIdle(
+  thread: ThreadActionStateSource,
+  action: () => void,
+): void {
+  if (thread.getState().isRunning) return;
+  action();
+}
+
+function RuntimeUserEditComposer() {
+  const context = useMessageListContext();
+  const aui = useAui();
+  const isRunning = useAuiState((state) => state.thread.isRunning);
+  const prepareEditRunContext = (
+    event: Pick<SubmitEvent<HTMLFormElement>, "preventDefault">,
+  ) => {
+    event.preventDefault();
+    if (aui.thread().getState().isRunning) {
+      return;
+    }
+    const composer = aui.composer();
+    const composerState = composer.getState();
+    const messageState = aui.message().getState();
+    const submittedText = composerState.text.trim();
+    const sourceId = messageState.id;
+    const parentId = messageState.parentId;
+    if (!composerState.canSend || !submittedText) return;
+    if (parentId !== null && typeof parentId !== "string") return;
+    const sourceText = messageState.content
+      .filter((part) => part.type === "text")
+      .map((part) => part.text)
+      .join("\n\n");
+    const sourceAttachments = messageState.attachments ?? [];
+    const attachmentsUnchanged =
+      composerState.attachments.length === sourceAttachments.length &&
+      composerState.attachments.every(
+        (attachment, index) => attachment.id === sourceAttachments[index]?.id,
+      );
+    if (submittedText === sourceText && attachmentsUnchanged) {
+      composer.cancel();
+      return;
+    }
+    const runContext = context.createEditRunContext();
+    if (!runContext) return;
+    const appendAccepted = appendRuntimeUserEdit(aui.thread(), {
+      role: "user",
+      content: [{ type: "text", text: submittedText }],
+      parentId,
+      sourceId,
+      runConfig: { custom: { mathReader: runContext } },
+    });
+    // The edit remains open with its unsent text when admission fails.
+    if (!appendAccepted) return;
+    composer.cancel();
+  };
+  return (
+    <ComposerPrimitive.Root
+      onSubmitCapture={prepareEditRunContext}
+      className="ml-auto flex w-full min-w-72 max-w-lg flex-col gap-2 rounded-3xl bg-muted p-2"
+    >
+      <ComposerPrimitive.Input
+        autoFocus
+        className="min-h-20 min-w-0 resize-y rounded-2xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none"
+      />
+      <div className="ml-auto flex items-center gap-1">
+        <ComposerPrimitive.Cancel
+          render={
+            <TooltipIconButton
+              variant="ghost"
+              className="size-8"
+              tooltip="Cancel edit"
+            />
+          }
+        >
+          <X className="size-4" />
+        </ComposerPrimitive.Cancel>
+        <TooltipIconButton
+          type="submit"
+          variant="secondary"
+          className="size-8"
+          disabled={isRunning}
+          tooltip="Submit edit"
+        >
+          <Check className="size-4" />
+        </TooltipIconButton>
+      </div>
+    </ComposerPrimitive.Root>
+  );
+}
+
+function RuntimeStatus() {
+  const isRunning = useAuiState((state) => state.thread.isRunning);
+  const messages = useAuiState((state) => state.thread.messages);
+  const last = messages.at(-1);
+  if (!isRunning || last?.role === "assistant") return null;
+  return <AssistantMessageLoading />;
+}
+
+function usePdfChatMessage(): PdfChatMessage | null {
+  return useAuiState((state) => {
+    const external = getExternalStoreMessages<PdfChatMessage>(state.message);
+    return external[0] ?? null;
+  });
+}
+
+function useMessageListContext(): MessageListContextValue {
+  const value = use(MessageListContext);
+  if (!value) throw new Error("Message renderer requires MessageList.");
+  return value;
 }

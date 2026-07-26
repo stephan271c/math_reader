@@ -10,16 +10,19 @@ from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
-from app.chat.schemas import ChatRunRequest
 from app.chat.streaming.persistence import persist_assistant_message
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
 from tests.app.chat_streaming_helpers import (
     _CountingStreamingChatModel,
     _install_test_pdf_chat_agent,
-    _wait_for_run,
 )
 from tests.app.factories import AppTestFactory
+from tests.app.chat_request_helpers import (
+    chat_submit_command,
+    chat_workspace_input,
+    selection_requests,
+)
 
 
 def _selection_payload(document_id: UUID) -> dict[str, object]:
@@ -238,15 +241,15 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
             app.state.pdf_chat_checkpoint_history,
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_submit_command(
                 message="Explain this selection",
                 message_id=message_id,
-                selections=[_selection_payload(document_id)],
-                workspaceState={
-                    "openDocumentIds": [str(document_id)],
-                    "activeDocumentId": str(document_id),
-                    "pageByDocumentId": {str(document_id): 2},
-                },
+                selections=selection_requests(_selection_payload(document_id)),
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                    page_by_document_id={document_id: 2},
+                ),
             ),
         )
         await session.commit()
@@ -335,11 +338,16 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
         text="Beta document context",
         page_index=1,
     )
-    admitted = await client.post(
-        f"/api/v1/chat/threads/{thread_id}/runs",
+    streamed = await client.post(
+        f"/api/v1/chat/threads/{thread_id}/stream",
         json={
-            "message": "Compare these two selections",
-            "message_id": str(message_id),
+            "id": str(thread_id),
+            "trigger": "submit-message",
+            "message": {
+                "id": str(message_id),
+                "role": "user",
+                "parts": [{"type": "text", "text": "Compare these two selections"}],
+            },
             "selections": [selection_a, selection_b],
             "workspaceState": {
                 "openDocumentIds": [str(document_a_id), str(document_b_id)],
@@ -352,12 +360,7 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
         },
     )
 
-    assert admitted.status_code == 202, admitted.text
-    assert admitted.json() == {
-        "threadId": str(thread_id),
-        "humanMessageId": str(message_id),
-    }
-    await _wait_for_run(app, str(thread_id))
+    assert streamed.status_code == 200, streamed.text
 
     messages_response = await client.get(f"/api/v1/chat/threads/{thread_id}/messages")
     assert messages_response.status_code == 200, messages_response.text
@@ -368,8 +371,18 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
     ]
     assert messages[0]["metadata_json"] == {
         "selections": [
-            {**selection_a, "document_title": "Document A"},
-            {**selection_b, "document_title": "Document B"},
+            {
+                "document_id": selection_a["document_id"],
+                "document_title": "Document A",
+                "pages": selection_a["pages"],
+                "text": selection_a["text"],
+            },
+            {
+                "document_id": selection_b["document_id"],
+                "document_title": "Document B",
+                "pages": selection_b["pages"],
+                "text": selection_b["text"],
+            },
         ]
     }
 
@@ -413,9 +426,12 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
     assert len(selection_context) == 1
     context_message = selection_context[0]
     assert context_message.context_human_message_id == message_id
-    assert context_message.metadata_json is not None
-    assert set(context_message.metadata_json) == {"selections"}
-    stored_selections = context_message.metadata_json["selections"]
+    assert context_message.metadata_json is None
+    human_message = next(
+        message for message in stored_messages if message.role is ChatMessageRole.human
+    )
+    assert human_message.metadata_json is not None
+    stored_selections = human_message.metadata_json["selections"]
     assert [selection["document_id"] for selection in stored_selections] == [
         str(document_a_id),
         str(document_b_id),
@@ -450,10 +466,15 @@ async def test_public_run_rejects_client_document_title_before_persistence(
 
     message_id = uuid4()
     response = await client.post(
-        f"/api/v1/chat/threads/{thread_id}/runs",
+        f"/api/v1/chat/threads/{thread_id}/stream",
         json={
-            "message": "Explain this selection",
-            "message_id": str(message_id),
+            "id": str(thread_id),
+            "trigger": "submit-message",
+            "message": {
+                "id": str(message_id),
+                "role": "user",
+                "parts": [{"type": "text", "text": "Explain this selection"}],
+            },
             "selections": [
                 {
                     **_selection_payload(document_id),
@@ -473,7 +494,7 @@ async def test_public_run_rejects_client_document_title_before_persistence(
     assert error["code"] == "request_validation_failed"
     assert error["details"]["issues"] == [
         {
-            "path": ["body", "selections", 0, "document_title"],
+            "path": ["body", "submit-message", "selections", 0, "document_title"],
             "message": "Extra inputs are not permitted",
             "type": "extra_forbidden",
         }

@@ -2,11 +2,9 @@ import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { FormEvent } from "react";
 import { act, renderHook } from "@testing-library/react";
 import { toast } from "sonner";
 
-import { ApiError } from "@/lib/api/errors";
 import type { ProjectRead } from "@/lib/api/backend";
 import { useCreateProjectDraft } from "./use-create-project-draft";
 import { useProjectDeleteDialog } from "./use-project-delete-dialog";
@@ -46,7 +44,7 @@ test("project create draft closes declaratively and ignores stale API failure", 
   act(() => {
     submission = hook.result.current.submit({
       preventDefault: () => undefined,
-    } as FormEvent<HTMLFormElement>);
+    });
   });
   hook.rerender({ apiUrl: "http://api-b.test" });
   assert.equal(hook.result.current.showingCreate, false);
@@ -170,46 +168,6 @@ test("project delete success closes once, toasts once, and reports the deleted p
   );
 });
 
-test("active-run project delete conflict reports stop-first without orchestration", async (t) => {
-  const request = createDeferred<void>();
-  let deleteCalls = 0;
-  t.mock.method(console, "error", () => undefined);
-  const hook = renderHook(() =>
-    useProjectDeleteDialog({
-      apiUrl: "http://api.test",
-      projectActions: {
-        deleteProject: () => {
-          deleteCalls += 1;
-          return request.promise;
-        },
-        isDeletingProject: () => false,
-      },
-      projects: [project],
-    }),
-  );
-
-  act(() => hook.result.current.startDelete(project));
-  act(() => hook.result.current.confirmDelete());
-  await act(async () => {
-    request.reject(
-      new ApiError("Thread is busy.", { code: "chat_turn_conflict" }),
-    );
-    await request.promise.catch(() => undefined);
-  });
-
-  assert.equal(deleteCalls, 1);
-  assert.equal(hook.result.current.pendingDeleteProject?.id, project.id);
-  const toastEntry = toast.getToasts().at(-1);
-  assert.ok(toastEntry);
-  assert.equal("dismiss" in toastEntry, false);
-  if ("dismiss" in toastEntry) return;
-  assert.equal(toastEntry.title, "Could not delete project");
-  assert.equal(
-    toastEntry.description,
-    "Stop generation before deleting this project.",
-  );
-});
-
 test("project form drafts do not resurrect after an API round trip", () => {
   const createHook = renderHook(
     ({ apiUrl }) =>
@@ -285,7 +243,7 @@ test("project create completion does not close a newer same-scope draft", async 
   act(() => {
     submission = hook.result.current.submit({
       preventDefault: () => undefined,
-    } as FormEvent<HTMLFormElement>);
+    });
   });
   act(() => {
     hook.result.current.openDraft();

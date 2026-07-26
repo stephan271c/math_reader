@@ -5,11 +5,11 @@ import { Loader2, MessageSquareText, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { RenameProjectInlineForm } from "@/sections/navigation/project-management-controls";
 
 export interface ThreadListItem {
-  id: string;
-  preview: string;
+  id: CanonicalThreadId;
   title: string;
 }
 
@@ -82,7 +82,7 @@ export function ThreadList(props: ThreadListProps) {
                 </div>
                 <div className="min-w-0">
                   <p className="line-clamp-2 text-sm font-medium text-slate-900">
-                    {thread.preview}
+                    {thread.title}
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
                     Thread {thread.id.slice(0, 8)}
@@ -95,7 +95,7 @@ export function ThreadList(props: ThreadListProps) {
                 size="icon"
                 className="mt-0.5 size-8 shrink-0 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                 title="Rename thread"
-                aria-label={`Rename thread ${thread.preview}`}
+                aria-label={`Rename thread ${thread.title}`}
                 disabled={props.rename.pending}
                 onClick={() => props.rename.onStart(thread)}
               >
@@ -107,7 +107,7 @@ export function ThreadList(props: ThreadListProps) {
                 size="icon"
                 className="mt-0.5 size-8 shrink-0 text-slate-400 hover:bg-red-50 hover:text-red-600"
                 title="Delete thread"
-                aria-label={`Delete thread ${thread.preview}`}
+                aria-label={`Delete thread ${thread.title}`}
                 disabled={
                   props.rename.pending || props.deletingThreadId === thread.id
                 }

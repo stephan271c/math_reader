@@ -18,7 +18,7 @@ from app.observability.contracts import (
     ObservabilityEventRecord,
 )
 from app.observability.service import ObservabilityService
-from tests.app.chat_agent_helpers import _pdf_chat_context
+from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 
 
 RAW_PROVIDER_USAGE = {
@@ -52,7 +52,7 @@ def test_agent_context_with_observability_requires_routed_ids() -> None:
         human_message_id=uuid4(),
         turn_id=turn_id,
         agent_input={"messages": []},
-        context=_pdf_chat_context(project_id=str(uuid4())),
+        context=_prepared_pdf_chat_context(project_id=uuid4()),
         canonical_base=CanonicalRunBase.initial(),
     )
 
@@ -66,7 +66,7 @@ def test_agent_context_with_observability_requires_routed_ids() -> None:
         ),
     )
 
-    assert context["project_id"] == prepared.context["project_id"]
+    assert context["project_id"] == str(prepared.context.project_id)
     assert context["observabilityRequestId"] == "req_agent_context"
     assert context["observabilityThreadId"] == str(thread_id)
     assert context["observabilityChatMessageId"] == str(message_id)
@@ -119,7 +119,7 @@ def test_agent_context_with_observability_rejects_incomplete_correlation(
         human_message_id=uuid4(),
         turn_id=uuid4(),
         agent_input={"messages": []},
-        context=_pdf_chat_context(project_id=str(uuid4())),
+        context=_prepared_pdf_chat_context(project_id=uuid4()),
         canonical_base=CanonicalRunBase.initial(),
     )
 
@@ -153,18 +153,18 @@ async def test_chat_stream_timing_records_event_shape() -> None:
         status="failed",
         duration_ms=3,
         error_type="ChatStreamError",
-        error_message="model unavailable",
     )
 
     assert len(service.records) == 1
     record = service.records[0]
     assert record.event_type == "chat.stream"
+    assert record.message == "PDF chat stream delivery failed."
     assert record.correlation == correlation
     assert record.status == "failed"
     assert record.level == "error"
     assert record.duration_ms == 3
     assert record.error_type == "ChatStreamError"
-    assert record.error_message == "model unavailable"
+    assert record.error_message is None
     assert record.payload_json == {"status": "failed"}
 
 

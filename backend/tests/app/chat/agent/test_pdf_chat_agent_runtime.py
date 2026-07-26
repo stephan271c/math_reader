@@ -1,24 +1,33 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import warnings
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from langchain_core.messages import (
     AIMessage,
     HumanMessage,
     SystemMessage,
     ToolMessage,
 )
+from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
 from langchain.tools import tool
+from langgraph.runtime import Runtime
 
 from app.chat.agent.checkpointer import create_memory_checkpointer
+from app.chat.agent.chat_model import (
+    OpenRouterChatLiteLLM,
+    ProviderRetryChatLiteLLM,
+)
 from app.chat.agent.pdf_chat import (
+    SelectPdfChatModelMiddleware,
     _model_call_correlation,
     create_pdf_chat_agent,
 )
@@ -31,6 +40,8 @@ from app.chat.agent.runtime_config import (
     pdf_chat_agent_config,
 )
 from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.types import PdfChatModelCallContext
+from app.chat.agent.zai_chat_model import ZaiChatModel
 from app.rag.models import DocumentChunk
 
 from tests.app.chat_agent_helpers import (
@@ -39,6 +50,12 @@ from tests.app.chat_agent_helpers import (
     _seed_ready_document,
 )
 from tests.app.chat_selection_helpers import admitted_chat_selection
+
+
+def _assert_credential_not_rendered(value: object, credential: str) -> None:
+    for rendered in (repr(value), str(value)):
+        if credential in rendered:
+            raise AssertionError("Credential appeared in an object representation.")
 
 
 def test_pdf_chat_agent_config_uses_current_checkpoint_namespace() -> None:
@@ -86,6 +103,68 @@ async def test_pdf_chat_model_call_context_is_required_at_langchain_boundary() -
             context=None,  # type: ignore[arg-type]
         )
     assert str(exc_info.value) == "PDF chat model-call context is required."
+
+
+@pytest.mark.parametrize("model_kind", ("litellm", "openrouter", "zai"))
+async def test_run_model_is_representation_safe_through_langgraph_request(
+    monkeypatch: pytest.MonkeyPatch,
+    model_kind: str,
+) -> None:
+    credential = f"runtime-{model_kind}-model-request-credential-sentinel"
+    if model_kind == "zai":
+        model = ZaiChatModel(
+            model="glm-repr-safe",
+            api_key=credential,
+            base_url="https://api.z.ai/api/paas/v4/",
+            request_timeout=10,
+        )
+    else:
+        model_type = (
+            OpenRouterChatLiteLLM
+            if model_kind == "openrouter"
+            else ProviderRetryChatLiteLLM
+        )
+        model = model_type(
+            model=f"{model_kind}/repr-safe",
+            api_key=credential,
+            api_base=f"https://{model_kind}.example.test/v1",
+            custom_llm_provider=model_kind,
+        )
+        model.client = SimpleNamespace()
+        model._create_message_dicts([HumanMessage(content="test")], stop=None)
+    monkeypatch.setattr(
+        "app.chat.agent.pdf_chat.create_chat_model",
+        lambda **_kwargs: model,
+    )
+    agent = create_pdf_chat_agent(checkpointer=create_memory_checkpointer())
+    admitted_context = _pdf_chat_model_call_context(project_id=str(uuid4()))
+    install_run_model = getattr(agent, "_context_with_run_model")
+
+    run_context = install_run_model(admitted_context)
+    runtime = Runtime(context=run_context)
+    request = ModelRequest(
+        model=ScriptedToolChatModel(responses=[AIMessage(content="unused")]),
+        messages=[],
+        runtime=runtime,
+    )
+    middleware = SelectPdfChatModelMiddleware(explicit_model=None)
+    handled_request: ModelRequest | None = None
+
+    async def handle(selected_request: ModelRequest) -> ModelResponse:
+        nonlocal handled_request
+        handled_request = selected_request
+        return ModelResponse(result=[AIMessage(content="handled")])
+
+    response = await middleware.awrap_model_call(request, handle)
+
+    if run_context["runModel"] is not model:
+        raise AssertionError("Run context retained the wrong model.")
+    assert handled_request is not None
+    if handled_request.model is not model:
+        raise AssertionError("Model middleware received the wrong model.")
+    assert response.result[0].content == "handled"
+    for value in (model, run_context, runtime, handled_request):
+        _assert_credential_not_rendered(value, credential)
 
 
 @pytest.mark.parametrize(
@@ -239,7 +318,16 @@ async def test_pdf_chat_agent_preserves_system_messages_before_model_call() -> N
     ]
 
 
-async def test_pdf_chat_agent_astream_uses_explicit_model_call_context() -> None:
+async def test_pdf_chat_agent_astream_uses_explicit_model_call_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unexpected_provider_model(**_kwargs: object) -> None:
+        raise AssertionError("Explicit models must bypass provider construction.")
+
+    monkeypatch.setattr(
+        "app.chat.agent.pdf_chat.create_chat_model",
+        unexpected_provider_model,
+    )
     agent = create_pdf_chat_agent(
         model=ScriptedToolChatModel(responses=[AIMessage(content="Streamed.")]),
         checkpointer=create_memory_checkpointer(),
@@ -662,6 +750,12 @@ async def test_agent_statement_search_defaults_to_runtime_project_current_pdf(
         "equations": [],
         "references": [],
         "used_by": [],
+        "name_resolution": {
+            "method": "exact",
+            "type_match_method": "exact",
+            "candidate_count": 1,
+            "ambiguous": False,
+        },
     }
     assert statement_message.artifact == {
         "toolCallId": "call-statement-current",
@@ -669,6 +763,24 @@ async def test_agent_statement_search_defaults_to_runtime_project_current_pdf(
         "document_title": "Captured statement document",
         "statement_index": 0,
         "name": "Theorem 1.1",
+        "statement_type": "Theorem",
+        "author_label": "1.1",
+        "system_number": "1",
+        "identifiers": [
+            {
+                "kind": "author_label",
+                "normalized_type": "theorem",
+                "normalized_label": "1.1",
+                "display_value": "1.1",
+            },
+            {
+                "kind": "system_number",
+                "normalized_type": "theorem",
+                "normalized_label": "1",
+                "display_value": "1",
+            },
+        ],
+        "aliases": ["Theorem 1.1", "1.1", "1"],
         "targets": [],
     }
     assert str(external_document_id) not in statement_message.content
@@ -1217,3 +1329,157 @@ async def test_pdf_chat_agent_can_switch_models_per_turn_with_context(
         isinstance(message, AIMessage) and "first model" in message.content
         for message in second["messages"]
     )
+
+
+async def test_pdf_chat_agent_constructs_one_model_for_multiple_rounds(
+    monkeypatch,
+) -> None:
+    model_ids: list[int] = []
+
+    @tool
+    def custom_lookup(query: str) -> str:
+        """Look up deterministic test data."""
+        return f"Found {query}"
+
+    class CustomToolMiddleware(AgentMiddleware):
+        tools = [custom_lookup]
+
+        async def awrap_model_call(self, request, handler):
+            model_ids.append(id(request.model))
+            return await handler(request)
+
+    model = ScriptedToolChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "custom_lookup",
+                        "args": {"query": "theorem"},
+                        "id": "call-custom-once",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="Used the tool result."),
+        ]
+    )
+    factory_contexts: list[PdfChatModelCallContext] = []
+
+    def create_model_from_context(*, context, **kwargs):
+        del kwargs
+        factory_contexts.append(context)
+        return model
+
+    monkeypatch.setattr(
+        "app.chat.agent.pdf_chat.create_chat_model", create_model_from_context
+    )
+    agent = create_pdf_chat_agent(
+        checkpointer=create_memory_checkpointer(),
+        middleware=[CustomToolMiddleware()],
+    )
+
+    result = await agent.ainvoke(
+        {"messages": [HumanMessage(content="Use the lookup tool")]},
+        config={"configurable": {"thread_id": "one-model-multiple-rounds"}},
+        context=_pdf_chat_model_call_context(project_id=str(uuid4())),
+    )
+
+    assert result["messages"][-1].content == "Used the tool result."
+    assert len(factory_contexts) == 1
+    assert "runModel" not in factory_contexts[0]
+    assert model_ids == [id(model), id(model)]
+
+
+async def test_pdf_chat_agent_constructs_isolated_models_for_concurrent_runs(
+    monkeypatch,
+) -> None:
+    credentials = {
+        "first": "first-concurrent-run-credential-sentinel",
+        "second": "second-concurrent-run-credential-sentinel",
+    }
+    created_routes: list[str] = []
+    created_models: list[ZaiChatModel] = []
+    captured_requests: list[ModelRequest] = []
+
+    class CaptureModelRequestMiddleware(AgentMiddleware):
+        async def awrap_model_call(self, request, handler):
+            captured_requests.append(request)
+            return await handler(request)
+
+    def deterministic_generate(
+        self,
+        messages,
+        stop=None,
+        run_manager=None,
+        **kwargs,
+    ):
+        del messages, stop, run_manager, kwargs
+        return ChatResult(
+            generations=[
+                ChatGeneration(message=AIMessage(content=f"Answered by {self.model}."))
+            ]
+        )
+
+    monkeypatch.setattr(ZaiChatModel, "_generate", deterministic_generate)
+
+    def create_model_from_context(*, context, **kwargs):
+        del kwargs
+        runtime_override = context["agentRuntimeOverride"]
+        route = runtime_override.route
+        assert route is not None
+        created_routes.append(route.model)
+        assert runtime_override.api_key is not None
+        model = ZaiChatModel(
+            model=route.model,
+            api_key=runtime_override.api_key,
+            base_url=route.base_url,
+            request_timeout=10,
+        )
+        created_models.append(model)
+        return model
+
+    monkeypatch.setattr(
+        "app.chat.agent.pdf_chat.create_chat_model", create_model_from_context
+    )
+    agent = create_pdf_chat_agent(
+        checkpointer=create_memory_checkpointer(),
+        middleware=[CaptureModelRequestMiddleware()],
+    )
+
+    async def invoke(route: str):
+        config = {"configurable": {"thread_id": f"concurrent-{route}"}}
+        result = await agent.ainvoke(
+            {"messages": [HumanMessage(content=f"Use {route}")]},
+            config=config,
+            context=_pdf_chat_model_call_context(
+                project_id=str(uuid4()),
+                agent_model=route,
+                agent_api_key=credentials[route],
+                agent_provider="zai",
+                agent_base_url="https://api.z.ai/api/paas/v4/",
+            ),
+        )
+        return result, await agent.aget_state(config)
+
+    (first, first_checkpoint), (second, second_checkpoint) = await asyncio.gather(
+        invoke("first"), invoke("second")
+    )
+
+    assert first["messages"][-1].content == "Answered by first."
+    assert second["messages"][-1].content == "Answered by second."
+    assert sorted(created_routes) == ["first", "second"]
+    assert len(created_models) == 2
+    assert len({id(model) for model in created_models}) == 2
+    retained_credentials = {model.model: model.api_key for model in created_models}
+    if retained_credentials != credentials:
+        raise AssertionError("Concurrent runs retained incorrect credentials.")
+    assert len(captured_requests) == 2
+    for credential in credentials.values():
+        for value in (
+            *created_models,
+            *captured_requests,
+            first_checkpoint,
+            second_checkpoint,
+        ):
+            _assert_credential_not_rendered(value, credential)

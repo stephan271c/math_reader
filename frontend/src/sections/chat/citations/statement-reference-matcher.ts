@@ -36,11 +36,7 @@ export type StatementNameResolutionMetadata = Readonly<{
   matchedAlias: string | null;
   typeEditDistance: number | null;
   typeMatchMethod:
-    | "exact"
-    | "exact_alias"
-    | "exact_plural"
-    | "type_typo"
-    | null;
+    "exact" | "exact_alias" | "exact_plural" | "type_typo" | null;
   candidateCount: number;
   tiedCandidateCount: number;
   ambiguous: boolean;
@@ -108,6 +104,10 @@ const labelKindOrder: Readonly<Record<StatementNameIdentifierKind, number>> = {
 
 function normalizeDisplayName(value: string | null | undefined): string {
   return value?.trim().replace(/\s+/g, " ").toLowerCase() ?? "";
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function compactType(value: string): string {
@@ -532,6 +532,38 @@ export function parseStatementNameMentions(text: string): ParsedOccurrence[] {
   );
 }
 
+function exactUnrecognizedDisplayNameOccurrences<
+  T extends StatementReferenceTarget,
+>(text: string, registry: readonly RegistryEntry<T>[]): ParsedOccurrence[] {
+  const seenNames = new Set<string>();
+  return registry.flatMap((entry) => {
+    const name = normalizeDisplayName(entry.displayName);
+    if (entry.canonicalType !== null || !name || seenNames.has(name)) return [];
+    seenNames.add(name);
+
+    const pattern = name.split(" ").map(escapeRegExp).join("\\s+");
+    const regex = new RegExp(pattern, "gi");
+    const occurrences: ParsedOccurrence[] = [];
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(text)) !== null) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (/[A-Za-z0-9_]/.test(text[start - 1] ?? "")) continue;
+      if (/[A-Za-z0-9_]/.test(text[end] ?? "")) continue;
+      occurrences.push({
+        rawType: "",
+        rawLabel: "",
+        rawName: match[0],
+        start,
+        end,
+        terminalPunctuationLength: 0,
+        groupKey: null,
+      });
+    }
+    return occurrences;
+  });
+}
+
 function bestIdentifier<T extends StatementReferenceTarget>(
   entry: RegistryEntry<T>,
   normalizedLabel: string,
@@ -692,7 +724,16 @@ export function findStatementReferenceMatches<
     groupKey: string | null;
   }> = [];
   const matchedTargetIds = new Set<string>();
-  for (const occurrence of parseStatementNameMentions(text)) {
+  const occurrences = [
+    ...parseStatementNameMentions(text),
+    ...exactUnrecognizedDisplayNameOccurrences(text, registry),
+  ].toSorted(
+    (left, right) =>
+      left.start - right.start ||
+      right.end - left.end ||
+      left.rawLabel.localeCompare(right.rawLabel),
+  );
+  for (const occurrence of occurrences) {
     const resolution = resolveOccurrence(occurrence, registry);
     if (!resolution || matchedTargetIds.has(resolution.target.id)) continue;
     const end =

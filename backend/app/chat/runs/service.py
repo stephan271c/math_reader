@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
-import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Protocol, cast
+from typing import Protocol
 from uuid import UUID, uuid4
 
+from langchain_core.messages import BaseMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.enums import ChatMessageRole
@@ -23,23 +22,25 @@ from app.chat.exceptions import (
     ChatTurnReplayUnavailableError,
     InvalidChatEditError,
     InvalidChatRegenerationError,
-    ChatSelectionContextInvalidError,
     ThreadNotFoundError,
 )
 from app.chat.agent.turn_input import build_pdf_turn_agent_input
 from app.chat.agent.input_types import PdfTurnAgentInput
-from app.chat.context.types import PdfChatContext
+from app.chat.context.types import PreparedPdfChatContext
 from app.chat.runs.message_metadata import (
-    EditSelectionCollectionKind,
-    EditSelectionCollectionState,
-    edit_selections_or_message_selections as _edit_selections_or_message_selections,
-    edited_message_metadata as _edited_message_metadata,
     log_selection_debug_metrics as _log_selection_debug_metrics,
     message_metadata_from_selections as _message_metadata_from_selections,
-    message_turn_id as _message_turn_id,
+    resolve_edit_selections as _resolve_edit_selections,
     stored_message_selections as _stored_message_selections,
 )
-from app.chat.runs.agent_runtime import AgentRuntimeOverride
+from app.chat.runs.commands import (
+    ChatEditCommand,
+    ChatRegenerateCommand,
+    ChatSubmitCommand,
+    EditSelectionIntent,
+    ExplicitEditSelections,
+    OmittedEditSelections,
+)
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.runs.replacement import (
     AnsweredRegenerationReplacementPlan,
@@ -49,20 +50,11 @@ from app.chat.runs.replacement import (
     UnansweredRegenerationReplacementPlan,
 )
 from app.chat.runs.regeneration import (
-    EligibleRegeneration,
-    IneligibleRegeneration,
-    RegenerationAvailability,
     RegenerationEligibility,
-    RegenerationTarget,
-    require_regeneration_eligibility,
     resolve_regeneration_eligibility,
 )
 from app.chat.repository import ChatRepository
-from app.chat.schemas import (
-    ChatEditRequest,
-    ChatRegenerateRequest,
-    ChatRunRequest,
-)
+from app.chat.schemas import ActiveSelectionRequest
 from app.chat.context.selection_types import (
     ChatSelectionSnapshot,
 )
@@ -78,7 +70,6 @@ from app.chat.thread_workspace_state import ThreadWorkspaceState
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.documents.repositories.documents import DocumentsRepository
-from app.projects.repository import ProjectsRepository
 
 
 class CanonicalRunBaseKind(StrEnum):
@@ -155,23 +146,19 @@ class CanonicalRunBase:
 
 @dataclass(frozen=True, slots=True, init=False)
 class PreparedChatRun:
-    """Detached immutable run state handed to the retained execution task.
+    """Immutable prepared run state handed to process-owned execution.
 
-    Mutable LangGraph and JSON context values are serialized at construction and
-    freshly materialized for each consumer. Deeply immutable selection snapshots
-    and runtime configuration are retained as typed values. The admitted run
-    therefore cannot be changed through a request payload, ORM JSON value, or
-    agent mutation.
+    LangGraph messages are detached from their mutable integration values at
+    construction. The already immutable admitted PDF context is retained as one
+    typed domain value without serialization or repeated hydration.
     """
 
     thread_id: UUID
     human_message_id: UUID
     turn_id: UUID
     canonical_base: CanonicalRunBase
-    _agent_messages: tuple[tuple[type, str], ...] = field(repr=False)
-    _selections: tuple[ChatSelectionSnapshot, ...] = field(repr=False)
-    _agent_runtime_override: AgentRuntimeOverride = field(repr=False)
-    _context_json: str = field(repr=False)
+    _agent_messages: tuple[BaseMessage, ...] = field(repr=False)
+    _context: PreparedPdfChatContext = field(repr=False)
     _replacement_plan: ChatReplacementPlan | None = field(repr=False)
 
     def __init__(
@@ -181,7 +168,7 @@ class PreparedChatRun:
         human_message_id: UUID,
         turn_id: UUID,
         agent_input: PdfTurnAgentInput,
-        context: PdfChatContext,
+        context: PreparedPdfChatContext,
         canonical_base: CanonicalRunBase,
         replacement_plan: ChatReplacementPlan | None = None,
     ) -> None:
@@ -199,98 +186,22 @@ class PreparedChatRun:
         object.__setattr__(
             self,
             "_agent_messages",
-            tuple(
-                (type(message), message.model_dump_json())
-                for message in agent_input["messages"]
-            ),
+            tuple(message.model_copy(deep=True) for message in agent_input["messages"]),
         )
-        object.__setattr__(
-            self,
-            "_selections",
-            tuple(context["selections"]),
-        )
-        object.__setattr__(
-            self,
-            "_agent_runtime_override",
-            context["agentRuntimeOverride"],
-        )
-        object.__setattr__(
-            self,
-            "_context_json",
-            _serialize_non_selection_chat_context(context),
-        )
-        object.__setattr__(
-            self,
-            "_replacement_plan",
-            _copy_replacement_plan(replacement_plan),
-        )
+        object.__setattr__(self, "_context", context)
+        object.__setattr__(self, "_replacement_plan", replacement_plan)
 
     @property
     def agent_input(self) -> PdfTurnAgentInput:
-        return {
-            "messages": [
-                message_class.model_validate_json(payload_json)
-                for message_class, payload_json in self._agent_messages
-            ]
-        }
+        return {"messages": list(self._agent_messages)}
 
     @property
-    def context(self) -> PdfChatContext:
-        payload = _deserialize_non_selection_chat_context(self._context_json)
-        payload["selections"] = list(self._selections)
-        payload["agentRuntimeOverride"] = self._agent_runtime_override
-        return cast(PdfChatContext, payload)
+    def context(self) -> PreparedPdfChatContext:
+        return self._context
 
     @property
     def replacement_plan(self) -> ChatReplacementPlan | None:
-        return _copy_replacement_plan(self._replacement_plan)
-
-
-def _serialize_non_selection_chat_context(context: PdfChatContext) -> str:
-    payload: dict[str, Any] = dict(context)
-    del payload["selections"]
-    del payload["agentRuntimeOverride"]
-    return json.dumps(payload, separators=(",", ":"), sort_keys=True)
-
-
-def _deserialize_non_selection_chat_context(raw: str) -> dict[str, Any]:
-    payload = json.loads(raw)
-    if not isinstance(payload, dict):
-        raise RuntimeError("Prepared chat context must decode to an object.")
-    return payload
-
-
-def _copy_replacement_plan(
-    plan: ChatReplacementPlan | None,
-) -> ChatReplacementPlan | None:
-    """Detach editable metadata while retaining deeply immutable typed facts."""
-
-    if plan is None:
-        return None
-    if isinstance(
-        plan,
-        (AnsweredRegenerationReplacementPlan, UnansweredRegenerationReplacementPlan),
-    ):
-        return plan
-    if isinstance(plan, EditReplacementPlan):
-        return EditReplacementPlan(
-            human_message_id=plan.human_message_id,
-            turn_id=plan.turn_id,
-            delete_message_ids=plan.delete_message_ids,
-            selection_collection_kind=plan.selection_collection_kind,
-            human_message_update=ChatMessageUpdatePlan(
-                content=plan.human_message_update.content,
-                metadata_json=deepcopy(plan.human_message_update.metadata_json),
-            ),
-            generated_context_drafts=plan.generated_context_drafts,
-        )
-    raise RuntimeError("Prepared chat replacement plan type is invalid.")
-
-
-@dataclass(slots=True)
-class _LoadedThread:
-    thread: ChatThread
-    project_id: UUID
+        return self._replacement_plan
 
 
 @dataclass(slots=True)
@@ -308,9 +219,9 @@ class ChatRunService:
     """Prepare chat runs before streaming starts.
 
     The ``*_for_streaming`` methods are explicit pre-stream transaction
-    participants: the run hub commits their prepared human/context state as the
-    durable admission boundary. Streaming persists assistant output through a
-    fresh session.
+    participants: the preparation authority commits their human/context state
+    as the durable admission boundary. The retained producer persists assistant
+    output through a fresh session.
     """
 
     def __init__(
@@ -326,41 +237,55 @@ class ChatRunService:
         self,
         *,
         thread_id: UUID,
-        payload: ChatRunRequest,
+        payload: ChatSubmitCommand,
     ) -> PreparedChatRun:
         """Prepare a new human turn in the caller-owned transaction."""
 
-        loaded = await _load_thread(self.repository, thread_id)
+        thread = await require_thread(self.repository, thread_id)
+        document_loader = CachedProjectDocumentLoader(
+            session=self.session,
+            project_id=thread.project_id,
+        )
+        valid_document_ids = await document_loader.document_ids()
         workspace_state = await self.repository.replace_thread_workspace_state(
-            loaded.thread,
+            thread,
             open_document_ids=payload.workspace_state.open_document_ids,
             active_document_id=payload.workspace_state.active_document_id,
             page_by_document_id=payload.workspace_state.page_by_document_id,
+            valid_document_ids=valid_document_ids,
         )
-        latest_visible = await self.repository.get_latest_visible_message(thread_id)
-        canonical_base = await self._base_after_visible_message(
-            thread_id=thread_id,
-            message=latest_visible,
-            missing_checkpoint_detail=(
-                "Cannot start a new turn because canonical checkpoint ancestry is unavailable."
-            ),
-        )
-        human_message_id = payload.message_id
-        turn_id = uuid4()
-        document_loader = CachedProjectDocumentLoader(
-            session=self.session,
-            project_id=loaded.project_id,
-        )
-        selections = await admit_chat_selections(
-            requests=payload.selections,
-            document_loader=document_loader,
-        )
-        _log_selection_debug_metrics(
-            selections=payload.selections,
-            thread_id=thread_id,
-            human_message_id=human_message_id,
-        )
-        is_initial_turn = latest_visible is None
+        with self.session.no_autoflush:
+            latest_visible = await self.repository.get_latest_visible_message(thread_id)
+            canonical_base = await self._base_after_visible_message(
+                thread_id=thread_id,
+                message=latest_visible,
+                missing_checkpoint_detail=(
+                    "Cannot start a new turn because canonical checkpoint ancestry is unavailable."
+                ),
+            )
+            human_message_id = payload.message_id
+            turn_id = uuid4()
+            selections = await admit_chat_selections(
+                requests=payload.selections,
+                document_loader=document_loader,
+            )
+            _log_selection_debug_metrics(
+                selections=payload.selections,
+                thread_id=thread_id,
+                human_message_id=human_message_id,
+            )
+            is_initial_turn = latest_visible is None
+            resolved_context = await _resolve_new_turn_context(
+                session=self.session,
+                repository=self.repository,
+                thread=thread,
+                project_id=thread.project_id,
+                payload=payload,
+                human_message_id=human_message_id,
+                selections=selections,
+                document_loader=document_loader,
+                workspace_state=workspace_state,
+            )
         human_message = await self.repository.create_message(
             thread_id=thread_id,
             role=ChatMessageRole.human,
@@ -372,22 +297,11 @@ class ChatRunService:
         await DocumentChatAnchorService(
             DocumentsRepository(self.session),
             DocumentChatAnchorRepository(self.session),
-        ).reconcile_for_submitted_message_selections(
+        ).create_for_submitted_message_selections(
             human_message=human_message,
             selections=selections,
         )
-        resolved_context = await _resolve_new_turn_context(
-            session=self.session,
-            repository=self.repository,
-            thread=loaded.thread,
-            project_id=loaded.project_id,
-            payload=payload,
-            human_message_id=human_message_id,
-            selections=selections,
-            document_loader=document_loader,
-            workspace_state=workspace_state,
-        )
-        await self.repository.replace_context_messages_for_human(
+        await self.repository.create_context_messages_for_human(
             thread_id=thread_id,
             human_message_id=human_message_id,
             turn_id=turn_id,
@@ -408,37 +322,54 @@ class ChatRunService:
             canonical_base=canonical_base,
         )
 
-    async def prepare_regeneration(
+    async def prepare_regeneration_for_streaming_target(
         self,
         *,
         thread_id: UUID,
-        human_message_id: UUID,
-        payload: ChatRegenerateRequest,
+        target_message_id: UUID,
+        payload: ChatRegenerateCommand,
     ) -> PreparedChatRun:
-        """Prepare the latest admitted human turn without canonical mutation."""
+        """Validate an AI SDK regeneration target against canonical SQL state."""
 
-        loaded = await _load_thread(self.repository, thread_id)
-        eligibility = await require_regeneration_eligibility(
+        thread = await require_thread(self.repository, thread_id)
+        eligibility = await resolve_regeneration_eligibility(
             repository=self.repository,
             thread_id=thread_id,
-            human_message_id=human_message_id,
-            expected_assistant_message_id=payload.expected_assistant_message_id,
         )
+        if (
+            target_message_id != eligibility.target.human_message_id
+            and target_message_id != eligibility.target.expected_assistant_message_id
+        ):
+            raise InvalidChatRegenerationError(
+                "The regeneration message target is stale."
+            )
+        return await self._prepare_resolved_regeneration(
+            thread=thread,
+            thread_id=thread_id,
+            payload=payload,
+            eligibility=eligibility,
+        )
+
+    async def _prepare_resolved_regeneration(
+        self,
+        *,
+        thread: ChatThread,
+        thread_id: UUID,
+        payload: ChatRegenerateCommand,
+        eligibility: RegenerationEligibility,
+    ) -> PreparedChatRun:
+        """Prepare one already-resolved canonical regeneration target."""
+
         human_message = eligibility.human_message
         selections = _stored_message_selections(human_message)
-        await _require_selection_project_scope(
-            projects=ProjectsRepository(self.session),
-            project_id=loaded.project_id,
-            selections=selections,
-        )
         canonical_base = await self._regeneration_base(
             thread_id=thread_id,
             eligibility=eligibility,
         )
         resolved_context = await _resolve_regeneration_turn_context(
             repository=self.repository,
-            thread=loaded.thread,
-            project_id=loaded.project_id,
+            thread=thread,
+            project_id=thread.project_id,
             payload=payload,
             human_message=human_message,
             human_message_id=eligibility.target.human_message_id,
@@ -463,111 +394,84 @@ class ChatRunService:
             ),
         )
 
-    async def regeneration_target(self, *, thread_id: UUID) -> RegenerationTarget:
-        """Return a target only when its canonical execution base is available."""
-
-        eligibility = await resolve_regeneration_eligibility(
-            repository=self.repository,
-            thread_id=thread_id,
-        )
-        await self._regeneration_base(
-            thread_id=thread_id,
-            eligibility=eligibility,
-        )
-        return eligibility.target
-
-    async def regeneration_availability(
-        self, *, thread_id: UUID
-    ) -> RegenerationAvailability:
-        """Distinguish proven ineligibility from unavailable canonical state."""
-
-        try:
-            target = await self.regeneration_target(thread_id=thread_id)
-        except InvalidChatRegenerationError:
-            return IneligibleRegeneration()
-        return EligibleRegeneration(target)
-
     async def prepare_edit_for_streaming(
         self,
         *,
         thread_id: UUID,
         human_message_id: UUID,
-        payload: ChatEditRequest,
+        payload: ChatEditCommand,
     ) -> PreparedChatRun:
         """Prepare a latest-human edit and defer tail replacement until success."""
 
-        loaded = await _load_thread(self.repository, thread_id)
-        human_message = await self.repository.get_message_by_role(
-            thread_id=thread_id,
-            message_id=human_message_id,
-            role=ChatMessageRole.human,
-        )
+        thread = await require_thread(self.repository, thread_id)
         latest_human_message = await self.repository.get_latest_human_message(thread_id)
-        human_message = _require_latest_human_message(
-            human_message,
-            latest_human_message,
-            human_message_id,
+        if (
+            latest_human_message is not None
+            and latest_human_message.id == human_message_id
+        ):
+            human_message = latest_human_message
+        else:
+            human_message = _require_latest_human_message(
+                await self.repository.get_message_by_role(
+                    thread_id=thread_id,
+                    message_id=human_message_id,
+                    role=ChatMessageRole.human,
+                ),
+                latest_human_message,
+                human_message_id,
+            )
+        document_loader = CachedProjectDocumentLoader(
+            session=self.session,
+            project_id=thread.project_id,
         )
+        valid_document_ids = await document_loader.document_ids()
         workspace_state = await self.repository.replace_thread_workspace_state(
-            loaded.thread,
+            thread,
             open_document_ids=payload.workspace_state.open_document_ids,
             active_document_id=payload.workspace_state.active_document_id,
             page_by_document_id=payload.workspace_state.page_by_document_id,
+            valid_document_ids=valid_document_ids,
         )
-
-        document_loader = CachedProjectDocumentLoader(
-            session=self.session,
-            project_id=loaded.project_id,
-        )
-        selection_collection_state = await _edit_selection_collection_state(
-            payload,
-            document_loader=document_loader,
-        )
-        selections = _edit_selections_or_message_selections(
-            selection_collection_state=selection_collection_state,
-            human_message=human_message,
-        )
-        if selection_collection_state.kind is EditSelectionCollectionKind.OMITTED:
-            await _require_selection_project_scope(
-                projects=ProjectsRepository(self.session),
-                project_id=loaded.project_id,
-                selections=selections,
+        with self.session.no_autoflush:
+            selection_intent = await _admit_edit_selection_intent(
+                payload.selection_intent,
+                document_loader=document_loader,
             )
-        if (
-            selection_collection_state.kind
-            is EditSelectionCollectionKind.EXPLICIT_NONEMPTY
-        ):
-            _log_selection_debug_metrics(
-                selections=payload.selections,
+            resolved_selections = _resolve_edit_selections(
+                selection_intent=selection_intent,
+                human_message=human_message,
+            )
+            if (
+                isinstance(payload.selection_intent, ExplicitEditSelections)
+                and payload.selection_intent.selections
+            ):
+                _log_selection_debug_metrics(
+                    selections=payload.selection_intent.selections,
+                    thread_id=thread_id,
+                    human_message_id=human_message_id,
+                )
+            following_messages = await self.repository.list_visible_messages_after(
                 thread_id=thread_id,
-                human_message_id=human_message_id,
+                message=human_message,
             )
-        next_metadata = _edited_message_metadata(
-            selection_collection_state=selection_collection_state,
-            human_message=human_message,
-        )
-        following_messages = await self.repository.list_visible_messages_after(
-            thread_id=thread_id,
-            message=human_message,
-        )
-        replay = await self._prepare_replay(
-            loaded=loaded,
-            thread_id=thread_id,
-            human_message=human_message,
-            payload=payload,
-            selections=selections,
-            document_loader=document_loader,
-            workspace_state=workspace_state,
-            missing_checkpoint_detail="Cannot edit this message because its checkpoint history is unavailable.",
-            canonical_assistant=next(
-                (
-                    message
-                    for message in following_messages
-                    if message.role == ChatMessageRole.ai
+            replay = await self._prepare_replay(
+                thread=thread,
+                thread_id=thread_id,
+                human_message=human_message,
+                payload=payload,
+                selections=resolved_selections.selections,
+                document_loader=document_loader,
+                workspace_state=workspace_state,
+                missing_checkpoint_detail="Cannot edit this message because its checkpoint history is unavailable.",
+                canonical_assistant=next(
+                    (
+                        message
+                        for message in following_messages
+                        if message.role == ChatMessageRole.ai
+                    ),
+                    None,
                 ),
-                None,
-            ),
-        )
+            )
         agent_input = build_pdf_turn_agent_input(
             human_message_id=replay.human_message_id,
             human_content=payload.message,
@@ -588,10 +492,9 @@ class ChatRunService:
                 human_message_id=replay.human_message_id,
                 turn_id=replay.turn_id,
                 delete_message_ids=following_message_ids,
-                selection_collection_kind=selection_collection_state.kind,
                 human_message_update=ChatMessageUpdatePlan(
                     content=payload.message,
-                    metadata_json=next_metadata,
+                    resolved_selections=resolved_selections,
                 ),
                 generated_context_drafts=replay.resolved_context.generated_context_drafts,
             ),
@@ -601,10 +504,10 @@ class ChatRunService:
     async def _prepare_replay(
         self,
         *,
-        loaded: _LoadedThread,
+        thread: ChatThread,
         thread_id: UUID,
         human_message: ChatMessage,
-        payload: ChatEditRequest,
+        payload: ChatEditCommand,
         selections: Sequence[ChatSelectionSnapshot],
         document_loader: CachedProjectDocumentLoader,
         workspace_state: ThreadWorkspaceState,
@@ -613,7 +516,7 @@ class ChatRunService:
     ) -> _ReplayPreparation:
         """Resolve checkpoint and context for an atomic human edit."""
 
-        turn_id = _message_turn_id(human_message)
+        turn_id = human_message.turn_id
         if turn_id is None:
             raise ChatTurnReplayUnavailableError()
 
@@ -653,8 +556,8 @@ class ChatRunService:
         resolved_context = await _resolve_replay_turn_context(
             session=self.session,
             repository=self.repository,
-            thread=loaded.thread,
-            project_id=loaded.project_id,
+            thread=thread,
+            project_id=thread.project_id,
             payload=payload,
             human_message_id=human_message_id,
             source_turn_id=turn_id,
@@ -733,13 +636,6 @@ async def require_thread(repository: ChatRepository, thread_id: UUID) -> ChatThr
     return thread
 
 
-async def _load_thread(repository: ChatRepository, thread_id: UUID) -> _LoadedThread:
-    thread = await repository.get_thread_basic(thread_id)
-    if thread is None:
-        raise ThreadNotFoundError()
-    return _LoadedThread(thread=thread, project_id=thread.project_id)
-
-
 def _regeneration_replacement_plan(
     *, eligibility: RegenerationEligibility
 ) -> ChatReplacementPlan:
@@ -768,38 +664,18 @@ def _require_latest_human_message(
     return target
 
 
-async def _edit_selection_collection_state(
-    payload: ChatEditRequest,
+async def _admit_edit_selection_intent(
+    selection_intent: EditSelectionIntent[ActiveSelectionRequest],
     *,
     document_loader: CachedProjectDocumentLoader,
-) -> EditSelectionCollectionState:
-    """Preserve omitted/empty/non-empty collection semantics from the payload."""
+) -> EditSelectionIntent[ChatSelectionSnapshot]:
+    """Admit explicit selections while preserving omission as domain state."""
 
-    if "selections" not in payload.model_fields_set:
-        return EditSelectionCollectionState.omitted()
-    if not payload.selections:
-        return EditSelectionCollectionState.explicit_empty()
-    return EditSelectionCollectionState.explicit_nonempty(
+    if isinstance(selection_intent, OmittedEditSelections):
+        return selection_intent
+    return ExplicitEditSelections(
         await admit_chat_selections(
-            requests=payload.selections,
+            requests=selection_intent.selections,
             document_loader=document_loader,
         )
     )
-
-
-async def _require_selection_project_scope(
-    *,
-    projects: ProjectsRepository,
-    project_id: UUID,
-    selections: Sequence[ChatSelectionSnapshot],
-) -> None:
-    """Reject a complete command when any member is outside the project."""
-
-    checked_document_ids: set[UUID] = set()
-    for selection in selections:
-        document_id = selection.document_id
-        if document_id in checked_document_ids:
-            continue
-        checked_document_ids.add(document_id)
-        if not await projects.has_document(project_id, document_id):
-            raise ChatSelectionContextInvalidError()

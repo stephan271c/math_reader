@@ -20,7 +20,6 @@ from app.chat.context.events.registry import (
     generated_context_event_definitions,
 )
 from app.chat.context.generated_snapshots import (
-    ActiveSelectionsContextSnapshot,
     MentionedStatementsContextSnapshot,
     ProjectDocumentsContextSnapshot,
     ReadingPositionContextSnapshot,
@@ -128,14 +127,16 @@ def test_builders_construct_one_snapshot_and_derive_persistence_fields() -> None
         "mentioned_statements",
         "active_selections",
     ]
-    assert [type(draft.snapshot) for draft in drafts] == [
+    assert [type(draft.snapshot) for draft in drafts[:-1]] == [
         ProjectDocumentsContextSnapshot,
         ProjectDocumentsContextSnapshot,
         ReadingPositionContextSnapshot,
         MentionedStatementsContextSnapshot,
-        ActiveSelectionsContextSnapshot,
     ]
-    assert all(draft.metadata_json == draft.snapshot.to_metadata() for draft in drafts)
+    assert all(
+        draft.metadata_json == draft.snapshot.to_metadata() for draft in drafts[:-1]
+    )
+    assert drafts[-1].metadata_json is None
 
 
 def test_builders_skip_absent_optional_context() -> None:

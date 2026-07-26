@@ -80,6 +80,83 @@ test("statement matching skips reference-style links", () => {
   );
 });
 
+test("statement annotation preserves protected spans interleaved with ordinary text", () => {
+  const targets = citationTargetsFromStatementCatalog([
+    {
+      document_id: "doc-current",
+      statement_index: 1,
+      name: "Theorem 1",
+      statement_type: "Theorem",
+      author_label: "1",
+    },
+    {
+      document_id: "doc-current",
+      statement_index: 2,
+      name: "Lemma 2",
+      statement_type: "Lemma",
+      author_label: "2",
+    },
+    {
+      document_id: "doc-current",
+      statement_index: 3,
+      name: "Corollary 3",
+      statement_type: "Corollary",
+      author_label: "3",
+    },
+    {
+      document_id: "doc-current",
+      statement_index: 4,
+      name: "Proposition 4",
+      statement_type: "Proposition",
+      author_label: "4",
+    },
+  ]);
+  const markdown =
+    "`Theorem 1`, Lemma 2, $Corollary 3$, [Proposition 4](https://example.test), " +
+    "![Theorem 1](figure.png), and [Lemma 2][lemma] precede Corollary 3 and Proposition 4.";
+
+  const annotation = annotateMarkdownWithCitations(markdown, targets, {
+    currentStatementDocumentId: "doc-current",
+  });
+
+  assert.equal(
+    annotation.markdown,
+    "`Theorem 1`, Lemma 2 [2](citation:doc-current%3Astatement%3A2), $Corollary 3$, " +
+      "[Proposition 4](https://example.test), ![Theorem 1](figure.png), and [Lemma 2][lemma] " +
+      "precede Corollary 3 [3](citation:doc-current%3Astatement%3A3) and " +
+      "Proposition 4 [4](citation:doc-current%3Astatement%3A4).",
+  );
+});
+
+test("statement annotation inserts many markers in source order with exact spacing", () => {
+  const targets = citationTargetsFromStatementCatalog(
+    Array.from({ length: 8 }, (_, index) => ({
+      document_id: "doc-current",
+      statement_index: index + 1,
+      name: `Theorem ${index + 1}`,
+      statement_type: "Theorem",
+      author_label: String(index + 1),
+    })),
+  );
+  const markdown = Array.from(
+    { length: 8 },
+    (_, index) => `Theorem ${index + 1}`,
+  ).join(", then ");
+
+  const annotation = annotateMarkdownWithCitations(markdown, targets, {
+    currentStatementDocumentId: "doc-current",
+  });
+
+  assert.equal(
+    annotation.markdown,
+    Array.from(
+      { length: 8 },
+      (_, index) =>
+        `Theorem ${index + 1} [${index + 1}](citation:doc-current%3Astatement%3A${index + 1})`,
+    ).join(", then "),
+  );
+});
+
 test("grouped citation token renders separate chunk citation links", () => {
   const annotation = annotateMarkdownWithCitations(
     "This follows from [citation:chunk_001, chunk_002].",

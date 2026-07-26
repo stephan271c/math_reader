@@ -496,7 +496,7 @@ test("Math Reader transient highlights defer pointer interaction to the PDF text
   await page
     .getByRole("button", { name: "Alpha Project", exact: true })
     .click();
-  await page.getByText("First thread preview").click();
+  await page.getByText("First thread").click();
   await page.getByRole("button", { name: "Documents" }).click();
   const documentCard = page
     .getByText("Indexed Paper", { exact: true })

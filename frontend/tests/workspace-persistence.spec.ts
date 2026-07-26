@@ -460,7 +460,7 @@ test("existing-thread workspace changes persist only at the next human turn", as
   await page.keyboard.press("Enter");
 
   await expect.poll(() => log.startBodies.length).toBe(1);
-  const admittedWorkspace = log.startBodies[0].workspaceState;
+  const admittedWorkspace = log.startBodies[0]!.workspaceState!;
   expect([...admittedWorkspace.openDocumentIds].sort()).toEqual(
     [DOC_ALPHA_FIRST_ID, DOC_ALPHA_THIRD_ID].sort(),
   );
@@ -501,7 +501,7 @@ test("rejected chat admission leaves selected-thread PDFs open without a workspa
 }) => {
   await setupWorkspacePersistenceMocks(page);
   await page.route(
-    `${API_ORIGIN}/api/v1/chat/threads/*/runs`,
+    `${API_ORIGIN}/api/v1/chat/threads/*/stream`,
     async (route) => {
       await route.fulfill({
         body: JSON.stringify(
@@ -530,7 +530,7 @@ test("rejected chat admission leaves selected-thread PDFs open without a workspa
   const composer = page.getByPlaceholder("Ask about the open PDFs...");
   await composer.fill("Reject this workspace command");
   await page.keyboard.press("Enter");
-  await expect(composer).toHaveValue("Reject this workspace command");
+  await expect(composer).toHaveValue("");
 
   await expect
     .poll(() => readProbeState(page), { timeout: 20000 })
@@ -653,8 +653,13 @@ test("new-thread create and start use one captured reader snapshot", async ({
   });
   await expect.poll(() => log.startBodies.length).toBe(1);
   expect(log.startBodies[0]).toMatchObject({
-    message: "Persist this workspace",
-    message_id: expect.any(String),
+    id: expect.any(String),
+    trigger: "submit-message",
+    message: {
+      id: expect.any(String),
+      role: "user",
+      parts: [{ type: "text", text: "Persist this workspace" }],
+    },
   });
   expect(log.startBodies[0].workspaceState).toEqual(
     log.threadCreateBodies[0].body.workspaceState,

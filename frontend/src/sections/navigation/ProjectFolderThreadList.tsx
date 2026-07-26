@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
 import { cn } from "@/lib/utils";
-import { threadPreview } from "@/sections/navigation/thread-preview";
 import { PROJECT_FOLDER_THREAD_PREVIEW_PROFILE } from "@/sections/navigation/thread-pagination-profile";
 
 interface ProjectFolderThreadListProps {
@@ -42,8 +41,7 @@ export function ProjectFolderThreadList({
   const canShowMore = hasCachedHiddenThreads || threadsQuery.hasMore;
 
   const handleShowMore = () => {
-    const nextVisibleCount =
-      visibleThreadCount + pagination.appendVisibleCount;
+    const nextVisibleCount = visibleThreadCount + pagination.appendVisibleCount;
     onVisibleThreadCountChange(nextVisibleCount);
     if (!hasCachedHiddenThreads && threadsQuery.hasMore) {
       threadsQuery.loadMore();
@@ -60,13 +58,10 @@ export function ProjectFolderThreadList({
         )}
 
       {!threadsQuery.isLoadingInitial && visibleThreads.length === 0 && (
-        <div className="px-2 py-2 text-xs text-slate-500">
-          No threads yet.
-        </div>
+        <div className="px-2 py-2 text-xs text-slate-500">No threads yet.</div>
       )}
 
       {visibleThreads.map((thread) => {
-        const preview = threadPreview(thread);
         const selected = thread.id === activeThreadId;
         return (
           <button
@@ -82,7 +77,7 @@ export function ProjectFolderThreadList({
             onClick={() => onSelectThread(thread.id)}
           >
             <MessageSquareText className="size-4 shrink-0 text-slate-500" />
-            <span className="line-clamp-1 min-w-0">{preview}</span>
+            <span className="line-clamp-1 min-w-0">{thread.title}</span>
           </button>
         );
       })}

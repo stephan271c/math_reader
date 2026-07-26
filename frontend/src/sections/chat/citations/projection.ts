@@ -1,4 +1,3 @@
-import { decodeStatementSearchSourceDataPart } from "@/sections/chat/citations/contracts";
 import {
   CitationIndex,
   mergeCitationTargets,
@@ -97,13 +96,41 @@ export function buildAssistantCitationProjection(
   };
 }
 
+/**
+ * Keeps typed source affordances live without parsing accumulated markdown or
+ * loading statement-catalog candidates while the assistant is streaming.
+ */
+export function buildStreamingAssistantCitationProjection(
+  message: AssistantChatMessage,
+): AssistantCitationProjection {
+  const citationIndex = new CitationIndex(
+    citationTargetsFromMessageParts(message.parts),
+  );
+  const sourceRow = fallbackSourceRow(citationIndex.targets, {
+    explicitChunkTargetIds: [],
+  });
+  const statementSearchSourcesByToolCallId =
+    statementSearchSourcePartsByToolCallId(message.parts);
+
+  return {
+    annotations: [],
+    citationTargets: citationIndex.targets,
+    sourceRow: sourceRow ? renderSourceRow(sourceRow, citationIndex) : null,
+    statementSearchHighlightTargetsByToolCallId:
+      statementSearchHighlightTargetsByToolCallId(
+        statementSearchSourcesByToolCallId,
+      ),
+  };
+}
+
 function statementSearchSourcePartsByToolCallId(
   parts: AssistantChatMessage["parts"],
 ): Record<string, StatementSearchSourceData> {
   const output: Record<string, StatementSearchSourceData> = {};
   for (const part of parts) {
-    const data = decodeStatementSearchSourceDataPart(part);
-    if (data) output[data.toolCallId] = data;
+    if (part.type === "data-statement-search-source") {
+      output[part.data.toolCallId] = part.data;
+    }
   }
   return output;
 }

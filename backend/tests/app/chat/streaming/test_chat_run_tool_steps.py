@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from typing import Literal
 from uuid import UUID, uuid4
@@ -12,8 +13,24 @@ from app.chat.agent.input_types import PdfTurnAgentInput
 from tests.app.chat_streaming_helpers import (
     _create_chat_thread,
     _message_stream_part,
-    _wait_for_run,
 )
+
+
+_READ_FILE_OUTPUT = {
+    "document_id": "doc-1",
+    "title": "Notes",
+    "content_type": "ocr_markdown",
+    "line_numbering": "1-indexed",
+    "offset": 1,
+    "limit": 10,
+    "total_lines": 10,
+    "start_line": 1,
+    "end_line": 10,
+    "has_more": False,
+    "next_offset": None,
+    "truncated_by": None,
+    "text": "00001 | Notes",
+}
 
 
 class _CompletedCheckpointHistory:
@@ -73,7 +90,7 @@ class _ToolAgent:
                     "messages": [
                         ToolMessage(
                             content=(
-                                "[]"
+                                json.dumps(_READ_FILE_OUTPUT)
                                 if self.status == "success"
                                 else "Document OCR unavailable"
                             ),
@@ -91,7 +108,10 @@ class _ToolAgent:
 @pytest.mark.parametrize(
     ("status", "expected_completion"),
     [
-        ("success", {"state": "output-available", "output": []}),
+        (
+            "success",
+            {"state": "output-available", "output": _READ_FILE_OUTPUT},
+        ),
         (
             "error",
             {
@@ -114,11 +134,17 @@ async def test_retained_run_persists_completed_tool_state(
     ).json()
     thread = await _create_chat_thread(client, project["id"])
 
-    admission = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/runs",
+    message_id = uuid4()
+    streamed = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/stream",
         json={
-            "message": "Use the PDF tool",
-            "message_id": str(uuid4()),
+            "id": thread["id"],
+            "trigger": "submit-message",
+            "message": {
+                "id": str(message_id),
+                "role": "user",
+                "parts": [{"type": "text", "text": "Use the PDF tool"}],
+            },
             "selections": [],
             "workspaceState": {
                 "openDocumentIds": [],
@@ -128,8 +154,7 @@ async def test_retained_run_persists_completed_tool_state(
         },
     )
 
-    assert admission.status_code == 202
-    await _wait_for_run(app, thread["id"])
+    assert streamed.status_code == 200
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()

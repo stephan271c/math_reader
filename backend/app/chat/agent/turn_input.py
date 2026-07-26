@@ -8,22 +8,27 @@ prompt.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Protocol
 from uuid import UUID
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.agent.prompt import build_pdf_chat_system_prompt
-from app.chat.context.generated_types import GeneratedContextMessageDraft
-from app.chat.context.types import PdfChatContext
+from app.chat.context.types import PreparedPdfChatContext
+
+
+class GeneratedContextContent(Protocol):
+    @property
+    def content(self) -> str: ...
 
 
 def build_pdf_turn_agent_input(
     *,
     human_message_id: UUID,
     human_content: str,
-    generated_context_drafts: Sequence[GeneratedContextMessageDraft],
-    chat_context: PdfChatContext,
+    generated_context_drafts: Sequence[GeneratedContextContent],
+    chat_context: PreparedPdfChatContext,
     is_initial_turn: bool,
 ) -> PdfTurnAgentInput:
     """Build the LangGraph input payload for one normalized chat turn."""
@@ -48,7 +53,7 @@ def build_current_turn_agent_messages_from_drafts(
     *,
     human_message_id: UUID,
     human_content: str,
-    generated_context_drafts: Sequence[GeneratedContextMessageDraft],
+    generated_context_drafts: Sequence[GeneratedContextContent],
 ) -> list[BaseMessage]:
     """Build non-initial turn messages without reinserting the base prompt."""
     agent_messages: list[BaseMessage] = []
@@ -60,7 +65,7 @@ def build_current_turn_agent_messages_from_drafts(
 
 
 def join_generated_context_drafts(
-    generated_context_drafts: Sequence[GeneratedContextMessageDraft],
+    generated_context_drafts: Sequence[GeneratedContextContent],
 ) -> str | None:
     content = "\n\n".join(draft.content for draft in generated_context_drafts)
     return content or None
@@ -70,8 +75,8 @@ def _build_initial_turn_agent_messages(
     *,
     human_message_id: UUID,
     human_content: str,
-    generated_context_drafts: Sequence[GeneratedContextMessageDraft],
-    chat_context: PdfChatContext,
+    generated_context_drafts: Sequence[GeneratedContextContent],
+    chat_context: PreparedPdfChatContext,
 ) -> list[BaseMessage]:
     # Preserve the existing initial checkpoint shape: one SystemMessage contains
     # the base PDF prompt plus the generated context for the first human turn.

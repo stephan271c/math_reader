@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 
 import { deleteProjectChatThreadForApi } from "@/lib/api/chat";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { removeDeletedThreadFromCache } from "@/lib/chat/threads/destructive-cache";
 import {
   invalidateProjectThreads,
@@ -8,10 +9,11 @@ import {
 } from "@/lib/chat/threads/list-cache";
 
 export type DeleteThreadRequest = ProjectThreadScope & {
-  threadId: string;
+  threadId: CanonicalThreadId;
 };
 
 export interface DeleteThreadOptions {
+  afterDeleteConfirmed?: () => void;
   clearThreadId: () => Promise<void> | void;
   deleteThread?: typeof deleteProjectChatThreadForApi;
   getCurrentThreadId: () => string | null;
@@ -20,6 +22,7 @@ export interface DeleteThreadOptions {
 }
 
 export async function deleteThreadWithCache({
+  afterDeleteConfirmed,
   clearThreadId,
   deleteThread = deleteProjectChatThreadForApi,
   getCurrentThreadId,
@@ -36,6 +39,7 @@ export async function deleteThreadWithCache({
 
   try {
     await deleteThread(request.apiUrl, request.projectId, request.threadId);
+    afterDeleteConfirmed?.();
   } catch (error) {
     try {
       await invalidateProjectThreads(queryClient, scope);
@@ -47,13 +51,14 @@ export async function deleteThreadWithCache({
 
   try {
     removeDeletedThreadFromCache(queryClient, request);
+  } catch {
+    // Backend delete succeeded; immediate Query cleanup is best-effort.
+  }
+
+  try {
     await invalidateProjectThreads(queryClient, scope);
   } catch {
-    try {
-      await invalidateProjectThreads(queryClient, scope);
-    } catch {
-      // Backend delete succeeded; Query cleanup invalidation is best-effort.
-    }
+    // Backend delete succeeded; directory invalidation is best-effort.
   }
 
   if (getCurrentThreadId() !== request.threadId) {

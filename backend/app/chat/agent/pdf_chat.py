@@ -117,8 +117,14 @@ class _CompiledPdfChatGraph(Protocol):
 class _PdfChatAgentAdapter:
     """Narrow LangGraph's permissive graph API to the app-owned protocol."""
 
-    def __init__(self, compiled_graph: _CompiledPdfChatGraph) -> None:
+    def __init__(
+        self,
+        compiled_graph: _CompiledPdfChatGraph,
+        *,
+        explicit_model: BaseChatModel | None,
+    ) -> None:
         self._compiled_graph = compiled_graph
+        self._explicit_model = explicit_model
 
     def astream(
         self,
@@ -132,7 +138,7 @@ class _PdfChatAgentAdapter:
         return self._compiled_graph.astream(
             input,
             config=config,
-            context=_require_model_call_context(context),
+            context=self._context_with_run_model(context),
             stream_mode=stream_mode,
             version=version,
         )
@@ -149,7 +155,7 @@ class _PdfChatAgentAdapter:
         return await self._compiled_graph.ainvoke(
             input,
             config=config,
-            context=_require_model_call_context(context),
+            context=self._context_with_run_model(context),
             stream_mode=stream_mode,
             version=version,
         )
@@ -161,6 +167,14 @@ class _PdfChatAgentAdapter:
         subgraphs: bool = False,
     ) -> StateSnapshot:
         return await self._compiled_graph.aget_state(config, subgraphs=subgraphs)
+
+    def _context_with_run_model(
+        self,
+        context: PdfChatModelCallContext,
+    ) -> PdfChatModelCallContext:
+        admitted_context = _require_model_call_context(context)
+        model = self._explicit_model or create_chat_model(context=admitted_context)
+        return {**admitted_context, "runModel": model}
 
 
 def create_pdf_chat_agent(
@@ -218,13 +232,16 @@ def create_pdf_chat_agent(
     )
     # LangGraph's compiled graph exposes optional context and broad kwargs.
     # Keep that shape here so internal callers use the app-owned contract.
-    return _PdfChatAgentAdapter(cast(_CompiledPdfChatGraph, agent))
+    return _PdfChatAgentAdapter(
+        cast(_CompiledPdfChatGraph, agent),
+        explicit_model=explicit_model,
+    )
 
 
 class SelectPdfChatModelMiddleware(
     AgentMiddleware[AgentState[Any], PdfChatModelCallContext | None, Any]
 ):
-    """Resolve the model from explicit injection or per-turn chat context."""
+    """Install the run-owned model on every model/tool round."""
 
     def __init__(self, *, explicit_model: BaseChatModel | None) -> None:
         super().__init__()
@@ -239,7 +256,7 @@ class SelectPdfChatModelMiddleware(
         ],
     ) -> ModelResponse[Any]:
         context = _require_model_call_context(request.runtime.context)
-        model = self._explicit_model or create_chat_model(context=context)
+        model = self._explicit_model or _require_run_model(context)
         return await handler(request.override(model=model))
 
 
@@ -298,6 +315,13 @@ def _require_model_call_context(
     if context is None:
         raise RuntimeError("PDF chat model-call context is required.")
     return context
+
+
+def _require_run_model(context: PdfChatModelCallContext) -> BaseChatModel:
+    model = context.get("runModel")
+    if not isinstance(model, BaseChatModel):
+        raise RuntimeError("PDF chat run-owned model is required.")
+    return model
 
 
 def _model_call_correlation(

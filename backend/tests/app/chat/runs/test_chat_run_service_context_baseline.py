@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 
+import app.db.models  # noqa: F401
 from app.chat.context.current_pdf import (
     CurrentPdfContext,
     CurrentPdfMarkdownLineWindow,
@@ -321,10 +322,14 @@ async def test_missing_context_baseline_builds_and_persists_new_shape() -> None:
     assert baseline.schema_version == 3
     assert baseline.project_document_snapshots == (document,)
     assert loader.list_calls == 1
-    assert loader.session.flush_calls == 1
+    assert loader.session.flush_calls == 0
     assert thread.metadata_json == {
         "retained": "value",
         "context_baseline": baseline.to_metadata(),
+        "project_document_snapshot_ledger": {
+            "schema_version": 1,
+            "snapshots": [document.to_metadata()],
+        },
     }
 
 
@@ -380,6 +385,10 @@ async def test_missing_context_baseline_uses_explicit_thread_metadata_helper(
         "retained": "thread metadata",
         "thread_workspace_state": workspace_metadata,
         "context_baseline": baseline.to_metadata(),
+        "project_document_snapshot_ledger": {
+            "schema_version": 1,
+            "snapshots": [document.to_metadata()],
+        },
     }
 
 
@@ -445,8 +454,14 @@ async def test_non_dict_thread_metadata_builds_and_persists_baseline() -> None:
     )
 
     assert loader.list_calls == 1
-    assert loader.session.flush_calls == 1
-    assert thread.metadata_json == {"context_baseline": baseline.to_metadata()}
+    assert loader.session.flush_calls == 0
+    assert thread.metadata_json == {
+        "context_baseline": baseline.to_metadata(),
+        "project_document_snapshot_ledger": {
+            "schema_version": 1,
+            "snapshots": [document.to_metadata()],
+        },
+    }
     assert baseline.initial_current_pdf == CurrentPdfContext(
         name="Fresh.pdf",
         document_id="doc-fresh",

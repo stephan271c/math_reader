@@ -5,7 +5,6 @@ import type {
   DeleteDocumentChatAnchorData,
   DeleteProjectChatThreadData,
   DeleteProjectData,
-  EditChatMessageData,
   EnsureProjectChatThreadData,
   ForkChatThreadAtMessageData,
   GetChatThreadData,
@@ -19,16 +18,15 @@ import type {
   ListProjectChatThreadsData,
   ListProjectDocumentsData,
   ListProjectsData,
-  ObserveChatThreadEventsData,
-  RegenerateChatResponseData,
   ResetAnnotatedDocumentPdfData,
   ResolveDocumentSelectionData,
+  ResumeChatResponseStreamData,
   ResumeDocumentStatementsData,
   RetryDocumentOcrData,
   RetryDocumentRagData,
   SaveAnnotatedDocumentPdfData,
-  StartChatRunData,
-  StopCurrentChatRunData,
+  StreamChatResponseData,
+  StopActiveChatResponseStreamData,
   UpdateProjectData,
   UploadProjectDocumentData,
 } from "../../src/lib/api-client/types.gen";
@@ -81,8 +79,10 @@ type ApiRouteData<TRoute extends ApiRoute> =
   TRoute extends ApiRoute<infer TData, infer _TPathParams> ? TData : never;
 
 export type ApiRoutePathParams<TRoute extends ApiRoute> = {
-  -readonly [ParamName in keyof TRoute["pathParams"] as TRoute["pathParams"][ParamName] &
-    string]: string;
+  -readonly [
+    ParamName in keyof TRoute["pathParams"] as TRoute["pathParams"][ParamName] &
+      string
+  ]: string;
 };
 
 type BuildPathArgs<TData extends ApiOperationData> = [
@@ -152,10 +152,6 @@ export const apiRoutes = {
     "DELETE",
     "/api/v1/projects/{project_id}/chat/threads/{thread_id}",
   )({ project_id: "projectId", thread_id: "threadId" }),
-  editChatMessage: route<EditChatMessageData>(
-    "POST",
-    "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit",
-  )({ thread_id: "threadId", human_message_id: "humanMessageId" }),
   getDocumentPdf: route<GetDocumentPdfData>(
     "GET",
     "/api/v1/documents/{document_id}/pdf",
@@ -194,14 +190,6 @@ export const apiRoutes = {
     "/api/v1/projects/{project_id}/documents",
   )({ project_id: "projectId" }),
   listProjects: route<ListProjectsData>("GET", projectsUrl)({}),
-  observeChatThreadEvents: route<ObserveChatThreadEventsData>(
-    "GET",
-    "/api/v1/chat/threads/{thread_id}/events",
-  )({ thread_id: "threadId" }),
-  regenerateChatResponse: route<RegenerateChatResponseData>(
-    "POST",
-    "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/regenerate",
-  )({ thread_id: "threadId", human_message_id: "humanMessageId" }),
   resetAnnotatedDocumentPdf: route<ResetAnnotatedDocumentPdfData>(
     "DELETE",
     documentPdfAnnotatedUrl,
@@ -226,13 +214,17 @@ export const apiRoutes = {
     "PUT",
     documentPdfAnnotatedUrl,
   )({ document_id: "documentId" }),
-  startChatRun: route<StartChatRunData>(
+  streamChatResponse: route<StreamChatResponseData>(
     "POST",
-    "/api/v1/chat/threads/{thread_id}/runs",
+    "/api/v1/chat/threads/{thread_id}/stream",
   )({ thread_id: "threadId" }),
-  stopCurrentChatRun: route<StopCurrentChatRunData>(
+  resumeChatResponseStream: route<ResumeChatResponseStreamData>(
+    "GET",
+    "/api/v1/chat/threads/{thread_id}/streams/{stream_id}",
+  )({ thread_id: "threadId", stream_id: "streamId" }),
+  stopActiveChatResponseStream: route<StopActiveChatResponseStreamData>(
     "DELETE",
-    "/api/v1/chat/threads/{thread_id}/runs/current",
+    "/api/v1/chat/threads/{thread_id}/active-stream",
   )({ thread_id: "threadId" }),
   forkChatThreadAtMessage: route<ForkChatThreadAtMessageData>(
     "POST",

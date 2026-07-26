@@ -6,6 +6,7 @@ export const corsHeaders = {
   "access-control-allow-headers": "content-type",
   "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
   "access-control-allow-origin": "*",
+  "access-control-expose-headers": "x-resumable-stream-id",
 };
 
 export type MockApiContext = {

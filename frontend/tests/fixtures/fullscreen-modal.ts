@@ -12,6 +12,7 @@ import {
   documentFixture,
   projectFixture,
   threadFixture,
+  threadSummaryFixture,
 } from "./api-factories";
 import { apiRoutes, matchApiRoute } from "./api-routes";
 
@@ -119,7 +120,7 @@ function threadHandlers(state: FullscreenModalState): MockApiHandler[] {
         );
         return true;
       }
-      await fulfillJson(route, threads);
+      await fulfillJson(route, threads.map(threadSummaryFixture));
       return true;
     },
     async (context) => {

@@ -1,14 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
 import { useThreadDelete } from "@/sections/navigation/hooks/use-thread-delete";
 import { useThreadRename } from "@/sections/navigation/hooks/use-thread-rename";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
-import { threadPreview } from "@/sections/navigation/thread-preview";
 import { ThreadDeleteDialog } from "@/sections/navigation/thread-delete-dialog";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   ThreadList,
   type ThreadListItem,
@@ -18,7 +18,7 @@ type PendingThreadDelete = {
   scope: {
     apiUrl: string;
     projectId: string;
-    threadId: string;
+    threadId: CanonicalThreadId;
   };
   thread: ThreadListItem;
 };
@@ -60,16 +60,6 @@ export function ProjectThreadHistory({
     threadPendingDelete.scope.projectId === projectId
       ? threadPendingDelete
       : null;
-
-  const threadItems = useMemo(
-    () =>
-      threads.map((thread) => ({
-        id: thread.id,
-        preview: threadPreview(thread),
-        title: thread.title,
-      })),
-    [threads],
-  );
 
   useEffect(() => {
     const root = scrollContainerRef.current;
@@ -125,7 +115,7 @@ export function ProjectThreadHistory({
             onStart: rename.startRename,
             onSubmit: rename.submitRename,
           }}
-          threads={threadItems}
+          threads={threads}
           onDeleteThread={(thread) =>
             setThreadPendingDelete({
               scope: {

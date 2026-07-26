@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 type ScrollAreaProps = React.ComponentPropsWithoutRef<
   typeof ScrollAreaPrimitive.Root
 > & {
-  ref?: React.Ref<React.ElementRef<typeof ScrollAreaPrimitive.Root>>;
+  ref?: React.Ref<React.ComponentRef<typeof ScrollAreaPrimitive.Root>>;
 };
 
 const ScrollArea = Object.assign(
@@ -32,7 +32,7 @@ type ScrollBarProps = React.ComponentPropsWithoutRef<
   typeof ScrollAreaPrimitive.ScrollAreaScrollbar
 > & {
   ref?: React.Ref<
-    React.ElementRef<typeof ScrollAreaPrimitive.ScrollAreaScrollbar>
+    React.ComponentRef<typeof ScrollAreaPrimitive.ScrollAreaScrollbar>
   >;
 };
 

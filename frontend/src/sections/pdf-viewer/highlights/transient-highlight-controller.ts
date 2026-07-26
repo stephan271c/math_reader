@@ -54,8 +54,7 @@ export type WithTransientHighlightsSuspended = <T>({
 }) => Promise<T | undefined>;
 
 export type TransientHighlightOwnerMutationOutcome =
-  | { status: "applied" }
-  | { status: "failed"; cause?: unknown };
+  { status: "applied" } | { status: "failed"; cause?: unknown };
 
 export type ReplaceTransientHighlightOwner = (
   viewerDocumentId: string,

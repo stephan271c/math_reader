@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Annotated
 from uuid import UUID, uuid4
 
@@ -21,7 +22,9 @@ from app.arxiv.observability import (
 )
 from app.arxiv.schemas import ArxivDocumentImportRequest
 from app.arxiv.service import ArxivImportService
-from app.chat.runs.coordinator import get_thread_run_coordinator
+from app.chat.agent.runtime import get_pdf_chat_checkpoint_history
+from app.chat.runs.mutation import get_chat_mutation_authority
+from app.chat.runs.retained import get_retained_chat_run_manager
 from app.core.config import get_settings
 from app.core.error_responses import error_response_metadata
 from app.core.request_id import get_request_id
@@ -41,6 +44,7 @@ from app.projects.schemas import (
 )
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 async def _require_project(repository: ProjectsRepository, project_id: UUID):
@@ -141,22 +145,45 @@ async def delete_project(
 ) -> None:
     """Delete a project, its chats, and documents no other project references."""
     projects = ProjectsRepository(session)
-    coordinator = get_thread_run_coordinator(request)
-    async with coordinator.local_chat_mutation():
-        try:
-            project = await _require_project(projects, project_id)
-            thread_ids = tuple(await projects.list_project_thread_ids(project_id))
-            await coordinator.ensure_threads_inactive(thread_ids)
-            document_ids = await projects.list_project_document_ids(project_id)
-            await projects.delete(project)
-            # Documents are shared across projects, so only rows orphaned by the
-            # project deletion are removed with their derived metadata.
-            await DocumentsRepository(session).delete_orphaned_documents(document_ids)
-            await coordinator.remove_threads_runtime(thread_ids)
-            await session.commit()
-        except BaseException:
-            await session.rollback()
-            raise
+    authority = get_chat_mutation_authority(request)
+    manager = get_retained_chat_run_manager(request)
+    checkpoint_history = await get_pdf_chat_checkpoint_history(request)
+    await _require_project(projects, project_id)
+    await session.rollback()
+
+    async with manager.quiesce_project(project_id):
+        async with authority.local_chat_mutation():
+            try:
+                session.expire_all()
+                projects = ProjectsRepository(session)
+                project = await _require_project(projects, project_id)
+                document_ids = await projects.list_project_document_ids(project_id)
+                thread_ids = await projects.list_project_thread_ids(project_id)
+                await projects.delete(project)
+                # Documents are shared across projects, so only rows orphaned by the
+                # project deletion are removed with their derived metadata.
+                await DocumentsRepository(session).delete_orphaned_documents(
+                    document_ids
+                )
+                await session.commit()
+            except BaseException:
+                await session.rollback()
+                raise
+
+        # SQL is already committed; isolate auxiliary cleanup per namespace so one
+        # best-effort failure cannot roll back deletion or skip later threads.
+        for thread_id in thread_ids:
+            try:
+                await checkpoint_history.delete_thread(thread_id)
+            except Exception:
+                logger.warning(
+                    "Failed to delete LangGraph checkpoint history for chat thread %s "
+                    "after project %s was deleted from SQL.",
+                    thread_id,
+                    project_id,
+                    exc_info=True,
+                )
+        await manager.remove_thread_lifecycle(tuple(thread_ids))
 
 
 @router.get(

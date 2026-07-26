@@ -37,6 +37,7 @@ export interface ProjectMutationOptions {
 }
 
 export interface ProjectDeleteMutationOptions {
+  afterDeleteConfirmed?: () => void;
   captureDelete?: () => ProjectDeleteCapture;
 }
 
@@ -216,6 +217,7 @@ export function useProjectMutations({
     mutationKey: projectMutationKeys.delete,
     mutationFn: async (variables) => {
       await deleteProjectRequest(variables.apiUrl, variables.projectId);
+      variables.afterDeleteConfirmed?.();
     },
     onSuccess: async (_result, variables) => {
       const projectsKey = queryKeys.projects(variables.apiUrl);
@@ -324,6 +326,7 @@ export function useProjectMutations({
     (projectId: string, options?: ProjectDeleteMutationOptions) => {
       return admitRequest(`delete\u0000${apiUrl}\u0000${projectId}`, () =>
         mutateDeleteProject({
+          afterDeleteConfirmed: options?.afterDeleteConfirmed,
           apiUrl,
           deleteCapture: options?.captureDelete?.() ?? null,
           projectId,

@@ -8,45 +8,60 @@ import {
   documentStatementDetailQueryOptions,
 } from "@/hooks/use-server-state";
 import {
-  citationDocumentIdsFromKey,
-  citationDocumentIdsFromMessages,
-  citationDocumentIdsKey,
-} from "@/sections/chat/citations/documents";
-import {
   citationTargetFromStatementDetail,
   citationTargetsFromStatementCatalog,
   type CitationTarget,
   type StatementCitationTarget,
 } from "@/sections/chat/citations/targets";
-import type { Message } from "@/lib/chat/types";
 import { logApiError } from "@/lib/frontend-logger";
 
 interface UseStatementCitationTargetsOptions {
   apiUrl: string;
-  messages: Message[];
+  documentId: string | null;
 }
+
+type ProjectStatementCatalog = (catalog: unknown) => StatementCitationTarget[];
+
+const emptyStatementCatalog: unknown[] = [];
+
+export function createStatementCatalogCitationTargetProjector(
+  projectCatalog: ProjectStatementCatalog = citationTargetsFromStatementCatalog,
+): ProjectStatementCatalog {
+  const projections = new WeakMap<object, StatementCitationTarget[]>();
+
+  return (catalog) => {
+    if (typeof catalog !== "object" || catalog === null) {
+      return projectCatalog(catalog);
+    }
+
+    const existing = projections.get(catalog);
+    if (existing) return existing;
+
+    const projected = projectCatalog(catalog);
+    projections.set(catalog, projected);
+    return projected;
+  };
+}
+
+const projectStatementCatalog = createStatementCatalogCitationTargetProjector();
 
 export function useStatementCitationTargets(
   options: UseStatementCitationTargetsOptions,
 ) {
-  const { apiUrl, messages } = options;
+  const { apiUrl } = options;
   const queryClient = useQueryClient();
-
-  const statementCitationDocumentIdKey = useMemo(
-    () => citationDocumentIdsKey(citationDocumentIdsFromMessages(messages)),
-    [messages],
-  );
+  const normalizedDocumentId = options.documentId?.trim() || null;
   const documentIds = useMemo(
-    () => citationDocumentIdsFromKey(statementCitationDocumentIdKey),
-    [statementCitationDocumentIdKey],
+    () => (normalizedDocumentId ? [normalizedDocumentId] : []),
+    [normalizedDocumentId],
   );
 
   const combineCatalogQueries = useCallback(
     (results: Array<{ data: unknown }>) => {
       const targetsByDocument: Record<string, StatementCitationTarget[]> = {};
       documentIds.forEach((documentId, index) => {
-        targetsByDocument[documentId] = citationTargetsFromStatementCatalog(
-          results[index]?.data ?? [],
+        targetsByDocument[documentId] = projectStatementCatalog(
+          results[index]?.data ?? emptyStatementCatalog,
         );
       });
       return targetsByDocument;

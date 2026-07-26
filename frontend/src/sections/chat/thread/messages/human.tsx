@@ -1,4 +1,5 @@
-import { Check, ChevronDown, Pencil, RotateCcw, X } from "lucide-react";
+import { ActionBarPrimitive, MessagePrimitive } from "@assistant-ui/react";
+import { ChevronDown, Pencil, RotateCcw } from "lucide-react";
 import { memo, useState } from "react";
 
 import type { ChatMessageSelection, HumanChatMessage } from "@/lib/chat/types";
@@ -8,25 +9,11 @@ import {
   type SelectionDocumentTitleSource,
 } from "@/lib/chat/scope";
 import { contentToString } from "@/sections/chat/messages/chat-message-transforms";
-import type { RegenerateResponseTarget } from "@/sections/chat/run/use-thread-live-state";
 import { cn } from "@/lib/utils";
 import { TooltipIconButton } from "../tooltip-icon-button";
 import { MarkdownText } from "../markdown-text";
 
 const emptyProjectDocuments: SelectionDocumentTitleSource[] = [];
-
-function keyedSentSelections(selections: ChatMessageSelection[]) {
-  const occurrences = new Map<string, number>();
-  return selections.map((selection) => {
-    const fingerprint = JSON.stringify(selection);
-    const occurrence = (occurrences.get(fingerprint) ?? 0) + 1;
-    occurrences.set(fingerprint, occurrence);
-    return {
-      key: `sent-selection:${fingerprint}:${occurrence}`,
-      selection,
-    };
-  });
-}
 
 function SentSelectionCard({
   projectDocuments,
@@ -82,122 +69,64 @@ interface HumanMessageProps {
   messageId: string;
   message: HumanChatMessage;
   isLoading: boolean;
-  onRegenerate: (target: RegenerateResponseTarget) => void;
-  onSubmitEdit?: (messageId: string, content: string) => Promise<boolean>;
+  onRetry?: () => void;
   projectDocuments?: SelectionDocumentTitleSource[];
-  regenerateTarget?: RegenerateResponseTarget;
 }
 
 export const HumanMessage = memo(function HumanMessage({
   messageId,
   message,
   isLoading,
-  onRegenerate,
-  onSubmitEdit,
+  onRetry,
   projectDocuments = emptyProjectDocuments,
-  regenerateTarget,
 }: HumanMessageProps) {
   const contentString = contentToString(message);
   const selections = message.metadata?.selections ?? [];
-  const sentSelections = keyedSentSelections(selections);
-  const [isEditing, setIsEditing] = useState(false);
-  const [draft, setDraft] = useState(contentString);
-
-  const submitEdit = async () => {
-    const nextContent = draft.trim();
-    if (!nextContent || nextContent === contentString) {
-      setDraft(contentString);
-      setIsEditing(false);
-      return;
-    }
-    if (await onSubmitEdit?.(messageId, nextContent)) {
-      setIsEditing(false);
-    }
-  };
 
   return (
-    <div
+    <MessagePrimitive.Root
       className={cn(
         "ml-auto flex w-full min-w-0 max-w-full items-center justify-end gap-2 group",
         isLoading && "opacity-90",
       )}
     >
       <div className="flex min-w-0 max-w-full flex-col items-end gap-2">
-        {isEditing ? (
-          <div className="ml-auto flex w-full min-w-72 max-w-lg flex-col gap-2 rounded-3xl bg-muted p-2">
-            <textarea
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              className="min-h-20 min-w-0 resize-y rounded-2xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none"
-              autoFocus
-              disabled={isLoading}
-            />
-            <div className="ml-auto flex items-center gap-1">
-              <TooltipIconButton
-                variant="ghost"
-                className="size-8"
-                disabled={isLoading}
-                tooltip="Cancel edit"
-                onClick={() => {
-                  setDraft(contentString);
-                  setIsEditing(false);
-                }}
-              >
-                <X className="size-4" />
-              </TooltipIconButton>
-              <TooltipIconButton
-                variant="secondary"
-                className="size-8"
-                disabled={isLoading || !draft.trim()}
-                tooltip="Submit edit"
-                onClick={submitEdit}
-              >
-                <Check className="size-4" />
-              </TooltipIconButton>
-            </div>
-          </div>
-        ) : (
-          <p className="ml-auto max-w-full break-words rounded-3xl bg-muted px-4 py-2 whitespace-pre-wrap">
-            {contentString}
-          </p>
-        )}
-        {sentSelections.map(({ key, selection }) => (
+        <p className="ml-auto max-w-full break-words rounded-3xl bg-muted px-4 py-2 whitespace-pre-wrap">
+          {contentString}
+        </p>
+        {selections.map((selection, index) => (
           <SentSelectionCard
-            key={key}
+            key={`${messageId}:sent-selection:${index}`}
             projectDocuments={projectDocuments}
             selection={selection}
           />
         ))}
-        {!isEditing && (onSubmitEdit || regenerateTarget) ? (
-          <div className="ml-auto opacity-0 transition-opacity group-hover:opacity-100">
-            {regenerateTarget ? (
-              <TooltipIconButton
-                variant="ghost"
-                className="size-8"
-                disabled={isLoading}
-                tooltip="Regenerate response"
-                onClick={() => onRegenerate(regenerateTarget)}
-              >
-                <RotateCcw className="size-4" />
-              </TooltipIconButton>
-            ) : null}
-            {onSubmitEdit ? (
+        <ActionBarPrimitive.Root className="ml-auto flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+          {onRetry ? (
+            <TooltipIconButton
+              variant="ghost"
+              className="size-8"
+              disabled={isLoading}
+              tooltip="Retry response"
+              onClick={onRetry}
+            >
+              <RotateCcw className="size-4" />
+            </TooltipIconButton>
+          ) : null}
+          <ActionBarPrimitive.Edit
+            render={
               <TooltipIconButton
                 variant="ghost"
                 className="size-8"
                 disabled={isLoading}
                 tooltip="Edit"
-                onClick={() => {
-                  setDraft(contentString);
-                  setIsEditing(true);
-                }}
-              >
-                <Pencil className="size-4" />
-              </TooltipIconButton>
-            ) : null}
-          </div>
-        ) : null}
+              />
+            }
+          >
+            <Pencil className="size-4" />
+          </ActionBarPrimitive.Edit>
+        </ActionBarPrimitive.Root>
       </div>
-    </div>
+    </MessagePrimitive.Root>
   );
 });

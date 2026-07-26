@@ -56,6 +56,48 @@ test("statement references match labels with flexible whitespace", () => {
   );
 });
 
+test("multiword statement types match with flexible whitespace", () => {
+  const text = "Apply Fixed \n\t Point   Theorem 7.";
+
+  assert.deepEqual(
+    matchSummaries(text, [
+      statementTarget({
+        id: "doc-1:statement:7",
+        name: "Fixed Point Theorem 7",
+        statementType: "Fixed Point Theorem",
+        authorLabel: "7",
+        statementIndex: 7,
+      }),
+    ]),
+    [{ id: "doc-1:statement:7", start: 6, end: text.length - 1 }],
+  );
+});
+
+test("typed matching inspects only adjacent expected words after a long prefix", () => {
+  const prefix = "Background material without a citation. ".repeat(400);
+  const text = `${prefix}ordinary words Fixed Point Theorem 7.`;
+  const referenceStart = text.indexOf("Fixed Point Theorem 7");
+
+  assert.deepEqual(
+    matchSummaries(text, [
+      statementTarget({
+        id: "doc-1:statement:7",
+        name: "Fixed Point Theorem 7",
+        statementType: "Fixed Point Theorem",
+        authorLabel: "7",
+        statementIndex: 7,
+      }),
+    ]),
+    [
+      {
+        id: "doc-1:statement:7",
+        start: referenceStart,
+        end: text.length - 1,
+      },
+    ],
+  );
+});
+
 test("statement references fall back to exact names without statement type", () => {
   assert.deepEqual(
     matchSummaries("Use statement    4 now.", [

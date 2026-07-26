@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { QueryClient } from "@tanstack/react-query";
 
 import type { DocumentChatAnchorRead } from "@/lib/api/backend";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ProjectThreadInfiniteData } from "@/lib/chat/threads/pagination";
 import type { ChatThread } from "@/lib/chat/types";
 import {
@@ -19,7 +20,7 @@ const now = "2026-06-22T12:00:00.000Z";
 function threadFixture(id: string, projectId = "project-1"): ChatThread {
   return {
     created_at: now,
-    id,
+    id: canonicalThreadId(id),
     preview: id,
     project_id: projectId,
     title: id,

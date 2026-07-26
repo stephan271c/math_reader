@@ -629,6 +629,24 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
         "document_title": "current",
         "statement_index": 1,
         "name": "Theorem 4.5",
+        "statement_type": "Theorem",
+        "author_label": "4.5",
+        "system_number": "2",
+        "identifiers": [
+            {
+                "kind": "author_label",
+                "normalized_type": "theorem",
+                "normalized_label": "4.5",
+                "display_value": "4.5",
+            },
+            {
+                "kind": "system_number",
+                "normalized_type": "theorem",
+                "normalized_label": "2",
+                "display_value": "2",
+            },
+        ],
+        "aliases": ["Theorem 4.5", "4.5", "2"],
         "targets": [
             {
                 "kind": "statement",

@@ -16,35 +16,13 @@ from app.chat.agent.runtime_config import (
 )
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
+from app.chat.runs.service import PreparedChatRun
+from app.chat.streaming.protocol import StartChunk
 from app.documents.models import DocumentChatAnchor
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from tests.app.chat_agent_helpers import _pdf_chat_model_call_context
-from tests.app.chat_streaming_helpers import _wait_for_run
+from tests.app.chat_streaming_helpers import _start_test_retained_run
 from tests.app.factories import AppTestFactory
-
-
-class _RecordingBlockingAgent:
-    def __init__(self) -> None:
-        self.started = asyncio.Event()
-        self.assistant_message_id: str | None = None
-
-    async def astream(
-        self,
-        agent_input: PdfTurnAgentInput,
-        *,
-        config: dict,
-        context: dict,
-        stream_mode: object,
-        version: str,
-    ) -> AsyncIterator[dict]:
-        del agent_input, context, stream_mode, version
-        self.assistant_message_id = config["metadata"][
-            CHAT_ASSISTANT_RUN_ID_METADATA_KEY
-        ]
-        self.started.set()
-        await asyncio.Event().wait()
-        if False:
-            yield {}
 
 
 class _RecordingFailingAgent:
@@ -78,17 +56,22 @@ async def _create_thread(client, project_id: str, *, title: str) -> dict:
 
 
 async def _run(client, app, thread_id: str, message: str) -> None:
+    del app
     response = await client.post(
-        f"/api/v1/chat/threads/{thread_id}/runs",
+        f"/api/v1/chat/threads/{thread_id}/stream",
         json={
-            "message": message,
-            "message_id": str(uuid4()),
+            "id": thread_id,
+            "trigger": "submit-message",
+            "message": {
+                "id": str(uuid4()),
+                "role": "user",
+                "parts": [{"type": "text", "text": message}],
+            },
             "workspaceState": _workspace_state(),
             "selections": [],
         },
     )
-    assert response.status_code == 202, response.text
-    await _wait_for_run(app, thread_id)
+    assert response.status_code == 200, response.text
     messages = await _messages(client, thread_id)
     assert messages[-1]["role"] == "ai"
 
@@ -99,8 +82,21 @@ async def _messages(client, thread_id: str) -> list[dict]:
     return response.json()
 
 
-async def _checkpoint_contents(app, thread_id: str, assistant: dict) -> list[str]:
-    checkpoint_id = assistant["metadata_json"]["canonical_checkpoint"]["checkpoint_id"]
+async def _checkpoint_contents(
+    app,
+    session_factory: async_sessionmaker[AsyncSession],
+    thread_id: str,
+    assistant: dict,
+) -> list[str]:
+    async with session_factory() as session:
+        assistant_row = await ChatRepository(session).get_message(
+            UUID(thread_id), UUID(assistant["id"])
+        )
+        assert assistant_row is not None
+        assert assistant_row.metadata_json is not None
+        checkpoint_id = assistant_row.metadata_json["canonical_checkpoint"][
+            "checkpoint_id"
+        ]
     checkpoint = await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
         pdf_chat_agent_config(thread_id, checkpoint_id=checkpoint_id)
     )
@@ -254,6 +250,44 @@ async def test_fork_creates_named_thread_with_history_through_target(
     ]
 
 
+async def test_fork_rejects_active_source_then_succeeds_after_settlement(
+    client,
+    app,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Fork fence"})
+    ).json()
+    source = await _create_thread(client, project["id"], title="Source")
+    await _run(client, app, source["id"], "Canonical question")
+    assistant = (await _messages(client, source["id"]))[-1]
+    release = asyncio.Event()
+
+    async def blocked(_prepared: PreparedChatRun):
+        yield StartChunk(messageId=str(uuid4()))
+        await release.wait()
+
+    admission = await _start_test_retained_run(
+        app,
+        project_id=UUID(project["id"]),
+        thread_id=UUID(source["id"]),
+        stream_factory=blocked,
+    )
+    assert await anext(admission.reader)
+
+    active_response = await client.post(
+        f"/api/v1/chat/threads/{source['id']}/messages/{assistant['id']}/fork",
+        json={"workspaceState": _workspace_state()},
+    )
+    assert active_response.status_code == 409
+    assert active_response.json()["error"]["code"] == "chat_run_active"
+
+    release.set()
+    async for _chunk in admission.reader:
+        pass
+    fork = await _fork(client, source["id"], assistant["id"])
+    assert fork["project_id"] == project["id"]
+
+
 async def test_fork_copies_only_relational_anchor_prefix(
     client,
     app,
@@ -383,6 +417,7 @@ async def test_fork_copies_only_relational_anchor_prefix(
 async def test_fork_a5_regenerates_and_continues_without_mutating_a10(
     client,
     app,
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Deep fork"})).json()
     source = await _create_thread(client, project["id"], title="Ten turns")
@@ -403,21 +438,24 @@ async def test_fork_a5_regenerates_and_continues_without_mutating_a10(
     assert {message["id"] for message in fork_messages}.isdisjoint(
         {message["id"] for message in source_messages}
     )
-    for assistant in fork_messages[1::2]:
-        assert (
-            assistant["metadata_json"]["canonical_checkpoint"][
+    async with session_factory() as session:
+        fork_rows = await ChatRepository(session).list_messages(UUID(forked["id"]))
+        for assistant_row in fork_rows[1::2]:
+            assert assistant_row.metadata_json is not None
+            assert assistant_row.metadata_json["canonical_checkpoint"][
                 "producer_assistant_run_id"
-            ]
-            == assistant["id"]
-        )
+            ] == str(assistant_row.id)
 
     copied_a5_id = fork_messages[-1]["id"]
     regeneration = await client.post(
-        f"/api/v1/chat/threads/{forked['id']}/messages/{fork_messages[-2]['id']}/regenerate",
-        json={"expected_assistant_message_id": copied_a5_id},
+        f"/api/v1/chat/threads/{forked['id']}/stream",
+        json={
+            "id": forked["id"],
+            "trigger": "regenerate-message",
+            "messageId": copied_a5_id,
+        },
     )
-    assert regeneration.status_code == 202, regeneration.text
-    await _wait_for_run(app, forked["id"])
+    assert regeneration.status_code == 200, regeneration.text
     regenerated = await _messages(client, forked["id"])
     assert len(regenerated) == 10
     assert regenerated[-1]["id"] != copied_a5_id
@@ -444,6 +482,7 @@ async def test_fork_a5_regenerates_and_continues_without_mutating_a10(
 async def test_fork_and_next_submit_ignore_newer_raw_checkpoint_branches(
     client,
     app,
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     project = (
         await client.post("/api/v1/projects", json={"name": "Exact fork head"})
@@ -454,16 +493,27 @@ async def test_fork_and_next_submit_ignore_newer_raw_checkpoint_branches(
     source_messages = await _messages(client, source["id"])
     first_assistant = source_messages[1]
     second_assistant = source_messages[3]
-    second_ref = second_assistant["metadata_json"]["canonical_checkpoint"]
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        first_assistant_row = await repository.get_message(
+            UUID(source["id"]), UUID(first_assistant["id"])
+        )
+        second_assistant_row = await repository.get_message(
+            UUID(source["id"]), UUID(second_assistant["id"])
+        )
+        assert first_assistant_row is not None
+        assert first_assistant_row.metadata_json is not None
+        assert second_assistant_row is not None
+        assert second_assistant_row.metadata_json is not None
+        first_ref = dict(first_assistant_row.metadata_json["canonical_checkpoint"])
+        second_ref = dict(second_assistant_row.metadata_json["canonical_checkpoint"])
 
     rogue_source_assistant_id = uuid4()
     await app.state.pdf_chat_agent.ainvoke(
         {"messages": [HumanMessage(content="Uncommitted rerun", id=str(uuid4()))]},
         config=pdf_chat_agent_config(
             source["id"],
-            checkpoint_id=first_assistant["metadata_json"]["canonical_checkpoint"][
-                "checkpoint_id"
-            ],
+            checkpoint_id=first_ref["checkpoint_id"],
             turn_id=second_ref["turn_id"],
             assistant_run_id=str(rogue_source_assistant_id),
         ),
@@ -477,14 +527,22 @@ async def test_fork_and_next_submit_ignore_newer_raw_checkpoint_branches(
 
     forked = await _fork(client, source["id"], second_assistant["id"])
     fork_messages = await _messages(client, forked["id"])
-    assert await _checkpoint_contents(app, forked["id"], fork_messages[-1]) == [
+    assert await _checkpoint_contents(
+        app, session_factory, forked["id"], fork_messages[-1]
+    ) == [
         "First",
         "Echo: First",
         "Second",
         "Echo: Second",
     ]
 
-    copied_ref = fork_messages[-1]["metadata_json"]["canonical_checkpoint"]
+    async with session_factory() as session:
+        copied_assistant = await ChatRepository(session).get_message(
+            UUID(forked["id"]), UUID(fork_messages[-1]["id"])
+        )
+        assert copied_assistant is not None
+        assert copied_assistant.metadata_json is not None
+        copied_ref = dict(copied_assistant.metadata_json["canonical_checkpoint"])
     rogue_fork_turn_id = uuid4()
     rogue_fork_assistant_id = uuid4()
     await app.state.pdf_chat_agent.ainvoke(
@@ -505,7 +563,9 @@ async def test_fork_and_next_submit_ignore_newer_raw_checkpoint_branches(
 
     await _run(client, app, forked["id"], "Canonical continuation")
     continued = await _messages(client, forked["id"])
-    assert await _checkpoint_contents(app, forked["id"], continued[-1]) == [
+    assert await _checkpoint_contents(
+        app, session_factory, forked["id"], continued[-1]
+    ) == [
         "First",
         "Echo: First",
         "Second",
@@ -531,16 +591,20 @@ async def test_fork_failed_next_turn_can_regenerate_unanswered_human(
     failing = _RecordingFailingAgent()
     app.state.pdf_chat_agent = failing
     failed_admission = await client.post(
-        f"/api/v1/chat/threads/{forked['id']}/runs",
+        f"/api/v1/chat/threads/{forked['id']}/stream",
         json={
-            "message": "Retry me",
-            "message_id": str(uuid4()),
+            "id": forked["id"],
+            "trigger": "submit-message",
+            "message": {
+                "id": str(uuid4()),
+                "role": "user",
+                "parts": [{"type": "text", "text": "Retry me"}],
+            },
             "workspaceState": _workspace_state(),
             "selections": [],
         },
     )
-    assert failed_admission.status_code == 202
-    await _wait_for_run(app, forked["id"])
+    assert failed_admission.status_code == 200
     failed_messages = await _messages(client, forked["id"])
     assert [message["content"] for message in failed_messages] == [
         "First",
@@ -550,11 +614,14 @@ async def test_fork_failed_next_turn_can_regenerate_unanswered_human(
 
     app.state.pdf_chat_agent = compiled_agent
     regeneration = await client.post(
-        f"/api/v1/chat/threads/{forked['id']}/messages/{failed_messages[-1]['id']}/regenerate",
-        json={},
+        f"/api/v1/chat/threads/{forked['id']}/stream",
+        json={
+            "id": forked["id"],
+            "trigger": "regenerate-message",
+            "messageId": failed_messages[-1]["id"],
+        },
     )
-    assert regeneration.status_code == 202, regeneration.text
-    await _wait_for_run(app, forked["id"])
+    assert regeneration.status_code == 200, regeneration.text
     recovered = await _messages(client, forked["id"])
     assert [message["content"] for message in recovered] == [
         "First",
@@ -629,53 +696,29 @@ async def test_fork_rejects_non_assistant_target(client, app) -> None:
     assert response.json()["error"]["code"] == "chat_invalid_fork_target"
 
 
-async def test_fork_rejects_live_failed_and_unknown_assistant_ids(client, app) -> None:
+async def test_fork_rejects_failed_and_unknown_assistant_ids(client, app) -> None:
     project = (
         await client.post("/api/v1/projects", json={"name": "Transient targets"})
     ).json()
-
-    live_thread = await _create_thread(client, project["id"], title="Live")
-    blocking = _RecordingBlockingAgent()
-    app.state.pdf_chat_agent = blocking
-    admitted = await client.post(
-        f"/api/v1/chat/threads/{live_thread['id']}/runs",
-        json={
-            "message": "Still running",
-            "message_id": str(uuid4()),
-            "workspaceState": _workspace_state(),
-            "selections": [],
-        },
-    )
-    assert admitted.status_code == 202
-    await asyncio.wait_for(blocking.started.wait(), timeout=1)
-    assert blocking.assistant_message_id is not None
-
-    live_response = await asyncio.wait_for(
-        client.post(
-            f"/api/v1/chat/threads/{live_thread['id']}/messages/{blocking.assistant_message_id}/fork",
-            json={"workspaceState": _workspace_state()},
-        ),
-        timeout=1,
-    )
-    assert live_response.status_code == 409
-    assert live_response.json()["error"]["code"] == "chat_turn_conflict"
-    await client.delete(f"/api/v1/chat/threads/{live_thread['id']}/runs/current")
-    await _wait_for_run(app, live_thread["id"])
 
     failed_thread = await _create_thread(client, project["id"], title="Failed")
     failing = _RecordingFailingAgent()
     app.state.pdf_chat_agent = failing
     failed_admission = await client.post(
-        f"/api/v1/chat/threads/{failed_thread['id']}/runs",
+        f"/api/v1/chat/threads/{failed_thread['id']}/stream",
         json={
-            "message": "Fails",
-            "message_id": str(uuid4()),
+            "id": failed_thread["id"],
+            "trigger": "submit-message",
+            "message": {
+                "id": str(uuid4()),
+                "role": "user",
+                "parts": [{"type": "text", "text": "Fails"}],
+            },
             "workspaceState": _workspace_state(),
             "selections": [],
         },
     )
-    assert failed_admission.status_code == 202
-    await _wait_for_run(app, failed_thread["id"])
+    assert failed_admission.status_code == 200
     assert failing.assistant_message_id is not None
 
     for target_id in (failing.assistant_message_id, str(uuid4())):
@@ -710,49 +753,6 @@ async def test_fork_rolls_back_thread_when_checkpoint_history_is_missing(
         await client.get(f"/api/v1/projects/{project['id']}/chat/threads")
     ).json()
     assert [thread["id"] for thread in threads] == [source["id"]]
-
-
-async def test_fork_rejects_active_source_then_stop_and_idle_allow_retry(
-    client,
-    app,
-) -> None:
-    project = (
-        await client.post("/api/v1/projects", json={"name": "Active fork source"})
-    ).json()
-    source = await _create_thread(client, project["id"], title="Source")
-    await _run(client, app, source["id"], "First question")
-    assistant = (await _messages(client, source["id"]))[-1]
-
-    blocking = _RecordingBlockingAgent()
-    app.state.pdf_chat_agent = blocking
-    admitted = await client.post(
-        f"/api/v1/chat/threads/{source['id']}/runs",
-        json={
-            "message": "Active follow-up",
-            "message_id": str(uuid4()),
-            "workspaceState": _workspace_state(),
-            "selections": [],
-        },
-    )
-    assert admitted.status_code == 202
-    await blocking.started.wait()
-
-    rejected = await client.post(
-        f"/api/v1/chat/threads/{source['id']}/messages/{assistant['id']}/fork",
-        json={"workspaceState": _workspace_state()},
-    )
-    assert rejected.status_code == 409
-    assert rejected.json()["error"]["code"] == "chat_turn_conflict"
-
-    assert (
-        await client.delete(f"/api/v1/chat/threads/{source['id']}/runs/current")
-    ).status_code == 204
-    await _wait_for_run(app, source["id"])
-    retry = await client.post(
-        f"/api/v1/chat/threads/{source['id']}/messages/{assistant['id']}/fork",
-        json={"workspaceState": _workspace_state()},
-    )
-    assert retry.status_code == 201
 
 
 async def test_partial_checkpoint_copy_failure_removes_target_thread_and_namespace(

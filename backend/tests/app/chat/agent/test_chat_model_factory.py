@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+from types import SimpleNamespace
+
+import litellm
 import pytest
 from langchain_core.messages import (
     AIMessage,
@@ -25,6 +29,309 @@ def _chat_model_context(**overrides):
         project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
         **overrides,
     )
+
+
+def _assert_credential_not_rendered(value: object, credential: str) -> None:
+    for rendered in (repr(value), str(value)):
+        if credential in rendered:
+            raise AssertionError("Credential appeared in an object representation.")
+
+
+def _assert_raw_credential(actual: object, expected: str) -> None:
+    if actual != expected:
+        raise AssertionError("Provider received an incorrect credential.")
+
+
+@pytest.mark.parametrize(
+    "model",
+    (
+        ProviderRetryChatLiteLLM(
+            model="openai/test-model",
+            api_key="provider-repr-credential-sentinel",
+            openai_api_key="provider-repr-credential-sentinel",
+            azure_api_key="provider-repr-credential-sentinel",
+            anthropic_api_key="provider-repr-credential-sentinel",
+            replicate_api_key="provider-repr-credential-sentinel",
+            cohere_api_key="provider-repr-credential-sentinel",
+            openrouter_api_key="provider-repr-credential-sentinel",
+        ),
+        OpenRouterChatLiteLLM(
+            model="openrouter/test-model",
+            api_key="openrouter-repr-credential-sentinel",
+            openai_api_key="openrouter-repr-credential-sentinel",
+            azure_api_key="openrouter-repr-credential-sentinel",
+            anthropic_api_key="openrouter-repr-credential-sentinel",
+            replicate_api_key="openrouter-repr-credential-sentinel",
+            cohere_api_key="openrouter-repr-credential-sentinel",
+            openrouter_api_key="openrouter-repr-credential-sentinel",
+        ),
+        ZaiChatModel(
+            model="glm-test",
+            api_key="zai-repr-credential-sentinel",
+            base_url="https://api.z.ai/api/paas/v4/",
+            request_timeout=10,
+        ),
+    ),
+    ids=("litellm", "openrouter", "zai"),
+)
+def test_chat_model_credentials_are_representation_safe(model) -> None:
+    credential = model.api_key
+    assert credential is not None
+
+    _assert_credential_not_rendered(model, credential)
+    if model.model not in repr(model):
+        raise AssertionError("Non-secret model configuration was hidden.")
+
+
+def test_litellm_provider_boundary_receives_raw_credential() -> None:
+    credential = "litellm-provider-boundary-credential-sentinel"
+    model = ProviderRetryChatLiteLLM(
+        model="openai/test-model",
+        api_key=credential,
+    )
+    provider_client = SimpleNamespace()
+    model.client = provider_client
+
+    model._create_message_dicts([HumanMessage(content="test")], stop=None)
+
+    _assert_raw_credential(provider_client.api_key, credential)
+    _assert_credential_not_rendered(model, credential)
+
+
+@pytest.mark.parametrize(
+    ("model_type", "model_name", "provider", "api_base"),
+    (
+        (
+            ProviderRetryChatLiteLLM,
+            "openai/test-model",
+            "openai",
+            "https://openai.example.test/v1",
+        ),
+        (
+            OpenRouterChatLiteLLM,
+            "openrouter/test-model",
+            "openrouter",
+            "https://openrouter.example.test/v1",
+        ),
+    ),
+    ids=("litellm", "openrouter"),
+)
+async def test_litellm_dispatch_modes_receive_model_owned_credential(
+    model_type,
+    model_name: str,
+    provider: str,
+    api_base: str,
+) -> None:
+    credential = f"{provider}-all-dispatch-modes-credential-sentinel"
+    calls: list[tuple[str, bool, object, dict[str, object]]] = []
+
+    def response() -> dict[str, object]:
+        return {
+            "choices": [
+                {
+                    "message": {"role": "assistant", "content": "done"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {},
+        }
+
+    class ProviderClient:
+        def completion(self, **kwargs):
+            calls.append(("sync", kwargs["stream"], kwargs["api_key"], kwargs))
+            if kwargs["stream"]:
+                return iter(({"choices": []},))
+            return response()
+
+        async def acompletion(self, **kwargs):
+            calls.append(("async", kwargs["stream"], kwargs["api_key"], kwargs))
+            if kwargs["stream"]:
+
+                async def stream():
+                    yield {"choices": []}
+
+                return stream()
+            return response()
+
+    model = model_type(
+        model=model_name,
+        api_key=credential,
+        api_base=api_base,
+        custom_llm_provider=provider,
+        request_timeout=31,
+        streaming=False,
+        stream_options={"include_usage": True},
+        extra_headers={"X-Test-Route": provider},
+        model_kwargs={"drop_params": True, "reasoning_effort": "low"},
+    )
+    model.client = ProviderClient()
+
+    sync_result = model._generate([HumanMessage(content="sync")], stream=False)
+    list(model._stream([HumanMessage(content="sync stream")]))
+    async_result = await model._agenerate(
+        [HumanMessage(content="async")],
+        stream=False,
+    )
+    [chunk async for chunk in model._astream([HumanMessage(content="async stream")])]
+
+    assert sync_result.generations[0].message.content == "done"
+    assert async_result.generations[0].message.content == "done"
+    assert [(kind, streaming) for kind, streaming, _, _ in calls] == [
+        ("sync", False),
+        ("sync", True),
+        ("async", False),
+        ("async", True),
+    ]
+    for _, _, actual_credential, options in calls:
+        _assert_raw_credential(actual_credential, credential)
+        assert options["model"] == model_name
+        assert options["api_base"] == api_base
+        assert options["custom_llm_provider"] == provider
+        assert options["timeout"] == 31
+        assert options["max_retries"] == 0
+        assert options["drop_params"] is True
+        assert options["reasoning_effort"] == "low"
+        assert options["extra_headers"] == {"X-Test-Route": provider}
+    _assert_credential_not_rendered(model, credential)
+
+
+async def test_concurrent_litellm_streams_dispatch_each_run_owned_credential(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    credentials = {
+        "openai/run-a": "concurrent-run-a-credential-sentinel",
+        "anthropic/run-b": "concurrent-run-b-credential-sentinel",
+    }
+    first_provider_entered = asyncio.Event()
+    second_provider_entered = asyncio.Event()
+    calls: dict[str, dict[str, object]] = {}
+
+    async def capture_acompletion(**kwargs):
+        route = kwargs["model"]
+        if route == "openai/run-a":
+            first_provider_entered.set()
+            await asyncio.wait_for(second_provider_entered.wait(), timeout=2)
+        elif route == "anthropic/run-b":
+            if not first_provider_entered.is_set():
+                raise AssertionError("Second provider call entered before the first.")
+            second_provider_entered.set()
+        else:
+            raise AssertionError("Unexpected provider route reached the boundary.")
+        calls[route] = {
+            "api_key": kwargs["api_key"],
+            "shared_api_key": litellm.api_key,
+            "api_base": kwargs["api_base"],
+            "custom_llm_provider": kwargs["custom_llm_provider"],
+            "timeout": kwargs["timeout"],
+            "stream": kwargs["stream"],
+            "stream_options": kwargs["stream_options"],
+            "max_retries": kwargs["max_retries"],
+            "drop_params": kwargs["drop_params"],
+        }
+
+        async def stream():
+            yield {"choices": []}
+
+        return stream()
+
+    for attribute in (
+        "api_base",
+        "api_key",
+        "organization",
+        "extra_headers",
+        "openai_key",
+        "azure_key",
+        "anthropic_key",
+        "replicate_key",
+        "cohere_key",
+        "openrouter_key",
+    ):
+        monkeypatch.setattr(
+            litellm,
+            attribute,
+            getattr(litellm, attribute, None),
+            raising=False,
+        )
+    monkeypatch.setattr(litellm, "acompletion", capture_acompletion)
+    first = ProviderRetryChatLiteLLM(
+        model="openai/run-a",
+        api_key=credentials["openai/run-a"],
+        api_base="https://run-a.example.test/v1",
+        custom_llm_provider="openai",
+        request_timeout=11,
+        streaming=True,
+        stream_options={"include_usage": True},
+        model_kwargs={"drop_params": True},
+    )
+    second = ProviderRetryChatLiteLLM(
+        model="anthropic/run-b",
+        api_key=credentials["anthropic/run-b"],
+        api_base="https://run-b.example.test/v1",
+        custom_llm_provider="anthropic",
+        request_timeout=22,
+        streaming=True,
+        stream_options={"include_usage": True},
+        model_kwargs={"drop_params": True},
+    )
+    if first.client is not litellm or second.client is not litellm:
+        raise AssertionError("Models did not retain the shared LiteLLM client.")
+
+    async def consume(model: ProviderRetryChatLiteLLM) -> None:
+        [chunk async for chunk in model._astream([HumanMessage(content="test")])]
+
+    await asyncio.gather(consume(first), consume(second))
+
+    if set(calls) != set(credentials):
+        raise AssertionError("Provider calls did not reach both configured routes.")
+    for route, expected_credential in credentials.items():
+        _assert_raw_credential(calls[route]["api_key"], expected_credential)
+    _assert_raw_credential(
+        calls["openai/run-a"]["shared_api_key"],
+        credentials["anthropic/run-b"],
+    )
+    assert calls["openai/run-a"] | {"api_key": None, "shared_api_key": None} == {
+        "api_key": None,
+        "shared_api_key": None,
+        "api_base": "https://run-a.example.test/v1",
+        "custom_llm_provider": "openai",
+        "timeout": 11,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "max_retries": 0,
+        "drop_params": True,
+    }
+    assert calls["anthropic/run-b"] | {
+        "api_key": None,
+        "shared_api_key": None,
+    } == {
+        "api_key": None,
+        "shared_api_key": None,
+        "api_base": "https://run-b.example.test/v1",
+        "custom_llm_provider": "anthropic",
+        "timeout": 22,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "max_retries": 0,
+        "drop_params": True,
+    }
+
+
+def test_zai_provider_boundary_receives_raw_credential() -> None:
+    credential = "zai-provider-boundary-credential-sentinel"
+    model = ZaiChatModel(
+        model="glm-test",
+        api_key=credential,
+        base_url="https://api.z.ai/api/paas/v4/",
+        request_timeout=10,
+    )
+
+    payload = model._request_payload(
+        [HumanMessage(content="test")],
+        stop=None,
+        stream=False,
+    )
+
+    _assert_raw_credential(payload["api_key"], credential)
 
 
 def test_create_chat_model_requires_llm_configuration() -> None:

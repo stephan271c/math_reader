@@ -5,13 +5,22 @@ import {
   type MockApiHandler,
 } from "../api-core";
 import { findThread, threadFixture, type SidebarWorkflowState } from "./state";
+import { threadSummaryFixture } from "../api-factories";
 import { apiRoutes, matchApiRoute } from "../api-routes";
 import type { ChatThreadWorkspaceStateUpdate } from "../../../src/lib/api-client/types.gen";
 
 export function threadHandlers(
   state: SidebarWorkflowState,
-  { includeThreadRead = false }: { includeThreadRead?: boolean } = {},
+  {
+    includeThreadRead = true,
+    loseFirstEnsureResponse = false,
+  }: {
+    includeThreadRead?: boolean;
+    loseFirstEnsureResponse?: boolean;
+  } = {},
 ): MockApiHandler[] {
+  let lostEnsureResponse = false;
+
   return [
     async (context) => {
       const { request, route, url } = context;
@@ -38,7 +47,12 @@ export function threadHandlers(
           offset,
           projectId: threadsMatch.projectId,
         });
-        await fulfillJson(route, projectThreads.slice(offset, offset + limit));
+        await fulfillJson(
+          route,
+          projectThreads
+            .slice(offset, offset + limit)
+            .map(threadSummaryFixture),
+        );
         return true;
       }
 
@@ -107,6 +121,11 @@ export function threadHandlers(
           : baseThread;
         projectThreads.unshift(thread);
         state.messagesByThread[thread.id] = [];
+        if (loseFirstEnsureResponse && !lostEnsureResponse) {
+          lostEnsureResponse = true;
+          await route.abort("connectionreset");
+          return true;
+        }
         await fulfillJson(route, thread);
         return true;
       }

@@ -22,7 +22,8 @@ import type { ProjectRead } from "@/lib/api/backend";
 import { getChatThreadForApi } from "@/lib/api/chat";
 import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
-import { findCachedChatThread } from "@/lib/chat/threads/list-cache";
+import { findCachedProjectThreadSummary } from "@/lib/chat/threads/list-cache";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import {
@@ -164,32 +165,27 @@ export function WorkspaceNavigationProvider({
       commitRoute: routeAdapter.commit,
       logFailure: logApiError,
       readLatestRoute: () => visibleRoute,
-      resetChatSurface: chatSurfaceContext.resetChatSurface,
       resolveThreadProjectId: async (requestApiUrl, requestThreadId) => {
-        const cachedThread = findCachedChatThread(
+        const canonicalId = canonicalThreadId(requestThreadId);
+        const cachedThread = findCachedProjectThreadSummary(
           queryClient,
           requestApiUrl,
-          requestThreadId,
+          canonicalId,
         );
         if (cachedThread) {
           return cachedThread.project_id;
         }
         const thread = await queryClient.fetchQuery({
-          queryKey: queryKeys.chatThread(requestApiUrl, requestThreadId),
+          queryKey: queryKeys.chatThread(requestApiUrl, canonicalId),
           queryFn: ({ signal }) =>
-            getChatThreadForApi(requestApiUrl, requestThreadId, { signal }),
+            getChatThreadForApi(requestApiUrl, canonicalId, { signal }),
           staleTime: 0,
         });
         return thread.project_id;
       },
       transitionPresentation: dispatchPresentation,
     }),
-    [
-      chatSurfaceContext.resetChatSurface,
-      queryClient,
-      routeAdapter.commit,
-      visibleRoute,
-    ],
+    [queryClient, routeAdapter.commit, visibleRoute],
   );
   const [coordinator] = useState(
     () => new WorkspaceNavigationCoordinator(coordinatorPorts),

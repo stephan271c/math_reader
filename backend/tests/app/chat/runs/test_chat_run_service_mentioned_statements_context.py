@@ -3,16 +3,22 @@ from __future__ import annotations
 from uuid import uuid4
 
 from langchain_core.messages import SystemMessage
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.repository import ChatRepository
-from app.chat.context.generated_snapshots import MentionedStatementsContextSnapshot
+from app.chat.context.generated_snapshots import (
+    MentionedStatementsContextSnapshot,
+    hydrate_generated_context_snapshot,
+)
+from app.chat.enums import ChatMessageRole
+from app.chat.models import ChatMessage
 from app.chat.runs.service import ChatRunService
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
-    chat_run_request,
+    chat_submit_command,
+    chat_workspace_input,
     checkpoint_history_dependency,
 )
 
@@ -63,14 +69,13 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="How does Lemma 4.5 depend on Theorem 4.1?",
                 message_id=human_message_id,
-                workspaceState={
-                    "openDocumentIds": [str(document_id)],
-                    "activeDocumentId": str(document_id),
-                    "pageByDocumentId": {},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                ),
             ),
         )
         await session.commit()
@@ -92,15 +97,20 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
     assert "Proof body should not be injected" not in context_message.content
 
     async with session_factory() as session:
-        records = await ChatRepository(
-            session
-        ).list_generated_context_records_for_human(
-            thread_id=thread_id,
-            human_message_id=human_message_id,
+        row = await session.scalar(
+            select(ChatMessage)
+            .where(ChatMessage.thread_id == thread_id)
+            .where(ChatMessage.role == ChatMessageRole.context)
+            .where(ChatMessage.is_generated_context.is_(True))
+            .where(ChatMessage.context_human_message_id == human_message_id)
+            .where(ChatMessage.context_event == "mentioned_statements")
         )
 
-    assert [record.event for record in records] == ["mentioned_statements"]
-    snapshot = records[0].snapshot
+    assert row is not None
+    snapshot = hydrate_generated_context_snapshot(
+        "mentioned_statements",
+        row.metadata_json,
+    )
     assert isinstance(snapshot, MentionedStatementsContextSnapshot)
     assert snapshot.to_metadata() == {
         "document_id": str(document_id),
@@ -146,7 +156,7 @@ async def test_prepare_new_run_injects_mentions_for_document_added_after_baselin
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="Start on the first document.",
             ),
         )
@@ -182,13 +192,12 @@ async def test_prepare_new_run_injects_mentions_for_document_added_after_baselin
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="Can you locate Lemma 4.5?",
-                workspaceState={
-                    "openDocumentIds": [str(second_document_id)],
-                    "activeDocumentId": str(second_document_id),
-                    "pageByDocumentId": {},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(second_document_id,),
+                    active_document_id=second_document_id,
+                ),
             ),
         )
 

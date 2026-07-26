@@ -15,6 +15,10 @@ import {
 import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
 import type { ChatThreadWorkspaceStateForApi } from "@/lib/api/chat";
 import type { ChatThread } from "@/lib/chat/types";
+import {
+  canonicalThreadId,
+  type CanonicalThreadId,
+} from "@/lib/chat/canonical-thread-id";
 
 export type WorkspaceScopeThreadWorkspace =
   | {
@@ -41,7 +45,7 @@ export interface WorkspaceScope {
   selectedThreadAuthoritative: boolean;
   selectedThreadError: unknown;
   selectedThreadWorkspace: WorkspaceScopeThreadWorkspace;
-  threadId: string | null;
+  threadId: CanonicalThreadId | null;
 }
 
 const WorkspaceScopeContext = createContext<WorkspaceScope | undefined>(
@@ -67,7 +71,10 @@ function WorkspaceScopeStateProvider({ children }: { children: ReactNode }) {
     requestedProjectId,
   } = useActiveProject(routeState);
   const { documentIds, hasDocumentIdsQuery, threadId } = routeState;
-  const selectedThreadQuery = useChatThread(apiUrl, threadId ?? "", {
+  const selectedCanonicalThreadId = threadId
+    ? canonicalThreadId(threadId)
+    : null;
+  const selectedThreadQuery = useChatThread(apiUrl, selectedCanonicalThreadId, {
     retry: false,
     staleTime: 0,
   });
@@ -121,7 +128,7 @@ function WorkspaceScopeStateProvider({ children }: { children: ReactNode }) {
       selectedThreadAuthoritative,
       selectedThreadError,
       selectedThreadWorkspace,
-      threadId: threadId ?? null,
+      threadId: selectedCanonicalThreadId,
     }),
     [
       activeProjectId,
@@ -138,7 +145,7 @@ function WorkspaceScopeStateProvider({ children }: { children: ReactNode }) {
       selectedThreadAuthoritative,
       selectedThreadError,
       selectedThreadWorkspace,
-      threadId,
+      selectedCanonicalThreadId,
     ],
   );
 

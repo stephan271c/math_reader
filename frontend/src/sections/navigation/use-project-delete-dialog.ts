@@ -91,10 +91,7 @@ export function useProjectDeleteDialog({
         ) {
           return;
         }
-        const commandError = toDestructiveChatCommandError(
-          error,
-          "deleting this project",
-        );
+        const commandError = toDestructiveChatCommandError(error);
         logApiError("Failed to delete project", commandError);
         toast.error("Could not delete project", {
           description: commandError.message,

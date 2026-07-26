@@ -7,7 +7,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 
 import type { DocumentRead } from "@/lib/api/backend";
-import type { ChatThread } from "@/lib/chat/types";
+import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
 import type {
   ProjectThreadInfiniteData,
@@ -16,11 +17,11 @@ import type {
 import { queryKeys } from "@/lib/query-keys";
 import { PROJECT_FOLDER_THREAD_PREVIEW_PROFILE } from "@/sections/navigation/thread-pagination-profile";
 import {
+  fetchChatThreadDetail,
   isSelectedThreadQueryAuthoritative,
   useChatThread,
   useProjectDocuments,
   useProjects,
-  useProjectThreads,
   useProjectThreadsInfinite,
   useThreadMessages,
 } from "./use-server-state";
@@ -49,17 +50,6 @@ function QueryHarness({
   return createElement(QueryClientProvider, { client: queryClient }, children);
 }
 
-function ProjectThreadsProbe({
-  apiUrl,
-  projectId,
-}: {
-  apiUrl: string;
-  projectId: string;
-}) {
-  useProjectThreads(apiUrl, projectId);
-  return null;
-}
-
 function ProjectsProbe({ apiUrl }: { apiUrl: string }) {
   useProjects(apiUrl);
   return null;
@@ -83,7 +73,7 @@ function ThreadMessagesProbe({
   apiUrl: string;
   threadId: string;
 }) {
-  useThreadMessages(apiUrl, threadId);
+  useThreadMessages(apiUrl, canonicalThreadId(threadId));
   return null;
 }
 
@@ -96,7 +86,7 @@ function ChatThreadProbe({
   onThread: (thread: ChatThread | undefined) => void;
   threadId: string;
 }) {
-  const query = useChatThread(apiUrl, threadId);
+  const query = useChatThread(apiUrl, canonicalThreadId(threadId));
   useEffect(() => {
     onThread(query.data);
   }, [onThread, query.data]);
@@ -121,7 +111,7 @@ function ChatThreadQueryProbe({
   onSnapshot: (snapshot: ChatThreadQuerySnapshot) => void;
   threadId: string;
 }) {
-  const query = useChatThread(apiUrl, threadId, {
+  const query = useChatThread(apiUrl, canonicalThreadId(threadId), {
     retry: false,
     staleTime: 0,
   });
@@ -156,7 +146,7 @@ function ProjectThreadsInfiniteProbe({
 function threadFixture(index: number): ChatThread {
   return {
     created_at: "2026-01-01T00:00:00.000Z",
-    id: `thread-${index}`,
+    id: canonicalThreadId(`thread-${index}`),
     preview: `Thread ${index}`,
     project_id: "project-1",
     title: `Thread ${index}`,
@@ -168,6 +158,15 @@ function threadFixture(index: number): ChatThread {
       schemaVersion: 1,
     },
   };
+}
+
+function threadSummaryFixture(index: number): ChatThreadSummary {
+  const {
+    preview: _preview,
+    workspaceState: _workspaceState,
+    ...summary
+  } = threadFixture(index);
+  return summary;
 }
 
 test("selected-thread query authority requires a non-placeholder update after mount", () => {
@@ -201,11 +200,11 @@ test("selected-thread query authority requires a non-placeholder update after mo
   );
 });
 
-test("useChatThread treats list data as preview until the detail request succeeds", async (t) => {
+test("useChatThread waits for full detail when only a list summary is cached", async (t) => {
   const originalFetch = globalThis.fetch;
   const queryClient = createTestQueryClient();
-  const previewThread = { ...threadFixture(1), title: "List preview" };
-  const canonicalThread = { ...previewThread, title: "Canonical detail" };
+  const previewThread = { ...threadSummaryFixture(1), title: "List preview" };
+  const canonicalThread = { ...threadFixture(1), title: "Canonical detail" };
   const snapshots: ChatThreadQuerySnapshot[] = [];
   let resolveFetch: (response: Response) => void = () => undefined;
   const fetchResult = new Promise<Response>((resolve) => {
@@ -239,8 +238,8 @@ test("useChatThread treats list data as preview until the detail request succeed
 
   await waitFor(() => {
     const snapshot = snapshots.at(-1);
-    assert.equal(snapshot?.data?.title, "List preview");
-    assert.equal(snapshot?.isPlaceholderData, true);
+    assert.equal(snapshot?.data, undefined);
+    assert.equal(snapshot?.isPlaceholderData, false);
     assert.equal(snapshot?.isFetchedAfterMount, false);
     assert.equal(
       snapshot && isSelectedThreadQueryAuthoritative(snapshot),
@@ -274,7 +273,7 @@ test("useChatThread waits for an after-mount update when detail data is already 
   });
 
   queryClient.setQueryData(
-    queryKeys.chatThread("http://api.test", "thread-2"),
+    queryKeys.chatThread("http://api.test", canonicalThreadId("thread-2")),
     cachedThread,
   );
   t.after(() => {
@@ -315,39 +314,59 @@ test("useChatThread waits for an after-mount update when detail data is already 
   });
 });
 
-test("useProjectThreads is disabled without apiUrl or projectId", async (t) => {
+test("imperative thread detail fetch refreshes stale data and deduplicates", async (t) => {
   const originalFetch = globalThis.fetch;
-  let fetchCalls = 0;
+  const queryClient = createTestQueryClient();
+  const queryKey = queryKeys.chatThread(
+    "http://api.test",
+    canonicalThreadId("thread-3"),
+  );
+  const staleThread = { ...threadFixture(3), title: "Stale detail" };
+  const freshThread = { ...staleThread, title: "Fresh detail" };
+  let fetchCount = 0;
+  let resolveFetch: (response: Response) => void = () => undefined;
+  const fetchResult = new Promise<Response>((resolve) => {
+    resolveFetch = resolve;
+  });
 
+  queryClient.setQueryData(queryKey, staleThread);
+  await queryClient.invalidateQueries({
+    exact: true,
+    queryKey,
+    refetchType: "none",
+  });
   t.after(() => {
     globalThis.fetch = originalFetch;
+    queryClient.clear();
   });
-  globalThis.fetch = async () => {
-    fetchCalls += 1;
-    return Response.json([]);
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    assert.equal(request.url, "http://api.test/api/v1/chat/threads/thread-3");
+    fetchCount += 1;
+    return fetchResult;
   };
 
-  render(
-    createElement(
-      QueryHarness,
-      null,
-      createElement(
-        TestFragment,
-        null,
-        createElement(ProjectThreadsProbe, {
-          apiUrl: "",
-          projectId: "project-1",
-        }),
-        createElement(ProjectThreadsProbe, {
-          apiUrl: "http://api.test",
-          projectId: "",
-        }),
-      ),
-    ),
+  const first = fetchChatThreadDetail(
+    queryClient,
+    "http://api.test",
+    canonicalThreadId("thread-3"),
   );
+  const second = fetchChatThreadDetail(
+    queryClient,
+    "http://api.test",
+    canonicalThreadId("thread-3"),
+  );
+  await waitFor(() => assert.equal(fetchCount, 1));
+  resolveFetch(Response.json(freshThread));
 
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(fetchCalls, 0);
+  const [firstResult, secondResult] = await Promise.all([first, second]);
+  assert.deepEqual(firstResult, freshThread);
+  assert.deepEqual(secondResult, freshThread);
+  assert.equal(
+    queryClient.getQueryData<ChatThread>(queryKey)?.title,
+    "Fresh detail",
+  );
+  assert.equal(fetchCount, 1);
 });
 
 test("useProjectThreadsInfinite folder profile fetches 6 then appends 10 from rendered offset", async (t) => {
@@ -388,7 +407,7 @@ test("useProjectThreadsInfinite stops when the server returns no over-fetch row"
     requestUrls.push(url);
     return Response.json(
       Array.from({ length: initialVisibleCount }, (_, index) =>
-        threadFixture(index),
+        threadSummaryFixture(index),
       ),
     );
   };
@@ -446,7 +465,7 @@ test("useProjectThreadsInfinite updates rendered rows after same-page cache chan
     const limit = Number(url.searchParams.get("limit") ?? "0");
     return Response.json(
       Array.from({ length: limit }, (_, index) =>
-        threadFixture(offset + index),
+        threadSummaryFixture(offset + index),
       ),
     );
   };
@@ -487,7 +506,7 @@ test("useProjectThreadsInfinite updates rendered rows after same-page cache chan
             ...data,
             pages: [
               Array.from({ length: 6 }, (_, index) =>
-                threadFixture(100 + index),
+                threadSummaryFixture(100 + index),
               ),
             ],
           };
@@ -526,8 +545,10 @@ test("thread query hooks pass TanStack Query cancellation signals to fetch", asy
       createElement(
         TestFragment,
         null,
-        createElement(ProjectThreadsProbe, {
+        createElement(ProjectThreadsInfiniteProbe, {
           apiUrl: "http://api.test",
+          onSnapshot: () => undefined,
+          profile: PROJECT_FOLDER_THREAD_PREVIEW_PROFILE,
           projectId: "project-1",
         }),
         createElement(ThreadMessagesProbe, {
@@ -759,7 +780,7 @@ async function assertProjectThreadsInfiniteProfile(
     const limit = Number(url.searchParams.get("limit") ?? "0");
     return Response.json(
       Array.from({ length: limit }, (_, index) =>
-        threadFixture(offset + index),
+        threadSummaryFixture(offset + index),
       ),
     );
   };

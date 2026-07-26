@@ -3,10 +3,15 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 import logging
+from uuid import uuid4
 
 from fastapi import FastAPI
 import pytest
 
+from app.chat.runs.mutation import ChatMutationAuthority
+from app.chat.runs.retained import RetainedChatRunExecution, RetainedChatRunManager
+from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
+from app.chat.streaming.protocol import StartChunk
 from app.core.config import Settings
 import app.ingestion.ocr_providers.mineru_runtime as mineru_runtime_module
 import app.main as main_module
@@ -19,11 +24,17 @@ from app.settings.ocr import (
     OcrConfigurationError,
     serialize_ocr_boot_preference,
 )
+from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 
 
-class _NoOpThreadRunCoordinator:
+class _NoOpChatRuntime:
     async def shutdown(self) -> None:
         return None
+
+
+def _install_noop_chat_runtime(app: FastAPI) -> None:
+    app.state.chat_mutation_authority = _NoOpChatRuntime()
+    app.state.retained_chat_run_manager = _NoOpChatRuntime()
 
 
 def test_create_app_does_not_compose_or_probe_an_ocr_provider() -> None:
@@ -66,7 +77,7 @@ async def test_lifespan_captures_only_active_ocr_preference_without_mineru_probe
 
     app = FastAPI()
     app.state.settings = Settings(_env_file=None, ocr_enabled=False)
-    app.state.thread_run_coordinator = _NoOpThreadRunCoordinator()
+    _install_noop_chat_runtime(app)
 
     async with main_module._lifespan(app):
         service = app.state.ocr_settings_service
@@ -113,7 +124,7 @@ async def test_lifespan_keeps_saved_mineru_pending_without_discovery_when_glm_ac
     monkeypatch.setattr(mineru_runtime_module, "_run_process", unexpected_discovery)
     app = FastAPI()
     app.state.settings = Settings(_env_file=None, ocr_enabled=True)
-    app.state.thread_run_coordinator = _NoOpThreadRunCoordinator()
+    _install_noop_chat_runtime(app)
 
     try:
         async with main_module._lifespan(app):
@@ -171,7 +182,7 @@ async def test_lifespan_does_not_probe_ocr_provider_readiness(
 
     app = FastAPI()
     app.state.settings = Settings(_env_file=None, ocr_enabled=True)
-    app.state.thread_run_coordinator = _NoOpThreadRunCoordinator()
+    _install_noop_chat_runtime(app)
     app.state.ocr_provider = _Provider()
 
     async with main_module._lifespan(app):
@@ -218,11 +229,19 @@ async def test_startup_maintenance_logs_and_swallows_step_failures(
 
 async def test_lifespan_does_not_wait_for_startup_maintenance(
     monkeypatch,
+    session_factory,
 ) -> None:
     maintenance_started = asyncio.Event()
     release_maintenance = asyncio.Event()
     agent_started = False
     agent_closed = False
+    shutdown_order: list[str] = []
+    producer_started = asyncio.Event()
+
+    class RecordingRetainedChatRunManager(RetainedChatRunManager):
+        async def shutdown(self) -> None:
+            await super().shutdown()
+            shutdown_order.append("retained-runs")
 
     async def slow_startup_maintenance(app):
         maintenance_started.set()
@@ -236,6 +255,8 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
 
     async def close_agent(app):
         nonlocal agent_closed
+        assert shutdown_order == ["producer-settled", "retained-runs"]
+        shutdown_order.append("agent")
         agent_closed = True
         app.state.pdf_chat_agent = None
 
@@ -247,7 +268,11 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
 
     app = FastAPI()
     app.state.settings = Settings(_env_file=None, ocr_enabled=False)
-    app.state.thread_run_coordinator = _NoOpThreadRunCoordinator()
+    app.state.chat_mutation_authority = ChatMutationAuthority(session_factory)
+    retained_manager = RecordingRetainedChatRunManager(
+        app.state.chat_mutation_authority
+    )
+    app.state.retained_chat_run_manager = retained_manager
 
     manager = main_module._lifespan(app)
     entered = False
@@ -257,12 +282,47 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
         assert agent_started is True
         assert maintenance_started.is_set()
         assert not release_maintenance.is_set()
+
+        prepared = PreparedChatRun(
+            thread_id=uuid4(),
+            human_message_id=uuid4(),
+            turn_id=uuid4(),
+            agent_input={"messages": []},
+            context=_prepared_pdf_chat_context(project_id=uuid4()),
+            canonical_base=CanonicalRunBase.initial(),
+        )
+
+        async def prepare(_session):
+            return prepared
+
+        async def blocked_stream(
+            _prepared: PreparedChatRun,
+            _execution: RetainedChatRunExecution,
+        ):
+            producer_started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                shutdown_order.append("producer-settled")
+            if False:
+                yield StartChunk(messageId=str(uuid4()))
+
+        admission = await retained_manager.start(
+            thread_id=prepared.thread_id,
+            project_id=prepared.context.project_id,
+            request_id="req-lifespan-shutdown",
+            prepare=prepare,
+            stream_factory=blocked_stream,
+        )
+        await asyncio.wait_for(producer_started.wait(), timeout=0.5)
+        await admission.reader.aclose()
     finally:
         release_maintenance.set()
         if entered:
             await asyncio.wait_for(manager.__aexit__(None, None, None), timeout=0.5)
 
     assert agent_closed is True
+    assert shutdown_order == ["producer-settled", "retained-runs", "agent"]
 
 
 async def test_startup_maintenance_calls_both_prune_steps_with_app_dependencies(

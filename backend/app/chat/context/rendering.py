@@ -12,6 +12,7 @@ from html import escape
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
+    ProjectDocumentContextItem,
     ProjectDocumentsContext,
 )
 from app.chat.context.read_file_limits import MAX_READ_FILE_LIMIT
@@ -28,6 +29,11 @@ MAX_SELECTION_DOCUMENT_TITLE_CHARS = 255
 MAX_MENTION_DOCUMENT_TITLE_CHARS = 255
 _SELECTION_AUXILIARY_TRUNCATION_MARKER = "… [truncated]"
 _SELECTION_PROMPT_INDENT = "    "
+_PROJECT_DOCUMENTS_INSTRUCTIONS = (
+    "Each entry is a project PDF available to the tools. Use document_id "
+    "with retrieve_project_context(scope='document') or "
+    "read_file(document_id=...)."
+)
 
 
 class _BoundedSelectionBody:
@@ -82,36 +88,99 @@ def render_project_documents_context(
     if context is None:
         return None
 
-    truncated = "true" if context["truncated"] else "false"
     lines = [
-        (
-            f'<project_documents count="{context["total_count"]}" '
-            f'rendered="{context["rendered_count"]}" '
-            f'truncated="{truncated}">'
+        _render_project_documents_opening_line(
+            total_count=context["total_count"],
+            rendered_count=context["rendered_count"],
+            truncated=context["truncated"],
         ),
-        (
-            "Each entry is a project PDF available to the tools. Use document_id "
-            "with retrieve_project_context(scope='document') or "
-            "read_file(document_id=...)."
-        ),
+        _PROJECT_DOCUMENTS_INSTRUCTIONS,
     ]
     for index, item in enumerate(context["items"], start=1):
-        attrs = [
-            f'title="{_xml_attr(item["title"])}"',
-            f'document_id="{_xml_attr(item["id"])}"',
-            f'status="{_xml_attr(item["status"])}"',
-        ]
-        if item["is_current"]:
-            attrs.append('current="true"')
-        lines.append(f"{index}. {' '.join(attrs)}")
+        lines.append(render_project_document_item_line(index, item))
     if context["truncated"]:
-        omitted = max(context["total_count"] - context["rendered_count"], 0)
         lines.append(
-            f"... {omitted} more documents omitted. Use list_project_documents "
-            "for the complete list."
+            _render_project_documents_truncation_line(
+                total_count=context["total_count"],
+                rendered_count=context["rendered_count"],
+            )
         )
     lines.append("</project_documents>")
     return "\n".join(lines)
+
+
+def render_project_document_item_line(
+    index: int,
+    item: ProjectDocumentContextItem,
+) -> str:
+    """Render one numbered manifest entry using the canonical prompt format."""
+
+    attrs = [
+        f'title="{_xml_attr(item["title"])}"',
+        f'document_id="{_xml_attr(item["id"])}"',
+        f'status="{_xml_attr(item["status"])}"',
+    ]
+    if item["is_current"]:
+        attrs.append('current="true"')
+    return f"{index}. {' '.join(attrs)}"
+
+
+def project_documents_context_rendered_length(
+    *,
+    total_count: int,
+    rendered_count: int,
+    truncated: bool,
+    item_lines_length: int,
+) -> int:
+    """Return exact manifest length from incrementally accumulated item lines."""
+
+    lines_length = (
+        len(
+            _render_project_documents_opening_line(
+                total_count=total_count,
+                rendered_count=rendered_count,
+                truncated=truncated,
+            )
+        )
+        + len(_PROJECT_DOCUMENTS_INSTRUCTIONS)
+        + item_lines_length
+        + len("</project_documents>")
+    )
+    line_count = rendered_count + 3
+    if truncated:
+        lines_length += len(
+            _render_project_documents_truncation_line(
+                total_count=total_count,
+                rendered_count=rendered_count,
+            )
+        )
+        line_count += 1
+    return lines_length + line_count - 1
+
+
+def _render_project_documents_opening_line(
+    *,
+    total_count: int,
+    rendered_count: int,
+    truncated: bool,
+) -> str:
+    return (
+        f'<project_documents count="{total_count}" '
+        f'rendered="{rendered_count}" '
+        f'truncated="{"true" if truncated else "false"}">'
+    )
+
+
+def _render_project_documents_truncation_line(
+    *,
+    total_count: int,
+    rendered_count: int,
+) -> str:
+    omitted = max(total_count - rendered_count, 0)
+    return (
+        f"... {omitted} more documents omitted. Use list_project_documents "
+        "for the complete list."
+    )
 
 
 def render_initial_reading_position_context(

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any, cast
+
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool
@@ -307,6 +309,148 @@ def test_patch_tool_calls_does_not_duplicate_existing_tool_message() -> None:
     assert result is None
 
 
+def test_patch_tool_calls_keeps_duplicate_ids_positional() -> None:
+    middleware = PatchToolCallsMiddleware()
+    first_call = _ai_tool_call("read_file", {"offset": 1}, "duplicate-id")
+    first_result = ToolMessage(
+        content="first call done",
+        name="read_file",
+        tool_call_id="duplicate-id",
+    )
+    repeated_call = _ai_tool_call("read_file", {"offset": 2}, "duplicate-id")
+
+    result = middleware.before_agent(
+        {"messages": [first_call, first_result, repeated_call]},
+        runtime=None,
+    )
+
+    assert result is not None
+    patched_messages = result["messages"].value
+    assert patched_messages[:3] == [first_call, first_result, repeated_call]
+    assert len(patched_messages) == 4
+    synthetic_result = patched_messages[-1]
+    assert isinstance(synthetic_result, ToolMessage)
+    assert synthetic_result.tool_call_id == "duplicate-id"
+    assert "cancelled" in str(synthetic_result.content)
+
+
+def test_patch_tool_calls_preserves_call_and_message_insertion_order() -> None:
+    middleware = PatchToolCallsMiddleware()
+    ai_message = AIMessage(
+        content="",
+        tool_calls=[
+            _tool_call("first", "call-first"),
+            _tool_call("completed", "call-completed"),
+            _tool_call("third", "call-third"),
+        ],
+    )
+    completed_result = ToolMessage(
+        content="done",
+        name="completed",
+        tool_call_id="call-completed",
+    )
+
+    result = middleware.before_agent(
+        {"messages": [ai_message, completed_result]},
+        runtime=None,
+    )
+
+    assert result is not None
+    patched_messages = result["messages"].value
+    assert patched_messages[0] is ai_message
+    assert [message.tool_call_id for message in patched_messages[1:3]] == [
+        "call-first",
+        "call-third",
+    ]
+    assert patched_messages[3] is completed_result
+
+
+def test_patch_tool_calls_skips_malformed_calls() -> None:
+    middleware = PatchToolCallsMiddleware()
+    message = AIMessage(content="")
+    message.tool_calls = cast(
+        Any,
+        [
+            {"name": "missing-id", "args": {}, "id": None},
+            {"name": None, "args": {}, "id": "missing-name"},
+            _tool_call("valid", "valid-id"),
+        ],
+    )
+
+    result = middleware.before_agent({"messages": [message]}, runtime=None)
+
+    assert result is not None
+    patched_messages = result["messages"].value
+    assert len(patched_messages) == 2
+    synthetic_result = patched_messages[1]
+    assert isinstance(synthetic_result, ToolMessage)
+    assert synthetic_result.name == "valid"
+    assert synthetic_result.tool_call_id == "valid-id"
+
+
+async def test_patch_tool_calls_async_matches_sync_repair() -> None:
+    middleware = PatchToolCallsMiddleware()
+    message = _ai_tool_call("read_file", {"offset": 1}, "call-read")
+
+    sync_result = middleware.before_agent({"messages": [message]}, runtime=None)
+    async_result = await middleware.abefore_agent(
+        {"messages": [message]},
+        runtime=None,
+    )
+
+    assert sync_result == async_result
+
+
+def test_patch_tool_calls_builds_one_lookup_for_large_tool_rich_history(
+    monkeypatch,
+) -> None:
+    middleware = PatchToolCallsMiddleware()
+    messages = []
+    for index in range(500):
+        messages.extend(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        _tool_call("completed", f"completed-{index}"),
+                        _tool_call("interrupted", f"interrupted-{index}"),
+                    ],
+                ),
+                ToolMessage(
+                    content="done",
+                    name="completed",
+                    tool_call_id=f"completed-{index}",
+                ),
+            ]
+        )
+
+    lookup_calls = 0
+    original_lookup = safety_module._last_tool_message_positions
+
+    def count_lookup(history: list[object]) -> dict[str, int]:
+        nonlocal lookup_calls
+        lookup_calls += 1
+        return original_lookup(history)
+
+    monkeypatch.setattr(safety_module, "_last_tool_message_positions", count_lookup)
+
+    result = middleware.before_agent({"messages": messages}, runtime=None)
+
+    assert result is not None
+    patched_messages = result["messages"].value
+    assert lookup_calls == 1
+    assert len(patched_messages) == 1_500
+    synthetic_results = [
+        message
+        for message in patched_messages
+        if isinstance(message, ToolMessage)
+        and message.tool_call_id.startswith("interrupted-")
+    ]
+    assert [message.tool_call_id for message in synthetic_results] == [
+        f"interrupted-{index}" for index in range(500)
+    ]
+
+
 def test_patch_tool_calls_ignores_empty_or_toolless_history() -> None:
     middleware = PatchToolCallsMiddleware()
 
@@ -332,6 +476,15 @@ def _ai_tool_call(name: str, args: dict[str, object], call_id: str) -> AIMessage
             }
         ],
     )
+
+
+def _tool_call(name: str, call_id: str) -> dict[str, object]:
+    return {
+        "name": name,
+        "args": {},
+        "id": call_id,
+        "type": "tool_call",
+    }
 
 
 def _single_repaired_message(result: dict[str, object] | None) -> AIMessage:

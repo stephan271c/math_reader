@@ -1,25 +1,37 @@
 from __future__ import annotations
 
 import inspect
+from collections.abc import Sequence
 from uuid import UUID, uuid4
 
+import pytest
 from langchain_core.messages import HumanMessage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.runs.service as chat_run_service_module
 from app.chat.context.message_metadata_types import ChatMessageMetadata
-from app.chat.context.selection_types import ChatSelectionSnapshot
+from app.chat.context.selection_types import (
+    ChatSelectionSnapshot,
+    hydrate_chat_selection_snapshots,
+)
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.replacement import (
+    AnsweredRegenerationReplacementPlan,
     ChatMessageUpdatePlan,
     EditReplacementPlan,
+    UnansweredRegenerationReplacementPlan,
     apply_replacement_plan,
 )
-from app.chat.runs.message_metadata import EditSelectionCollectionKind
+from app.chat.runs.commands import (
+    EditSelectionIntent,
+    ExplicitEditSelections,
+    OmittedEditSelections,
+)
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
+from app.chat.runs.message_metadata import ResolvedEditSelections
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
@@ -28,7 +40,7 @@ from app.documents.repositories.documents import DocumentsRepository
 from app.documents.schemas import DocumentChatAnchorCreate, DocumentChatAnchorPageCreate
 from tests.app.factories import AppTestFactory
 from tests.app.chat_selection_helpers import admitted_chat_selection
-from tests.app.chat_agent_helpers import _pdf_chat_context
+from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 from tests.app.chat.generated_context_helpers import generated_context_draft
 
 
@@ -50,7 +62,10 @@ def _selection(document_id: UUID, *, text: str) -> ChatSelectionSnapshot:
 
 
 def _selection_metadata(selection: ChatSelectionSnapshot) -> ChatMessageMetadata:
-    return {"selections": [selection.to_metadata()]}
+    return {
+        "message_schema_version": 1,
+        "selections": [selection.to_metadata()],
+    }
 
 
 async def _create_anchored_human_message(
@@ -92,28 +107,59 @@ def _edit_replacement_plan(
     *,
     human_message_id: UUID,
     metadata_json: ChatMessageMetadata | None,
-    selection_collection_kind: EditSelectionCollectionKind = EditSelectionCollectionKind.OMITTED,
+    selection_intent: EditSelectionIntent[
+        ChatSelectionSnapshot
+    ] = OmittedEditSelections(),
 ) -> EditReplacementPlan:
     turn_id = uuid4()
+    if isinstance(selection_intent, ExplicitEditSelections):
+        resolved_selections = ResolvedEditSelections(
+            selections=selection_intent.selections,
+            selection_was_explicit=True,
+        )
+    else:
+        resolved_selections = ResolvedEditSelections(
+            selections=(
+                tuple(
+                    hydrate_chat_selection_snapshots(
+                        metadata_json["selections"],
+                        require_non_empty=True,
+                    )
+                )
+                if metadata_json is not None and "selections" in metadata_json
+                else ()
+            ),
+            selection_was_explicit=False,
+        )
     return EditReplacementPlan(
         human_message_id=human_message_id,
         turn_id=turn_id,
         delete_message_ids=(),
-        selection_collection_kind=selection_collection_kind,
         human_message_update=ChatMessageUpdatePlan(
             content="edited prompt",
-            metadata_json=metadata_json,
+            resolved_selections=resolved_selections,
         ),
     )
 
 
-def test_prepared_replacement_plan_round_trips_complete_plural_edit_intent() -> None:
+async def _turn_id(
+    session: AsyncSession,
+    human_message_id: UUID,
+) -> UUID:
+    human_message = await session.get(ChatMessage, human_message_id)
+    assert human_message is not None
+    assert human_message.turn_id is not None
+    return human_message.turn_id
+
+
+def test_prepared_replacement_plan_retains_one_immutable_selection_owner() -> None:
     document_a_id = uuid4()
     document_b_id = uuid4()
     selections = [
         _selection(document_a_id, text="first"),
         _selection(document_b_id, text="second"),
     ]
+    expected_selections = tuple(selections)
     human_message_id = uuid4()
     turn_id = uuid4()
     draft = generated_context_draft(
@@ -123,18 +169,17 @@ def test_prepared_replacement_plan_round_trips_complete_plural_edit_intent() -> 
             "selections": [selection.to_metadata() for selection in selections]
         },
     )
-    source_metadata: ChatMessageMetadata = {
-        "selections": [selection.to_metadata() for selection in selections],
-        "empty_response": False,
-    }
+    resolved_selections = ResolvedEditSelections(
+        selections=expected_selections,
+        selection_was_explicit=True,
+    )
     plan = EditReplacementPlan(
         human_message_id=human_message_id,
         turn_id=turn_id,
         delete_message_ids=(uuid4(),),
-        selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
         human_message_update=ChatMessageUpdatePlan(
             content="edited",
-            metadata_json=source_metadata,
+            resolved_selections=resolved_selections,
         ),
         generated_context_drafts=(draft,),
     )
@@ -144,36 +189,180 @@ def test_prepared_replacement_plan_round_trips_complete_plural_edit_intent() -> 
         human_message_id=human_message_id,
         turn_id=turn_id,
         agent_input={"messages": [HumanMessage(content="edited")]},
-        context=_pdf_chat_context(project_id=str(uuid4()), selections=selections),
+        context=_prepared_pdf_chat_context(project_id=uuid4(), selections=selections),
         canonical_base=CanonicalRunBase.clean_root(),
         replacement_plan=plan,
     )
+    selections.clear()
 
-    source_metadata["selections"][0]["text"] = "mutated source metadata"
     restored = prepared.replacement_plan
 
     assert isinstance(restored, EditReplacementPlan)
-    assert restored.selection_collection_kind is (
-        EditSelectionCollectionKind.EXPLICIT_NONEMPTY
+    assert restored is plan
+    assert restored.human_message_update.resolved_selections is resolved_selections
+    assert restored.human_message_update.resolved_selections.selections == (
+        expected_selections
     )
-    assert restored.human_message_update.metadata_json == {
-        "selections": [selection.to_metadata() for selection in selections],
-        "empty_response": False,
-    }
     assert restored.generated_context_drafts == (draft,)
     assert restored.generated_context_drafts[0] is draft
-
-    assert restored.human_message_update.metadata_json is not None
-    restored.human_message_update.metadata_json["selections"][0]["text"] = (
-        "mutated materialized metadata"
-    )
     materialized_again = prepared.replacement_plan
-    assert isinstance(materialized_again, EditReplacementPlan)
-    assert materialized_again.human_message_update.metadata_json == {
-        "selections": [selection.to_metadata() for selection in selections],
-        "empty_response": False,
-    }
-    assert materialized_again.generated_context_drafts[0] is draft
+    assert materialized_again is restored
+
+
+async def test_regeneration_replacement_settles_current_answered_and_unanswered_turns(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, answered_thread_id = await app_factory.create_thread()
+    answered_human_id, answered_assistant_id = await app_factory.seed_messages(
+        answered_thread_id,
+        [
+            (ChatMessageRole.human, "answered question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+    )
+    _, unanswered_thread_id = await app_factory.create_thread()
+    [unanswered_human_id] = await app_factory.seed_messages(
+        unanswered_thread_id,
+        [(ChatMessageRole.human, "unanswered question")],
+    )
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await apply_replacement_plan(
+            repository=repository,
+            thread_id=answered_thread_id,
+            replacement_plan=AnsweredRegenerationReplacementPlan(
+                human_message_id=answered_human_id,
+                turn_id=await _turn_id(session, answered_human_id),
+                expected_assistant_message_id=answered_assistant_id,
+            ),
+        )
+        await apply_replacement_plan(
+            repository=repository,
+            thread_id=unanswered_thread_id,
+            replacement_plan=UnansweredRegenerationReplacementPlan(
+                human_message_id=unanswered_human_id,
+                turn_id=await _turn_id(session, unanswered_human_id),
+            ),
+        )
+
+        assert [
+            message.id for message in await repository.list_messages(answered_thread_id)
+        ] == [answered_human_id]
+        assert [
+            message.id
+            for message in await repository.list_messages(unanswered_thread_id)
+        ] == [unanswered_human_id]
+
+
+async def test_regeneration_settlement_does_not_recheck_preceding_ancestry(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    predecessor_id, human_id, assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "noncanonical predecessor"),
+            (ChatMessageRole.human, "prepared target"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+    )
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await apply_replacement_plan(
+            repository=repository,
+            thread_id=thread_id,
+            replacement_plan=AnsweredRegenerationReplacementPlan(
+                human_message_id=human_id,
+                turn_id=await _turn_id(session, human_id),
+                expected_assistant_message_id=assistant_id,
+            ),
+        )
+
+        assert [
+            message.id for message in await repository.list_messages(thread_id)
+        ] == [
+            predecessor_id,
+            human_id,
+        ]
+
+
+async def test_answered_regeneration_settlement_loads_only_exact_assistant(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    human_id, assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "prepared target"),
+            (ChatMessageRole.ai, "prepared answer"),
+        ],
+    )
+
+    async def reject_freshness_query(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("settlement must trust retained-run ownership")
+
+    monkeypatch.setattr(
+        ChatRepository,
+        "get_latest_visible_message",
+        reject_freshness_query,
+    )
+    monkeypatch.setattr(
+        ChatRepository,
+        "get_latest_human_message",
+        reject_freshness_query,
+    )
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await apply_replacement_plan(
+            repository=repository,
+            thread_id=thread_id,
+            replacement_plan=AnsweredRegenerationReplacementPlan(
+                human_message_id=human_id,
+                turn_id=await _turn_id(session, human_id),
+                expected_assistant_message_id=assistant_id,
+            ),
+        )
+        await session.flush()
+        assert await session.get(ChatMessage, assistant_id) is None
+
+    async with session_factory() as session:
+        assert await session.get(ChatMessage, assistant_id) is not None
+
+
+async def test_unanswered_regeneration_settlement_reads_no_transcript(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    [human_id] = await app_factory.seed_messages(
+        thread_id,
+        [(ChatMessageRole.human, "prepared target")],
+    )
+
+    async def reject_transcript_query(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("unanswered settlement must not query the transcript")
+
+    monkeypatch.setattr(
+        ChatRepository,
+        "list_messages_by_ids",
+        reject_transcript_query,
+    )
+    async with session_factory() as session:
+        await apply_replacement_plan(
+            repository=ChatRepository(session),
+            thread_id=thread_id,
+            replacement_plan=UnansweredRegenerationReplacementPlan(
+                human_message_id=human_id,
+                turn_id=await _turn_id(session, human_id),
+            ),
+        )
 
 
 def test_prepared_run_keeps_replacement_plan_typed_without_snapshot_hydration() -> None:
@@ -189,9 +378,78 @@ def test_prepared_run_keeps_replacement_plan_typed_without_snapshot_hydration() 
         assert not hasattr(chat_run_service_module, removed_name)
 
 
+@pytest.mark.parametrize("explicit_empty", [False, True], ids=["non-empty", "empty"])
+async def test_edit_replacement_reconciles_from_exact_admitted_tuple(
+    explicit_empty: bool,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    document_id = await app_factory.create_document()
+    [human_message_id] = await app_factory.seed_messages(
+        thread_id,
+        [(ChatMessageRole.human, "original prompt")],
+    )
+    metadata_selection = _selection(document_id, text="metadata projection")
+    admitted_selections = (
+        ()
+        if explicit_empty
+        else (
+            _selection(document_id, text="admitted first"),
+            _selection(document_id, text="admitted second"),
+        )
+    )
+    selection_intent = ExplicitEditSelections(admitted_selections)
+    reconciled_selections: list[Sequence[ChatSelectionSnapshot]] = []
+
+    def record_reconciliation(
+        self: DocumentChatAnchorService,
+        *,
+        human_message: ChatMessage,
+        selections: Sequence[ChatSelectionSnapshot],
+        existing: Sequence[DocumentChatAnchor],
+    ) -> None:
+        del self, human_message, existing
+        reconciled_selections.append(selections)
+
+    monkeypatch.setattr(
+        DocumentChatAnchorService,
+        "stage_submitted_selection_anchor_reconciliation",
+        record_reconciliation,
+    )
+
+    async with session_factory() as session:
+        await apply_replacement_plan(
+            repository=ChatRepository(session),
+            thread_id=thread_id,
+            replacement_plan=_edit_replacement_plan(
+                human_message_id=human_message_id,
+                metadata_json=_selection_metadata(metadata_selection),
+                selection_intent=selection_intent,
+            ),
+        )
+        message = await session.get(ChatMessage, human_message_id)
+
+    assert reconciled_selections == [selection_intent.selections]
+    assert reconciled_selections[0] is selection_intent.selections
+    assert message is not None
+    assert message.metadata_json == (
+        {
+            "message_schema_version": 1,
+            "selections": [
+                selection.to_metadata() for selection in admitted_selections
+            ],
+        }
+        if admitted_selections
+        else None
+    )
+
+
 async def test_edit_replacement_omitted_selections_leave_anchors_untouched(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     (
         _,
@@ -204,6 +462,22 @@ async def test_edit_replacement_omitted_selections_leave_anchors_untouched(
         app_factory=app_factory,
     )
     original_selection = _selection(document_id, text="original selection")
+
+    def reject_reconciliation(
+        self: DocumentChatAnchorService,
+        *,
+        human_message: ChatMessage,
+        selections: Sequence[ChatSelectionSnapshot],
+        existing: Sequence[DocumentChatAnchor],
+    ) -> None:
+        del self, human_message, selections, existing
+        raise AssertionError("Omitted edit selections must not reconcile anchors.")
+
+    monkeypatch.setattr(
+        DocumentChatAnchorService,
+        "stage_submitted_selection_anchor_reconciliation",
+        reject_reconciliation,
+    )
 
     async with session_factory() as session:
         await apply_replacement_plan(
@@ -267,7 +541,7 @@ async def test_edit_replacement_explicit_empty_removes_only_submitted_anchors(
             replacement_plan=_edit_replacement_plan(
                 human_message_id=human_message_id,
                 metadata_json=None,
-                selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_EMPTY,
+                selection_intent=ExplicitEditSelections(()),
             ),
         )
         anchors = list(
@@ -328,7 +602,7 @@ async def test_edit_replacement_grows_reorders_shrinks_and_changes_documents_by_
                 metadata_json={
                     "selections": [selection.to_metadata() for selection in grown]
                 },
-                selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
+                selection_intent=ExplicitEditSelections(grown),
             ),
         )
         grown_anchors = await DocumentChatAnchorRepository(
@@ -375,7 +649,7 @@ async def test_edit_replacement_grows_reorders_shrinks_and_changes_documents_by_
                         selection.to_metadata() for selection in reordered_and_shrunk
                     ]
                 },
-                selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
+                selection_intent=ExplicitEditSelections(reordered_and_shrunk),
             ),
         )
         final_anchors = await DocumentChatAnchorRepository(
@@ -440,7 +714,7 @@ async def test_edit_replacement_rolls_back_message_and_anchor_collection_togethe
                         selection.to_metadata() for selection in replacement_selections
                     ]
                 },
-                selection_collection_kind=EditSelectionCollectionKind.EXPLICIT_NONEMPTY,
+                selection_intent=ExplicitEditSelections(replacement_selections),
             ),
         )
         staged = await DocumentChatAnchorRepository(

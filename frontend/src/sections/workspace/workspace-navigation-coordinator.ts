@@ -112,7 +112,6 @@ export interface WorkspaceNavigationCoordinatorPorts {
   commitRoute: WorkspaceNavigationRouteAdapter["commit"];
   logFailure: (message: string, error: unknown) => void;
   readLatestRoute: () => VisibleWorkspaceScope;
-  resetChatSurface: () => void;
   resolveThreadProjectId: (
     apiUrl: string,
     threadId: string,
@@ -255,7 +254,6 @@ export class WorkspaceNavigationCoordinator {
         },
       },
       () => {
-        this.#ports.resetChatSurface();
         this.#ports.transitionPresentation({
           type: "show-project-new-thread",
         });
@@ -266,8 +264,7 @@ export class WorkspaceNavigationCoordinator {
   startNewChat(projectId: string): Promise<NavigationCommandOutcome> {
     const currentness = this.#beginIntent();
     const currentRoute = this.#ports.readLatestRoute();
-    const resetChatAndUpdatePresentation = () => {
-      this.#ports.resetChatSurface();
+    const updatePresentation = () => {
       if (projectId) {
         this.#ports.transitionPresentation({ type: "show-header-new-chat" });
       }
@@ -277,7 +274,7 @@ export class WorkspaceNavigationCoordinator {
       currentRoute.threadId === null &&
       (!projectId || currentRoute.projectId === projectId)
     ) {
-      resetChatAndUpdatePresentation();
+      updatePresentation();
       return Promise.resolve("committed");
     }
 
@@ -289,7 +286,7 @@ export class WorkspaceNavigationCoordinator {
           ? { projectId, threadId: null }
           : { threadId: null },
       },
-      resetChatAndUpdatePresentation,
+      updatePresentation,
     );
   }
 

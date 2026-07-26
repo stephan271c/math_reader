@@ -47,14 +47,8 @@ function installPointerCaptureTestDoubles() {
       return releasePointerCaptureCalls;
     },
     restore: () => {
-      restorePrototypeMethod(
-        "setPointerCapture",
-        originalSetPointerCapture,
-      );
-      restorePrototypeMethod(
-        "hasPointerCapture",
-        originalHasPointerCapture,
-      );
+      restorePrototypeMethod("setPointerCapture", originalSetPointerCapture);
+      restorePrototypeMethod("hasPointerCapture", originalHasPointerCapture);
       restorePrototypeMethod(
         "releasePointerCapture",
         originalReleasePointerCapture,
@@ -64,7 +58,8 @@ function installPointerCaptureTestDoubles() {
 }
 
 function restorePrototypeMethod(
-  methodName: "setPointerCapture" | "hasPointerCapture" | "releasePointerCapture",
+  methodName:
+    "setPointerCapture" | "hasPointerCapture" | "releasePointerCapture",
   originalMethod: HTMLButtonElement[typeof methodName] | undefined,
 ) {
   if (originalMethod) {
@@ -76,9 +71,7 @@ function restorePrototypeMethod(
   }
 
   delete (
-    HTMLButtonElement.prototype as Partial<
-      Record<typeof methodName, unknown>
-    >
+    HTMLButtonElement.prototype as Partial<Record<typeof methodName, unknown>>
   )[methodName];
 }
 

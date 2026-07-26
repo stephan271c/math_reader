@@ -1,9 +1,8 @@
 import {
-  applyResolvedPendingSelectionData,
   createPendingSelection,
   isPendingSelectionValidationError,
-  reidentifyPendingSelection,
   type PendingSelection,
+  type PendingSelectionInput,
   type SelectionPage,
   type SelectionRect,
 } from "@/lib/chat/scope";
@@ -140,21 +139,34 @@ export function pendingSelectionFromResolvedSelection(
   resolvedDocId: string,
   resolved: ResolvedSelection,
 ): PendingSelection {
-  const identifiedSelection = reidentifyPendingSelection(rawSelection, {
-    type: "backend",
-    backendDocumentId: resolvedDocId,
-    viewerDocumentId: rawSelection.identity.viewerDocumentId,
-  });
-
-  return applyResolvedPendingSelectionData(identifiedSelection, {
+  const rawSelectionInput: PendingSelectionInput = rawSelection;
+  return createPendingSelection({
+    ...rawSelectionInput,
+    identity: {
+      type: "backend",
+      backendDocumentId: resolvedDocId,
+      viewerDocumentId: rawSelection.identity.viewerDocumentId,
+    },
     pages: resolved.resolved_pages ?? rawSelection.pages,
     text: resolved.text,
-    raw_pdf_text: resolved.raw_pdf_text,
-    sentence_indices: resolved.sentence_indices,
-    source_offsets: resolved.source_offsets,
-    statements: resolved.statements,
-    selection_expansion: resolved.selection_expansion,
-    debug_metrics: resolved.debug_metrics,
+    ...(resolved.raw_pdf_text !== undefined
+      ? { raw_pdf_text: resolved.raw_pdf_text }
+      : {}),
+    ...(resolved.sentence_indices !== undefined
+      ? { sentence_indices: resolved.sentence_indices }
+      : {}),
+    ...(resolved.source_offsets !== undefined
+      ? { source_offsets: resolved.source_offsets }
+      : {}),
+    ...(resolved.statements !== undefined
+      ? { statements: resolved.statements }
+      : {}),
+    ...(resolved.selection_expansion !== undefined
+      ? { selection_expansion: resolved.selection_expansion }
+      : {}),
+    ...(resolved.debug_metrics !== undefined
+      ? { debug_metrics: resolved.debug_metrics }
+      : {}),
   });
 }
 

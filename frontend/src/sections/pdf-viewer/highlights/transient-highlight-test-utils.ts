@@ -43,7 +43,9 @@ function highlightRefFromAnnotation(
   annotation: unknown,
 ): ViewerHighlightAnnotationRef {
   if (!isRecord(annotation)) {
-    throw new Error("Visible annotation fake received a non-object annotation.");
+    throw new Error(
+      "Visible annotation fake received a non-object annotation.",
+    );
   }
   const { contents, id, rect, segmentRects } = annotation;
   if (
@@ -90,7 +92,11 @@ export function createVisibleAnnotationAdapter({
 
   const adapter: TransientAnnotationAdapterPort = {
     createAnnotation: (viewerDocumentId, pageIndex, annotation) => {
-      const accepted = createAnnotation(viewerDocumentId, pageIndex, annotation);
+      const accepted = createAnnotation(
+        viewerDocumentId,
+        pageIndex,
+        annotation,
+      );
       if (!accepted) return false;
 
       const ref = highlightRefFromAnnotation(pageIndex, annotation);
@@ -118,8 +124,9 @@ export function createVisibleAnnotationAdapter({
   return {
     adapter,
     visibleRefsFor(viewerDocumentId: string): ViewerHighlightAnnotationRef[] {
-      return [...(visibleAnnotationsByDocument.get(viewerDocumentId) ?? [])]
-        .map(([, ref]) => cloneHighlightRef(ref));
+      return [
+        ...(visibleAnnotationsByDocument.get(viewerDocumentId) ?? []),
+      ].map(([, ref]) => cloneHighlightRef(ref));
     },
   };
 }

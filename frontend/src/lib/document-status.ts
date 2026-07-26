@@ -70,7 +70,9 @@ const DOCUMENT_STATUS_METADATA = {
   },
 } satisfies Record<DocumentStatus, DocumentStatusMetadata>;
 
-function documentStatusMetadata(status: DocumentStatus): DocumentStatusMetadata {
+function documentStatusMetadata(
+  status: DocumentStatus,
+): DocumentStatusMetadata {
   return DOCUMENT_STATUS_METADATA[status];
 }
 

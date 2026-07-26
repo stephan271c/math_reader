@@ -101,6 +101,19 @@ class DocumentChatAnchorRepository:
             thread_id=thread_id,
             message_id=message_id,
         )
+        self.stage_reconciled_submitted_selection_anchors(
+            desired=desired,
+            existing=existing,
+        )
+
+    def stage_reconciled_submitted_selection_anchors(
+        self,
+        *,
+        desired: Sequence[DocumentChatAnchor],
+        existing: Sequence[DocumentChatAnchor],
+    ) -> None:
+        """Stage an already-read submitted-anchor reconciliation."""
+
         existing_by_index = {anchor.selection_index: anchor for anchor in existing}
 
         for desired_anchor in desired:
@@ -115,9 +128,15 @@ class DocumentChatAnchorRepository:
             anchor.sentence_indices_json = desired_anchor.sentence_indices_json
 
         for stale_anchor in existing_by_index.values():
-            await self.session.delete(stale_anchor)
+            self.session.sync_session.delete(stale_anchor)
 
-        await self.session.flush()
+    async def create_submitted_selection_anchors(
+        self,
+        anchors: Sequence[DocumentChatAnchor],
+    ) -> None:
+        """Insert the known-empty anchor collection for a new human message."""
+
+        self.session.add_all(anchors)
 
     async def list_chat_anchors(self, *, document_id: UUID) -> list[DocumentChatAnchor]:
         result = await self.session.scalars(

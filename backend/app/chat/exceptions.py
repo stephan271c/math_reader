@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from app.core.exceptions import ConflictError, NotFoundError, UnprocessableEntityError
+from app.core.exceptions import (
+    ConflictError,
+    NotFoundError,
+    ServiceUnavailableError,
+    UnprocessableEntityError,
+)
 
 
 class ThreadNotFoundError(NotFoundError):
@@ -49,10 +54,31 @@ class ChatTurnReplayUnavailableError(ConflictError):
 
 
 class ChatTurnConflictError(ConflictError):
-    """Raised when a retained task already owns the relevant thread."""
+    """Raised when a submitted message ID conflicts with canonical history."""
 
     code = "chat_turn_conflict"
-    message = "Thread is busy. Stop the active response, wait for idle, and retry."
+    message = "The submitted message ID conflicts with an existing canonical message."
+
+
+class ChatRunActiveError(ConflictError):
+    """Raised when a canonical thread already owns a retained producer."""
+
+    code = "chat_run_active"
+    message = "A chat response is already running for this thread."
+
+
+class ChatRunCapacityError(ServiceUnavailableError):
+    """Raised before preparation when bounded process capacity is unavailable."""
+
+    code = "chat_run_capacity_unavailable"
+    message = "Chat response capacity is temporarily unavailable."
+
+
+class ChatRunQuiescenceError(ServiceUnavailableError):
+    """Raised when retained producers do not settle before destructive mutation."""
+
+    code = "chat_run_quiescence_unavailable"
+    message = "Chat execution could not be stopped safely. Please try again."
 
 
 class ChatThreadNotFoundForAnchorError(UnprocessableEntityError):
@@ -86,3 +112,10 @@ class ChatSelectionContextInvalidError(UnprocessableEntityError):
 
     code = "chat_selection_context_invalid"
     message = "Chat selection context is invalid."
+
+
+class ChatStreamRequestInvalidError(UnprocessableEntityError):
+    """Raised when transport identity conflicts with the scoped stream route."""
+
+    code = "chat_stream_request_invalid"
+    message = "Chat stream request is invalid."

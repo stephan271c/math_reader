@@ -212,6 +212,44 @@ test("PDF adapter keeps a cold restore pending until a layout-backed retry confi
   );
 });
 
+test("PDF adapter temporarily guards a scoped page change before layout-ready", async (t) => {
+  const scroll = createScrollHarness();
+  const publishedPages: number[] = [];
+  const hook = renderHook(() =>
+    usePageRestoreWorkaround({
+      isDocumentOpen: () => true,
+      scrollRef: { current: scroll.scroll },
+      setDocumentCurrentPage: (_documentId, pageNumber) => {
+        publishedPages.push(pageNumber);
+      },
+    }),
+  );
+  const unsubscribe = scroll.scroll.onPageChange((event) => {
+    hook.result.current.handleDocumentPageChange(
+      event.documentId,
+      event.pageNumber,
+    );
+  });
+  t.after(unsubscribe);
+
+  let restore!: Promise<void>;
+  act(() => {
+    restore = hook.result.current.restoreDocumentPage("backend-doc", 4);
+  });
+  scroll.triggerPageChange({ documentId: "backend-doc", pageNumber: 4 });
+  await act(async () => restore);
+
+  assert.deepEqual(publishedPages, [4]);
+
+  scroll.triggerPageChange({ documentId: "backend-doc", pageNumber: 1 });
+  assert.deepEqual(publishedPages, [4]);
+
+  await act(() => new Promise((resolve) => window.setTimeout(resolve, 800)));
+  scroll.triggerPageChange({ documentId: "backend-doc", pageNumber: 1 });
+  assert.deepEqual(publishedPages, [4, 1]);
+  hook.unmount();
+});
+
 test("PDF adapter rejects a layout-ready restore that returns without changing viewer truth", async (t) => {
   installPdfFetch(t);
   const scroll = createScrollHarness();

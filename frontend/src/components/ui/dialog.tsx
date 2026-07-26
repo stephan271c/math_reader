@@ -25,10 +25,11 @@ function DialogPortal({
 
 const DialogClose = DialogPrimitive.Close;
 
-type DialogOverlayProps =
-  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay> & {
-    ref?: React.Ref<React.ElementRef<typeof DialogPrimitive.Overlay>>;
-  };
+type DialogOverlayProps = React.ComponentPropsWithoutRef<
+  typeof DialogPrimitive.Overlay
+> & {
+  ref?: React.Ref<React.ComponentRef<typeof DialogPrimitive.Overlay>>;
+};
 
 const DialogOverlay = Object.assign(
   function DialogOverlay({ className, ref, ...props }: DialogOverlayProps) {
@@ -46,10 +47,11 @@ const DialogOverlay = Object.assign(
   { displayName: DialogPrimitive.Overlay.displayName },
 );
 
-type DialogContentProps =
-  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
-    ref?: React.Ref<React.ElementRef<typeof DialogPrimitive.Content>>;
-  };
+type DialogContentProps = React.ComponentPropsWithoutRef<
+  typeof DialogPrimitive.Content
+> & {
+  ref?: React.Ref<React.ComponentRef<typeof DialogPrimitive.Content>>;
+};
 
 const DialogContent = Object.assign(
   function DialogContent({
@@ -81,10 +83,11 @@ const DialogContent = Object.assign(
   { displayName: DialogPrimitive.Content.displayName },
 );
 
-type DialogTitleProps =
-  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Title> & {
-    ref?: React.Ref<React.ElementRef<typeof DialogPrimitive.Title>>;
-  };
+type DialogTitleProps = React.ComponentPropsWithoutRef<
+  typeof DialogPrimitive.Title
+> & {
+  ref?: React.Ref<React.ComponentRef<typeof DialogPrimitive.Title>>;
+};
 
 const DialogTitle = Object.assign(
   function DialogTitle({ className, ref, ...props }: DialogTitleProps) {
@@ -102,10 +105,11 @@ const DialogTitle = Object.assign(
   { displayName: DialogPrimitive.Title.displayName },
 );
 
-type DialogDescriptionProps =
-  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Description> & {
-    ref?: React.Ref<React.ElementRef<typeof DialogPrimitive.Description>>;
-  };
+type DialogDescriptionProps = React.ComponentPropsWithoutRef<
+  typeof DialogPrimitive.Description
+> & {
+  ref?: React.Ref<React.ComponentRef<typeof DialogPrimitive.Description>>;
+};
 
 const DialogDescription = Object.assign(
   function DialogDescription({

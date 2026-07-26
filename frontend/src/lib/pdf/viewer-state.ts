@@ -16,8 +16,7 @@ export interface LocalViewerDocumentSession extends ViewerDocumentSessionBase {
 }
 
 export type ViewerDocumentSession =
-  | ProjectViewerDocumentSession
-  | LocalViewerDocumentSession;
+  ProjectViewerDocumentSession | LocalViewerDocumentSession;
 
 export type PersistableViewerDocumentSession = ProjectViewerDocumentSession;
 

@@ -1,3 +1,5 @@
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
+
 export const queryKeys = {
   ocrSettings: (apiUrl: string) =>
     ["backend", apiUrl, "settings", "ocr"] as const,
@@ -19,9 +21,9 @@ export const queryKeys = {
       "infinite",
       profile,
     ] as const,
-  chatThread: (apiUrl: string, threadId: string) =>
+  chatThread: (apiUrl: string, threadId: CanonicalThreadId) =>
     ["backend", apiUrl, "threads", threadId] as const,
-  threadMessages: (apiUrl: string, threadId: string) =>
+  threadMessages: (apiUrl: string, threadId: CanonicalThreadId) =>
     ["backend", apiUrl, "threads", threadId, "messages"] as const,
   documentChatAnchorsRoot: (apiUrl: string) =>
     ["backend", apiUrl, "document-chat-anchors"] as const,

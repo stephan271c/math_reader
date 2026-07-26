@@ -377,17 +377,23 @@ direct API or worker starts must explicitly provide the same serialized
 `MATH_READER_OCR_BOOT_PREFERENCE` environment value to both processes. Neither
 process reads the live configuration file to invent an active provider.
 
-Chat run, membership, and thread-metadata coordination is process-local, so the
-supported topology uses one trusted local user and exactly one chat-serving
-Uvicorn process. Do not add `--workers` or run multiple API replicas against the
-same chat database; there is no cross-process execution or metadata fence.
+Chat generation is owned by one process-local retained producer after canonical
+preparation commits. The frontend's assistant-ui runtime reads the AI SDK UI
+Message Stream from `POST /api/v1/chat/threads/{thread_id}/stream`; the response
+header identifies the opaque stream that a refreshed runtime can resume with
+`GET /api/v1/chat/threads/{thread_id}/streams/{stream_id}`. Navigation and
+reader disconnect do not cancel provider work. Explicit Stop uses `DELETE` on
+that same stream URL and awaits the addressed producer before local reader
+detach.
 
-Backend-owned generation continues when a command request, navigation, or event
-subscriber disconnects. Live events are bounded and best effort: missed output
-is not replayed, and returning mid-run shows background activity until canonical
-messages settle. Delete, Fork, and project deletion require Stop first while a
-relevant run is active. A process restart loses active generation and live
-output, but already committed canonical messages remain in the database.
+Thread/project deletion fences and settles matching producers before SQL
+deletion, then attempts namespaced checkpoint cleanup after commit. Fork
+rejects an active source instead of copying partial output. Keep chat serving
+to one Uvicorn process: replay is bounded memory, API restart loses active
+streams, other tabs/devices cannot discover them, and multiple workers require
+a shared execution/stream store plus distributed mutation fencing. Canonical
+messages and exact checkpoint references remain the only durable conversation
+history and are reloaded after each stream settles.
 
 Observability retention:
 

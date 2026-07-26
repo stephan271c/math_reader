@@ -1,7 +1,6 @@
 import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
-import { register } from "node:module";
 import test from "node:test";
 import { createElement } from "react";
 import { render } from "@testing-library/react";
@@ -10,26 +9,10 @@ import userEvent from "@testing-library/user-event";
 import { createPendingSelection } from "@/lib/chat/scope";
 import type { PendingSelectionEntry } from "@/providers/selection";
 import { pendingSelectionHighlightOwnerKey } from "@/sections/pdf-viewer/highlights/transient-highlights";
+import { ensureCssModuleHooks } from "@/test/module-hooks";
 import { PendingSelectionCard } from "./pending-selection-card";
 
-const cssLoaderSource = `
-export async function load(url, context, nextLoad) {
-  if (url.endsWith(".css")) {
-    return {
-      format: "module",
-      shortCircuit: true,
-      source: "export default {};"
-    };
-  }
-
-  return nextLoad(url, context);
-}
-`;
-
-register(
-  `data:text/javascript,${encodeURIComponent(cssLoaderSource)}`,
-  import.meta.url,
-);
+ensureCssModuleHooks();
 
 function entry(status: PendingSelectionEntry["status"]): PendingSelectionEntry {
   const rawSelection = createPendingSelection({

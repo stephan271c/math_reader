@@ -31,10 +31,15 @@ import { SelectionProvider } from "@/providers/selection";
 import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
 import { ProjectActionsProvider } from "@/hooks/use-project-actions";
-import { useRegisterChatSurfaceReset } from "@/sections/chat/run/chat-surface-context";
 import type { ChatThread } from "@/lib/chat/types";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
+import type { ChatThreadSummaryRead } from "@/lib/api-client/types.gen";
 import { PROJECT_NAME_MAX_LENGTH } from "@/sections/navigation/project-rename-policy";
+import {
+  SessionChatRuntimeDestructiveActionsProvider,
+  type SessionChatRuntimeDestructiveActions,
+} from "@/sections/chat/runtime/session-chat-runtime";
 
 const now = "2026-06-22T12:00:00.000Z";
 type NuqsAdapterProps = Omit<
@@ -45,11 +50,15 @@ type NuqsAdapterProps = Omit<
 };
 const OptionalChildrenNuqsTestingAdapter =
   NuqsTestingAdapter as ComponentType<NuqsAdapterProps>;
+const inertRuntimeActions: SessionChatRuntimeDestructiveActions = {
+  detachProjectReaders: () => undefined,
+  detachThreadReader: () => undefined,
+};
 
 function threadFixture(projectId: string, index: number): ChatThread {
   return {
     created_at: now,
-    id: `${projectId}-thread-${index}`,
+    id: canonicalThreadId(`${projectId}-thread-${index}`),
     preview: `Preview ${projectId} ${index}`,
     project_id: projectId,
     title: `Thread ${projectId} ${index}`,
@@ -103,8 +112,9 @@ interface InitialDataOptions {
   threads?: ChatThread[];
 }
 
-interface NavigationInitialData extends WorkspaceQueryFixture {
+interface NavigationInitialData extends Omit<WorkspaceQueryFixture, "threads"> {
   assistantId: string;
+  threads?: ChatThread[];
 }
 
 function initialData(options: InitialDataOptions = {}): NavigationInitialData {
@@ -127,22 +137,17 @@ function initialData(options: InitialDataOptions = {}): NavigationInitialData {
   };
 }
 
-function NewChatResetProbe({ onReset }: { onReset?: () => void }) {
-  useRegisterChatSurfaceReset(() => onReset?.());
-  return null;
-}
-
 function SidebarHarness({
   initialData,
   initialSearchParams,
-  onNewChatCommand,
   onUrlUpdate,
+  runtimeActions = inertRuntimeActions,
   withOverlayPortalContainer = false,
 }: {
   initialData: NavigationInitialData;
   initialSearchParams: string;
-  onNewChatCommand?: () => void;
   onUrlUpdate: (event: UrlUpdateEvent) => void;
+  runtimeActions?: SessionChatRuntimeDestructiveActions;
   withOverlayPortalContainer?: boolean;
 }) {
   const [queryClient] = useState(() => {
@@ -161,9 +166,6 @@ function SidebarHarness({
   const [overlayPortalContainer, setOverlayPortalContainer] =
     useState<HTMLElement | null>(null);
 
-  useEffect(() => {
-    setSearchParams(new URLSearchParams(initialSearchParams));
-  }, [initialSearchParams]);
   useEffect(
     () => () => {
       queryClient.clear();
@@ -188,13 +190,16 @@ function SidebarHarness({
         WorkspaceNavigationProvider,
         null,
         createElement(
-          ProjectActionsProvider,
-          null,
+          SessionChatRuntimeDestructiveActionsProvider,
+          { actions: runtimeActions },
           createElement(
-            PdfViewerProvider,
+            ProjectActionsProvider,
             null,
-            createElement(NewChatResetProbe, { onReset: onNewChatCommand }),
-            createElement(NavigationSidebar, { onCollapse: () => {} }),
+            createElement(
+              PdfViewerProvider,
+              null,
+              createElement(NavigationSidebar, { onCollapse: () => {} }),
+            ),
           ),
         ),
       ),
@@ -308,7 +313,16 @@ function installSidebarFetchMock({
       const offset = Number(url.searchParams.get("offset") ?? "0");
       const limit = Number(url.searchParams.get("limit") ?? "1000");
       return Response.json(
-        (threadsByProject[projectId] ?? []).slice(offset, offset + limit),
+        (threadsByProject[projectId] ?? []).slice(offset, offset + limit).map(
+          (thread) =>
+            ({
+              created_at: thread.created_at,
+              id: thread.id,
+              project_id: thread.project_id,
+              title: thread.title,
+              updated_at: thread.updated_at,
+            }) satisfies ChatThreadSummaryRead,
+        ),
       );
     }
 
@@ -455,15 +469,15 @@ test("project folder expands latest threads and Show more appends ten", async (t
 
   await user.click(await view.findByRole("button", { name: "Project 1" }));
 
-  await view.findByText("Preview project-1 4");
-  assert.equal(view.queryAllByText("Preview project-1 5").length, 0);
+  await view.findByText("Thread project-1 4");
+  assert.equal(view.queryAllByText("Thread project-1 5").length, 0);
   assert.equal(threadRequests[0].searchParams.get("offset"), "0");
   assert.equal(threadRequests[0].searchParams.get("limit"), "6");
 
   await user.click(view.getByRole("button", { name: "Show more" }));
 
-  await view.findByText("Preview project-1 14");
-  assert.equal(view.queryAllByText("Preview project-1 15").length, 0);
+  await view.findByText("Thread project-1 14");
+  assert.equal(view.queryAllByText("Thread project-1 15").length, 0);
   assert.equal(threadRequests[1].searchParams.get("offset"), "5");
   assert.equal(threadRequests[1].searchParams.get("limit"), "11");
 });
@@ -498,7 +512,7 @@ test("project folder hides Show more without an over-fetch row", async (t) => {
 
   await user.click(await view.findByRole("button", { name: "Project 1" }));
 
-  await view.findByText("Preview project-1 4");
+  await view.findByText("Thread project-1 4");
   assert.equal(view.queryAllByRole("button", { name: "Show more" }).length, 0);
   assert.equal(threadRequests[0].searchParams.get("offset"), "0");
   assert.equal(threadRequests[0].searchParams.get("limit"), "6");
@@ -546,7 +560,7 @@ test("cross-project thread click writes project and thread together and opens Ch
   );
 
   await user.click(await view.findByRole("button", { name: "Project 2" }));
-  await user.click(await view.findByText("Preview project-2 1"));
+  await user.click(await view.findByText("Thread project-2 1"));
 
   await waitFor(() => {
     assert.equal(latestSearchParams.get("projectId"), "project-2");
@@ -574,7 +588,6 @@ test("project plus retires same-project pending new-thread submission and clears
       documentFixture("doc-b", "Document B.pdf"),
     ],
   });
-  let newChatCommandCount = 0;
   let latestSearchParams = new URLSearchParams({
     apiUrl: data.apiUrl,
     assistantId: data.assistantId,
@@ -593,9 +606,6 @@ test("project plus retires same-project pending new-thread submission and clears
     createElement(SidebarHarness, {
       initialData: data,
       initialSearchParams: latestSearchParams.toString(),
-      onNewChatCommand: () => {
-        newChatCommandCount += 1;
-      },
       onUrlUpdate: (event) => {
         latestSearchParams = new URLSearchParams(event.searchParams);
         urlUpdates.push(latestSearchParams);
@@ -606,7 +616,6 @@ test("project plus retires same-project pending new-thread submission and clears
   await user.click(await view.findByLabelText("New thread in Project 1"));
 
   await view.findByLabelText("Back to projects");
-  assert.equal(newChatCommandCount, 1);
   assert.equal(latestSearchParams.get("projectId"), "project-1");
   assert.equal(latestSearchParams.get("threadId"), null);
   assert.equal(latestSearchParams.get("documentIds"), null);
@@ -628,7 +637,7 @@ test("project plus retires same-project pending new-thread submission and clears
       .getAttribute("aria-pressed"),
     "false",
   );
-  await user.click(await view.findByText("Preview project-1 1"));
+  await user.click(await view.findByText("Thread project-1 1"));
 
   await waitFor(() => {
     assert.equal(latestSearchParams.get("threadId"), "project-1-thread-1");
@@ -664,7 +673,6 @@ test("documents toggle renders upload and selected project document rows", async
     createElement(SidebarHarness, {
       initialData: data,
       initialSearchParams: latestSearchParams.toString(),
-      onNewChatCommand: () => undefined,
       onUrlUpdate: (event) => {
         latestSearchParams = new URLSearchParams(event.searchParams);
       },
@@ -752,26 +760,25 @@ test("selected project history fetches fifty then appends ten near the bottom", 
         assistantId: data.assistantId,
         projectId: "project-1",
       }).toString(),
-      onNewChatCommand: () => undefined,
       onUrlUpdate: () => undefined,
     }),
   );
 
   await user.click(await view.findByLabelText("New thread in Project 1"));
 
-  await view.findByText("Preview project-1 49");
-  assert.equal(view.queryAllByText("Preview project-1 50").length, 0);
+  await view.findByText("Thread project-1 49");
+  assert.equal(view.queryAllByText("Thread project-1 50").length, 0);
   await act(async () => {
     for (const trigger of intersectionTriggers) {
       trigger();
     }
   });
-  await view.findByText("Preview project-1 59");
+  await view.findByText("Thread project-1 59");
   assert.equal(threadRequests[0].searchParams.get("offset"), "0");
   assert.equal(threadRequests[0].searchParams.get("limit"), "51");
   assert.equal(threadRequests[1].searchParams.get("offset"), "50");
   assert.equal(threadRequests[1].searchParams.get("limit"), "11");
-  assert.equal(view.queryAllByText("Preview project-1 60").length, 0);
+  assert.equal(view.queryAllByText("Thread project-1 60").length, 0);
 });
 
 test("cross-project project plus writes the target new-thread route atomically", async (t) => {
@@ -797,7 +804,6 @@ test("cross-project project plus writes the target new-thread route atomically",
     threadId: "project-1-thread-1",
   });
   const urlUpdates: URLSearchParams[] = [];
-  let newChatCommandCount = 0;
   const restoreFetch = installSidebarFetchMock({
     documentsByProject: { "project-2": selectedDocuments },
     projects,
@@ -813,9 +819,6 @@ test("cross-project project plus writes the target new-thread route atomically",
     createElement(SidebarHarness, {
       initialData: data,
       initialSearchParams: latestSearchParams.toString(),
-      onNewChatCommand: () => {
-        newChatCommandCount += 1;
-      },
       onUrlUpdate: (event) => {
         latestSearchParams = new URLSearchParams(event.searchParams);
         urlUpdates.push(latestSearchParams);
@@ -836,7 +839,6 @@ test("cross-project project plus writes the target new-thread route atomically",
       [{ documentIds: null, projectId: "project-2", threadId: null }],
     );
   });
-  assert.equal(newChatCommandCount, 1);
   assert.equal(latestSearchParams.get("projectId"), "project-2");
   assert.equal(latestSearchParams.get("threadId"), null);
   assert.equal(latestSearchParams.get("documentIds"), null);
@@ -873,7 +875,6 @@ test("rapid thread and project plus clicks leave detail on the latest action", a
     projectId: "project-1",
     threadId: "project-1-thread-1",
   });
-  let newChatCommandCount = 0;
   const restoreFetch = installSidebarFetchMock({
     documentsByProject: { "project-2": selectedDocuments },
     projects,
@@ -889,9 +890,6 @@ test("rapid thread and project plus clicks leave detail on the latest action", a
     createElement(SidebarHarness, {
       initialData: data,
       initialSearchParams: latestSearchParams.toString(),
-      onNewChatCommand: () => {
-        newChatCommandCount += 1;
-      },
       onUrlUpdate: (event) => {
         latestSearchParams = new URLSearchParams(event.searchParams);
       },
@@ -899,7 +897,7 @@ test("rapid thread and project plus clicks leave detail on the latest action", a
   );
 
   await user.click(await view.findByRole("button", { name: "Project 2" }));
-  const projectTwoThread = await view.findByText("Preview project-2 1");
+  const projectTwoThread = await view.findByText("Thread project-2 1");
   const projectOnePlus = await view.findByLabelText("New thread in Project 1");
 
   await act(async () => {
@@ -926,7 +924,6 @@ test("rapid thread and project plus clicks leave detail on the latest action", a
       .getAttribute("aria-pressed"),
     "false",
   );
-  assert.equal(newChatCommandCount, 1);
 });
 
 test("selected project tab click is not overwritten by thread route completion", async (t) => {
@@ -962,7 +959,7 @@ test("selected project tab click is not overwritten by thread route completion",
   );
 
   await user.click(await view.findByRole("button", { name: "Project 2" }));
-  const projectTwoThread = await view.findByText("Preview project-2 1");
+  const projectTwoThread = await view.findByText("Thread project-2 1");
 
   fireEvent.click(projectTwoThread);
   fireEvent.click(await view.findByRole("button", { name: "Documents" }));
@@ -992,6 +989,9 @@ test("selected project header delete opens the fallback project", async (t) => {
   ];
   const data = initialData({ projects, threads: undefined });
   const deleteCalls: string[] = [];
+  const cancelledProjects: unknown[] = [];
+  const cancelledThreads: unknown[] = [];
+  const destructiveEvents: string[] = [];
   let latestSearchParams = new URLSearchParams({
     apiUrl: data.apiUrl,
     assistantId: data.assistantId,
@@ -1004,6 +1004,7 @@ test("selected project header delete opens the fallback project", async (t) => {
       "project-2": [],
     },
     onDeleteProject: (projectId) => {
+      destructiveEvents.push("delete");
       deleteCalls.push(projectId);
       const index = projects.findIndex((project) => project.id === projectId);
       if (index >= 0) {
@@ -1018,9 +1019,17 @@ test("selected project header delete opens the fallback project", async (t) => {
     createElement(SidebarHarness, {
       initialData: data,
       initialSearchParams: latestSearchParams.toString(),
-      onNewChatCommand: () => undefined,
       onUrlUpdate: (event) => {
         latestSearchParams = new URLSearchParams(event.searchParams);
+      },
+      runtimeActions: {
+        detachProjectReaders: (target) => {
+          cancelledProjects.push(target);
+          destructiveEvents.push("detach");
+        },
+        detachThreadReader: (target) => {
+          cancelledThreads.push(target);
+        },
       },
     }),
   );
@@ -1035,6 +1044,11 @@ test("selected project header delete opens the fallback project", async (t) => {
     assert.deepEqual(deleteCalls, ["project-1"]);
     assert.ok(view.getByRole("heading", { name: "Project 2" }));
   });
+  assert.deepEqual(cancelledProjects, [
+    { apiUrl: data.apiUrl, projectId: "project-1" },
+  ]);
+  assert.deepEqual(cancelledThreads, []);
+  assert.deepEqual(destructiveEvents, ["delete", "detach"]);
   assert.ok(view.getByLabelText("Back to projects"));
   assert.equal(latestSearchParams.get("projectId"), "project-2");
   assert.equal(latestSearchParams.get("threadId"), null);
@@ -1074,7 +1088,6 @@ test("selected project header rename targets the selected project", async (t) =>
     createElement(SidebarHarness, {
       initialData: data,
       initialSearchParams: latestSearchParams.toString(),
-      onNewChatCommand: () => undefined,
       onUrlUpdate: (event) => {
         latestSearchParams = new URLSearchParams(event.searchParams);
       },
@@ -1197,7 +1210,6 @@ test("selected project header rename no-op closes without mutating", async (t) =
         assistantId: data.assistantId,
         projectId: "project-1",
       }).toString(),
-      onNewChatCommand: () => undefined,
       onUrlUpdate: () => undefined,
     }),
   );
@@ -1249,7 +1261,6 @@ test("selected project header delete cancels active rename before opening dialog
         assistantId: data.assistantId,
         projectId: "project-1",
       }).toString(),
-      onNewChatCommand: () => undefined,
       onUrlUpdate: () => undefined,
     }),
   );
@@ -1748,4 +1759,9 @@ test("project delete dialog renders in the overlay portal container", async (t) 
   const portalContainer = view.getByTestId("overlay-portal-container");
   const dialog = view.getByRole("dialog", { name: "Delete project?" });
   assert.equal(portalContainer.contains(dialog), true);
+
+  await user.keyboard("[Escape]");
+  await waitFor(() => {
+    assert.equal(view.queryByRole("dialog", { name: "Delete project?" }), null);
+  });
 });

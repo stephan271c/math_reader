@@ -1,0 +1,12 @@
+{
+  "resume": {
+    "method": "GET",
+    "path": "/api/v1/chat/threads/thread-contract/streams/stream-contract"
+  },
+  "headers": {
+    "stream_id": "x-resumable-stream-id",
+    "ui_message_stream": "x-vercel-ai-ui-message-stream",
+    "ui_message_stream_version": "v1"
+  },
+  "replayed_success_split_offsets": [254, 470]
+}

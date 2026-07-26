@@ -2,7 +2,16 @@
 
 This web app is the frontend client for the FastAPI backend in this repository. It manages project/document scope and submits chat turns with an ordered `selections` collection for Math Reader.
 
+Chat uses one session-level assistant-ui remote thread-list runtime. Each thread
+owns an independent AI SDK `useChat` runtime and posts directly to the backend's
+`/stream` endpoint through `AssistantChatTransport`. Framework primitives own
+submit, edit, regenerate/retry, stop, copy, scrolling, and canonical thread
+switching. After a stream settles, persisted messages are refetched and imported
+with their backend IDs so navigation never depends on an optimistic transcript.
+
 ## Setup
+
+Use Node.js 24 or newer.
 
 ```bash
 cd frontend

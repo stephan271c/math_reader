@@ -11,7 +11,7 @@ from app.chat.context.rendering import (
     render_initial_reading_position_context,
     render_project_documents_context,
 )
-from app.chat.context.types import PdfChatContext, PdfChatContextBaseline
+from app.chat.context.types import PreparedPdfChatContext
 
 
 PDF_CHAT_SYSTEM_PROMPT = (
@@ -48,9 +48,9 @@ PDF_CHAT_SYSTEM_PROMPT = (
 )
 
 
-def build_pdf_chat_system_prompt(context: PdfChatContext) -> str:
+def build_pdf_chat_system_prompt(context: PreparedPdfChatContext) -> str:
     lines = [PDF_CHAT_SYSTEM_PROMPT]
-    baseline = PdfChatContextBaseline.from_metadata(context["contextBaseline"])
+    baseline = context.baseline
     project_documents = render_project_documents_context(
         project_documents_context_from_snapshots(
             documents=baseline.project_document_snapshots,

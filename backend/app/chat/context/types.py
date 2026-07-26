@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import ClassVar, Literal, TypedDict
+from typing import ClassVar, Literal, NotRequired, TypedDict
+from uuid import UUID
+
+from langchain_core.language_models.chat_models import BaseChatModel
 
 from app.chat.context.current_pdf import (
     CurrentPdfContext,
@@ -17,7 +20,6 @@ from app.projects.snapshots import (
     ProjectDocumentSnapshot,
     ProjectDocumentSnapshotMetadata,
 )
-
 
 _CONTEXT_BASELINE_V3_KEYS = frozenset(
     (
@@ -120,10 +122,10 @@ class PdfChatContextBaseline:
 
 
 class PdfChatContext(TypedDict):
+    """LangGraph/model/tool boundary payload for prepared PDF context."""
+
     project_id: str
-    selections: list[ChatSelectionSnapshot]
     currentPdf: CurrentPdfContextMetadata
-    contextBaseline: PdfChatContextBaselineMetadata
     agentRuntimeOverride: AgentRuntimeOverride
 
 
@@ -135,4 +137,57 @@ class PdfChatObservabilityContext(TypedDict):
 
 
 class PdfChatModelCallContext(PdfChatContext, PdfChatObservabilityContext):
-    pass
+    # Installed once by the app-owned agent adapter for the lifetime of one graph
+    # invocation. Runtime context is not graph state, so this process-owned model
+    # is never serialized into SQL or a LangGraph checkpoint.
+    runModel: NotRequired[BaseChatModel]
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedPdfChatContext:
+    """Immutable domain context retained from turn admission through execution."""
+
+    project_id: UUID
+    selections: tuple[ChatSelectionSnapshot, ...]
+    current_pdf: CurrentPdfContext
+    baseline: PdfChatContextBaseline
+    agent_runtime_override: AgentRuntimeOverride
+
+    def __init__(
+        self,
+        *,
+        project_id: UUID,
+        selections: Sequence[ChatSelectionSnapshot],
+        current_pdf: CurrentPdfContext,
+        baseline: PdfChatContextBaseline,
+        agent_runtime_override: AgentRuntimeOverride,
+    ) -> None:
+        if not isinstance(project_id, UUID):
+            raise TypeError("prepared PDF chat project ID must be a UUID")
+        if not isinstance(current_pdf, CurrentPdfContext):
+            raise TypeError("prepared PDF chat current PDF has an invalid type")
+        if not isinstance(baseline, PdfChatContextBaseline):
+            raise TypeError("prepared PDF chat baseline has an invalid type")
+        if not isinstance(agent_runtime_override, AgentRuntimeOverride):
+            raise TypeError("prepared PDF chat runtime override has an invalid type")
+        immutable_selections = tuple(selections)
+        if not all(
+            isinstance(selection, ChatSelectionSnapshot)
+            for selection in immutable_selections
+        ):
+            raise TypeError("prepared PDF chat selections have an invalid type")
+        object.__setattr__(self, "project_id", project_id)
+        object.__setattr__(self, "selections", immutable_selections)
+        object.__setattr__(self, "current_pdf", current_pdf)
+        object.__setattr__(self, "baseline", baseline)
+        object.__setattr__(self, "agent_runtime_override", agent_runtime_override)
+
+
+def project_pdf_chat_context(context: PreparedPdfChatContext) -> PdfChatContext:
+    """Project trusted domain values into the exact LangGraph context payload."""
+
+    return {
+        "project_id": str(context.project_id),
+        "currentPdf": context.current_pdf.to_metadata(),
+        "agentRuntimeOverride": context.agent_runtime_override,
+    }

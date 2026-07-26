@@ -3,16 +3,16 @@ from __future__ import annotations
 from uuid import UUID, uuid4
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
 from app.chat.schemas import (
     ActiveSelectionExpansionRequest,
     ActiveSelectionRectRequest,
     ActiveSelectionRequest,
-    ChatEditRequest,
     ChatForkRequest,
-    ChatRegenerateRequest,
-    ChatRunRequest,
+    ChatStreamRegenerateRequest,
+    ChatStreamRequest,
+    ChatStreamSubmitRequest,
     ChatThreadCreate,
     ChatThreadWorkspaceStateUpdate,
     SelectionMarkdownLocationInput,
@@ -110,6 +110,38 @@ def _shared_context_payload() -> dict[str, object]:
         "agentBaseUrl": "https://provider.test/v1",
         "agentReasoningEffort": "high",
         "workspaceState": _workspace_payload(),
+    }
+
+
+def _submit_stream_payload(*, edit: bool = False) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "id": str(uuid4()),
+        "trigger": "submit-message",
+        "message": {
+            "id": str(uuid4()),
+            "role": "user",
+            "parts": [{"type": "text", "text": "new question"}],
+        },
+        **_shared_context_payload(),
+    }
+    if edit:
+        payload["action"] = {
+            "type": "edit",
+            "targetMessageId": str(uuid4()),
+        }
+    return payload
+
+
+def _regenerate_stream_payload() -> dict[str, object]:
+    return {
+        "id": str(uuid4()),
+        "trigger": "regenerate-message",
+        "messageId": str(uuid4()),
+        "agentModel": "test-model",
+        "agentApiKey": "test-key",
+        "agentProvider": "test-provider",
+        "agentBaseUrl": "https://provider.test/v1",
+        "agentReasoningEffort": "high",
     }
 
 
@@ -317,117 +349,117 @@ def test_active_selection_preserves_nullable_statement_and_location_scalars() ->
     assert snapshot.statements[0].markdown_location.start_line is None
 
 
-@pytest.mark.parametrize(
-    ("model_cls", "operation_payload"),
-    [
-        (
-            ChatRunRequest,
-            {"message": "new question", "message_id": str(uuid4())},
-        ),
-        (
-            ChatRegenerateRequest,
-            {"expected_assistant_message_id": str(uuid4())},
-        ),
-        (ChatEditRequest, {"message": "edited question"}),
-    ],
-)
-def test_direct_chat_request_models_accept_only_their_documented_fields(
-    model_cls: type[BaseModel],
-    operation_payload: dict[str, object],
-) -> None:
-    payload = _shared_context_payload() | operation_payload
-    if model_cls is ChatRegenerateRequest:
-        for field_name in (
-            "selections",
-            "workspaceState",
-        ):
-            payload.pop(field_name)
-    request = model_cls.model_validate(payload)
+@pytest.mark.parametrize("edit", [False, True])
+def test_public_submit_variants_admit_and_sanitize_shared_context(edit: bool) -> None:
+    request = ChatStreamRequest.model_validate(_submit_stream_payload(edit=edit)).root
 
-    if model_cls is not ChatRegenerateRequest:
-        selections = request.model_dump()["selections"]
-        assert selections[0]["debug_metrics"] == {"selected_line_count": 2}
+    assert isinstance(request, ChatStreamSubmitRequest)
+    assert request.selections[0].debug_metrics == {"selected_line_count": 2}
+    assert request.action is not None if edit else request.action is None
+
+
+def test_public_regenerate_variant_admits_only_runtime_and_target_fields() -> None:
+    request = ChatStreamRequest.model_validate(_regenerate_stream_payload()).root
+
+    assert isinstance(request, ChatStreamRegenerateRequest)
+    assert request.agent_runtime_override.reasoning_effort == "high"
 
 
 @pytest.mark.parametrize(
-    ("model_cls", "valid_payload", "extra_field"),
+    "parts",
     [
-        *[
-            (model_cls, valid_payload, extra_field)
-            for model_cls, valid_payload in (
-                (
-                    ChatRunRequest,
-                    {
-                        "message": "new question",
-                        "message_id": str(uuid4()),
-                        "workspaceState": _workspace_payload(),
-                    },
-                ),
-                (ChatRegenerateRequest, {}),
-                (
-                    ChatEditRequest,
-                    {
-                        "message": "edited question",
-                        "workspaceState": _workspace_payload(),
-                    },
-                ),
-            )
-            for extra_field in (
-                "operation",
-                "submission_id",
-                "thread_id",
-                "target_message_id",
-                "assistant_message_id",
-                "human_message_id",
-            )
+        [{"type": "text", "text": ""}],
+        [{"type": "text", "text": " \n\t "}],
+        [
+            {"type": "text", "text": "  "},
+            {"type": "text", "text": "\n\t"},
         ],
-        (ChatRegenerateRequest, {}, "message_id"),
-        (
-            ChatEditRequest,
-            {
-                "message": "edited question",
-                "workspaceState": _workspace_payload(),
-            },
-            "message_id",
-        ),
     ],
 )
-def test_direct_chat_request_models_reject_lifecycle_and_path_identity_fields(
-    model_cls: type[BaseModel],
-    valid_payload: dict[str, object],
+@pytest.mark.parametrize("edit", [False, True])
+def test_public_submit_variants_reject_blank_message_aggregate(
+    parts: list[dict[str, str]],
+    edit: bool,
+) -> None:
+    payload = _submit_stream_payload(edit=edit)
+    message = payload["message"]
+    assert isinstance(message, dict)
+    message["parts"] = parts
+
+    with pytest.raises(ValidationError, match="message text must not be blank"):
+        ChatStreamRequest.model_validate(payload)
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_public_submit_variants_preserve_nonblank_message_parts_in_order(
+    edit: bool,
+) -> None:
+    payload = _submit_stream_payload(edit=edit)
+    message = payload["message"]
+    assert isinstance(message, dict)
+    message["parts"] = [
+        {"type": "text", "text": "  first"},
+        {"type": "text", "text": ""},
+        {"type": "text", "text": "\nsecond  "},
+    ]
+
+    request = ChatStreamRequest.model_validate(payload).root
+
+    assert isinstance(request, ChatStreamSubmitRequest)
+    assert [part.text for part in request.message.parts] == [
+        "  first",
+        "",
+        "\nsecond  ",
+    ]
+    assert request.message.text == "  first\nsecond  "
+
+
+@pytest.mark.parametrize("edit", [False, True])
+@pytest.mark.parametrize(
+    "extra_field",
+    [
+        "operation",
+        "submission_id",
+        "thread_id",
+        "target_message_id",
+        "assistant_message_id",
+        "human_message_id",
+        "message_id",
+    ],
+)
+def test_public_submit_variants_reject_lifecycle_and_path_identity_fields(
+    edit: bool,
     extra_field: str,
 ) -> None:
+    payload = _submit_stream_payload(edit=edit) | {extra_field: "obsolete"}
+
     with pytest.raises(ValidationError) as exc_info:
-        model_cls.model_validate(valid_payload | {extra_field: "obsolete"})
+        ChatStreamRequest.model_validate(payload)
 
     assert any(
-        error["loc"] == (extra_field,) and error["type"] == "extra_forbidden"
+        error["loc"][-1] == extra_field and error["type"] == "extra_forbidden"
         for error in exc_info.value.errors()
     )
 
 
-@pytest.mark.parametrize("model_cls", [ChatRunRequest, ChatEditRequest])
 @pytest.mark.parametrize(
     "legacy_field",
     ["currentPdfName", "currentPdfDocumentId", "currentPdfPage"],
 )
-def test_submit_and_edit_reject_removed_legacy_current_pdf_fields(
-    model_cls: type[ChatRunRequest] | type[ChatEditRequest],
+@pytest.mark.parametrize("edit", [False, True])
+def test_public_submit_variants_reject_removed_legacy_current_pdf_fields(
     legacy_field: str,
+    edit: bool,
 ) -> None:
-    payload: dict[str, object] = {
-        "message": "question",
-        "workspaceState": _workspace_payload(),
-        legacy_field: "legacy current PDF value",
+    payload = _submit_stream_payload(edit=edit) | {
+        legacy_field: "legacy current PDF value"
     }
-    if model_cls is ChatRunRequest:
-        payload.update(message_id=str(uuid4()), selections=[])
 
     with pytest.raises(ValidationError) as exc_info:
-        model_cls.model_validate(payload)
+        ChatStreamRequest.model_validate(payload)
 
     assert any(
-        error["loc"] == (legacy_field,) and error["type"] == "extra_forbidden"
+        error["loc"][-1] == legacy_field and error["type"] == "extra_forbidden"
         for error in exc_info.value.errors()
     )
 
@@ -447,106 +479,79 @@ def test_chat_regenerate_request_rejects_new_or_derived_context_fields(
     extra_field: str,
 ) -> None:
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        ChatRegenerateRequest.model_validate({extra_field: "unexpected"})
+        ChatStreamRequest.model_validate(
+            _regenerate_stream_payload() | {extra_field: "unexpected"}
+        )
 
 
-def test_chat_run_request_accepts_client_generated_message_id() -> None:
+def test_public_submit_accepts_client_generated_message_id() -> None:
     message_id = uuid4()
+    payload = _submit_stream_payload()
+    message = payload["message"]
+    assert isinstance(message, dict)
+    message["id"] = str(message_id)
 
-    request = ChatRunRequest(
-        message="new question",
-        message_id=message_id,
-        selections=[],
-        workspaceState=_workspace_payload(),
-    )
+    request = ChatStreamRequest.model_validate(payload).root
 
-    assert request.message_id == message_id
+    assert isinstance(request, ChatStreamSubmitRequest)
+    assert request.message.id == message_id
 
 
 @pytest.mark.parametrize(
-    "payload",
+    "message_id",
     [
-        {
-            "message": "new question",
-            "selections": [],
-            "workspaceState": _workspace_payload(),
-        },
-        {
-            "message": "new question",
-            "message_id": "not-a-uuid",
-            "selections": [],
-            "workspaceState": _workspace_payload(),
-        },
+        None,
+        "not-a-uuid",
     ],
 )
-def test_chat_run_request_requires_valid_client_generated_message_id(
-    payload: dict[str, object],
+def test_public_submit_requires_valid_client_generated_message_id(
+    message_id: str | None,
 ) -> None:
+    payload = _submit_stream_payload()
+    message = payload["message"]
+    assert isinstance(message, dict)
+    if message_id is None:
+        message.pop("id")
+    else:
+        message["id"] = message_id
+
     with pytest.raises(ValidationError):
-        ChatRunRequest.model_validate(payload)
+        ChatStreamRequest.model_validate(payload)
 
 
-def test_chat_run_request_requires_plural_selections() -> None:
-    with pytest.raises(ValidationError) as exc_info:
-        ChatRunRequest.model_validate(
-            {
-                "message": "question",
-                "message_id": str(uuid4()),
-                "workspaceState": _workspace_payload(),
-            }
-        )
+@pytest.mark.parametrize("edit", [False, True])
+def test_public_submit_variants_accept_selection_count_limit(edit: bool) -> None:
+    payload = _submit_stream_payload(edit=edit)
+    payload["selections"] = [_selection_payload() for _ in range(MAX_SELECTION_COUNT)]
 
-    assert any(error["loc"] == ("selections",) for error in exc_info.value.errors())
+    request = ChatStreamRequest.model_validate(payload).root
+
+    assert isinstance(request, ChatStreamSubmitRequest)
+    assert len(request.selections) == MAX_SELECTION_COUNT
 
 
-@pytest.mark.parametrize("model_cls", [ChatRunRequest, ChatEditRequest])
-def test_chat_commands_accept_selection_count_limit(
-    model_cls: type[ChatRunRequest] | type[ChatEditRequest],
-) -> None:
-    payload = {
-        "message": "question",
-        "selections": [_selection_payload() for _ in range(MAX_SELECTION_COUNT)],
-        "workspaceState": _workspace_payload(),
-    }
-    if model_cls is ChatRunRequest:
-        payload["message_id"] = str(uuid4())
-
-    assert len(model_cls.model_validate(payload).selections) == MAX_SELECTION_COUNT
-
-
-@pytest.mark.parametrize("model_cls", [ChatRunRequest, ChatEditRequest])
-def test_chat_commands_reject_selection_count_over_limit(
-    model_cls: type[ChatRunRequest] | type[ChatEditRequest],
-) -> None:
-    payload = {
-        "message": "question",
-        "selections": [_selection_payload() for _ in range(MAX_SELECTION_COUNT + 1)],
-        "workspaceState": _workspace_payload(),
-    }
-    if model_cls is ChatRunRequest:
-        payload["message_id"] = str(uuid4())
+@pytest.mark.parametrize("edit", [False, True])
+def test_public_submit_variants_reject_selection_count_over_limit(edit: bool) -> None:
+    payload = _submit_stream_payload(edit=edit)
+    payload["selections"] = [
+        _selection_payload() for _ in range(MAX_SELECTION_COUNT + 1)
+    ]
 
     with pytest.raises(ValidationError, match="must contain at most 32 items"):
-        model_cls.model_validate(payload)
+        ChatStreamRequest.model_validate(payload)
 
 
-@pytest.mark.parametrize("model_cls", [ChatRunRequest, ChatEditRequest])
-def test_chat_commands_accept_per_selection_text_and_collection_boundaries(
-    model_cls: type[ChatRunRequest] | type[ChatEditRequest],
-) -> None:
-    payload = {
-        "message": "question",
-        "selections": [
-            _selection_payload(text=str(index % 10) * MAX_SELECTION_TEXT_CHARS)
-            for index in range(MAX_SELECTION_COUNT)
-        ],
-        "workspaceState": _workspace_payload(),
-    }
-    if model_cls is ChatRunRequest:
-        payload["message_id"] = str(uuid4())
+@pytest.mark.parametrize("edit", [False, True])
+def test_public_submit_variants_accept_selection_text_boundaries(edit: bool) -> None:
+    payload = _submit_stream_payload(edit=edit)
+    payload["selections"] = [
+        _selection_payload(text=str(index % 10) * MAX_SELECTION_TEXT_CHARS)
+        for index in range(MAX_SELECTION_COUNT)
+    ]
 
-    request = model_cls.model_validate(payload)
+    request = ChatStreamRequest.model_validate(payload).root
 
+    assert isinstance(request, ChatStreamSubmitRequest)
     assert len(request.selections) == MAX_SELECTION_COUNT
     assert all(
         len(selection.text) == MAX_SELECTION_TEXT_CHARS
@@ -557,63 +562,50 @@ def test_chat_commands_accept_per_selection_text_and_collection_boundaries(
     )
 
 
-@pytest.mark.parametrize("model_cls", [ChatRunRequest, ChatEditRequest])
-def test_chat_commands_reject_one_selection_over_text_limit(
-    model_cls: type[ChatRunRequest] | type[ChatEditRequest],
+@pytest.mark.parametrize("edit", [False, True])
+def test_public_submit_variants_reject_one_selection_over_text_limit(
+    edit: bool,
 ) -> None:
-    payload = {
-        "message": "question",
-        "selections": [
-            _selection_payload(text="a" * MAX_SELECTION_TEXT_CHARS),
-            _selection_payload(text="b" * (MAX_SELECTION_TEXT_CHARS + 1)),
-        ],
-        "workspaceState": _workspace_payload(),
-    }
-    if model_cls is ChatRunRequest:
-        payload["message_id"] = str(uuid4())
+    payload = _submit_stream_payload(edit=edit)
+    payload["selections"] = [
+        _selection_payload(text="a" * MAX_SELECTION_TEXT_CHARS),
+        _selection_payload(text="b" * (MAX_SELECTION_TEXT_CHARS + 1)),
+    ]
 
     with pytest.raises(ValidationError):
-        model_cls.model_validate(payload)
+        ChatStreamRequest.model_validate(payload)
 
 
 def test_malformed_later_selection_rejects_complete_request() -> None:
+    payload = _submit_stream_payload()
+    payload["selections"] = [
+        _selection_payload(text="valid"),
+        _selection_payload(text=" \n "),
+    ]
+
     with pytest.raises(ValidationError):
-        ChatRunRequest.model_validate(
-            {
-                "message": "question",
-                "message_id": str(uuid4()),
-                "selections": [
-                    _selection_payload(text="valid"),
-                    _selection_payload(text=" \n "),
-                ],
-                "workspaceState": _workspace_payload(),
-            }
-        )
+        ChatStreamRequest.model_validate(payload)
 
 
-def test_chat_edit_request_rejects_null_selection_collection() -> None:
+def test_public_edit_request_rejects_null_selection_collection() -> None:
+    payload = _submit_stream_payload(edit=True)
+    payload["selections"] = None
+
     with pytest.raises(ValidationError):
-        ChatEditRequest.model_validate(
-            {
-                "message": "question",
-                "workspaceState": _workspace_payload(),
-                "selections": None,
-            }
-        )
+        ChatStreamRequest.model_validate(payload)
 
 
 def test_chat_edit_distinguishes_omitted_from_explicit_empty_selections() -> None:
-    omitted = ChatEditRequest.model_validate(
-        {"message": "question", "workspaceState": _workspace_payload()}
-    )
-    explicit_empty = ChatEditRequest.model_validate(
-        {
-            "message": "question",
-            "selections": [],
-            "workspaceState": _workspace_payload(),
-        }
-    )
+    omitted_payload = _submit_stream_payload(edit=True)
+    omitted_payload.pop("selections")
+    explicit_empty_payload = _submit_stream_payload(edit=True)
+    explicit_empty_payload["selections"] = []
 
+    omitted = ChatStreamRequest.model_validate(omitted_payload).root
+    explicit_empty = ChatStreamRequest.model_validate(explicit_empty_payload).root
+
+    assert isinstance(omitted, ChatStreamSubmitRequest)
+    assert isinstance(explicit_empty, ChatStreamSubmitRequest)
     assert "selections" not in omitted.model_fields_set
     assert "selections" in explicit_empty.model_fields_set
 
@@ -631,19 +623,22 @@ def test_chat_thread_create_rejects_initial_message() -> None:
         )
 
 
-@pytest.mark.parametrize(
-    ("model_cls", "payload"),
-    [
-        (ChatRunRequest, {"message": "new", "message_id": str(uuid4())}),
-        (ChatEditRequest, {"message": "edited"}),
-        (ChatForkRequest, {}),
-    ],
-)
-def test_workspace_commands_require_workspace_state(
-    model_cls: type[BaseModel], payload: dict[str, object]
-) -> None:
+@pytest.mark.parametrize("edit", [False, True])
+def test_public_submit_variants_require_workspace_state(edit: bool) -> None:
+    payload = _submit_stream_payload(edit=edit)
+    payload.pop("workspaceState")
+
     with pytest.raises(ValidationError) as exc_info:
-        model_cls.model_validate(payload)
+        ChatStreamRequest.model_validate(payload)
+
+    assert any(
+        error["loc"][-1] == "workspaceState" for error in exc_info.value.errors()
+    )
+
+
+def test_fork_request_requires_workspace_state() -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        ChatForkRequest.model_validate({})
 
     assert any(error["loc"] == ("workspaceState",) for error in exc_info.value.errors())
 

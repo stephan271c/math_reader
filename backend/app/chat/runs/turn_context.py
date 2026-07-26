@@ -14,16 +14,20 @@ from app.chat.context.events.registry import (
     GeneratedContextBuildInputs,
     build_generated_context_drafts,
 )
-from app.chat.context.generated_types import GeneratedContextMessageDraft
+from app.chat.context.generated_types import (
+    FrozenGeneratedContextMessage,
+    PersistableGeneratedContextMessageDraft,
+)
 from app.chat.context.project_documents import (
+    ProjectDocumentSnapshotLedgerInvalidError,
     project_document_context_diff,
     project_documents_from_turn,
 )
 from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.context.types import (
     ChatContextBaselineInvalidError,
-    PdfChatContext,
     PdfChatContextBaseline,
+    PreparedPdfChatContext,
 )
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
@@ -35,18 +39,22 @@ from app.chat.runs.current_pdf import (
 )
 from app.chat.runs.document_loader import ProjectDocumentLoader
 from app.chat.runs.mentioned_statements import mentioned_statements_for_current_pdf
-from app.chat.schemas import ChatEditRequest, ChatRegenerateRequest, ChatRunRequest
+from app.chat.runs.commands import (
+    ChatEditCommand,
+    ChatRegenerateCommand,
+    ChatSubmitCommand,
+)
 from app.chat.thread_workspace_state import ThreadWorkspaceState
 
 
 class RegenerationContextRepository(Protocol):
-    async def list_generated_context_drafts_for_human_turn(
+    async def list_frozen_generated_context_for_human_turn(
         self,
         *,
         thread_id: UUID,
         human_message_id: UUID,
         turn_id: UUID,
-    ) -> tuple[GeneratedContextMessageDraft, ...]: ...
+    ) -> tuple[FrozenGeneratedContextMessage, ...]: ...
 
     async def get_latest_reading_position_context_through_human(
         self,
@@ -60,8 +68,16 @@ class RegenerationContextRepository(Protocol):
 class ResolvedTurnContext:
     """Complete turn context after current PDF, baseline, and drafts are resolved."""
 
-    generated_context_drafts: tuple[GeneratedContextMessageDraft, ...]
-    chat_context: PdfChatContext
+    generated_context_drafts: tuple[PersistableGeneratedContextMessageDraft, ...]
+    chat_context: PreparedPdfChatContext
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedRegenerationTurnContext:
+    """A replay context whose prompt sidecars are frozen content projections."""
+
+    generated_context_drafts: tuple[FrozenGeneratedContextMessage, ...]
+    chat_context: PreparedPdfChatContext
 
 
 def chat_context(
@@ -70,17 +86,17 @@ def chat_context(
     selections: Sequence[ChatSelectionSnapshot],
     current_pdf: CurrentPdfContext,
     baseline: PdfChatContextBaseline,
-    payload: ChatRunRequest | ChatRegenerateRequest | ChatEditRequest,
-) -> PdfChatContext:
+    payload: ChatSubmitCommand | ChatRegenerateCommand | ChatEditCommand,
+) -> PreparedPdfChatContext:
     """Build the model-visible context object stored with the prepared run."""
 
-    return {
-        "project_id": str(project_id),
-        "selections": list(selections),
-        "currentPdf": current_pdf.to_metadata(),
-        "contextBaseline": baseline.to_metadata(),
-        "agentRuntimeOverride": payload.agent_runtime_override,
-    }
+    return PreparedPdfChatContext(
+        project_id=project_id,
+        selections=selections,
+        current_pdf=current_pdf,
+        baseline=baseline,
+        agent_runtime_override=payload.agent_runtime_override,
+    )
 
 
 async def resolve_new_turn_context(
@@ -89,7 +105,7 @@ async def resolve_new_turn_context(
     repository: ChatRepository,
     thread: ChatThread,
     project_id: UUID,
-    payload: ChatRunRequest,
+    payload: ChatSubmitCommand,
     human_message_id: UUID,
     selections: Sequence[ChatSelectionSnapshot],
     document_loader: ProjectDocumentLoader,
@@ -98,48 +114,49 @@ async def resolve_new_turn_context(
     """Build context for a new human turn from current thread/project state."""
 
     thread_id = thread.id
-    thread = await repository.reload_thread_for_metadata_mutation(
-        thread_id,
-        project_id=project_id,
-    )
-    current_pdf = await resolve_current_pdf_for_workspace(
+    resolved_current_pdf = await resolve_current_pdf_for_workspace(
         session=session,
         workspace_state=workspace_state,
         document_loader=document_loader,
     )
+    mentioned_statements = await mentioned_statements_for_current_pdf(
+        session=session,
+        current_pdf=resolved_current_pdf,
+        human_content=payload.message,
+    )
+    latest_reading_position = await repository.get_latest_reading_position_context(
+        thread_id
+    )
     baseline = await ensure_context_baseline(
         repository=repository,
         thread=thread,
-        current_pdf=current_pdf,
+        current_pdf=resolved_current_pdf.context,
         document_loader=document_loader,
     )
-    project_document_context_records = (
-        await repository.list_project_document_generated_context_records(
-            thread_id=thread_id,
+    known_document_snapshots = repository.get_thread_project_document_snapshot_ledger(
+        thread
+    )
+    if known_document_snapshots is None:
+        raise ProjectDocumentSnapshotLedgerInvalidError(
+            "Persisted project document snapshot ledger is missing."
         )
+    current_document_snapshots = tuple(await document_loader.list())
+    document_context_diff = project_document_context_diff(
+        known_snapshots=known_document_snapshots,
+        documents=current_document_snapshots,
     )
-    document_context_diff = await project_document_context_diff(
-        baseline=baseline,
-        generated_context_records=project_document_context_records,
-        human_message_id=human_message_id,
-        document_loader=document_loader,
-    )
-    mentioned_statements = await mentioned_statements_for_current_pdf(
-        session=session,
-        current_pdf=current_pdf,
-        document_loader=document_loader,
-        human_content=payload.message,
+    repository.set_thread_project_document_snapshot_ledger(
+        thread,
+        snapshots=current_document_snapshots,
     )
     generated_context_drafts = build_generated_context_drafts(
         GeneratedContextBuildInputs(
             selections=selections,
-            current_pdf=current_pdf,
+            current_pdf=resolved_current_pdf.context,
             include_reading_position=should_add_new_reading_position(
-                current_pdf=current_pdf,
+                current_pdf=resolved_current_pdf.context,
                 baseline=baseline,
-                latest_reading_position=await repository.get_latest_reading_position_context(
-                    thread_id
-                ),
+                latest_reading_position=latest_reading_position,
             ),
             project_documents_added=document_context_diff.added,
             project_documents_changed=document_context_diff.changed,
@@ -151,7 +168,7 @@ async def resolve_new_turn_context(
         chat_context=chat_context(
             project_id=project_id,
             selections=selections,
-            current_pdf=current_pdf,
+            current_pdf=resolved_current_pdf.context,
             baseline=baseline,
             payload=payload,
         ),
@@ -164,7 +181,7 @@ async def resolve_replay_turn_context(
     repository: ChatRepository,
     thread: ChatThread,
     project_id: UUID,
-    payload: ChatEditRequest,
+    payload: ChatEditCommand,
     human_message_id: UUID,
     source_turn_id: UUID,
     human_content: str,
@@ -175,17 +192,13 @@ async def resolve_replay_turn_context(
     """Rebuild context for an edit using persisted turn records as input."""
 
     persisted_context_records = (
-        await repository.list_generated_context_records_for_human_turn(
+        await repository.list_project_document_context_for_human_turn(
             thread_id=thread.id,
             human_message_id=human_message_id,
             turn_id=source_turn_id,
         )
     )
-    thread = await repository.reload_thread_for_metadata_mutation(
-        thread.id,
-        project_id=project_id,
-    )
-    current_pdf = await resolve_current_pdf_for_workspace(
+    resolved_current_pdf = await resolve_current_pdf_for_workspace(
         session=session,
         workspace_state=workspace_state,
         document_loader=document_loader,
@@ -193,22 +206,25 @@ async def resolve_replay_turn_context(
     baseline = await ensure_context_baseline(
         repository=repository,
         thread=thread,
-        current_pdf=current_pdf,
+        current_pdf=resolved_current_pdf.context,
         document_loader=document_loader,
     )
+    if repository.get_thread_project_document_snapshot_ledger(thread) is None:
+        raise ProjectDocumentSnapshotLedgerInvalidError(
+            "Persisted project document snapshot ledger is missing."
+        )
     # Edits change user text, so statement mentions must be recomputed.
     mentioned_statements = await mentioned_statements_for_current_pdf(
         session=session,
-        current_pdf=current_pdf,
-        document_loader=document_loader,
+        current_pdf=resolved_current_pdf,
         human_content=payload.message,
     )
     generated_context_drafts = build_generated_context_drafts(
         GeneratedContextBuildInputs(
             selections=selections,
-            current_pdf=current_pdf,
+            current_pdf=resolved_current_pdf.context,
             include_reading_position=should_preserve_or_add_replay_reading_position(
-                current_pdf=current_pdf,
+                current_pdf=resolved_current_pdf.context,
                 baseline=baseline,
             ),
             project_documents_added=project_documents_from_turn(
@@ -229,7 +245,7 @@ async def resolve_replay_turn_context(
         chat_context=chat_context(
             project_id=project_id,
             selections=selections,
-            current_pdf=current_pdf,
+            current_pdf=resolved_current_pdf.context,
             baseline=baseline,
             payload=payload,
         ),
@@ -241,12 +257,12 @@ async def resolve_regeneration_turn_context(
     repository: RegenerationContextRepository,
     thread: ChatThread,
     project_id: UUID,
-    payload: ChatRegenerateRequest,
+    payload: ChatRegenerateCommand,
     human_message,
     human_message_id: UUID,
     source_turn_id: UUID,
     selections: Sequence[ChatSelectionSnapshot],
-) -> ResolvedTurnContext:
+) -> ResolvedRegenerationTurnContext:
     """Reuse only persisted safe prompt facts for one admitted human turn."""
 
     metadata = thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
@@ -263,12 +279,12 @@ async def resolve_regeneration_turn_context(
         )
         or baseline.initial_current_pdf
     )
-    drafts = await repository.list_generated_context_drafts_for_human_turn(
+    drafts = await repository.list_frozen_generated_context_for_human_turn(
         thread_id=thread.id,
         human_message_id=human_message_id,
         turn_id=source_turn_id,
     )
-    return ResolvedTurnContext(
+    return ResolvedRegenerationTurnContext(
         generated_context_drafts=drafts,
         chat_context=chat_context(
             project_id=project_id,

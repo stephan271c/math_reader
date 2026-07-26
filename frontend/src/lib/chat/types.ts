@@ -1,9 +1,11 @@
 import type { UIMessage, UITools } from "ai";
 import type {
-  ActiveSelectionRequest,
   ChatMessageRead,
   ChatThreadRead,
+  ChatThreadSummaryRead,
+  PublicChatSelection,
 } from "@/lib/api-client/types.gen";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type {
   DrawableHighlightRegion,
   SourceHighlightRegion,
@@ -11,14 +13,15 @@ import type {
 import type { StatementNameIdentifierKind } from "@/sections/chat/citations/statement-name-identifier.generated";
 
 export type { ChatMessageRead };
-export type ChatMessageSelection = ActiveSelectionRequest & {
-  document_title?: string | null;
+export type ChatMessageSelection = PublicChatSelection;
+export type ChatThread = Omit<ChatThreadRead, "id"> & {
+  id: CanonicalThreadId;
 };
-export type ChatThread = ChatThreadRead;
+export type ChatThreadSummary = Omit<ChatThreadSummaryRead, "id"> & {
+  id: CanonicalThreadId;
+};
 export type ModelDocumentStatus =
-  | "no_ocr_markdown"
-  | "ocr_markdown_no_rag_chunks"
-  | "fully_indexed";
+  "no_ocr_markdown" | "ocr_markdown_no_rag_chunks" | "fully_indexed";
 
 export interface DocumentSummary {
   id: string;
@@ -98,13 +101,14 @@ export interface StatementSearchResult {
   proof: string | null;
   markdown_location: StatementMarkdownLocation;
   proof_markdown_location: StatementMarkdownLocation;
-  equations: unknown[];
+  equations: string[];
   references: string[];
   used_by: string[];
 }
 
 export interface PdfChatMetadata {
   backend_message_id?: string;
+  edit_target_message_id?: string;
   selections?: ChatMessageSelection[];
   citation_context?: {
     current_pdf_document_id?: string | null;
@@ -134,7 +138,7 @@ export interface StatementSearchSourceTarget {
 
 export interface StatementSearchSourceIdentifier {
   kind: StatementNameIdentifierKind;
-  normalized_type: string | null;
+  normalized_type?: string | null;
   normalized_label: string;
   display_value: string;
 }
@@ -218,9 +222,4 @@ export type HumanChatMessage = BasePdfChatMessage & { role: "user" };
 export type SystemChatMessage = BasePdfChatMessage & { role: "system" };
 
 export type PdfChatMessage =
-  | AssistantChatMessage
-  | HumanChatMessage
-  | SystemChatMessage;
-
-/** @deprecated Use PdfChatMessage directly. */
-export type Message = PdfChatMessage;
+  AssistantChatMessage | HumanChatMessage | SystemChatMessage;

@@ -60,7 +60,7 @@ export const lineRegionSchema = z
     const hasLineIndex = region.line_index !== undefined;
     if (hasBlockIndex !== hasLineIndex) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "block_index and line_index must be provided together",
         path: hasBlockIndex ? ["line_index"] : ["block_index"],
       });
@@ -71,7 +71,7 @@ export const lineRegionSchema = z
       !hasBlockIndex
     ) {
       context.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message:
           "line region must include bbox_2d, global_line_index, or block_index/line_index",
       });
@@ -95,7 +95,7 @@ export const statementSearchSourceTargetSchema = z
 const statementSearchSourceIdentifierSchema = z
   .object({
     kind: z.enum(statementNameIdentifierKinds),
-    normalized_type: z.string().nullable(),
+    normalized_type: z.string().nullable().optional(),
     normalized_label: nonBlankStringSchema,
     display_value: nonBlankStringSchema,
   })
@@ -141,7 +141,7 @@ export const ragSourcesDataSchema = z
     toolCallId: nonBlankStringSchema,
     sources: z.array(ragSourceDataSchema),
   })
-  .strict() satisfies z.ZodType<RagSourcesData, z.ZodTypeDef, unknown>;
+  .strict() satisfies z.ZodType<RagSourcesData>;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;

@@ -13,7 +13,9 @@ import {
 export interface ViewerDocumentIdentityResolver {
   backendDocumentIdForViewerId: (viewerDocumentId: string) => string | null;
   viewerDocumentIdsForBackendId: (backendDocumentId: string) => string[];
-  openViewerDocumentIdForBackendId: (backendDocumentId: string) => string | null;
+  openViewerDocumentIdForBackendId: (
+    backendDocumentId: string,
+  ) => string | null;
   isBackendDocumentOpen: (backendDocumentId: string) => boolean;
   viewerDocumentMatchesBackendDocumentId: (
     viewerDocumentId: string,

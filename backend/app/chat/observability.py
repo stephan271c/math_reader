@@ -8,7 +8,7 @@ observability helpers, not replacements for ordinary process logging.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -33,6 +33,7 @@ from doc_processing.llm_io.usage import (
 
 CHAT_LLM_OPERATION = "pdf_chat"
 CHAT_STREAM_EVENT_TYPE = "chat.stream"
+type ChatStreamDeliveryStatus = Literal["completed", "failed", "cancelled"]
 
 
 class ChatStreamTimingRecorder(Protocol):
@@ -126,25 +127,24 @@ async def record_chat_stream_timing(
     *,
     service: ChatStreamTimingRecorder,
     correlation: CorrelationSnapshot,
-    status: str,
+    status: ChatStreamDeliveryStatus,
     duration_ms: int,
     error_type: str | None = None,
-    error_message: str | None = None,
 ) -> None:
-    """Record one minimal stream lifecycle event for chat observability."""
+    """Record one minimal retained-delivery event, not canonical commit state."""
 
     level = "error" if status == "failed" else "info"
     await service.record_event_record(
         ObservabilityEventRecord(
             event_type=CHAT_STREAM_EVENT_TYPE,
-            message=f"PDF chat stream {status}.",
+            message=f"PDF chat stream delivery {status}.",
             level=level,
             logger_name=__name__,
             correlation=correlation,
             status=status,
             duration_ms=duration_ms,
             error_type=error_type,
-            error_message=error_message,
+            error_message=None,
             payload_json={"status": status},
         )
     )

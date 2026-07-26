@@ -7,7 +7,6 @@ import pytest
 from langchain_core.messages import SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
@@ -17,7 +16,8 @@ from app.documents.enums import DocumentStatus
 from app.projects.repository import ProjectsRepository
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
-    chat_run_request,
+    chat_submit_command,
+    chat_workspace_input,
     checkpoint_history_dependency,
 )
 from tests.app.chat_run_service_helpers import _FakeCheckpointHistory
@@ -48,7 +48,7 @@ async def test_prepare_new_run_adds_sparse_project_document_added_context(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="First",
             ),
         )
@@ -66,7 +66,7 @@ async def test_prepare_new_run_adds_sparse_project_document_added_context(
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="What changed?"),
+            payload=chat_submit_command(message="What changed?"),
         )
 
     assert len(prepared.agent_input["messages"]) == 2
@@ -76,7 +76,7 @@ async def test_prepare_new_run_adds_sparse_project_document_added_context(
     assert str(added_id) in context_message.content
 
 
-async def test_prepare_new_run_rejects_malformed_prior_project_document_context(
+async def test_ledger_backed_new_run_does_not_hydrate_malformed_historical_context(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -89,14 +89,13 @@ async def test_prepare_new_run_rejects_malformed_prior_project_document_context(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="First",
                 message_id=first_human_message_id,
-                workspaceState={
-                    "openDocumentIds": [str(document_id)],
-                    "activeDocumentId": str(document_id),
-                    "pageByDocumentId": {},
-                },
+                workspace_state=chat_workspace_input(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                ),
             ),
         )
         await _commit_and_complete_turn(
@@ -118,22 +117,21 @@ async def test_prepare_new_run_rejects_malformed_prior_project_document_context(
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(
-            GeneratedContextInvariantError,
-            match="metadata is undecodable",
-        ):
-            await ChatRunService(
-                session,
-                checkpoint_history_dependency(
-                    checkpoint_history=_FakeCheckpointHistory()
-                ),
-            ).prepare_new_run_for_streaming(
-                thread_id=thread_id,
-                payload=chat_run_request(message="What changed?"),
-            )
+        prepared = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=chat_submit_command(message="What changed?"),
+        )
+
+    assert all(
+        "<project_document_" not in str(message.content)
+        for message in prepared.agent_input["messages"]
+    )
 
 
-async def test_prepare_new_run_rejects_prior_project_document_context_without_human_id(
+async def test_new_baseline_does_not_hydrate_orphaned_historical_context(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -145,7 +143,7 @@ async def test_prepare_new_run_rejects_prior_project_document_context_without_hu
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="First",
             ),
         )
@@ -180,16 +178,17 @@ async def test_prepare_new_run_rejects_prior_project_document_context_without_hu
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(
-            GeneratedContextInvariantError,
-            match="generated context human message id is missing",
-        ):
-            await ChatRunService(
-                session, checkpoint_history_dependency()
-            ).prepare_new_run_for_streaming(
-                thread_id=thread_id,
-                payload=chat_run_request(message="What changed?"),
-            )
+        prepared = await ChatRunService(
+            session, checkpoint_history_dependency()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=chat_submit_command(message="What changed?"),
+        )
+
+    assert all(
+        "<project_document_" not in str(message.content)
+        for message in prepared.agent_input["messages"]
+    )
 
 
 async def test_prepare_new_run_omits_project_document_context_for_add_then_remove(
@@ -204,7 +203,7 @@ async def test_prepare_new_run_omits_project_document_context_for_add_then_remov
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="First",
             ),
         )
@@ -229,7 +228,7 @@ async def test_prepare_new_run_omits_project_document_context_for_add_then_remov
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="What changed?"),
+            payload=chat_submit_command(message="What changed?"),
         )
 
     assert len(prepared.agent_input["messages"]) == 1
@@ -253,7 +252,7 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="First",
             ),
         )
@@ -272,7 +271,7 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="What changed?"),
+            payload=chat_submit_command(message="What changed?"),
         )
         await _commit_and_complete_turn(
             session, thread_id=thread_id, turn_id=prepared.turn_id
@@ -317,10 +316,154 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="Anything else?"),
+            payload=chat_submit_command(message="Anything else?"),
         )
 
     assert len(unchanged.agent_input["messages"]) == 1
+
+
+async def test_fork_rebuilds_document_ledger_from_copied_prefix(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="Document V1.pdf"
+    )
+    _, source_thread_id = await app_factory.create_thread(project_id=project_id)
+
+    async with session_factory() as session:
+        first = await ChatRunService(
+            session, checkpoint_history_dependency()
+        ).prepare_new_run_for_streaming(
+            thread_id=source_thread_id,
+            payload=chat_submit_command(message="Observe V1"),
+        )
+        await _commit_and_complete_turn(
+            session,
+            thread_id=source_thread_id,
+            turn_id=first.turn_id,
+        )
+
+    await app_factory.mark_ocr_ready(
+        document_id,
+        title="Document V2.pdf",
+        ocr_markdown="Version two OCR",
+    )
+
+    async with session_factory() as session:
+        second = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+        ).prepare_new_run_for_streaming(
+            thread_id=source_thread_id,
+            payload=chat_submit_command(message="Observe V2"),
+        )
+        await _commit_and_complete_turn(
+            session,
+            thread_id=source_thread_id,
+            turn_id=second.turn_id,
+        )
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        source_thread = await repository.get_thread_basic(source_thread_id)
+        source_messages = await repository.list_messages(source_thread_id)
+        assert source_thread is not None
+        first_assistant = next(
+            message
+            for message in source_messages
+            if message.role is ChatMessageRole.ai and message.turn_id == first.turn_id
+        )
+        second_assistant = next(
+            message
+            for message in source_messages
+            if message.role is ChatMessageRole.ai and message.turn_id == second.turn_id
+        )
+        source_ledger = source_thread.metadata_json["project_document_snapshot_ledger"]
+        assert source_ledger["snapshots"][0]["title"] == "Document V2.pdf"
+
+        earlier_fork = await repository.fork_thread_at_message(
+            source_thread=source_thread,
+            assistant_message=first_assistant,
+            open_document_ids=[document_id],
+            active_document_id=document_id,
+            page_by_document_id={},
+        )
+        tip_fork = await repository.fork_thread_at_message(
+            source_thread=source_thread,
+            assistant_message=second_assistant,
+            open_document_ids=[document_id],
+            active_document_id=document_id,
+            page_by_document_id={},
+        )
+        earlier_fork_id = earlier_fork.thread.id
+        tip_fork_id = tip_fork.thread.id
+        assert (
+            tip_fork.thread.metadata_json["project_document_snapshot_ledger"]
+            == source_ledger
+        )
+        assert (
+            tip_fork.thread.metadata_json["project_document_snapshot_ledger"]
+            is not source_ledger
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        source_thread = await repository.get_thread_basic(source_thread_id)
+        earlier_thread = await repository.get_thread_basic(earlier_fork_id)
+        tip_thread = await repository.get_thread_basic(tip_fork_id)
+        earlier_messages = await repository.list_messages(earlier_fork_id)
+        assert source_thread is not None
+        assert earlier_thread is not None
+        assert tip_thread is not None
+        assert (
+            source_thread.metadata_json["project_document_snapshot_ledger"]
+            == (tip_thread.metadata_json["project_document_snapshot_ledger"])
+        )
+        assert (
+            earlier_thread.metadata_json["project_document_snapshot_ledger"][
+                "snapshots"
+            ][0]["title"]
+            == "Document V1.pdf"
+        )
+        assert not [
+            message
+            for message in earlier_messages
+            if message.context_event == "project_document_changed"
+        ]
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+        ).prepare_new_run_for_streaming(
+            thread_id=earlier_fork_id,
+            payload=chat_submit_command(message="Observe V2 from the fork"),
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        fork_records = await repository.list_project_document_context_for_human_turn(
+            thread_id=earlier_fork_id,
+            human_message_id=prepared.human_message_id,
+            turn_id=prepared.turn_id,
+        )
+        fork_thread = await repository.get_thread_basic(earlier_fork_id)
+
+    assert [record.event for record in fork_records] == ["project_document_changed"]
+    assert (
+        fork_records[0].snapshot.project_document_events[0].snapshot.title
+        == "Document V2.pdf"
+    )
+    assert fork_thread is not None
+    assert (
+        fork_thread.metadata_json["project_document_snapshot_ledger"]["snapshots"][0][
+            "title"
+        ]
+        == "Document V2.pdf"
+    )
 
 
 async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_document(
@@ -335,7 +478,7 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="First",
             ),
         )
@@ -359,7 +502,7 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="What was added?"),
+            payload=chat_submit_command(message="What was added?"),
         )
         await _commit_and_complete_turn(
             session, thread_id=thread_id, turn_id=added.turn_id
@@ -379,7 +522,7 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="Is the new paper ready?"),
+            payload=chat_submit_command(message="Is the new paper ready?"),
         )
         await session.commit()
 
@@ -399,8 +542,8 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
     assert thread is not None
     assert isinstance(thread.metadata_json, dict)
     assert thread.metadata_json["context_baseline"] == frozen_baseline_metadata
-    assert added.context["contextBaseline"] == frozen_baseline_metadata
-    assert changed.context["contextBaseline"] == frozen_baseline_metadata
+    assert added.context.baseline.to_metadata() == frozen_baseline_metadata
+    assert changed.context.baseline.to_metadata() == frozen_baseline_metadata
     added_events = [
         message
         for message in messages
@@ -447,7 +590,7 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="First",
             ),
         )
@@ -465,7 +608,7 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="Is OCR ready?"),
+            payload=chat_submit_command(message="Is OCR ready?"),
         )
         await _commit_and_complete_turn(
             session, thread_id=thread_id, turn_id=first_change.turn_id
@@ -486,7 +629,7 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="Did OCR content change?"),
+            payload=chat_submit_command(message="Did OCR content change?"),
         )
         await _commit_and_complete_turn(
             session, thread_id=thread_id, turn_id=second_change.turn_id
@@ -503,7 +646,7 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="Anything else changed?"),
+            payload=chat_submit_command(message="Anything else changed?"),
         )
         messages = await ChatRepository(session).list_messages(thread_id)
 
@@ -543,7 +686,7 @@ async def test_prepare_new_run_ignores_legacy_project_document_event_without_sna
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(
+            payload=chat_submit_command(
                 message="First",
             ),
         )
@@ -584,7 +727,7 @@ async def test_prepare_new_run_ignores_legacy_project_document_event_without_sna
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_run_request(message="What changed?"),
+            payload=chat_submit_command(message="What changed?"),
         )
 
     assert len(prepared.agent_input["messages"]) == 2
@@ -640,7 +783,7 @@ async def test_prepare_new_run_rejects_old_baseline_without_snapshots(
                 session, checkpoint_history_dependency()
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
-                payload=chat_run_request(message="What changed?"),
+                payload=chat_submit_command(message="What changed?"),
             )
 
     async with session_factory() as session:

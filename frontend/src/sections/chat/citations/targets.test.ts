@@ -8,12 +8,15 @@ import {
   citationTargetsFromStatementCatalog,
 } from "@/sections/chat/citations/targets";
 import type { DocumentStatementDetailRead } from "@/lib/api/backend";
+import type { AssistantChatMessage } from "@/lib/chat/types";
 
 const compactRetrievalOutput = [
   {
     document_id: "doc-1",
     document_title: "Alpha Notes",
+    document_ref: "D1",
     chunk_id: "chunk_001",
+    source_ref: "chunk_001",
     citation_id: "doc-1:chunk:chunk_001",
     score: 0.1,
     text: "Chunk one text",
@@ -29,15 +32,28 @@ const compactRetrievalOutput = [
         statement_type: "Theorem",
         author_label: "4.5",
         system_number: "T4.5",
+        statement: "A useful result.",
+        proof: null,
         reference_names: ["Lemma 4.1"],
         used_by_names: [],
-        markdown_location: { start_line: 11, end_line: 12 },
+        markdown_location: {
+          start_line: 11,
+          end_line: 12,
+          start_offset: null,
+          end_offset: null,
+        },
+        proof_markdown_location: {
+          start_line: null,
+          end_line: null,
+          start_offset: null,
+          end_offset: null,
+        },
       },
     ],
   },
 ];
 
-const ragSourcesPart = {
+const ragSourcesPart: AssistantChatMessage["parts"][number] = {
   type: "data-rag-sources",
   id: "call-rag",
   data: {
@@ -84,8 +100,11 @@ test("citationTargetsFromMessageParts reads RAG source artifact data", () => {
   const targets = citationTargetsFromMessageParts([
     {
       type: "tool-retrieve_project_context",
+      toolCallId: "call-rag",
       state: "output-available",
+      input: { query: "theorem" },
       output: compactRetrievalOutput,
+      title: "Retrieving context",
     },
     ragSourcesPart,
   ]);
@@ -111,12 +130,15 @@ test("citationTargetsFromMessageParts reads RAG source artifact data", () => {
   });
 });
 
-test("citationTargetsFromMessageParts ignores compact RAG tool output geometry", () => {
+test("citationTargetsFromMessageParts ignores unrelated tool output", () => {
   const targets = citationTargetsFromMessageParts([
     {
-      type: "tool-retrieve_project_context",
+      type: "tool-list_project_documents",
+      toolCallId: "call-list",
       state: "output-available",
-      output: compactRetrievalOutput,
+      input: {},
+      output: [{ id: "doc-1", title: "Alpha Notes", status: "fully_indexed" }],
+      title: "Listing documents",
     },
   ]);
 
@@ -127,8 +149,11 @@ test("citationTargetsFromMessageParts ignores retrieve_project_context output wi
   const targets = citationTargetsFromMessageParts([
     {
       type: "tool-retrieve_project_context",
+      toolCallId: "call-rag",
       state: "output-available",
+      input: { query: "theorem" },
       output: compactRetrievalOutput,
+      title: "Retrieving context",
     },
   ]);
 

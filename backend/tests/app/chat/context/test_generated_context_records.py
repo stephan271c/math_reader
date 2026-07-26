@@ -8,7 +8,6 @@ import app.db.models  # noqa: F401
 from app.chat.context.generated_records import (
     GeneratedContextInvariantError,
     GeneratedContextRecord,
-    generated_context_record_order_key,
     required_generated_context_record_from_message,
 )
 from app.chat.context.generated_snapshots import (
@@ -122,54 +121,6 @@ def test_record_preserves_frozen_mentioned_statement_facts() -> None:
     assert hydrated.reference_names == ("Lemma 6",)
     assert hydrated.used_by_names == ("Corollary 8",)
     assert hydrated.to_metadata() == statement
-
-
-def test_record_order_uses_derived_snapshot_discriminator() -> None:
-    human_id = uuid4()
-    reading = required_generated_context_record_from_message(
-        ChatMessage(
-            id=uuid4(),
-            thread_id=uuid4(),
-            role=ChatMessageRole.context,
-            content="reading",
-            metadata_json={
-                "current_pdf": {
-                    "name": "Paper.pdf",
-                    "document_id": "doc-1",
-                    "page": None,
-                },
-            },
-            is_generated_context=True,
-            context_event="reading_position",
-            context_human_message_id=human_id,
-        )
-    )
-    mentioned = required_generated_context_record_from_message(
-        _message(
-            "mentioned_statements",
-            {
-                "document_id": "doc-1",
-                "document_title": "Paper.pdf",
-                "mentioned_statements": [
-                    {
-                        "statement_index": 1,
-                        "name": "Theorem 1",
-                        "reference_names": [],
-                        "used_by_names": [],
-                        "markdown_start_line": None,
-                        "markdown_end_line": None,
-                        "proof_markdown_start_line": None,
-                        "proof_markdown_end_line": None,
-                    }
-                ],
-            },
-        )
-    )
-
-    assert generated_context_record_order_key(
-        reading,
-        message_id="a",
-    ) < generated_context_record_order_key(mentioned, message_id="b")
 
 
 def test_non_generated_rows_are_not_projected() -> None:

@@ -20,6 +20,7 @@ import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
 import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
 import type { ChatThread } from "@/lib/chat/types";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   selectedProjectThreadHistoryInfiniteData,
   selectedProjectThreadHistoryInfiniteKey,
@@ -107,7 +108,7 @@ function threadFixture(
 ): ChatThread {
   return {
     created_at: now,
-    id,
+    id: canonicalThreadId(id),
     preview: id,
     project_id: projectId,
     title: id,

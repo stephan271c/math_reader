@@ -20,7 +20,9 @@ from app.chat.context.events.reading_position import reading_position_draft
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.generated_context_event_types import ContextEvent
 from app.chat.context.generated_snapshots import MentionedStatementsContextSnapshot
-from app.chat.context.generated_types import GeneratedContextMessageDraft
+from app.chat.context.generated_types import (
+    PersistableGeneratedContextMessageDraft,
+)
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
 )
@@ -47,7 +49,7 @@ class GeneratedContextEventDefinition:
     order: int
     build_draft: Callable[
         [GeneratedContextBuildInputs],
-        GeneratedContextMessageDraft | None,
+        PersistableGeneratedContextMessageDraft | None,
     ]
 
 
@@ -122,10 +124,10 @@ def context_event_order(event: str | None) -> int:
 
 def build_generated_context_drafts(
     inputs: GeneratedContextBuildInputs,
-) -> tuple[GeneratedContextMessageDraft, ...]:
+) -> tuple[PersistableGeneratedContextMessageDraft, ...]:
     """Build the generated context messages that precede a human turn."""
 
-    drafts: list[GeneratedContextMessageDraft] = []
+    drafts: list[PersistableGeneratedContextMessageDraft] = []
     for definition in generated_context_event_definitions():
         draft = definition.build_draft(inputs)
         if draft is None:

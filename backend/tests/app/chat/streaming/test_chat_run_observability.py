@@ -1,19 +1,56 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+import logging
+from collections.abc import AsyncIterator, Iterator
+from types import SimpleNamespace
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+)
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from sqlalchemy import select
 
+import app.chat.streaming.response as response_module
+from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
+from app.chat.agent.chat_model import ProviderRetryChatLiteLLM
+from app.chat.agent.input_types import PdfTurnAgentInput
+from app.chat.observability import ChatObservabilityRecorder
+from app.chat.models import ChatMessage
+from app.chat.runs.retained import (
+    RetainedChatRunExecution,
+    RetainedChatRunLimits,
+    RetainedChatRunManager,
+    RetainedChatRunOutcome,
+)
+from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
+from app.chat.streaming.protocol import (
+    ErrorChunk,
+    FinishChunk,
+    encode_ui_done,
+    encode_ui_sse_chunk,
+)
+from app.chat.streaming.response import stream_chat_run
+from app.core.config import Settings
+from app.observability.contracts import (
+    CorrelationSnapshot,
+    LlmUsageRecord,
+    ObservabilityEventRecord,
+)
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
+from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 from tests.app.chat_streaming_helpers import (
     _create_chat_thread,
     _install_test_pdf_chat_agent,
-    _wait_for_run,
+    _message_stream_part,
 )
 
 
@@ -24,6 +61,12 @@ RAW_PROVIDER_USAGE = {
     "prompt_tokens_details": {"cached_tokens": 3},
     "completion_tokens_details": {"reasoning_tokens": 2},
 }
+
+
+def _assert_credential_not_rendered(value: object, credential: str) -> None:
+    for rendered in (repr(value), str(value)):
+        if credential in rendered:
+            raise AssertionError("Credential appeared in an observability value.")
 
 
 class _UsageStreamingChatModel(BaseChatModel):
@@ -111,11 +154,17 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
     ).json()
     thread = await _create_chat_thread(client, project["id"])
 
-    admission = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/runs",
+    message_id = uuid4()
+    streamed = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/stream",
         json={
-            "message": "Track detached usage",
-            "message_id": str(uuid4()),
+            "id": thread["id"],
+            "trigger": "submit-message",
+            "message": {
+                "id": str(message_id),
+                "role": "user",
+                "parts": [{"type": "text", "text": "Track detached usage"}],
+            },
             "selections": [],
             "workspaceState": {
                 "openDocumentIds": [],
@@ -126,17 +175,19 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
         headers={"X-Request-ID": "req_chat_usage"},
     )
 
-    assert admission.status_code == 202
-    await _wait_for_run(app, thread["id"])
+    assert streamed.status_code == 200
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()
     assert [message["role"] for message in messages] == ["human", "ai"]
-    assert messages[0]["id"] == admission.json()["humanMessageId"]
+    assert messages[0]["id"] == str(message_id)
     assistant = messages[1]
-    turn_id = assistant["metadata_json"]["canonical_checkpoint"]["turn_id"]
 
     async with session_factory() as session:
+        assistant_row = await session.get(ChatMessage, UUID(assistant["id"]))
+        assert assistant_row is not None
+        assert assistant_row.turn_id is not None
+        turn_id = str(assistant_row.turn_id)
         usage_events = (await session.scalars(select(LlmUsageEvent))).all()
         timing_events = (
             await session.scalars(
@@ -174,4 +225,570 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
     assert timing_event.status == "completed"
     assert timing_event.level == "info"
     assert timing_event.payload_json == {"status": "completed"}
+    assert timing_event.error_message is None
     assert timing_event.duration_ms is not None
+
+
+async def test_model_repr_in_failure_observability_does_not_expose_credential(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory,
+) -> None:
+    credential = "observability-model-credential-sentinel"
+    records: list[LlmUsageRecord] = []
+
+    class _FakeObservabilityService:
+        def __init__(self, *args, **kwargs) -> None:
+            del args, kwargs
+
+        async def record_llm_usage_record(self, record: LlmUsageRecord) -> None:
+            records.append(record)
+
+    monkeypatch.setattr(
+        "app.chat.observability.ObservabilityService",
+        _FakeObservabilityService,
+    )
+    model = ProviderRetryChatLiteLLM(
+        model="openai/observability-model",
+        api_key=credential,
+        custom_llm_provider="openai",
+    )
+    model.client = SimpleNamespace()
+    model._create_message_dicts([HumanMessage(content="test")], stop=None)
+    recorder = ChatObservabilityRecorder(
+        session_factory,
+        Settings(_env_file=None),
+        correlation=CorrelationSnapshot(request_id="repr-safe-model-failure"),
+    )
+
+    await recorder.record_model_failure(
+        model=model,
+        llm_call_id="llm_repr_safe_failure",
+        duration_ms=1,
+        exc=RuntimeError(f"Provider failed for {model!r}"),
+    )
+
+    assert len(records) == 1
+    _assert_credential_not_rendered(records[0], credential)
+
+
+class _CompletedAgentStream:
+    def __init__(self, text: str = "complete response") -> None:
+        self._text = text
+        self._yielded = False
+        self.close_calls = 0
+
+    def __aiter__(self) -> _CompletedAgentStream:
+        return self
+
+    async def __anext__(self) -> dict:
+        if self._yielded:
+            raise StopAsyncIteration
+        self._yielded = True
+        return _message_stream_part(self._text)
+
+    async def aclose(self) -> None:
+        self.close_calls += 1
+
+
+class _CloseCancelledAgentStream(_CompletedAgentStream):
+    async def aclose(self) -> None:
+        self.close_calls += 1
+        raise asyncio.CancelledError
+
+
+class _CloseFailedAgentStream(_CompletedAgentStream):
+    async def aclose(self) -> None:
+        self.close_calls += 1
+        raise RuntimeError("private provider close failure")
+
+
+class _CloseBlockedAgentStream(_CompletedAgentStream):
+    def __init__(self) -> None:
+        super().__init__()
+        self.close_started = asyncio.Event()
+
+    async def aclose(self) -> None:
+        self.close_calls += 1
+        self.close_started.set()
+        await asyncio.Event().wait()
+
+
+class _ProviderFailedCloseCancelledStream(_CloseCancelledAgentStream):
+    async def __anext__(self) -> dict:
+        raise RuntimeError("private provider response failure")
+
+
+class _BlockingAgentStream(_CompletedAgentStream):
+    def __init__(self) -> None:
+        super().__init__()
+        self.iteration_started = asyncio.Event()
+
+    async def __anext__(self) -> dict:
+        self.iteration_started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+
+class _ManagedAgent:
+    def __init__(self, stream: _CompletedAgentStream) -> None:
+        self.stream = stream
+
+    def astream(self, *_args: object, **_kwargs: object) -> _CompletedAgentStream:
+        return self.stream
+
+
+class _RecordingAgent:
+    def __init__(self, stream: _CompletedAgentStream) -> None:
+        self.stream = stream
+        self.agent_input: PdfTurnAgentInput | None = None
+
+    def astream(
+        self,
+        agent_input: PdfTurnAgentInput,
+        *,
+        config: dict,
+        context: dict,
+        stream_mode: object,
+        version: str,
+    ) -> _CompletedAgentStream:
+        del config, context, stream_mode, version
+        self.agent_input = agent_input
+        return self.stream
+
+
+class _CheckpointHistoryRecorder:
+    async def canonical_ref_for_completed_assistant(
+        self,
+        *,
+        thread_id: UUID,
+        turn_id: UUID,
+        assistant_run_id: UUID,
+    ) -> CanonicalCheckpointRef:
+        del thread_id
+        return CanonicalCheckpointRef(
+            checkpoint_id="checkpoint-after-assistant",
+            turn_id=turn_id,
+            producer_assistant_run_id=assistant_run_id,
+        )
+
+
+class _TimingRecorder:
+    def __init__(self) -> None:
+        self.attempts = 0
+        self.records: list[ObservabilityEventRecord] = []
+
+    async def record_event_record(
+        self,
+        record: ObservabilityEventRecord,
+        *,
+        raise_on_error: bool = False,
+    ) -> None:
+        del raise_on_error
+        self.attempts += 1
+        self.records.append(record)
+
+
+class _FailingTimingRecorder(_TimingRecorder):
+    async def record_event_record(
+        self,
+        record: ObservabilityEventRecord,
+        *,
+        raise_on_error: bool = False,
+    ) -> None:
+        del record, raise_on_error
+        self.attempts += 1
+        raise RuntimeError("observability unavailable")
+
+
+class _BlockedTimingRecorder(_TimingRecorder):
+    async def record_event_record(
+        self,
+        record: ObservabilityEventRecord,
+        *,
+        raise_on_error: bool = False,
+    ) -> None:
+        del record, raise_on_error
+        self.attempts += 1
+        await asyncio.Event().wait()
+
+
+async def test_stream_chat_run_hands_agent_detached_typed_prepared_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    system_message = SystemMessage(
+        content=[{"type": "text", "text": "System original"}],
+        additional_kwargs={"system": {"flags": ["original"]}},
+        id="system-1",
+        response_metadata={"usage": {"input_tokens": 1}},
+        custom_extension={"labels": ["system"]},
+    )
+    human_message = HumanMessage(
+        content=[{"type": "text", "text": "Human original"}],
+        additional_kwargs={"human": {"flags": ["original"]}},
+        id="human-1",
+        response_metadata={"usage": {"input_tokens": 2}},
+        custom_extension={"labels": ["human"]},
+    )
+    caller_messages = [system_message, human_message]
+    prepared = PreparedChatRun(
+        thread_id=uuid4(),
+        human_message_id=uuid4(),
+        turn_id=uuid4(),
+        agent_input={"messages": caller_messages},
+        context=_prepared_pdf_chat_context(project_id=uuid4()),
+        canonical_base=CanonicalRunBase.initial(),
+    )
+    prepared_system, prepared_human = prepared.agent_input["messages"]
+    agent = _RecordingAgent(_CompletedAgentStream())
+
+    async def persist_assistant(**_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(response_module, "persist_assistant_message", persist_assistant)
+    stream = stream_chat_run(
+        agent=agent,
+        observability_service=_TimingRecorder(),
+        request_id="req-prepared-message-handoff",
+        prepared=prepared,
+        checkpoint_history=_CheckpointHistoryRecorder(),
+        execution=RetainedChatRunExecution(),
+    )
+
+    caller_messages.reverse()
+    system_message.content[0]["text"] = "Caller system mutation"
+    system_message.additional_kwargs["system"]["flags"].append("caller")
+    system_message.response_metadata["usage"]["input_tokens"] = 99
+    getattr(system_message, "custom_extension")["labels"].append("caller")
+    human_message.content[0]["text"] = "Caller human mutation"
+    human_message.additional_kwargs["human"]["flags"].append("caller")
+    human_message.response_metadata["usage"]["input_tokens"] = 99
+    getattr(human_message, "custom_extension")["labels"].append("caller")
+
+    _ = [chunk async for chunk in stream]
+
+    recorded_input = agent.agent_input
+    assert recorded_input is not None
+    assert list(recorded_input) == ["messages"]
+    recorded_messages = recorded_input["messages"]
+    assert type(recorded_messages) is list
+    assert [type(message) for message in recorded_messages] == [
+        SystemMessage,
+        HumanMessage,
+    ]
+    recorded_system, recorded_human = recorded_messages
+    assert recorded_system is not system_message
+    assert recorded_human is not human_message
+    assert recorded_system is prepared_system
+    assert recorded_human is prepared_human
+    assert recorded_system.content == [{"type": "text", "text": "System original"}]
+    assert recorded_human.content == [{"type": "text", "text": "Human original"}]
+    assert recorded_system.additional_kwargs == {"system": {"flags": ["original"]}}
+    assert recorded_human.additional_kwargs == {"human": {"flags": ["original"]}}
+    assert recorded_system.id == "system-1"
+    assert recorded_human.id == "human-1"
+    assert recorded_system.response_metadata == {"usage": {"input_tokens": 1}}
+    assert recorded_human.response_metadata == {"usage": {"input_tokens": 2}}
+    assert getattr(recorded_system, "custom_extension") == {"labels": ["system"]}
+    assert getattr(recorded_human, "custom_extension") == {"labels": ["human"]}
+
+
+@pytest.fixture
+def response_caplog(
+    caplog: pytest.LogCaptureFixture,
+) -> Iterator[pytest.LogCaptureFixture]:
+    app_logger = logging.getLogger("app")
+    app_logger.addHandler(caplog.handler)
+    caplog.set_level(logging.WARNING, logger="app.chat.streaming.response")
+    try:
+        yield caplog
+    finally:
+        app_logger.removeHandler(caplog.handler)
+
+
+def _managed_prepared() -> PreparedChatRun:
+    return PreparedChatRun(
+        thread_id=uuid4(),
+        human_message_id=uuid4(),
+        turn_id=uuid4(),
+        agent_input={"messages": []},
+        context=_prepared_pdf_chat_context(project_id=uuid4()),
+        canonical_base=CanonicalRunBase.initial(),
+    )
+
+
+async def _run_managed_timing_case(
+    *,
+    stream: _CompletedAgentStream,
+    recorder: _TimingRecorder,
+    monkeypatch: pytest.MonkeyPatch,
+    limits: RetainedChatRunLimits | None = None,
+    stop_before_completion: bool = False,
+) -> tuple[bytes, RetainedChatRunOutcome | None]:
+    prepared = _managed_prepared()
+
+    class _PreparationAuthority:
+        async def prepare_stream(self, *, thread_id, prepare):
+            assert thread_id == prepared.thread_id
+            return await prepare(None)
+
+    async def persist_assistant(**_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(response_module, "persist_assistant_message", persist_assistant)
+    monkeypatch.setattr(response_module, "AGENT_STREAM_CLOSE_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(
+        response_module,
+        "OBSERVABILITY_SETTLEMENT_TIMEOUT_SECONDS",
+        0.01,
+    )
+    manager = RetainedChatRunManager(_PreparationAuthority(), limits=limits)
+
+    async def prepare(_session) -> PreparedChatRun:
+        return prepared
+
+    def produce(
+        run: PreparedChatRun,
+        execution: RetainedChatRunExecution,
+    ):
+        return stream_chat_run(
+            agent=_ManagedAgent(stream),
+            observability_service=recorder,
+            request_id="req-managed-timing",
+            prepared=run,
+            checkpoint_history=_CheckpointHistoryRecorder(),
+            execution=execution,
+        )
+
+    admitted = await manager.start(
+        thread_id=prepared.thread_id,
+        project_id=prepared.context.project_id,
+        request_id="req-managed-timing",
+        prepare=prepare,
+        stream_factory=produce,
+    )
+    drain_task: asyncio.Task[bytes] | None = None
+    try:
+        if stop_before_completion:
+            assert isinstance(stream, _BlockingAgentStream)
+            drain_task = asyncio.create_task(
+                _drain_reader(admitted.reader),
+                name="managed-timing-reader",
+            )
+            await stream.iteration_started.wait()
+            outcome = await manager.cancel_active(
+                thread_id=prepared.thread_id,
+            )
+            streamed_bytes = await drain_task
+        else:
+            streamed_bytes = await _drain_reader(admitted.reader)
+            outcome = None
+        return streamed_bytes, outcome
+    finally:
+        if drain_task is not None and not drain_task.done():
+            drain_task.cancel()
+            await asyncio.gather(drain_task, return_exceptions=True)
+        await manager.shutdown()
+
+
+async def _drain_reader(reader) -> bytes:
+    return b"".join([chunk async for chunk in reader])
+
+
+def _assert_failed_terminal_delivery(streamed_bytes: bytes) -> None:
+    terminal = (
+        encode_ui_sse_chunk(ErrorChunk(errorText="The assistant response failed."))
+        + encode_ui_done()
+    ).encode()
+    assert streamed_bytes.endswith(terminal)
+
+
+def _assert_completed_terminal_delivery(streamed_bytes: bytes) -> None:
+    terminal = (
+        encode_ui_sse_chunk(FinishChunk(finishReason="stop")) + encode_ui_done()
+    ).encode()
+    assert streamed_bytes.endswith(terminal)
+
+
+def _assert_one_timing(
+    recorder: _TimingRecorder,
+    *,
+    status: str,
+    error_type: str | None,
+) -> None:
+    assert recorder.attempts == 1
+    assert len(recorder.records) == 1
+    timing = recorder.records[0]
+    assert timing.correlation.request_id == "req-managed-timing"
+    assert timing.status == status
+    assert timing.error_type == error_type
+    assert timing.error_message is None
+
+
+async def test_retained_buffer_failure_survives_nested_close_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failure_contract = (
+        encode_ui_sse_chunk(ErrorChunk(errorText="The assistant response failed."))
+        + encode_ui_done()
+    ).encode()
+    recorder = _TimingRecorder()
+    stream = _CloseCancelledAgentStream("provider response " * 200)
+
+    streamed_bytes, _ = await _run_managed_timing_case(
+        stream=stream,
+        recorder=recorder,
+        monkeypatch=monkeypatch,
+        limits=RetainedChatRunLimits(
+            max_stream_bytes=len(failure_contract) + 1_000,
+        ),
+    )
+
+    _assert_failed_terminal_delivery(streamed_bytes)
+    assert stream.close_calls == 1
+    _assert_one_timing(
+        recorder,
+        status="failed",
+        error_type="_RetainedBufferLimitError",
+    )
+
+
+async def test_provider_failure_survives_nested_close_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = _TimingRecorder()
+    stream = _ProviderFailedCloseCancelledStream()
+
+    streamed_bytes, _ = await _run_managed_timing_case(
+        stream=stream,
+        recorder=recorder,
+        monkeypatch=monkeypatch,
+    )
+
+    _assert_failed_terminal_delivery(streamed_bytes)
+    assert stream.close_calls == 1
+    _assert_one_timing(recorder, status="failed", error_type="RuntimeError")
+
+
+async def test_explicit_stop_before_commit_stays_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = _TimingRecorder()
+    stream = _BlockingAgentStream()
+
+    _, outcome = await _run_managed_timing_case(
+        stream=stream,
+        recorder=recorder,
+        monkeypatch=monkeypatch,
+        stop_before_completion=True,
+    )
+
+    assert outcome is RetainedChatRunOutcome.CANCELLED
+    assert stream.close_calls == 1
+    _assert_one_timing(recorder, status="cancelled", error_type="CancelledError")
+
+
+async def test_cleanup_cancellation_after_durable_commit_stays_completed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = _TimingRecorder()
+    stream = _CloseCancelledAgentStream()
+
+    streamed_bytes, _ = await _run_managed_timing_case(
+        stream=stream,
+        recorder=recorder,
+        monkeypatch=monkeypatch,
+    )
+
+    _assert_completed_terminal_delivery(streamed_bytes)
+    assert stream.close_calls == 1
+    _assert_one_timing(recorder, status="completed", error_type=None)
+
+
+@pytest.mark.parametrize(
+    "stream_type",
+    (_CloseFailedAgentStream, _CloseBlockedAgentStream),
+)
+async def test_close_failure_or_timeout_preserves_completed_timing(
+    stream_type: type[_CompletedAgentStream],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = _TimingRecorder()
+    stream = stream_type()
+
+    streamed_bytes, _ = await _run_managed_timing_case(
+        stream=stream,
+        recorder=recorder,
+        monkeypatch=monkeypatch,
+    )
+
+    _assert_completed_terminal_delivery(streamed_bytes)
+    assert stream.close_calls == 1
+    _assert_one_timing(recorder, status="completed", error_type=None)
+    assert not [
+        task
+        for task in asyncio.all_tasks()
+        if task is not asyncio.current_task()
+        and ("retained-chat" in task.get_name() or "managed-timing" in task.get_name())
+    ]
+
+
+@pytest.mark.parametrize(
+    "recorder_type", (_FailingTimingRecorder, _BlockedTimingRecorder)
+)
+async def test_observability_failure_or_timeout_cannot_block_settlement(
+    recorder_type: type[_TimingRecorder],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = recorder_type()
+    stream = _CompletedAgentStream()
+
+    streamed_bytes, _ = await _run_managed_timing_case(
+        stream=stream,
+        recorder=recorder,
+        monkeypatch=monkeypatch,
+    )
+
+    _assert_completed_terminal_delivery(streamed_bytes)
+    assert stream.close_calls == 1
+    assert recorder.attempts == 1
+    assert recorder.records == []
+
+
+async def test_agent_close_logging_is_content_safe(
+    response_caplog: pytest.LogCaptureFixture,
+) -> None:
+    sentinels = (
+        "prompt-secret-sentinel",
+        "provider-response-sentinel",
+        "tool-payload-sentinel",
+        "arbitrary-message-sentinel",
+    )
+
+    class _SensitiveCloseFailure:
+        async def aclose(self) -> None:
+            raise RuntimeError(" | ".join(sentinels))
+
+    await response_module._close_agent_stream_best_effort(_SensitiveCloseFailure())
+
+    assert "Agent stream close failed." in response_caplog.text
+    assert "Traceback" not in response_caplog.text
+    for sentinel in sentinels:
+        assert sentinel not in response_caplog.text
+
+
+async def test_external_cancellation_during_agent_close_is_not_suppressed() -> None:
+    close_started = asyncio.Event()
+
+    class _ExternallyCancelledClose:
+        async def aclose(self) -> None:
+            close_started.set()
+            await asyncio.Event().wait()
+
+    close_task = asyncio.create_task(
+        response_module._close_agent_stream_best_effort(_ExternallyCancelledClose())
+    )
+    await close_started.wait()
+    close_task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await close_task

@@ -367,10 +367,13 @@ async def test_chat_litellm_adapter_exhausts_exact_attempt_count_without_hidden_
         0,
     )
     request_retry_counts: list[int] = []
+    request_credentials: list[object] = []
+    credential = "retry-attempt-credential-sentinel"
 
     class FailingClient:
         async def acompletion(self, **kwargs) -> AsyncIterator[dict]:
             request_retry_counts.append(kwargs["max_retries"])
+            request_credentials.append(kwargs["api_key"])
 
             async def stream() -> AsyncIterator[dict]:
                 if False:
@@ -381,7 +384,7 @@ async def test_chat_litellm_adapter_exhausts_exact_attempt_count_without_hidden_
 
     model = ProviderRetryChatLiteLLM(
         model="openai/test-model",
-        api_key="test-key",
+        api_key=credential,
         streaming=True,
         max_retries=0,
         maximum_attempts=3,
@@ -394,6 +397,9 @@ async def test_chat_litellm_adapter_exhausts_exact_attempt_count_without_hidden_
 
     assert model.max_retries == 0
     assert request_retry_counts == [0, 0, 0]
+    if any(actual != credential for actual in request_credentials):
+        raise AssertionError("A retry attempt received an incorrect credential.")
+    assert len(request_credentials) == 3
 
 
 async def test_provider_stream_uses_exact_maximum_attempt_count(

@@ -1,0 +1,30 @@
+data: {"type":"start","messageId":"assistant-stable","messageMetadata":{"backend_message_id":"assistant-stable"}}
+
+data: {"type":"text-start","id":"text-assistant-stable"}
+
+data: {"type":"text-delta","id":"text-assistant-stable","delta":"Answer"}
+
+data: {"type":"text-end","id":"text-assistant-stable"}
+
+data: {"type":"reasoning-start","id":"reasoning-assistant-stable"}
+
+data: {"type":"reasoning-delta","id":"reasoning-assistant-stable","delta":"Checking"}
+
+data: {"type":"reasoning-end","id":"reasoning-assistant-stable"}
+
+data: {"type":"start-step"}
+
+data: {"type":"tool-input-available","toolCallId":"tool-1","toolName":"statement_search","input":{"query":"lemma"},"title":"Search statements"}
+
+data: {"type":"tool-output-available","toolCallId":"tool-1","output":{"name":"Lemma 1"}}
+
+data: {"type":"data-rag-sources","id":"sources-1","data":{"toolCallId":"tool-1","sources":[{"sourceId":"doc-1:chunk:chunk-1","sourceRef":"chunk-1","documentId":"doc-1","documentRef":"D1","documentTitle":"Notes","chunkId":"chunk-1","citationId":"doc-1:chunk:chunk-1","title":"Notes","pageIndices":[0],"markdownStartLine":10,"markdownEndLine":12,"line_regions":[{"page_index":0,"bbox_2d":[1.0,2.0,3.0,4.0]}],"pdf_regions":[{"page_index":0,"bbox_2d":[5.0,6.0,7.0,8.0]}],"snippet":"Lemma source"}]}}
+
+data: {"type":"finish-step"}
+
+data: {"type":"message-metadata","messageMetadata":{"backend_message_id":"assistant-stable"}}
+
+data: {"type":"finish","finishReason":"stop"}
+
+data: [DONE]
+

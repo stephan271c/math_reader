@@ -7,13 +7,13 @@ import {
   type ProjectRead,
 } from "@/lib/api/backend";
 import { listProjectChatThreadsForApi } from "@/lib/api/chat";
-import type { ChatThread } from "@/lib/chat/types";
+import type { ChatThreadSummary } from "@/lib/chat/types";
 import { isDocumentProcessing } from "@/lib/document-status";
 import {
   appendProjectThreadPageParam,
   initialProjectThreadPageParam,
   projectThreadPageHasContinuation,
-  renderedProjectThreadsFromPages,
+  projectThreadPageVisibleCount,
   type ProjectThreadInfiniteData,
   type ProjectThreadPageParam,
   type ProjectThreadPaginationProfile,
@@ -58,7 +58,7 @@ export function projectThreadsInfiniteQueryOptions(
   requestOptions: WorkspaceQueryRequestOptions = {},
 ) {
   return infiniteQueryOptions<
-    ChatThread[],
+    ChatThreadSummary[],
     Error,
     ProjectThreadInfiniteData,
     ReturnType<typeof queryKeys.projectThreadsInfinite>,
@@ -73,7 +73,7 @@ export function projectThreadsInfiniteQueryOptions(
         offset: pageParam.offset,
         signal,
       }),
-    getNextPageParam: (lastPage, allPages) => {
+    getNextPageParam: (lastPage, allPages, lastPageParam) => {
       if (
         !projectThreadPageHasContinuation(
           profile.pagination,
@@ -85,7 +85,11 @@ export function projectThreadsInfiniteQueryOptions(
       }
       return appendProjectThreadPageParam(
         profile.pagination,
-        renderedProjectThreadsFromPages(profile.pagination, allPages).length,
+        lastPageParam.offset +
+          projectThreadPageVisibleCount(
+            profile.pagination,
+            allPages.length - 1,
+          ),
       );
     },
   });

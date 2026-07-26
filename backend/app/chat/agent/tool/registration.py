@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import cache
 import json
+from typing import Annotated, Any
 
 from langchain.tools import ToolRuntime, tool
 from langchain_core.tools import BaseTool
+from pydantic import BaseModel, Field, StrictInt, StrictStr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.context.read_file_limits import DEFAULT_READ_FILE_LIMIT
@@ -29,6 +32,42 @@ from app.chat.agent.tool.types import (
 from app.chat.context.types import PdfChatModelCallContext
 from app.db.session import get_session_factory
 from app.statement_index.types import StatementSearchSourceArtifact
+
+
+PositiveStrictInt = Annotated[StrictInt, Field(ge=1)]
+
+
+def canonicalize_pdf_chat_tool_input(
+    *,
+    tool_name: str,
+    tool_input: dict[str, Any],
+) -> dict[str, Any]:
+    """Admit provider arguments through the model-bound tool contract."""
+
+    input_schema = _pdf_chat_tool_input_schemas().get(tool_name)
+    if input_schema is None:
+        raise ValueError(f"Unsupported PDF chat tool {tool_name!r}.")
+    unexpected_fields = sorted(set(tool_input) - set(input_schema.model_fields))
+    if unexpected_fields:
+        formatted_fields = ", ".join(unexpected_fields)
+        raise ValueError(
+            f"{tool_name} input has unexpected fields: {formatted_fields}."
+        )
+    admitted = input_schema.model_validate(tool_input)
+    return admitted.model_dump(exclude_unset=True)
+
+
+@cache
+def _pdf_chat_tool_input_schemas() -> dict[str, type[BaseModel]]:
+    """Reuse LangChain's runtime-free schemas from the registered tool contracts."""
+
+    schemas: dict[str, type[BaseModel]] = {}
+    for pdf_tool in build_pdf_chat_tools():
+        schema = pdf_tool.tool_call_schema
+        if not isinstance(schema, type) or not issubclass(schema, BaseModel):
+            raise TypeError(f"PDF chat tool {pdf_tool.name!r} has no Pydantic schema.")
+        schemas[pdf_tool.name] = schema
+    return schemas
 
 
 def build_pdf_chat_tools(
@@ -56,11 +95,11 @@ def build_pdf_chat_tools(
 
     @tool(response_format="content_and_artifact")
     async def retrieve_project_context(
-        query: str,
+        query: StrictStr,
         runtime: ToolRuntime[PdfChatModelCallContext],
         scope: RetrievalTarget | None = None,
-        document_id: str | None = None,
-        limit: int = 5,
+        document_id: StrictStr | None = None,
+        limit: PositiveStrictInt = 5,
     ) -> tuple[str, RetrievalSourceArtifact]:
         """Retrieve project chunks using scope='project', 'current_pdf', or 'document'.
 
@@ -92,9 +131,9 @@ def build_pdf_chat_tools(
 
     @tool(response_format="content_and_artifact")
     async def statement_search(
-        query: str,
+        query: StrictStr,
         runtime: ToolRuntime[PdfChatModelCallContext],
-        document_id: str | None = None,
+        document_id: StrictStr | None = None,
     ) -> tuple[str, StatementSearchSourceArtifact | None]:
         """Look up one indexed statement by theorem/lemma/proposition name.
 
@@ -127,9 +166,9 @@ def build_pdf_chat_tools(
     @tool
     async def read_file(
         runtime: ToolRuntime[PdfChatModelCallContext],
-        document_id: str | None = None,
-        offset: int = 1,
-        limit: int = DEFAULT_READ_FILE_LIMIT,
+        document_id: StrictStr | None = None,
+        offset: PositiveStrictInt = 1,
+        limit: PositiveStrictInt = DEFAULT_READ_FILE_LIMIT,
     ) -> ReadFileResult:
         """Read OCR markdown lines for a project PDF using 1-indexed pagination."""
         tool_runtime = PdfChatToolRuntime.from_langchain(

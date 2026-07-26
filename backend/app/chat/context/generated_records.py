@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from app.chat.context.events.registry import context_event_order, is_context_event
+from app.chat.context.events.registry import is_context_event
 from app.chat.context.generated_context_event_types import ContextEvent
 from app.chat.context.generated_snapshots import (
     GeneratedContextSnapshot,
@@ -65,16 +65,6 @@ def required_generated_context_record_from_message(
     if record is None:
         raise _invariant_error(message, "expected generated context row")
     return record
-
-
-def generated_context_record_order_key(
-    record: GeneratedContextRecord,
-    *,
-    message_id: object,
-) -> tuple[int, str]:
-    """Order same-turn context rows by event policy, then row id for stability."""
-
-    return (context_event_order(record.event), str(message_id))
 
 
 def _message_metadata(message: ChatMessage) -> Mapping[str, object]:

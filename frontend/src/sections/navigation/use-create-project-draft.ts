@@ -1,8 +1,8 @@
 "use client";
 
 import {
-  type FormEvent,
   type KeyboardEvent,
+  type SubmitEvent,
   useEffect,
   useMemo,
   useRef,
@@ -55,7 +55,9 @@ export function useCreateProjectDraft({
     setDraft((current) => (current?.scope === scope ? null : current));
   };
 
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (
+    event: Pick<SubmitEvent<HTMLFormElement>, "preventDefault">,
+  ) => {
     event.preventDefault();
     const projectName = normalizeProjectNameDraft(visibleDraft?.name ?? "");
     if (!projectName || createPending) return;

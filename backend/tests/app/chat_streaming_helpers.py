@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
-from contextlib import aclosing, suppress
+from collections import defaultdict
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from contextlib import suppress
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -11,14 +12,22 @@ from fastapi import Request
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.pdf_chat import create_pdf_chat_agent
 from app.chat.agent.input_types import PdfTurnAgentInput
-from app.chat.routes import observe_chat_thread_events
-from app.chat.runs.regeneration import IneligibleRegeneration
+from app.chat.routes import stream_chat_response
+from app.chat.runs.retained import RetainedChatRunAdmission
+from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
+from app.chat.schemas import ChatStreamRequest
+from app.chat.streaming.protocol import StreamChunk
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
+from app.db.session import get_session_factory
+from app.observability.models import ObservabilityEvent
+from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 
 
 _EMPTY_SUCCESS_CHUNK_TYPES = ("start", "message-metadata", "finish", "[DONE]")
@@ -113,25 +122,55 @@ async def _create_chat_thread(
     return response.json()
 
 
-async def _wait_for_run(app, thread_id: str) -> None:
-    async def ineligible():
-        return IneligibleRegeneration()
+def _submit_body(
+    thread_id: str,
+    text: str,
+    *,
+    message_id=None,
+    **extra,
+) -> dict[str, object]:
+    return {
+        "id": thread_id,
+        "trigger": "submit-message",
+        "message": {
+            "id": str(message_id or uuid4()),
+            "role": "user",
+            "parts": [{"type": "text", "text": text}],
+        },
+        "selections": [],
+        "workspaceState": {
+            "openDocumentIds": [],
+            "activeDocumentId": None,
+            "pageByDocumentId": {},
+        },
+        **extra,
+    }
 
-    subscription = await app.state.thread_run_coordinator.subscribe(
-        UUID(thread_id), ineligible
-    )
-    async with aclosing(subscription.events()) as events:
-        async with asyncio.timeout(3):
-            initial = await anext(events)
-            if initial.activity == "idle":
-                return
 
-            active_run_id = initial.active_run_id
-            if active_run_id is None:
-                raise AssertionError("running status is missing an active run id")
-            async for event in events:
-                if event.type == "thread.run.idle" and event.run_id == active_run_id:
-                    return
+async def _new_thread(client, name: str) -> dict:
+    project = (await client.post("/api/v1/projects", json={"name": name})).json()
+    return await _create_chat_thread(client, project["id"])
+
+
+async def _messages(client, thread_id: str) -> list[dict]:
+    response = await client.get(f"/api/v1/chat/threads/{thread_id}/messages")
+    assert response.status_code == 200
+    return response.json()
+
+
+async def _chat_stream_timing_events(
+    session_factory: async_sessionmaker[AsyncSession],
+    thread_id: UUID,
+) -> list[ObservabilityEvent]:
+    async with session_factory() as session:
+        return list(
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.event_type == "chat.stream",
+                    ObservabilityEvent.thread_id == thread_id,
+                )
+            )
+        )
 
 
 async def _cancel_unsettled_task(task: asyncio.Task[Any] | None) -> None:
@@ -149,74 +188,72 @@ async def _cancel_unsettled_task(task: asyncio.Task[Any] | None) -> None:
         raise AssertionError("cancelled task did not settle within 1 second")
 
 
-def _sse_record(chunk: str) -> tuple[str, dict[str, Any]]:
-    fields = dict(line.split(": ", 1) for line in chunk.strip().splitlines())
-    return fields["event"], json.loads(fields["data"])
-
-
-async def _open_thread_event_stream(app, thread_id: UUID):
+async def _direct_stream_response(app, body: dict[str, object]):
     request = Request({"type": "http", "app": app, "headers": []})
-    response = await observe_chat_thread_events(thread_id, request)
-    return response, response.body_iterator
-
-
-async def _read_initial_thread_status(app, thread_id: UUID) -> dict[str, Any]:
-    _response, events = await _open_thread_event_stream(app, thread_id)
-    try:
-        event_type, status = _sse_record(await anext(events))
-        assert event_type == "thread.run.status"
-        return status
-    finally:
-        await events.aclose()
-
-
-async def _seed_failed_run_with_event_stream(client, app, thread_id: UUID):
-    response, events = await _open_thread_event_stream(app, thread_id)
-    original_agent = app.state.pdf_chat_agent
-    app.state.pdf_chat_agent = _FailingAgent()
-    try:
-        event_type, initial = _sse_record(await anext(events))
-        assert event_type == "thread.run.status"
-        assert initial["activity"] == "idle"
-        assert initial.get("activeRunId") is None
-        assert initial.get("error") is None
-
-        admitted = await client.post(
-            f"/api/v1/chat/threads/{thread_id}/runs",
-            json={
-                "message": "Retain a distinctive failure",
-                "message_id": str(uuid4()),
-                "selections": [],
-                "workspaceState": {
-                    "openDocumentIds": [],
-                    "activeDocumentId": None,
-                    "pageByDocumentId": {},
-                },
-            },
+    request.state.request_id = f"req-{body['id']}"
+    async with get_session_factory()() as session:
+        return await stream_chat_response(
+            thread_id=UUID(str(body["id"])),
+            payload=ChatStreamRequest.model_validate(body),
+            request=request,
+            session=session,
         )
-        assert admitted.status_code == 202, admitted.text
 
-        failure = None
-        while True:
-            event_type, event = _sse_record(
-                await asyncio.wait_for(anext(events), timeout=1)
-            )
-            if event_type == "thread.run.failed":
-                failure = event
-            if event_type == "thread.run.idle":
-                assert event.get("error") is not None
-                break
-        assert failure is not None
-        assert failure.get("error") is not None
-    except BaseException:
-        await events.aclose()
-        raise
-    finally:
-        app.state.pdf_chat_agent = original_agent
-    return response, events
+
+def _direct_request(app, *, request_id: str = "req-lifecycle") -> Request:
+    request = Request({"type": "http", "app": app, "headers": []})
+    request.state.request_id = request_id
+    return request
+
+
+async def _never_receive():
+    await asyncio.Event().wait()
+
+
+async def _discard_send(_message) -> None:
+    return None
+
+
+async def _start_test_retained_run(
+    app,
+    *,
+    project_id: UUID,
+    thread_id: UUID,
+    stream_factory: Callable[[PreparedChatRun], AsyncGenerator[StreamChunk, None]],
+) -> RetainedChatRunAdmission:
+    """Install a controlled producer in the real app lifecycle manager."""
+
+    prepared = PreparedChatRun(
+        thread_id=thread_id,
+        human_message_id=uuid4(),
+        turn_id=uuid4(),
+        agent_input={"messages": []},
+        context=_prepared_pdf_chat_context(project_id=project_id),
+        canonical_base=CanonicalRunBase.initial(),
+    )
+
+    async def prepare(_session) -> PreparedChatRun:
+        return prepared
+
+    def managed_stream(
+        run: PreparedChatRun,
+        _execution: object,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        return stream_factory(run)
+
+    return await app.state.retained_chat_run_manager.start(
+        thread_id=thread_id,
+        project_id=project_id,
+        request_id=f"controlled-{thread_id}",
+        prepare=prepare,
+        stream_factory=managed_stream,
+    )
 
 
 class _FailingAgent:
+    def __init__(self, message: str = "bad llm configuration") -> None:
+        self._message = message
+
     async def astream(
         self,
         agent_input: PdfTurnAgentInput,
@@ -227,7 +264,7 @@ class _FailingAgent:
         version: str,
     ) -> AsyncIterator[dict]:
         del agent_input, config, context, stream_mode, version
-        raise RuntimeError("bad llm configuration")
+        raise RuntimeError(self._message)
         yield {}
 
 
@@ -332,3 +369,62 @@ class _CountingStreamingChatModel(_StreamingChatModel):
         if run_manager is not None:
             await run_manager.on_llm_new_token(answer, chunk=generation_chunk)
         yield generation_chunk
+
+
+class _GatedStreamingChatModel(_StreamingChatModel):
+    def __init__(self) -> None:
+        super().__init__(["partial"])
+        self._started: defaultdict[tuple[str, int], asyncio.Event] = defaultdict(
+            asyncio.Event
+        )
+        self._closed: defaultdict[tuple[str, int], asyncio.Event] = defaultdict(
+            asyncio.Event
+        )
+        self._release: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
+        self._calls: defaultdict[str, int] = defaultdict(int)
+
+    @staticmethod
+    def _latest_human_text(messages: list[BaseMessage]) -> str:
+        for message in reversed(messages):
+            if getattr(message, "type", None) == "human":
+                return str(message.content)
+        raise AssertionError("test model expected a human message")
+
+    @property
+    def started(self) -> defaultdict[tuple[str, int], asyncio.Event]:
+        return self._started
+
+    @property
+    def closed(self) -> defaultdict[tuple[str, int], asyncio.Event]:
+        return self._closed
+
+    @property
+    def release(self) -> defaultdict[str, asyncio.Event]:
+        return self._release
+
+    @property
+    def calls(self) -> defaultdict[str, int]:
+        return self._calls
+
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        del stop, kwargs
+        prompt = self._latest_human_text(messages)
+        self._calls[prompt] += 1
+        call_number = self._calls[prompt]
+        self._started[(prompt, call_number)].set()
+        try:
+            text = self._chunks[0]
+            chunk = AIMessageChunk(content=text)
+            generation_chunk = ChatGenerationChunk(message=chunk)
+            if run_manager is not None:
+                await run_manager.on_llm_new_token(text, chunk=generation_chunk)
+            yield generation_chunk
+            await self._release[prompt].wait()
+        finally:
+            self._closed[(prompt, call_number)].set()

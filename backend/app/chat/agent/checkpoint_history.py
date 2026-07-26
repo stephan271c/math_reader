@@ -124,7 +124,37 @@ class PdfChatCheckpointHistory:
     ) -> CanonicalCheckpointRef:
         """Read and validate the checkpoint selected by a canonical SQL assistant."""
 
-        ref = _canonical_ref_from_assistant(assistant_message, thread_id=thread_id)
+        ref, _checkpoint = await self._load_canonical_head(
+            thread_id=thread_id,
+            assistant_message=assistant_message,
+        )
+        return ref
+
+    def canonical_ref_from_assistant(
+        self,
+        *,
+        thread_id: UUID,
+        assistant_message: ChatMessage,
+    ) -> CanonicalCheckpointRef:
+        """Read the canonical checkpoint identity already validated at SQL write time."""
+
+        return _canonical_ref_from_assistant(
+            assistant_message,
+            thread_id=thread_id,
+        )
+
+    async def _load_canonical_head(
+        self,
+        *,
+        thread_id: UUID,
+        assistant_message: ChatMessage,
+    ) -> tuple[CanonicalCheckpointRef, CheckpointTuple]:
+        """Load the validated canonical head for consumers that need its payload."""
+
+        ref = self.canonical_ref_from_assistant(
+            thread_id=thread_id,
+            assistant_message=assistant_message,
+        )
         checkpoint = await self.checkpointer.aget_tuple(
             pdf_chat_agent_config(str(thread_id), checkpoint_id=ref.checkpoint_id)
         )
@@ -137,7 +167,7 @@ class PdfChatCheckpointHistory:
             ref=ref,
             checkpoint=checkpoint,
         )
-        return ref
+        return ref, checkpoint
 
     async def checkpoint_before_turn(
         self,
@@ -148,40 +178,68 @@ class PdfChatCheckpointHistory:
     ) -> CanonicalCheckpointRef | None:
         """Walk one SQL-selected branch to the checkpoint before ``turn_id``."""
 
-        ref = await self.resolve_canonical_head(
+        ref, target = await self._load_canonical_head(
             thread_id=thread_id,
             assistant_message=canonical_assistant,
         )
-        target = await self.checkpointer.aget_tuple(
-            pdf_chat_agent_config(str(thread_id), checkpoint_id=ref.checkpoint_id)
-        )
-        if target is None:  # Kept explicit for checkpointers with nonrepeatable reads.
+        if ref.turn_id != turn_id:
             raise CanonicalCheckpointError(
-                f"Canonical checkpoint {ref.checkpoint_id} disappeared."
+                f"Turn {turn_id} is not the canonical checkpoint head."
             )
-        ancestry = await self._checkpoint_ancestry(thread_id=thread_id, target=target)
-        first_turn_index = next(
-            (
-                index
-                for index, checkpoint in enumerate(ancestry)
-                if _checkpoint_turn_id(checkpoint) == str(turn_id)
-            ),
-            None,
-        )
-        if first_turn_index is None:
-            raise CanonicalCheckpointError(
-                f"Turn {turn_id} is not in canonical checkpoint ancestry."
-            )
-        if first_turn_index == 0:
-            return None
-        predecessor = ancestry[first_turn_index - 1]
-        predecessor_ref = _canonical_ref_from_checkpoint(predecessor)
-        self._validate_checkpoint_tuple(
+        return await self._checkpoint_before_turn(
             thread_id=thread_id,
-            ref=predecessor_ref,
-            checkpoint=predecessor,
+            turn_id=turn_id,
+            target=target,
         )
-        return predecessor_ref
+
+    async def _checkpoint_before_turn(
+        self,
+        *,
+        thread_id: UUID,
+        turn_id: UUID,
+        target: CheckpointTuple,
+    ) -> CanonicalCheckpointRef | None:
+        """Walk only the contiguous checkpoint suffix owned by ``turn_id``."""
+
+        current = target
+        seen_checkpoint_ids = {_required_checkpoint_id(target)}
+        while (
+            parent_checkpoint_id := _parent_checkpoint_id(
+                current,
+                thread_id=thread_id,
+            )
+        ) is not None:
+            if parent_checkpoint_id == PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID:
+                return None
+            if parent_checkpoint_id in seen_checkpoint_ids:
+                raise CanonicalCheckpointError(
+                    "Canonical checkpoint ancestry contains a cycle."
+                )
+            parent = await self.checkpointer.aget_tuple(
+                pdf_chat_agent_config(
+                    str(thread_id),
+                    checkpoint_id=parent_checkpoint_id,
+                )
+            )
+            if parent is None:
+                raise CanonicalCheckpointError(
+                    f"Missing parent checkpoint {parent_checkpoint_id} for thread {thread_id}."
+                )
+            _validate_checkpoint_scope(
+                parent,
+                thread_id=thread_id,
+                expected_checkpoint_id=parent_checkpoint_id,
+            )
+            parent_ref = _canonical_ref_from_checkpoint(parent)
+            if parent_ref.turn_id != turn_id:
+                if not _checkpoint_ends_with_ai_message(parent):
+                    raise CanonicalCheckpointError(
+                        "Canonical checkpoint does not end with an assistant message."
+                    )
+                return parent_ref
+            seen_checkpoint_ids.add(parent_checkpoint_id)
+            current = parent
+        return None
 
     def _validate_checkpoint_tuple(
         self,

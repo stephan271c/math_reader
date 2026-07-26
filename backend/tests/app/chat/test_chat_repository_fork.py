@@ -10,9 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.context.generated_snapshots import (
-    ActiveSelectionsContextSnapshot,
     MentionedStatementsContextSnapshot,
     ProjectDocumentsContextSnapshot,
+    hydrate_generated_context_snapshot,
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
@@ -50,6 +50,10 @@ _SOURCE_CONTEXT_BASELINE = {
 _SOURCE_THREAD_METADATA = {
     "durable_marker": {"value": "source"},
     "context_baseline": _SOURCE_CONTEXT_BASELINE,
+    "project_document_snapshot_ledger": {
+        "schema_version": 1,
+        "snapshots": deepcopy(_SOURCE_CONTEXT_BASELINE["projectDocumentSnapshots"]),
+    },
 }
 
 
@@ -379,6 +383,11 @@ async def test_fork_clones_dependency_safe_prefix_and_rebinds_ownership(
             PdfChatContextBaseline.from_metadata(copied_baseline_metadata).to_metadata()
             == _SOURCE_CONTEXT_BASELINE
         )
+        assert "durable_marker" not in clone.thread.metadata_json
+        assert clone.thread.metadata_json["project_document_snapshot_ledger"] == {
+            "schema_version": 1,
+            "snapshots": deepcopy(_SOURCE_CONTEXT_BASELINE["projectDocumentSnapshots"]),
+        }
         assert set(clone.message_id_map) == {
             graph.prefix_context_id,
             graph.first_human_id,
@@ -434,10 +443,6 @@ async def test_fork_clones_dependency_safe_prefix_and_rebinds_ownership(
                 context_human_message_id=None,
             ),
         )
-        assert tuple(
-            UUID(str(message.id)) for message in clone.canonical_assistants
-        ) == (clone.message_id_map[graph.fork_target_id],)
-
         fork_anchors = await _anchors_for_thread(session, fork_thread_id)
         assert len(fork_anchors) == 1
         copied_anchor = _anchor_fact(fork_anchors[0])
@@ -518,6 +523,7 @@ async def test_fork_preserves_project_document_snapshot_status_and_content(
         )
         source_thread = await repository.get_thread_basic(thread_id)
         assert source_thread is not None
+        source_thread.metadata_json = deepcopy(_SOURCE_THREAD_METADATA)
 
         clone = await repository.fork_thread_at_message(
             source_thread=source_thread,
@@ -527,9 +533,10 @@ async def test_fork_preserves_project_document_snapshot_status_and_content(
             page_by_document_id={},
         )
         forked_human_id = clone.message_id_map[human_id]
-        records = await repository.list_generated_context_records_for_human(
+        records = await repository.list_project_document_context_for_human_turn(
             thread_id=clone.thread.id,
             human_message_id=forked_human_id,
+            turn_id=turn_id,
         )
         forked_rows = await repository.list_messages(clone.thread.id)
 
@@ -602,6 +609,7 @@ async def test_fork_preserves_mentioned_statement_snapshot_and_content(
         )
         source_thread = await repository.get_thread_basic(thread_id)
         assert source_thread is not None
+        source_thread.metadata_json = deepcopy(_SOURCE_THREAD_METADATA)
 
         clone = await repository.fork_thread_at_message(
             source_thread=source_thread,
@@ -610,28 +618,28 @@ async def test_fork_preserves_mentioned_statement_snapshot_and_content(
             active_document_id=document_id,
             page_by_document_id={},
         )
-        forked_human_id = clone.message_id_map[human_id]
-        records = await repository.list_generated_context_records_for_human(
-            thread_id=clone.thread.id,
-            human_message_id=forked_human_id,
-        )
         forked_rows = await repository.list_messages(clone.thread.id)
 
-    [record] = records
-    assert isinstance(record.snapshot, MentionedStatementsContextSnapshot)
-    assert record.snapshot.document_id == str(document_id)
-    assert record.snapshot.document_title == "Historical fork title.pdf"
-    [statement] = record.snapshot.mentioned_statements
+    copied_context = next(
+        message
+        for message in forked_rows
+        if message.context_event == "mentioned_statements"
+    )
+    snapshot = hydrate_generated_context_snapshot(
+        "mentioned_statements",
+        copied_context.metadata_json,
+    )
+    assert isinstance(snapshot, MentionedStatementsContextSnapshot)
+    assert copied_context.context_human_message_id == clone.message_id_map[human_id]
+    assert snapshot.document_id == str(document_id)
+    assert snapshot.document_title == "Historical fork title.pdf"
+    [statement] = snapshot.mentioned_statements
     assert statement.name == "Historical Theorem 7"
     assert statement.reference_names == ("Lemma 6",)
     assert statement.used_by_names == ("Corollary 8",)
-    assert 'document_title="Historical fork title.pdf"' in record.snapshot.render()
-    assert "- Historical Theorem 7" in record.snapshot.render()
-    assert [
-        message.content
-        for message in forked_rows
-        if message.context_event == "mentioned_statements"
-    ] == [stored_content]
+    assert 'document_title="Historical fork title.pdf"' in snapshot.render()
+    assert "- Historical Theorem 7" in snapshot.render()
+    assert copied_context.content == stored_content
 
 
 async def test_fork_commit_leaves_durable_source_graph_unchanged(
@@ -786,14 +794,6 @@ async def test_fork_copies_every_submitted_selection_index_and_payload(
         assert copied_context[0].metadata_json == {"selections": selections}
         assert copied_context[0].context_human_message_id == copied_human.id
         assert copied_human.metadata_json == {"selections": selections}
-        copied_records = await repository.list_generated_context_records_for_human(
-            thread_id=fork_thread_id,
-            human_message_id=copied_human.id,
-        )
-        assert len(copied_records) == 1
-        copied_snapshot = copied_records[0].snapshot
-        assert isinstance(copied_snapshot, ActiveSelectionsContextSnapshot)
-        assert copied_snapshot == plural_context.snapshot
         assert copied_context[0].content == plural_context.content
 
         copied_submitted = sorted(
