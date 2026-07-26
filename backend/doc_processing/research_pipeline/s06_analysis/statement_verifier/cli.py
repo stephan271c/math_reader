@@ -9,6 +9,12 @@ from project_paths import DATA_ROOT
 from .engine import verify_paper
 from .io import find_all_statements_files, find_statements_file
 from .types import ParseabilityError, ThresholdConfig
+from .v2 import (
+    EVIDENCE_V2_POLICY_ID,
+    LEGACY_POLICY_ID,
+    policy_profile_by_id,
+    recall_policy_profiles,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -31,17 +37,42 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         help="Specific model subdirectory in llm_output to verify (e.g., GLM-5).",
     )
-    parser.add_argument("--report-name", default="verification_report.json")
-    parser.add_argument("--lookahead", type=int, default=120)
+    parser.add_argument(
+        "--policy",
+        choices=[LEGACY_POLICY_ID, EVIDENCE_V2_POLICY_ID],
+        default=LEGACY_POLICY_ID,
+        help=(
+            "Verifier policy. Defaults to frozen legacy-2026; evidence-v2 writes "
+            "distinct versioned JSON and Markdown reports and never replaces the "
+            "legacy report."
+        ),
+    )
+    parser.add_argument(
+        "--report-name",
+        default=None,
+        help=(
+            "Output filename. Defaults to verification_report.json for legacy-2026 "
+            "and verification_report.evidence-v2.json for evidence-v2."
+        ),
+    )
+    parser.add_argument(
+        "--v2-profile",
+        choices=[profile.profile_id for profile in recall_policy_profiles()],
+        default=EVIDENCE_V2_POLICY_ID,
+        help="Complete named evidence-V2 settings/admission profile.",
+    )
+    parser.add_argument("--lookahead", type=int, default=120, help="Legacy-only.")
     parser.add_argument(
         "--in-window-selection",
         choices=["earliest_acceptable", "best_composite"],
         default="earliest_acceptable",
+        help="Legacy-only.",
     )
     parser.add_argument(
         "--strictness",
         choices=["balanced", "strict", "lenient"],
         default="balanced",
+        help="Legacy-only.",
     )
     parser.add_argument(
         "--accept-covered", action=argparse.BooleanOptionalAction, default=None
@@ -93,6 +124,30 @@ def collect_paper_ids(
 def main() -> int:
     args = build_parser().parse_args()
 
+    legacy_only_overrides = {
+        "lookahead": args.lookahead != 120,
+        "in_window_selection": args.in_window_selection != "earliest_acceptable",
+        "strictness": args.strictness != "balanced",
+        "accept_covered": args.accept_covered is not None,
+        "min_composite": args.min_composite is not None,
+        "min_token_set": args.min_token_set is not None,
+        "min_partial": args.min_partial is not None,
+        "min_len_ratio": args.min_len_ratio is not None,
+    }
+    if args.policy == EVIDENCE_V2_POLICY_ID:
+        invalid = sorted(
+            name for name, changed in legacy_only_overrides.items() if changed
+        )
+        if invalid:
+            print(
+                "Error: legacy-only option(s) cannot tune evidence-v2: "
+                + ", ".join(invalid)
+            )
+            return 2
+    elif args.v2_profile != EVIDENCE_V2_POLICY_ID:
+        print("Error: --v2-profile requires --policy evidence-v2")
+        return 2
+
     for directory, label in (
         (args.data_dir, "data"),
         (args.processed_dir, "processed"),
@@ -126,6 +181,12 @@ def main() -> int:
         "model": args.model,
         "reference_analysis": args.reference_analysis,
         "resolved_report_name": args.resolved_report_name,
+        "policy": args.policy,
+        "v2_profile": (
+            policy_profile_by_id(args.v2_profile)
+            if args.policy == EVIDENCE_V2_POLICY_ID
+            else None
+        ),
     }
 
     papers, selection_error = collect_paper_ids(args)

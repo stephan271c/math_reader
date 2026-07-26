@@ -29,6 +29,8 @@ def test_run_verify_gold_set_module_help() -> None:
 
     assert result.returncode == 0, result.stderr
     assert "--processed-dir" in result.stdout
+    assert "--policy {legacy-2026,evidence-v2}" in result.stdout
+    assert "Defaults to frozen legacy-2026" in result.stdout
 
 
 def test_run_verify_gold_set_script_prefers_current_checkout(tmp_path: Path) -> None:

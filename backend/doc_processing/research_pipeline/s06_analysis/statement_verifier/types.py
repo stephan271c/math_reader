@@ -6,19 +6,11 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Literal
 
+from doc_processing.latex_utils.statements.types import (
+    TYPE_ALIASES as STATEMENT_TYPE_ALIASES,
+)
 from doc_processing.matching.types import MatchScores
 from doc_processing.references.signatures import ReferenceSignature
-
-TYPE_ALIASES: dict[str, str] = {
-    "thm": "theorem",
-    "lem": "lemma",
-    "prop": "proposition",
-    "cor": "corollary",
-    "def": "definition",
-    "defn": "definition",
-    "ex": "example",
-    "rem": "remark",
-}
 
 STRICTNESS_PRESETS: dict[str, dict[str, float]] = {
     "balanced": {
@@ -52,6 +44,7 @@ STRICTNESS_PRESETS: dict[str, dict[str, float]] = {
 
 SelectionMode = Literal["earliest_acceptable", "best_composite"]
 ScanMode = Literal["earliest", "best"]
+VerifierPolicyId = Literal["legacy-2026", "evidence-v2"]
 MatchResultType = Literal[
     "matched", "covered", "missing", "truncated_like", "type_mismatch"
 ]
@@ -60,11 +53,29 @@ ReferenceAnalysisStatus = Literal["ok", "unavailable"]
 ReferenceSignatureCategory = Literal[
     "target_statement", "target_equation", "raw_presence"
 ]
+TypeAgreementAxis = Literal["exact", "alias_equivalent", "mismatch", "unavailable"]
 
 
 def canonicalize_type(raw: Any) -> str:
     value = str(raw or "").strip().lower()
-    return TYPE_ALIASES.get(value, value)
+    return STATEMENT_TYPE_ALIASES.get(value, value)
+
+
+def classify_statement_type_agreement(
+    source_raw: Any,
+    candidate_raw: Any,
+) -> TypeAgreementAxis:
+    """Classify raw type agreement through the shared statement vocabulary."""
+
+    source = str(source_raw or "").strip().lower()
+    candidate = str(candidate_raw or "").strip().lower()
+    if not source or not candidate:
+        return "unavailable"
+    if source == candidate:
+        return "exact"
+    if canonicalize_type(source) == canonicalize_type(candidate):
+        return "alias_equivalent"
+    return "mismatch"
 
 
 def tokenize_norm(text: str) -> frozenset[str]:
@@ -138,6 +149,7 @@ class GoldStatement:
     norm_len: int
     label: str | None
     line_number: int | None
+    raw_statement_type: str = ""
     references: tuple[dict[str, Any], ...] = field(default_factory=tuple)
 
 
@@ -160,6 +172,7 @@ class Candidate:
     part_file: str
     part_number: int
     index_in_part: int
+    raw_statement_type: str = ""
 
 
 @dataclass(frozen=True, slots=True)

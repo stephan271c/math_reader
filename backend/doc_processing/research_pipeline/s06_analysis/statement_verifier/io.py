@@ -134,6 +134,7 @@ def load_gold_paper(path: Path) -> GoldPaper:
         statement_type, norm, tokens, norm_len = _normalized_statement_fields(
             raw, item.get("type", "")
         )
+        raw_statement_type = str(item.get("type", "") or "")
         references = _load_optional_mapping_list(
             item,
             "references",
@@ -150,6 +151,7 @@ def load_gold_paper(path: Path) -> GoldPaper:
                 norm_len=norm_len,
                 label=item.get("label"),
                 line_number=item.get("line_number"),
+                raw_statement_type=raw_statement_type,
                 references=references,
             )
         )
@@ -247,6 +249,7 @@ def load_candidates(
                         part_file=json_path.name,
                         part_number=part_number,
                         index_in_part=idx,
+                        raw_statement_type=statement_type,
                     )
                 )
 
@@ -277,6 +280,7 @@ def candidates_to_gold_statements(candidates: list[Candidate]) -> list[GoldState
             norm_len=c.norm_len,
             label=None,
             line_number=None,
+            raw_statement_type=c.raw_statement_type,
         )
         for i, c in enumerate(candidates)
     ]

@@ -1,0 +1,91 @@
+{
+  "config": {
+    "accept_covered": false,
+    "coverage_thresholds": {
+      "min_composite": 84.0,
+      "min_len_ratio": 0.6,
+      "min_token_recall": 0.82,
+      "min_token_set": 88.0
+    },
+    "in_window_selection": "earliest_acceptable",
+    "include_diagnostics": true,
+    "lookahead": 120,
+    "reference_analysis": false,
+    "reorder_recovery": false,
+    "resolved_report_name": "resolved_statements.json",
+    "strictness": "balanced",
+    "strictness_thresholds": {
+      "min_composite": 78.0,
+      "min_len_ratio": 0.6,
+      "min_partial": 86.0,
+      "min_token_set": 72.0
+    }
+  },
+  "matches": [
+    {
+      "best_cross_type_candidate": null,
+      "best_same_type_candidate": {
+        "excerpt": "Every compact alpha space has a unique finite beta cover.",
+        "global_index": 0,
+        "index_in_part": 0,
+        "metrics": {
+          "composite": 100.0,
+          "len_ratio": 1.0,
+          "partial_ratio": 100.0,
+          "token_precision": 1.0,
+          "token_ratio": 100.0,
+          "token_recall": 1.0,
+          "token_set_ratio": 100.0
+        },
+        "part_file": "9999.1387_part_001.json",
+        "part_number": 1,
+        "type": "theorem"
+      },
+      "coverage_metrics": {
+        "accepted_by": "strict",
+        "token_precision": 1.0,
+        "token_recall": 1.0
+      },
+      "gold_excerpt": "Every compact alpha space has a unique finite beta cover.",
+      "gold_index": 1,
+      "gold_label": null,
+      "gold_line_number": 7,
+      "gold_type": "theorem",
+      "match_quality": "exact",
+      "reason": "matched_same_type",
+      "recovered_out_of_window": false,
+      "reference_comparison": null,
+      "result": "matched"
+    }
+  ],
+  "paper_id": "9999.1387",
+  "parse_errors": [],
+  "parse_warnings": [],
+  "reference_analysis": {
+    "by_kind": {},
+    "by_result_bucket": {},
+    "enabled": false,
+    "reason": "disabled",
+    "status": "unavailable",
+    "summary": null
+  },
+  "report_path": "<REPORT_PATH>",
+  "status": "pass",
+  "status_coverage": "pass",
+  "status_strict": "pass",
+  "summary": {
+    "gold_total": 1,
+    "matched_covered": 0,
+    "matched_exact": 1,
+    "matched_full": 1,
+    "matched_total": 1,
+    "missing": 0,
+    "output_files": 1,
+    "output_total": 1,
+    "parse_errors": 0,
+    "skipped_candidates": 0,
+    "truncated_like": 0,
+    "type_mismatch_only": 0,
+    "unmatched_total": 0
+  }
+}
