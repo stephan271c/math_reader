@@ -1,0 +1,423 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from doc_processing.extraction.statement_location import (
+    CanonicalStatementLocation,
+    SHORT_MISMATCH_UNBOUNDED_ANOMALY,
+    LocatedSpan,
+    StatementLocationRequest,
+    apply_statement_highlight_safety_guard,
+    content_validation_payload,
+    locate_statement_spans_joint,
+    statement_location_audit_payload,
+    statement_location_is_canonical,
+)
+from doc_processing.text_spans import TextSpan
+from doc_processing.matching.evidence import collect_token_evidence
+from doc_processing.statement_location_contracts import StatementLocationMethod
+from doc_processing.statement_span_validation import (
+    classify_statement_span_offsets,
+    classify_statement_span_text,
+)
+
+
+def _locate(markdown: str, *statements: str):
+    return locate_statement_spans_joint(
+        [StatementLocationRequest(statement, None) for statement in statements],
+        document_markdown=markdown,
+    )
+
+
+def test_located_span_derives_prefix_state_and_rejects_contradictions() -> None:
+    bounded = LocatedSpan(
+        source_span=None,
+        document_span=(2, 8),
+        location_method="bounded_one_sided",
+        start_evidence="prefix_anchor",
+        end_evidence="part_boundary",
+    )
+
+    assert bounded.is_prefix_fallback
+    with pytest.raises(ValueError, match="unlocated result"):
+        LocatedSpan(source_span=None, document_span=(2, 8))
+    with pytest.raises(ValueError, match="requires a document span"):
+        LocatedSpan(
+            source_span=None,
+            document_span=None,
+            location_method="exact_raw",
+            start_evidence="raw_exact",
+            end_evidence="raw_exact",
+        )
+
+
+@pytest.mark.parametrize(
+    "method",
+    ["exact_raw", "exact_normalized", "aligned_two_sided"],
+)
+def test_canonical_statement_location_admits_only_validated_canonical_methods(
+    method: StatementLocationMethod,
+) -> None:
+    validation = classify_statement_span_text(
+        ocr_slice="alpha beta",
+        statement_text="alpha beta",
+    )
+    located = LocatedSpan(
+        source_span=(2, 12),
+        document_span=(4, 14),
+        location_method=method,
+        start_evidence="raw_exact",
+        end_evidence="raw_exact",
+    )
+
+    admitted = CanonicalStatementLocation.admit(located, validation)
+
+    assert admitted is not None
+    assert admitted.span == TextSpan(4, 14)
+    assert admitted.source_span == TextSpan(2, 12)
+    assert admitted.location is located
+    assert admitted.validation is validation
+
+
+@pytest.mark.parametrize("method", ["bounded_one_sided", "weak_interval"])
+def test_canonical_statement_location_rejects_best_effort_methods(
+    method: StatementLocationMethod,
+) -> None:
+    validation = classify_statement_span_text(
+        ocr_slice="alpha beta",
+        statement_text="alpha beta",
+    )
+    located = LocatedSpan(
+        source_span=None,
+        document_span=(0, 10),
+        location_method=method,
+        start_evidence="prefix_anchor",
+        end_evidence="part_boundary",
+    )
+
+    assert CanonicalStatementLocation.admit(located, validation) is None
+    with pytest.raises(ValueError, match="accepted canonical span"):
+        CanonicalStatementLocation(located, validation)
+
+
+def test_canonical_statement_location_rejects_unlocated_or_rejected_content() -> None:
+    accepted = classify_statement_span_text(
+        ocr_slice="alpha beta",
+        statement_text="alpha beta",
+    )
+    rejected = classify_statement_span_text(
+        ocr_slice="omega delta",
+        statement_text="alpha beta",
+    )
+    unlocated = LocatedSpan(source_span=None, document_span=None)
+    located = LocatedSpan(
+        source_span=None,
+        document_span=(0, 10),
+        location_method="exact_raw",
+        start_evidence="raw_exact",
+        end_evidence="raw_exact",
+    )
+
+    assert CanonicalStatementLocation.admit(unlocated, accepted) is None
+    assert CanonicalStatementLocation.admit(located, rejected) is None
+    with pytest.raises(ValueError, match="accepted canonical span"):
+        CanonicalStatementLocation(located, rejected)
+
+
+def test_joint_location_assigns_repeated_occurrences_in_source_order() -> None:
+    statement = "Lemma. Every compact metric space is complete."
+    markdown = f"{statement}\n\nInterlude.\n\n{statement}"
+
+    located = _locate(markdown, statement, statement)
+
+    assert [item.document_span for item in located] == [
+        (0, len(statement)),
+        (markdown.rindex(statement), len(markdown)),
+    ]
+    assert located[0].tie_count == 2
+    assert located[1].tie_count == 2
+
+
+def test_joint_location_assigns_repeated_prefix_openings_to_distinct_paragraphs() -> (
+    None
+):
+    opening = "Lemma. shared alpha beta gamma delta"
+    first = f"{opening} first source-only ending."
+    second = f"{opening} second source-only ending."
+    llm_text = f"{opening} hallucinated conclusion absent."
+    markdown = f"{first}\n\n{second}"
+
+    located = _locate(markdown, llm_text, llm_text)
+
+    assert [item.document_span for item in located] == [
+        (0, len(first)),
+        (len(first) + 2, len(markdown)),
+    ]
+    assert all(item.location_method == "bounded_one_sided" for item in located)
+
+
+def test_two_sided_alignment_recovers_source_clause_omitted_in_middle() -> None:
+    markdown = (
+        "Lemma. alpha beta gamma source-only middle clause one two three "
+        "final omega.\n\nProof."
+    )
+    llm_text = "Lemma. alpha beta gamma final omega."
+
+    location = locate_statement_spans_joint(
+        [StatementLocationRequest(llm_text, None, "Proof.")],
+        document_markdown=markdown,
+    )[0]
+
+    assert location.document_span == (0, markdown.index("\n\nProof"))
+    assert location.location_method in {"aligned_two_sided", "bounded_one_sided"}
+    assert location.token_evidence is not None
+    assert location.matched_ordered_tokens >= 6
+    assert location.edit_count == sum(
+        (
+            location.token_evidence.edits.insertions,
+            location.token_evidence.edits.deletions,
+            location.token_evidence.edits.substitutions,
+        )
+    )
+
+
+def test_leading_and_trailing_omissions_keep_bounded_noncanonical_locations() -> None:
+    markdown = (
+        "Source leading clause. Lemma alpha beta gamma trailing source clause."
+        "\n\nProof."
+    )
+    [leading] = locate_statement_spans_joint(
+        [
+            StatementLocationRequest(
+                "Lemma alpha beta gamma trailing source clause.", None, "Proof."
+            )
+        ],
+        document_markdown=markdown,
+    )
+    [trailing] = locate_statement_spans_joint(
+        [
+            StatementLocationRequest(
+                "Source leading clause. Lemma alpha beta gamma", None, "Proof."
+            )
+        ],
+        document_markdown=markdown,
+    )
+
+    expected = (0, markdown.index("\n\nProof"))
+    assert leading.document_span == expected
+    assert trailing.document_span == expected
+    assert leading.location_method == "bounded_one_sided"
+    assert trailing.location_method == "bounded_one_sided"
+
+
+def test_unicode_and_latex_math_share_normalized_full_location() -> None:
+    markdown = "Proposition. x ∈ A implies x² is bounded."
+    statement = r"Proposition. x \in A implies x^2 is bounded."
+
+    [location] = _locate(markdown, statement)
+    validation = classify_statement_span_offsets(
+        document_markdown=markdown,
+        statement_text=statement,
+        start=location.document_span[0] if location.document_span else None,
+        end=location.document_span[1] if location.document_span else None,
+    )
+
+    assert location.location_method == "exact_normalized"
+    assert location.document_span == (0, len(markdown))
+    assert not validation.accepted
+    assert not statement_location_is_canonical(location, validation)
+
+
+def test_unlocated_immediate_statement_does_not_hide_later_reliable_anchor() -> None:
+    first = "Lemma one alpha beta gamma final omega."
+    later = "Theorem three has a reliable exact occurrence."
+    markdown = f"{first}\n\nUnrelated source.\n\n{later}"
+
+    locations = _locate(
+        markdown,
+        first,
+        "Corollary two is absent from the source.",
+        later,
+    )
+
+    assert locations[0].document_span == (0, len(first))
+    assert locations[1].document_span is None
+    assert locations[2].document_span == (markdown.index(later), len(markdown))
+    assert locations[0].document_span[1] <= locations[2].document_span[0]
+
+
+def test_known_proof_boundary_prevents_two_sided_candidate_crossing() -> None:
+    prefix = "Lemma. alpha beta gamma delta epsilon zeta eta theta."
+    proof = "Proof. The claimed result follows immediately."
+    suffix = "Final omega clause closes the extracted statement."
+    statement = f"{prefix}\n{suffix}"
+    markdown = f"{prefix}\n{proof}\n{suffix}"
+
+    [location] = locate_statement_spans_joint(
+        [StatementLocationRequest(statement, None, proof)],
+        document_markdown=markdown,
+    )
+
+    assert location.document_span is not None
+    assert location.document_span[1] <= markdown.index(proof)
+    assert location.end_evidence == "proof_boundary"
+
+
+def test_location_and_content_validation_serialize_as_independent_results() -> None:
+    markdown = "Lemma alpha beta omitted source clause final omega."
+    llm_text = "Lemma alpha beta final omega."
+    [location] = _locate(markdown, llm_text)
+    assert location.document_span is not None
+    validation = classify_statement_span_offsets(
+        document_markdown=markdown,
+        statement_text=llm_text,
+        start=location.document_span[0],
+        end=location.document_span[1],
+    )
+
+    payload = statement_location_audit_payload(location, validation)
+
+    assert payload["schema_version"] == "statement-location-audit-v2"
+    assert payload["located_span"]["start"] == 0
+    assert payload["consumer_eligibility"]["best_effort_highlight"] is False
+    assert payload["consumer_eligibility"]["canonical_offsets"] is False
+    assert payload["located_span"]["anomalies"] == [SHORT_MISMATCH_UNBOUNDED_ANOMALY]
+    assert content_validation_payload(validation)["classification"] in {
+        "over_wide",
+        "mismatch",
+    }
+    assert json.loads(json.dumps(payload, sort_keys=True)) == payload
+
+
+def test_candidate_work_limit_is_observable() -> None:
+    statement = "common anchor alpha beta gamma delta"
+    markdown = " | ".join([statement] * 300)
+
+    [location] = _locate(markdown, "common anchor alpha beta changed delta")
+
+    assert location.document_span is not None
+    assert location.candidate_truncated
+
+
+def _guard_location(
+    *,
+    source_token_count: int = 20,
+    start_evidence: str = "ordered_alignment",
+    end_evidence: str = "matched_interval",
+    tie_count: int = 1,
+) -> LocatedSpan:
+    return LocatedSpan(
+        source_span=(0, 10),
+        document_span=(0, 10),
+        location_method="weak_interval",
+        start_evidence=start_evidence,
+        end_evidence=end_evidence,
+        token_evidence=collect_token_evidence(
+            [f"source-{index}" for index in range(source_token_count)],
+            [f"candidate-{index}" for index in range(source_token_count)],
+        ),
+        tie_count=tie_count,
+    )
+
+
+def test_short_mismatch_without_structural_bounds_retains_ineligible_span() -> None:
+    validation = classify_statement_span_text(
+        ocr_slice="omega delta",
+        statement_text="alpha beta",
+    )
+
+    guarded = apply_statement_highlight_safety_guard(_guard_location(), validation)
+
+    assert validation.kind == "mismatch"
+    assert guarded.document_span == (0, 10)
+    assert guarded.best_effort_eligible is False
+    assert guarded.anomalies == (SHORT_MISMATCH_UNBOUNDED_ANOMALY,)
+    payload = statement_location_audit_payload(guarded, validation)
+    assert payload["located_span"]["start"] == 0
+    assert payload["consumer_eligibility"]["best_effort_highlight"] is False
+
+
+@pytest.mark.parametrize(
+    ("location", "ocr_slice", "statement_text"),
+    [
+        (_guard_location(source_token_count=21), "omega delta", "alpha beta"),
+        (_guard_location(), "alpha", "alpha beta gamma"),
+        (
+            _guard_location(start_evidence="paragraph_boundary"),
+            "omega delta",
+            "alpha beta",
+        ),
+        (
+            _guard_location(end_evidence="next_statement"),
+            "omega delta",
+            "alpha beta",
+        ),
+    ],
+)
+def test_statement_highlight_guard_requires_all_three_conditions(
+    location: LocatedSpan,
+    ocr_slice: str,
+    statement_text: str,
+) -> None:
+    validation = classify_statement_span_text(
+        ocr_slice=ocr_slice,
+        statement_text=statement_text,
+    )
+
+    guarded = apply_statement_highlight_safety_guard(location, validation)
+
+    assert guarded.best_effort_eligible is True
+    assert SHORT_MISMATCH_UNBOUNDED_ANOMALY not in guarded.anomalies
+
+
+@pytest.mark.parametrize("tie_count", [1, 4])
+def test_statement_highlight_guard_does_not_depend_on_candidate_ties(
+    tie_count: int,
+) -> None:
+    validation = classify_statement_span_text(
+        ocr_slice="omega delta",
+        statement_text="alpha beta",
+    )
+
+    guarded = apply_statement_highlight_safety_guard(
+        _guard_location(tie_count=tie_count),
+        validation,
+    )
+
+    assert guarded.best_effort_eligible is False
+
+
+def test_statement_highlight_guard_leaves_canonical_and_proof_policies_unchanged() -> (
+    None
+):
+    canonical = LocatedSpan(
+        source_span=(0, 10),
+        document_span=(0, 10),
+        location_method="exact_raw",
+        start_evidence="raw_exact",
+        end_evidence="raw_exact",
+        token_evidence=collect_token_evidence(["alpha", "beta"], ["alpha", "beta"]),
+    )
+    exact = classify_statement_span_text(
+        ocr_slice="alpha beta",
+        statement_text="alpha beta",
+    )
+    mismatch = classify_statement_span_text(
+        ocr_slice="omega delta",
+        statement_text="alpha beta",
+    )
+
+    assert apply_statement_highlight_safety_guard(canonical, exact).best_effort_eligible
+    assert statement_location_is_canonical(canonical, exact)
+    proof_payload = statement_location_audit_payload(
+        _guard_location(),
+        mismatch,
+        highlight_scope="proof",
+    )
+    assert proof_payload["consumer_eligibility"]["best_effort_highlight"] is True
+    assert (
+        SHORT_MISMATCH_UNBOUNDED_ANOMALY
+        not in proof_payload["located_span"]["anomalies"]
+    )

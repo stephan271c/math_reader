@@ -1,25 +1,24 @@
-"""Locate canonical statement and proof offsets in OCR markdown.
+"""Locate statement/proof evidence and recover canonical OCR offsets.
 
 Chunk-local spans are resolved first, then translated to zero-based half-open
-document offsets. Region enrichment only consumes spans accepted by
-statement-span validation; partial and prefix matches are recovery anchors, not
-canonical locations until suffix recovery and validation accept them.
+document offsets. Strict validation still gates canonical offsets, while
+structurally bounded partial spans remain available to best-effort highlight
+consumers with explicit location and content-quality evidence.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 
 from doc_processing.layout.document_layout import PdfBackedDocumentLayoutContext
-from doc_processing.layout.geometry import line_regions_within_page_ratio
-from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
-from doc_processing.matching.tokens import (
-    find_token_sequence_matches,
-    normalize_tokens_with_spans,
-    token_values,
+from doc_processing.matching.normalization import StatementOffsetTokens
+from doc_processing.matching.tokens import find_token_sequence_matches
+from doc_processing.statement_location_contracts import (
+    BoundaryEvidence,
+    StatementLocationMethod,
 )
 from doc_processing.statement_span_validation import (
     StatementSpanValidation,
@@ -27,6 +26,11 @@ from doc_processing.statement_span_validation import (
 )
 
 from .extraction_runner import ExtractionPart
+from .statement_location import (
+    ExtractionSpanMismatchError,
+    LocatedSpan,
+    statement_location_is_canonical,
+)
 from .statement_offsets import (
     find_statement_recovery_span_match,
 )
@@ -44,7 +48,6 @@ _TOLERANT_SUFFIX_MAX_LEN_RATIO = 1.35
 _TOLERANT_SUFFIX_MIN_WINDOW_FACTOR = 0.75
 _TOLERANT_SUFFIX_MAX_WINDOW_FACTOR = 1.50
 _MAX_TOLERANT_SUFFIX_CANDIDATES = 20000
-_MAX_STATEMENT_INFILL_PAGE_RATIO = 0.50
 
 
 @dataclass(slots=True, frozen=True)
@@ -71,16 +74,6 @@ class NextStatementBoundaryIndex:
 
 
 @dataclass(slots=True, frozen=True)
-class LocatedSpan:
-    """Source-chunk and document spans for one extracted text fragment."""
-
-    source_span: tuple[int, int] | None
-    document_span: tuple[int, int] | None
-    is_prefix_fallback: bool = False
-    suppress_region_fallback: bool = False
-
-
-@dataclass(slots=True, frozen=True)
 class _SuffixRecoveryWindow:
     search_start: int
     search_end: int
@@ -100,10 +93,6 @@ class _SuffixAnchorCandidate:
     end_distance: int
 
 
-class ExtractionSpanMismatchError(ValueError):
-    """Raised when part-scoped extracted text resolves outside its source chunk."""
-
-
 def _offset_dict(span: tuple[int, int] | None) -> dict[str, int | None]:
     if span is None:
         return {"start": None, "end": None}
@@ -114,6 +103,22 @@ def _optional_offset_dict(span: tuple[int, int] | None) -> dict[str, int] | None
     if span is None:
         return None
     return {"start": span[0], "end": span[1]}
+
+
+def _match_location_fields(
+    strategy: str, *, prefix: bool
+) -> tuple[StatementLocationMethod, BoundaryEvidence, BoundaryEvidence]:
+    if prefix:
+        return "weak_interval", "prefix_anchor", "matched_interval"
+    if strategy == "direct":
+        return "exact_raw", "raw_exact", "raw_exact"
+    if strategy == "case_insensitive_direct":
+        evidence: BoundaryEvidence = "case_insensitive_exact"
+    elif strategy == "compact_whitespace":
+        evidence = "whitespace_exact"
+    else:
+        evidence = "normalized_token"
+    return "exact_normalized", evidence, evidence
 
 
 def _locate_text_span(
@@ -141,13 +146,19 @@ def _locate_text_span(
     )
     if extraction_part is not None and source_match is not None:
         source_span = source_match.span
+        location_method, start_evidence, end_evidence = _match_location_fields(
+            source_match.strategy,
+            prefix=source_match.is_prefix_fallback,
+        )
         return LocatedSpan(
             source_span=source_span,
             document_span=(
                 extraction_part.source_start + source_span[0],
                 extraction_part.source_start + source_span[1],
             ),
-            is_prefix_fallback=source_match.is_prefix_fallback,
+            location_method=location_method,
+            start_evidence=start_evidence,
+            end_evidence=end_evidence,
         )
 
     if extraction_part is not None:
@@ -167,7 +178,6 @@ def _locate_text_span(
         return LocatedSpan(
             source_span=None,
             document_span=None,
-            suppress_region_fallback=True,
         )
 
     document_match = (
@@ -180,12 +190,23 @@ def _locate_text_span(
         else None
     )
     document_span = document_match.span if document_match is not None else None
+    if document_match is not None:
+        location_method, start_evidence, end_evidence = _match_location_fields(
+            document_match.strategy,
+            prefix=document_match.is_prefix_fallback,
+        )
+    else:
+        location_method, start_evidence, end_evidence = (
+            "unlocated",
+            "none",
+            "none",
+        )
     return LocatedSpan(
         source_span=_source_span_from_document_span(extraction_part, document_span),
         document_span=document_span,
-        is_prefix_fallback=(
-            document_match.is_prefix_fallback if document_match is not None else False
-        ),
+        location_method=location_method,
+        start_evidence=start_evidence,
+        end_evidence=end_evidence,
     )
 
 
@@ -202,9 +223,7 @@ def _source_span_from_document_span(
 
 
 def _normalized_token_values(text: str) -> list[str]:
-    return token_values(
-        normalize_tokens_with_spans(text, normalize_geometry_match_text)
-    )
+    return list(StatementOffsetTokens.from_text(text).values)
 
 
 def _compact_whitespace(text: str) -> str:
@@ -212,7 +231,7 @@ def _compact_whitespace(text: str) -> str:
 
 
 def _compact_suffix_similarity_text(text: str) -> str:
-    return "".join(_compact_whitespace(normalize_geometry_match_text(text)).split())
+    return "".join(StatementOffsetTokens.from_text(text).values)
 
 
 def validate_statement_span(
@@ -232,13 +251,7 @@ def validate_statement_span(
     )
 
 
-def statement_span_has_canonical_offsets(
-    validation: StatementSpanValidation,
-) -> bool:
-    return validation.accepted
-
-
-def _is_partial_statement_span(
+def statement_span_needs_recovery(
     *,
     document_markdown: str,
     statement_text: str,
@@ -264,19 +277,6 @@ def _is_partial_statement_span(
     return coverage < _PARTIAL_STATEMENT_TOKEN_COVERAGE
 
 
-def statement_span_needs_recovery(
-    *,
-    document_markdown: str,
-    statement_text: str,
-    statement_span: LocatedSpan,
-) -> bool:
-    return _is_partial_statement_span(
-        document_markdown=document_markdown,
-        statement_text=statement_text,
-        statement_span=statement_span,
-    )
-
-
 def _overlapped_suffix_search_start(
     *,
     document_markdown: str,
@@ -286,10 +286,9 @@ def _overlapped_suffix_search_start(
     if span_start >= span_end:
         return span_end
 
-    matched_tokens = normalize_tokens_with_spans(
-        document_markdown[span_start:span_end],
-        normalize_geometry_match_text,
-    )
+    matched_tokens = StatementOffsetTokens.from_text(
+        document_markdown[span_start:span_end]
+    ).tokens
     overlap_count = max(_SUFFIX_ANCHOR_TOKEN_COUNTS) - 1
     if not matched_tokens or len(matched_tokens) <= overlap_count:
         return span_start
@@ -309,20 +308,14 @@ def _exact_suffix_anchor_candidates(
     if search_start >= search_end:
         return []
 
-    statement_tokens = normalize_tokens_with_spans(
-        statement_text,
-        normalize_geometry_match_text,
-    )
-    statement_values = token_values(statement_tokens)
+    statement_tokens = StatementOffsetTokens.from_text(statement_text).tokens
+    statement_values = [token.value for token in statement_tokens]
     if len(statement_values) < min(_SUFFIX_ANCHOR_TOKEN_COUNTS):
         return []
 
     haystack = document_markdown[search_start:search_end]
-    haystack_tokens = normalize_tokens_with_spans(
-        haystack,
-        normalize_geometry_match_text,
-    )
-    haystack_values = token_values(haystack_tokens)
+    haystack_tokens = StatementOffsetTokens.from_text(haystack).tokens
+    haystack_values = [token.value for token in haystack_tokens]
     if not haystack_values:
         return []
 
@@ -389,26 +382,20 @@ def _tolerant_suffix_anchor_candidates(
     search_end: int,
     min_anchor_end: int,
     expected_end: int,
-) -> list[_SuffixAnchorCandidate]:
+) -> tuple[list[_SuffixAnchorCandidate], bool]:
     if search_start >= search_end:
-        return []
+        return [], False
 
-    statement_tokens = normalize_tokens_with_spans(
-        statement_text,
-        normalize_geometry_match_text,
-    )
-    statement_values = token_values(statement_tokens)
+    statement_tokens = StatementOffsetTokens.from_text(statement_text).tokens
+    statement_values = [token.value for token in statement_tokens]
     if len(statement_values) < min(_SUFFIX_ANCHOR_TOKEN_COUNTS):
-        return []
+        return [], False
 
     haystack = document_markdown[search_start:search_end]
-    haystack_tokens = normalize_tokens_with_spans(
-        haystack,
-        normalize_geometry_match_text,
-    )
-    haystack_values = token_values(haystack_tokens)
+    haystack_tokens = StatementOffsetTokens.from_text(haystack).tokens
+    haystack_values = [token.value for token in haystack_tokens]
     if not haystack_values:
-        return []
+        return [], False
 
     candidates: list[_SuffixAnchorCandidate] = []
     candidate_count = 0
@@ -493,7 +480,10 @@ def _tolerant_suffix_anchor_candidates(
         if candidate_count > _MAX_TOLERANT_SUFFIX_CANDIDATES:
             break
 
-    return _ordered_suffix_anchor_candidates(candidates)
+    return (
+        _ordered_suffix_anchor_candidates(candidates),
+        candidate_count > _MAX_TOLERANT_SUFFIX_CANDIDATES,
+    )
 
 
 def _suffix_anchor_candidate_key(
@@ -518,20 +508,6 @@ def _ordered_suffix_anchor_candidates(
     return sorted(candidates, key=_suffix_anchor_candidate_key, reverse=True)
 
 
-def locate_statement_span(
-    *,
-    extraction_part: ExtractionPart | None,
-    document_markdown: str,
-    statement_text: str,
-) -> LocatedSpan:
-    return _locate_text_span(
-        extraction_part=extraction_part,
-        document_markdown=document_markdown,
-        text=statement_text,
-        text_kind="statement",
-    )
-
-
 def build_next_statement_boundary_index(
     *,
     statements: Sequence[Mapping[str, object]],
@@ -553,9 +529,11 @@ def build_next_statement_boundary_index(
         if not isinstance(candidate_text, str) or not candidate_text.strip():
             continue
         candidate_span = statement_spans[index].document_span
+        if candidate_span is None:
+            continue
         next_boundary = _NextStatementBoundary(
             has_later_statement=True,
-            start=candidate_span[0] if candidate_span is not None else None,
+            start=candidate_span[0],
         )
     return NextStatementBoundaryIndex(tuple(boundaries))
 
@@ -624,10 +602,10 @@ def recover_partial_statement_span(
     next_statement_boundary: _NextStatementBoundary,
     layout_context: PdfBackedDocumentLayoutContext,
 ) -> LocatedSpan:
-    """Extend a prefix statement match to a validated canonical statement span."""
+    """Try suffix completion without discarding the bounded input evidence."""
 
     document_span = statement_span.document_span
-    if not _is_partial_statement_span(
+    if not statement_span_needs_recovery(
         document_markdown=document_markdown,
         statement_text=statement_text,
         statement_span=statement_span,
@@ -668,7 +646,6 @@ def recover_partial_statement_span(
                 anchor_end=candidate.span[1],
                 proof_start=proof_start,
                 next_statement_boundary=next_statement_boundary,
-                layout_context=layout_context,
             )
             if recovered_span is not None:
                 return recovered_span
@@ -689,19 +666,31 @@ def recover_partial_statement_span(
 
     # Tolerant suffix matching is a last step for OCR/LLM normalization drift and
     # still must pass proof, next-statement, page-span, and canonical validation.
-    tolerant_candidates = _tolerant_suffix_anchor_candidates(
-        document_markdown=document_markdown,
-        statement_text=statement_text,
-        search_start=recovery_window.search_start,
-        search_end=recovery_window.search_end,
-        min_anchor_end=end,
-        expected_end=recovery_window.expected_end,
+    tolerant_candidates, tolerant_candidates_truncated = (
+        _tolerant_suffix_anchor_candidates(
+            document_markdown=document_markdown,
+            statement_text=statement_text,
+            search_start=recovery_window.search_start,
+            search_end=recovery_window.search_end,
+            min_anchor_end=end,
+            expected_end=recovery_window.expected_end,
+        )
     )
     recovered_span = accept_first(tolerant_candidates)
     if recovered_span is not None:
-        return recovered_span
+        return replace(
+            recovered_span,
+            candidate_truncated=(
+                statement_span.candidate_truncated or tolerant_candidates_truncated
+            ),
+        )
 
-    return statement_span
+    return replace(
+        statement_span,
+        candidate_truncated=(
+            statement_span.candidate_truncated or tolerant_candidates_truncated
+        ),
+    )
 
 
 def _accepted_recovered_statement_span(
@@ -714,7 +703,6 @@ def _accepted_recovered_statement_span(
     anchor_end: int,
     proof_start: int | None,
     next_statement_boundary: _NextStatementBoundary,
-    layout_context: PdfBackedDocumentLayoutContext,
 ) -> LocatedSpan | None:
     if proof_start is not None and anchor_end > proof_start:
         return None
@@ -733,28 +721,19 @@ def _accepted_recovered_statement_span(
     ):
         return None
 
-    candidate_line_regions = layout_context.region_resolver.line_regions_for_span(
-        start,
-        anchor_end,
-        fallback_text=document_markdown[start:anchor_end],
-    )
-    if not line_regions_within_page_ratio(
-        pdf_line_index=layout_context.region_resolver.pdf_line_index,
-        line_regions=candidate_line_regions,
-        max_page_ratio=_MAX_STATEMENT_INFILL_PAGE_RATIO,
-    ):
-        return None
-
     candidate_located_span = LocatedSpan(
         source_span=_source_span_from_document_span(extraction_part, candidate_span),
         document_span=candidate_span,
+        location_method="aligned_two_sided",
+        start_evidence="prefix_anchor",
+        end_evidence="suffix_anchor",
     )
     validation = validate_statement_span(
         document_markdown=document_markdown,
         statement_text=statement_text,
         statement_span=candidate_located_span,
     )
-    if not statement_span_has_canonical_offsets(validation):
+    if not statement_location_is_canonical(candidate_located_span, validation):
         return None
 
     return candidate_located_span

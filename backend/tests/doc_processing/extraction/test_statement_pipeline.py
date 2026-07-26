@@ -167,7 +167,7 @@ def test_pipeline_result_serializes_one_typed_reconciliation_authority() -> None
         )
 
 
-def test_pre_reconciliation_rejects_near_complete_prefix_fallback(
+def test_pre_reconciliation_rejects_bounded_location_as_canonical(
     monkeypatch,
 ) -> None:
     statement_text = (
@@ -177,12 +177,16 @@ def test_pre_reconciliation_rejects_near_complete_prefix_fallback(
     prefix_span = (0, len(statement_text) - 1)
 
     monkeypatch.setattr(
-        "doc_processing.extraction.region_enrichment.locate_statement_span",
-        lambda **_kwargs: LocatedSpan(
-            source_span=prefix_span,
-            document_span=prefix_span,
-            is_prefix_fallback=True,
-        ),
+        "doc_processing.extraction.region_enrichment.locate_statement_spans_joint",
+        lambda *_args, **_kwargs: [
+            LocatedSpan(
+                source_span=prefix_span,
+                document_span=prefix_span,
+                location_method="bounded_one_sided",
+                start_evidence="prefix_anchor",
+                end_evidence="part_boundary",
+            )
+        ],
     )
     statement = FlattenedStatement.from_payload(
         {
@@ -202,13 +206,19 @@ def test_pre_reconciliation_rejects_near_complete_prefix_fallback(
     assert locations == {0: None}
 
 
-def test_indexed_next_statement_boundary_keeps_unlocated_later_blocker() -> None:
+def test_indexed_next_statement_boundary_skips_unlocated_later_statement() -> None:
     statements: list[Mapping[str, object]] = [
         {"statement": "First statement"},
         {"statement": "Later statement"},
     ]
     spans = [
-        LocatedSpan(source_span=None, document_span=(0, 15)),
+        LocatedSpan(
+            source_span=None,
+            document_span=(0, 15),
+            location_method="exact_raw",
+            start_evidence="raw_exact",
+            end_evidence="raw_exact",
+        ),
         LocatedSpan(source_span=None, document_span=None),
     ]
     boundary_index = build_next_statement_boundary_index(
@@ -221,7 +231,7 @@ def test_indexed_next_statement_boundary_keeps_unlocated_later_blocker() -> None
         start_at=15,
     )
 
-    assert boundary.has_later_statement is True
+    assert boundary.has_later_statement is False
     assert boundary.start is None
 
 
@@ -980,27 +990,37 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
             "statement_index": 1,
             "references": [
                 {
-                    "raw": "Lemma 3",
+                    "raw": "Lemma 1",
                     "kind": "absolute",
                     "resolved_type": "Lemma",
-                    "resolution_method": "absolute_target_registry",
-                    "resolution_confidence": "medium",
+                    "resolution_method": "duplicate_nearest_offset",
                 }
             ],
         }
     ]
     assert theorem["used_by"] == []
-    assert lemma_three["used_by"] == []
+    assert lemma_three["used_by"] == [
+        {
+            "statement_index": 1,
+            "references": [
+                {
+                    "raw": "Lemma 3",
+                    "kind": "absolute",
+                    "resolved_type": "Lemma",
+                    "resolution_method": "exact_unique_author_label",
+                }
+            ],
+        }
+    ]
     assert [ref["raw"] for ref in theorem["references"]] == [
         "Lemma 1",
         "Lemma 3",
         "Lemma 99",
         "Injected out-of-range",
     ]
-    assert (
-        theorem["references"][0]["resolution_method"] == "absolute_ambiguous_candidates"
-    )
-    assert theorem["references"][2]["resolution_method"] == "absolute_not_found"
+    assert theorem["references"][0]["resolution_method"] == "duplicate_nearest_offset"
+    assert theorem["references"][1]["resolved_index"] == 3
+    assert theorem["references"][2]["resolution_method"] == "not_found"
 
 
 async def test_statement_pipeline_keeps_resolved_references_and_regions() -> None:
@@ -1065,8 +1085,8 @@ async def test_statement_pipeline_keeps_resolved_references_and_regions() -> Non
     ref = theorem["references"][0]
 
     assert ref["resolved_index"] == 0
-    assert ref["resolution_method"] == "absolute_target_registry"
-    assert ref["resolution_confidence"] == "high"
+    assert ref["resolution_method"] == "exact_unique_author_label"
+    assert "resolution_confidence" not in ref
     assert lemma["used_by"] == [
         {
             "statement_index": 1,
@@ -1075,8 +1095,7 @@ async def test_statement_pipeline_keeps_resolved_references_and_regions() -> Non
                     "raw": "Lemma 1",
                     "kind": "absolute",
                     "resolved_type": "Lemma",
-                    "resolution_method": "absolute_target_registry",
-                    "resolution_confidence": "high",
+                    "resolution_method": "exact_unique_author_label",
                 }
             ],
         }
@@ -1540,8 +1559,13 @@ async def test_statement_pipeline_does_not_recover_partial_statement_across_chun
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
     assert payload["enrichment"]["statement_span_counts"]["partial"] == 1
-    assert statement["pdf_regions"] == []
-    assert statement["line_regions"] == []
+    assert statement["pdf_regions"]
+    assert statement["line_regions"]
+    assert statement["statement_location"]["consumer_eligibility"] == {
+        "best_effort_highlight": True,
+        "canonical_offsets": False,
+    }
+    assert statement["statement_location"]["located_span"]["end"] <= chunks[0].end
 
 
 async def test_statement_pipeline_sets_empty_proof_metadata_without_proof() -> None:
@@ -1739,12 +1763,16 @@ async def test_recovered_canonical_statement_location_is_authoritative_for_regio
         pdf_line_index=build_pdf_line_index(source_pdf),
     )
 
-    def reject_statement_relocation(**_kwargs: object) -> LocatedSpan:
-        raise AssertionError("region enrichment relocated a recovered statement")
+    def reject_statement_relocation(
+        requests: list[object], **_kwargs: object
+    ) -> list[LocatedSpan]:
+        if requests:
+            raise AssertionError("region enrichment relocated a recovered statement")
+        return []
 
     monkeypatch.setattr(
         region_enrichment_module,
-        "locate_statement_span",
+        "locate_statement_spans_joint",
         reject_statement_relocation,
     )
 
@@ -1766,6 +1794,8 @@ async def test_recovered_canonical_statement_location_is_authoritative_for_regio
     statement_start = markdown.index(statement_text)
 
     assert summary["statement_counts"]["recovered"] == 1
+    assert statement["statement_text_origin"] == "ocr"
+    assert "fidelity" not in statement
     assert statement["markdown_start_offset"] == statement_start
     assert statement["markdown_end_offset"] == statement_start + len(statement_text)
     assert statement["pdf_regions"]
@@ -1888,14 +1918,28 @@ async def test_statement_pipeline_clears_offsets_for_partial_statement_match_wit
 
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
-    assert payload["enrichment"]["statement_span_counts"]["partial"] == 1
-    assert statement["pdf_regions"] == []
-    assert statement["line_regions"] == []
+    assert payload["enrichment"]["statement_span_counts"]["mismatch"] == 1
+    assert [region["global_line_index"] for region in statement["line_regions"]] == [
+        0,
+        1,
+        2,
+        3,
+        4,
+    ]
+    assert statement["statement_location"]["consumer_eligibility"] == {
+        "best_effort_highlight": True,
+        "canonical_offsets": False,
+    }
+    assert statement["statement_location"]["content_validation"]["classification"] == (
+        "over_wide"
+    )
     assert statement["proof"] == proof_text
-    assert statement["proof_markdown_start_offset"] is None
-    assert statement["proof_markdown_end_offset"] is None
-    assert statement["proof_pdf_regions"] == []
-    assert statement["proof_line_regions"] == []
+    assert statement["proof_markdown_start_offset"] == markdown.index(proof_text)
+    assert statement["proof_markdown_end_offset"] == len(markdown)
+    assert statement["proof_pdf_regions"]
+    assert [
+        region["global_line_index"] for region in statement["proof_line_regions"]
+    ] == [5]
 
 
 async def test_statement_pipeline_recovers_prefix_fallback_with_latex_prime_drift() -> (
@@ -2249,13 +2293,21 @@ async def test_statement_pipeline_clears_prefix_only_offsets_without_suffix_anch
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
     assert payload["enrichment"]["statement_span_counts"]["partial"] == 1
-    assert statement["pdf_regions"] == []
-    assert statement["line_regions"] == []
+    assert statement["statement_location"]["consumer_eligibility"] == {
+        "best_effort_highlight": True,
+        "canonical_offsets": False,
+    }
+    assert statement["statement_location"]["located_span"]["end_evidence"] == (
+        "proof_boundary"
+    )
+    assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
     assert statement["proof"] == proof_text
-    assert statement["proof_markdown_start_offset"] is None
-    assert statement["proof_markdown_end_offset"] is None
-    assert statement["proof_pdf_regions"] == []
-    assert statement["proof_line_regions"] == []
+    assert statement["proof_markdown_start_offset"] == markdown.index(proof_text)
+    assert statement["proof_markdown_end_offset"] == len(markdown)
+    assert statement["proof_pdf_regions"]
+    assert [
+        region["global_line_index"] for region in statement["proof_line_regions"]
+    ] == [1]
 
 
 async def test_statement_pipeline_rejects_far_away_tolerant_suffix_anchor() -> None:
@@ -2320,9 +2372,18 @@ async def test_statement_pipeline_rejects_far_away_tolerant_suffix_anchor() -> N
 
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
-    assert payload["enrichment"]["statement_span_counts"]["partial"] == 1
-    assert statement["pdf_regions"] == []
-    assert statement["line_regions"] == []
+    assert payload["enrichment"]["statement_span_counts"]["mismatch"] == 1
+    assert statement["statement_location"]["content_validation"]["classification"] == (
+        "mismatch"
+    )
+    assert statement["statement_location"]["consumer_eligibility"] == {
+        "best_effort_highlight": True,
+        "canonical_offsets": False,
+    }
+    assert statement["statement_location"]["located_span"]["end"] < markdown.index(
+        markdown_suffix
+    )
+    assert statement["line_regions"]
 
 
 async def test_statement_pipeline_never_persists_tiny_prefix_for_long_statement() -> (
@@ -2378,8 +2439,14 @@ async def test_statement_pipeline_never_persists_tiny_prefix_for_long_statement(
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
     assert payload["enrichment"]["statement_span_counts"]["partial"] == 1
-    assert statement["pdf_regions"] == []
-    assert statement["line_regions"] == []
+    assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
+    assert statement["statement_location"]["consumer_eligibility"] == {
+        "best_effort_highlight": True,
+        "canonical_offsets": False,
+    }
+    assert statement["statement_location"]["located_span"]["location_method"] == (
+        "weak_interval"
+    )
 
 
 def test_exact_suffix_anchor_candidates_skip_non_extending_overlap_match() -> None:
@@ -2404,6 +2471,29 @@ def test_exact_suffix_anchor_candidates_skip_non_extending_overlap_match() -> No
     )
     assert candidate.token_precision == 1.0
     assert candidate.token_recall == 1.0
+
+
+def test_tolerant_suffix_candidate_limit_is_observable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        statement_spans_module,
+        "_MAX_TOLERANT_SUFFIX_CANDIDATES",
+        1,
+    )
+    statement = "alpha beta gamma delta epsilon zeta eta theta"
+    document = f"{statement} {statement}"
+
+    _candidates, truncated = statement_spans_module._tolerant_suffix_anchor_candidates(
+        document_markdown=document,
+        statement_text=statement,
+        search_start=0,
+        search_end=len(document),
+        min_anchor_end=0,
+        expected_end=len(statement),
+    )
+
+    assert truncated is True
 
 
 def test_suffix_recovery_window_excludes_far_exact_suffix_candidate() -> None:
@@ -2445,9 +2535,7 @@ def test_suffix_recovery_window_excludes_far_exact_suffix_candidate() -> None:
     )
 
 
-async def test_statement_pipeline_rejects_partial_statement_infill_over_half_page() -> (
-    None
-):
+async def test_statement_pipeline_marks_large_statement_extent_as_anomaly() -> None:
     markdown_lines = [
         "Lemma 1. Let alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi be a non-empty word.",
         *[f"Filler condition {idx} occupies statement space." for idx in range(1, 11)],
@@ -2497,10 +2585,19 @@ async def test_statement_pipeline_rejects_partial_statement_infill_over_half_pag
     payload = result.to_payload()
     statement = payload["resolved_statements"]["statements"][0]
 
-    assert statement["markdown_start_offset"] is None
-    assert statement["markdown_end_offset"] is None
-    assert statement["pdf_regions"] == []
-    assert statement["line_regions"] == []
+    assert statement["markdown_start_offset"] == 0
+    assert statement["markdown_end_offset"] == markdown.index(proof_text) - 1
+    assert statement["statement_location"]["consumer_eligibility"] == {
+        "best_effort_highlight": True,
+        "canonical_offsets": True,
+    }
+    assert statement["statement_location"]["located_span"]["location_method"] == (
+        "aligned_two_sided"
+    )
+    assert statement["statement_location"]["located_span"]["anomalies"] == [
+        "large_page_extent"
+    ]
+    assert len(statement["line_regions"]) == len(markdown_lines) - 1
 
 
 async def test_statement_pipeline_allows_cross_page_infill_under_half_page() -> None:
@@ -2620,11 +2717,20 @@ async def test_statement_pipeline_does_not_recover_past_next_statement_without_p
 
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
-    assert statement["pdf_regions"] == []
-    assert statement["line_regions"] == []
+    assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
+    assert statement["statement_location"]["located_span"]["end"] < markdown.index(
+        next_statement_text
+    )
+    assert statement["statement_location"]["located_span"]["end_evidence"] == (
+        "next_statement"
+    )
+    assert statement["statement_location"]["consumer_eligibility"] == {
+        "best_effort_highlight": True,
+        "canonical_offsets": False,
+    }
 
 
-async def test_statement_pipeline_does_not_recover_when_next_statement_is_unlocated() -> (
+async def test_statement_pipeline_retains_location_when_next_statement_is_unlocated() -> (
     None
 ):
     markdown_lines = [
@@ -2680,8 +2786,19 @@ async def test_statement_pipeline_does_not_recover_when_next_statement_is_unloca
 
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
-    assert statement["pdf_regions"] == []
-    assert statement["line_regions"] == []
+    assert [region["global_line_index"] for region in statement["line_regions"]] == [
+        0,
+        1,
+        2,
+    ]
+    assert statement["statement_location"]["consumer_eligibility"] == {
+        "best_effort_highlight": True,
+        "canonical_offsets": False,
+    }
+    unlocated = payload["resolved_statements"]["statements"][1]
+    assert unlocated["statement_location"]["located_span"]["location_method"] == (
+        "unlocated"
+    )
 
 
 async def test_statement_pipeline_recovers_without_located_proof_before_next_statement() -> (
