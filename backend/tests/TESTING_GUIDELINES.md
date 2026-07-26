@@ -8,3 +8,42 @@ These guidelines target patterns that make tests pass without proving behavior.
 - Prefer exact expected sets, lists, and records over `any(...)`, loose `len(...) >= ...`, or substring checks when the fixture is deterministic.
 - Mark optional fixture-backed tests explicitly and make sure core behavior also has committed synthetic fixtures.
 - Keep import/wiring tests small; put behavior assertions in focused module tests.
+
+## Hermetic policy
+
+Pytest replaces credential-bearing environment variables with invalid test
+sentinels before application modules are imported. Hugging Face, Transformers,
+and dataset downloads are forced offline, CUDA is disabled, and ordinary tests
+cannot resolve DNS or open INET sockets. Use `@pytest.mark.loopback` for a
+scoped local server and `@pytest.mark.network` only for a deliberate external
+contract. PostgreSQL contracts use `@pytest.mark.postgres`; ordinary lanes do
+not select either service marker.
+
+Construct uncached settings with `tests.safety.test_settings(**overrides)`. It
+passes `_env_file=None`, so tests do not depend on the repository `.env`. Give
+real subprocesses `env=tests.safety.sanitized_subprocess_env(...)`; this helper
+copies only a small runtime allowlist and never copies arbitrary host secrets.
+
+## Bounded tiers
+
+From `backend/`, run one of:
+
+```bash
+bash scripts/run-tests-bounded.sh fast
+bash scripts/run-tests-bounded.sh domain
+bash scripts/run-tests-bounded.sh sqlite
+bash scripts/run-tests-bounded.sh migration
+bash scripts/run-tests-bounded.sh toolchain
+bash scripts/run-tests-bounded.sh research
+POSTGRES_TEST_DATABASE_URL=postgresql+asyncpg://... bash scripts/run-tests-bounded.sh postgres
+ALLOW_EXTERNAL_NETWORK_TESTS=1 bash scripts/run-tests-bounded.sh network
+```
+
+The runner is serial by default, applies the pytest per-test timeout, adds an
+aggregate wall timeout, requests a cgroup memory limit when user systemd is
+available, and disables swap. `TEST_PYTEST_WORKERS=2..4` opts into bounded
+parallelism. Larger `slow`, `toolchain`, and `research` lanes get a larger
+default wall/memory envelope. Override `TEST_TIMEOUT_SECONDS`,
+`TEST_MEMORY_MAX`, or `TEST_MEMORY_SWAP_MAX` explicitly when diagnosing a real
+toolchain case. An explicitly requested service lane fails immediately when its
+required environment is absent; it never starts infrastructure.

@@ -2,6 +2,8 @@ import { after, afterEach } from "node:test";
 import { cleanup } from "@testing-library/react";
 import { JSDOM } from "jsdom";
 
+import { guardedFetch } from "@/test/fetch-guard";
+
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
 }
@@ -40,6 +42,7 @@ type GlobalInstallKey =
   | "Blob"
   | "localStorage"
   | "sessionStorage"
+  | "fetch"
   | "getComputedStyle"
   | "PointerEvent"
   | "requestAnimationFrame"
@@ -308,6 +311,7 @@ function installDomEnvironment() {
   installGlobal("Blob", window.Blob);
   installGlobal("localStorage", window.localStorage);
   installGlobal("sessionStorage", window.sessionStorage);
+  installGlobal("fetch", guardedFetch);
   installGlobal("getComputedStyle", window.getComputedStyle.bind(window));
   installGlobal("PointerEvent", window.PointerEvent);
   installGlobal(

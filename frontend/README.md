@@ -48,6 +48,18 @@ Run Node unit tests:
 pnpm test:unit
 ```
 
+`test:unit` is the serial bounded aggregate: it applies per-case and aggregate
+timeouts, a Node heap limit, a cgroup memory limit when user systemd is
+available, and zero swap. Every unit process installs a fail-closed `fetch`;
+tests must use a scoped mock or `withExpectedFetch` from `src/test/fetch.ts`.
+For one file use `pnpm test:unit:file:bounded -- <path>`. Human debugging can
+opt out of resource bounds explicitly with `test:unit:raw` or
+`test:unit:file:raw`; those commands still deny unmatched network requests.
+
+The bounded runners accept `TEST_TIMEOUT_SECONDS`, `TEST_CASE_TIMEOUT_MS`,
+`TEST_NODE_HEAP_MAX_MB`, `TEST_MEMORY_MAX`, and `TEST_MEMORY_SWAP_MAX`. Keep
+swap at zero in automation so memory growth fails visibly.
+
 Run Playwright browser tests against Chromium:
 
 ```bash

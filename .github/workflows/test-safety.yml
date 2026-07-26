@@ -1,0 +1,43 @@
+name: Bounded fast tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend-fast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install backend
+        working-directory: backend
+        run: uv sync --frozen --no-group research
+      - name: Run hermetic fast contracts
+        working-directory: backend
+        run: bash scripts/run-tests-bounded.sh fast tests/test_test_safety.py tests/app/core/test_settings.py
+
+  frontend-fast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.6.3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Install frontend
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+      - name: Run fail-closed bounded contracts
+        working-directory: frontend
+        run: pnpm test:unit:file:bounded -- src/test/fetch.test.ts src/test/dom-test-setup.test.ts

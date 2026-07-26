@@ -41,6 +41,7 @@ def test_postgres_utc_day_bucket_expression_compiles_explicit_utc_conversion() -
     assert " AS DATE)" in compiled
 
 
+@pytest.mark.postgres
 async def test_postgres_utc_day_bucket_runtime_ignores_session_timezone() -> None:
     engine = await _postgres_engine_or_skip()
     near_midnight_utc = datetime(2026, 6, 2, 3, 30, tzinfo=UTC)

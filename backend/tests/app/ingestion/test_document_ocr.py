@@ -63,6 +63,7 @@ from tests.ocr_fixtures import canonical_ocr_payload
 from tests.app.factories import default_ocr_source_pdf
 from tests.alignment_fixtures import alignment_source_fixture
 from tests.app.observability.logging_helpers import capture_app_logger
+from tests.safety import sanitized_subprocess_env
 
 
 _SOURCE_PDF_SELECT_RE = re.compile(r"\bdocument_artifacts(?:_\d+)?\.source_pdf\b")
@@ -234,6 +235,7 @@ def test_ocr_parse_result_exposes_summary_payload() -> None:
     }
 
 
+@pytest.mark.toolchain
 def test_document_ocr_service_import_and_injected_provider_avoid_glm_imports() -> None:
     script = """
 import asyncio
@@ -344,6 +346,7 @@ assert BLOCKED_IMPORTS.isdisjoint(sys.modules)
     result = subprocess.run(
         [sys.executable, "-c", script],
         capture_output=True,
+        env=sanitized_subprocess_env(),
         text=True,
         check=False,
     )

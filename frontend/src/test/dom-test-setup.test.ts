@@ -1,4 +1,5 @@
 import { observedResizeElements, triggerResize } from "@/test/dom-test-setup";
+import { guardedFetch } from "@/test/fetch-guard";
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -22,6 +23,7 @@ test("DOM setup installs required browser globals", () => {
   assert.equal(typeof globalThis.requestAnimationFrame, "function");
   assert.equal(typeof globalThis.cancelAnimationFrame, "function");
   assert.equal(typeof globalThis.ResizeObserver, "function");
+  assert.equal(globalThis.fetch, guardedFetch);
   assert.equal(globalThis.IS_REACT_ACT_ENVIRONMENT, true);
 });
 

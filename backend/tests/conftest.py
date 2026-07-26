@@ -3,17 +3,74 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
+from tests.safety import deny_network, install_hermetic_environment
 
-# Backend tests use deterministic fakes for model inference. Disable host CUDA
-# before pytest imports any application modules so xdist workers cannot
-# accidentally allocate GPU or pinned system memory.
-os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+
+# Apply the safety policy before pytest imports application test modules. This
+# prevents Settings and provider SDKs from observing credentials from the host
+# or the repository .env during test collection.
+install_hermetic_environment(os.environ)
 
 
 @pytest.fixture(scope="session", autouse=True)
 def _require_cpu_only_test_worker() -> None:
     """Verify every executing pytest worker inherited the CPU-only policy."""
     assert os.environ["CUDA_VISIBLE_DEVICES"] == "-1"
+
+
+@pytest.fixture(autouse=True)
+def _deny_unregistered_network(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Deny sockets unless the test explicitly declares its requirement."""
+
+    if any(
+        request.node.get_closest_marker(name) is not None
+        for name in ("network", "postgres")
+    ):
+        return
+    allow_loopback = request.node.get_closest_marker("loopback") is not None
+    deny_network(monkeypatch, allow_loopback=allow_loopback)
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Assign every backend test to an explicit execution tier."""
+
+    for item in items:
+        path = Path(str(item.path)).as_posix()
+        if "/research_pipeline/" in path:
+            item.add_marker(pytest.mark.research)
+        elif "/db/" in path and "migration" in path:
+            item.add_marker(pytest.mark.migration)
+        elif path.endswith("/test_local_dev_contracts.py") or any(
+            part in path
+            for part in (
+                "/tex_aux/test_compiler.py",
+                "/doc_processing/integration/",
+                "/app/test_support/test_import_isolation.py",
+            )
+        ):
+            item.add_marker(pytest.mark.toolchain)
+        elif path.startswith("tests/app/") or "/tests/app/" in path:
+            item.add_marker(pytest.mark.sqlite)
+        else:
+            item.add_marker(pytest.mark.domain)
+
+        excluded_from_fast = any(
+            item.get_closest_marker(name) is not None
+            for name in (
+                "migration",
+                "network",
+                "postgres",
+                "research",
+                "slow",
+                "toolchain",
+            )
+        )
+        if not excluded_from_fast:
+            item.add_marker(pytest.mark.fast)

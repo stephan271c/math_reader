@@ -5,6 +5,8 @@ import subprocess
 import sys
 import textwrap
 
+from tests.safety import sanitized_subprocess_env
+
 
 _BACKEND_ROOT = Path(__file__).resolve().parents[3]
 
@@ -14,6 +16,7 @@ def _run_isolated_import(script: str) -> None:
         [sys.executable, "-c", textwrap.dedent(script)],
         cwd=_BACKEND_ROOT,
         capture_output=True,
+        env=sanitized_subprocess_env(),
         text=True,
         timeout=60,
         check=False,
@@ -26,6 +29,7 @@ def _run_isolated_pytest(node_id: str) -> None:
         [sys.executable, "-m", "pytest", "-q", node_id],
         cwd=_BACKEND_ROOT,
         capture_output=True,
+        env=sanitized_subprocess_env(),
         text=True,
         timeout=60,
         check=False,

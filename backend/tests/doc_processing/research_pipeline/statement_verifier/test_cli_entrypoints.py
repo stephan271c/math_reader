@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 from pathlib import Path
+
+from tests.safety import sanitized_subprocess_env
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
@@ -17,7 +18,7 @@ def _run_help(
         cwd=PROJECT_ROOT,
         check=False,
         capture_output=True,
-        env=env,
+        env=sanitized_subprocess_env(env),
         text=True,
     )
 
@@ -39,10 +40,7 @@ def test_run_verify_gold_set_script_prefers_current_checkout(tmp_path: Path) -> 
     (conflicting_package / "__init__.py").write_text(
         "raise RuntimeError('wrong doc_processing package imported')\n"
     )
-    env = {
-        **os.environ,
-        "PYTHONPATH": str(tmp_path),
-    }
+    env = {"PYTHONPATH": str(tmp_path)}
 
     result = _run_help(
         ["doc_processing/research_pipeline/s06_analysis/run_verify_gold_set.py"],

@@ -6,39 +6,8 @@ if [ "$#" -eq 0 ]; then
   exit 2
 fi
 
-timeout_seconds="${TEST_TIMEOUT_SECONDS:-60s}"
-kill_after="${TEST_KILL_AFTER:-5s}"
-memory_max="${TEST_MEMORY_MAX:-1G}"
-memory_swap_max="${TEST_MEMORY_SWAP_MAX:-0}"
-test_timeout_ms="${TEST_CASE_TIMEOUT_MS:-10000}"
-node_heap_max_mb="${TEST_NODE_HEAP_MAX_MB:-512}"
-node_options="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=$node_heap_max_mb"
-
-run_command=(
-  env "NODE_OPTIONS=$node_options"
-  node
-  --test
-  --test-concurrency=1
-  "--test-timeout=$test_timeout_ms"
-  --import tsx
-  "$@"
-)
-
-if command -v timeout >/dev/null 2>&1; then
-  run_command=(timeout --kill-after="$kill_after" "$timeout_seconds" "${run_command[@]}")
-else
-  echo "Warning: GNU timeout is unavailable; only the per-test timeout is active." >&2
-fi
-
-if command -v systemd-run >/dev/null 2>&1 &&
-  systemctl --user show-environment >/dev/null 2>&1; then
-  exec systemd-run \
-    --user \
-    --scope \
-    -p "MemoryMax=$memory_max" \
-    -p "MemorySwapMax=$memory_swap_max" \
-    "${run_command[@]}"
-fi
-
-echo "Warning: user systemd is unavailable; the cgroup memory limit is inactive." >&2
-exec "${run_command[@]}"
+export TEST_TIMEOUT_SECONDS="${TEST_TIMEOUT_SECONDS:-60s}"
+export TEST_MEMORY_MAX="${TEST_MEMORY_MAX:-1G}"
+export TEST_CASE_TIMEOUT_MS="${TEST_CASE_TIMEOUT_MS:-10000}"
+export TEST_NODE_HEAP_MAX_MB="${TEST_NODE_HEAP_MAX_MB:-512}"
+exec bash scripts/run-node-tests-bounded.sh "$@"

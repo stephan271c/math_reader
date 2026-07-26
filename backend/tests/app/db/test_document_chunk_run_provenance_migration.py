@@ -44,6 +44,7 @@ def test_document_chunk_run_provenance_migration_preserves_chunk_rows(
         _assert_chunk_survived_without_provenance(engine, chunk_id)
 
 
+@pytest.mark.postgres
 def test_document_chunk_run_provenance_migration_on_postgres(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

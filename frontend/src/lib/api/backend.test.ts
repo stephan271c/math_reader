@@ -21,18 +21,28 @@ import {
   captureFetchRequest,
   jsonResponse,
   requestFromInput,
+  withExpectedFetch,
   withMockFetch,
   type RecordedFetchRequest,
 } from "@/test/fetch";
 import { apiRoutes, buildApiPath } from "../../../tests/fixtures/api-routes";
 
 test("updateProjectName sends project rename as JSON patch", async () => {
-  const calls: RecordedFetchRequest[] = [];
-  await withMockFetch(
-    async (input) => {
-      calls.push(await captureFetchRequest(input));
-      return jsonResponse({ id: "project-1", name: "New Name" });
-    },
+  const url = `http://api.test${buildApiPath(apiRoutes.updateProject, {
+    project_id: "project-1",
+  })}`;
+  let observed: RecordedFetchRequest | undefined;
+  await withExpectedFetch(
+    [
+      {
+        method: "PATCH",
+        url,
+        respond: (_request, recorded) => {
+          observed = recorded;
+          return jsonResponse({ id: "project-1", name: "New Name" });
+        },
+      },
+    ],
     async () => {
       const project = await updateProjectName(
         "http://api.test",
@@ -41,15 +51,9 @@ test("updateProjectName sends project rename as JSON patch", async () => {
       );
 
       assert.equal(project.name, "New Name");
-      assert.equal(calls.length, 1);
-      assert.equal(
-        calls[0].url,
-        `http://api.test${buildApiPath(apiRoutes.updateProject, {
-          project_id: "project-1",
-        })}`,
-      );
-      assert.equal(calls[0].method, "PATCH");
-      assert.deepEqual(JSON.parse(calls[0].bodyText), { name: "New Name" });
+      assert.ok(observed);
+      assert.equal(observed.url, url);
+      assert.deepEqual(observed.jsonBody, { name: "New Name" });
     },
   );
 });

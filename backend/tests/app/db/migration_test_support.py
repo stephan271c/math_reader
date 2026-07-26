@@ -33,13 +33,15 @@ def migration_database(
     filename: str,
 ) -> Iterator[tuple[Path, Config, Engine]]:
     database_path = tmp_path / filename
-    monkeypatch.setenv("SYNC_DATABASE_URL", f"sqlite:///{database_path}")
-    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{database_path}")
-    get_settings.cache_clear()
+    with monkeypatch.context() as migration_env:
+        migration_env.setenv("SYNC_DATABASE_URL", f"sqlite:///{database_path}")
+        migration_env.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{database_path}")
+        get_settings.cache_clear()
 
-    config = Config("alembic.ini")
-    engine = create_engine(f"sqlite:///{database_path}")
-    try:
-        yield database_path, config, engine
-    finally:
-        engine.dispose()
+        config = Config("alembic.ini")
+        engine = create_engine(f"sqlite:///{database_path}")
+        try:
+            yield database_path, config, engine
+        finally:
+            engine.dispose()
+    get_settings.cache_clear()

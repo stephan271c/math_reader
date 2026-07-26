@@ -6,6 +6,7 @@ from pathlib import Path
 
 import doc_processing.markdown.parsing as markdown_parsing
 import doc_processing.markdown.splitting as split_md
+from tests.safety import sanitized_subprocess_env
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -488,6 +489,7 @@ class SplitMarkdownTests(unittest.TestCase):
                 cwd=PROJECT_ROOT,
                 check=False,
                 capture_output=True,
+                env=sanitized_subprocess_env(),
                 text=True,
             )
 
@@ -511,6 +513,7 @@ class SplitMarkdownTests(unittest.TestCase):
                     cwd=PROJECT_ROOT,
                     check=False,
                     capture_output=True,
+                    env=sanitized_subprocess_env(),
                     text=True,
                 )
                 self.assertEqual(proc.returncode, 1)
