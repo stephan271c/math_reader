@@ -39,6 +39,11 @@ from app.statement_index.repository import (
     serialize_statement_index_record,
 )
 from app.statement_index.sanitization import AppResolvedStatements
+from app.statement_index.schemas import (
+    CanonicalStatementSpan,
+    StatementLineSpan,
+    StatementPageCoverage,
+)
 from app.statement_index.service import StatementIndexService
 
 OCR_MARKDOWN = "Lemma 1. A.\nProof of Lemma 1.\n\nTheorem 2. By Lemma 1, B."
@@ -56,18 +61,12 @@ def _context_statement(**overrides: Any) -> SimpleNamespace:
         "labels": [],
         "references": [],
         "used_by": [],
-        "markdown_start_offset": None,
-        "markdown_end_offset": None,
-        "markdown_start_line": None,
-        "markdown_end_line": None,
-        "page_indices": [],
+        "source_span": None,
+        "page_coverage": None,
         "pdf_regions": [],
         "line_regions": [],
-        "proof_markdown_start_offset": None,
-        "proof_markdown_end_offset": None,
-        "proof_markdown_start_line": None,
-        "proof_markdown_end_line": None,
-        "proof_page_indices": [],
+        "proof_source_span": None,
+        "proof_page_coverage": None,
         "proof_pdf_regions": [],
         "proof_line_regions": [],
     }
@@ -144,7 +143,24 @@ def _resolved_payload() -> dict:
 
 
 def _app_resolved(payload: dict[str, Any]) -> AppResolvedStatements:
-    return AppResolvedStatements.from_pipeline_payload(payload)
+    statements = payload.get("statements")
+    if not isinstance(statements, list):
+        return AppResolvedStatements.from_pipeline_payload(payload)
+    complete_statements: list[object] = []
+    for statement in statements:
+        if not isinstance(statement, dict) or "system_number" in statement:
+            complete_statements.append(statement)
+            continue
+        statement_index = statement.get("index")
+        if type(statement_index) is not int:
+            complete_statements.append(statement)
+            continue
+        complete_statements.append(
+            {**statement, "system_number": str(statement_index + 1)}
+        )
+    return AppResolvedStatements.from_pipeline_payload(
+        {**payload, "statements": complete_statements}
+    )
 
 
 class _PrefixOnlyDisplayString(str):
@@ -222,12 +238,14 @@ def test_statement_display_components_normalize_empty_values_and_fallback() -> N
             "index": 0,
             "type": " " * STATEMENT_TYPE_MAX_CHARS + "Theorem",
             "author_label": "1",
+            "system_number": "1",
             "statement": "Theorem 1.",
         },
         {
             "index": 0,
             "type": "Theorem",
-            "author_label": " " * STATEMENT_LABEL_MAX_CHARS + "1",
+            "author_label": None,
+            "system_number": " " * STATEMENT_LABEL_MAX_CHARS + "1",
             "statement": "Theorem 1.",
         },
     ],
@@ -514,6 +532,7 @@ def test_app_resolved_statements_exports_do_not_mutate_boundary() -> None:
                     "index": 0,
                     "type": "Lemma",
                     "author_label": "1",
+                    "system_number": "1",
                     "statement": "Lemma 1.",
                     "references": [{"resolved_index": 1}],
                 },
@@ -801,6 +820,20 @@ def test_app_resolved_statements_rejects_non_dict_pipeline_payload() -> None:
                 "statements": [
                     {
                         "index": 0,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "system_number": None,
+                        "statement": "Lemma 1.",
+                    }
+                ]
+            },
+            "non-empty system number",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": 0,
                         "type": 1,
                         "author_label": "1",
                         "statement": "Lemma 1.",
@@ -869,40 +902,6 @@ def test_app_resolved_statements_rejects_non_dict_pipeline_payload() -> None:
                 ]
             },
             "markdown_start_offset",
-        ),
-        (
-            {
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Lemma",
-                        "author_label": "1",
-                        "statement": "Lemma 1.",
-                        "markdown_start_offset": None,
-                        "markdown_end_offset": None,
-                        "markdown_start_line": 7,
-                        "markdown_end_line": 8,
-                    }
-                ]
-            },
-            "non-null markdown_start_offset",
-        ),
-        (
-            {
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Lemma",
-                        "author_label": "1",
-                        "statement": "Lemma 1.",
-                        "proof_markdown_start_offset": None,
-                        "proof_markdown_end_offset": None,
-                        "proof_markdown_start_line": 9,
-                        "proof_markdown_end_line": 10,
-                    }
-                ]
-            },
-            "non-null proof_markdown_start_offset",
         ),
         (
             {
@@ -982,7 +981,7 @@ def test_app_resolved_statements_rejects_malformed_pipeline_payload(
     match: str,
 ) -> None:
     with pytest.raises(StatementIndexContractError, match=match):
-        AppResolvedStatements.from_pipeline_payload(payload)
+        _app_resolved(payload)
 
 
 def test_app_resolved_statements_accepts_line_only_locations_when_offsets_absent() -> (
@@ -995,9 +994,14 @@ def test_app_resolved_statements_accepts_line_only_locations_when_offsets_absent
                     "index": 0,
                     "type": "Lemma",
                     "author_label": "1",
+                    "system_number": "1",
                     "statement": "Lemma 1.",
+                    "markdown_start_offset": None,
+                    "markdown_end_offset": None,
                     "markdown_start_line": 7,
                     "markdown_end_line": 8,
+                    "proof_markdown_start_offset": None,
+                    "proof_markdown_end_offset": None,
                     "proof_markdown_start_line": 9,
                     "proof_markdown_end_line": 10,
                 }
@@ -1006,12 +1010,12 @@ def test_app_resolved_statements_accepts_line_only_locations_when_offsets_absent
     ).as_dict()
 
     statement = payload["statements"][0]
-    assert "markdown_start_offset" not in statement
-    assert "markdown_end_offset" not in statement
+    assert statement["markdown_start_offset"] is None
+    assert statement["markdown_end_offset"] is None
     assert statement["markdown_start_line"] == 7
     assert statement["markdown_end_line"] == 8
-    assert "proof_markdown_start_offset" not in statement
-    assert "proof_markdown_end_offset" not in statement
+    assert statement["proof_markdown_start_offset"] is None
+    assert statement["proof_markdown_end_offset"] is None
     assert statement["proof_markdown_start_line"] == 9
     assert statement["proof_markdown_end_line"] == 10
 
@@ -1023,6 +1027,7 @@ def test_app_resolved_statements_strips_supplied_used_by() -> None:
                 "index": 0,
                 "type": "Lemma",
                 "author_label": "1",
+                "system_number": "1",
                 "statement": "Lemma 1.",
                 "references": [],
                 "used_by": [1, {"statement_index": 1}, True],
@@ -1031,6 +1036,7 @@ def test_app_resolved_statements_strips_supplied_used_by() -> None:
                 "index": 1,
                 "type": "Theorem",
                 "author_label": "2",
+                "system_number": "2",
                 "statement": "Theorem 2.",
                 "references": [],
             },
@@ -1110,9 +1116,8 @@ def test_statement_context_does_not_fallback_to_proof_location() -> None:
             statement_type="Theorem",
             author_label="4.5",
             proof_text="Proof.",
-            proof_markdown_start_line=12,
-            proof_markdown_end_line=14,
-            proof_page_indices=[2],
+            proof_source_span=StatementLineSpan(start_line=12, end_line=14),
+            proof_page_coverage=StatementPageCoverage(indices=(2,)),
             proof_pdf_regions=[
                 AppPdfRegion(page_index=2, bbox_2d=(5.0, 6.0, 7.0, 8.0))
             ],
@@ -1152,6 +1157,7 @@ async def test_statement_metadata_for_retrieval_results_is_targeted_and_ordered(
                     statement_index=0,
                     statement_type="Theorem",
                     author_label="4.1",
+                    system_number="1",
                     statement_text="Theorem 4.1.",
                     pdf_regions_json=[],
                     line_regions_json=[],
@@ -1163,6 +1169,7 @@ async def test_statement_metadata_for_retrieval_results_is_targeted_and_ordered(
                     statement_index=1,
                     statement_type="  Theorem  ",
                     author_label="  4.1  ",
+                    system_number="  2  ",
                     statement_text="Historical duplicate display name.",
                     pdf_regions_json=[],
                     line_regions_json=[],
@@ -1174,6 +1181,7 @@ async def test_statement_metadata_for_retrieval_results_is_targeted_and_ordered(
                     statement_index=2,
                     statement_type="Lemma",
                     author_label="4.5",
+                    system_number="3",
                     statement_text="Lemma 4.5.",
                     references=[0, 1, 1],
                     used_by=[3, 3],
@@ -1187,6 +1195,7 @@ async def test_statement_metadata_for_retrieval_results_is_targeted_and_ordered(
                     statement_index=3,
                     statement_type="Corollary",
                     author_label="4.6",
+                    system_number="4",
                     statement_text="Corollary 4.6.",
                     pdf_regions_json=[],
                     line_regions_json=[],
@@ -1199,6 +1208,7 @@ async def test_statement_metadata_for_retrieval_results_is_targeted_and_ordered(
                         statement_index=100 + index,
                         statement_type="Lemma",
                         author_label=f"unrelated-{index}",
+                        system_number=str(100 + index),
                         statement_text=f"Unrelated statement {index}.",
                         # A broad full-record hydration would fail on this impossible
                         # region shape; the retrieval projection never selects it.
@@ -1329,6 +1339,7 @@ async def test_statement_metadata_rejects_missing_relationship_target(
                 statement_index=4,
                 statement_type="Theorem",
                 author_label="4.5",
+                system_number="5",
                 statement_text="Theorem 4.5.",
                 references=[999],
             )
@@ -1434,17 +1445,26 @@ async def test_statement_index_replace_persists_locations_and_relationships(
     payload_statement = listed_statements[0]
     assert [item.statement_index for item in listed_statements] == [0, 1]
     assert listed_statements[1].proof_text is None
-    assert listed_statements[1].proof_markdown_start_offset is None
+    assert listed_statements[1].proof_source_span is None
     assert listed_statements[1].references == [0]
 
-    assert payload_statement.markdown_start_offset == 0
-    assert payload_statement.markdown_start_line == 1
-    assert payload_statement.page_indices == [0]
+    assert payload_statement.source_span == CanonicalStatementSpan(
+        start_offset=0,
+        end_offset=11,
+        start_line=1,
+        end_line=1,
+    )
+    assert payload_statement.page_coverage == StatementPageCoverage(indices=(0,))
     assert [region.to_payload() for region in payload_statement.pdf_regions] == [
         {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
     ]
-    assert payload_statement.proof_markdown_start_offset == 12
-    assert payload_statement.proof_page_indices == [0]
+    assert payload_statement.proof_source_span == CanonicalStatementSpan(
+        start_offset=12,
+        end_offset=29,
+        start_line=2,
+        end_line=2,
+    )
+    assert payload_statement.proof_page_coverage == StatementPageCoverage(indices=(0,))
     assert payload_statement.proof_pdf_regions == [
         AppPdfRegion(page_index=0, bbox_2d=(1.0, 5.0, 3.0, 6.0))
     ]
@@ -1458,26 +1478,26 @@ async def test_statement_index_replace_persists_locations_and_relationships(
     assert lemma is not None
     assert lemma.statement_text == "Lemma 1. A."
     assert lemma.proof_text == "Proof of Lemma 1."
-    assert lemma.markdown_start_offset == 0
-    assert lemma.markdown_end_offset == 11
-    assert lemma.markdown_start_line == 1
-    assert lemma.markdown_end_line == 1
-    assert lemma.page_indices == [0]
-    assert lemma.page_start_index == 0
-    assert lemma.page_end_index == 0
+    assert lemma.source_span == CanonicalStatementSpan(
+        start_offset=0,
+        end_offset=11,
+        start_line=1,
+        end_line=1,
+    )
+    assert lemma.page_coverage == StatementPageCoverage(indices=(0,))
     assert lemma.pdf_regions == [
         AppPdfRegion(page_index=0, bbox_2d=(1.0, 2.0, 3.0, 4.0))
     ]
     assert lemma.line_regions == [
         AppLineRegion(page_index=0, bbox_2d=None, block_index=0, line_index=1)
     ]
-    assert lemma.proof_markdown_start_offset == 12
-    assert lemma.proof_markdown_end_offset == 29
-    assert lemma.proof_markdown_start_line == 2
-    assert lemma.proof_markdown_end_line == 2
-    assert lemma.proof_page_indices == [0]
-    assert lemma.proof_page_start_index == 0
-    assert lemma.proof_page_end_index == 0
+    assert lemma.proof_source_span == CanonicalStatementSpan(
+        start_offset=12,
+        end_offset=29,
+        start_line=2,
+        end_line=2,
+    )
+    assert lemma.proof_page_coverage == StatementPageCoverage(indices=(0,))
     assert lemma.proof_pdf_regions == [
         AppPdfRegion(page_index=0, bbox_2d=(1.0, 5.0, 3.0, 6.0))
     ]
@@ -1516,12 +1536,8 @@ async def test_statement_index_replace_persists_locations_and_relationships(
     assert stored_lemma.equations == ["1.1"]
     assert stored_lemma.references == []
     assert stored_lemma.used_by == [1]
-    assert payload_statement.page_indices is not stored_lemma.page_indices_json
     assert payload_statement.pdf_regions is not stored_lemma.pdf_regions_json
     assert payload_statement.line_regions is not stored_lemma.line_regions_json
-    assert (
-        payload_statement.proof_page_indices is not stored_lemma.proof_page_indices_json
-    )
     assert (
         payload_statement.proof_pdf_regions is not stored_lemma.proof_pdf_regions_json
     )
@@ -1559,6 +1575,18 @@ async def test_statement_index_lists_catalog_names_and_labels(session_factory) -
     assert [item.statement_index for item in listed] == [0, 1]
     assert [item.statement_index for item in catalog] == [0, 1]
     assert catalog[0].name == "Lemma 1"
+    assert [
+        (
+            identifier.kind,
+            identifier.normalized_type,
+            identifier.normalized_label,
+            identifier.display_value,
+        )
+        for identifier in catalog[0].identifiers
+    ] == [
+        ("author_label", "lemma", "1", "1"),
+        ("system_number", "lemma", "1", "1"),
+    ]
     assert catalog[0].aliases == ["Lemma 1", "1"]
 
 
@@ -1690,19 +1718,95 @@ async def test_statement_index_hydration_failure_reports_canonical_row_identity(
     assert "statement_index=0" in message
 
 
-def test_statement_index_hydration_does_not_revalidate_or_repair_members() -> None:
-    page_indices = cast(list[int], [3, 1, 3, True, "page"])
-    proof_page_indices = cast(list[int], [5, 2, 5, False, "proof-page"])
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"markdown_start_offset": 0, "markdown_end_offset": None},
+        {"markdown_start_line": 1, "markdown_end_line": None},
+        {
+            "markdown_start_offset": 4,
+            "markdown_end_offset": 4,
+            "markdown_start_line": 1,
+            "markdown_end_line": 1,
+        },
+        {
+            "markdown_start_offset": True,
+            "markdown_end_offset": 4,
+            "markdown_start_line": 1,
+            "markdown_end_line": 1,
+        },
+        {"page_start_index": 1, "page_end_index": 2, "page_indices_json": []},
+        {"page_start_index": 1, "page_end_index": 2, "page_indices_json": [2, 1]},
+        {"page_start_index": 1, "page_end_index": 2, "page_indices_json": [1, 1]},
+        {"page_start_index": 1, "page_end_index": 2, "page_indices_json": [1, 3]},
+        {
+            "proof_markdown_start_offset": 1,
+            "proof_markdown_end_offset": None,
+        },
+        {
+            "proof_page_start_index": 0,
+            "proof_page_end_index": 1,
+            "proof_page_indices_json": [1, 0],
+        },
+    ],
+)
+def test_statement_index_scalar_hydration_failure_reports_row_identity(
+    overrides: dict[str, object],
+) -> None:
+    document_id = uuid4()
+    values: dict[str, object] = {
+        "id": uuid4(),
+        "document_id": document_id,
+        "statement_index": 7,
+        "statement_type": "Theorem",
+        "system_number": "8",
+        "statement_text": "Trusted stored statement.",
+        "statement_text_origin": "llm",
+        "page_indices_json": [],
+        "pdf_regions_json": [],
+        "line_regions_json": [],
+        "proof_page_indices_json": [],
+        "proof_pdf_regions_json": [],
+        "proof_line_regions_json": [],
+        "equations": [],
+        "references": [],
+        "used_by": [],
+    }
+    values.update(overrides)
+    statement = DocumentStatement(**values)  # type: ignore[arg-type]
+
+    with pytest.raises(StatementIndexStorageInvariantError) as exc_info:
+        serialize_statement_index_record(statement)
+
+    message = str(exc_info.value)
+    assert "durable scalar invariant" in message
+    assert str(document_id) in message
+    assert "statement_index=7" in message
+
+
+def test_statement_index_hydration_does_not_revalidate_or_repair_pointer_members() -> (
+    None
+):
+    page_indices = [1, 3]
+    proof_page_indices = [2, 5]
     equations = cast(list[str], ["2.1", "1.1", "2.1", 7])
     references = cast(list[int], [4, 2, 4, False, "reference"])
     used_by = cast(list[int], [8, 1, 8, True, "used-by"])
     statement = DocumentStatement(
+        id=uuid4(),
         document_id=uuid4(),
         statement_index=7,
+        statement_type="Theorem",
+        system_number="8",
         statement_text="Trusted stored statement.",
+        statement_text_origin="llm",
+        page_start_index=1,
+        page_end_index=3,
         page_indices_json=page_indices,
         pdf_regions_json=[],
         line_regions_json=[],
+        proof_page_start_index=2,
+        proof_page_end_index=5,
         proof_page_indices_json=proof_page_indices,
         proof_pdf_regions_json=[],
         proof_line_regions_json=[],
@@ -1713,13 +1817,11 @@ def test_statement_index_hydration_does_not_revalidate_or_repair_members() -> No
 
     record = serialize_statement_index_record(statement)
 
-    assert record.page_indices == page_indices
-    assert record.proof_page_indices == proof_page_indices
+    assert record.page_coverage == StatementPageCoverage(indices=(1, 3))
+    assert record.proof_page_coverage == StatementPageCoverage(indices=(2, 5))
     assert record.equations == equations
     assert record.references == references
     assert record.used_by == used_by
-    assert record.page_indices is not page_indices
-    assert record.proof_page_indices is not proof_page_indices
     assert record.equations is not equations
     assert record.references is not references
     assert record.used_by is not used_by
@@ -2104,7 +2206,6 @@ async def test_mentioned_statement_resolver_rejects_boundary_false_positives(
 
     rejected_texts = [
         "Lemma 4.5abc",
-        "xLemma 4.5",
         "Lemma 4.5_extra",
         "Lemma 4.5(foo)",
         "Lemma 4.5'sabc",
@@ -2130,6 +2231,7 @@ async def test_mentioned_statement_resolver_accepts_boundaries_possessives_and_s
         ("Lemma 4.5.", [0]),
         ("Lemma 4.5's assertion", [0]),
         ("Lemma 4.5\u2019s proof", [0]),
+        ("xLemma 4.5", [0]),
         ("Lemma 4.5(i)", [0]),
         ("Use Theorem 2.1(a).", [2]),
         ("Use Proposition 3-A:2.", [1]),
@@ -2363,16 +2465,14 @@ async def test_statement_search_exact_lookup_returns_statement_relationships_and
     monkeypatch,
 ) -> None:
     first_document_id, _, _ = await _seed_statement_search_index(session_factory)
-    label_lookups: list[tuple[object, object, object]] = []
+    label_lookups: list[tuple[object, tuple[object, ...]]] = []
     relationship_lookups: list[list[int]] = []
-    original_find_by_label = StatementIndexRepository.find_by_label
+    original_find_by_labels = StatementIndexRepository.find_by_labels
     original_list_by_indices = StatementIndexRepository.list_by_indices
 
-    async def record_find_by_label(self, **kwargs):
-        label_lookups.append(
-            (kwargs["document_id"], kwargs["statement_type"], kwargs["label"])
-        )
-        return await original_find_by_label(self, **kwargs)
+    async def record_find_by_labels(self, **kwargs):
+        label_lookups.append((kwargs["document_id"], tuple(kwargs["labels"])))
+        return await original_find_by_labels(self, **kwargs)
 
     async def record_list_by_indices(self, **kwargs):
         relationship_lookups.append(list(kwargs["statement_indices"]))
@@ -2384,8 +2484,8 @@ async def test_statement_search_exact_lookup_returns_statement_relationships_and
 
     monkeypatch.setattr(
         StatementIndexRepository,
-        "find_by_label",
-        record_find_by_label,
+        "find_by_labels",
+        record_find_by_labels,
     )
     monkeypatch.setattr(
         StatementIndexRepository,
@@ -2423,10 +2523,15 @@ async def test_statement_search_exact_lookup_returns_statement_relationships_and
     assert exact["equations"] == ["2.1"]
     assert exact["references"] == ["Lemma 1"]
     assert exact["used_by"] == ["Corollary 3"]
+    assert exact["name_resolution"] == {
+        "method": "exact",
+        "type_match_method": "exact",
+        "ambiguous": False,
+        "candidate_count": 1,
+    }
     assert "proof_pdf_regions" not in exact
     assert "citation_id" not in exact
-    assert label_lookups
-    assert all(lookup[:2] == (first_document_id, "theorem") for lookup in label_lookups)
+    assert label_lookups == [(first_document_id, ("2",))]
     assert relationship_lookups == [[0, 2]]
 
 
@@ -2437,6 +2542,9 @@ async def test_statement_search_normalizes_case_whitespace_and_limited_type_typo
     cases = [
         (" theorem   2. ", "Theorem 2"),
         ("theorm 2", "Theorem 2"),
+        ("there 2", "Theorem 2"),
+        ("xheorem 2", "Theorem 2"),
+        ("thexxm 2", "Theorem 2"),
         ("lema 1", "Lemma 1"),
         ("proposiion 4", "Proposition 4"),
     ]
@@ -2494,6 +2602,36 @@ async def test_statement_search_scopes_results_to_document(session_factory) -> N
     )
 
 
+async def test_statement_search_detail_exposes_categorical_resolution_evidence(
+    session_factory,
+) -> None:
+    first_document_id, _, _ = await _seed_statement_search_index(session_factory)
+
+    async with session_factory() as session:
+        detail = await StatementIndexService(session).search_document_statement_detail(
+            document_id=first_document_id,
+            query="thexxm 2",
+        )
+
+    assert detail is not None
+    assert "match_score" not in detail
+    assert detail["name_resolution"] == {
+        "target_statement_index": 1,
+        "method": "unique_label_fallback",
+        "matched_label_kind": "author_label",
+        "label_normalization_tier": "exact",
+        "canonical_type": "theorem",
+        "matched_alias": None,
+        "type_edit_distance": None,
+        "type_match_method": None,
+        "candidate_count": 1,
+        "tied_candidate_count": 1,
+        "ambiguous": False,
+        "tie_breaker": "none",
+        "alternatives": [],
+    }
+
+
 async def test_statement_search_distinguishes_parenthesized_labels(
     session_factory,
 ) -> None:
@@ -2531,9 +2669,6 @@ async def test_statement_search_returns_none_for_invalid_or_missing_queries(
         "Lemma",
         "Theorem 9",
         "2",
-        "there 2",
-        "xheorem 2",
-        "thexxm 2",
     ]
 
     async with session_factory() as session:
@@ -2574,6 +2709,24 @@ async def test_statement_search_with_source_returns_highlight_artifact(
         "document_title": "Alpha Notes",
         "statement_index": 1,
         "name": "Theorem 2",
+        "statement_type": "Theorem",
+        "author_label": "2",
+        "system_number": "II",
+        "identifiers": [
+            {
+                "kind": "author_label",
+                "normalized_type": "theorem",
+                "normalized_label": "2",
+                "display_value": "2",
+            },
+            {
+                "kind": "system_number",
+                "normalized_type": "theorem",
+                "normalized_label": "ii",
+                "display_value": "II",
+            },
+        ],
+        "aliases": ["Theorem 2", "2", "II", "ii"],
         "targets": [
             {
                 "kind": "proof",

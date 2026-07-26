@@ -22,6 +22,10 @@ def test_arxiv_source_migration_upgrade_cascade_and_downgrade(
     ) as (_, config, engine):
         command.upgrade(config, "0041_chat_context_snapshot_shapes")
         assert "arxiv_document_sources" not in inspect(engine).get_table_names()
+        assert "statement_text_origin" not in {
+            column["name"]
+            for column in inspect(engine).get_columns("document_statements")
+        }
 
         command.upgrade(config, "0042_add_arxiv_document_sources")
         inspector = inspect(engine)
@@ -46,15 +50,6 @@ def test_arxiv_source_migration_upgrade_cascade_and_downgrade(
             "source_size",
             "source_magic_type",
             "source_sha256",
-            "tex_extraction_json",
-            "tex_extraction_sha256",
-            "tex_extractor_version",
-            "aux_compilation_json",
-            "aux_compilation_sha256",
-            "aux_compiler_version",
-            "reconciliation_json",
-            "reconciliation_sha256",
-            "matcher_version",
             "created_at",
             "updated_at",
         } == columns
@@ -62,6 +57,16 @@ def test_arxiv_source_migration_upgrade_cascade_and_downgrade(
         assert len(foreign_keys) == 1
         assert foreign_keys[0]["referred_table"] == "documents"
         assert foreign_keys[0]["options"] == {"ondelete": "CASCADE"}
+        statement_columns = {
+            column["name"]: column
+            for column in inspector.get_columns("document_statements")
+        }
+        assert {"statement_text_origin", "fidelity_json"}.issubset(statement_columns)
+        assert statement_columns["statement_text_origin"]["nullable"] is False
+        assert {
+            constraint["name"]
+            for constraint in inspector.get_check_constraints("document_statements")
+        } >= {"ck_document_statements_text_origin"}
 
         document_id = uuid4().hex
         with engine.begin() as connection:
@@ -101,6 +106,31 @@ def test_arxiv_source_migration_upgrade_cascade_and_downgrade(
                 {"document_id": document_id},
             )
             connection.execute(
+                text(
+                    """
+                    INSERT INTO document_statements (
+                        id, document_id, statement_index, statement_type,
+                        author_label, statement_text
+                    ) VALUES (
+                        :statement_id, :document_id, 0, 'Lemma', '1', 'Lemma 1.'
+                    )
+                    """
+                ),
+                {"statement_id": uuid4().hex, "document_id": document_id},
+            )
+            origin, fidelity = connection.execute(
+                text(
+                    """
+                    SELECT statement_text_origin, fidelity_json
+                    FROM document_statements
+                    WHERE document_id = :document_id
+                    """
+                ),
+                {"document_id": document_id},
+            ).one()
+            assert origin == "llm"
+            assert fidelity is None
+            connection.execute(
                 text("DELETE FROM documents WHERE id = :document_id"),
                 {"document_id": document_id},
             )
@@ -111,6 +141,12 @@ def test_arxiv_source_migration_upgrade_cascade_and_downgrade(
 
         command.downgrade(config, "0041_chat_context_snapshot_shapes")
         assert "arxiv_document_sources" not in inspect(engine).get_table_names()
+        assert {"statement_text_origin", "fidelity_json"}.isdisjoint(
+            {
+                column["name"]
+                for column in inspect(engine).get_columns("document_statements")
+            }
+        )
 
 
 def test_arxiv_source_invariant_migration_repairs_and_rejects_partial_payloads(
