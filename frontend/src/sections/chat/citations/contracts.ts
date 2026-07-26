@@ -8,6 +8,7 @@ import type {
   DrawableHighlightRegion,
   SourceHighlightRegion,
 } from "@/lib/pdf/highlights";
+import { statementNameIdentifierKinds } from "@/sections/chat/citations/statement-name-identifier.generated";
 
 const nonNegativeIntegerSchema = z
   .number()
@@ -91,6 +92,15 @@ export const statementSearchSourceTargetSchema = z
   })
   .strict();
 
+const statementSearchSourceIdentifierSchema = z
+  .object({
+    kind: z.enum(statementNameIdentifierKinds),
+    normalized_type: z.string().nullable(),
+    normalized_label: nonBlankStringSchema,
+    display_value: nonBlankStringSchema,
+  })
+  .strict();
+
 export const statementSearchSourceDataSchema = z
   .object({
     toolCallId: nonBlankStringSchema,
@@ -98,6 +108,11 @@ export const statementSearchSourceDataSchema = z
     document_title: z.string(),
     statement_index: nonNegativeIntegerSchema,
     name: z.string(),
+    statement_type: z.string().nullable().optional(),
+    author_label: z.string().nullable().optional(),
+    system_number: z.string().nullable().optional(),
+    identifiers: z.array(statementSearchSourceIdentifierSchema).optional(),
+    aliases: z.array(nonBlankStringSchema).optional(),
     targets: z.array(statementSearchSourceTargetSchema),
   })
   .strict() satisfies z.ZodType<StatementSearchSourceData>;

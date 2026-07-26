@@ -5,6 +5,7 @@ import type {
   StatementCitationTarget,
 } from "@/sections/chat/citations/targets";
 import { findStatementReferenceMatches } from "@/sections/chat/citations/statement-reference-matcher";
+import { logStatementNameResolutionFallback } from "@/lib/frontend-logger";
 
 export type AnnotatedCitationMarkdown = {
   markdown: string;
@@ -190,6 +191,23 @@ function annotateStatementNames(
   );
   const insertions = findStatementReferenceMatches(text, statements).flatMap(
     (match) => {
+      if (
+        [
+          "type_typo",
+          "unique_label_fallback",
+          "parent_label_fallback",
+          "duplicate_fallback",
+        ].includes(match.resolution.method)
+      ) {
+        logStatementNameResolutionFallback({
+          target_id: match.target.id,
+          statement_index: match.target.statementIndex,
+          method: match.resolution.method,
+          label_normalization_tier: match.resolution.labelNormalizationTier,
+          type_edit_distance: match.resolution.typeEditDistance,
+          ambiguous: match.resolution.ambiguous,
+        });
+      }
       const targetIndex = citationIndex.targetIndex(match.target.id);
       return targetIndex === undefined
         ? []

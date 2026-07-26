@@ -386,6 +386,8 @@ test("builds pending selection from resolved OCR markdown", () => {
         {
           statement_index: 2,
           name: "Theorem 2",
+          statement_type: "Theorem",
+          system_number: "2",
           references: [1],
           used_by: [3],
           reference_names: ["Lemma 1"],
@@ -427,6 +429,8 @@ test("builds pending selection from resolved OCR markdown", () => {
         {
           statement_index: 2,
           name: "Theorem 2",
+          statement_type: "Theorem",
+          system_number: "2",
           references: [1],
           used_by: [3],
           reference_names: ["Lemma 1"],

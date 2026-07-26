@@ -171,11 +171,12 @@ export const deleteDocumentChatAnchor = <ThrowOnError extends boolean = false>(o
 /**
  * Retry Document Ocr
  *
- * Move a saved document back to OCR pending and dispatch a worker retry.
+ * Atomically admit one failed OCR retry or legacy repair and dispatch it.
  *
  * The pending state is committed before dispatch because OCR workers read
  * artifacts through a separate session; dispatch failures are recorded on the
- * document and translated to a service-unavailable API error.
+ * document and translated to a service-unavailable API error. A concurrent
+ * caller that observes the committed pending state does not publish twice.
  */
 export const retryDocumentOcr = <ThrowOnError extends boolean = false>(options: Options<RetryDocumentOcrData, ThrowOnError>) => (options.client ?? client).post<RetryDocumentOcrResponses, RetryDocumentOcrErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
@@ -287,6 +288,7 @@ export const listDocumentStatementCatalog = <ThrowOnError extends boolean = fals
  * Start or resume statement extraction with explicit current settings.
  *
  * OCR-ready and failed documents atomically enter pending state.
+ * Enqueue-capable attempts require current persisted PDF-line-index metadata.
  * Already-pending documents are returned without a second enqueue. When a
  * worker dispatch is needed, pending state is committed before queuing and
  * dispatch failures are translated to a service-unavailable API error.

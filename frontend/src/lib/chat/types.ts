@@ -8,6 +8,7 @@ import type {
   DrawableHighlightRegion,
   SourceHighlightRegion,
 } from "@/lib/pdf/highlights";
+import type { StatementNameIdentifierKind } from "@/sections/chat/citations/statement-name-identifier.generated";
 
 export type { ChatMessageRead };
 export type ChatMessageSelection = ActiveSelectionRequest & {
@@ -131,12 +132,24 @@ export interface StatementSearchSourceTarget {
   pdf_regions: DrawableHighlightRegion[];
 }
 
+export interface StatementSearchSourceIdentifier {
+  kind: StatementNameIdentifierKind;
+  normalized_type: string | null;
+  normalized_label: string;
+  display_value: string;
+}
+
 export interface StatementSearchSourceData {
   toolCallId: string;
   document_id: string;
   document_title: string;
   statement_index: number;
   name: string;
+  statement_type?: string | null;
+  author_label?: string | null;
+  system_number?: string | null;
+  identifiers?: StatementSearchSourceIdentifier[];
+  aliases?: string[];
   targets: StatementSearchSourceTarget[];
 }
 

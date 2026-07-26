@@ -16,6 +16,10 @@ import {
   type DrawableHighlightRegion,
   type SourceHighlightRegion,
 } from "@/lib/pdf/highlights";
+import {
+  statementNameIdentifierKinds,
+  type StatementNameIdentifierKind,
+} from "@/sections/chat/citations/statement-name-identifier.generated";
 
 type CitationTargetBase = Readonly<{
   id: string;
@@ -37,6 +41,11 @@ export type ChunkCitationTarget = CitationTargetBase &
     sourceRef?: string;
   }>;
 
+export type StatementNameIdentifier = Readonly<{
+  kind: StatementNameIdentifierKind;
+  normalizedLabel: string;
+}>;
+
 export type StatementCitationTarget = CitationTargetBase &
   Readonly<{
     kind: "statement";
@@ -45,6 +54,7 @@ export type StatementCitationTarget = CitationTargetBase &
     statementType: string | null;
     authorLabel: string | null;
     systemNumber: string | null;
+    identifiers?: readonly StatementNameIdentifier[];
     aliases: readonly string[];
   }>;
 
@@ -71,6 +81,7 @@ type StatementCitationSource = {
   statementType: string | null;
   authorLabel: string | null;
   systemNumber: string | null;
+  identifiers: readonly StatementNameIdentifier[];
   aliases: readonly string[];
   pageIndices: readonly number[];
   lineRegions: readonly SourceHighlightRegion[];
@@ -106,6 +117,24 @@ function aliasesValue(value: unknown): string[] {
         (item): item is string => typeof item === "string" && !!item.trim(),
       )
     : [];
+}
+
+function identifiersValue(value: unknown): StatementNameIdentifier[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!isObject(item)) return [];
+    const kind = statementNameIdentifierKinds.find(
+      (candidate) => candidate === item.kind,
+    );
+    const normalizedLabel = stringValue(item.normalized_label);
+    if (!kind || !normalizedLabel) return [];
+    return [
+      {
+        kind,
+        normalizedLabel,
+      },
+    ];
+  });
 }
 
 export function uniqueCitationTargets<T extends CitationTarget>(
@@ -230,6 +259,7 @@ function statementCitationTarget(
     statementType: source.statementType,
     authorLabel: source.authorLabel,
     systemNumber: source.systemNumber,
+    ...(source.identifiers.length ? { identifiers: source.identifiers } : {}),
     aliases: source.aliases,
     pageIndices,
     markdownStartLine: source.markdownStartLine,
@@ -263,6 +293,7 @@ function statementCitationSourceFromCatalogPayload(
     statementType: stringValue(statement.statement_type) ?? null,
     authorLabel: stringValue(statement.author_label) ?? null,
     systemNumber: stringValue(statement.system_number) ?? null,
+    identifiers: identifiersValue(statement.identifiers),
     aliases: aliasesValue(statement.aliases),
     pageIndices: location.pageIndices,
     lineRegions: location.lineRegions,
@@ -290,6 +321,7 @@ function statementCitationSourceFromDetail(
     statementType: stringValue(statement.statement_type) ?? null,
     authorLabel: stringValue(statement.author_label) ?? null,
     systemNumber: stringValue(statement.system_number) ?? null,
+    identifiers: identifiersValue(statement.identifiers),
     aliases: aliasesValue(statement.aliases),
     pageIndices: citationPageIndices(statement.page_indices),
     lineRegions: decodeRegionItems(statement.line_regions, decodeLineRegions),
@@ -313,10 +345,11 @@ function statementCitationSourceFromStatementSearchSource(
     documentTitle: stringValue(source.document_title),
     statementIndex: source.statement_index,
     name: stringValue(source.name),
-    statementType: null,
-    authorLabel: null,
-    systemNumber: null,
-    aliases: [],
+    statementType: stringValue(source.statement_type) ?? null,
+    authorLabel: stringValue(source.author_label) ?? null,
+    systemNumber: stringValue(source.system_number) ?? null,
+    identifiers: identifiersValue(source.identifiers),
+    aliases: aliasesValue(source.aliases),
     pageIndices: statementTarget.page_indices,
     lineRegions: statementTarget.line_regions,
     pdfRegions: statementTarget.pdf_regions,

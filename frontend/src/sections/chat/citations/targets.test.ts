@@ -71,6 +71,8 @@ function statementDetailFixture(
     document_title: "Current Notes",
     statement_index: 4,
     name: "Theorem 4.5",
+    statement_type: "Theorem",
+    system_number: "5",
     statement_text: "Theorem 4.5. A useful result.",
     references: [],
     used_by: [],
@@ -217,6 +219,36 @@ test("catalog and detail statement sources share target mapping", () => {
   assert.deepEqual(catalogTargets, [detailTarget]);
 });
 
+test("statement catalog preserves structured resolver identifiers", () => {
+  const [target] = citationTargetsFromStatementCatalog([
+    {
+      document_id: "doc-current",
+      document_title: "Current Notes",
+      statement_index: 4,
+      name: "Theorem 4.5",
+      statement_type: "Theorem",
+      author_label: "4.5",
+      system_number: "T4.5",
+      identifiers: [
+        {
+          kind: "declared_alias",
+          normalized_type: "theorem",
+          normalized_label: "thm:main",
+          display_value: "thm:main",
+        },
+      ],
+      aliases: ["Theorem 4.5", "4.5", "T4.5", "thm:main"],
+    },
+  ]);
+
+  assert.deepEqual(target.identifiers, [
+    {
+      kind: "declared_alias",
+      normalizedLabel: "thm:main",
+    },
+  ]);
+});
+
 test("statement catalog and detail adapters reject malformed identities", () => {
   assert.deepEqual(
     citationTargetsFromStatementCatalog([
@@ -261,6 +293,18 @@ test("citationTargetsFromMessageParts maps statement search source statement tar
         document_title: "Alpha Notes",
         statement_index: 4,
         name: "Lemma 4.4",
+        statement_type: "lemma",
+        author_label: "4.4",
+        system_number: "L4.4",
+        identifiers: [
+          {
+            kind: "author_label",
+            normalized_type: "lemma",
+            normalized_label: "4.4",
+            display_value: "4.4",
+          },
+        ],
+        aliases: ["Lemma 4.4", "4.4", "L4.4"],
         targets: [
           {
             kind: "proof",
@@ -290,10 +334,11 @@ test("citationTargetsFromMessageParts maps statement search source statement tar
       documentTitle: "Alpha Notes",
       statementIndex: 4,
       name: "Lemma 4.4",
-      statementType: null,
-      authorLabel: null,
-      systemNumber: null,
-      aliases: [],
+      statementType: "lemma",
+      authorLabel: "4.4",
+      systemNumber: "L4.4",
+      identifiers: [{ kind: "author_label", normalizedLabel: "4.4" }],
+      aliases: ["Lemma 4.4", "4.4", "L4.4"],
       pageIndices: [2],
       markdownStartLine: null,
       markdownEndLine: null,

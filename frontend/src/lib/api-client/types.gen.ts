@@ -988,6 +988,10 @@ export type DocumentStatementCatalogItem = {
      */
     document_title: string;
     /**
+     * Identifiers
+     */
+    identifiers?: Array<DocumentStatementNameIdentifier>;
+    /**
      * Name
      */
     name: string;
@@ -998,11 +1002,11 @@ export type DocumentStatementCatalogItem = {
     /**
      * Statement Type
      */
-    statement_type?: string | null;
+    statement_type: string;
     /**
      * System Number
      */
-    system_number?: string | null;
+    system_number: string;
 };
 
 /**
@@ -1027,6 +1031,16 @@ export type DocumentStatementDetailRead = {
      * Document Title
      */
     document_title: string;
+    /**
+     * Fidelity
+     */
+    fidelity?: {
+        [key: string]: unknown;
+    } | null;
+    /**
+     * Identifiers
+     */
+    identifiers?: Array<DocumentStatementNameIdentifier>;
     /**
      * Line Regions
      */
@@ -1088,17 +1102,45 @@ export type DocumentStatementDetailRead = {
      */
     statement_text: string;
     /**
+     * Statement Text Origin
+     */
+    statement_text_origin?: 'llm' | 'ocr' | 'tex';
+    /**
      * Statement Type
      */
-    statement_type?: string | null;
+    statement_type: string;
     /**
      * System Number
      */
-    system_number?: string | null;
+    system_number: string;
     /**
      * Used By
      */
     used_by?: Array<number>;
+};
+
+/**
+ * DocumentStatementNameIdentifier
+ *
+ * API projection retaining display fields outside the resolver model.
+ */
+export type DocumentStatementNameIdentifier = {
+    /**
+     * Display Value
+     */
+    display_value: string;
+    /**
+     * Kind
+     */
+    kind: 'author_label' | 'system_number' | 'declared_alias';
+    /**
+     * Normalized Label
+     */
+    normalized_label: string;
+    /**
+     * Normalized Type
+     */
+    normalized_type?: string | null;
 };
 
 /**
@@ -1820,6 +1862,18 @@ export type ResolvedSelectionResponse = {
  */
 export type SelectionDebugMetricsInput = {
     /**
+     * Candidate Excess Ratio
+     */
+    candidate_excess_ratio?: number;
+    /**
+     * Candidate Excess Token Count
+     */
+    candidate_excess_token_count?: number;
+    /**
+     * Candidate Extra Token Budget
+     */
+    candidate_extra_token_budget?: number;
+    /**
      * Expanded Statement Indices
      */
     expanded_statement_indices?: Array<number>;
@@ -1836,9 +1890,41 @@ export type SelectionDebugMetricsInput = {
      */
     has_source_offsets?: boolean;
     /**
+     * Inpainting Accepted Gap Count
+     */
+    inpainting_accepted_gap_count?: number;
+    /**
+     * Inpainting Crossing Gap Count
+     */
+    inpainting_crossing_gap_count?: number;
+    /**
+     * Inpainting Gap Count
+     */
+    inpainting_gap_count?: number;
+    /**
+     * Inpainting Over Budget Gap Count
+     */
+    inpainting_over_budget_gap_count?: number;
+    /**
+     * Inpainting Rejected Gap Count
+     */
+    inpainting_rejected_gap_count?: number;
+    /**
      * Mapped Line Count
      */
     mapped_line_count?: number;
+    /**
+     * Normalization Profile Id
+     */
+    normalization_profile_id?: string;
+    /**
+     * Ordered Correspondence Count
+     */
+    ordered_correspondence_count?: number;
+    /**
+     * Partial Line Ambiguous
+     */
+    partial_line_ambiguous?: boolean;
     /**
      * Partial Line Expanded
      */
@@ -1848,9 +1934,29 @@ export type SelectionDebugMetricsInput = {
      */
     partial_line_expansion_count?: number;
     /**
+     * Partial Line Genuinely Partial Width
+     */
+    partial_line_genuinely_partial_width?: boolean;
+    /**
+     * Partial Line Outcome
+     */
+    partial_line_outcome?: string;
+    /**
      * Preserved Raw Edges
      */
     preserved_raw_edges?: boolean;
+    /**
+     * Raw Coverage
+     */
+    raw_coverage?: number;
+    /**
+     * Raw Edge Outcome Reason
+     */
+    raw_edge_outcome_reason?: string;
+    /**
+     * Raw Edge Policy Id
+     */
+    raw_edge_policy_id?: string;
     /**
      * Raw Line Count
      */
@@ -1883,6 +1989,14 @@ export type SelectionDebugMetricsInput = {
      * Text Match Score
      */
     text_match_score?: number;
+    /**
+     * Text Match Score Semantics
+     */
+    text_match_score_semantics?: string;
+    /**
+     * Unmatched Raw Only At Edges
+     */
+    unmatched_raw_only_at_edges?: boolean;
 };
 
 /**
@@ -1895,6 +2009,18 @@ export type SelectionDebugMetricsInput = {
  */
 export type SelectionDebugMetricsOutput = {
     /**
+     * Candidate Excess Ratio
+     */
+    candidate_excess_ratio?: number;
+    /**
+     * Candidate Excess Token Count
+     */
+    candidate_excess_token_count?: number;
+    /**
+     * Candidate Extra Token Budget
+     */
+    candidate_extra_token_budget?: number;
+    /**
      * Expanded Statement Indices
      */
     expanded_statement_indices?: Array<number>;
@@ -1911,9 +2037,41 @@ export type SelectionDebugMetricsOutput = {
      */
     has_source_offsets?: boolean;
     /**
+     * Inpainting Accepted Gap Count
+     */
+    inpainting_accepted_gap_count?: number;
+    /**
+     * Inpainting Crossing Gap Count
+     */
+    inpainting_crossing_gap_count?: number;
+    /**
+     * Inpainting Gap Count
+     */
+    inpainting_gap_count?: number;
+    /**
+     * Inpainting Over Budget Gap Count
+     */
+    inpainting_over_budget_gap_count?: number;
+    /**
+     * Inpainting Rejected Gap Count
+     */
+    inpainting_rejected_gap_count?: number;
+    /**
      * Mapped Line Count
      */
     mapped_line_count?: number;
+    /**
+     * Normalization Profile Id
+     */
+    normalization_profile_id?: string;
+    /**
+     * Ordered Correspondence Count
+     */
+    ordered_correspondence_count?: number;
+    /**
+     * Partial Line Ambiguous
+     */
+    partial_line_ambiguous?: boolean;
     /**
      * Partial Line Expanded
      */
@@ -1923,9 +2081,29 @@ export type SelectionDebugMetricsOutput = {
      */
     partial_line_expansion_count?: number;
     /**
+     * Partial Line Genuinely Partial Width
+     */
+    partial_line_genuinely_partial_width?: boolean;
+    /**
+     * Partial Line Outcome
+     */
+    partial_line_outcome?: string;
+    /**
      * Preserved Raw Edges
      */
     preserved_raw_edges?: boolean;
+    /**
+     * Raw Coverage
+     */
+    raw_coverage?: number;
+    /**
+     * Raw Edge Outcome Reason
+     */
+    raw_edge_outcome_reason?: string;
+    /**
+     * Raw Edge Policy Id
+     */
+    raw_edge_policy_id?: string;
     /**
      * Raw Line Count
      */
@@ -1958,6 +2136,14 @@ export type SelectionDebugMetricsOutput = {
      * Text Match Score
      */
     text_match_score?: number;
+    /**
+     * Text Match Score Semantics
+     */
+    text_match_score_semantics?: string;
+    /**
+     * Unmatched Raw Only At Edges
+     */
+    unmatched_raw_only_at_edges?: boolean;
 };
 
 /**
@@ -1974,6 +2160,10 @@ export type SelectionExpansion = {
      */
     expanded_statement_names?: Array<string>;
     original_offsets: SelectionOffsetRange;
+    /**
+     * Policy
+     */
+    policy?: 'majority_record' | 'partwise' | 'either_part_record_trigger';
     /**
      * Threshold
      */
@@ -2129,6 +2319,10 @@ export type SelectionStatementContext = {
      */
     coverage?: number | null;
     /**
+     * Coverage Method
+     */
+    coverage_method?: 'offsets' | 'line_identity' | 'bbox' | null;
+    /**
      * Labels
      */
     labels?: Array<SelectionStatementLabelInput>;
@@ -2141,7 +2335,15 @@ export type SelectionStatementContext = {
      * Name
      */
     name: string;
+    /**
+     * Proof Coverage
+     */
+    proof_coverage?: number | null;
     proof_markdown_location?: SelectionMarkdownLocation;
+    /**
+     * Record Coverage
+     */
+    record_coverage?: number | null;
     /**
      * Reference Names
      */
@@ -2151,17 +2353,25 @@ export type SelectionStatementContext = {
      */
     references?: Array<number>;
     /**
+     * Selection Precision
+     */
+    selection_precision?: number | null;
+    /**
+     * Statement Coverage
+     */
+    statement_coverage?: number | null;
+    /**
      * Statement Index
      */
     statement_index: number;
     /**
      * Statement Type
      */
-    statement_type?: string | null;
+    statement_type: string;
     /**
      * System Number
      */
-    system_number?: string | null;
+    system_number: string;
     /**
      * Used By
      */
@@ -2280,6 +2490,14 @@ export type StartStepChunk = {
  */
 export type StatementSearchSourceData = {
     /**
+     * Aliases
+     */
+    aliases?: Array<string>;
+    /**
+     * Author Label
+     */
+    author_label?: string | null;
+    /**
      * Document Id
      */
     document_id: string;
@@ -2287,6 +2505,10 @@ export type StatementSearchSourceData = {
      * Document Title
      */
     document_title: string;
+    /**
+     * Identifiers
+     */
+    identifiers?: Array<StatementSearchSourceIdentifier>;
     /**
      * Name
      */
@@ -2296,6 +2518,14 @@ export type StatementSearchSourceData = {
      */
     statement_index: number;
     /**
+     * Statement Type
+     */
+    statement_type?: string | null;
+    /**
+     * System Number
+     */
+    system_number?: string | null;
+    /**
      * Targets
      */
     targets: Array<StatementSearchSourceTarget>;
@@ -2303,6 +2533,30 @@ export type StatementSearchSourceData = {
      * Toolcallid
      */
     toolCallId: string;
+};
+
+/**
+ * StatementSearchSourceIdentifier
+ *
+ * API boundary projection of a statement-name identifier.
+ */
+export type StatementSearchSourceIdentifier = {
+    /**
+     * Display Value
+     */
+    display_value: string;
+    /**
+     * Kind
+     */
+    kind: 'author_label' | 'system_number' | 'declared_alias';
+    /**
+     * Normalized Label
+     */
+    normalized_label: string;
+    /**
+     * Normalized Type
+     */
+    normalized_type?: string | null;
 };
 
 /**

@@ -56,6 +56,7 @@ export function statementCitationTarget(options: {
     statementType: options.statementType ?? null,
     authorLabel: options.authorLabel ?? null,
     systemNumber: options.systemNumber ?? null,
+    identifiers: [],
     aliases: options.aliases ?? [],
     pageIndices: options.pageIndices ?? [],
     markdownStartLine: null,

@@ -419,7 +419,7 @@ async function setupInteractionMocks(page: Page) {
     statement_index: 0,
     statement_text: "Lemma 1 statement.",
     statement_type: "lemma",
-    system_number: null,
+    system_number: "1",
     used_by: [],
   };
   await page.route(statementUrl, async (route) => {

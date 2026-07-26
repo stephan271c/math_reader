@@ -1862,6 +1862,13 @@
             "title": "Document Title",
             "type": "string"
           },
+          "identifiers": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentStatementNameIdentifier"
+            },
+            "title": "Identifiers",
+            "type": "array"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -1871,33 +1878,21 @@
             "type": "integer"
           },
           "statement_type": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Statement Type"
+            "title": "Statement Type",
+            "type": "string"
           },
           "system_number": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "System Number"
+            "title": "System Number",
+            "type": "string"
           }
         },
         "required": [
           "document_id",
           "document_title",
           "statement_index",
-          "name"
+          "name",
+          "statement_type",
+          "system_number"
         ],
         "title": "DocumentStatementCatalogItem",
         "type": "object"
@@ -1931,6 +1926,25 @@
           "document_title": {
             "title": "Document Title",
             "type": "string"
+          },
+          "fidelity": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fidelity"
+          },
+          "identifiers": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentStatementNameIdentifier"
+            },
+            "title": "Identifiers",
+            "type": "array"
           },
           "line_regions": {
             "items": {
@@ -2048,27 +2062,23 @@
             "title": "Statement Text",
             "type": "string"
           },
-          "statement_type": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
+          "statement_text_origin": {
+            "default": "llm",
+            "enum": [
+              "llm",
+              "ocr",
+              "tex"
             ],
-            "title": "Statement Type"
+            "title": "Statement Text Origin",
+            "type": "string"
+          },
+          "statement_type": {
+            "title": "Statement Type",
+            "type": "string"
           },
           "system_number": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "System Number"
+            "title": "System Number",
+            "type": "string"
           },
           "used_by": {
             "items": {
@@ -2083,9 +2093,51 @@
           "document_title",
           "statement_index",
           "name",
+          "statement_type",
+          "system_number",
           "statement_text"
         ],
         "title": "DocumentStatementDetailRead",
+        "type": "object"
+      },
+      "DocumentStatementNameIdentifier": {
+        "description": "API projection retaining display fields outside the resolver model.",
+        "properties": {
+          "display_value": {
+            "title": "Display Value",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "author_label",
+              "system_number",
+              "declared_alias"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "normalized_label": {
+            "title": "Normalized Label",
+            "type": "string"
+          },
+          "normalized_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Normalized Type"
+          }
+        },
+        "required": [
+          "kind",
+          "normalized_label",
+          "display_value"
+        ],
+        "title": "DocumentStatementNameIdentifier",
         "type": "object"
       },
       "DocumentStatus": {
@@ -3437,6 +3489,18 @@
         "additionalProperties": false,
         "description": "Optional diagnostics for selection resolution and statement expansion.\n\nPage and statement index lists use the same zero-based conventions as the\nresolved selection payload; malformed telemetry fields are dropped.",
         "properties": {
+          "candidate_excess_ratio": {
+            "title": "Candidate Excess Ratio",
+            "type": "number"
+          },
+          "candidate_excess_token_count": {
+            "title": "Candidate Excess Token Count",
+            "type": "integer"
+          },
+          "candidate_extra_token_budget": {
+            "title": "Candidate Extra Token Budget",
+            "type": "integer"
+          },
           "expanded_statement_indices": {
             "items": {
               "type": "integer"
@@ -3464,9 +3528,41 @@
             "title": "Has Source Offsets",
             "type": "boolean"
           },
+          "inpainting_accepted_gap_count": {
+            "title": "Inpainting Accepted Gap Count",
+            "type": "integer"
+          },
+          "inpainting_crossing_gap_count": {
+            "title": "Inpainting Crossing Gap Count",
+            "type": "integer"
+          },
+          "inpainting_gap_count": {
+            "title": "Inpainting Gap Count",
+            "type": "integer"
+          },
+          "inpainting_over_budget_gap_count": {
+            "title": "Inpainting Over Budget Gap Count",
+            "type": "integer"
+          },
+          "inpainting_rejected_gap_count": {
+            "title": "Inpainting Rejected Gap Count",
+            "type": "integer"
+          },
           "mapped_line_count": {
             "title": "Mapped Line Count",
             "type": "integer"
+          },
+          "normalization_profile_id": {
+            "title": "Normalization Profile Id",
+            "type": "string"
+          },
+          "ordered_correspondence_count": {
+            "title": "Ordered Correspondence Count",
+            "type": "integer"
+          },
+          "partial_line_ambiguous": {
+            "title": "Partial Line Ambiguous",
+            "type": "boolean"
           },
           "partial_line_expanded": {
             "title": "Partial Line Expanded",
@@ -3476,9 +3572,29 @@
             "title": "Partial Line Expansion Count",
             "type": "integer"
           },
+          "partial_line_genuinely_partial_width": {
+            "title": "Partial Line Genuinely Partial Width",
+            "type": "boolean"
+          },
+          "partial_line_outcome": {
+            "title": "Partial Line Outcome",
+            "type": "string"
+          },
           "preserved_raw_edges": {
             "title": "Preserved Raw Edges",
             "type": "boolean"
+          },
+          "raw_coverage": {
+            "title": "Raw Coverage",
+            "type": "number"
+          },
+          "raw_edge_outcome_reason": {
+            "title": "Raw Edge Outcome Reason",
+            "type": "string"
+          },
+          "raw_edge_policy_id": {
+            "title": "Raw Edge Policy Id",
+            "type": "string"
           },
           "raw_line_count": {
             "title": "Raw Line Count",
@@ -3522,6 +3638,14 @@
           "text_match_score": {
             "title": "Text Match Score",
             "type": "number"
+          },
+          "text_match_score_semantics": {
+            "title": "Text Match Score Semantics",
+            "type": "string"
+          },
+          "unmatched_raw_only_at_edges": {
+            "title": "Unmatched Raw Only At Edges",
+            "type": "boolean"
           }
         },
         "title": "SelectionDebugMetrics",
@@ -3530,6 +3654,18 @@
       "SelectionDebugMetrics-Output": {
         "description": "Optional diagnostics for selection resolution and statement expansion.\n\nPage and statement index lists use the same zero-based conventions as the\nresolved selection payload; malformed telemetry fields are dropped.",
         "properties": {
+          "candidate_excess_ratio": {
+            "title": "Candidate Excess Ratio",
+            "type": "number"
+          },
+          "candidate_excess_token_count": {
+            "title": "Candidate Excess Token Count",
+            "type": "integer"
+          },
+          "candidate_extra_token_budget": {
+            "title": "Candidate Extra Token Budget",
+            "type": "integer"
+          },
           "expanded_statement_indices": {
             "items": {
               "type": "integer"
@@ -3557,9 +3693,41 @@
             "title": "Has Source Offsets",
             "type": "boolean"
           },
+          "inpainting_accepted_gap_count": {
+            "title": "Inpainting Accepted Gap Count",
+            "type": "integer"
+          },
+          "inpainting_crossing_gap_count": {
+            "title": "Inpainting Crossing Gap Count",
+            "type": "integer"
+          },
+          "inpainting_gap_count": {
+            "title": "Inpainting Gap Count",
+            "type": "integer"
+          },
+          "inpainting_over_budget_gap_count": {
+            "title": "Inpainting Over Budget Gap Count",
+            "type": "integer"
+          },
+          "inpainting_rejected_gap_count": {
+            "title": "Inpainting Rejected Gap Count",
+            "type": "integer"
+          },
           "mapped_line_count": {
             "title": "Mapped Line Count",
             "type": "integer"
+          },
+          "normalization_profile_id": {
+            "title": "Normalization Profile Id",
+            "type": "string"
+          },
+          "ordered_correspondence_count": {
+            "title": "Ordered Correspondence Count",
+            "type": "integer"
+          },
+          "partial_line_ambiguous": {
+            "title": "Partial Line Ambiguous",
+            "type": "boolean"
           },
           "partial_line_expanded": {
             "title": "Partial Line Expanded",
@@ -3569,9 +3737,29 @@
             "title": "Partial Line Expansion Count",
             "type": "integer"
           },
+          "partial_line_genuinely_partial_width": {
+            "title": "Partial Line Genuinely Partial Width",
+            "type": "boolean"
+          },
+          "partial_line_outcome": {
+            "title": "Partial Line Outcome",
+            "type": "string"
+          },
           "preserved_raw_edges": {
             "title": "Preserved Raw Edges",
             "type": "boolean"
+          },
+          "raw_coverage": {
+            "title": "Raw Coverage",
+            "type": "number"
+          },
+          "raw_edge_outcome_reason": {
+            "title": "Raw Edge Outcome Reason",
+            "type": "string"
+          },
+          "raw_edge_policy_id": {
+            "title": "Raw Edge Policy Id",
+            "type": "string"
           },
           "raw_line_count": {
             "title": "Raw Line Count",
@@ -3615,6 +3803,14 @@
           "text_match_score": {
             "title": "Text Match Score",
             "type": "number"
+          },
+          "text_match_score_semantics": {
+            "title": "Text Match Score Semantics",
+            "type": "string"
+          },
+          "unmatched_raw_only_at_edges": {
+            "title": "Unmatched Raw Only At Edges",
+            "type": "boolean"
           }
         },
         "title": "SelectionDebugMetrics",
@@ -3641,6 +3837,16 @@
           },
           "original_offsets": {
             "$ref": "#/components/schemas/SelectionOffsetRange"
+          },
+          "policy": {
+            "default": "majority_record",
+            "enum": [
+              "majority_record",
+              "partwise",
+              "either_part_record_trigger"
+            ],
+            "title": "Policy",
+            "type": "string"
           },
           "threshold": {
             "title": "Threshold",
@@ -3928,6 +4134,22 @@
             ],
             "title": "Coverage"
           },
+          "coverage_method": {
+            "anyOf": [
+              {
+                "enum": [
+                  "offsets",
+                  "line_identity",
+                  "bbox"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Method"
+          },
           "labels": {
             "items": {
               "$ref": "#/components/schemas/SelectionStatementLabelInput"
@@ -3949,8 +4171,30 @@
             "title": "Name",
             "type": "string"
           },
+          "proof_coverage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proof Coverage"
+          },
           "proof_markdown_location": {
             "$ref": "#/components/schemas/SelectionMarkdownLocation"
+          },
+          "record_coverage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record Coverage"
           },
           "reference_names": {
             "items": {
@@ -3966,31 +4210,39 @@
             "title": "References",
             "type": "array"
           },
+          "selection_precision": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Precision"
+          },
+          "statement_coverage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Statement Coverage"
+          },
           "statement_index": {
             "title": "Statement Index",
             "type": "integer"
           },
           "statement_type": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Statement Type"
+            "title": "Statement Type",
+            "type": "string"
           },
           "system_number": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "System Number"
+            "title": "System Number",
+            "type": "string"
           },
           "used_by": {
             "items": {
@@ -4009,7 +4261,9 @@
         },
         "required": [
           "statement_index",
-          "name"
+          "name",
+          "statement_type",
+          "system_number"
         ],
         "title": "SelectionStatementContext",
         "type": "object"
@@ -4201,6 +4455,24 @@
       "StatementSearchSourceData": {
         "additionalProperties": false,
         "properties": {
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Aliases",
+            "type": "array"
+          },
+          "author_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author Label"
+          },
           "document_id": {
             "title": "Document Id",
             "type": "string"
@@ -4209,6 +4481,13 @@
             "title": "Document Title",
             "type": "string"
           },
+          "identifiers": {
+            "items": {
+              "$ref": "#/components/schemas/StatementSearchSourceIdentifier"
+            },
+            "title": "Identifiers",
+            "type": "array"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -4216,6 +4495,28 @@
           "statement_index": {
             "title": "Statement Index",
             "type": "integer"
+          },
+          "statement_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Statement Type"
+          },
+          "system_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Number"
           },
           "targets": {
             "items": {
@@ -4238,6 +4539,47 @@
           "targets"
         ],
         "title": "StatementSearchSourceData",
+        "type": "object"
+      },
+      "StatementSearchSourceIdentifier": {
+        "additionalProperties": false,
+        "description": "API boundary projection of a statement-name identifier.",
+        "properties": {
+          "display_value": {
+            "title": "Display Value",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "author_label",
+              "system_number",
+              "declared_alias"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "normalized_label": {
+            "title": "Normalized Label",
+            "type": "string"
+          },
+          "normalized_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Normalized Type"
+          }
+        },
+        "required": [
+          "kind",
+          "normalized_label",
+          "display_value"
+        ],
+        "title": "StatementSearchSourceIdentifier",
         "type": "object"
       },
       "StatementSearchSourceTarget": {
@@ -6930,7 +7272,7 @@
     },
     "/api/v1/documents/{document_id}/ocr/retry": {
       "post": {
-        "description": "Move a saved document back to OCR pending and dispatch a worker retry.\n\nThe pending state is committed before dispatch because OCR workers read\nartifacts through a separate session; dispatch failures are recorded on the\ndocument and translated to a service-unavailable API error.",
+        "description": "Atomically admit one failed OCR retry or legacy repair and dispatch it.\n\nThe pending state is committed before dispatch because OCR workers read\nartifacts through a separate session; dispatch failures are recorded on the\ndocument and translated to a service-unavailable API error. A concurrent\ncaller that observes the committed pending state does not publish twice.",
         "operationId": "retryDocumentOcr",
         "parameters": [
           {
@@ -7803,7 +8145,7 @@
     },
     "/api/v1/documents/{document_id}/statements/resume": {
       "post": {
-        "description": "Start or resume statement extraction with explicit current settings.\n\nOCR-ready and failed documents atomically enter pending state.\nAlready-pending documents are returned without a second enqueue. When a\nworker dispatch is needed, pending state is committed before queuing and\ndispatch failures are translated to a service-unavailable API error.",
+        "description": "Start or resume statement extraction with explicit current settings.\n\nOCR-ready and failed documents atomically enter pending state.\nEnqueue-capable attempts require current persisted PDF-line-index metadata.\nAlready-pending documents are returned without a second enqueue. When a\nworker dispatch is needed, pending state is committed before queuing and\ndispatch failures are translated to a service-unavailable API error.",
         "operationId": "resumeDocumentStatements",
         "parameters": [
           {

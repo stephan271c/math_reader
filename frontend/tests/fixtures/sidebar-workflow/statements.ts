@@ -86,8 +86,8 @@ export function statementHandlers(
             document_title: "Indexed Paper",
             name: "Lemma 1",
             statement_index: 0,
-            statement_type: null,
-            system_number: null,
+            statement_type: "Lemma",
+            system_number: "1",
           },
         ];
         await fulfillJson(route, catalog);
@@ -123,7 +123,7 @@ export function statementHandlers(
           statement_index: Number(statementDetailMatch.statementIndex),
           statement_text: "Lemma 1 statement.",
           statement_type: "lemma",
-          system_number: null,
+          system_number: "1",
           used_by: [],
         };
         await fulfillJson(route, statement);

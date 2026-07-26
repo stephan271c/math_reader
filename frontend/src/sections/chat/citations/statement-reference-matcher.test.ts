@@ -1,10 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import sharedFixtures from "../../../../../backend/tests/fixtures/statement_name_resolution.json";
+
 import {
   findStatementReferenceMatches,
+  normalizeStatementLabelVariants,
+  parseStatementNameMentions,
   type StatementReferenceTarget,
 } from "@/sections/chat/citations/statement-reference-matcher";
+import { statementNameIdentifierKinds } from "@/sections/chat/citations/statement-name-identifier.generated";
 
 function statementTarget(
   overrides: Partial<StatementReferenceTarget> = {},
@@ -116,6 +121,21 @@ test("statement references match system numbers and aliases after statement type
   );
 });
 
+test("structured identifiers take precedence over legacy flat aliases", () => {
+  const target = statementTarget({
+    authorLabel: "4.5",
+    aliases: ["4.5", "legacy-main"],
+    identifiers: [
+      { kind: "declared_alias", normalizedLabel: "structured-main" },
+    ],
+  });
+
+  assert.deepEqual(matchSummaries("Use Theorem 4.5.", [target]), []);
+  assert.deepEqual(matchSummaries("Use Theorem structured-main.", [target]), [
+    { id: "doc-1:statement:4", start: 4, end: 27 },
+  ]);
+});
+
 test("statement references require the exact normalized label", () => {
   const targets = [statementTarget({ systemNumber: "T4.5" })];
 
@@ -165,4 +185,159 @@ test("duplicate statement references choose the lowest statement index", () => {
   assert.deepEqual(matchSummaries("Use Theorem 4.5.", targets), [
     { id: "doc-current:statement:2", start: 4, end: 15 },
   ]);
+});
+
+test("grouped and ranged statement references resolve every exact atom", () => {
+  const targets = ["1", "2", "4.9", "4.10"].map((label, index) =>
+    statementTarget({
+      id: `lemma-${label}`,
+      name: `Lemma ${label}`,
+      statementType: "Lemma",
+      authorLabel: label,
+      statementIndex: index,
+    }),
+  );
+
+  assert.deepEqual(
+    findStatementReferenceMatches(
+      "Use Lemma 1-2, then Lemmas 4.9 and 4.10.",
+      targets,
+    ).map((match) => match.target.id),
+    ["lemma-1", "lemma-2", "lemma-4.9", "lemma-4.10"],
+  );
+});
+
+type SharedFixtureCase = (typeof sharedFixtures.cases)[number];
+
+function fixtureTargets(case_: SharedFixtureCase): StatementReferenceTarget[] {
+  return case_.targets.map((target) => ({
+    id: target.id,
+    name: target.display_name,
+    statementType: target.canonical_type,
+    authorLabel: null,
+    systemNumber: null,
+    identifiers: target.identifiers.map((identifier) => {
+      const kind = statementNameIdentifierKinds.find(
+        (candidate) => candidate === identifier.kind,
+      );
+      assert.ok(kind);
+      return {
+        kind,
+        normalizedLabel: identifier.normalized_label,
+      };
+    }),
+    aliases: [],
+    statementIndex: target.statement_index,
+  }));
+}
+
+function fixtureSummary(
+  case_: SharedFixtureCase,
+  reverse: boolean,
+): Record<string, unknown> | null {
+  const targets = fixtureTargets(case_);
+  const text = `Use ${case_.raw_name ?? `${case_.raw_type} ${case_.raw_label}`}`;
+  const match = findStatementReferenceMatches(
+    text,
+    reverse ? targets.toReversed() : targets,
+  )[0];
+  if (!match) return null;
+  return {
+    target_id: match.target.id,
+    method: match.resolution.method,
+    label_tier: match.resolution.labelNormalizationTier,
+    label_kind: match.resolution.matchedLabelKind,
+    canonical_type: match.resolution.canonicalType,
+    matched_alias: match.resolution.matchedAlias,
+    type_edit_distance: match.resolution.typeEditDistance,
+    type_match_method: match.resolution.typeMatchMethod,
+    candidate_count: match.resolution.candidateCount,
+    tied_candidate_count: match.resolution.tiedCandidateCount,
+    ambiguous: match.resolution.ambiguous,
+    tie_breaker: match.resolution.tieBreaker,
+    alternatives: [...match.resolution.alternatives],
+  };
+}
+
+type SharedExpected = NonNullable<SharedFixtureCase["expected"]>;
+
+function expectedFixtureSummary(
+  case_: SharedFixtureCase,
+  expected: SharedExpected,
+): Record<string, unknown> {
+  const target = case_.targets.find(
+    (candidate) => candidate.id === expected.target_id,
+  );
+  assert.ok(target);
+  const directTypeMethods = new Set([
+    "exact",
+    "exact_alias",
+    "exact_plural",
+    "type_typo",
+  ]);
+  const typeMatchMethod = directTypeMethods.has(expected.method)
+    ? expected.method
+    : ["parent_label_fallback", "duplicate_fallback"].includes(expected.method)
+      ? "exact"
+      : null;
+  const matchedAlias = ["exact_alias", "exact_plural"].includes(expected.method)
+    ? case_.raw_type.toLowerCase().replace(/[^a-z]/g, "")
+    : null;
+  const alternatives =
+    ("alternatives" in expected ? expected.alternatives : []) ?? [];
+  return {
+    target_id: expected.target_id,
+    method: expected.method,
+    label_tier: expected.label_tier,
+    label_kind: expected.label_kind,
+    canonical_type: target.canonical_type,
+    matched_alias: matchedAlias,
+    type_edit_distance:
+      "type_edit_distance" in expected ? expected.type_edit_distance : null,
+    type_match_method: typeMatchMethod,
+    candidate_count:
+      "candidate_count" in expected ? expected.candidate_count : 1,
+    tied_candidate_count: expected.ambiguous ? alternatives.length : 1,
+    ambiguous: expected.ambiguous,
+    tie_breaker: expected.tie_breaker,
+    alternatives,
+  };
+}
+
+for (const case_ of sharedFixtures.cases) {
+  test(`shared resolver parity: ${case_.name}`, () => {
+    for (const reverse of [false, true]) {
+      const expected = case_.expected;
+      assert.deepEqual(
+        fixtureSummary(case_, reverse),
+        expected ? expectedFixtureSummary(case_, expected) : null,
+      );
+    }
+  });
+}
+
+for (const case_ of sharedFixtures.label_normalization_cases) {
+  test(`shared label normalization: ${case_.raw_label}`, () => {
+    assert.deepEqual(
+      normalizeStatementLabelVariants(case_.raw_label, case_.parent_label),
+      case_.expected,
+    );
+  });
+}
+
+for (const case_ of sharedFixtures.mention_group_cases) {
+  test(`shared mention-group parity: ${case_.name}`, () => {
+    assert.deepEqual(
+      parseStatementNameMentions(case_.text).map((mention) => ({
+        raw_type: mention.rawType,
+        raw_label: mention.rawLabel,
+        matched_text: case_.text.slice(mention.start, mention.end),
+      })),
+      case_.expected,
+    );
+  });
+}
+
+test("shared resolver policy keeps transpositions separate", () => {
+  assert.equal(sharedFixtures.adjacent_transpositions, false);
 });

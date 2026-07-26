@@ -48,3 +48,17 @@ function errorMetadata(error: unknown): ErrorLogMetadata {
 export function logApiError(message: string, error: unknown): void {
   console.error(message, errorMetadata(error));
 }
+
+export function logStatementNameResolutionFallback(metadata: {
+  target_id: string;
+  statement_index: number;
+  method: string;
+  label_normalization_tier: string;
+  type_edit_distance: number | null;
+  ambiguous: boolean;
+}): void {
+  console.info("statement_name_resolution_fallback", {
+    consumer: "assistant_markdown",
+    ...metadata,
+  });
+}
