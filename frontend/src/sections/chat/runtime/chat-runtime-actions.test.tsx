@@ -943,14 +943,18 @@ test(
       harness.createRequests[0]?.idempotencyKey,
       harness.createRequests[1]?.idempotencyKey,
     );
+    assert.deepEqual(
+      harness.createRequests[1]?.body,
+      harness.createRequests[0]?.body,
+    );
     const request = harness.streamBodies[0]!;
     assert.equal(request.trigger, "submit-message");
     if (request.trigger !== "submit-message") assert.fail("Expected submit");
-    assert.equal(harness.workspaceCaptureCount(), 3);
+    assert.equal(harness.workspaceCaptureCount(), 2);
     assert.deepEqual(request.workspaceState, {
-      activeDocumentId: "capture-3",
-      openDocumentIds: ["capture-3"],
-      pageByDocumentId: { "capture-3": 3 },
+      activeDocumentId: "capture-2",
+      openDocumentIds: ["capture-2"],
+      pageByDocumentId: { "capture-2": 2 },
     });
     assert.equal(
       request.selections?.[0]?.text,

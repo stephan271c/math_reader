@@ -608,7 +608,7 @@ test("rejected same-tick project admission releases the command for retry", asyn
   }
 });
 
-test("project rename is latest-wins when an older response arrives last", async () => {
+test("project renames serialize request and cache publication in intent order", async () => {
   const apiUrl = "http://api.test";
   const firstRename = createDeferred<ProjectRead>();
   const secondRename = createDeferred<ProjectRead>();
@@ -647,12 +647,22 @@ test("project rename is latest-wins when an older response arrives last", async 
         "Second Name",
       );
     });
+    await waitFor(() => assert.deepEqual(submittedNames, ["First Name"]));
+
+    const firstProject = projectFixture("project-1", "First Name");
+    const secondProject = projectFixture("project-1", "Second Name");
+    await act(async () => {
+      firstRename.resolve(firstProject);
+      assert.ok(firstRequest);
+      assert.deepEqual(await firstRequest, firstProject);
+    });
+    assert.deepEqual(harness.queryClient.getQueryData(projectsKey), [
+      firstProject,
+    ]);
     await waitFor(() =>
       assert.deepEqual(submittedNames, ["First Name", "Second Name"]),
     );
 
-    const firstProject = projectFixture("project-1", "First Name");
-    const secondProject = projectFixture("project-1", "Second Name");
     await act(async () => {
       secondRename.resolve(secondProject);
       assert.ok(secondRequest);
@@ -661,15 +671,130 @@ test("project rename is latest-wins when an older response arrives last", async 
     assert.deepEqual(harness.queryClient.getQueryData(projectsKey), [
       secondProject,
     ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
 
+test("a failed project rename does not poison the owner's queue", async () => {
+  const apiUrl = "http://api.test";
+  const firstRename = createDeferred<ProjectRead>();
+  const secondRename = createDeferred<ProjectRead>();
+  const harness = renderProjectMutationsHarness({
+    activeProjectId: "project-1",
+    apiUrl,
+  });
+  const projectsKey = queryKeys.projects(apiUrl);
+  harness.queryClient.setQueryData(projectsKey, [
+    projectFixture("project-1", "Original Name"),
+  ]);
+  const submittedNames: string[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const body = (await request.json()) as { name: string };
+    submittedNames.push(body.name);
+    return Response.json(
+      await (body.name === "Rejected Name"
+        ? firstRename.promise
+        : secondRename.promise),
+    );
+  };
+
+  try {
+    await waitFor(() => assert.ok(harness.controls));
+    let firstRequest!: Promise<ProjectRead>;
+    let secondRequest!: Promise<ProjectRead>;
     await act(async () => {
-      firstRename.resolve(firstProject);
-      assert.ok(firstRequest);
-      assert.deepEqual(await firstRequest, firstProject);
+      firstRequest = harness.controls.renameProject(
+        "project-1",
+        "Rejected Name",
+      );
+      void firstRequest.catch(() => undefined);
+      secondRequest = harness.controls.renameProject(
+        "project-1",
+        "Recovered Name",
+      );
+    });
+    await waitFor(() => assert.deepEqual(submittedNames, ["Rejected Name"]));
+
+    const failure = new Error("rename rejected");
+    await act(async () => {
+      firstRename.reject(failure);
+      await assert.rejects(firstRequest, failure);
+    });
+    await waitFor(() =>
+      assert.deepEqual(submittedNames, ["Rejected Name", "Recovered Name"]),
+    );
+
+    const recovered = projectFixture("project-1", "Recovered Name");
+    await act(async () => {
+      secondRename.resolve(recovered);
+      assert.deepEqual(await secondRequest, recovered);
     });
     assert.deepEqual(harness.queryClient.getQueryData(projectsKey), [
-      secondProject,
+      recovered,
     ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
+test("project rename queues remain independent across API scopes", async () => {
+  const apiUrlA = "http://api-a.test";
+  const apiUrlB = "http://api-b.test";
+  const projectId = "shared-project-id";
+  const renameA = createDeferred<ProjectRead>();
+  const renameB = createDeferred<ProjectRead>();
+  const submittedScopes: string[] = [];
+  const harness = renderProjectMutationsHarness({
+    activeProjectId: projectId,
+    apiUrl: apiUrlA,
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    submittedScopes.push(url.origin);
+    return Response.json(
+      await (url.origin === apiUrlA ? renameA.promise : renameB.promise),
+    );
+  };
+
+  try {
+    await waitFor(() => assert.ok(harness.controls));
+    const controlsA = harness.controls;
+    let requestA!: Promise<ProjectRead>;
+    await act(async () => {
+      requestA = controlsA.renameProject(projectId, "Scope A");
+    });
+    await waitFor(() => assert.deepEqual(submittedScopes, [apiUrlA]));
+
+    await act(async () => {
+      harness.rerenderMutations({
+        activeProjectId: projectId,
+        apiUrl: apiUrlB,
+      });
+    });
+    await waitFor(() => assert.notEqual(harness.controls, controlsA));
+    let requestB!: Promise<ProjectRead>;
+    await act(async () => {
+      requestB = harness.controls.renameProject(projectId, "Scope B");
+    });
+    await waitFor(() => assert.deepEqual(submittedScopes, [apiUrlA, apiUrlB]));
+
+    const projectB = projectFixture(projectId, "Scope B");
+    await act(async () => {
+      renameB.resolve(projectB);
+      assert.deepEqual(await requestB, projectB);
+    });
+    const projectA = projectFixture(projectId, "Scope A");
+    await act(async () => {
+      renameA.resolve(projectA);
+      assert.deepEqual(await requestA, projectA);
+    });
   } finally {
     globalThis.fetch = originalFetch;
     harness.unmount();

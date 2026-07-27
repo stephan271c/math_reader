@@ -4,6 +4,7 @@ import test from "node:test";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   beginThreadInitialization,
+  captureThreadInitializationWorkspace,
   claimThreadOwnership,
   completeThreadInitialization,
   consumeThreadNavigationIntent,
@@ -47,7 +48,8 @@ test("draft initialization retry retains its creation token and route identity",
       creationToken,
       navigationIntent,
       state: "initializing",
-      title: "Retried title",
+      title: "First title",
+      workspaceState: null,
     },
     localThreadId,
   });
@@ -62,9 +64,8 @@ test("initializing becomes ready without losing owner workspace or pending navig
     "Chat title",
   );
   const ready = completeThreadInitialization(
-    initializing,
+    captureThreadInitializationWorkspace(initializing, workspaceState),
     canonicalId,
-    workspaceState,
   );
 
   assert.deepEqual(ready, {
@@ -114,9 +115,8 @@ test("ready transition binds the server-generated canonical identity", () => {
     "Chat title",
   );
   const ready = completeThreadInitialization(
-    initializing,
+    captureThreadInitializationWorkspace(initializing, workspaceState),
     canonicalThreadId("server-generated-thread-id"),
-    workspaceState,
   );
   assert.equal(
     ready.lifecycle.state === "ready"
@@ -190,9 +190,8 @@ test("directory promotion makes local and canonical keys resolve one ownership",
   );
   directory.set(initializing);
   const ready = completeThreadInitialization(
-    initializing,
+    captureThreadInitializationWorkspace(initializing, workspaceState),
     canonicalId,
-    workspaceState,
   );
   directory.set(ready);
 
@@ -219,9 +218,8 @@ test("directory rejects conflicting local claims without corrupting either index
   );
   directory.set(secondInitializing);
   const conflictingReady = completeThreadInitialization(
-    secondInitializing,
+    captureThreadInitializationWorkspace(secondInitializing, workspaceState),
     canonicalId,
-    workspaceState,
   );
 
   assert.throws(

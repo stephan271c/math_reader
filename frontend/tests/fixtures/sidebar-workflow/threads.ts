@@ -9,6 +9,10 @@ import { findThread, threadFixture, type SidebarWorkflowState } from "./state";
 import { threadSummaryFixture } from "../api-factories";
 import { apiRoutes, matchApiRoute } from "../api-routes";
 import type { ChatThreadWorkspaceStateUpdate } from "../../../src/lib/api-client/types.gen";
+import {
+  chatThreadCreationOperationKey,
+  normalizedChatThreadCreateFingerprint,
+} from "../../../src/test/chat-thread-creation-mock";
 
 export function threadHandlers(
   state: SidebarWorkflowState,
@@ -26,6 +30,7 @@ export function threadHandlers(
     string,
     ReturnType<typeof threadFixture>
   >();
+  const createPayloadByKey = new Map<string, string>();
 
   return [
     async (context) => {
@@ -110,7 +115,27 @@ export function threadHandlers(
           );
           return true;
         }
-        let thread = createdThreadByKey.get(idempotencyKey);
+        const operationKey = chatThreadCreationOperationKey(
+          projectId,
+          idempotencyKey,
+        );
+        let thread = createdThreadByKey.get(operationKey);
+        const payloadFingerprint = normalizedChatThreadCreateFingerprint(body);
+        const originalFingerprint = createPayloadByKey.get(operationKey);
+        if (
+          originalFingerprint !== undefined &&
+          originalFingerprint !== payloadFingerprint
+        ) {
+          await fulfillJson(
+            route,
+            errorResponse(
+              "chat_thread_idempotency_conflict",
+              "This idempotency key was already used with another payload.",
+            ),
+            409,
+          );
+          return true;
+        }
         if (!thread) {
           const serverThreadId = `33333333-3333-4333-8333-${String(
             createdThreadSequence++,
@@ -130,7 +155,8 @@ export function threadHandlers(
                 },
               }
             : baseThread;
-          createdThreadByKey.set(idempotencyKey, thread);
+          createdThreadByKey.set(operationKey, thread);
+          createPayloadByKey.set(operationKey, payloadFingerprint);
           projectThreads.unshift(thread);
           state.messagesByThread[thread.id] = [];
         }

@@ -1,4 +1,7 @@
-import type { ThreadWorkspacePayload } from "@/lib/workspace/thread-state";
+import {
+  cloneThreadWorkspacePayload,
+  type ThreadWorkspacePayload,
+} from "@/lib/workspace/thread-state";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 
 export type ThreadRouteOwner = Readonly<{
@@ -16,6 +19,7 @@ export type ThreadInitialization = Readonly<{
   navigationIntent: ThreadNavigationIntent;
   state: "initializing";
   title: string;
+  workspaceState: ThreadWorkspacePayload | null;
 }>;
 
 export type ThreadOwnershipLifecycle =
@@ -110,7 +114,31 @@ export function beginThreadInitialization(
           ? ownership.lifecycle.navigationIntent
           : navigationIntent,
       state: "initializing",
-      title,
+      title:
+        ownership.lifecycle.state === "initializing"
+          ? ownership.lifecycle.title
+          : title,
+      workspaceState:
+        ownership.lifecycle.state === "initializing"
+          ? ownership.lifecycle.workspaceState
+          : null,
+    },
+  };
+}
+
+export function captureThreadInitializationWorkspace(
+  ownership: ThreadOwnership,
+  workspaceState: ThreadWorkspacePayload,
+): ThreadOwnership {
+  if (ownership.lifecycle.state !== "initializing") {
+    throw new Error("Only an initializing chat thread can capture workspace.");
+  }
+  if (ownership.lifecycle.workspaceState !== null) return ownership;
+  return {
+    ...ownership,
+    lifecycle: {
+      ...ownership.lifecycle,
+      workspaceState: cloneThreadWorkspacePayload(workspaceState),
     },
   };
 }
@@ -118,10 +146,12 @@ export function beginThreadInitialization(
 export function completeThreadInitialization(
   ownership: ThreadOwnership,
   canonicalId: CanonicalThreadId,
-  workspaceState: ThreadWorkspacePayload,
 ): ThreadOwnership {
   if (ownership.lifecycle.state !== "initializing") {
     throw new Error("Only an initializing chat thread can become ready.");
+  }
+  if (ownership.lifecycle.workspaceState === null) {
+    throw new Error("Chat thread initialization has no captured workspace.");
   }
   return {
     ...ownership,
@@ -129,7 +159,7 @@ export function completeThreadInitialization(
       canonicalThreadId: canonicalId,
       pendingNavigationIntent: ownership.lifecycle.navigationIntent,
       state: "ready",
-      workspaceState,
+      workspaceState: ownership.lifecycle.workspaceState,
     },
   };
 }

@@ -123,7 +123,7 @@ export function useProjectMutations({
 }: UseProjectMutationsOptions): ProjectMutations {
   const queryClient = useQueryClient();
   const admittedRequestsRef = useRef(new Map<string, Promise<unknown>>());
-  const renameRevisionRef = useRef(new Map<string, number>());
+  const renameTailsRef = useRef(new Map<string, Promise<void>>());
 
   const { mutateAsync: mutateCreateProject } = useMutation<
     ProjectRead,
@@ -300,13 +300,9 @@ export function useProjectMutations({
         projectId,
       };
       const ownerKey = `${variables.apiUrl}\u0000${variables.projectId}`;
-      const revision = (renameRevisionRef.current.get(ownerKey) ?? 0) + 1;
-      renameRevisionRef.current.set(ownerKey, revision);
-      const project = await admitRequest(
-        `rename\u0000${variables.apiUrl}\u0000${variables.projectId}\u0000${variables.name}`,
-        () => mutateRenameProject(variables),
-      );
-      if (renameRevisionRef.current.get(ownerKey) === revision) {
+      const predecessor = renameTailsRef.current.get(ownerKey);
+      const request = (predecessor ?? Promise.resolve()).then(async () => {
+        const project = await mutateRenameProject(variables);
         const projectsKey = queryKeys.projects(variables.apiUrl);
         const currentProjects =
           queryClient.getQueryData<ProjectRead[]>(projectsKey);
@@ -321,10 +317,21 @@ export function useProjectMutations({
             replaceProjectInList(currentProjects, project),
           );
         }
-      }
-      return project;
+        return project;
+      });
+      const tail = request.then(
+        () => undefined,
+        () => undefined,
+      );
+      renameTailsRef.current.set(ownerKey, tail);
+      void tail.then(() => {
+        if (renameTailsRef.current.get(ownerKey) === tail) {
+          renameTailsRef.current.delete(ownerKey);
+        }
+      });
+      return await request;
     },
-    [admitRequest, apiUrl, mutateRenameProject, queryClient],
+    [apiUrl, mutateRenameProject, queryClient],
   );
 
   const deleteProject = useCallback(

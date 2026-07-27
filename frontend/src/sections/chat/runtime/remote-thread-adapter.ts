@@ -24,6 +24,7 @@ import type { ChatNavigationIntent } from "./chat-runtime-coordinator";
 import type { SessionChatRuntimeDestructiveActions } from "./session-chat-runtime";
 import {
   beginThreadInitialization,
+  captureThreadInitializationWorkspace,
   completeThreadInitialization,
   type ThreadOwnership,
   type ThreadOwnershipDirectory,
@@ -109,12 +110,8 @@ export function createRemoteThreadAdapter({
       if (!ownership.projectId) {
         throw new Error("Select a project before starting a chat.");
       }
-      const workspaceState = captureWorkspace()?.payload;
-      if (!workspaceState) {
-        throw new Error("The reader workspace is not ready for chat.");
-      }
       const navigationIntent = readNavigationIntent();
-      const pendingOwnership =
+      const initializingOwnership =
         ownership.lifecycle.state === "initializing"
           ? ownership
           : beginThreadInitialization(
@@ -126,9 +123,26 @@ export function createRemoteThreadAdapter({
               },
               "New chat",
             );
+      const capturedWorkspace =
+        initializingOwnership.lifecycle.state === "initializing" &&
+        initializingOwnership.lifecycle.workspaceState !== null
+          ? initializingOwnership.lifecycle.workspaceState
+          : captureWorkspace()?.payload;
+      if (!capturedWorkspace) {
+        throw new Error("The reader workspace is not ready for chat.");
+      }
+      const pendingOwnership = captureThreadInitializationWorkspace(
+        initializingOwnership,
+        capturedWorkspace,
+      );
       const pending = pendingOwnership.lifecycle;
       if (pending.state !== "initializing") {
         throw new Error("Chat thread initialization did not begin.");
+      }
+      if (pending.workspaceState === null) {
+        throw new Error(
+          "Chat thread initialization has no captured workspace.",
+        );
       }
       ownerships.set(pendingOwnership);
       try {
@@ -136,17 +150,14 @@ export function createRemoteThreadAdapter({
           ownership.apiUrl,
           ownership.projectId,
           pending.creationToken,
-          { title: pending.title, workspaceState },
+          {
+            title: pending.title,
+            workspaceState: pending.workspaceState,
+          },
         );
         const current = ownerships.get(localThreadId) ?? ownership;
         const settledThreadId = thread.id;
-        ownerships.set(
-          completeThreadInitialization(
-            current,
-            settledThreadId,
-            workspaceState,
-          ),
-        );
+        ownerships.set(completeThreadInitialization(current, settledThreadId));
         try {
           publishThread(ownership, thread);
         } catch (error) {

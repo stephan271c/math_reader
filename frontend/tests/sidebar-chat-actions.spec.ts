@@ -1,6 +1,7 @@
 import { expect, test } from "./fixtures/test";
 
 import { seedExtractionSettings } from "./fixtures/browser-support";
+import { API_ORIGIN } from "./fixtures/api-core";
 
 import {
   PROJECT_ALPHA_ID,
@@ -210,31 +211,74 @@ test("only the canonical latest assistant exposes Reload in a multi-turn transcr
   ).toBeVisible();
 });
 
-test("a lost create response retries the same idempotency operation", async ({
-  page,
-}) => {
-  const log = await setupSidebarWorkflowMocks(page, {
-    loseFirstCreateResponse: true,
+test.describe("chat creation replay", () => {
+  test.use({ expectedBrowserErrors: ["409 (Conflict)"] });
+
+  test("a lost create response retries the same idempotency operation", async ({
+    page,
+  }) => {
+    const log = await setupSidebarWorkflowMocks(page, {
+      loseFirstCreateResponse: true,
+    });
+    await page.goto(`/?projectId=${PROJECT_BETA_ID}`);
+    const composer = page.getByPlaceholder("Ask about the open PDFs...");
+
+    await composer.fill("Initialize once");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect.poll(() => log.threadCreateBodies.length).toBe(1);
+    await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+
+    await composer.fill("Retry initialization");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect.poll(() => log.threadCreateBodies.length).toBe(2);
+
+    const createdIds = log.threadCreateBodies.map(({ threadId }) => threadId);
+    const creationKeys = log.threadCreateBodies.map(
+      ({ idempotencyKey }) => idempotencyKey,
+    );
+    expect(new Set(createdIds).size).toBe(1);
+    expect(createdIds[1]).toBe(createdIds[0]);
+    expect(new Set(creationKeys).size).toBe(1);
+    expect(log.threadCreateBodies[1]!.body).toEqual(
+      log.threadCreateBodies[0]!.body,
+    );
+    await expect(page).toHaveURL(new RegExp(`threadId=${createdIds[0]}`));
+    await expect.poll(() => log.startBodies.length).toBe(1);
+    expect(log.startBodies[0]).toMatchObject({
+      message: { parts: [{ text: "Retry initialization" }] },
+    });
+
+    const conflict = await page.evaluate(
+      async ({ apiOrigin, idempotencyKey, projectId }) => {
+        const response = await fetch(
+          `${apiOrigin}/api/v1/projects/${projectId}/chat/threads`,
+          {
+            body: JSON.stringify({
+              title: "A different operation",
+              workspaceState: {
+                activeDocumentId: null,
+                openDocumentIds: [],
+                pageByDocumentId: {},
+              },
+            }),
+            headers: {
+              "Content-Type": "application/json",
+              "Idempotency-Key": idempotencyKey,
+            },
+            method: "POST",
+          },
+        );
+        return { body: await response.json(), status: response.status };
+      },
+      {
+        apiOrigin: API_ORIGIN,
+        idempotencyKey: creationKeys[0]!,
+        projectId: PROJECT_BETA_ID,
+      },
+    );
+    expect(conflict).toMatchObject({
+      body: { error: { code: "chat_thread_idempotency_conflict" } },
+      status: 409,
+    });
   });
-  await page.goto(`/?projectId=${PROJECT_BETA_ID}`);
-  const composer = page.getByPlaceholder("Ask about the open PDFs...");
-
-  await composer.fill("Initialize once");
-  await page.getByRole("button", { name: "Send" }).click();
-  await expect.poll(() => log.threadCreateBodies.length).toBe(1);
-  await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
-
-  await composer.fill("Retry initialization");
-  await page.getByRole("button", { name: "Send" }).click();
-  await expect.poll(() => log.threadCreateBodies.length).toBe(2);
-
-  const createdIds = log.threadCreateBodies.map(({ threadId }) => threadId);
-  const creationKeys = log.threadCreateBodies.map(
-    ({ idempotencyKey }) => idempotencyKey,
-  );
-  expect(new Set(createdIds).size).toBe(1);
-  expect(createdIds[1]).toBe(createdIds[0]);
-  expect(new Set(creationKeys).size).toBe(1);
-  await expect(page).toHaveURL(new RegExp(`threadId=${createdIds[0]}`));
-  await expect.poll(() => log.startBodies.length).toBe(1);
 });

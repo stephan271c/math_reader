@@ -27,6 +27,10 @@ import {
   twoPagePdfBuffer,
 } from "./api-factories";
 import { apiRoutes, matchApiRoute } from "./api-routes";
+import {
+  chatThreadCreationOperationKey,
+  normalizedChatThreadCreateFingerprint,
+} from "../../src/test/chat-thread-creation-mock";
 
 const WORKSPACE_STORAGE_KEY = "math-reader:workspace-state";
 export const now = "2026-06-01T12:00:00.000Z";
@@ -391,6 +395,7 @@ function documentHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
 function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
   let createdThreadSequence = 800;
   const createdThreadByKey = new Map<string, ChatThreadRead>();
+  const createPayloadByKey = new Map<string, string>();
   return [
     async (context) => {
       const { route, url } = context;
@@ -447,7 +452,27 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
       const body = request.postDataJSON() as ChatThreadCreate;
       const idempotencyKey = request.headers()["idempotency-key"];
       if (!idempotencyKey) return false;
-      let thread = createdThreadByKey.get(idempotencyKey);
+      const operationKey = chatThreadCreationOperationKey(
+        createThreadMatch.projectId,
+        idempotencyKey,
+      );
+      let thread = createdThreadByKey.get(operationKey);
+      const payloadFingerprint = normalizedChatThreadCreateFingerprint(body);
+      const originalFingerprint = createPayloadByKey.get(operationKey);
+      if (
+        originalFingerprint !== undefined &&
+        originalFingerprint !== payloadFingerprint
+      ) {
+        await fulfillJson(
+          route,
+          errorResponse(
+            "chat_thread_idempotency_conflict",
+            "This idempotency key was already used with another payload.",
+          ),
+          409,
+        );
+        return true;
+      }
       if (!thread) {
         const serverThreadId = `33333333-3333-4333-8333-${String(
           createdThreadSequence++,
@@ -469,7 +494,8 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
               },
             }
           : baseThread;
-        createdThreadByKey.set(idempotencyKey, thread);
+        createdThreadByKey.set(operationKey, thread);
+        createPayloadByKey.set(operationKey, payloadFingerprint);
         projectThreads.unshift(thread);
         state.messagesByThread[thread.id] = [];
       }

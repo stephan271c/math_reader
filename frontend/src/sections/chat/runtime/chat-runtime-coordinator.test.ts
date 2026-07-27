@@ -562,6 +562,7 @@ test("draft navigation does not rescope an initializing empty singleton", async 
       navigationIntent: initializationNavigationIntent,
       state: "initializing",
       title: "Initializing question",
+      workspaceState: null,
     },
     localThreadId,
     projectId: "prior-project",

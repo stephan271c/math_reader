@@ -266,6 +266,10 @@ test(
       boundedWait,
     );
     assert.equal(harness.createRequests[1]!.projectId, projectB);
+    assert.notEqual(
+      harness.createRequests[1]!.idempotencyKey,
+      harness.createRequests[0]!.idempotencyKey,
+    );
     const canonicalB = harness.createRequests[1]!.threadId;
     await waitForStream(harness, canonicalB);
     assert.deepEqual(harness.streamRequests, [

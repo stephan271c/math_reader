@@ -36,6 +36,10 @@ import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
 import { useSettingsStore } from "@/lib/settings-store";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
+import {
+  chatThreadCreationOperationKey,
+  normalizedChatThreadCreateFingerprint,
+} from "@/test/chat-thread-creation-mock";
 import { Toaster } from "@/components/ui/sonner";
 import {
   ensureCssModuleHooks,
@@ -533,6 +537,7 @@ export function renderRuntimeHarness(
       threadId: string;
     }>
   > = [];
+  const createPayloadByIdempotencyKey = new Map<string, string>();
   const routeUpdates: URLSearchParams[] = [];
   const renameRequests: Array<Readonly<{ threadId: string; title: string }>> =
     [];
@@ -745,13 +750,34 @@ export function renderRuntimeHarness(
       assert.ok(body && typeof body === "object");
       assert.ok("title" in body && typeof body.title === "string");
       assert.ok("workspaceState" in body && body.workspaceState !== null);
-      let createdThread = createdThreadByIdempotencyKey.get(idempotencyKey);
+      const operationKey = chatThreadCreationOperationKey(
+        capturedProjectId,
+        idempotencyKey,
+      );
+      let createdThread = createdThreadByIdempotencyKey.get(operationKey);
+      const payloadFingerprint = normalizedChatThreadCreateFingerprint(
+        body as ChatThreadCreate,
+      );
+      const originalPayload = createPayloadByIdempotencyKey.get(operationKey);
+      if (originalPayload && originalPayload !== payloadFingerprint) {
+        return Response.json(
+          {
+            error: {
+              code: "chat_thread_idempotency_conflict",
+              message:
+                "This idempotency key was already used with another payload.",
+            },
+          },
+          { status: 409 },
+        );
+      }
       if (!createdThread) {
         const serverThreadId = `99999999-9999-4999-8999-${String(
           createdThreadSequence++,
         ).padStart(12, "0")}`;
         createdThread = threadFixture(serverThreadId, capturedProjectId);
-        createdThreadByIdempotencyKey.set(idempotencyKey, createdThread);
+        createdThreadByIdempotencyKey.set(operationKey, createdThread);
+        createPayloadByIdempotencyKey.set(operationKey, payloadFingerprint);
         ensuredThreads.unshift(createdThread);
       }
       createRequests.push({
