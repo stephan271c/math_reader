@@ -44,6 +44,10 @@ export type SidebarWorkflowRequestLog = {
     contentType: string | null;
     projectId: string;
   }>;
+  messageRequests: Array<{
+    fromMessageId: string | null;
+    threadId: string;
+  }>;
   regenerateBodies: unknown[];
   startBodies: unknown[];
   submittedAnchors: DocumentChatAnchorRead[];
@@ -149,6 +153,7 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
     log: {
       editBodies: [],
       importedArxivDocuments: [],
+      messageRequests: [],
       regenerateBodies: [],
       startBodies: [],
       submittedAnchors: [],

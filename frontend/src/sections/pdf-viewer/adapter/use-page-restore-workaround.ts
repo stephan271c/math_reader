@@ -1,4 +1,4 @@
-import { useCallback, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useRef, type RefObject } from "react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 
 import { isValidWorkspacePageNumber } from "@/lib/workspace/state-store";
@@ -10,6 +10,7 @@ type PageRestoreConfirmation = {
 };
 
 type PendingPageRestore = {
+  cancelGuard: (() => void) | null;
   confirmation: PageRestoreConfirmation | null;
   pageNumber: number;
   provisional: boolean;
@@ -26,10 +27,22 @@ type PageRestoreRecord = {
 const PRE_LAYOUT_RESTORE_GUARD_MS = 750;
 
 interface UsePageRestoreWorkaroundOptions {
+  guardScheduler?: PageRestoreGuardScheduler;
   isDocumentOpen: (documentId: string) => boolean;
   scrollRef: RefObject<ScrollCapability | null>;
   setDocumentCurrentPage: (documentId: string, pageNumber: number) => void;
 }
+
+export type PageRestoreGuardScheduler = {
+  schedule: (callback: () => void, delayMs: number) => () => void;
+};
+
+const browserGuardScheduler: PageRestoreGuardScheduler = {
+  schedule: (callback, delayMs) => {
+    const handle = window.setTimeout(callback, delayMs);
+    return () => window.clearTimeout(handle);
+  },
+};
 
 function createPageRestoreRecord(): PageRestoreRecord {
   return {
@@ -62,6 +75,7 @@ function ineffectivePageRestoreError(
 }
 
 export function usePageRestoreWorkaround({
+  guardScheduler = browserGuardScheduler,
   isDocumentOpen,
   scrollRef,
   setDocumentCurrentPage,
@@ -80,6 +94,7 @@ export function usePageRestoreWorkaround({
   }, []);
 
   const settleSupersededRestore = useCallback((record: PageRestoreRecord) => {
+    record.pendingRestore?.cancelGuard?.();
     record.pendingRestore?.confirmation?.resolve();
     record.pendingRestore = null;
   }, []);
@@ -93,6 +108,8 @@ export function usePageRestoreWorkaround({
       if (record.pendingRestore !== pendingRestore) {
         return false;
       }
+      pendingRestore.cancelGuard?.();
+      pendingRestore.cancelGuard = null;
       record.pendingRestore = null;
       if (!pendingRestore.provisional) {
         setDocumentCurrentPage(documentId, pendingRestore.pageNumber);
@@ -116,21 +133,21 @@ export function usePageRestoreWorkaround({
       pendingRestore.provisional = true;
       pendingRestore.confirmation?.resolve();
       pendingRestore.confirmation = null;
-      if (typeof window !== "undefined") {
-        window.setTimeout(() => {
-          const currentRecord = pageRestoreByDocumentRef.current[documentId];
-          if (
-            currentRecord?.pendingRestore === pendingRestore &&
-            pendingRestore.provisional &&
-            !currentRecord.layoutReady
-          ) {
-            currentRecord.pendingRestore = null;
-          }
-        }, PRE_LAYOUT_RESTORE_GUARD_MS);
-      }
+      pendingRestore.cancelGuard?.();
+      pendingRestore.cancelGuard = guardScheduler.schedule(() => {
+        pendingRestore.cancelGuard = null;
+        const currentRecord = pageRestoreByDocumentRef.current[documentId];
+        if (
+          currentRecord?.pendingRestore === pendingRestore &&
+          pendingRestore.provisional &&
+          !currentRecord.layoutReady
+        ) {
+          currentRecord.pendingRestore = null;
+        }
+      }, PRE_LAYOUT_RESTORE_GUARD_MS);
       return true;
     },
-    [setDocumentCurrentPage],
+    [guardScheduler, setDocumentCurrentPage],
   );
 
   const failPendingRestore = useCallback(
@@ -142,6 +159,8 @@ export function usePageRestoreWorkaround({
       if (record.pendingRestore !== pendingRestore) {
         return;
       }
+      pendingRestore.cancelGuard?.();
+      pendingRestore.cancelGuard = null;
       record.pendingRestore = null;
       pendingRestore.confirmation?.reject(error);
     },
@@ -240,6 +259,7 @@ export function usePageRestoreWorkaround({
       }
       settleSupersededRestore(record);
       record.pendingRestore = {
+        cancelGuard: null,
         confirmation: null,
         pageNumber,
         provisional: false,
@@ -273,6 +293,7 @@ export function usePageRestoreWorkaround({
       }
       const confirmation = createPageRestoreConfirmation();
       record.pendingRestore = {
+        cancelGuard: null,
         confirmation,
         pageNumber,
         provisional: false,
@@ -402,6 +423,8 @@ export function usePageRestoreWorkaround({
     );
     pageRestoreByDocumentRef.current = {};
   }, [settleSupersededRestore]);
+
+  useEffect(() => clearAll, [clearAll]);
 
   return {
     clearAll,

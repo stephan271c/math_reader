@@ -1,5 +1,10 @@
 import type { Page, Request, Route } from "@playwright/test";
 
+import {
+  allowBrowserOrigin,
+  reportBrowserContractViolation,
+} from "./browser-contract";
+
 export const API_ORIGIN = "http://localhost:8000";
 
 export const corsHeaders = {
@@ -26,6 +31,7 @@ export async function installMockApi(
     `Unhandled test route: ${context.method} ${context.path}`,
   apiOrigin = API_ORIGIN,
 ) {
+  allowBrowserOrigin(page, apiOrigin);
   await page.route(`${apiOrigin}/api/v1/**`, async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -48,9 +54,11 @@ export async function installMockApi(
       }
     }
 
+    const detail = unhandledDetail(context);
+    reportBrowserContractViolation(page, detail);
     await fulfillJson(
       route,
-      errorResponse("unhandled_mock_route", unhandledDetail(context)),
+      errorResponse("unhandled_mock_route", detail),
       500,
     );
   });

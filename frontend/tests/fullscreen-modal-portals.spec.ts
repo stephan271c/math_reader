@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./fixtures/test";
 
 import { seedExtractionSettings } from "./fixtures/browser-support";
 import { setupFullscreenModalMocks } from "./fixtures/fullscreen-modal";

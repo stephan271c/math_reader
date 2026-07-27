@@ -145,10 +145,27 @@ export function chatHandlers(
           );
           return true;
         }
-        await fulfillJson(
-          context.route,
-          canonicalMessages(state, messagesMatch.threadId),
-        );
+        const fromMessageId = context.url.searchParams.get("from_message_id");
+        state.log.messageRequests.push({
+          fromMessageId,
+          threadId: messagesMatch.threadId,
+        });
+        const messages = canonicalMessages(state, messagesMatch.threadId);
+        const cursorIndex = fromMessageId
+          ? messages.findIndex((message) => message.id === fromMessageId)
+          : 0;
+        if (fromMessageId && cursorIndex < 0) {
+          await fulfillJson(
+            context.route,
+            errorResponse(
+              "message_cursor_not_found",
+              "Message cursor not found in this thread.",
+            ),
+            404,
+          );
+          return true;
+        }
+        await fulfillJson(context.route, messages.slice(cursorIndex));
         return true;
       }
 

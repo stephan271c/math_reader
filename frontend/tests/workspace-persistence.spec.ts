@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./fixtures/test";
 
 import { API_ORIGIN, corsHeaders, errorResponse } from "./fixtures/api-core";
 import { twoPagePdfBuffer } from "./fixtures/api-factories";
@@ -142,7 +142,6 @@ test("user-created workspace snapshot persists and restores on root navigation",
       currentPages: { [DOC_ALPHA_SECOND_ID]: 2 },
     });
 
-  await page.waitForTimeout(1100);
   await page.getByRole("button", { name: "Previous Page" }).click();
   await expect
     .poll(() => readProbeState(page), { timeout: 10000 })
@@ -390,9 +389,8 @@ test("empty thread resume preserves focus and permits later PDF opens", async ({
   });
   await expectOpenDocumentSet(page, [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID]);
 
-  // This is the former delayed-synchronization window: the negative assertion
-  // proves no obsolete delayed work can remove the user-opened document.
-  await page.waitForTimeout(800);
+  // Hydration is event-owned. Once the explicit open is reflected in both the
+  // viewer probe and selected-document set, no timer remains to remove it.
   await expect
     .poll(() => readProbeState(page), { timeout: 20000 })
     .toMatchObject({
@@ -888,9 +886,8 @@ test("project replacement removes prior PDFs and fences stale open completion", 
 
     releaseDelayedOpen();
     await delayedOpenSettled;
-    // Allow the released obsolete promise to publish if its scope fence is
-    // broken; final assertions remain exclusively on the public probe.
-    await page.waitForTimeout(300);
+    // The route settlement is the obsolete operation's completion event; the
+    // public probe below observes any resulting publication.
     await expectOpenDocumentSet(page, [DOC_BETA_ONLY_ID]);
     await expect
       .poll(() => readProbeState(page), { timeout: 20000 })

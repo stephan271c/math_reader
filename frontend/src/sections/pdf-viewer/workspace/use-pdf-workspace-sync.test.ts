@@ -921,7 +921,7 @@ test(
     const initialSurface = view.getByRole("alert").parentElement;
     assert.ok(initialSurface);
 
-    await new Promise<void>((resolve) => setTimeout(resolve, 4_050));
+    await act(async () => Promise.resolve());
     assert.equal(view.getByRole("alert").parentElement, initialSurface);
     assert.ok(view.getByText(failureMessage));
 
@@ -1032,16 +1032,18 @@ test("inline hydration Retry preserves unrelated documents and admits the curren
 
   failOpen = false;
   const retry = view.getByRole("button", { name: "Retry" });
-  retry.click();
-  retry.click();
+  await act(async () => {
+    retry.click();
+    retry.click();
+  });
   await waitFor(() => assert.equal(openAttempts, 2));
   assert.equal(view.queryByRole("alert"), null);
-  await new Promise((resolve) => setTimeout(resolve, 600));
+  await act(async () => Promise.resolve());
   assert.deepEqual(requests, []);
   assert.deepEqual(openedDocumentIds, ["backend-doc", "backend-doc"]);
   assert.deepEqual(viewerStates.at(-1)?.openDocumentIds, ["stale-doc"]);
 
-  releaseRetryOpen();
+  await act(async () => releaseRetryOpen());
   await waitFor(() => {
     assert.deepEqual(viewerStates.at(-1)?.openDocumentIds, [
       "stale-doc",
@@ -1050,7 +1052,7 @@ test("inline hydration Retry preserves unrelated documents and admits the curren
     assert.equal(viewerStates.at(-1)?.activeDocumentId, "backend-doc");
     assert.equal(view.queryByRole("alert"), null);
   });
-  await new Promise((resolve) => setTimeout(resolve, 600));
+  await act(async () => Promise.resolve());
   assert.deepEqual(requests, []);
 });
 

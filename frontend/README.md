@@ -66,7 +66,19 @@ Run Playwright browser tests against Chromium:
 pnpm test:e2e
 ```
 
-Playwright starts or reuses the Next.js dev server at `http://localhost:3000`, so the e2e command does not require a separate frontend server. If you need another origin, set `PLAYWRIGHT_BASE_URL` so Playwright uses that same value for the server readiness check and browser `baseURL`. The default `pnpm test` command runs unit tests followed by the Chromium browser suite for fast local feedback.
+Playwright is a mocked-browser contract suite, not a full-stack E2E suite. It
+starts an isolated Next.js dev server on `http://127.0.0.1:3100`, fails on
+unexpected console/page errors, unmatched API routes, and external traffic, and
+shuts down its owned server after the run. Set `PLAYWRIGHT_BASE_URL` to use a
+different dedicated origin. Ambient server reuse is disabled; opt into it only
+for local debugging with `PLAYWRIGHT_REUSE_SERVER=1` after starting the matching
+`NEXT_PUBLIC_E2E=1` server yourself. The default `pnpm test` command runs unit
+tests followed by the Chromium mocked-browser suite.
+
+Agents and CI diagnostics run one browser file at a time through the bounded
+runner: `pnpm test:e2e:file:bounded -- tests/example.spec.ts`. It enforces one
+worker, an aggregate timeout, a Node heap cap, and a cgroup memory/swap budget
+when user systemd is available.
 
 Run the full cross-browser Playwright suite:
 

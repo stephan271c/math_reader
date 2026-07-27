@@ -15,6 +15,36 @@ import {
 } from "./use-embedpdf-adapter-test-utils";
 import { usePageRestoreWorkaround } from "./use-page-restore-workaround";
 
+class ManualGuardScheduler {
+  private nextId = 1;
+  private now = 0;
+  private readonly tasks = new Map<
+    number,
+    { callback: () => void; deadline: number }
+  >();
+
+  schedule = (callback: () => void, delayMs: number): (() => void) => {
+    const id = this.nextId++;
+    this.tasks.set(id, { callback, deadline: this.now + delayMs });
+    return () => this.tasks.delete(id);
+  };
+
+  advance(milliseconds: number): void {
+    this.now += milliseconds;
+    const ready = [...this.tasks.entries()]
+      .filter(([, task]) => task.deadline <= this.now)
+      .sort((left, right) => left[1].deadline - right[1].deadline);
+    for (const [id, task] of ready) {
+      if (!this.tasks.delete(id)) continue;
+      task.callback();
+    }
+  }
+
+  pendingCount(): number {
+    return this.tasks.size;
+  }
+}
+
 type PageEvent = { documentId: string; pageNumber: number };
 type ScrollOutcome = {
   currentPage?: number;
@@ -214,9 +244,11 @@ test("PDF adapter keeps a cold restore pending until a layout-backed retry confi
 
 test("PDF adapter temporarily guards a scoped page change before layout-ready", async (t) => {
   const scroll = createScrollHarness();
+  const scheduler = new ManualGuardScheduler();
   const publishedPages: number[] = [];
   const hook = renderHook(() =>
     usePageRestoreWorkaround({
+      guardScheduler: scheduler,
       isDocumentOpen: () => true,
       scrollRef: { current: scroll.scroll },
       setDocumentCurrentPage: (_documentId, pageNumber) => {
@@ -244,10 +276,45 @@ test("PDF adapter temporarily guards a scoped page change before layout-ready", 
   scroll.triggerPageChange({ documentId: "backend-doc", pageNumber: 1 });
   assert.deepEqual(publishedPages, [4]);
 
-  await act(() => new Promise((resolve) => window.setTimeout(resolve, 800)));
+  assert.equal(scheduler.pendingCount(), 1);
+  act(() => scheduler.advance(749));
+  scroll.triggerPageChange({ documentId: "backend-doc", pageNumber: 1 });
+  assert.deepEqual(publishedPages, [4]);
+
+  act(() => scheduler.advance(1));
   scroll.triggerPageChange({ documentId: "backend-doc", pageNumber: 1 });
   assert.deepEqual(publishedPages, [4, 1]);
   hook.unmount();
+  assert.equal(scheduler.pendingCount(), 0);
+});
+
+test("PDF adapter cancels a provisional guard when its owner unmounts", async () => {
+  const scroll = createScrollHarness();
+  const scheduler = new ManualGuardScheduler();
+  const hook = renderHook(() =>
+    usePageRestoreWorkaround({
+      guardScheduler: scheduler,
+      isDocumentOpen: () => true,
+      scrollRef: { current: scroll.scroll },
+      setDocumentCurrentPage: () => undefined,
+    }),
+  );
+
+  let restore!: Promise<void>;
+  act(() => {
+    restore = hook.result.current.restoreDocumentPage("backend-doc", 4);
+  });
+  act(() => {
+    hook.result.current.handleDocumentPageChange("backend-doc", 4);
+  });
+  await act(async () => restore);
+  assert.equal(scheduler.pendingCount(), 1);
+
+  hook.unmount();
+
+  assert.equal(scheduler.pendingCount(), 0);
+  act(() => scheduler.advance(750));
+  assert.equal(scheduler.pendingCount(), 0);
 });
 
 test("PDF adapter rejects a layout-ready restore that returns without changing viewer truth", async (t) => {

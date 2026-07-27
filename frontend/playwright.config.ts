@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const APP_ORIGIN = process.env.PLAYWRIGHT_BASE_URL ?? "http://localhost:3000";
+const APP_ORIGIN = process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3100";
 const APP_URL = new URL(APP_ORIGIN);
 const APP_PORT = APP_URL.port || (APP_URL.protocol === "https:" ? "443" : "80");
 
@@ -70,7 +70,7 @@ export default defineConfig({
   webServer: {
     command: `NEXT_PUBLIC_E2E=1 pnpm exec next dev --hostname ${APP_URL.hostname} --port ${APP_PORT}`,
     url: APP_ORIGIN,
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: process.env.PLAYWRIGHT_REUSE_SERVER === "1",
     timeout: 120 * 1000,
   },
 });

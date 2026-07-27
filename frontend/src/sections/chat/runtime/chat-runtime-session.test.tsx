@@ -96,6 +96,12 @@ function resumableKey(threadId: CanonicalThreadId): string {
   return resumableChatStorageKey({ apiUrl, threadId });
 }
 
+async function yieldUntil(settled: () => boolean): Promise<void> {
+  while (!settled()) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
 function expectedSettlementInvalidations(
   targetApiUrl: string,
   projectId: string,
@@ -174,7 +180,7 @@ async function submitComposer(
     send = panel.getByRole("button", { name: "Send" }) as HTMLButtonElement;
     assert.equal(send.disabled, false);
   }, boundedWait);
-  fireEvent.click(send);
+  await user.click(send);
 }
 
 async function selectProjectThreadFromControls(
@@ -503,6 +509,7 @@ test(
       historyMessage(threadA, "assistant-1", "ai", "Answer"),
     ];
     const harness = renderRuntimeHarness(t, {
+      assistantMessageIds: ["assistant-2"],
       initialMessages,
       initialProjectId: projectA,
       initialThreadId: threadA,
@@ -521,7 +528,10 @@ test(
     const submittedMessageId = request.message.id;
     const invalidationsBeforeFinish = harness.invalidatedQueryKeys.length;
 
-    await act(async () => harness.stream(threadA).finish());
+    await act(async () => {
+      harness.stream(threadA).pushText("Follow-up answer");
+      harness.stream(threadA).finish();
+    });
     await waitForStopped(runtime, [threadA]);
     await waitFor(() => {
       assert.deepEqual(harness.messageRequests, [
@@ -531,11 +541,27 @@ test(
       const cached = harness.getCachedMessages(threadA);
       assert.ok(cached);
       assert.deepEqual(
-        cached.map((message) => message.id),
-        ["human-1", "assistant-1", submittedMessageId, threadA],
+        cached.map(({ id, parts, role }) => ({
+          id,
+          role,
+          text: parts
+            .filter((part) => part.type === "text")
+            .map((part) => part.text)
+            .join(""),
+        })),
+        [
+          { id: "human-1", role: "user", text: "Question" },
+          { id: "assistant-1", role: "assistant", text: "Answer" },
+          { id: submittedMessageId, role: "user", text: "Follow-up" },
+          {
+            id: "assistant-2",
+            role: "assistant",
+            text: "Follow-up answer",
+          },
+        ],
       );
       assert.equal(
-        cached.filter((message) => message.id === threadA).length,
+        cached.filter((message) => message.id === "assistant-2").length,
         1,
       );
       assert.deepEqual(
@@ -556,7 +582,7 @@ test(
     assert.equal(
       runtime.observation
         .getThread(threadA)
-        .messages.filter((message) => message.id === threadA).length,
+        .messages.filter((message) => message.id === "assistant-2").length,
       1,
     );
   },
@@ -1078,14 +1104,18 @@ test(
     }, boundedWait);
     const invalidationsBeforeStop = harness.invalidatedQueryKeys.length;
 
-    fireEvent.click(
-      within(harness.container).getByRole("button", { name: "Stop" }),
-    );
-    await waitFor(
-      () => assert.equal(harness.stopRequests.length, 1),
-      boundedWait,
-    );
-    await waitForStopped(runtime, [threadA]);
+    await act(async () => {
+      fireEvent.click(
+        within(harness.container).getByRole("button", { name: "Stop" }),
+      );
+      await yieldUntil(
+        () =>
+          harness.stopRequests.length === 1 &&
+          !runtime.observation.getThread(threadA).isRunning &&
+          harness.pendingQueryCount() === 0 &&
+          harness.invalidatedQueryKeys.length > invalidationsBeforeStop,
+      );
+    });
 
     assert.deepEqual(harness.stopRequests, [{ threadId: threadA }]);
     assert.ok(harness.aborted.has(threadA));
@@ -1100,12 +1130,10 @@ test(
       threadA,
       [],
     );
-    await waitFor(() => {
-      assertCanonicalHistoryEventuallyRefreshed(
-        harness.invalidatedQueryKeys.slice(invalidationsBeforeStop),
-        expected,
-      );
-    }, boundedWait);
+    assertCanonicalHistoryEventuallyRefreshed(
+      harness.invalidatedQueryKeys.slice(invalidationsBeforeStop),
+      expected,
+    );
   },
 );
 
@@ -1125,18 +1153,25 @@ test(
       assert.equal(harness.postThreadIds.length, 1);
       assert.equal(runtime.observation.getThread(threadA).isRunning, true);
     }, boundedWait);
+    const invalidationsBeforeStop = harness.invalidatedQueryKeys.length;
 
-    fireEvent.click(
-      within(harness.container).getByRole("button", { name: "Stop" }),
-    );
-    await waitFor(
-      () => assert.equal(harness.stopRequests.length, 1),
-      boundedWait,
-    );
+    await act(async () => {
+      fireEvent.click(
+        within(harness.container).getByRole("button", { name: "Stop" }),
+      );
+      await yieldUntil(() => harness.stopRequests.length === 1);
+    });
     assert.deepEqual(harness.stopRequests, [{ threadId: threadA }]);
-    await act(async () => harness.releaseStreamResponse());
-    await waitForStopped(runtime, [threadA]);
-    await waitFor(() => assert.ok(harness.aborted.has(threadA)), boundedWait);
+    await act(async () => {
+      harness.releaseStreamResponse();
+      await yieldUntil(
+        () =>
+          harness.aborted.has(threadA) &&
+          !runtime.observation.getThread(threadA).isRunning &&
+          harness.pendingQueryCount() === 0 &&
+          harness.invalidatedQueryKeys.length > invalidationsBeforeStop,
+      );
+    });
     assert.ok(
       harness.events.indexOf(`stop:${threadA}`) <
         harness.events.indexOf(`abort:${threadA}`),
@@ -1148,6 +1183,12 @@ test(
   "failed Stop reports unconfirmed server cancellation and still cleans up locally",
   { timeout: 5_000 },
   async (t) => {
+    const originalConsoleError = console.error;
+    const reportedErrors: unknown[][] = [];
+    console.error = (...args: unknown[]) => reportedErrors.push(args);
+    t.after(() => {
+      console.error = originalConsoleError;
+    });
     const harness = renderRuntimeHarness(t, {
       initialProjectId: projectA,
       initialThreadId: threadA,
@@ -1166,15 +1207,30 @@ test(
     await waitForStream(harness, threadA);
     const invalidationsBeforeStop = harness.invalidatedQueryKeys.length;
 
-    fireEvent.click(
-      within(harness.container).getByRole("button", { name: "Stop" }),
-    );
+    await act(async () => {
+      fireEvent.click(
+        within(harness.container).getByRole("button", { name: "Stop" }),
+      );
+      await yieldUntil(
+        () =>
+          harness.stopRequests.length === 1 &&
+          !runtime.observation.getThread(threadA).isRunning &&
+          harness.pendingQueryCount() === 0 &&
+          harness.invalidatedQueryKeys.length > invalidationsBeforeStop,
+      );
+    });
     await within(document.body).findByText("Unable to confirm Stop.");
+    await waitForStopped(runtime, [threadA]);
     assert.match(
       document.body.textContent ?? "",
       /may still be running on the server/i,
     );
-    await waitForStopped(runtime, [threadA]);
+    assert.equal(
+      reportedErrors.filter(
+        ([message]) => message === "Failed to stop chat response",
+      ).length,
+      1,
+    );
     assert.deepEqual(harness.stopRequests, [{ threadId: threadA }]);
     assert.ok(harness.aborted.has(threadA));
     assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
@@ -1182,12 +1238,10 @@ test(
       harness.events.indexOf(`stop:${threadA}`) <
         harness.events.indexOf(`abort:${threadA}`),
     );
-    await waitFor(() => {
-      assertCanonicalHistoryEventuallyRefreshed(
-        harness.invalidatedQueryKeys.slice(invalidationsBeforeStop),
-        expectedSettlementInvalidations(apiUrl, projectA, threadA, []),
-      );
-    }, boundedWait);
+    assertCanonicalHistoryEventuallyRefreshed(
+      harness.invalidatedQueryKeys.slice(invalidationsBeforeStop),
+      expectedSettlementInvalidations(apiUrl, projectA, threadA, []),
+    );
   },
 );
 

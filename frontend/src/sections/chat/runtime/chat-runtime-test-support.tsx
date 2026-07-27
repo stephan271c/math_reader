@@ -217,10 +217,12 @@ function createControlledStream(
   streams: Map<string, ControlledStream>,
   activeStreams: Set<ControlledStream>,
   onAbort: () => void,
+  onFinish: (text: string) => void,
 ): Readonly<{ response: Response; stream: ControlledStream }> {
   const encoder = new TextEncoder();
   let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
   let settled = false;
+  let accumulatedText = "";
   const enqueue = (chunk: unknown) => {
     if (settled || !controller) return;
     controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
@@ -264,11 +266,14 @@ function createControlledStream(
       enqueue({ type: "finish", finishReason: "stop" });
       controller?.enqueue(encoder.encode("data: [DONE]\n\n"));
       settled = true;
+      onFinish(accumulatedText);
       release();
       controller?.close();
     },
-    pushText: (text) =>
-      enqueue({ type: "text-delta", id: "text-1", delta: text }),
+    pushText: (text) => {
+      accumulatedText += text;
+      enqueue({ type: "text-delta", id: "text-1", delta: text });
+    },
   };
   streams.set(streamKey, controlledStream);
   activeStreams.add(controlledStream);
@@ -667,6 +672,10 @@ export function renderRuntimeHarness(
   const messageRequests: Array<
     Readonly<{ fromMessageId: string | null; threadId: string }>
   > = [];
+  const completedTailByThread = new Map<
+    string,
+    Map<string, readonly [ChatMessageRead, ChatMessageRead]>
+  >();
   const createRequests: Array<
     Readonly<{
       body: ChatThreadCreate;
@@ -956,39 +965,19 @@ export function renderRuntimeHarness(
         });
       }
       if (fromMessageId) {
-        const requestBody = streamBodies.findLast(
-          (body) => body.id === threadId,
-        );
-        if (!requestBody) return Response.json([]);
-        const storedHuman = (options.initialMessages ?? []).find(
-          (message) => message.id === fromMessageId && message.role === "human",
-        );
-        const latestSubmitted = streamBodies.findLast(
-          (body) => body.id === threadId && body.trigger === "submit-message",
-        );
-        const submittedText =
-          requestBody.trigger === "submit-message"
-            ? requestBody.message.parts
-                .filter((part) => part.type === "text")
-                .map((part) => part.text)
-                .join("")
-            : latestSubmitted?.trigger === "submit-message"
-              ? latestSubmitted.message.parts
-                  .filter((part) => part.type === "text")
-                  .map((part) => part.text)
-                  .join("")
-              : (storedHuman?.content ?? "");
-        const human = {
-          ...(storedHuman ??
-            historyMessage(threadId, fromMessageId, "human", submittedText)),
-          content: submittedText,
-          id: fromMessageId,
-          thread_id: threadId,
-        } satisfies ChatMessageRead;
-        return Response.json([
-          human,
-          historyMessage(threadId, threadId, "ai", ""),
-        ]);
+        const tail = completedTailByThread.get(threadId)?.get(fromMessageId);
+        if (!tail) {
+          return Response.json(
+            {
+              error: {
+                code: "missing_completed_tail",
+                message: `No completed tail exists at ${fromMessageId}.`,
+              },
+            },
+            { status: 500 },
+          );
+        }
+        return Response.json(tail);
       }
       return Response.json(options.initialMessages ?? []);
     }
@@ -1084,7 +1073,8 @@ export function renderRuntimeHarness(
         bodyThreadId: body.id,
         pathThreadId: threadId,
       });
-      streamBodies.push(body as ChatStreamRequest);
+      const streamBody = body as ChatStreamRequest;
+      streamBodies.push(streamBody);
       events.push(`post:${threadId}`);
       await streamResponseGate;
       if (options.streamError) {
@@ -1098,15 +1088,67 @@ export function renderRuntimeHarness(
           { status: 409 },
         );
       }
+      const assistantMessageId =
+        options.assistantMessageIds?.[streamBodies.length - 1] ?? threadId;
+      const cursorMessageId = (() => {
+        if (streamBody.trigger === "submit-message") {
+          return streamBody.message.id;
+        }
+        const completedTail = [
+          ...(completedTailByThread.get(threadId)?.values() ?? []),
+        ].find(([, assistant]) => assistant.id === streamBody.messageId);
+        if (completedTail) return completedTail[0].id;
+        const targetIndex = (options.initialMessages ?? []).findIndex(
+          (message) => message.id === streamBody.messageId,
+        );
+        return targetIndex > 0 &&
+          options.initialMessages?.[targetIndex - 1]?.role === "human"
+          ? options.initialMessages[targetIndex - 1]!.id
+          : streamBody.messageId;
+      })();
+      const humanMessage = (() => {
+        if (streamBody.trigger === "submit-message") {
+          return historyMessage(
+            threadId,
+            cursorMessageId,
+            "human",
+            streamBody.message.parts
+              .filter((part) => part.type === "text")
+              .map((part) => part.text)
+              .join(""),
+          );
+        }
+        return (
+          [...(completedTailByThread.get(threadId)?.values() ?? [])].find(
+            ([human]) => human.id === cursorMessageId,
+          )?.[0] ??
+          options.initialMessages?.find(
+            (message) =>
+              message.id === cursorMessageId && message.role === "human",
+          ) ??
+          historyMessage(threadId, cursorMessageId, "human", "")
+        );
+      })();
       const controlled = createControlledStream(
         threadId,
-        options.assistantMessageIds?.[streamBodies.length - 1] ?? threadId,
+        assistantMessageId,
         request.signal,
         streams,
         activeStreams,
         () => {
           aborted.add(threadId);
           events.push(`abort:${threadId}`);
+        },
+        (assistantText) => {
+          let tails = completedTailByThread.get(threadId);
+          if (!tails) {
+            tails = new Map();
+            completedTailByThread.set(threadId, tails);
+          }
+          tails.set(cursorMessageId, [
+            humanMessage,
+            historyMessage(threadId, assistantMessageId, "ai", assistantText),
+          ]);
         },
       );
       if (cleanupStarted) controlled.stream.abort();
@@ -1230,7 +1272,7 @@ export function renderRuntimeHarness(
     );
   }
 
-  t.after(() => {
+  t.after(async () => {
     if (cleanupStarted) return;
     cleanupStarted = true;
     const cancelKnownRuns = () => {
@@ -1255,15 +1297,18 @@ export function renderRuntimeHarness(
     const abortControlledStreams = () => {
       for (const stream of [...activeStreams]) stream.abort();
     };
-    releaseInitialization();
-    releaseMessages();
-    releaseStreamResponse();
-    resolvePendingNavigation?.();
-    abortControlledStreams();
     try {
-      cancelKnownRuns();
-      abortControlledStreams();
-      view.unmount();
+      await act(async () => {
+        releaseInitialization();
+        releaseMessages();
+        releaseStreamResponse();
+        resolvePendingNavigation?.();
+        abortControlledStreams();
+        cancelKnownRuns();
+        abortControlledStreams();
+        view.unmount();
+        await Promise.resolve();
+      });
     } finally {
       useWorkspaceStateStore.setState({
         activeProjectId: previousWorkspaceState.activeProjectId,

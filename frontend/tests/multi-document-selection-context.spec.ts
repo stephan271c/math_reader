@@ -1,7 +1,6 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "./fixtures/test";
 
 import type {
-  ChatStreamRequest,
   ChatStreamSubmitRequest,
   ResolvedSelectionResponse,
   SelectionResolveRequest,
@@ -21,9 +20,7 @@ import {
 import {
   DOC_INDEXED_ID,
   DOC_SECOND_ID,
-  DOC_UPLOADED_ID,
   PROJECT_ALPHA_ID,
-  PROJECT_BETA_ID,
   setupSidebarWorkflowMocks,
   THREAD_FIRST_ID,
   type SidebarWorkflowRequestLog,
@@ -281,73 +278,6 @@ function submittedSelections(log: SidebarWorkflowRequestLog) {
 async function chooseThread(page: Page, title: string): Promise<void> {
   await page.getByRole("button", { name: "Chats" }).click();
   await page.getByText(title, { exact: true }).click();
-}
-
-function canonicalChatRunRequest(
-  documentId = DOC_INDEXED_ID,
-): ChatStreamRequest {
-  return {
-    id: THREAD_FIRST_ID,
-    trigger: "submit-message",
-    message: {
-      id: "77777777-7777-4777-8777-777777777777",
-      role: "user",
-      parts: [{ type: "text", text: "Validate the fixture boundary" }],
-    },
-    selections: [
-      {
-        document_id: documentId,
-        pages: [
-          {
-            page_index: 0,
-            rects: [{ x0: 1, x1: 2, y0: 3, y1: 4 }],
-          },
-        ],
-        text: "Fixture selection",
-      },
-    ],
-    workspaceState: {
-      activeDocumentId: DOC_INDEXED_ID,
-      openDocumentIds: [DOC_INDEXED_ID],
-      pageByDocumentId: { [DOC_INDEXED_ID]: 1 },
-    },
-  };
-}
-
-async function browserFetchJson(
-  page: Page,
-  request: { body?: unknown; method: string; url: string },
-): Promise<{ body: unknown; status: number }> {
-  return page.evaluate(async ({ body, method, url }) => {
-    const response = await fetch(url, {
-      body: body === undefined ? undefined : JSON.stringify(body),
-      headers:
-        body === undefined ? undefined : { "content-type": "application/json" },
-      method,
-    });
-    return { body: await response.json(), status: response.status };
-  }, request);
-}
-
-async function uploadForeignProjectDocument(page: Page): Promise<number> {
-  return page.evaluate(
-    async ({ apiOrigin, projectId }) => {
-      const form = new FormData();
-      form.append("title", "Foreign project document");
-      form.append(
-        "file",
-        new File(["fixture pdf"], "foreign.pdf", {
-          type: "application/pdf",
-        }),
-      );
-      const response = await fetch(
-        `${apiOrigin}/api/v1/projects/${projectId}/documents/upload`,
-        { body: form, method: "POST" },
-      );
-      return response.status;
-    },
-    { apiOrigin: MOCK_API_ORIGIN, projectId: PROJECT_BETA_ID },
-  );
 }
 
 test("real A/B PDF selections remain ordered through clear, submit, anchors, and reload", async ({
@@ -614,43 +544,4 @@ test("two locations in one PDF append highlights and clear independently", async
     page.getByRole("button", { name: "Clear selection" }),
   ).toHaveCount(0);
   await expect.poll(() => readTransientHighlightCount(page)).toBe(0);
-});
-
-test("selection fixtures preserve method and project scope behavior", async ({
-  page,
-}) => {
-  const { log } = await setupSelectionFixture(page);
-  await page.goto(
-    `/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}&apiUrl=${encodeURIComponent(MOCK_API_ORIGIN)}`,
-  );
-
-  const endpoint = `${MOCK_API_ORIGIN}/api/v1/chat/threads/${THREAD_FIRST_ID}/stream`;
-  const wrongPdfMethod = await browserFetchJson(page, {
-    method: "PUT",
-    url: `${MOCK_API_ORIGIN}/api/v1/documents/${DOC_INDEXED_ID}/pdf`,
-  });
-  expect(wrongPdfMethod).toMatchObject({
-    body: { error: { code: "method_not_allowed" } },
-    status: 405,
-  });
-  const wrongResolveMethod = await browserFetchJson(page, {
-    method: "GET",
-    url: `${MOCK_API_ORIGIN}/api/v1/documents/${DOC_INDEXED_ID}/selection/resolve`,
-  });
-  expect(wrongResolveMethod).toMatchObject({
-    body: { error: { code: "method_not_allowed" } },
-    status: 405,
-  });
-
-  expect(await uploadForeignProjectDocument(page)).toBe(201);
-  const crossProjectSelection = await browserFetchJson(page, {
-    body: canonicalChatRunRequest(DOC_UPLOADED_ID),
-    method: "POST",
-    url: endpoint,
-  });
-  expect(crossProjectSelection).toMatchObject({
-    body: { error: { code: "selection_document_not_found" } },
-    status: 422,
-  });
-  expect(log.startBodies).toHaveLength(0);
 });

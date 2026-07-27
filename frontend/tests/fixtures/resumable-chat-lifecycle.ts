@@ -454,37 +454,42 @@ export async function setupResumableChatLifecycleMocks(
     log.deleteOrder.push(`delete:${threadId}`);
   };
 
-  await installMockApi(
-    page,
-    [
-      async (context) => {
-        if (
-          matchApiRoute(context, apiRoutes.streamChatResponse) ||
-          matchApiRoute(context, apiRoutes.resumeChatResponseStream) ||
-          matchApiRoute(context, apiRoutes.stopActiveChatResponseStream)
-        ) {
-          await context.route.continue();
+  try {
+    await installMockApi(
+      page,
+      [
+        async (context) => {
+          if (
+            matchApiRoute(context, apiRoutes.streamChatResponse) ||
+            matchApiRoute(context, apiRoutes.resumeChatResponseStream) ||
+            matchApiRoute(context, apiRoutes.stopActiveChatResponseStream)
+          ) {
+            await context.route.continue();
+            return true;
+          }
+          const deleteMatch = matchApiRoute(
+            context,
+            apiRoutes.deleteProjectChatThread,
+          );
+          if (!deleteMatch) return false;
+          deleteThread(deleteMatch.threadId);
+          await fulfillNoContent(context.route);
           return true;
-        }
-        const deleteMatch = matchApiRoute(
-          context,
-          apiRoutes.deleteProjectChatThread,
-        );
-        if (!deleteMatch) return false;
-        deleteThread(deleteMatch.threadId);
-        await fulfillNoContent(context.route);
-        return true;
-      },
-      ...projectHandlers(state),
-      ...documentHandlers(state),
-      ...threadHandlers(state),
-      ...chatHandlers(state),
-      ...chatAnchorHandlers(state),
-      ...statementHandlers(state),
-    ],
-    undefined,
-    apiOrigin,
-  );
+        },
+        ...projectHandlers(state),
+        ...documentHandlers(state),
+        ...threadHandlers(state),
+        ...chatHandlers(state),
+        ...chatAnchorHandlers(state),
+        ...statementHandlers(state),
+      ],
+      undefined,
+      apiOrigin,
+    );
+  } catch (error) {
+    await closeServer(server);
+    throw error;
+  }
 
   return {
     apiOrigin,
@@ -524,6 +529,8 @@ export async function setupResumableChatLifecycleMocks(
 
 async function closeServer(server: Server): Promise<void> {
   if (!server.listening) return;
+  const closed = once(server, "close");
   server.close();
-  await once(server, "close");
+  server.closeAllConnections();
+  await closed;
 }

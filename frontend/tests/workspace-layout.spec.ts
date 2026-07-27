@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "./fixtures/test";
 
 import { setupSidebarWorkflowMocks } from "./fixtures/sidebar-workflow";
 
@@ -27,9 +27,6 @@ async function expectWorkspaceFullscreen(page: Page, fullscreen: boolean) {
 test("workspace layout controls resize, collapse, and fullscreen", async ({
   page,
 }) => {
-  const runtimeErrors: string[] = [];
-  page.on("pageerror", (error) => runtimeErrors.push(error.message));
-
   await setupSidebarWorkflowMocks(page);
   await page.setViewportSize({ width: 1280, height: 760 });
 
@@ -111,9 +108,4 @@ test("workspace layout controls resize, collapse, and fullscreen", async ({
     .evaluateAll((switches) => switches.map((item) => item.id));
   expect(switchIds.every(Boolean)).toBe(true);
   expect(new Set(switchIds).size).toBe(switchIds.length);
-  expect(
-    runtimeErrors.some((message) =>
-      message.includes("Maximum update depth exceeded"),
-    ),
-  ).toBe(false);
 });

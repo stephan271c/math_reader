@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./fixtures/test";
 
 import {
   setupResumableChatLifecycleMocks,
@@ -174,6 +174,14 @@ test("completion in the refresh gap returns 204 and canonical history wins once"
     await expect(page.getByText(answer, { exact: true })).toHaveCount(1);
     await expect(page.getByText(question, { exact: true })).toHaveCount(1);
     expect(fixture.runState(THREAD_FIRST_ID)).toBe("completed");
+    expect(
+      fixture.state.messagesByThread[THREAD_FIRST_ID]?.slice(-2).map(
+        ({ content, id, role }) => ({ content, id, role }),
+      ),
+    ).toEqual([
+      { content: question, id: run.humanId, role: "human" },
+      { content: answer, id: run.assistantId, role: "ai" },
+    ]);
   } finally {
     await fixture.close();
   }
@@ -266,64 +274,75 @@ test("concurrent threads retain distinct stream IDs across refresh and navigatio
   }
 });
 
-test("navigation keeps producer work alive, explicit Stop cancels it, and deletion settles first", async ({
-  page,
-}) => {
-  const fixture = await setupResumableChatLifecycleMocks(page);
-  try {
-    await page.goto(workspaceUrl(fixture, THREAD_FIRST_ID));
-    const first = await submitControlledQuestion(
-      page,
-      fixture,
-      THREAD_FIRST_ID,
-      "Stop ownership",
-    );
-    await selectAlphaThread(page, "Second thread");
-    expect(fixture.runState(THREAD_FIRST_ID)).toBe("active");
-    expect(fixture.log.stopRequests).toEqual([]);
-    await selectAlphaThread(page, "First thread");
-    await page.getByRole("button", { name: "Stop", exact: true }).click();
-    await expect
-      .poll(() => fixture.log.stopRequests)
-      .toEqual([{ streamId: first.streamId, threadId: THREAD_FIRST_ID }]);
-    expect(fixture.runState(THREAD_FIRST_ID)).toBe("stopped");
-    await expect
-      .poll(() =>
-        fixture.state.messagesByThread[THREAD_FIRST_ID]?.map(
-          ({ id, role }) => ({ id, role }),
-        ),
-      )
-      .toEqual([
-        { id: MESSAGE_HUMAN_ID, role: "human" },
-        { id: MESSAGE_ASSISTANT_ID, role: "ai" },
-        { id: first.humanId, role: "human" },
-      ]);
+test.describe("stale post-Stop and post-delete settlement", () => {
+  test.use({
+    expectedBrowserErrors: [
+      "Canonical chat tail did not match the completed stream.",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "Thread not found.",
+    ],
+  });
 
-    await selectAlphaThread(page, "Second thread");
-    await submitControlledQuestion(
-      page,
-      fixture,
-      THREAD_SECOND_ID,
-      "Delete ownership",
-    );
-    await page
-      .getByRole("button", { name: "Delete thread Second thread" })
-      .click();
-    await page.getByRole("button", { name: "Delete" }).click();
-    await expect
-      .poll(() => fixture.log.deleteOrder)
-      .toEqual([`settle:${THREAD_SECOND_ID}`, `delete:${THREAD_SECOND_ID}`]);
-    expect(fixture.runState(THREAD_SECOND_ID)).toBe("stopped");
-    expect(fixture.state.messagesByThread[THREAD_SECOND_ID]).toBeUndefined();
-    expect(
-      fixture.state.threadsByProject[PROJECT_ALPHA_ID]?.map(
-        (thread) => thread.id,
-      ),
-    ).not.toContain(THREAD_SECOND_ID);
-    await expect(page).not.toHaveURL(
-      new RegExp(`threadId=${THREAD_SECOND_ID}`),
-    );
-  } finally {
-    await fixture.close();
-  }
+  test("navigation keeps producer work alive, explicit Stop cancels it, and deletion settles first", async ({
+    page,
+  }) => {
+    const fixture = await setupResumableChatLifecycleMocks(page);
+    try {
+      await page.goto(workspaceUrl(fixture, THREAD_FIRST_ID));
+      const first = await submitControlledQuestion(
+        page,
+        fixture,
+        THREAD_FIRST_ID,
+        "Stop ownership",
+      );
+      await selectAlphaThread(page, "Second thread");
+      expect(fixture.runState(THREAD_FIRST_ID)).toBe("active");
+      expect(fixture.log.stopRequests).toEqual([]);
+      await selectAlphaThread(page, "First thread");
+      await page.getByRole("button", { name: "Stop", exact: true }).click();
+      await expect
+        .poll(() => fixture.log.stopRequests)
+        .toEqual([{ streamId: first.streamId, threadId: THREAD_FIRST_ID }]);
+      expect(fixture.runState(THREAD_FIRST_ID)).toBe("stopped");
+      await expect
+        .poll(() =>
+          fixture.state.messagesByThread[THREAD_FIRST_ID]?.map(
+            ({ id, role }) => ({ id, role }),
+          ),
+        )
+        .toEqual([
+          { id: MESSAGE_HUMAN_ID, role: "human" },
+          { id: MESSAGE_ASSISTANT_ID, role: "ai" },
+          { id: first.humanId, role: "human" },
+        ]);
+
+      await selectAlphaThread(page, "Second thread");
+      await submitControlledQuestion(
+        page,
+        fixture,
+        THREAD_SECOND_ID,
+        "Delete ownership",
+      );
+      await page
+        .getByRole("button", { name: "Delete thread Second thread" })
+        .click();
+      await page.getByRole("button", { name: "Delete" }).click();
+      await expect
+        .poll(() => fixture.log.deleteOrder)
+        .toEqual([`settle:${THREAD_SECOND_ID}`, `delete:${THREAD_SECOND_ID}`]);
+      expect(fixture.runState(THREAD_SECOND_ID)).toBe("stopped");
+      expect(fixture.state.messagesByThread[THREAD_SECOND_ID]).toBeUndefined();
+      expect(
+        fixture.state.threadsByProject[PROJECT_ALPHA_ID]?.map(
+          (thread) => thread.id,
+        ),
+      ).not.toContain(THREAD_SECOND_ID);
+      await expect(page).not.toHaveURL(
+        new RegExp(`threadId=${THREAD_SECOND_ID}`),
+      );
+    } finally {
+      await fixture.close();
+    }
+  });
 });
