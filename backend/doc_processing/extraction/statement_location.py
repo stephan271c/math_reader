@@ -1,4 +1,4 @@
-"""Joint, best-effort statement location with explicit fidelity separation."""
+"""Joint, best-effort statement location with explicit boundary evidence."""
 
 from __future__ import annotations
 

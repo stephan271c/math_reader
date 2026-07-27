@@ -140,10 +140,11 @@ def test_evaluation_is_versioned_diagnostics_only_and_non_mutating(
     paper = report["papers"][0]
     assert report["policy_version"] == EVALUATION_POLICY_VERSION
     assert report["automatic_recovery_enabled"] is False
-    assert paper["classifications"]["recovered"] == 1
+    assert paper["classifications"]["recovered"] == 0
+    assert paper["classifications"]["unmatched"] == 1
     assert paper["accepted_recovered_count"] == 0
-    assert paper["ocr_span_valid_count"] == 1
-    assert review["rows"][0]["categories"] == ["recovery"]
+    assert paper["ocr_span_valid_count"] == 0
+    assert review["rows"] == []
     paths = (
         next(data_root.rglob("statements.json")),
         next(processed_data_root.rglob("*.md")),
@@ -237,12 +238,20 @@ def test_evaluation_reports_historical_aux_posture_and_baseline_cohort(
 def test_review_gate_requires_all_labels_precision_and_clean_spans(
     tmp_path: Path,
 ) -> None:
-    data_root, processed_data_root, processed_output_root, _ = _corpus(tmp_path)
-    _, review = evaluate_corpus(
-        data_root=data_root,
-        processed_data_root=processed_data_root,
-        processed_output_root=processed_output_root,
-    )
+    del tmp_path
+    review = {
+        "rows": [
+            {
+                "classification": "recovered",
+                "categories": ["recovery"],
+                "review": {
+                    "correct": None,
+                    "template_contamination": None,
+                    "truncated_or_wrong_span": None,
+                },
+            }
+        ]
+    }
     assert reviewed_recovery_gate(review)["passed"] is False
 
     labeled = copy.deepcopy(review)

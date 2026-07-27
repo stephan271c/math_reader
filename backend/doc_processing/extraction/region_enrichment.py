@@ -30,7 +30,9 @@ from doc_processing.references.tex_overlay import (
     project_reconciled_tex_statement_reference_graph,
 )
 from doc_processing.reconciliation import ReconciliationPolicy, ReconciliationResult
-from doc_processing.reconciliation.contracts import ReconciledStatementPayload
+from doc_processing.reconciliation.contracts import (
+    ReconciledStatementPayload,
+)
 from doc_processing.reconciliation.reconciler import _reconcile_admitted_statements
 from doc_processing.reconciliation.observability import (
     ReconciliationObservabilitySummary,
@@ -222,11 +224,6 @@ def _reconciled_part_contexts(
         for proof in reconciliation_result.proof_decisions
         if proof.decision == "attached" and proof.owner_final_index is not None
     }
-    tex_origin_indices = {
-        fidelity.final_index
-        for fidelity in reconciliation_result.fidelity_decisions
-        if fidelity.final_text_origin == "tex" and fidelity.final_index is not None
-    }
     for position, statement in enumerate(statements):
         source_index = _required_int_field(
             statement,
@@ -234,7 +231,7 @@ def _reconciled_part_contexts(
             field_name="index",
             context="reconciled statement",
         )
-        if source_index in global_context_indices or source_index in tex_origin_indices:
+        if source_index in global_context_indices:
             continue
         part_name = statement.get("part_file")
         local_index = statement.get("part_statement_index")
@@ -343,8 +340,6 @@ def _attach_statement_regions(
             field_name="index",
             context="region enrichment statement",
         )
-        if statement.get("statement_text_origin") == "tex":
-            continue
         if (trusted_statement_locations or {}).get(source_index) is not None:
             continue
         statement_text = _required_str_field(
@@ -389,10 +384,7 @@ def _attach_statement_regions(
             field_name="index",
             context="region enrichment statement",
         )
-        tex_origin = statement.get("statement_text_origin") == "tex"
-        extraction_part = (
-            None if tex_origin else statement_part_contexts.get(source_index)
-        )
+        extraction_part = statement_part_contexts.get(source_index)
         statement_text = _required_str_field(
             statement,
             position=statement_index,
@@ -400,10 +392,8 @@ def _attach_statement_regions(
             context="region enrichment statement",
         )
 
-        trusted_statement_location = (
-            None
-            if tex_origin
-            else (trusted_statement_locations or {}).get(source_index)
+        trusted_statement_location = (trusted_statement_locations or {}).get(
+            source_index
         )
         trusted_statement_span = (
             trusted_statement_location.span
@@ -432,8 +422,6 @@ def _attach_statement_regions(
                 end_evidence="raw_exact",
             )
             if trusted_statement_span is not None
-            else LocatedSpan(source_span=None, document_span=None)
-            if tex_origin
             else joint_locations[statement_index]
         )
         prepared.append(
@@ -711,7 +699,6 @@ def run_enrichment(
     config: EnrichmentConfig,
     tex_result: TexExtractionResult | None = None,
     reconciliation_policy: ReconciliationPolicy | None = None,
-    tex_source_trusted: bool = False,
 ) -> tuple[
     dict[str, Any],
     dict[str, Any],
@@ -733,7 +720,6 @@ def run_enrichment(
         tex_result=tex_result,
         llm_locations=llm_locations,
         policy=reconciliation_policy,
-        tex_source_trusted=tex_source_trusted,
     )
     statements = list(reconciliation_result.statements)
     statement_part_contexts = _reconciled_part_contexts(
@@ -742,19 +728,26 @@ def run_enrichment(
         reconciliation_result=reconciliation_result,
     )
 
-    fidelity_by_final_index = {
-        decision.final_index: decision
-        for decision in reconciliation_result.fidelity_decisions
-        if decision.final_index is not None
+    tex_mapping = dict(reconciliation_result.tex_to_final_index)
+    provenance_by_final_index = {}
+    tex_index_by_id = {
+        decision.tex_id: tex_index
+        for tex_index, decision in enumerate(reconciliation_result.link_decisions)
     }
+    for decision in reconciliation_result.body_repair_decisions:
+        if decision.action != "replace_from_ocr":
+            continue
+        tex_index = tex_index_by_id[decision.tex_id]
+        final_index = tex_mapping[tex_index]
+        provenance_by_final_index[final_index] = decision
     for final_index, statement in enumerate(statements):
         published = cast(dict[str, Any], statement)
-        fidelity = fidelity_by_final_index.get(final_index)
+        body_repair = provenance_by_final_index.get(final_index)
         published["statement_text_origin"] = (
             reconciliation_result.statement_text_origins[final_index]
         )
-        if fidelity is not None:
-            published["fidelity"] = fidelity.to_provenance_payload()
+        if body_repair is not None:
+            published["body_repair"] = body_repair.to_ocr_provenance_payload()
 
     trusted_statement_locations = dict(reconciliation_result.statement_locations)
     trusted_proof_spans = {
@@ -843,12 +836,12 @@ def run_enrichment(
             published["statement_location"] = statement_location
         if proof_location is not None:
             published["proof_location"] = proof_location
-        fidelity = fidelity_by_final_index.get(final_index)
+        body_repair = provenance_by_final_index.get(final_index)
         published["statement_text_origin"] = (
             reconciliation_result.statement_text_origins[final_index]
         )
-        if fidelity is not None:
-            published["fidelity"] = fidelity.to_provenance_payload()
+        if body_repair is not None:
+            published["body_repair"] = body_repair.to_ocr_provenance_payload()
     reconciliation_summary = ReconciliationObservabilitySummary.from_results(
         reconciliation_result,
         projection=projection_result,

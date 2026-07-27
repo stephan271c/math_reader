@@ -483,21 +483,46 @@ def _evaluate_paper(
         projection_error = type(exc).__name__
 
     proof_rows = list(reconciliation.proof_decisions)
-    classifications = Counter(
-        decision.decision for decision in reconciliation.statement_decisions
-    )
-    reason_counts = Counter(
-        decision.reason
-        for decision in reconciliation.statement_decisions
-        if decision.reason is not None
-    )
-    statement_offsets = {
-        decision.tex_id: (
-            decision.markdown_start_offset,
-            decision.markdown_end_offset,
-        )
-        for decision in reconciliation.statement_decisions
+    repair_by_pair = {
+        (decision.tex_id, decision.llm_stable_id): decision
+        for decision in reconciliation.body_repair_decisions
     }
+    location_by_final_index = dict(reconciliation.statement_locations)
+    final_index_by_tex = dict(reconciliation.tex_to_final_index)
+
+    def classification(tex_index: int) -> str:
+        link = reconciliation.link_decisions[tex_index]
+        if link.outcome == "unlinked":
+            return "unmatched"
+        assert link.llm_stable_id is not None
+        repair = repair_by_pair[(link.tex_id, link.llm_stable_id)]
+        return "recovered" if repair.action != "keep" else "matched"
+
+    classifications = Counter(
+        classification(tex_index)
+        for tex_index in range(len(reconciliation.link_decisions))
+    )
+    for classification_name in ("matched", "recovered", "unmatched"):
+        classifications[classification_name] += 0
+    reason_counts = Counter(
+        reason
+        for reason in (
+            *(decision.reason for decision in reconciliation.link_decisions),
+            *(decision.reason for decision in reconciliation.body_repair_decisions),
+        )
+        if reason is not None
+    )
+    statement_offsets: dict[str, tuple[int | None, int | None]] = {}
+    for tex_index, link in enumerate(reconciliation.link_decisions):
+        final_index = final_index_by_tex.get(tex_index)
+        location = (
+            location_by_final_index.get(final_index)
+            if final_index is not None
+            else None
+        )
+        statement_offsets[link.tex_id] = (
+            location.location.document_span if location is not None else (None, None)
+        )
     proof_distances = [
         proof.markdown_start_offset - owner_end
         for proof in proof_rows
@@ -507,11 +532,12 @@ def _evaluate_paper(
         and (owner_end := owner_offsets[1]) is not None
     ]
     exact_span_count = sum(
-        decision.markdown_start_offset is not None
-        and decision.markdown_end_offset is not None
-        and markdown[decision.markdown_start_offset : decision.markdown_end_offset]
-        != ""
-        for decision in reconciliation.statement_decisions
+        bool(
+            markdown[
+                location.location.document_span[0] : location.location.document_span[1]
+            ]
+        )
+        for location in location_by_final_index.values()
     )
     verifier = _load_object(verifier_path) if verifier_path is not None else None
     report = {
@@ -526,13 +552,10 @@ def _evaluate_paper(
         "classifications": dict(sorted(classifications.items())),
         "ambiguous_count": classifications["ambiguous"],
         "unmatched_count": classifications["unmatched"],
-        "type_conflict_count": sum(
-            "incompatible statement type" in (decision.reason or "")
-            for decision in reconciliation.statement_decisions
-        ),
+        "type_conflict_count": 0,
         "accepted_recovered_count": sum(
-            decision.decision == "recovered" and decision.final_index is not None
-            for decision in reconciliation.statement_decisions
+            decision.action == "replace_from_ocr"
+            for decision in reconciliation.body_repair_decisions
         ),
         "truncation_or_completeness_rejections": sum(
             count
@@ -590,33 +613,41 @@ def _evaluate_paper(
         ),
     }
 
+    llm_index_by_stable_id = {
+        f"{row.part_file}#{row.part_statement_index}": index
+        for index, row in enumerate(llm.statements)
+    }
     review: list[dict[str, Any]] = []
-    for decision in reconciliation.statement_decisions:
-        tex_statement = tex_result.statements[decision.tex_index]
+    for tex_index, decision in enumerate(reconciliation.link_decisions):
+        tex_statement = tex_result.statements[tex_index]
+        decision_classification = classification(tex_index)
+        repair = (
+            repair_by_pair[(decision.tex_id, decision.llm_stable_id)]
+            if decision.outcome == "linked" and decision.llm_stable_id is not None
+            else None
+        )
         categories: list[str] = []
-        if "incompatible statement type" in (decision.reason or ""):
-            categories.append("type_conflict")
-        if decision.decision == "ambiguous":
-            categories.append("ambiguous")
-        if decision.decision == "recovered":
+        if decision_classification == "recovered":
             categories.append("recovery")
-        if (decision.method or "").startswith("fuzzy"):
+        if decision.outcome == "linked" and decision.exact_safe is False:
             categories.append("fuzzy_threshold")
-        if decision.llm_index is not None and (
-            decision.llm_index != decision.tex_index
-        ):
+        llm_index = (
+            llm_index_by_stable_id.get(decision.llm_stable_id)
+            if decision.llm_stable_id is not None
+            else None
+        )
+        if llm_index is not None and llm_index != tex_index:
             categories.append("reordered")
         if len(tex_statement.raw_tex) >= 500 or any(
             marker in tex_statement.raw_tex
             for marker in (r"\begin{enumerate}", r"\begin{equation}", r"\[")
         ):
             categories.append("long_or_structured")
-        if decision.decision == "invalid" and (
-            "truncat" in (decision.reason or "")
-            or "completeness" in (decision.reason or "")
+        if repair is not None and (
+            "truncat" in repair.reason or "completeness" in repair.reason
         ):
             categories.append("truncated_or_repeated_candidate")
-        if decision.tex_index == 0 and decision.decision == "matched":
+        if tex_index == 0 and decision_classification == "matched":
             categories.extend(
                 ("exact_match_baseline", f"aux_{aux_summary.historical_status}")
             )
@@ -626,19 +657,21 @@ def _evaluate_paper(
             {
                 "kind": "statement",
                 "paper_id": paper_id,
-                "tex_index": decision.tex_index,
+                "tex_index": tex_index,
                 "tex_id": decision.tex_id,
-                "classification": decision.decision,
-                "matching_method": decision.method,
-                "type_conflict": "incompatible statement type"
-                in (decision.reason or ""),
-                "best_score": decision.score,
-                "runner_up_score": decision.runner_up_score,
+                "classification": decision_classification,
+                "matching_method": ("exact" if decision.exact_safe else "fuzzy")
+                if decision.outcome == "linked"
+                else None,
+                "type_conflict": False,
+                "best_score": (
+                    decision.scores.ordered_similarity
+                    if decision.scores is not None
+                    else None
+                ),
+                "runner_up_score": None,
                 "categories": sorted(set(categories)),
-                "ocr_offsets": [
-                    decision.markdown_start_offset,
-                    decision.markdown_end_offset,
-                ],
+                "ocr_offsets": list(statement_offsets[decision.tex_id]),
                 "tex_excerpt": tex_statement.raw_tex[:500],
                 "review": {
                     "correct": None,

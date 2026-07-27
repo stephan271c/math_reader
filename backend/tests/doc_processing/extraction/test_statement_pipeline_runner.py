@@ -35,7 +35,7 @@ from doc_processing.reconciliation.contracts import RECONCILIATION_POLICY_VERSIO
 from doc_processing.reconciliation.observability import (
     ProofDecisionCounts,
     ReconciliationObservabilitySummary,
-    StatementDecisionCounts,
+    StatementLinkCounts,
 )
 from doc_processing.references.tex_overlay import TexReferenceProjectionTotals
 from tests.doc_processing.extraction.statement_pipeline_scenarios import (
@@ -50,7 +50,12 @@ from tests.doc_processing.extraction.statement_pipeline_scenarios import (
 def test_pipeline_result_serializes_one_typed_reconciliation_authority() -> None:
     summary = ReconciliationObservabilitySummary(
         policy_version=RECONCILIATION_POLICY_VERSION,
-        statement_counts=StatementDecisionCounts(1, 2, 3, 4, 5),
+        link_counts=StatementLinkCounts(
+            total=3,
+            linked=1,
+            unlinked=2,
+            by_no_link_reason=(("no_admissible_pair", 2),),
+        ),
         proof_counts=ProofDecisionCounts(6, 7, 8, 9, 10, 11, 12, 13),
         reference_projection_totals=TexReferenceProjectionTotals(
             14, 15, 16, 17, 18, 19, 20, 21
@@ -82,8 +87,7 @@ def test_pipeline_result_serializes_one_typed_reconciliation_authority() -> None
         summary_payload
     )
     assert (
-        payload["enrichment"]["reconciliation_totals"]
-        == summary_payload["statement_counts"]
+        payload["enrichment"]["reconciliation_totals"] == summary_payload["link_counts"]
     )
     assert (
         payload["enrichment"]["reference_projection_totals"]

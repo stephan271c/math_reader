@@ -394,9 +394,9 @@ async def test_recovered_canonical_statement_location_is_authoritative_for_regio
     summary = payload["resolved_statements"]["summary"]["reconciliation"]
     statement_start = markdown.index(statement_text)
 
-    assert summary["statement_counts"]["recovered"] == 1
+    assert summary["link_counts"]["unlinked"] == 1
     assert statement["statement_text_origin"] == "ocr"
-    assert "fidelity" not in statement
+    assert "body_repair" not in statement
     assert statement["markdown_start_offset"] == statement_start
     assert statement["markdown_end_offset"] == statement_start + len(statement_text)
     assert statement["pdf_regions"]

@@ -21,7 +21,7 @@ from doc_processing.reconciliation.contracts import (
 from doc_processing.reconciliation.observability import (
     ProofDecisionCounts,
     ReconciliationObservabilitySummary,
-    StatementDecisionCounts,
+    StatementLinkCounts,
 )
 
 
@@ -58,7 +58,7 @@ def _normalized_payload(*, source_file: str, response: list[object]) -> dict:
 def _empty_reconciliation_summary() -> ReconciliationObservabilitySummary:
     return ReconciliationObservabilitySummary(
         policy_version=RECONCILIATION_POLICY_VERSION,
-        statement_counts=StatementDecisionCounts(0, 0, 0, 0, 0),
+        link_counts=StatementLinkCounts(),
         proof_counts=ProofDecisionCounts(0, 0, 0, 0, 0, 0, 0, 0),
     )
 

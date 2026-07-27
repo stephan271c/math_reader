@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field, fields
 
 from doc_processing.references.tex_overlay import (
@@ -9,32 +10,74 @@ from doc_processing.references.tex_overlay import (
     TexReferenceProjectionTotals,
 )
 
-from .contracts import (
-    RECONCILIATION_POLICY_VERSION,
-    ReconciliationResult,
-)
+from .contracts import RECONCILIATION_POLICY_VERSION, ReconciliationResult
 
 
 def _validate_counts(value: object, *, context: str) -> None:
     for item in fields(value):  # type: ignore[arg-type]
         count = getattr(value, item.name)
+        if isinstance(count, tuple):
+            continue
         if not isinstance(count, int) or isinstance(count, bool) or count < 0:
             raise ValueError(f"{context} {item.name} must be a non-negative integer")
 
 
+def _validate_named_counts(
+    counts: tuple[tuple[str, int], ...], *, context: str
+) -> None:
+    if tuple(sorted(counts)) != counts or len({name for name, _ in counts}) != len(
+        counts
+    ):
+        raise ValueError(f"{context} keys must be unique and sorted")
+    if any(
+        not name or isinstance(count, bool) or not isinstance(count, int) or count < 0
+        for name, count in counts
+    ):
+        raise ValueError(f"{context} values are invalid")
+
+
 @dataclass(frozen=True, slots=True)
-class StatementDecisionCounts:
-    matched: int
-    recovered: int
-    ambiguous: int
-    unmatched: int
-    invalid: int
+class StatementLinkCounts:
+    total: int = 0
+    linked: int = 0
+    unlinked: int = 0
+    command_conflicted: int = 0
+    by_no_link_reason: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
-        _validate_counts(self, context="statement count")
+        _validate_counts(self, context="statement link count")
+        if self.linked + self.unlinked != self.total:
+            raise ValueError("statement link outcomes must reconcile to total")
+        _validate_named_counts(
+            self.by_no_link_reason, context="statement no-link reason counts"
+        )
+        if sum(count for _, count in self.by_no_link_reason) != self.unlinked:
+            raise ValueError("statement no-link reasons must reconcile to unlinked")
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "total": self.total,
+            "linked": self.linked,
+            "unlinked": self.unlinked,
+            "command_conflicted": self.command_conflicted,
+            "by_no_link_reason": dict(self.by_no_link_reason),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class StatementBodyRepairCounts:
+    total: int = 0
+    kept: int = 0
+    replaced_from_ocr: int = 0
+    replaced_from_tex: int = 0
+
+    def __post_init__(self) -> None:
+        _validate_counts(self, context="statement body repair count")
+        if self.kept + self.replaced_from_ocr + self.replaced_from_tex != self.total:
+            raise ValueError("statement body repair actions must reconcile to total")
 
     def to_payload(self) -> dict[str, int]:
-        return {field.name: getattr(self, field.name) for field in fields(self)}
+        return {item.name: getattr(self, item.name) for item in fields(self)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,25 +95,6 @@ class ProofDecisionCounts:
         _validate_counts(self, context="proof count")
 
     def to_payload(self) -> dict[str, int]:
-        return {field.name: getattr(self, field.name) for field in fields(self)}
-
-
-@dataclass(frozen=True, slots=True)
-class FidelityDecisionCounts:
-    equivalent: int = 0
-    llm_incomplete_ocr_complete: int = 0
-    ocr_incomplete_tex_complete: int = 0
-    local_content_conflict: int = 0
-    ambiguous: int = 0
-    not_evaluable: int = 0
-    replaced_from_ocr: int = 0
-    replaced_from_tex: int = 0
-    abstained: int = 0
-
-    def __post_init__(self) -> None:
-        _validate_counts(self, context="fidelity count")
-
-    def to_payload(self) -> dict[str, int]:
         return {item.name: getattr(self, item.name) for item in fields(self)}
 
 
@@ -79,22 +103,22 @@ class ReconciliationObservabilitySummary:
     """Safe reconciliation/projection counts carried to the app as typed data."""
 
     policy_version: str
-    statement_counts: StatementDecisionCounts
+    link_counts: StatementLinkCounts
     proof_counts: ProofDecisionCounts
-    fidelity_counts: FidelityDecisionCounts = field(
-        default_factory=FidelityDecisionCounts
+    body_repair_counts: StatementBodyRepairCounts = field(
+        default_factory=StatementBodyRepairCounts
     )
     reference_projection_totals: TexReferenceProjectionTotals | None = None
 
     def __post_init__(self) -> None:
         if self.policy_version != RECONCILIATION_POLICY_VERSION:
             raise ValueError("unsupported reconciliation policy version")
-        if not isinstance(self.statement_counts, StatementDecisionCounts):
-            raise ValueError("statement counts must use the typed count contract")
+        if not isinstance(self.link_counts, StatementLinkCounts):
+            raise ValueError("link counts must use the typed count contract")
         if not isinstance(self.proof_counts, ProofDecisionCounts):
             raise ValueError("proof counts must use the typed count contract")
-        if not isinstance(self.fidelity_counts, FidelityDecisionCounts):
-            raise ValueError("fidelity counts must use the typed count contract")
+        if not isinstance(self.body_repair_counts, StatementBodyRepairCounts):
+            raise ValueError("body repair counts must use the typed count contract")
         totals = self.reference_projection_totals
         if totals is not None and not isinstance(totals, TexReferenceProjectionTotals):
             raise ValueError("reference projection totals use an invalid contract")
@@ -106,20 +130,29 @@ class ReconciliationObservabilitySummary:
         *,
         projection: TexReferenceProjectionResult | None,
     ) -> ReconciliationObservabilitySummary:
-        decisions = reconciliation.statement_decisions
-        fidelity = reconciliation.fidelity_decisions
+        links = reconciliation.link_decisions
+        repairs = reconciliation.body_repair_decisions
         proofs = reconciliation.proof_decisions
         return cls(
             policy_version=reconciliation.policy_version,
-            statement_counts=StatementDecisionCounts(
-                matched=sum(row.decision == "matched" for row in decisions),
-                recovered=sum(
-                    row.decision == "recovered" and row.final_index is not None
-                    for row in decisions
+            link_counts=StatementLinkCounts(
+                total=len(links),
+                linked=sum(row.outcome == "linked" for row in links),
+                unlinked=sum(row.outcome == "unlinked" for row in links),
+                command_conflicted=sum(
+                    row.command_evidence is not None
+                    and row.command_evidence.conflicting
+                    for row in links
                 ),
-                ambiguous=sum(row.decision == "ambiguous" for row in decisions),
-                unmatched=sum(row.decision == "unmatched" for row in decisions),
-                invalid=sum(row.decision == "invalid" for row in decisions),
+                by_no_link_reason=tuple(
+                    sorted(
+                        Counter(
+                            row.reason
+                            for row in links
+                            if row.outcome == "unlinked" and row.reason is not None
+                        ).items()
+                    )
+                ),
             ),
             proof_counts=ProofDecisionCounts(
                 owned=sum(proof.owner_tex_id is not None for proof in proofs),
@@ -137,26 +170,15 @@ class ReconciliationObservabilitySummary:
                 unowned=sum(proof.owner_tex_id is None for proof in proofs),
                 before_owner=sum(proof.decision == "before_owner" for proof in proofs),
             ),
-            fidelity_counts=FidelityDecisionCounts(
-                equivalent=sum(row.outcome == "equivalent" for row in fidelity),
-                llm_incomplete_ocr_complete=sum(
-                    row.outcome == "llm_incomplete_ocr_complete" for row in fidelity
-                ),
-                ocr_incomplete_tex_complete=sum(
-                    row.outcome == "ocr_incomplete_tex_complete" for row in fidelity
-                ),
-                local_content_conflict=sum(
-                    row.outcome == "local_content_conflict" for row in fidelity
-                ),
-                ambiguous=sum(row.outcome == "ambiguous" for row in fidelity),
-                not_evaluable=sum(row.outcome == "not_evaluable" for row in fidelity),
+            body_repair_counts=StatementBodyRepairCounts(
+                total=len(repairs),
+                kept=sum(row.action == "keep" for row in repairs),
                 replaced_from_ocr=sum(
-                    row.action == "replace_from_ocr" for row in fidelity
+                    row.action == "replace_from_ocr" for row in repairs
                 ),
                 replaced_from_tex=sum(
-                    row.action == "replace_from_tex" for row in fidelity
+                    row.action == "replace_from_tex" for row in repairs
                 ),
-                abstained=sum(row.action == "abstain" for row in fidelity),
             ),
             reference_projection_totals=(
                 projection.totals if projection is not None else None
@@ -166,9 +188,9 @@ class ReconciliationObservabilitySummary:
     def to_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
             "policy_version": self.policy_version,
-            "statement_counts": self.statement_counts.to_payload(),
+            "link_counts": self.link_counts.to_payload(),
             "proof_counts": self.proof_counts.to_payload(),
-            "fidelity_counts": self.fidelity_counts.to_payload(),
+            "body_repair_counts": self.body_repair_counts.to_payload(),
         }
         if self.reference_projection_totals is not None:
             payload["reference_projection_totals"] = (
@@ -177,16 +199,19 @@ class ReconciliationObservabilitySummary:
         return payload
 
     def reconciliation_event_payload(self) -> dict[str, object]:
-        statements = self.statement_counts
+        links = self.link_counts
+        repairs = self.body_repair_counts
         proofs = self.proof_counts
-        fidelity = self.fidelity_counts
         return {
-            "matcher_version": self.policy_version,
-            "matched_statement_count": statements.matched,
-            "recovered_statement_count": statements.recovered,
-            "ambiguous_statement_count": statements.ambiguous,
-            "unmatched_statement_count": statements.unmatched,
-            "invalid_statement_count": statements.invalid,
+            "reconciliation_version": self.policy_version,
+            "statement_link_count": links.total,
+            "linked_statement_count": links.linked,
+            "unlinked_statement_count": links.unlinked,
+            "link_command_conflict_count": links.command_conflicted,
+            "statement_no_link_reason_counts": dict(links.by_no_link_reason),
+            "statement_body_repair_count": repairs.total,
+            "statement_body_kept_count": repairs.kept,
+            "statement_body_ocr_replacement_count": repairs.replaced_from_ocr,
             "proof_owned_count": proofs.owned,
             "proof_located_count": proofs.located,
             "proof_attached_count": proofs.attached,
@@ -195,19 +220,6 @@ class ReconciliationObservabilitySummary:
             "proof_ambiguous_count": proofs.ambiguous,
             "proof_unowned_count": proofs.unowned,
             "proof_before_owner_rejection_count": proofs.before_owner,
-            "fidelity_equivalent_count": fidelity.equivalent,
-            "fidelity_llm_incomplete_ocr_complete_count": (
-                fidelity.llm_incomplete_ocr_complete
-            ),
-            "fidelity_ocr_incomplete_tex_complete_count": (
-                fidelity.ocr_incomplete_tex_complete
-            ),
-            "fidelity_conflict_count": fidelity.local_content_conflict,
-            "fidelity_ambiguous_count": fidelity.ambiguous,
-            "fidelity_not_evaluable_count": fidelity.not_evaluable,
-            "fidelity_ocr_replacement_count": fidelity.replaced_from_ocr,
-            "fidelity_tex_replacement_count": fidelity.replaced_from_tex,
-            "fidelity_abstained_count": fidelity.abstained,
         }
 
     def reference_projection_event_payload(self) -> dict[str, object]:
@@ -229,8 +241,8 @@ class ReconciliationObservabilitySummary:
 
 
 __all__ = [
-    "FidelityDecisionCounts",
     "ProofDecisionCounts",
     "ReconciliationObservabilitySummary",
-    "StatementDecisionCounts",
+    "StatementBodyRepairCounts",
+    "StatementLinkCounts",
 ]

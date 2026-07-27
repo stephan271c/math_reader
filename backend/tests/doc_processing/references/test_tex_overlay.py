@@ -6,15 +6,21 @@ from dataclasses import replace
 import pytest
 
 from app.statement_index.sanitization import AppResolvedStatements
-from doc_processing.matching.content import ContentMatchScores
+from doc_processing.matching.content import PreparedStatementContent
 from doc_processing.references import tex_overlay
 from doc_processing.references import resolved_graph
 from doc_processing.reconciliation.contracts import (
     ProofDecision,
     ProofDecisionKind,
     ReconciliationResult,
-    StatementDecision,
-    StatementFidelityDecision,
+)
+from doc_processing.reconciliation.statement_body_repair import (
+    StatementBodyRepairDecision,
+)
+from doc_processing.reconciliation.statement_linker import (
+    StatementLinkLlmRow,
+    StatementLinkTexRow,
+    link_statements,
 )
 from doc_processing.references.identity import AbsoluteReferenceIdentity
 from doc_processing.references.resolver import resolve_reference_graph
@@ -157,40 +163,46 @@ def _reconciliation(
 ) -> ReconciliationResult:
     selected_mapping = mapping if mapping is not None else {0: 0, 1: 1, 2: 2}
     final = final_statements or tuple(_final_statement(i) for i in range(3))
-    decisions = tuple(
-        StatementDecision(
-            tex_index=index,
-            tex_id=statement.tex_id,
-            decision="matched" if index in selected_mapping else "unmatched",
-            final_index=selected_mapping.get(index),
-            llm_index=selected_mapping.get(index),
-            method="exact" if index in selected_mapping else None,
-            canonical_type=statement.canonical_type,
+    links_by_tex_id = {
+        decision.tex_id: decision
+        for decision in link_statements(
+            tuple(
+                StatementLinkTexRow(
+                    tex_id=statement.tex_id,
+                    content=PreparedStatementContent.from_text(statement.raw_tex),
+                )
+                for statement in tex_result.statements
+            ),
+            tuple(
+                StatementLinkLlmRow(
+                    llm_stable_id=f"llm-final-{final_index}",
+                    content=PreparedStatementContent.from_text(
+                        tex_result.statements[tex_index].raw_tex
+                    ),
+                )
+                for tex_index, final_index in sorted(selected_mapping.items())
+            ),
         )
-        for index, statement in enumerate(tex_result.statements)
+    }
+    link_decisions = tuple(
+        links_by_tex_id[statement.tex_id] for statement in tex_result.statements
     )
-    fidelity_decisions = tuple(
-        StatementFidelityDecision(
-            tex_index=index,
-            tex_id=statement.tex_id,
-            llm_index=selected_mapping[index],
-            final_index=selected_mapping[index],
-            outcome="equivalent",
-            action="keep_llm",
-            final_text_origin="llm",
-            reason_codes=("fixture",),
-            tex_llm_scores=ContentMatchScores(2, 1, 1, 1),
-            tex_source_tree_hash=tex_result.source_tree_hash or "fixture-hash",
+    body_repair_decisions = tuple(
+        StatementBodyRepairDecision(
+            tex_id=decision.tex_id,
+            llm_stable_id=decision.llm_stable_id,
+            action="keep",
+            reason="reference projection fixture retains linked LLM body",
         )
-        for index, statement in enumerate(tex_result.statements)
-        if index in selected_mapping
+        for decision in link_decisions
+        if decision.outcome == "linked" and decision.llm_stable_id is not None
     )
     return ReconciliationResult(
         statements=final,  # type: ignore[arg-type]
         statement_text_origins=("llm",) * len(final),
         tex_to_final_index=tuple(sorted(selected_mapping.items())),
-        statement_decisions=decisions,
-        fidelity_decisions=fidelity_decisions,
+        link_decisions=link_decisions,
+        body_repair_decisions=body_repair_decisions,
         proof_decisions=proof_decisions,
     )
 

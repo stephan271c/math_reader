@@ -45,7 +45,19 @@ _PROOF_OWNER_RE = re.compile(
     re.IGNORECASE,
 )
 
-CandidateKind = Literal["heading", "edge_tokens", "exact_tokens"]
+CandidateKind = Literal[
+    "heading",
+    "edge_tokens",
+    "exact_tokens",
+    "internal_tokens",
+]
+OcrLocationEvidenceGrade = Literal["complete", "partial", "weak", "none"]
+
+_MAX_INTERNAL_SEEDS = 64
+_MAX_INTERNAL_CANDIDATES = 48
+_MAX_INTERNAL_OCCURRENCES_PER_SEED = 128
+_MIN_INTERNAL_SOURCE_RECALL = 0.05
+_MIN_INTERNAL_ORDERED_SIMILARITY = 0.10
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +82,15 @@ class OcrLocationDecision:
     runner_up: ScoredOcrLocation | None
     ambiguity_margin: float | None
     reason: str
+    evidence_grade: OcrLocationEvidenceGrade = "none"
+
+    @property
+    def geometry_candidate(self) -> ScoredOcrLocation | None:
+        """Return evidence safe for geometry, never weak diagnostic evidence."""
+
+        if self.evidence_grade not in {"complete", "partial"}:
+            return None
+        return self.best
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +125,7 @@ class OcrLocationIndex:
     next_heading_starts: tuple[int, ...]
     token_raw_starts: tuple[int, ...]
     token_raw_ends: tuple[int, ...]
+    token_positions: dict[str, tuple[int, ...]]
 
     def heading_range(self, start: int, end: int) -> range:
         return range(
@@ -362,6 +384,9 @@ def build_ocr_location_index(markdown_text: str) -> OcrLocationIndex:
     tokenized = TokenizedText.from_text(markdown_text, normalize_statement_text)
     headings = _scan_headings(markdown_text)
     heading_starts = tuple(heading.start for heading in headings)
+    mutable_positions: dict[str, list[int]] = {}
+    for token_index, value in enumerate(tokenized.values):
+        mutable_positions.setdefault(value, []).append(token_index)
     return OcrLocationIndex(
         markdown_text=markdown_text,
         tokenized=tokenized,
@@ -370,6 +395,9 @@ def build_ocr_location_index(markdown_text: str) -> OcrLocationIndex:
         next_heading_starts=(*heading_starts[1:], len(markdown_text)),
         token_raw_starts=tuple(token.raw_start for token in tokenized.tokens),
         token_raw_ends=tuple(token.raw_end for token in tokenized.tokens),
+        token_positions={
+            value: tuple(positions) for value, positions in mutable_positions.items()
+        },
     )
 
 
@@ -497,6 +525,195 @@ def _edge_token_candidates(
     return output
 
 
+def _internal_paragraph_span(
+    markdown_text: str,
+    *,
+    seed_start: int,
+    seed_end: int,
+    start: int,
+    end: int,
+    location_index: OcrLocationIndex,
+) -> tuple[int, int] | None:
+    """Bound an internal token seed to its local OCR paragraph and headings."""
+
+    separator_start = markdown_text.rfind("\n\n", start, seed_start)
+    paragraph_start = start if separator_start < 0 else separator_start + 2
+    separator_end = markdown_text.find("\n\n", seed_end, end)
+    paragraph_end = end if separator_end < 0 else separator_end
+
+    preceding = location_index.preceding_heading(seed_start)
+    if (
+        preceding is not None
+        and preceding.start >= paragraph_start
+        and preceding.body_start <= seed_start
+    ):
+        paragraph_start = max(paragraph_start, preceding.body_start)
+    next_heading_index = bisect_right(location_index.heading_starts, seed_start)
+    if next_heading_index < len(location_index.heading_starts):
+        paragraph_end = min(
+            paragraph_end, location_index.heading_starts[next_heading_index]
+        )
+
+    trimmed = trim_text_span(markdown_text, paragraph_start, paragraph_end)
+    if trimmed is None:
+        return None
+    span = trimmed[0]
+    if not (span.start <= seed_start < seed_end <= span.end):
+        return None
+    if location_index.crosses_heading(span.start, span.end):
+        return None
+    return span.start, span.end
+
+
+def _internal_fragment_candidates(
+    markdown_text: str,
+    source: PreparedStatementContent,
+    *,
+    start: int,
+    end: int,
+    kind: Literal["statement", "proof"],
+    policy: ReconciliationPolicy,
+    location_index: OcrLocationIndex,
+) -> list[OcrLocationCandidate]:
+    """Find bounded OCR paragraphs from distinctive internal TeX token seeds."""
+
+    if kind != "statement" or not source.tokens:
+        return []
+    range_start, range_end = token_range_for_raw_bounds(location_index, start, end)
+    if range_start >= range_end:
+        return []
+
+    seed_specs: list[tuple[int, int, int]] = []
+    for size in policy.edge_ngram_sizes:
+        if size > len(source.tokens):
+            continue
+        for source_start in range(len(source.tokens) - size + 1):
+            positions = location_index.token_positions.get(
+                source.tokens[source_start], ()
+            )
+            bounded_occurrences = bisect_left(positions, range_end) - bisect_left(
+                positions, range_start
+            )
+            if bounded_occurrences:
+                seed_specs.append((bounded_occurrences, -size, source_start))
+    seed_specs.sort()
+
+    token_values = location_index.tokenized.values
+    tokens = location_index.tokenized.tokens
+    candidates_by_paragraph: dict[tuple[int, int], OcrLocationCandidate] = {}
+    score_cache: dict[tuple[int, int], ContentMatchScores] = {}
+
+    def score_span(span: tuple[int, int]) -> ContentMatchScores:
+        cached = score_cache.get(span)
+        if cached is not None:
+            return cached
+        scored = score_content(
+            source,
+            PreparedStatementContent.from_text(markdown_text[span[0] : span[1]]),
+        )
+        score_cache[span] = scored
+        return scored
+
+    for _, negative_size, source_start in seed_specs[:_MAX_INTERNAL_SEEDS]:
+        size = -negative_size
+        needle = source.tokens[source_start : source_start + size]
+        positions = location_index.token_positions.get(needle[0], ())
+        position_start = bisect_left(positions, range_start)
+        position_end = bisect_left(positions, range_end)
+        occurrence_count = position_end - position_start
+        if occurrence_count <= _MAX_INTERNAL_OCCURRENCES_PER_SEED:
+            bounded_positions = positions[position_start:position_end]
+        else:
+            bounded_positions = tuple(
+                positions[
+                    position_start
+                    + floor(
+                        sample_index
+                        * (occurrence_count - 1)
+                        / (_MAX_INTERNAL_OCCURRENCES_PER_SEED - 1)
+                    )
+                ]
+                for sample_index in range(_MAX_INTERNAL_OCCURRENCES_PER_SEED)
+            )
+        for token_start in bounded_positions:
+            token_end = token_start + size
+            if token_end > range_end or token_values[token_start:token_end] != needle:
+                continue
+
+            source_left = source_start
+            token_left = token_start
+            while (
+                source_left > 0
+                and token_left > range_start
+                and source.tokens[source_left - 1] == token_values[token_left - 1]
+            ):
+                source_left -= 1
+                token_left -= 1
+            source_right = source_start + size
+            token_right = token_end
+            while (
+                source_right < len(source.tokens)
+                and token_right < range_end
+                and source.tokens[source_right] == token_values[token_right]
+            ):
+                source_right += 1
+                token_right += 1
+
+            seed_raw_start = tokens[token_left].raw_start
+            seed_raw_end = tokens[token_right - 1].raw_end
+            paragraph_span = _internal_paragraph_span(
+                markdown_text,
+                seed_start=seed_raw_start,
+                seed_end=seed_raw_end,
+                start=start,
+                end=end,
+                location_index=location_index,
+            )
+            if paragraph_span is None:
+                continue
+            exact_span = (seed_raw_start, seed_raw_end)
+            paragraph_score = score_span(paragraph_span)
+            exact_score = score_span(exact_span)
+            chosen_span = max(
+                (paragraph_span, exact_span),
+                key=lambda span: (
+                    paragraph_score.ordered_similarity
+                    if span == paragraph_span
+                    else exact_score.ordered_similarity,
+                    paragraph_score.multiset_recall
+                    if span == paragraph_span
+                    else exact_score.multiset_recall,
+                    -(span[1] - span[0]),
+                ),
+            )
+            candidate = OcrLocationCandidate(
+                start=chosen_span[0],
+                end=chosen_span[1],
+                method="internal_tokens",
+            )
+            existing = candidates_by_paragraph.get(paragraph_span)
+            if existing is None:
+                candidates_by_paragraph[paragraph_span] = candidate
+            else:
+                existing_scores = score_span((existing.start, existing.end))
+                chosen_scores = score_span((candidate.start, candidate.end))
+                if (
+                    chosen_scores.ordered_similarity,
+                    chosen_scores.multiset_recall,
+                    -candidate.start,
+                    -candidate.end,
+                ) > (
+                    existing_scores.ordered_similarity,
+                    existing_scores.multiset_recall,
+                    -existing.start,
+                    -existing.end,
+                ):
+                    candidates_by_paragraph[paragraph_span] = candidate
+            if len(candidates_by_paragraph) >= _MAX_INTERNAL_CANDIDATES:
+                return list(candidates_by_paragraph.values())
+    return list(candidates_by_paragraph.values())
+
+
 def locate_ocr_content(
     markdown_text: str,
     source_text: str,
@@ -509,7 +726,7 @@ def locate_ocr_content(
     policy: ReconciliationPolicy | None = None,
     location_index: OcrLocationIndex | None = None,
 ) -> OcrLocationDecision:
-    """Locate a unique complete OCR slice inside a bounded raw interval."""
+    """Locate and grade the best OCR slice inside a bounded raw interval."""
 
     selected_policy = policy or ReconciliationPolicy()
     if location_index is None:
@@ -536,6 +753,17 @@ def locate_ocr_content(
     )
     candidates.extend(
         _edge_token_candidates(
+            markdown_text,
+            source,
+            start=start,
+            end=end,
+            kind=kind,
+            policy=selected_policy,
+            location_index=location_index,
+        )
+    )
+    candidates.extend(
+        _internal_fragment_candidates(
             markdown_text,
             source,
             start=start,
@@ -572,9 +800,19 @@ def locate_ocr_content(
         )
     )
     best = scored[0] if scored else None
-    runner_up = scored[1] if len(scored) > 1 else None
     if best is None:
-        return OcrLocationDecision(None, None, None, None, "no_boundary_candidate")
+        return OcrLocationDecision(
+            None, None, None, None, "no_boundary_candidate", "none"
+        )
+    runner_up = next(
+        (
+            item
+            for item in scored[1:]
+            if item.candidate.end <= best.candidate.start
+            or item.candidate.start >= best.candidate.end
+        ),
+        None,
+    )
 
     gate = (
         selected_policy.statement_location_gate
@@ -582,7 +820,35 @@ def locate_ocr_content(
         else selected_policy.proof_gate
     )
     if not gate.accepts(best.scores):
-        return OcrLocationDecision(None, best, runner_up, None, "completeness_gate")
+        margin = (
+            best.scores.ordered_similarity - runner_up.scores.ordered_similarity
+            if runner_up is not None
+            else 1.0
+        )
+        complete_partial_gate = selected_policy.approximate_statement_gate.accepts(
+            best.scores
+        )
+        exact_internal_anchor = (
+            best.candidate.method == "internal_tokens"
+            and best.scores.overlap_count
+            >= selected_policy.approximate_statement_gate.min_overlap
+            and best.scores.multiset_precision >= 0.90
+            and best.scores.multiset_recall >= _MIN_INTERNAL_SOURCE_RECALL
+            and best.scores.ordered_similarity >= _MIN_INTERNAL_ORDERED_SIMILARITY
+        )
+        partial = (
+            kind == "statement"
+            and (complete_partial_gate or exact_internal_anchor)
+            and margin >= selected_policy.approximate_location_min_margin
+        )
+        return OcrLocationDecision(
+            None,
+            best,
+            runner_up,
+            margin,
+            "completeness_gate",
+            "partial" if partial else "weak",
+        )
 
     margin = (
         best.scores.ordered_similarity - runner_up.scores.ordered_similarity
@@ -590,13 +856,16 @@ def locate_ocr_content(
         else 1.0
     )
     if runner_up is not None and margin == 0:
-        return OcrLocationDecision(None, best, runner_up, margin, "ambiguous_tie")
-    return OcrLocationDecision(best, best, runner_up, margin, "accepted")
+        return OcrLocationDecision(
+            None, best, runner_up, margin, "ambiguous_tie", "weak"
+        )
+    return OcrLocationDecision(best, best, runner_up, margin, "accepted", "complete")
 
 
 __all__ = [
     "OcrLocationCandidate",
     "OcrLocationDecision",
+    "OcrLocationEvidenceGrade",
     "OcrLocationIndex",
     "ScoredOcrLocation",
     "build_ocr_location_index",

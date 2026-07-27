@@ -3,33 +3,57 @@
 from doc_processing.matching.content import ContentGateThresholds, ContentMatchScores
 
 from .contracts import (
-    FidelityAction,
-    FidelityOutcome,
     ProofDecision,
+    RECONCILIATION_POLICY_VERSION,
     RECONCILIATION_SCHEMA_VERSION,
+    ReferenceRecoveryAction,
+    ReferenceRecoveryDecision,
     ReconciledStatementPayload,
     ReconciliationPolicy,
     ReconciliationResult,
-    StatementDecision,
-    StatementFidelityDecision,
     StatementTextOrigin,
 )
 from .location import locate_ocr_content
 from .reconciler import reconcile_statements
+from .statement_body_repair import (
+    STATEMENT_BODY_REPAIR_VERSION,
+    StatementBodyRepairAction,
+    StatementBodyRepairDecision,
+    StatementBodyRepairLlmRow,
+    apply_statement_body_repair,
+    repair_linked_statement,
+)
+from .statement_linker import (
+    STATEMENT_LINKER_VERSION,
+    StatementLinkDecision,
+    StatementLinkLlmRow,
+    StatementLinkTexRow,
+    link_statements,
+)
 
 __all__ = [
     "ContentGateThresholds",
     "ContentMatchScores",
-    "FidelityAction",
-    "FidelityOutcome",
     "ProofDecision",
+    "RECONCILIATION_POLICY_VERSION",
     "RECONCILIATION_SCHEMA_VERSION",
+    "ReferenceRecoveryAction",
+    "ReferenceRecoveryDecision",
     "ReconciledStatementPayload",
     "ReconciliationPolicy",
     "ReconciliationResult",
-    "StatementDecision",
-    "StatementFidelityDecision",
+    "STATEMENT_BODY_REPAIR_VERSION",
+    "STATEMENT_LINKER_VERSION",
+    "StatementBodyRepairAction",
+    "StatementBodyRepairDecision",
+    "StatementBodyRepairLlmRow",
+    "StatementLinkDecision",
+    "StatementLinkLlmRow",
+    "StatementLinkTexRow",
     "StatementTextOrigin",
+    "apply_statement_body_repair",
+    "link_statements",
     "locate_ocr_content",
     "reconcile_statements",
+    "repair_linked_statement",
 ]

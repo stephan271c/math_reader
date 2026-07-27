@@ -35,12 +35,16 @@ AuxStatus = Literal[
 ]
 DiagnosticSeverity = Literal["warning", "error"]
 ProofOwnershipStatus = Literal["none", "resolved", "failed"]
-ProofOwnershipClaimKind = Literal["none", "source_label", "visible", "structural"]
+ProofOwnershipClaimKind = Literal[
+    "none", "source_label", "visible", "structural", "fuzzy_body"
+]
 ProofOwnershipMethod = Literal[
     "exact_source_label",
     "tex_visible",
     "matched_llm_author_label",
     "structural",
+    "fuzzy_llm_proof",
+    "fuzzy_llm_proof_monotonic",
 ]
 ProofOwnershipFailure = Literal[
     "unresolved",
@@ -353,7 +357,13 @@ class ProofOwnershipResolution:
     def __post_init__(self) -> None:
         if self.status not in {"none", "resolved", "failed"}:
             raise ValueError(f"unknown proof ownership status: {self.status!r}")
-        if self.claim_kind not in {"none", "source_label", "visible", "structural"}:
+        if self.claim_kind not in {
+            "none",
+            "source_label",
+            "visible",
+            "structural",
+            "fuzzy_body",
+        }:
             raise ValueError(f"unknown proof ownership claim: {self.claim_kind!r}")
         if self.method not in {
             None,
@@ -361,6 +371,8 @@ class ProofOwnershipResolution:
             "tex_visible",
             "matched_llm_author_label",
             "structural",
+            "fuzzy_llm_proof",
+            "fuzzy_llm_proof_monotonic",
         }:
             raise ValueError(f"unknown proof ownership method: {self.method!r}")
         if self.failure not in {
@@ -436,10 +448,27 @@ class ProofOwnershipResolution:
             if self.status == "resolved" and self.method not in {
                 "tex_visible",
                 "matched_llm_author_label",
+                "fuzzy_llm_proof",
+                "fuzzy_llm_proof_monotonic",
             }:
                 raise ValueError(
                     "visible ownership requires a visible resolution method"
                 )
+            return
+
+        if self.claim_kind == "fuzzy_body":
+            if self.status != "resolved" or self.method not in {
+                "fuzzy_llm_proof",
+                "fuzzy_llm_proof_monotonic",
+            }:
+                raise ValueError("fuzzy-body ownership must be resolved fuzzily")
+            if (
+                self.raw_claim is not None
+                or self.claim_labels
+                or self.claim_type is not None
+                or self.claim_number is not None
+            ):
+                raise ValueError("fuzzy-body ownership cannot carry title evidence")
             return
 
         if self.claim_kind == "structural":
@@ -591,22 +620,31 @@ class TexDisplayDiagnostic:
 
 @dataclass(frozen=True, slots=True)
 class TexStatementDisplayProjection:
-    """Markdown-ready canonical TeX content, or an explicit abstention."""
+    """Markdown-ready TeX content with explicit projection confidence.
 
-    status: Literal["rendered", "abstained"]
+    ``rendered`` proves the bounded projector's supported path. ``best_effort``
+    instead retains a deterministic, non-empty, extraction-bounded body derived
+    from the selected statement's source-visible TeX after that path fails. The
+    diagnostic distinguishes the evidence levels; it does not make the latter
+    body unrelated to its selected statement.
+    """
+
+    status: Literal["rendered", "best_effort", "abstained"]
     markdown: str | None
     diagnostics: tuple[TexDisplayDiagnostic, ...] = ()
     expanded_macros: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if self.status not in {"rendered", "abstained"}:
+        if self.status not in {"rendered", "best_effort", "abstained"}:
             raise ValueError("unknown TeX display-projection status")
-        if (self.status == "rendered") != (self.markdown is not None):
-            raise ValueError("rendered status and Markdown presence must agree")
+        if (self.status != "abstained") != (self.markdown is not None):
+            raise ValueError("displayable status and Markdown presence must agree")
         if self.status == "abstained" and not self.diagnostics:
             raise ValueError("display-projection abstention requires a diagnostic")
+        if self.status == "best_effort" and not self.diagnostics:
+            raise ValueError("best-effort display projection requires a diagnostic")
         if self.markdown is not None and not self.markdown.strip():
-            raise ValueError("rendered TeX display projection cannot be empty")
+            raise ValueError("TeX display projection cannot be empty")
         if any(
             not isinstance(item, TexDisplayDiagnostic)
             or not item.code.strip()

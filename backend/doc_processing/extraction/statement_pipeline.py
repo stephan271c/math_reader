@@ -68,7 +68,7 @@ class StatementPipelineResult:
         resolved_summary["reconciliation"] = deepcopy(reconciliation_payload)
         resolved_payload["summary"] = resolved_summary
         enrichment_payload["reconciliation_totals"] = deepcopy(
-            reconciliation_payload["statement_counts"]
+            reconciliation_payload["link_counts"]
         )
         enrichment_payload["reference_projection_totals"] = deepcopy(
             reconciliation_payload.get("reference_projection_totals")
@@ -114,7 +114,6 @@ async def run_statement_pipeline_async(
     usage_observer: LlmUsageObserver | None = None,
     tex_result: TexExtractionResult | None = None,
     reconciliation_policy: ReconciliationPolicy | None = None,
-    tex_source_trusted: bool = False,
 ) -> StatementPipelineResult:
     chunk_planning_start = perf_counter()
     try:
@@ -194,7 +193,6 @@ async def run_statement_pipeline_async(
             config=config.enrichment,
             tex_result=tex_result,
             reconciliation_policy=reconciliation_policy,
-            tex_source_trusted=tex_source_trusted,
         )
         return extraction, enrichment, resolved_statements, reconciliation_summary
 
@@ -234,7 +232,6 @@ def run_statement_pipeline(
     usage_observer: LlmUsageObserver | None = None,
     tex_result: TexExtractionResult | None = None,
     reconciliation_policy: ReconciliationPolicy | None = None,
-    tex_source_trusted: bool = False,
 ) -> StatementPipelineResult:
     return asyncio.run(
         run_statement_pipeline_async(
@@ -250,6 +247,5 @@ def run_statement_pipeline(
             usage_observer=usage_observer,
             tex_result=tex_result,
             reconciliation_policy=reconciliation_policy,
-            tex_source_trusted=tex_source_trusted,
         )
     )

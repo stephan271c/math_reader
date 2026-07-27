@@ -44,7 +44,7 @@ The set $\R$ is complete.
         result.statement_display_projections[statement.tex_id] = projection  # type: ignore[index]
 
 
-def test_finalization_records_abstention_for_used_complex_macro(
+def test_finalization_retains_best_effort_text_for_used_complex_macro(
     tmp_path: Path,
 ) -> None:
     _write(
@@ -63,8 +63,8 @@ Let $\pair{x}{y}$ be fixed.
     result = extract_tex_directory(tmp_path)
 
     projection = result.statement_display_projections[result.statements[0].tex_id]
-    assert projection.status == "abstained"
-    assert projection.markdown is None
+    assert projection.status == "best_effort"
+    assert projection.markdown == r"Let $\pair{x}{y}$ be fixed."
     assert [item.code for item in projection.diagnostics] == ["complex_macro"]
 
 

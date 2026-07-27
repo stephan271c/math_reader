@@ -1,8 +1,10 @@
-"""Strict, abstaining TeX-statement projection into Markdown.
+"""Bounded TeX-statement projection into Markdown.
 
 This is deliberately not a TeX renderer. It accepts a bounded statement-body
-subset, expands only source-visible zero-argument macros, and otherwise returns
-a typed reason to leave the statement unrepaired.
+subset, expands only source-visible zero-argument macros, and treats common
+presentation-only constructs as lossy-but-usable evidence. When that bounded
+rendering path fails, it retains a deterministic, non-empty best-effort body
+from the selected statement's source-visible TeX together with the diagnostic.
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ from .latex_utils.syntax.groups import is_escaped, read_group
 
 from .rendered_text import build_rendered_tex_matching_projection
 
-TEX_DISPLAY_PROJECTOR_VERSION = "strict-markdown-v1"
+TEX_DISPLAY_PROJECTOR_VERSION = "bounded-markdown-v1"
 
 
 class TexDisplayProjectionContextError(ValueError):
@@ -53,6 +55,7 @@ _DISPLAY_ENVS = frozenset(
     "equation equation* displaymath align align* gather gather* multline multline*".split()
 )
 _LIST_ENVS = frozenset({"itemize", "enumerate"})
+_TEXT_BLOCK_ENVS = frozenset({"quote", "quotation"})
 _MATH_ENVS = frozenset(
     "aligned alignedat gathered split cases matrix pmatrix bmatrix Bmatrix "
     "vmatrix Vmatrix smallmatrix array subarray".split()
@@ -79,7 +82,8 @@ _MATH_COMMANDS = frozenset(SEMANTIC_LATEX_COMMAND_TOKEN_MAP) | frozenset(
     rightharpoonup rightharpoondown leftharpoonup leftharpoondown
     rightleftharpoons leadsto Longrightarrow Longleftarrow Leftrightarrow
     Longleftrightarrow Rightarrow Leftarrow mod bmod pmod pod colon begin end not
-    phantom vphantom hphantom smash
+    phantom vphantom hphantom smash boxed langle rangle longmapsto
+    rightrightarrows rtimes xrightarrow quad qquad enspace circ bigvee bullet
     """.split()
 )
 _TEXT_UNWRAP = frozenset(
@@ -91,8 +95,18 @@ _TEXT_DROP = frozenset(
     "noindent indent smallskip medskip bigskip pagebreak newpage clearpage "
     "hfill vfill centering displaystyle bf it rm sl sc".split()
 )
-_REF_COMMANDS = frozenset("ref eqref autoref cref Cref".split())
-_ESCAPED_TEXT = {"%": "%", "_": "_", "&": "&", "#": "#", "$": "$"}
+_REF_COMMANDS = frozenset(
+    "ref eqref autoref cref Cref cite citep citet parencite textcite".split()
+)
+_ESCAPED_TEXT = {
+    "%": "%",
+    "_": "_",
+    "&": "&",
+    "#": "#",
+    "$": "$",
+    "[": "[",
+    "]": "]",
+}
 _MATH_PUNCTUATION = frozenset(
     {"\\", ",", ";", ":", "!", " ", "%", "_", "&", "#", "{", "}", "|"}
 )
@@ -122,6 +136,92 @@ def _strip_comments(text: str) -> str:
             if chars[pos] not in "\n\r":
                 chars[pos] = " "
     return "".join(chars)
+
+
+def _best_effort_markdown(text: str) -> str:
+    """Retain deterministic source-visible TeX after bounded rendering fails."""
+
+    projected = _strip_comments(text)
+    display_environment_replacements = {
+        "equation": ("\n$$\n", "\n$$\n"),
+        "equation*": ("\n$$\n", "\n$$\n"),
+        "displaymath": ("\n$$\n", "\n$$\n"),
+        "align": ("\n$$\n\\begin{aligned}", "\\end{aligned}\n$$\n"),
+        "align*": ("\n$$\n\\begin{aligned}", "\\end{aligned}\n$$\n"),
+        "gather": ("\n$$\n\\begin{gathered}", "\\end{gathered}\n$$\n"),
+        "gather*": ("\n$$\n\\begin{gathered}", "\\end{gathered}\n$$\n"),
+        "multline": ("\n$$\n\\begin{aligned}", "\\end{aligned}\n$$\n"),
+        "multline*": ("\n$$\n\\begin{aligned}", "\\end{aligned}\n$$\n"),
+    }
+    for environment, (opening, closing) in display_environment_replacements.items():
+        projected = re.sub(
+            rf"\\begin\s*\{{{re.escape(environment)}\}}",
+            lambda _: opening,
+            projected,
+        )
+        projected = re.sub(
+            rf"\\end\s*\{{{re.escape(environment)}\}}",
+            lambda _: closing,
+            projected,
+        )
+    for environment in _LIST_ENVS | _TEXT_BLOCK_ENVS:
+        projected = re.sub(
+            rf"\\begin\s*\{{{re.escape(environment)}\}}(?:\s*\[[^\]]*\])?",
+            "\n",
+            projected,
+        )
+        projected = re.sub(
+            rf"\\end\s*\{{{re.escape(environment)}\}}",
+            "\n",
+            projected,
+        )
+    projected = re.sub(r"\\item(?:\s*\[[^\]]*\])?", "\n- ", projected)
+    projected = re.sub(
+        r"\\(?:itemsep|topsep|parsep|partopsep|leftmargin)\s*=\s*"
+        r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:pt|pc|in|bp|cm|mm|dd|cc|sp|em|ex)",
+        "",
+        projected,
+    )
+    projected = re.sub(r"\\(?:label|thlabel|index)\s*\{[^{}]*\}", "", projected)
+    projected = re.sub(
+        r"\\(?:noindent|indent|smallskip|medskip|bigskip)\b", "", projected
+    )
+    projected = re.sub(r"\\(?:par|newline)\b", "\n\n", projected)
+
+    unwrap = "|".join(sorted(_TEXT_UNWRAP, key=len, reverse=True))
+    simple_group = re.compile(rf"\\(?:{unwrap})\s*\{{([^{{}}]*)\}}")
+    while (updated := simple_group.sub(r"\1", projected)) != projected:
+        projected = updated
+
+    # Keep bounded math environments: stripping their wrappers leaves invalid
+    # alignment markers. Other environment names are document structure;
+    # unknown commands inside their bodies remain verbatim.
+    def retain_math_environment(match: re.Match[str]) -> str:
+        return match.group(0) if match.group("name").strip() in _MATH_ENVS else "\n"
+
+    projected = re.sub(
+        r"\\(?:begin|end)\s*\{(?P<name>[^{}]+)\}",
+        retain_math_environment,
+        projected,
+    )
+    projected = re.sub(
+        r"\\eqref\s*\{([^{}]+)\}",
+        lambda match: f"[unresolved equation reference: {match.group(1).strip()}]",
+        projected,
+    )
+    projected = re.sub(
+        r"\\(?:ref|autoref|cref|Cref)\s*\{([^{}]+)\}",
+        lambda match: f"[unresolved reference: {match.group(1).strip()}]",
+        projected,
+    )
+    projected = re.sub(
+        r"\\(?:cite|citep|citet|parencite|textcite)\s*\{([^{}]+)\}",
+        lambda match: f"[unresolved citation: {match.group(1).strip()}]",
+        projected,
+    )
+    projected = re.sub(r"[ \t]+\n", "\n", projected)
+    projected = re.sub(r"\n{3,}", "\n\n", projected)
+    return projected.strip()
 
 
 def _validate_group_balance(text: str) -> None:
@@ -269,8 +369,15 @@ class _Projector:
                 continue
             elif name in {",", ";", ":", "!", " "}:
                 parts.append(" ")
+            elif name in {"quad", "qquad", "enspace"}:
+                parts.append(" ")
+                while pos < len(text) and text[pos] in " \t":
+                    pos += 1
+            elif name == "S":
+                parts.append("§")
             elif name in _REF_COMMANDS:
-                _raise("unresolved_reference", rf"\\{name} was not graph-resolved")
+                pos, reference = self._reference(text, pos, name)
+                parts.append(reference)
             elif name in {"begin", "end"}:
                 _raise("malformed_environment", "unmatched environment boundary")
             else:
@@ -284,6 +391,27 @@ class _Projector:
             _raise("malformed_command", rf"\\{name} requires one group")
         _, end, body = group
         return end, body
+
+    @classmethod
+    def _reference(cls, text: str, pos: int, name: str) -> tuple[int, str]:
+        if pos < len(text) and text[pos] == "*":
+            pos += 1
+        while True:
+            while pos < len(text) and text[pos] in " \t":
+                pos += 1
+            optional = read_group(text, pos, "[", "]")
+            if optional is None:
+                break
+            _, pos, _ = optional
+        end, body = cls._group(text, pos, name)
+        label = ", ".join(
+            item for item in (part.strip() for part in body.split(",")) if item
+        )
+        if name == "eqref":
+            return end, f"[unresolved equation reference: {label}]"
+        if name in {"cite", "citep", "citet", "parencite", "textcite"}:
+            return end, f"[unresolved citation: {label}]"
+        return end, f"[unresolved reference: {label}]"
 
     def _delimited_math(self, raw: str) -> str:
         if raw.startswith(r"\(") and raw.endswith(r"\)"):
@@ -327,6 +455,17 @@ class _Projector:
                 ordered=name == "enumerate",
                 enumerate_label=enumerate_label,
             )
+        if name in _TEXT_BLOCK_ENVS:
+            if span.optional_args:
+                _raise(
+                    "unsupported_environment_option",
+                    f"unsupported options on environment {span.name!r}",
+                )
+            rendered = self.render(body).strip()
+            return f"\n\n{rendered}\n\n"
+        if name in _MATH_ENVS:
+            math = self._math(text[span.start : span.end]).strip()
+            return f"\n\n$$\n{math}\n$$\n\n"
         _raise("unsupported_environment", f"unsupported environment {span.name!r}")
 
     def _list(
@@ -366,7 +505,10 @@ class _Projector:
                 cursor = match.end()
                 continue
             if name in _REF_COMMANDS:
-                _raise("unresolved_reference", rf"\\{name} was not graph-resolved")
+                cursor, reference = self._reference(body, match.end(), name)
+                escaped = reference.replace("_", r"\_")
+                parts.append(rf"\text{{{escaped}}}")
+                continue
             if name not in _MATH_COMMANDS and name not in _MATH_PUNCTUATION:
                 _raise("unsupported_command", rf"unsupported math command \\{name}")
             parts.append(match.group())
@@ -602,6 +744,11 @@ def _project(
         )
     except _ProjectionError as error:
         expanded = () if projector is None else tuple(sorted(projector.expanded))
+        fallback = _best_effort_markdown(rendered_references or statement.raw_tex)
+        if fallback:
+            return TexStatementDisplayProjection(
+                "best_effort", fallback, (error.diagnostic,), expanded
+            )
         return TexStatementDisplayProjection(
             "abstained", None, (error.diagnostic,), expanded
         )
@@ -610,6 +757,11 @@ def _project(
         diagnostic = TexDisplayDiagnostic(
             "macro_expansion_limit", "macro expansion exceeded the runtime depth limit"
         )
+        fallback = _best_effort_markdown(rendered_references or statement.raw_tex)
+        if fallback:
+            return TexStatementDisplayProjection(
+                "best_effort", fallback, (diagnostic,), expanded
+            )
         return TexStatementDisplayProjection("abstained", None, (diagnostic,), expanded)
 
 
