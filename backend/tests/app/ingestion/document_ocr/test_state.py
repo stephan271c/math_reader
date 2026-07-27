@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+import asyncio
+from uuid import uuid4
+
+from sqlalchemy import select
+
+from app.documents.enums import DocumentStatus
+from app.documents.models import Document, DocumentArtifact
+from app.ingestion.ocr import DocumentOcrService
+from app.observability.pipeline import PipelineTaskOutcome
+from app.rag.models import DocumentChunk
+from app.statement_index.models import DocumentStatement
+from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.sanitization import AppResolvedStatements
+from tests.app.factories import default_ocr_source_pdf
+from tests.app.ingestion.document_ocr.scenarios import (
+    _event_by_type,
+    _events_for_document,
+    _FakeProvider,
+    _PausedParseProvider,
+    _SuccessfulAlignmentIndexService,
+)
+from tests.ocr_fixtures import canonical_ocr_payload
+
+
+async def test_document_ocr_service_clears_stale_statement_index(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_ocr_pending_document()
+    async with session_factory() as session:
+        payload = {
+            "statements": [
+                {
+                    "index": 0,
+                    "type": "Lemma",
+                    "author_label": "1",
+                    "system_number": "1",
+                    "statement": "Stale statement.",
+                }
+            ]
+        }
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        artifact.rag_manifest_json = {"chunk_count": 1}
+        session.add(
+            DocumentChunk(
+                document_id=document_id,
+                chunk_id="chunk_001",
+                text="Stale chunk.",
+                search_text="stale chunk",
+            )
+        )
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                payload
+            ),
+            ocr_markdown=artifact.ocr_markdown or "",
+        )
+        await session.commit()
+
+    monkeypatch.setattr(
+        "app.ingestion.ocr.AlignmentIndexService",
+        _SuccessfulAlignmentIndexService,
+    )
+    service = DocumentOcrService(
+        session_factory,
+        provider=_FakeProvider(),
+    )
+
+    await service.process_document(document_id)
+
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        assert artifact.rag_manifest_json is None
+        statement = await session.scalar(
+            select(DocumentStatement).where(
+                DocumentStatement.document_id == document_id
+            )
+        )
+        chunk = await session.scalar(
+            select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
+        assert statement is None
+        assert chunk is None
+
+
+async def test_document_ocr_service_suppresses_stale_source_publication(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id = await app_factory.create_ocr_pending_document(
+        source_pdf=b"%PDF-1.4 fake",
+        annotated_pdf=None,
+    )
+    provider = _PausedParseProvider()
+    processing = asyncio.create_task(
+        DocumentOcrService(session_factory, provider=provider).process_document(
+            document_id
+        )
+    )
+    await provider.parse_started.wait()
+
+    replacement_pdf = default_ocr_source_pdf()
+    replacement_blocks = canonical_ocr_payload("Newer OCR", index=9)
+    await app_factory.add_artifact(
+        document_id,
+        source_pdf=replacement_pdf,
+        ocr_markdown="# Newer OCR",
+        ocr_blocks_json=replacement_blocks,
+        rag_manifest_json={"revision": "newer"},
+    )
+    provider.resume_parse.set()
+
+    assert await processing is PipelineTaskOutcome.SKIPPED
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+
+    assert document is not None
+    assert artifact is not None
+    assert document.status == DocumentStatus.ocr_pending
+    assert artifact.source_pdf == replacement_pdf
+    assert artifact.ocr_markdown == "# Newer OCR"
+    assert artifact.ocr_blocks_json == replacement_blocks
+    assert artifact.rag_manifest_json == {"revision": "newer"}
+    storage_event = await _event_by_type(
+        session_factory,
+        document_id,
+        "document_pipeline.ocr.storage.skipped",
+    )
+    assert storage_event.payload_json["stale_source"] is True
+
+
+async def test_document_ocr_service_skips_missing_document_without_events(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+
+    outcome = await DocumentOcrService(
+        session_factory,
+        provider=_FakeProvider(),
+    ).process_document(document_id)
+
+    assert outcome == PipelineTaskOutcome.SKIPPED
+    assert await _events_for_document(session_factory, document_id) == []
