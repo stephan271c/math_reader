@@ -286,14 +286,20 @@ export function WorkspaceNavigationProvider({
   ]);
 
   useEffect(() => {
-    if (!projectsLoaded || requestedProjectId === activeProjectId) {
+    if (!projectsLoaded || requestedProjectId === activeProjectId || threadId) {
       return;
     }
     void coordinator.normalizeActiveProjectRoute({
       activeProjectId,
       requestedProjectId,
     });
-  }, [activeProjectId, coordinator, projectsLoaded, requestedProjectId]);
+  }, [
+    activeProjectId,
+    coordinator,
+    projectsLoaded,
+    requestedProjectId,
+    threadId,
+  ]);
 
   useEffect(() => {
     if (!threadId || !selectedThreadAuthoritative) {

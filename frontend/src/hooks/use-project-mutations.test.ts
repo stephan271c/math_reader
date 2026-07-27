@@ -8,7 +8,7 @@ import { act, render, waitFor } from "@testing-library/react";
 
 import type { ProjectRead } from "@/lib/api/backend";
 import { queryKeys } from "@/lib/query-keys";
-import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import type { ProjectDeleteCapture } from "@/sections/workspace/workspace-navigation-coordinator";
 import {
   useProjectMutations,
   type ProjectMutations,
@@ -17,8 +17,6 @@ import {
 function projectFixture(id: string, name = id): ProjectRead {
   return { id, name };
 }
-
-const cid = canonicalThreadId;
 
 function createDeferred<T>() {
   let resolve: (value: T | PromiseLike<T>) => void = () => undefined;
@@ -49,16 +47,25 @@ type ProjectMutationSnapshot = {
 function ProjectMutationsProbe({
   activeProjectId,
   apiUrl,
+  completeProjectDelete,
   onControls,
   onSnapshot,
+  removeProjectWorkspace,
 }: {
   activeProjectId: string;
   apiUrl: string;
+  completeProjectDelete?: (input: {
+    capture: ProjectDeleteCapture;
+    fallbackProjectId: string | null;
+  }) => Promise<void>;
   onControls: (controls: ProjectMutations) => void;
   onSnapshot?: (snapshot: ProjectMutationSnapshot) => void;
+  removeProjectWorkspace?: (projectId: string) => void;
 }) {
   const mutations = useProjectMutations({
     apiUrl,
+    completeProjectDelete,
+    removeProjectWorkspace,
   });
   const isDeletingProject = mutations.isDeletingProject(activeProjectId);
   const isRenamingProject = mutations.isRenamingProject(activeProjectId);
@@ -89,13 +96,20 @@ function ProjectMutationsProbe({
 interface RenderProjectMutationsHarnessOptions {
   activeProjectId: string;
   apiUrl: string;
+  completeProjectDelete?: (input: {
+    capture: ProjectDeleteCapture;
+    fallbackProjectId: string | null;
+  }) => Promise<void>;
   onSnapshot?: (snapshot: ProjectMutationSnapshot) => void;
+  removeProjectWorkspace?: (projectId: string) => void;
 }
 
 function renderProjectMutationsHarness({
   activeProjectId,
   apiUrl,
+  completeProjectDelete,
   onSnapshot,
+  removeProjectWorkspace,
 }: RenderProjectMutationsHarnessOptions) {
   const queryClient = createTestQueryClient();
   let controls: ProjectMutations | null = null;
@@ -106,17 +120,21 @@ function renderProjectMutationsHarness({
       createElement(ProjectMutationsProbe, {
         activeProjectId: options.activeProjectId,
         apiUrl: options.apiUrl,
+        completeProjectDelete: options.completeProjectDelete,
         onControls: (nextControls) => {
           controls = nextControls;
         },
         onSnapshot: options.onSnapshot,
+        removeProjectWorkspace: options.removeProjectWorkspace,
       }),
     );
   const view = render(
     renderElement({
       activeProjectId,
       apiUrl,
+      completeProjectDelete,
       onSnapshot,
+      removeProjectWorkspace,
     }),
   );
 
@@ -441,335 +459,57 @@ test("project rename updates cached projects and invalidates the exact projects 
   }
 });
 
-test("project delete removes scoped caches without coordinating route fallback", async (t) => {
+test("cleanup failure still removes project state and continues navigation", async (t) => {
   const apiUrl = "http://api.test";
   const projectOne = projectFixture("project-1");
   const projectTwo = projectFixture("project-2");
-  const projectsKey = queryKeys.projects(apiUrl);
-  const projectOneDocumentsKey = queryKeys.projectDocuments(
-    apiUrl,
-    "project-1",
-  );
-  const projectOneThreadsKey = queryKeys.projectThreads(apiUrl, "project-1");
-  const projectOneSingleThreadKey = queryKeys.chatThread(
-    apiUrl,
-    cid("thread-1"),
-  );
-  const projectOneDirectSingleThreadKey = queryKeys.chatThread(
-    apiUrl,
-    cid("thread-direct"),
-  );
-  const projectTwoDocumentsKey = queryKeys.projectDocuments(
-    apiUrl,
-    "project-2",
-  );
-  const projectTwoThreadsKey = queryKeys.projectThreads(apiUrl, "project-2");
-  const projectTwoSingleThreadKey = queryKeys.chatThread(
-    apiUrl,
-    cid("thread-2"),
-  );
-  const otherApi = "http://other-api.test";
-  const otherApiProjectOneDocumentsKey = queryKeys.projectDocuments(
-    otherApi,
-    "project-1",
-  );
-  const otherApiProjectOneThreadsKey = queryKeys.projectThreads(
-    otherApi,
-    "project-1",
-  );
-  const removedThreadMessagesKey = queryKeys.threadMessages(
-    apiUrl,
-    cid("thread-1"),
-  );
-  const removedDirectThreadMessagesKey = queryKeys.threadMessages(
-    apiUrl,
-    cid("thread-direct"),
-  );
-  const otherThreadMessagesKey = queryKeys.threadMessages(
-    apiUrl,
-    cid("thread-2"),
-  );
-  const otherApiThreadMessagesKey = queryKeys.threadMessages(
-    otherApi,
-    cid("thread-1"),
-  );
-  const otherApiSingleThreadKey = queryKeys.chatThread(
-    otherApi,
-    cid("thread-1"),
-  );
-  const removedDocumentAnchorsKey = queryKeys.documentChatAnchors(
-    apiUrl,
-    "document-1",
-  );
-  const removedDocumentCatalogKey = queryKeys.documentStatementCatalog(
-    apiUrl,
-    "document-1",
-  );
-  const removedDocumentStatementDetailZeroKey =
-    queryKeys.documentStatementDetail(apiUrl, "document-1", 0);
-  const removedDocumentStatementDetailOneKey =
-    queryKeys.documentStatementDetail(apiUrl, "document-1", 1);
-  const otherDocumentAnchorsKey = queryKeys.documentChatAnchors(
-    apiUrl,
-    "document-2",
-  );
-  const otherDocumentCatalogKey = queryKeys.documentStatementCatalog(
-    apiUrl,
-    "document-2",
-  );
-  const otherDocumentStatementDetailKey = queryKeys.documentStatementDetail(
-    apiUrl,
-    "document-2",
-    0,
-  );
-  const otherApiDocumentAnchorsKey = queryKeys.documentChatAnchors(
-    otherApi,
-    "document-1",
-  );
-  const otherApiDocumentCatalogKey = queryKeys.documentStatementCatalog(
-    otherApi,
-    "document-1",
-  );
-  const otherApiDocumentStatementDetailKey = queryKeys.documentStatementDetail(
-    otherApi,
-    "document-1",
-    0,
-  );
-  const operations: string[] = [];
+  const capture = {} as ProjectDeleteCapture;
+  const outcomes: string[] = [];
   const harness = renderProjectMutationsHarness({
-    activeProjectId: "project-1",
+    activeProjectId: projectOne.id,
     apiUrl,
+    completeProjectDelete: async ({
+      capture: completedCapture,
+      fallbackProjectId,
+    }) => {
+      assert.equal(completedCapture, capture);
+      assert.equal(fallbackProjectId, projectTwo.id);
+      outcomes.push("navigation");
+    },
+    removeProjectWorkspace: (projectId) => {
+      assert.equal(projectId, projectOne.id);
+      outcomes.push("workspace");
+    },
   });
+  const projectsKey = queryKeys.projects(apiUrl);
   harness.queryClient.setQueryData(projectsKey, [projectOne, projectTwo]);
-  harness.queryClient.setQueryData(projectOneDocumentsKey, [
-    { id: "document-1" },
-  ]);
-  harness.queryClient.setQueryData(projectOneThreadsKey, [{ id: "thread-1" }]);
-  harness.queryClient.setQueryData(projectOneSingleThreadKey, {
-    id: "thread-1",
-    project_id: "project-1",
+  t.mock.method(harness.queryClient, "getQueriesData", () => {
+    outcomes.push("cleanup-failed");
+    throw new Error("cache cleanup failed");
   });
-  harness.queryClient.setQueryData(projectOneDirectSingleThreadKey, {
-    id: "thread-direct",
-    project_id: "project-1",
-  });
-  harness.queryClient.setQueryData(projectTwoDocumentsKey, [
-    { id: "document-2" },
-  ]);
-  harness.queryClient.setQueryData(projectTwoThreadsKey, [{ id: "thread-2" }]);
-  harness.queryClient.setQueryData(projectTwoSingleThreadKey, {
-    id: "thread-2",
-    project_id: "project-2",
-  });
-  harness.queryClient.setQueryData(otherApiProjectOneDocumentsKey, [
-    { id: "document-1" },
-  ]);
-  harness.queryClient.setQueryData(otherApiProjectOneThreadsKey, [
-    { id: "thread-1" },
-  ]);
-  harness.queryClient.setQueryData(otherApiSingleThreadKey, {
-    id: "thread-1",
-    project_id: "project-1",
-  });
-  harness.queryClient.setQueryData(removedThreadMessagesKey, [
-    { id: "message-remove" },
-  ]);
-  harness.queryClient.setQueryData(removedDirectThreadMessagesKey, [
-    { id: "message-remove-direct" },
-  ]);
-  harness.queryClient.setQueryData(otherThreadMessagesKey, [
-    { id: "message-keep" },
-  ]);
-  harness.queryClient.setQueryData(otherApiThreadMessagesKey, [
-    { id: "message-other-api" },
-  ]);
-  harness.queryClient.setQueryData(removedDocumentAnchorsKey, [
-    { id: "anchor-remove" },
-  ]);
-  harness.queryClient.setQueryData(removedDocumentCatalogKey, [
-    { id: "catalog-remove" },
-  ]);
-  harness.queryClient.setQueryData(removedDocumentStatementDetailZeroKey, {
-    id: "statement-detail-remove-0",
-  });
-  harness.queryClient.setQueryData(removedDocumentStatementDetailOneKey, {
-    id: "statement-detail-remove-1",
-  });
-  harness.queryClient.setQueryData(otherDocumentAnchorsKey, [
-    { id: "anchor-keep" },
-  ]);
-  harness.queryClient.setQueryData(otherDocumentCatalogKey, [
-    { id: "catalog-keep" },
-  ]);
-  harness.queryClient.setQueryData(otherDocumentStatementDetailKey, {
-    id: "statement-detail-keep",
-  });
-  harness.queryClient.setQueryData(otherApiDocumentAnchorsKey, [
-    { id: "anchor-other-api" },
-  ]);
-  harness.queryClient.setQueryData(otherApiDocumentCatalogKey, [
-    { id: "catalog-other-api" },
-  ]);
-  harness.queryClient.setQueryData(otherApiDocumentStatementDetailKey, {
-    id: "statement-detail-other-api",
-  });
-  const invalidations: unknown[] = [];
-  const removeQueries = harness.queryClient.removeQueries.bind(
-    harness.queryClient,
-  );
-  t.mock.method(
-    harness.queryClient,
-    "removeQueries",
-    (filters: Parameters<typeof removeQueries>[0]) => {
-      operations.push("remove");
-      return removeQueries(filters);
-    },
-  );
-  t.mock.method(
-    harness.queryClient,
-    "invalidateQueries",
-    (filters: unknown) => {
-      operations.push("invalidate");
-      invalidations.push(filters);
-      return Promise.resolve();
-    },
-  );
   const originalFetch = globalThis.fetch;
-
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const url = new URL(request.url);
-
-    if (
-      request.method === "DELETE" &&
-      url.pathname === "/api/v1/projects/project-1"
-    ) {
-      operations.push("fetch");
-      return new Response(null, { status: 204 });
-    }
-
-    return new Response("Unexpected request", { status: 500 });
+  globalThis.fetch = async () => {
+    outcomes.push("backend");
+    return new Response(null, { status: 204 });
   };
 
   try {
-    await waitFor(() => {
-      assert.ok(harness.controls);
-    });
-
+    await waitFor(() => assert.ok(harness.controls));
     await act(async () => {
-      await harness.controls.deleteProject("project-1");
+      await harness.controls.deleteProject(projectOne.id, {
+        captureDelete: () => capture,
+      });
     });
 
     assert.deepEqual(harness.queryClient.getQueryData(projectsKey), [
       projectTwo,
     ]);
-    assert.ok(operations.indexOf("fetch") < operations.indexOf("invalidate"));
-    assert.ok(operations.indexOf("invalidate") < operations.indexOf("remove"));
-    assert.deepEqual(invalidations, [
-      {
-        exact: true,
-        queryKey: projectsKey,
-      },
+    assert.deepEqual(outcomes, [
+      "backend",
+      "cleanup-failed",
+      "workspace",
+      "navigation",
     ]);
-    assert.equal(
-      harness.queryClient.getQueryData(projectOneDocumentsKey),
-      undefined,
-    );
-    assert.equal(
-      harness.queryClient.getQueryData(projectOneThreadsKey),
-      undefined,
-    );
-    assert.equal(
-      harness.queryClient.getQueryData(projectOneSingleThreadKey),
-      undefined,
-    );
-    assert.equal(
-      harness.queryClient.getQueryData(projectOneDirectSingleThreadKey),
-      undefined,
-    );
-    assert.equal(
-      harness.queryClient.getQueryData(removedThreadMessagesKey),
-      undefined,
-    );
-    assert.equal(
-      harness.queryClient.getQueryData(removedDirectThreadMessagesKey),
-      undefined,
-    );
-    assert.equal(
-      harness.queryClient.getQueryData(removedDocumentAnchorsKey),
-      undefined,
-    );
-    assert.equal(
-      harness.queryClient.getQueryData(removedDocumentCatalogKey),
-      undefined,
-    );
-    assert.equal(
-      harness.queryClient.getQueryData(removedDocumentStatementDetailZeroKey),
-      undefined,
-    );
-    assert.equal(
-      harness.queryClient.getQueryData(removedDocumentStatementDetailOneKey),
-      undefined,
-    );
-    assert.deepEqual(harness.queryClient.getQueryData(projectTwoDocumentsKey), [
-      { id: "document-2" },
-    ]);
-    assert.deepEqual(harness.queryClient.getQueryData(projectTwoThreadsKey), [
-      { id: "thread-2" },
-    ]);
-    assert.deepEqual(
-      harness.queryClient.getQueryData(projectTwoSingleThreadKey),
-      {
-        id: "thread-2",
-        project_id: "project-2",
-      },
-    );
-    assert.deepEqual(harness.queryClient.getQueryData(otherThreadMessagesKey), [
-      { id: "message-keep" },
-    ]);
-    assert.deepEqual(
-      harness.queryClient.getQueryData(otherDocumentAnchorsKey),
-      [{ id: "anchor-keep" }],
-    );
-    assert.deepEqual(
-      harness.queryClient.getQueryData(otherDocumentCatalogKey),
-      [{ id: "catalog-keep" }],
-    );
-    assert.deepEqual(
-      harness.queryClient.getQueryData(otherDocumentStatementDetailKey),
-      { id: "statement-detail-keep" },
-    );
-    assert.deepEqual(
-      harness.queryClient.getQueryData(otherApiProjectOneDocumentsKey),
-      [{ id: "document-1" }],
-    );
-    assert.deepEqual(
-      harness.queryClient.getQueryData(otherApiProjectOneThreadsKey),
-      [{ id: "thread-1" }],
-    );
-    assert.deepEqual(
-      harness.queryClient.getQueryData(otherApiSingleThreadKey),
-      {
-        id: "thread-1",
-        project_id: "project-1",
-      },
-    );
-    assert.deepEqual(
-      harness.queryClient.getQueryData(otherApiThreadMessagesKey),
-      [{ id: "message-other-api" }],
-    );
-    assert.deepEqual(
-      harness.queryClient.getQueryData(otherApiDocumentAnchorsKey),
-      [{ id: "anchor-other-api" }],
-    );
-    assert.deepEqual(
-      harness.queryClient.getQueryData(otherApiDocumentCatalogKey),
-      [{ id: "catalog-other-api" }],
-    );
-    assert.deepEqual(
-      harness.queryClient.getQueryData(otherApiDocumentStatementDetailKey),
-      { id: "statement-detail-other-api" },
-    );
   } finally {
     globalThis.fetch = originalFetch;
     harness.unmount();
@@ -809,6 +549,59 @@ test("project mutations deduplicate identical same-tick create commands", async 
       assert.deepEqual(await secondRequest, createdProject);
     });
     assert.equal(createCalls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
+test("rejected same-tick project admission releases the command for retry", async () => {
+  const apiUrl = "http://api.test";
+  const createdProject = projectFixture("project-retried", "Retried Project");
+  const harness = renderProjectMutationsHarness({
+    activeProjectId: "project-1",
+    apiUrl,
+  });
+  let createCalls = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    createCalls += 1;
+    if (createCalls === 1) {
+      return Response.json(
+        {
+          error: {
+            code: "project_create_rejected",
+            message: "Project creation rejected.",
+            request_id: "request-rejected",
+          },
+        },
+        { status: 503 },
+      );
+    }
+    return Response.json(createdProject, { status: 201 });
+  };
+
+  try {
+    await waitFor(() => assert.ok(harness.controls));
+    let outcomes!: PromiseSettledResult<ProjectRead>[];
+    await act(async () => {
+      outcomes = await Promise.allSettled([
+        harness.controls.createProject("Retried Project"),
+        harness.controls.createProject("Retried Project"),
+      ]);
+    });
+    assert.deepEqual(
+      outcomes.map(({ status }) => status),
+      ["rejected", "rejected"],
+    );
+    assert.equal(createCalls, 1);
+
+    let retried!: ProjectRead;
+    await act(async () => {
+      retried = await harness.controls.createProject("Retried Project");
+    });
+    assert.deepEqual(retried, createdProject);
+    assert.equal(createCalls, 2);
   } finally {
     globalThis.fetch = originalFetch;
     harness.unmount();

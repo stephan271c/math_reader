@@ -1,3 +1,5 @@
+import "@/test/dom-test-setup";
+
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 
@@ -19,8 +21,10 @@ const PROJECT_WORKSPACE = {
   pageByDocumentId: { "doc-1": 3 },
   updatedAt: "2026-01-01T00:00:00.000Z",
 };
+const WORKSPACE_STORAGE_KEY = "math-reader:workspace-state";
 
 beforeEach(() => {
+  window.localStorage.removeItem(WORKSPACE_STORAGE_KEY);
   useWorkspaceStateStore.setState({
     activeProjectId: null,
     projects: {},
@@ -541,6 +545,55 @@ test("persist migration normalizes version 1 workspace payloads", () => {
       },
     },
   });
+});
+
+test("persist rehydration normalizes old and malformed store payloads", async () => {
+  window.localStorage.setItem(
+    WORKSPACE_STORAGE_KEY,
+    JSON.stringify({
+      state: {
+        activeProjectId: " project-old ",
+        projects: {
+          " project-old ": {
+            activeDocumentId: " doc-active ",
+            openDocumentIds: [" doc-active ", "", "doc-missing"],
+            pageByDocumentId: {
+              " doc-active ": 4,
+              "doc-missing": 0,
+            },
+            updatedAt: "2026-07-26T12:00:00.000Z",
+          },
+        },
+      },
+      version: 1,
+    }),
+  );
+
+  await useWorkspaceStateStore.persist.rehydrate();
+  assert.deepEqual(
+    partializeWorkspaceState(useWorkspaceStateStore.getState()),
+    {
+      activeProjectId: "project-old",
+      projects: {
+        "project-old": {
+          activeDocumentId: "doc-active",
+          openDocumentIds: ["doc-active", "doc-missing"],
+          pageByDocumentId: { "doc-active": 4 },
+          updatedAt: "2026-07-26T12:00:00.000Z",
+        },
+      },
+    },
+  );
+
+  window.localStorage.setItem(
+    WORKSPACE_STORAGE_KEY,
+    JSON.stringify({ state: ["not", "a", "workspace"], version: 0 }),
+  );
+  await useWorkspaceStateStore.persist.rehydrate();
+  assert.deepEqual(
+    partializeWorkspaceState(useWorkspaceStateStore.getState()),
+    { activeProjectId: null, projects: {} },
+  );
 });
 
 test("empty workspace updates do not create persisted project entries", () => {
