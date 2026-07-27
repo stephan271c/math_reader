@@ -14,9 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.routes as chat_routes
-import app.chat.repository as chat_repository_module
 from app.chat.agent.runtime_config import pdf_chat_agent_config
-from app.chat.context.generated_records import GeneratedContextRecord
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatRunQuiescenceError
 from app.chat.models import ChatMessage, ChatThread
@@ -136,7 +134,6 @@ async def test_chat_thread_list_sql_selects_only_summary_columns(
 async def test_public_history_queries_only_visible_rows_and_supports_a_tail(
     client,
     session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project = (
         await client.post("/api/v1/projects", json={"name": "Visible history"})
@@ -163,20 +160,6 @@ async def test_public_history_queries_only_visible_rows_and_supports_a_tail(
                     updated_at=base_time,
                 ),
                 ChatMessage(
-                    thread_id=thread_id,
-                    role=ChatMessageRole.context,
-                    content="hidden one",
-                    created_at=base_time + timedelta(milliseconds=100),
-                    updated_at=base_time + timedelta(milliseconds=100),
-                ),
-                ChatMessage(
-                    thread_id=thread_id,
-                    role=ChatMessageRole.context,
-                    content="hidden two",
-                    created_at=base_time + timedelta(milliseconds=200),
-                    updated_at=base_time + timedelta(milliseconds=200),
-                ),
-                ChatMessage(
                     id=assistant_id,
                     thread_id=thread_id,
                     role=ChatMessageRole.ai,
@@ -195,20 +178,6 @@ async def test_public_history_queries_only_visible_rows_and_supports_a_tail(
             ]
         )
         await session.commit()
-
-    def fail_context_hydration(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("public history must not hydrate generated context")
-
-    monkeypatch.setattr(
-        GeneratedContextRecord,
-        "from_message",
-        fail_context_hydration,
-    )
-    monkeypatch.setattr(
-        chat_repository_module,
-        "sort_persisted_chat_messages_with_generated_context",
-        fail_context_hydration,
-    )
 
     statements: list[str] = []
     engine = session_factory.kw["bind"]

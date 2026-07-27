@@ -10,22 +10,17 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.context.current_pdf import CurrentPdfContext
-from app.chat.context.events.registry import (
-    GeneratedContextBuildInputs,
-    build_generated_context_drafts,
-)
-from app.chat.context.generated_types import (
-    PersistableGeneratedContextMessageDraft,
-)
 from app.chat.context.project_documents import (
     ProjectDocumentSnapshotLedgerInvalidError,
     project_document_context_diff,
 )
 from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.context.turn_context_snapshot import (
-    FrozenTurnContextMessage,
+    TurnContextBuildInputs,
+    TurnContextMessage,
     TurnContextSnapshotV1,
-    snapshot_from_generated_context,
+    build_turn_context_messages,
+    snapshot_from_turn_context,
 )
 from app.chat.context.types import (
     ChatContextBaselineInvalidError,
@@ -64,7 +59,7 @@ class RegenerationContextRepository(Protocol):
 class ResolvedTurnContext:
     """Complete turn context after current PDF, baseline, and drafts are resolved."""
 
-    generated_context_drafts: tuple[PersistableGeneratedContextMessageDraft, ...]
+    generated_context_drafts: tuple[TurnContextMessage, ...]
     chat_context: PreparedPdfChatContext
     turn_context: TurnContextSnapshotV1
 
@@ -73,7 +68,7 @@ class ResolvedTurnContext:
 class ResolvedRegenerationTurnContext:
     """A replay context whose prompt sidecars are frozen content projections."""
 
-    generated_context_drafts: tuple[FrozenTurnContextMessage, ...]
+    generated_context_drafts: tuple[TurnContextMessage, ...]
     chat_context: PreparedPdfChatContext
 
 
@@ -144,8 +139,7 @@ async def resolve_new_turn_context(
         thread,
         snapshots=current_document_snapshots,
     )
-    generated_context_drafts = build_generated_context_drafts(
-        GeneratedContextBuildInputs(
+    build_inputs = TurnContextBuildInputs(
             selections=selections,
             current_pdf=resolved_current_pdf.context,
             include_reading_position=should_add_new_reading_position(
@@ -156,8 +150,8 @@ async def resolve_new_turn_context(
             project_documents_added=document_context_diff.added,
             project_documents_changed=document_context_diff.changed,
             mentioned_statements=mentioned_statements,
-        )
     )
+    generated_context_drafts = build_turn_context_messages(build_inputs)
     return ResolvedTurnContext(
         generated_context_drafts=generated_context_drafts,
         chat_context=chat_context(
@@ -166,9 +160,9 @@ async def resolve_new_turn_context(
             baseline=baseline,
             payload=payload,
         ),
-        turn_context=snapshot_from_generated_context(
-            selections=selections,
-            generated_context_drafts=generated_context_drafts,
+        turn_context=snapshot_from_turn_context(
+            inputs=build_inputs,
+            messages=generated_context_drafts,
             prior_last_announced_reading_position=latest_reading_position,
         ),
     )
@@ -219,8 +213,7 @@ async def resolve_replay_turn_context(
         current_pdf=resolved_current_pdf,
         human_content=payload.message,
     )
-    generated_context_drafts = build_generated_context_drafts(
-        GeneratedContextBuildInputs(
+    build_inputs = TurnContextBuildInputs(
             selections=selections,
             current_pdf=resolved_current_pdf.context,
             include_reading_position=should_preserve_or_add_replay_reading_position(
@@ -230,8 +223,8 @@ async def resolve_replay_turn_context(
             project_documents_added=project_documents_added,
             project_documents_changed=project_documents_changed,
             mentioned_statements=mentioned_statements,
-        )
     )
+    generated_context_drafts = build_turn_context_messages(build_inputs)
     prior_reading_position = (
         await repository.get_prior_human_turn_context_reading_position(
             thread_id=thread.id,
@@ -246,9 +239,9 @@ async def resolve_replay_turn_context(
             baseline=baseline,
             payload=payload,
         ),
-        turn_context=snapshot_from_generated_context(
-            selections=selections,
-            generated_context_drafts=generated_context_drafts,
+        turn_context=snapshot_from_turn_context(
+            inputs=build_inputs,
+            messages=generated_context_drafts,
             prior_last_announced_reading_position=prior_reading_position,
         ),
     )
@@ -282,7 +275,7 @@ async def resolve_regeneration_turn_context(
     )
     current_pdf = last_announced_reading_position or baseline.initial_current_pdf
     drafts = (
-        (FrozenTurnContextMessage(content=frozen_model_context),)
+        (TurnContextMessage(content=frozen_model_context),)
         if frozen_model_context
         else ()
     )

@@ -199,6 +199,13 @@ def test_human_turn_context_migration_backfills_exact_bytes_and_sparse_state(
             revision = connection.scalar(
                 text("SELECT version_num FROM alembic_version")
             )
+            final_columns = {
+                column["name"]
+                for column in inspect(connection).get_columns("chat_messages")
+            }
+            remaining_roles = connection.scalars(
+                text("SELECT role FROM chat_messages ORDER BY created_at")
+            ).all()
 
     first = snapshots[human_ids[0]]
     expected_contents = [
@@ -218,7 +225,13 @@ def test_human_turn_context_migration_backfills_exact_bytes_and_sparse_state(
         assert snapshots[human_id]["last_announced_reading_position"] == _current_pdf(
             document_id, 1
         )
-    assert revision == "0049_human_turn_context"
+    assert revision == "0050_remove_context_sidecars"
+    assert remaining_roles == ["human", "human", "human"]
+    assert {
+        "is_generated_context",
+        "context_event",
+        "context_human_message_id",
+    }.isdisjoint(final_columns)
 
 
 def test_human_turn_context_migration_preflight_has_no_partial_mutation(
@@ -280,3 +293,72 @@ def test_human_turn_context_migration_preflight_has_no_partial_mutation(
             }
     assert revision == "0048_chat_thread_creation"
     assert "turn_context_json" not in columns
+
+
+def test_generated_context_contraction_rejects_invalid_snapshot_before_deletion(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with migration_database(tmp_path, monkeypatch, "context-contract-invalid.sqlite3") as (
+        _,
+        config,
+        engine,
+    ):
+        command.upgrade(config, "0049_human_turn_context")
+        _, _, messages = _tables()
+        human_id = uuid4()
+        sidecar_id = uuid4()
+        turn_id = uuid4()
+        now = datetime.now(UTC)
+        with engine.begin() as connection:
+            _, thread_id = _insert_base(connection)
+            connection.execute(
+                messages.insert(),
+                [
+                    {
+                        "id": human_id,
+                        "thread_id": thread_id,
+                        "role": "human",
+                        "content": "human",
+                        "metadata_json": None,
+                        "turn_id": turn_id,
+                        "is_generated_context": False,
+                        "context_event": None,
+                        "context_human_message_id": None,
+                        "created_at": now,
+                        "updated_at": now,
+                    },
+                    {
+                        "id": sidecar_id,
+                        "thread_id": thread_id,
+                        "role": "context",
+                        "content": "frozen bytes",
+                        "metadata_json": None,
+                        "turn_id": turn_id,
+                        "is_generated_context": True,
+                        "context_event": "active_selections",
+                        "context_human_message_id": human_id,
+                        "created_at": now + timedelta(seconds=1),
+                        "updated_at": now + timedelta(seconds=1),
+                    },
+                ],
+            )
+
+        with pytest.raises(RuntimeError, match="invalid human snapshots"):
+            command.upgrade(config, "head")
+
+        with engine.connect() as connection:
+            revision = connection.scalar(text("SELECT version_num FROM alembic_version"))
+            remaining_ids = set(connection.scalars(text("SELECT id FROM chat_messages")))
+            columns = {
+                column["name"]
+                for column in inspect(connection).get_columns("chat_messages")
+            }
+
+    assert revision == "0049_human_turn_context"
+    assert remaining_ids == {human_id.hex, sidecar_id.hex}
+    assert {
+        "is_generated_context",
+        "context_event",
+        "context_human_message_id",
+    } <= columns

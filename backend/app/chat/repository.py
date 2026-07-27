@@ -1,10 +1,9 @@
-"""Database boundary for chat threads, messages, and generated context rows.
+"""Database boundary for chat threads and visible messages.
 
-The repository owns persisted chat JSON validation and the distinction between
-visible conversation messages and hidden generated context sidecars. Existing
-thread metadata is freshly reloaded before each merge. The supported API process
-serializes those reload/merge/commit transactions through its one local chat
-mutation authority; this repository does not claim a cross-process fence.
+Existing thread metadata is freshly reloaded before each merge. The supported
+API process serializes those reload/merge/commit transactions through its one
+local chat mutation authority; this repository does not claim a cross-process
+fence.
 """
 
 from __future__ import annotations
@@ -20,7 +19,7 @@ from typing import Any, TypeVar, cast
 from uuid import UUID
 from uuid import uuid4
 
-from sqlalchemy import delete, func, or_, select, true, update
+from sqlalchemy import func, or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload, undefer
 from sqlalchemy.sql.elements import ColumnElement
@@ -42,12 +41,6 @@ from app.chat.context.types import (
     ChatContextBaselineInvalidError,
     PdfChatContextBaseline,
 )
-from app.chat.context.events.registry import context_event_order, is_context_event
-from app.chat.context.generated_types import (
-    FrozenGeneratedContextMessage,
-    PersistableGeneratedContextMessageDraft,
-)
-from app.chat.context.generated_metadata import GeneratedContextMetadata
 from app.chat.context.message_metadata_types import (
     CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
     ChatMessageMetadata,
@@ -64,26 +57,12 @@ from app.chat.context.turn_context_snapshot import (
     reading_position_from_metadata,
     selections_from_turn_context_metadata,
 )
-from app.chat.context.generated_records import (
-    GeneratedContextInvariantError,
-    required_generated_context_record_from_message,
-)
-from app.chat.context.generated_snapshots import (
-    ProjectDocumentsContextSnapshot,
-    ReadingPositionContextSnapshot,
-    hydrate_generated_context_snapshot,
-)
 from app.chat.context.project_documents import (
     PROJECT_DOCUMENT_SNAPSHOT_LEDGER_METADATA_KEY,
-    ProjectDocumentContextRecord,
     project_document_snapshot_ledger_from_metadata,
     project_document_snapshot_ledger_to_metadata,
-    update_project_document_snapshot_ledger,
 )
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
-from app.chat.context.persisted_generated import (
-    sort_persisted_chat_messages_with_generated_context,
-)
 from app.chat.thread_workspace_state import (
     THREAD_WORKSPACE_STATE_METADATA_KEY,
     ThreadWorkspaceState,
@@ -112,7 +91,7 @@ FORK_SOURCE_THREAD_ID_METADATA_KEY = "chat_fork_source_thread_id"
 # the stricter model if multi-writer ordering matters.
 
 
-type ChatMetadataJson = ChatMessageMetadata | GeneratedContextMetadata
+type ChatMetadataJson = ChatMessageMetadata
 _TurnContextProjection = TypeVar("_TurnContextProjection")
 
 
@@ -743,7 +722,7 @@ class ChatRepository:
         *,
         include_turn_context: bool = False,
     ) -> list[ChatMessage]:
-        """Return persisted messages in display order, including generated context."""
+        """Return persisted visible messages in display order."""
 
         statement = select(ChatMessage).where(ChatMessage.thread_id == thread_id)
         if include_turn_context:
@@ -751,7 +730,7 @@ class ChatRepository:
         result = await self.session.scalars(
             statement.order_by(ChatMessage.created_at.asc())
         )
-        return sort_persisted_chat_messages_with_generated_context(list(result.all()))
+        return list(result.all())
 
     async def list_visible_messages(
         self,
@@ -1092,200 +1071,6 @@ class ChatRepository:
             )
         return row.turn_context_json
 
-    async def list_project_document_context_for_human_turn(
-        self,
-        *,
-        thread_id: UUID,
-        human_message_id: UUID,
-        turn_id: UUID,
-    ) -> tuple[ProjectDocumentContextRecord, ...]:
-        """Project only the project-document rows consumed by Edit replay."""
-
-        result = await self.session.execute(
-            select(
-                ChatMessage.id,
-                ChatMessage.context_event,
-                ChatMessage.context_human_message_id,
-                ChatMessage.metadata_json,
-            )
-            .where(*_generated_context_message_filters(thread_id))
-            .where(ChatMessage.context_human_message_id == human_message_id)
-            .where(ChatMessage.turn_id == turn_id)
-            .where(
-                ChatMessage.context_event.in_(
-                    ("project_document_added", "project_document_changed")
-                )
-            )
-        )
-        records: list[ProjectDocumentContextRecord] = []
-        for row in result.all():
-            event = row.context_event
-            owner_id = row.context_human_message_id
-            if event not in {"project_document_added", "project_document_changed"}:
-                raise GeneratedContextInvariantError(
-                    f"Project-document context query returned event {event!r}."
-                )
-            if owner_id is None:
-                raise GeneratedContextInvariantError(
-                    "Project-document context query returned a row without an owner."
-                )
-            snapshot = hydrate_generated_context_snapshot(event, row.metadata_json)
-            if not isinstance(snapshot, ProjectDocumentsContextSnapshot):
-                raise GeneratedContextInvariantError(
-                    "Project-document context query hydrated a different variant."
-                )
-            records.append(
-                ProjectDocumentContextRecord(
-                    message_id=row.id,
-                    human_message_id=owner_id,
-                    snapshot=snapshot,
-                )
-            )
-        return tuple(
-            sorted(
-                records,
-                key=lambda record: (
-                    context_event_order(record.event),
-                    str(record.message_id),
-                ),
-            )
-        )
-
-    async def list_frozen_generated_context_for_human_turn(
-        self,
-        *,
-        thread_id: UUID,
-        human_message_id: UUID,
-        turn_id: UUID,
-    ) -> tuple[FrozenGeneratedContextMessage, ...]:
-        """Project only ordered frozen content required by Regenerate."""
-
-        result = await self.session.execute(
-            select(ChatMessage.id, ChatMessage.context_event, ChatMessage.content)
-            .where(*_generated_context_message_filters(thread_id))
-            .where(ChatMessage.context_human_message_id == human_message_id)
-            .where(ChatMessage.turn_id == turn_id)
-        )
-        messages: list[FrozenGeneratedContextMessage] = []
-        for row in result.all():
-            if not is_context_event(row.context_event):
-                raise GeneratedContextInvariantError(
-                    "Frozen generated context has an unknown event "
-                    f"{row.context_event!r}."
-                )
-            messages.append(
-                FrozenGeneratedContextMessage(
-                    message_id=row.id,
-                    event=row.context_event,
-                    content=row.content,
-                )
-            )
-        return tuple(
-            sorted(
-                messages,
-                key=lambda message: (
-                    context_event_order(message.event),
-                    str(message.message_id),
-                ),
-            )
-        )
-
-    async def get_latest_reading_position_context_through_human(
-        self,
-        *,
-        thread_id: UUID,
-        human_message: ChatMessage,
-    ) -> CurrentPdfContext | None:
-        """Resolve persisted reading position no later than the target human."""
-
-        human_ids = select(ChatMessage.id).where(
-            ChatMessage.thread_id == thread_id,
-            ChatMessage.role == ChatMessageRole.human,
-            ChatMessage.created_at <= human_message.created_at,
-        )
-        result = await self.session.scalars(
-            _generated_context_messages_select(thread_id)
-            .where(ChatMessage.context_event == "reading_position")
-            .where(ChatMessage.context_human_message_id.in_(human_ids))
-            .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
-            .limit(1)
-        )
-        message = result.first()
-        if message is None:
-            return None
-        record = required_generated_context_record_from_message(message)
-        if not isinstance(record.snapshot, ReadingPositionContextSnapshot):
-            raise GeneratedContextInvariantError(
-                "Reading-position SQL query hydrated a different event snapshot."
-            )
-        return record.snapshot.current_pdf
-
-    async def get_latest_reading_position_context_before_human(
-        self,
-        *,
-        thread_id: UUID,
-        human_message_id: UUID,
-    ) -> CurrentPdfContext | None:
-        """Return the sparse reading carry strictly before one human turn."""
-
-        target_created_at = await self.session.scalar(
-            select(ChatMessage.created_at).where(
-                ChatMessage.thread_id == thread_id,
-                ChatMessage.id == human_message_id,
-                ChatMessage.role == ChatMessageRole.human,
-            )
-        )
-        if target_created_at is None:
-            raise ChatMessagesMissingError(
-                thread_id=thread_id,
-                missing_message_ids=(human_message_id,),
-            )
-        preceding_human_ids = select(ChatMessage.id).where(
-            ChatMessage.thread_id == thread_id,
-            ChatMessage.role == ChatMessageRole.human,
-            or_(
-                ChatMessage.created_at < target_created_at,
-                (ChatMessage.created_at == target_created_at)
-                & (ChatMessage.id < human_message_id),
-            ),
-        )
-        result = await self.session.scalars(
-            _generated_context_messages_select(thread_id)
-            .where(ChatMessage.context_event == "reading_position")
-            .where(ChatMessage.context_human_message_id.in_(preceding_human_ids))
-            .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
-            .limit(1)
-        )
-        message = result.first()
-        if message is None:
-            return None
-        record = required_generated_context_record_from_message(message)
-        if not isinstance(record.snapshot, ReadingPositionContextSnapshot):
-            raise GeneratedContextInvariantError(
-                "Reading-position SQL query hydrated a different event snapshot."
-            )
-        return record.snapshot.current_pdf
-
-    async def get_latest_reading_position_context(
-        self,
-        thread_id: UUID,
-    ) -> CurrentPdfContext | None:
-        result = await self.session.scalars(
-            _generated_context_messages_select(thread_id)
-            .where(ChatMessage.context_event == "reading_position")
-            .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
-            .limit(1)
-        )
-        message = result.first()
-        if message is None:
-            return None
-        record = required_generated_context_record_from_message(message)
-        if not isinstance(record.snapshot, ReadingPositionContextSnapshot):
-            raise GeneratedContextInvariantError(
-                "Reading-position SQL query hydrated a different event snapshot."
-            )
-        return record.snapshot.current_pdf
-
     async def create_message(
         self,
         *,
@@ -1326,9 +1111,6 @@ class ChatRepository:
     ) -> ChatMessage:
         message.content = content
         message.metadata_json = _metadata_json_to_dict(metadata_json)
-        message.is_generated_context = False
-        message.context_event = None
-        message.context_human_message_id = None
         if turn_id is not None:
             message.turn_id = turn_id
         return message
@@ -1362,9 +1144,6 @@ class ChatRepository:
         message.metadata_json = metadata or None
         message.turn_context_json = dict(turn_context.to_metadata())
         message.turn_id = turn_id
-        message.is_generated_context = False
-        message.context_event = None
-        message.context_human_message_id = None
         return message
 
     async def assign_message_turn_id(
@@ -1380,119 +1159,31 @@ class ChatRepository:
         for message in messages:
             await self.session.delete(message)
 
-    async def create_context_messages_for_human(
-        self,
-        *,
-        thread_id: UUID,
-        human_message_id: UUID,
-        turn_id: UUID,
-        generated_context_drafts: Sequence[PersistableGeneratedContextMessageDraft],
-    ) -> None:
-        """Insert derived context sidecars for a newly created human prompt."""
-
-        self._add_context_messages_for_human(
-            thread_id=thread_id,
-            human_message_id=human_message_id,
-            turn_id=turn_id,
-            generated_context_drafts=generated_context_drafts,
-        )
-
-    async def replace_context_messages_for_human(
-        self,
-        *,
-        thread_id: UUID,
-        human_message_id: UUID,
-        turn_id: UUID,
-        generated_context_drafts: Sequence[PersistableGeneratedContextMessageDraft],
-    ) -> None:
-        """Replace derived context sidecars for one human prompt atomically in-session."""
-
-        # The fresh metadata reload uses populate_existing, so caller-staged parent
-        # rows and thread metadata must reach SQL before that dependent read.
-        await self.session.flush()
-        thread = await self.reload_thread_for_metadata_mutation(thread_id)
-        await self.delete_context_messages_for_human(
-            thread_id=thread_id,
-            human_message_id=human_message_id,
-        )
-        self.stage_context_replacement_document_ledger(
-            thread=thread,
-            generated_context_drafts=generated_context_drafts,
-        )
-        self.stage_context_messages_for_human(
-            thread_id=thread_id,
-            human_message_id=human_message_id,
-            turn_id=turn_id,
-            generated_context_drafts=generated_context_drafts,
-        )
-
-    async def delete_context_messages_for_human(
-        self,
-        *,
-        thread_id: UUID,
-        human_message_id: UUID,
-    ) -> None:
-        """Execute the bounded old-context delete before replacement inserts."""
-
-        await self.session.execute(
-            _generated_context_messages_delete(thread_id)
-            .where(ChatMessage.context_human_message_id == human_message_id)
-            .execution_options(synchronize_session=False)
-        )
-
-    def stage_context_replacement_document_ledger(
+    def stage_turn_context_replacement_document_ledger(
         self,
         *,
         thread: ChatThread,
-        generated_context_drafts: Sequence[PersistableGeneratedContextMessageDraft],
+        turn_context: TurnContextSnapshotV1,
     ) -> None:
-        """Stage bounded document state derived from replacement context rows."""
+        """Stage bounded document state from the replacement human snapshot."""
 
         ledger = self.get_thread_project_document_snapshot_ledger(thread)
         if ledger is not None:
+            snapshots_by_id = {snapshot.id: snapshot for snapshot in ledger}
+            ordered_ids = [snapshot.id for snapshot in ledger]
+            for event in (
+                *turn_context.project_documents_added,
+                *turn_context.project_documents_changed,
+            ):
+                document_id = event.snapshot.id
+                if document_id not in snapshots_by_id:
+                    ordered_ids.append(document_id)
+                snapshots_by_id[document_id] = event.snapshot
             self.set_thread_project_document_snapshot_ledger(
                 thread,
-                snapshots=update_project_document_snapshot_ledger(
-                    ledger,
-                    generated_context_drafts,
+                snapshots=tuple(
+                    snapshots_by_id[document_id] for document_id in ordered_ids
                 ),
-            )
-
-    def stage_context_messages_for_human(
-        self,
-        *,
-        thread_id: UUID,
-        human_message_id: UUID,
-        turn_id: UUID,
-        generated_context_drafts: Sequence[PersistableGeneratedContextMessageDraft],
-    ) -> None:
-        """Stage replacement sidecars after the old-context delete has executed."""
-
-        self._add_context_messages_for_human(
-            thread_id=thread_id,
-            human_message_id=human_message_id,
-            turn_id=turn_id,
-            generated_context_drafts=generated_context_drafts,
-        )
-
-    def _add_context_messages_for_human(
-        self,
-        *,
-        thread_id: UUID,
-        human_message_id: UUID,
-        turn_id: UUID,
-        generated_context_drafts: Sequence[PersistableGeneratedContextMessageDraft],
-    ) -> None:
-        for draft in generated_context_drafts:
-            self.session.add(
-                _new_generated_context_message(
-                    thread_id=thread_id,
-                    human_message_id=human_message_id,
-                    content=draft.content,
-                    event=draft.event,
-                    metadata_json=draft.metadata_json,
-                    turn_id=turn_id,
-                )
             )
 
     async def touch_thread(self, thread_id: UUID) -> None:
@@ -1540,7 +1231,6 @@ def _forked_message(
     """Clone one message after every fork-owned identity has been allocated."""
 
     source_message_id = message.id
-    context_human_message_id = message.context_human_message_id
     return ChatMessage(
         id=message_id_map[source_message_id],
         thread_id=forked_thread_id,
@@ -1552,13 +1242,6 @@ def _forked_message(
         ),
         turn_context_json=deepcopy(message.turn_context_json),
         turn_id=message.turn_id,
-        is_generated_context=message.is_generated_context,
-        context_event=message.context_event,
-        context_human_message_id=(
-            message_id_map[context_human_message_id]
-            if context_human_message_id is not None
-            else None
-        ),
         created_at=message.created_at,
         updated_at=message.updated_at,
     )
@@ -1624,24 +1307,6 @@ def _project_document_snapshots_for_fork_prefix(
     return tuple(snapshots_by_id[document_id] for document_id in ordered_ids)
 
 
-def _generated_context_message_filters(
-    thread_id: UUID,
-) -> tuple[ColumnElement[bool], ColumnElement[bool], ColumnElement[bool]]:
-    return (
-        _sql_bool(ChatMessage.thread_id == thread_id),
-        _sql_bool(ChatMessage.role == ChatMessageRole.context),
-        _sql_bool(ChatMessage.is_generated_context.is_(True)),
-    )
-
-
-def _generated_context_messages_select(thread_id: UUID):
-    return select(ChatMessage).where(*_generated_context_message_filters(thread_id))
-
-
-def _generated_context_messages_delete(thread_id: UUID):
-    return delete(ChatMessage).where(*_generated_context_message_filters(thread_id))
-
-
 def _human_messages_select(thread_id: UUID):
     return (
         select(ChatMessage)
@@ -1687,37 +1352,10 @@ def _new_chat_message(
         "turn_id": turn_id,
         "created_at": created_at,
         "updated_at": updated_at,
-        "is_generated_context": False,
-        "context_event": None,
-        "context_human_message_id": None,
     }
     if message_id is not None:
         values["id"] = message_id
     return ChatMessage(**values)
-
-
-def _new_generated_context_message(
-    *,
-    thread_id: UUID,
-    human_message_id: UUID,
-    content: str,
-    event: str,
-    metadata_json: ChatMetadataJson | None = None,
-    turn_id: UUID | None = None,
-) -> ChatMessage:
-    """Create a hidden context row linked to the human prompt that caused it."""
-
-    message = _new_chat_message(
-        thread_id=thread_id,
-        role=ChatMessageRole.context,
-        content=content,
-        metadata_json=metadata_json,
-        turn_id=turn_id,
-    )
-    message.is_generated_context = True
-    message.context_event = event
-    message.context_human_message_id = human_message_id
-    return message
 
 
 def _normalize_thread_title(text: str) -> str:

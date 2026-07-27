@@ -4,7 +4,6 @@ from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.messages import (
-    AIMessage,
     BaseMessage,
     HumanMessage,
     SystemMessage,
@@ -16,14 +15,11 @@ from app.chat.context.current_pdf import (
     CurrentPdfMarkdownLineWindow,
     CurrentPdfPage,
 )
-from app.chat.context.events.registry import (
-    GeneratedContextBuildInputs,
-    build_generated_context_drafts,
-)
-from app.chat.context.generated_types import GeneratedContextMessageDraft
-from app.chat.context.generated_snapshots import (
-    ActiveSelectionsContextSnapshot,
-    MentionedStatementsContextSnapshot,
+from app.chat.context.mentioned_statements_context import MentionedStatementsContext
+from app.chat.context.turn_context_snapshot import (
+    TurnContextBuildInputs,
+    TurnContextMessage,
+    build_turn_context_messages,
 )
 from app.chat.context.model_document_status import ModelDocumentStatus
 from app.chat.context.selection_types import (
@@ -255,8 +251,8 @@ def test_generated_context_messages_precede_human_message() -> None:
     selection_snapshot = _selection_snapshot(**selection)
     document_id = str(selection_snapshot.document_id)
 
-    drafts = build_generated_context_drafts(
-        GeneratedContextBuildInputs(
+    drafts = build_turn_context_messages(
+        TurnContextBuildInputs(
             selections=[selection_snapshot],
             current_pdf=CurrentPdfContext(
                 name="Active Paper.pdf",
@@ -279,10 +275,7 @@ def test_generated_context_messages_precede_human_message() -> None:
         generated_context_drafts=drafts,
     )
 
-    assert [draft.event for draft in drafts] == [
-        "reading_position",
-        "active_selections",
-    ]
+    assert len(drafts) == 2
     assert isinstance(messages[0], SystemMessage)
     assert "<reading_position>" in str(messages[0].content)
     assert '<active_selections count="1">' in str(messages[0].content)
@@ -326,8 +319,8 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
     added_ids = [str(uuid4()), str(uuid4())]
     changed_ids = [str(uuid4()), str(uuid4())]
 
-    drafts = build_generated_context_drafts(
-        GeneratedContextBuildInputs(
+    drafts = build_turn_context_messages(
+        TurnContextBuildInputs(
             selections=[],
             current_pdf=CurrentPdfContext(),
             project_documents_added=tuple(
@@ -363,41 +356,17 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
         ),
     )
 
-    assert [draft.event for draft in drafts] == [
-        "project_document_added",
-        "project_document_changed",
-    ]
+    assert len(drafts) == 2
     assert drafts[0].content.count("<project_document_added>") == 1
     assert all(document_id in drafts[0].content for document_id in added_ids)
     assert drafts[1].content.count("<project_document_changed>") == 1
     assert all(document_id in drafts[1].content for document_id in changed_ids)
-    assert [
-        event["snapshot"]["id"]
-        for event in drafts[0].metadata_json["project_document_events"]
-    ] == added_ids
-    assert [
-        event["snapshot"]["id"]
-        for event in drafts[1].metadata_json["project_document_events"]
-    ] == changed_ids
 
 
 def test_initial_turn_agent_input_combines_base_prompt_and_generated_context() -> None:
     human_message_id = uuid4()
-    selection = admitted_chat_selection(
-        {
-            "document_id": str(uuid4()),
-            "pages": [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
-                }
-            ],
-            "text": "Selected theorem text",
-        }
-    )
     generated_context_drafts = (
-        GeneratedContextMessageDraft(
-            snapshot=ActiveSelectionsContextSnapshot(selections=(selection,)),
+        TurnContextMessage(
             content="<active_selections>\nSelected theorem text\n</active_selections>",
         ),
     )
@@ -783,8 +752,8 @@ def test_active_selections_context_renders_multiple_documents_in_append_order() 
 
 
 def test_generated_context_omits_reading_position_when_not_changed() -> None:
-    drafts = build_generated_context_drafts(
-        GeneratedContextBuildInputs(
+    drafts = build_turn_context_messages(
+        TurnContextBuildInputs(
             selections=[],
             current_pdf=CurrentPdfContext(
                 name="Active Paper.pdf",
@@ -1011,7 +980,7 @@ def test_project_document_manifest_uses_current_status_without_hash() -> None:
 
 
 def test_mentioned_rendering_uses_enclosing_document_and_all_children() -> None:
-    snapshot = MentionedStatementsContextSnapshot(
+    snapshot = MentionedStatementsContext(
         document_id='doc-1&"',
         document_title="Historical & Paper.pdf",
         mentioned_statements=(
@@ -1051,68 +1020,9 @@ def test_mentioned_rendering_uses_enclosing_document_and_all_children() -> None:
     assert "used_by: Proposition 4" in rendered
 
 
-def test_metadata_only_context_does_not_reconstruct_before_human_message() -> None:
-    thread_id = uuid4()
-    human_message_id = uuid4()
-    context_message = ChatMessage(
-        id=uuid4(),
-        thread_id=thread_id,
-        role=ChatMessageRole.context,
-        content="<active_selections>\nText\n</active_selections>",
-        metadata_json={
-            "generated_context": True,
-            "context_event": "active_selections",
-            "human_message_id": str(human_message_id),
-        },
-    )
-    human_message = ChatMessage(
-        id=human_message_id,
-        thread_id=thread_id,
-        role=ChatMessageRole.human,
-        content="Typed text",
-        turn_context_json=_turn_context_snapshot(""),
-    )
-    ai_message = ChatMessage(
-        id=uuid4(),
-        thread_id=thread_id,
-        role=ChatMessageRole.ai,
-        content="Answer",
-    )
-
-    messages = persisted_chat_messages_to_langchain_messages(
-        [human_message, ai_message, context_message]
-    )
-
-    assert [type(message) for message in messages] == [HumanMessage, AIMessage]
-    assert messages[0].content == "Typed text"
-
-
 def test_projected_generated_context_reconstructs_before_human_message() -> None:
     thread_id = uuid4()
     human_message_id = uuid4()
-    context_message = ChatMessage(
-        id=uuid4(),
-        thread_id=thread_id,
-        role=ChatMessageRole.context,
-        content="<active_selections>\nText\n</active_selections>",
-        metadata_json={
-            "selections": [
-                {
-                    "document_id": str(uuid4()),
-                    "pages": [
-                        {
-                            "page_index": 0,
-                            "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
-                        }
-                    ],
-                    "text": "Text",
-                }
-            ]
-        },
-        is_generated_context=True,
-        context_event="active_selections",
-        context_human_message_id=human_message_id,
-    )
     human_message = ChatMessage(
         id=human_message_id,
         thread_id=thread_id,
@@ -1123,9 +1033,7 @@ def test_projected_generated_context_reconstructs_before_human_message() -> None
         ),
     )
 
-    messages = persisted_chat_messages_to_langchain_messages(
-        [human_message, context_message]
-    )
+    messages = persisted_chat_messages_to_langchain_messages([human_message])
 
     assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
     assert messages[0].content == "<active_selections>\nText\n</active_selections>"
@@ -1139,31 +1047,6 @@ def test_mentioned_statement_replay_preserves_exact_historical_content() -> None
         '<mentioned_statements document_id="doc-1" '
         'document_title="Historical.pdf">frozen</mentioned_statements>'
     )
-    context_message = ChatMessage(
-        id=uuid4(),
-        thread_id=thread_id,
-        role=ChatMessageRole.context,
-        content=stored_content,
-        metadata_json={
-            "document_id": "doc-1",
-            "document_title": "Historical.pdf",
-            "mentioned_statements": [
-                {
-                    "statement_index": 1,
-                    "name": "Historical Theorem 1",
-                    "reference_names": [],
-                    "used_by_names": [],
-                    "markdown_start_line": 4,
-                    "markdown_end_line": 6,
-                    "proof_markdown_start_line": None,
-                    "proof_markdown_end_line": None,
-                }
-            ],
-        },
-        is_generated_context=True,
-        context_event="mentioned_statements",
-        context_human_message_id=human_message_id,
-    )
     human_message = ChatMessage(
         id=human_message_id,
         thread_id=thread_id,
@@ -1172,9 +1055,7 @@ def test_mentioned_statement_replay_preserves_exact_historical_content() -> None
         turn_context_json=_turn_context_snapshot(stored_content),
     )
 
-    messages = persisted_chat_messages_to_langchain_messages(
-        [human_message, context_message]
-    )
+    messages = persisted_chat_messages_to_langchain_messages([human_message])
 
     assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
     assert messages[0].content == stored_content
@@ -1184,45 +1065,6 @@ def test_mentioned_statement_replay_preserves_exact_historical_content() -> None
 def test_projected_generated_context_reconstructs_as_one_system_message() -> None:
     thread_id = uuid4()
     human_message_id = uuid4()
-    reading_position = ChatMessage(
-        id=uuid4(),
-        thread_id=thread_id,
-        role=ChatMessageRole.context,
-        content="<reading_position>\nPage 2\n</reading_position>",
-        metadata_json={
-            "current_pdf": {
-                "name": "paper.pdf",
-                "document_id": "doc-1",
-                "page": None,
-            }
-        },
-        is_generated_context=True,
-        context_event="reading_position",
-        context_human_message_id=human_message_id,
-    )
-    active_selections = ChatMessage(
-        id=uuid4(),
-        thread_id=thread_id,
-        role=ChatMessageRole.context,
-        content="<active_selections>\nText\n</active_selections>",
-        metadata_json={
-            "selections": [
-                {
-                    "document_id": str(uuid4()),
-                    "pages": [
-                        {
-                            "page_index": 0,
-                            "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
-                        }
-                    ],
-                    "text": "Text",
-                }
-            ]
-        },
-        is_generated_context=True,
-        context_event="active_selections",
-        context_human_message_id=human_message_id,
-    )
     human_message = ChatMessage(
         id=human_message_id,
         thread_id=thread_id,
@@ -1241,9 +1083,7 @@ def test_projected_generated_context_reconstructs_as_one_system_message() -> Non
         ),
     )
 
-    messages = persisted_chat_messages_to_langchain_messages(
-        [human_message, active_selections, reading_position]
-    )
+    messages = persisted_chat_messages_to_langchain_messages([human_message])
 
     assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
     assert messages[0].content == "\n\n".join(

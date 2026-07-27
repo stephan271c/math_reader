@@ -6,10 +6,8 @@ from langchain_core.messages import SystemMessage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.context.generated_snapshots import (
-    MentionedStatementsContextSnapshot,
-    hydrate_generated_context_snapshot,
-)
+from app.chat.context.mentioned_statements_context import MentionedStatementsContext
+from app.chat.context.turn_context_snapshot import mentioned_statements_from_metadata
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.runs.service import ChatRunService
@@ -97,22 +95,30 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
     assert "Proof body should not be injected" not in context_message.content
 
     async with session_factory() as session:
-        row = await session.scalar(
-            select(ChatMessage)
-            .where(ChatMessage.thread_id == thread_id)
-            .where(ChatMessage.role == ChatMessageRole.context)
-            .where(ChatMessage.is_generated_context.is_(True))
-            .where(ChatMessage.context_human_message_id == human_message_id)
-            .where(ChatMessage.context_event == "mentioned_statements")
+        turn_context = await session.scalar(
+            select(ChatMessage.turn_context_json).where(
+                ChatMessage.id == human_message_id
+            )
+        )
+        stored_messages = list(
+            (
+                await session.scalars(
+                    select(ChatMessage).where(ChatMessage.thread_id == thread_id)
+                )
+            ).all()
         )
 
-    assert row is not None
-    snapshot = hydrate_generated_context_snapshot(
-        "mentioned_statements",
-        row.metadata_json,
-    )
-    assert isinstance(snapshot, MentionedStatementsContextSnapshot)
-    assert snapshot.to_metadata() == {
+    assert [message.role for message in stored_messages] == [ChatMessageRole.human]
+    snapshot = mentioned_statements_from_metadata(turn_context)
+    assert isinstance(snapshot, MentionedStatementsContext)
+    snapshot_metadata = {
+        "document_id": snapshot.document_id,
+        "document_title": snapshot.document_title,
+        "mentioned_statements": [
+            statement.to_metadata() for statement in snapshot.mentioned_statements
+        ],
+    }
+    assert snapshot_metadata == {
         "document_id": str(document_id),
         "document_title": "OCR document",
         "mentioned_statements": [
@@ -140,7 +146,7 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
     }
     assert all(
         "document_id" not in statement and "document_title" not in statement
-        for statement in snapshot.to_metadata()["mentioned_statements"]
+        for statement in snapshot_metadata["mentioned_statements"]
     )
 
 

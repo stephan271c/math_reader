@@ -4,10 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from uuid import UUID
-
-from app.chat.context.generated_snapshots import ProjectDocumentsContextSnapshot
-from app.chat.context.generated_context_event_types import ContextEvent
 from app.chat.context.model_document_status import (
     ModelDocumentStatus,
     model_document_status,
@@ -37,19 +33,6 @@ class ProjectDocumentSnapshotLedgerInvalidError(RuntimeError):
 class ProjectDocumentContextDiff:
     added: tuple[ProjectDocumentContextEvent, ...] = ()
     changed: tuple[ProjectDocumentContextEvent, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class ProjectDocumentContextRecord:
-    """Narrow Edit projection for one persisted project-document context row."""
-
-    message_id: UUID
-    human_message_id: UUID
-    snapshot: ProjectDocumentsContextSnapshot
-
-    @property
-    def event(self) -> ContextEvent:
-        return self.snapshot.event
 
 
 def project_document_snapshot_ledger_from_metadata(
@@ -95,26 +78,6 @@ def project_document_snapshot_ledger_to_metadata(
         "schema_version": PROJECT_DOCUMENT_SNAPSHOT_LEDGER_SCHEMA_VERSION,
         "snapshots": [snapshot.to_metadata() for snapshot in snapshots],
     }
-
-
-def update_project_document_snapshot_ledger(
-    known_snapshots: Sequence[ProjectDocumentSnapshot],
-    generated_context_drafts: Sequence[object],
-) -> tuple[ProjectDocumentSnapshot, ...]:
-    """Apply replacement project-document rows to an existing bounded ledger."""
-
-    snapshots_by_id = {snapshot.id: snapshot for snapshot in known_snapshots}
-    ordered_ids = [snapshot.id for snapshot in known_snapshots]
-    for draft in generated_context_drafts:
-        snapshot = getattr(draft, "snapshot", None)
-        if not isinstance(snapshot, ProjectDocumentsContextSnapshot):
-            continue
-        for event in snapshot.project_document_events:
-            document_id = event.snapshot.id
-            if document_id not in snapshots_by_id:
-                ordered_ids.append(document_id)
-            snapshots_by_id[document_id] = event.snapshot
-    return tuple(snapshots_by_id[document_id] for document_id in ordered_ids)
 
 
 def project_documents_context_from_snapshots(
@@ -196,25 +159,6 @@ def project_document_context_diff(
             )
         )
     return ProjectDocumentContextDiff(added=tuple(added), changed=tuple(changed))
-
-
-def project_documents_from_turn(
-    generated_context_records: Sequence[ProjectDocumentContextRecord],
-    human_message_id: UUID,
-    *,
-    event: ContextEvent,
-) -> tuple[ProjectDocumentContextEvent, ...]:
-    events: list[ProjectDocumentContextEvent] = []
-    for record in generated_context_records:
-        if record.human_message_id != human_message_id:
-            continue
-        snapshot = record.snapshot
-        if (
-            isinstance(snapshot, ProjectDocumentsContextSnapshot)
-            and snapshot.event == event
-        ):
-            events.extend(snapshot.project_document_events)
-    return tuple(events)
 
 
 def _ordered_documents(

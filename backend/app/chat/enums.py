@@ -4,8 +4,7 @@ from enum import StrEnum
 
 
 class ChatMessageRole(StrEnum):
-    """Message roles that distinguish visible history from context sidecars."""
+    """Visible conversation message roles."""
 
-    context = "context"
     human = "human"
     ai = "ai"

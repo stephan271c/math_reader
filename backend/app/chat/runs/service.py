@@ -301,12 +301,6 @@ class ChatRunService:
             human_message=human_message,
             selections=selections,
         )
-        await self.repository.create_context_messages_for_human(
-            thread_id=thread_id,
-            human_message_id=human_message_id,
-            turn_id=turn_id,
-            generated_context_drafts=resolved_context.generated_context_drafts,
-        )
         return PreparedChatRun(
             thread_id=thread_id,
             human_message_id=human_message_id,
@@ -506,7 +500,6 @@ class ChatRunService:
                     resolved_selections=resolved_selections,
                     turn_context=replay.resolved_context.turn_context,
                 ),
-                generated_context_drafts=replay.resolved_context.generated_context_drafts,
             ),
         )
         return prepared

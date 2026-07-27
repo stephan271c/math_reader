@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.chat.context.generated_snapshots import MentionedStatementsContextSnapshot
+from app.chat.context.mentioned_statements_context import MentionedStatementsContext
 from app.chat.runs.current_pdf import ResolvedCurrentPdf
 from app.statement_index.mentions import resolve_mentioned_statement_context
 
@@ -14,7 +14,7 @@ async def mentioned_statements_for_current_pdf(
     session: AsyncSession,
     current_pdf: ResolvedCurrentPdf,
     human_content: str,
-) -> MentionedStatementsContextSnapshot | None:
+) -> MentionedStatementsContext | None:
     """Resolve mentions only when the current PDF maps to a project document."""
 
     document = current_pdf.document
@@ -28,7 +28,7 @@ async def mentioned_statements_for_current_pdf(
     )
     if not statements:
         return None
-    return MentionedStatementsContextSnapshot(
+    return MentionedStatementsContext(
         document_id=document.id,
         document_title=document.title,
         mentioned_statements=statements,

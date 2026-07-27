@@ -1,15 +1,11 @@
-"""Persisted chat thread and message rows.
-
-Visible conversation history and generated context sidecars share the message
-table so turn ordering, deletion, and thread ownership stay in one boundary.
-"""
+"""Persisted chat thread and visible message rows."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import Boolean, Enum, ForeignKey, Index, String, UniqueConstraint, Uuid
+from sqlalchemy import Enum, ForeignKey, Index, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -80,19 +76,13 @@ class ChatThreadCreationRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 
 class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """Persisted chat row for a visible message or generated context sidecar."""
+    """Persisted visible human or assistant message."""
 
     __tablename__ = "chat_messages"
     __table_args__ = (
         Index("ix_chat_messages_thread_id", "thread_id"),
         Index("ix_chat_messages_thread_created_at", "thread_id", "created_at"),
         Index("ix_chat_messages_turn_id", "turn_id"),
-        Index(
-            "ix_chat_messages_context_human",
-            "thread_id",
-            "context_human_message_id",
-        ),
-        Index("ix_chat_messages_context_event", "thread_id", "context_event"),
     )
 
     thread_id: Mapped[UUID] = mapped_column(
@@ -115,21 +105,7 @@ class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=True,
         deferred=True,
     )
-    # turn_id groups the human prompt, generated context, and assistant answer
-    # that belong to one replayable chat turn.
+    # turn_id groups the human prompt and assistant answer in one replayable turn.
     turn_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
-    is_generated_context: Mapped[bool] = mapped_column(
-        Boolean,
-        default=False,
-        nullable=False,
-    )
-    context_event: Mapped[str | None] = mapped_column(
-        NulStrippingString(64),
-        nullable=True,
-    )
-    context_human_message_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("chat_messages.id", ondelete="CASCADE"),
-        nullable=True,
-    )
 
     thread: Mapped["ChatThread"] = relationship(back_populates="messages")

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.runs.turn_context as turn_context_module
 from app.chat.context.types import PdfChatContextBaseline
+from app.chat.context.turn_context_snapshot import TurnContextMessage
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.exceptions import (
@@ -36,7 +37,6 @@ from tests.app.chat_request_helpers import (
 )
 from tests.app.chat_run_service_helpers import _FakeCheckpointHistory
 from tests.app.factories import AppTestFactory
-from tests.app.chat.generated_context_helpers import generated_context_draft
 
 
 @dataclass(frozen=True)
@@ -240,19 +240,8 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
         {key: value for key, value in selection.items() if key != "document_title"}
         for selection in (frozen_selection, second_frozen_selection)
     ]
-    frozen_statement = {
-        "statement_index": 4,
-        "name": "Frozen Theorem 4",
-        "reference_names": ["Lemma 3"],
-        "used_by_names": ["Corollary 5"],
-        "markdown_start_line": 11,
-        "markdown_end_line": 13,
-        "proof_markdown_start_line": 15,
-        "proof_markdown_end_line": 18,
-    }
     frozen_drafts = (
-        generated_context_draft(
-            event="mentioned_statements",
+        TurnContextMessage(
             content=(
                 f'<mentioned_statements document_id="{original_document_id_string}" '
                 'document_title="original.pdf">\n'
@@ -264,14 +253,8 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
                 "  used_by: Corollary 5\n"
                 "</mentioned_statements>"
             ),
-            metadata_json={
-                "document_id": original_document_id_string,
-                "document_title": "original.pdf",
-                "mentioned_statements": [frozen_statement],
-            },
         ),
-        generated_context_draft(
-            event="active_selections",
+        TurnContextMessage(
             content=(
                 '<active_selections count="2">\n'
                 '  <selection index="0">\n'
@@ -290,7 +273,6 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
                 "  </selection>\n"
                 "</active_selections>"
             ),
-            metadata_json={"selections": [frozen_selection, second_frozen_selection]},
         ),
     )
 
@@ -306,7 +288,7 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
     with monkeypatch.context() as admission_patch:
         admission_patch.setattr(
             turn_context_module,
-            "build_generated_context_drafts",
+            "build_turn_context_messages",
             lambda _inputs: frozen_drafts,
         )
         admitted = await _admit_turn(
@@ -341,13 +323,6 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
 
     async with session_factory() as session:
         repository = ChatRepository(session)
-        persisted_drafts = (
-            await repository.list_frozen_generated_context_for_human_turn(
-                thread_id=thread_id,
-                human_message_id=admitted.prepared.human_message_id,
-                turn_id=admitted.prepared.turn_id,
-            )
-        )
         admitted_human = await repository.get_message(
             thread_id,
             admitted.prepared.human_message_id,
@@ -394,9 +369,6 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
         for anchor in admitted_anchors
     ]
 
-    assert [(draft.event, draft.content) for draft in persisted_drafts] == [
-        (draft.event, draft.content) for draft in frozen_drafts
-    ]
     assert admitted_metadata == {
         "message_schema_version": 1,
         "selections": [frozen_selection, second_frozen_selection],
@@ -436,22 +408,6 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
             page_by_document_id={later_document_id: 7},
         )
         await session.commit()
-
-    async def fail_legacy_sidecar_query(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("regeneration must not read legacy context sidecars")
-
-    for method_name in (
-        "list_project_document_context_for_human_turn",
-        "list_frozen_generated_context_for_human_turn",
-        "get_latest_reading_position_context_through_human",
-        "get_latest_reading_position_context_before_human",
-        "get_latest_reading_position_context",
-    ):
-        monkeypatch.setattr(
-            ChatRepository,
-            method_name,
-            fail_legacy_sidecar_query,
-        )
 
     async with session_factory() as session:
         regenerated = await ChatRunService(

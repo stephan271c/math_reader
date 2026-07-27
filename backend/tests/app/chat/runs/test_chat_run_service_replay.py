@@ -3,7 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -120,25 +120,6 @@ async def test_prepare_edit_replays_historical_project_document_event_facts(
                 }
             ],
         }
-        session.add(
-            ChatMessage(
-                thread_id=thread_id,
-                role=ChatMessageRole.context,
-                content="stored project content is not replay rendering",
-                metadata_json={
-                    "project_document_events": [
-                        {
-                            "snapshot": historical_snapshot.to_metadata(),
-                            "model_status": "fully_indexed",
-                        }
-                    ]
-                },
-                turn_id=human.turn_id,
-                is_generated_context=True,
-                context_event="project_document_added",
-                context_human_message_id=human_id,
-            )
-        )
         await session.commit()
 
     async with session_factory() as session:
@@ -155,9 +136,6 @@ async def test_prepare_edit_replays_historical_project_document_event_facts(
     assert 'title="Historical title.pdf"' in context_message.content
     assert 'status="fully_indexed"' in context_message.content
     assert page_context["document_id"] in context_message.content
-    assert (
-        "stored project content is not replay rendering" not in context_message.content
-    )
 
 
 async def test_prepare_edit_uses_targeted_queries_and_rebuilds_context(
@@ -173,9 +151,6 @@ async def test_prepare_edit_uses_targeted_queries_and_rebuilds_context(
     ) = await _seed_thread_with_replay_reading_position(
         session_factory,
         app_factory,
-        failed_attempt_reading_position_metadata={
-            "current_pdf": "bad",
-        },
     )
     monkeypatch.setattr(ChatRepository, "list_messages", _fail_list_messages)
 
@@ -214,9 +189,6 @@ async def test_prepare_edit_does_not_hydrate_persisted_reading_position(
     ) = await _seed_thread_with_replay_reading_position(
         session_factory,
         app_factory,
-        reading_position_metadata={
-            "current_pdf": "bad",
-        },
     )
 
     async with session_factory() as session:
@@ -234,9 +206,9 @@ async def test_prepare_edit_does_not_hydrate_persisted_reading_position(
     }
     assert isinstance(prepared.replacement_plan, EditReplacementPlan)
     assert prepared.replacement_plan.delete_message_ids == (assistant_id,)
-    assert all(
-        draft.event != "reading_position"
-        for draft in prepared.replacement_plan.generated_context_drafts
+    assert (
+        "<reading_position>"
+        not in prepared.replacement_plan.human_message_update.turn_context.frozen_model_context
     )
 
 
@@ -519,9 +491,6 @@ async def test_prepare_edit_selection_contract(
 async def _seed_thread_with_replay_reading_position(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
-    *,
-    reading_position_metadata: dict[str, Any] | None = None,
-    failed_attempt_reading_position_metadata: dict[str, Any] | None = None,
 ) -> tuple[UUID, UUID, UUID, dict[str, Any]]:
     project_id, document_id = await app_factory.create_project_with_document(
         title="Scoped document"
@@ -541,7 +510,6 @@ async def _seed_thread_with_replay_reading_position(
         human_message = await session.get(ChatMessage, human_id)
         assert human_message is not None
         assert human_message.turn_id is not None
-        source_turn_id = UUID(str(human_message.turn_id))
         repository = ChatRepository(session)
         repository.set_thread_context_baseline(
             thread,
@@ -555,42 +523,26 @@ async def _seed_thread_with_replay_reading_position(
             thread,
             snapshots=(),
         )
-        context_messages = [
-            ChatMessage(
-                thread_id=thread_id,
-                role=ChatMessageRole.context,
-                content="<reading_position>Current visible page: 3</reading_position>",
-                metadata_json=reading_position_metadata
-                or {
-                    "current_pdf": {
-                        "name": "Scoped document",
-                        "document_id": page_context["document_id"],
-                        "page": {
-                            "page_index": page_context["page_index"],
-                            "markdown_window": None,
-                        },
-                    }
-                },
-                turn_id=source_turn_id,
-                is_generated_context=True,
-                context_event="reading_position",
-                context_human_message_id=human_id,
-            )
-        ]
-        if failed_attempt_reading_position_metadata is not None:
-            context_messages.append(
-                ChatMessage(
-                    thread_id=thread_id,
-                    role=ChatMessageRole.context,
-                    content="failed-attempt reading position",
-                    metadata_json=failed_attempt_reading_position_metadata,
-                    turn_id=uuid4(),
-                    is_generated_context=True,
-                    context_event="reading_position",
-                    context_human_message_id=human_id,
-                )
-            )
-        session.add_all(context_messages)
+        stored_turn_context = await session.scalar(
+            select(ChatMessage.turn_context_json).where(ChatMessage.id == human_id)
+        )
+        assert isinstance(stored_turn_context, dict)
+        reading_position = {
+            "name": "Scoped document",
+            "document_id": page_context["document_id"],
+            "page": {
+                "page_index": page_context["page_index"],
+                "markdown_window": None,
+            },
+        }
+        human_message.turn_context_json = {
+            **stored_turn_context,
+            "frozen_model_context": (
+                "<reading_position>Current visible page: 3</reading_position>"
+            ),
+            "emitted_reading_position": reading_position,
+            "last_announced_reading_position": reading_position,
+        }
         await session.commit()
     return thread_id, human_id, assistant_id, page_context
 
@@ -657,10 +609,9 @@ def _assert_replay_rebuilt_reading_position(
     }
     assert prepared.replacement_plan is not None
     _assert_replacement_deletes(prepared, assistant_id)
-    assert len(prepared.replacement_plan.generated_context_drafts) == 1
     assert (
-        prepared.replacement_plan.generated_context_drafts[0].event
-        == "reading_position"
+        "<reading_position>"
+        in prepared.replacement_plan.human_message_update.turn_context.frozen_model_context
     )
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
     assert "Current visible page: 3" in prepared.agent_input["messages"][0].content
@@ -715,11 +666,9 @@ def _assert_selection_contract(
         selection.to_metadata()
         for selection in prepared.replacement_plan.human_message_update.resolved_selections.selections
     ] == scenario.expected_context_selections
-    assert (
-        tuple(
-            draft.event for draft in prepared.replacement_plan.generated_context_drafts
-        )
-        == scenario.expected_generated_context_events
+    frozen = prepared.replacement_plan.human_message_update.turn_context.frozen_model_context
+    assert ("<active_selections" in frozen) is bool(
+        scenario.expected_generated_context_events
     )
     assert len(prepared.agent_input["messages"]) == len(
         scenario.expected_agent_message_types

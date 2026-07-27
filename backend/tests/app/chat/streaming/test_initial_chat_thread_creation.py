@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.enums import ChatMessageRole
-from app.chat.models import ChatThread, ChatThreadCreationRequest
+from app.chat.models import ChatMessage, ChatThread, ChatThreadCreationRequest
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
 from app.chat.streaming.persistence import persist_assistant_message
@@ -372,8 +372,10 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
     assert thread is not None
     assert thread.metadata_json is not None
     assert thread.metadata_json["context_baseline"]["schemaVersion"] == 3
-    assert any(message.context_event == "active_selections" for message in all_messages)
-    assert sum(message.role == ChatMessageRole.human for message in all_messages) == 1
+    assert [message.role for message in all_messages] == [
+        ChatMessageRole.human,
+        ChatMessageRole.ai,
+    ]
 
     async with session_factory() as session:
         anchor = await session.scalar(
@@ -495,16 +497,16 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
 
     async with session_factory() as session:
         stored_messages = await ChatRepository(session).list_messages(thread_id)
+        turn_context = await session.scalar(
+            select(ChatMessage.turn_context_json).where(ChatMessage.id == message_id)
+        )
 
-    selection_context = [
-        message
-        for message in stored_messages
-        if message.context_event == "active_selections"
+    assert [message.role for message in stored_messages] == [
+        ChatMessageRole.human,
+        ChatMessageRole.ai,
     ]
-    assert len(selection_context) == 1
-    context_message = selection_context[0]
-    assert context_message.context_human_message_id == message_id
-    assert context_message.metadata_json is None
+    assert isinstance(turn_context, dict)
+    assert '<active_selections count="2">' in turn_context["frozen_model_context"]
     human_message = next(
         message for message in stored_messages if message.role is ChatMessageRole.human
     )
@@ -522,8 +524,9 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
         selection_a["text"],
         selection_b["text"],
     ]
-    assert context_message.content.index("Alpha document context") < (
-        context_message.content.index("Beta document context")
+    frozen_model_context = turn_context["frozen_model_context"]
+    assert frozen_model_context.index("Alpha document context") < (
+        frozen_model_context.index("Beta document context")
     )
 
 

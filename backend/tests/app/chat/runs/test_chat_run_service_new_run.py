@@ -16,6 +16,9 @@ import app.chat.repository as chat_repository_module
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.agent.runtime_config import PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
 from app.chat.context.selection_types import ChatSelectionSnapshot
+from app.chat.context.turn_context_snapshot import (
+    project_documents_from_turn_context_metadata,
+)
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
     ChatSelectionContextInvalidError,
@@ -637,20 +640,11 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     async def fail_fresh_anchor_lookup(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("new-message anchors must use insert semantics")
 
-    async def fail_fresh_context_delete(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("new-message context must use insert semantics")
-
     monkeypatch.setattr(
         DocumentChatAnchorRepository,
         "list_submitted_selection_anchors_for_message",
         fail_fresh_anchor_lookup,
     )
-    monkeypatch.setattr(
-        ChatRepository,
-        "replace_context_messages_for_human",
-        fail_fresh_context_delete,
-    )
-
     statements: list[str] = []
     flushes: list[None] = []
     preparation_events: list[str] = []
@@ -793,33 +787,14 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert baseline["projectDocumentSnapshots"][0]["title"] == "Scoped document"
     assert baseline["projectDocumentSnapshots"][0]["status"] == "uploaded"
     assert "has_ocr" not in baseline["projectDocumentSnapshots"][0]
-    assert [(message.role, message.content) for message in messages] == [
-        (
-            ChatMessageRole.context,
-            f'<active_selections count="1">\n  <selection index="0">\n'
-            f"    Document id: {document_id}\n"
-            "    Document title: Scoped document\n"
-            "    Pages: 1\n"
-            "    Text:\n"
-            "      selected text\n"
-            "  </selection>\n"
-            "</active_selections>",
-        ),
-        (ChatMessageRole.human, "Explain the proof"),
+    assert [(message.id, message.role, message.content) for message in messages] == [
+        (message_id, ChatMessageRole.human, "Explain the proof")
     ]
-    assert [(message.id, message.role) for message in messages] == [
-        (messages[0].id, ChatMessageRole.context),
-        (message_id, ChatMessageRole.human),
-    ]
-    assert messages[0].metadata_json is None
-    assert messages[0].is_generated_context is True
-    assert messages[0].context_event == "active_selections"
-    assert UUID(str(messages[0].context_human_message_id)) == message_id
-    assert messages[1].metadata_json == {
+    assert messages[0].metadata_json == {
         "message_schema_version": 1,
         "selections": [enriched_selection],
     }
-    assert messages[1].turn_id == prepared.turn_id
+    assert messages[0].turn_id == prepared.turn_id
     assert submitted_anchor is not None
     assert submitted_anchor.document_id == document_id
     assert submitted_anchor.selection_index == 0
@@ -1027,21 +1002,17 @@ async def test_prepare_new_run_preserves_full_cross_document_and_repeated_order(
             ).all()
         )
 
-    context_messages = [
-        message for message in messages if message.role == ChatMessageRole.context
-    ]
     human_messages = [
         message for message in messages if message.role == ChatMessageRole.human
     ]
-    assert [message.context_event for message in context_messages] == [
-        "active_selections"
-    ]
-    assert context_messages[0].metadata_json is None
+    assert messages == human_messages
     assert human_messages[0].metadata_json is not None
     persisted_selections = human_messages[0].metadata_json["selections"]
     assert [item["text"] for item in persisted_selections] == expected_texts
     assert turn_context_json is not None
-    assert turn_context_json["frozen_model_context"] == context_messages[0].content
+    assert '<active_selections count="32">' in turn_context_json[
+        "frozen_model_context"
+    ]
     assert [item["text"] for item in turn_context_json["selections"]] == expected_texts
     assert [item["document_title"] for item in persisted_selections] == [
         "Document B" if document_id == document_b_id else "Document A"
@@ -1136,14 +1107,13 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
         "message_schema_version": 1,
         "selections": [admitted_selection],
     }
-    active_context = next(
-        message
-        for message in messages
-        if message.context_human_message_id == prepared.human_message_id
-        and message.context_event == "active_selections"
-    )
-    assert active_context.metadata_json is None
-    assert "Document title: Later Document" in active_context.content
+    assert messages[-1] is human
+    assert [message.role for message in messages] == [
+        ChatMessageRole.human,
+        ChatMessageRole.ai,
+        ChatMessageRole.human,
+    ]
+    assert "Document title: Later Document" in prepared.agent_input["messages"][0].content
     assert [(anchor.document_id, anchor.selected_text) for anchor in anchors] == [
         (later_document_id, "later selected text")
     ]
@@ -1187,20 +1157,9 @@ async def test_new_turn_document_diff_uses_bounded_ledger_with_long_history(
                 ChatMessage(
                     id=uuid4(),
                     thread_id=thread_id,
-                    role=ChatMessageRole.context,
+                    role=ChatMessageRole.ai,
                     content=f"historical document change {index}",
-                    metadata_json={
-                        "project_document_events": [
-                            {
-                                "snapshot": dict(snapshot_metadata),
-                                "model_status": "no_ocr_markdown",
-                            }
-                        ]
-                    },
                     turn_id=initial.turn_id,
-                    is_generated_context=True,
-                    context_event="project_document_changed",
-                    context_human_message_id=initial.human_message_id,
                 )
                 for index in range(100)
             ]
@@ -1221,12 +1180,14 @@ async def test_new_turn_document_diff_uses_bounded_ledger_with_long_history(
         await session.commit()
 
     async with session_factory() as session:
-        records = await ChatRepository(
-            session
-        ).list_project_document_context_for_human_turn(
-            thread_id=thread_id,
-            human_message_id=prepared.human_message_id,
-            turn_id=prepared.turn_id,
+        turn_context = await session.scalar(
+            select(ChatMessage.turn_context_json).where(
+                ChatMessage.id == prepared.human_message_id
+            )
+        )
+        records = project_documents_from_turn_context_metadata(
+            turn_context,
+            changed=True,
         )
         historical_count = await session.scalar(
             select(func.count())
@@ -1235,10 +1196,7 @@ async def test_new_turn_document_diff_uses_bounded_ledger_with_long_history(
         )
         thread = await ChatRepository(session).get_thread_basic(thread_id)
 
-    assert [record.event for record in records] == ["project_document_changed"]
-    assert records[0].snapshot.project_document_events[0].snapshot.title == (
-        "Renamed.pdf"
-    )
+    assert [record.snapshot.title for record in records] == ["Renamed.pdf"]
     assert historical_count == 100
     assert thread is not None and isinstance(thread.metadata_json, dict)
     assert (
@@ -1414,8 +1372,7 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
     async with session_factory() as session:
         messages = await ChatRepository(session).list_messages(thread_id)
 
-    assert messages[0].metadata_json is None
-    assert messages[1].metadata_json == {
+    assert messages[0].metadata_json == {
         "message_schema_version": 1,
         "selections": [expected_selection, expected_second_selection],
     }

@@ -7,12 +7,7 @@ from dataclasses import dataclass
 from typing import Final, TypedDict
 
 from app.chat.context.current_pdf import CurrentPdfContext, CurrentPdfContextMetadata
-from app.chat.context.generated_snapshots import (
-    MentionedStatementsContextSnapshot,
-    ProjectDocumentsContextSnapshot,
-    ReadingPositionContextSnapshot,
-)
-from app.chat.context.generated_types import PersistableGeneratedContextMessageDraft
+from app.chat.context.mentioned_statements_context import MentionedStatementsContext
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
     ProjectDocumentContextEventMetadata,
@@ -22,6 +17,12 @@ from app.chat.context.selection_types import (
     ChatSelectionSnapshotMetadata,
     chat_selection_snapshots_to_metadata,
     hydrate_chat_selection_snapshots,
+)
+from app.chat.context.rendering import (
+    render_active_selections_context,
+    render_project_documents_added_context,
+    render_project_documents_changed_context,
+    render_reading_position_context,
 )
 from app.statement_index.types import (
     MentionedStatementSnapshot,
@@ -54,10 +55,20 @@ class TurnContextSnapshotDecodeError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
-class FrozenTurnContextMessage:
-    """One exact aggregate prompt block projected for model replay."""
+class TurnContextMessage:
+    """One model-visible block derived from admitted turn facts."""
 
     content: str
+
+
+@dataclass(frozen=True, slots=True)
+class TurnContextBuildInputs:
+    selections: Sequence[ChatSelectionSnapshot]
+    current_pdf: CurrentPdfContext
+    include_reading_position: bool = False
+    project_documents_added: Sequence[ProjectDocumentContextEvent] = ()
+    project_documents_changed: Sequence[ProjectDocumentContextEvent] = ()
+    mentioned_statements: MentionedStatementsContext | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,7 +79,7 @@ class TurnContextSnapshotV1:
     selections: tuple[ChatSelectionSnapshot, ...]
     project_documents_added: tuple[ProjectDocumentContextEvent, ...]
     project_documents_changed: tuple[ProjectDocumentContextEvent, ...]
-    mentioned_statements: MentionedStatementsContextSnapshot | None
+    mentioned_statements: MentionedStatementsContext | None
     emitted_reading_position: CurrentPdfContext | None
     last_announced_reading_position: CurrentPdfContext | None
 
@@ -146,37 +157,47 @@ class TurnContextSnapshotV1:
         )
 
 
-def snapshot_from_generated_context(
+def build_turn_context_messages(
+    inputs: TurnContextBuildInputs,
+) -> tuple[TurnContextMessage, ...]:
+    """Render admitted facts once in their stable model-context order."""
+
+    contents: list[str] = []
+    if inputs.project_documents_added:
+        contents.append(
+            render_project_documents_added_context(inputs.project_documents_added)
+        )
+    if inputs.project_documents_changed:
+        contents.append(
+            render_project_documents_changed_context(inputs.project_documents_changed)
+        )
+    if inputs.include_reading_position:
+        reading_position = render_reading_position_context(inputs.current_pdf)
+        if reading_position is None:
+            raise ValueError("included reading position must be renderable")
+        contents.append(reading_position)
+    if inputs.mentioned_statements is not None:
+        contents.append(inputs.mentioned_statements.render())
+    if inputs.selections:
+        contents.append(render_active_selections_context(inputs.selections))
+    return tuple(TurnContextMessage(content=content) for content in contents)
+
+
+def snapshot_from_turn_context(
     *,
-    selections: Sequence[ChatSelectionSnapshot],
-    generated_context_drafts: Sequence[PersistableGeneratedContextMessageDraft],
+    inputs: TurnContextBuildInputs,
+    messages: Sequence[TurnContextMessage],
     prior_last_announced_reading_position: CurrentPdfContext | None,
 ) -> TurnContextSnapshotV1:
-    """Build one aggregate from the same admitted facts used by sidecar writers."""
+    """Build the durable aggregate from the same inputs used for rendering."""
 
-    added: tuple[ProjectDocumentContextEvent, ...] = ()
-    changed: tuple[ProjectDocumentContextEvent, ...] = ()
-    mentioned: MentionedStatementsContextSnapshot | None = None
-    emitted: CurrentPdfContext | None = None
-    for draft in generated_context_drafts:
-        snapshot = getattr(draft, "snapshot", None)
-        if isinstance(snapshot, ProjectDocumentsContextSnapshot):
-            if snapshot.event == "project_document_added":
-                added = snapshot.project_document_events
-            else:
-                changed = snapshot.project_document_events
-        elif isinstance(snapshot, MentionedStatementsContextSnapshot):
-            mentioned = snapshot
-        elif isinstance(snapshot, ReadingPositionContextSnapshot):
-            emitted = snapshot.current_pdf
+    emitted = inputs.current_pdf if inputs.include_reading_position else None
     return TurnContextSnapshotV1(
-        frozen_model_context="\n\n".join(
-            draft.content for draft in generated_context_drafts
-        ),
-        selections=tuple(selections),
-        project_documents_added=added,
-        project_documents_changed=changed,
-        mentioned_statements=mentioned,
+        frozen_model_context="\n\n".join(message.content for message in messages),
+        selections=tuple(inputs.selections),
+        project_documents_added=tuple(inputs.project_documents_added),
+        project_documents_changed=tuple(inputs.project_documents_changed),
+        mentioned_statements=inputs.mentioned_statements,
         emitted_reading_position=emitted,
         last_announced_reading_position=(
             emitted if emitted is not None else prior_last_announced_reading_position
@@ -223,7 +244,7 @@ def project_documents_from_turn_context_metadata(
 
 def mentioned_statements_from_metadata(
     value: object,
-) -> MentionedStatementsContextSnapshot | None:
+) -> MentionedStatementsContext | None:
     mapping = _snapshot_mapping(value)
     raw = mapping.get("mentioned_statements")
     if raw is None:
@@ -245,7 +266,7 @@ def mentioned_statements_from_metadata(
             or not statements
         ):
             raise TypeError
-        return MentionedStatementsContextSnapshot(
+        return MentionedStatementsContext(
             document_id=document_id,
             document_title=document_title,
             mentioned_statements=tuple(

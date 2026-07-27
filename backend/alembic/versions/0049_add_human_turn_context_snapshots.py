@@ -13,23 +13,28 @@ from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
-from app.chat.context.events.registry import context_event_order, is_context_event
-from app.chat.context.generated_snapshots import (
-    MentionedStatementsContextSnapshot,
-    ProjectDocumentsContextSnapshot,
-    ReadingPositionContextSnapshot,
-    hydrate_generated_context_snapshot,
-)
+from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.mentioned_statements_context import MentionedStatementsContext
+from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.context.turn_context_snapshot import (
     TurnContextSnapshotV1,
 )
+from app.statement_index.types import MentionedStatementSnapshot
 
 
 revision = "0049_human_turn_context"
 down_revision = "0048_chat_thread_creation"
 branch_labels = None
 depends_on = None
+
+_EVENT_ORDER = {
+    "project_document_added": 0,
+    "project_document_changed": 1,
+    "reading_position": 2,
+    "mentioned_statements": 3,
+    "active_selections": 4,
+}
 
 
 def _json_type(dialect_name: str) -> sa.types.TypeEngine[Any]:
@@ -70,6 +75,47 @@ def _human_selections(metadata: object) -> tuple[Any, ...]:
         ChatSelectionSnapshot.model_validate(selection, extra="ignore")
         for selection in raw
     )
+
+
+def _decode_sidecar(event: str, metadata: object) -> object:
+    if not isinstance(metadata, dict):
+        raise TypeError("generated context metadata must be an object")
+    if event in {"project_document_added", "project_document_changed"}:
+        if set(metadata) != {"project_document_events"}:
+            raise TypeError("project document context has invalid keys")
+        raw_events = metadata["project_document_events"]
+        if not isinstance(raw_events, list) or not raw_events:
+            raise TypeError("project document context must be non-empty")
+        return tuple(
+            ProjectDocumentContextEvent.from_metadata(raw_event)
+            for raw_event in raw_events
+        )
+    if event == "mentioned_statements":
+        if set(metadata) != {
+            "document_id",
+            "document_title",
+            "mentioned_statements",
+        }:
+            raise TypeError("mentioned statement context has invalid keys")
+        raw_statements = metadata["mentioned_statements"]
+        if not isinstance(raw_statements, list) or not raw_statements:
+            raise TypeError("mentioned statement context must be non-empty")
+        return MentionedStatementsContext(
+            document_id=metadata["document_id"],
+            document_title=metadata["document_title"],
+            mentioned_statements=tuple(
+                MentionedStatementSnapshot.from_metadata(raw_statement)
+                for raw_statement in raw_statements
+            ),
+        )
+    if event == "reading_position":
+        if set(metadata) != {"current_pdf"}:
+            raise TypeError("reading position context has invalid keys")
+        return CurrentPdfContext.from_metadata(
+            metadata["current_pdf"],
+            context="generated reading-position event",
+        )
+    raise TypeError(f"unsupported sidecar event {event!r}")
 
 
 def upgrade() -> None:
@@ -117,7 +163,7 @@ def upgrade() -> None:
             anomalies.append(f"message={message_id} owner={owner_id} field=turn_id")
             continue
         event = row["context_event"]
-        if not is_context_event(event):
+        if event not in _EVENT_ORDER:
             anomalies.append(f"message={message_id} field=context_event")
             continue
         sidecars_by_human[owner_id].append(row)
@@ -138,9 +184,7 @@ def upgrade() -> None:
                 # metadata was intentionally nullable and is not an authority.
                 continue
             try:
-                decoded[event] = hydrate_generated_context_snapshot(
-                    event, row["metadata_json"]
-                )
+                decoded[event] = _decode_sidecar(event, row["metadata_json"])
             except (TypeError, ValueError) as exc:
                 anomalies.append(
                     f"message={row['id']} field=metadata_json error={type(exc).__name__}"
@@ -179,7 +223,7 @@ def upgrade() -> None:
             sidecars = sorted(
                 sidecars_by_human.get(human_id, []),
                 key=lambda row: (
-                    context_event_order(row["context_event"]),
+                    _EVENT_ORDER[row["context_event"]],
                     str(row["id"]),
                 ),
             )
@@ -188,23 +232,17 @@ def upgrade() -> None:
             changed = decoded.get("project_document_changed")
             mentioned = decoded.get("mentioned_statements")
             reading = decoded.get("reading_position")
-            if added is not None and not isinstance(
-                added, ProjectDocumentsContextSnapshot
-            ):
+            if added is not None and not isinstance(added, tuple):
                 raise RuntimeError(f"human={human_id} field=project_documents_added")
-            if changed is not None and not isinstance(
-                changed, ProjectDocumentsContextSnapshot
-            ):
+            if changed is not None and not isinstance(changed, tuple):
                 raise RuntimeError(f"human={human_id} field=project_documents_changed")
             if mentioned is not None and not isinstance(
-                mentioned, MentionedStatementsContextSnapshot
+                mentioned, MentionedStatementsContext
             ):
                 raise RuntimeError(f"human={human_id} field=mentioned_statements")
-            if reading is not None and not isinstance(
-                reading, ReadingPositionContextSnapshot
-            ):
+            if reading is not None and not isinstance(reading, CurrentPdfContext):
                 raise RuntimeError(f"human={human_id} field=emitted_reading_position")
-            emitted = None if reading is None else reading.current_pdf
+            emitted = reading
             if emitted is not None:
                 last_announced = emitted
             snapshot = dict(
@@ -214,10 +252,10 @@ def upgrade() -> None:
                     ),
                     selections=selections_by_human[human_id],
                     project_documents_added=(
-                        () if added is None else added.project_document_events
+                        () if added is None else added
                     ),
                     project_documents_changed=(
-                        () if changed is None else changed.project_document_events
+                        () if changed is None else changed
                     ),
                     mentioned_statements=mentioned,
                     emitted_reading_position=emitted,

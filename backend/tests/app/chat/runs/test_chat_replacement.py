@@ -9,11 +9,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.context.message_metadata_types import ChatMessageMetadata
+from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.selection_types import (
     ChatSelectionSnapshot,
     hydrate_chat_selection_snapshots,
 )
-from app.chat.context.turn_context_snapshot import snapshot_from_generated_context
+from app.chat.context.turn_context_snapshot import (
+    TurnContextBuildInputs,
+    TurnContextMessage,
+    snapshot_from_turn_context,
+)
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
@@ -40,7 +45,6 @@ from app.documents.schemas import DocumentChatAnchorCreate, DocumentChatAnchorPa
 from tests.app.factories import AppTestFactory
 from tests.app.chat_selection_helpers import admitted_chat_selection
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
-from tests.app.chat.generated_context_helpers import generated_context_draft
 
 
 def _selection(document_id: UUID, *, text: str) -> ChatSelectionSnapshot:
@@ -65,6 +69,23 @@ def _selection_metadata(selection: ChatSelectionSnapshot) -> ChatMessageMetadata
         "message_schema_version": 1,
         "selections": [selection.to_metadata()],
     }
+
+
+def _turn_context(
+    selections: Sequence[ChatSelectionSnapshot],
+    *,
+    content: str = "",
+):
+    inputs = TurnContextBuildInputs(
+        selections=selections,
+        current_pdf=CurrentPdfContext(),
+    )
+    messages = (TurnContextMessage(content=content),) if content else ()
+    return snapshot_from_turn_context(
+        inputs=inputs,
+        messages=messages,
+        prior_last_announced_reading_position=None,
+    )
 
 
 async def _create_anchored_human_message(
@@ -137,11 +158,7 @@ def _edit_replacement_plan(
         human_message_update=ChatMessageUpdatePlan(
             content="edited prompt",
             resolved_selections=resolved_selections,
-            turn_context=snapshot_from_generated_context(
-                selections=resolved_selections.selections,
-                generated_context_drafts=(),
-                prior_last_announced_reading_position=None,
-            ),
+            turn_context=_turn_context(resolved_selections.selections),
         ),
     )
 
@@ -166,13 +183,6 @@ def test_prepared_replacement_plan_retains_one_immutable_selection_owner() -> No
     expected_selections = tuple(selections)
     human_message_id = uuid4()
     turn_id = uuid4()
-    draft = generated_context_draft(
-        event="active_selections",
-        content="ordered plural context",
-        metadata_json={
-            "selections": [selection.to_metadata() for selection in selections]
-        },
-    )
     resolved_selections = ResolvedEditSelections(
         selections=expected_selections,
         selection_was_explicit=True,
@@ -184,13 +194,11 @@ def test_prepared_replacement_plan_retains_one_immutable_selection_owner() -> No
         human_message_update=ChatMessageUpdatePlan(
             content="edited",
             resolved_selections=resolved_selections,
-            turn_context=snapshot_from_generated_context(
-                selections=expected_selections,
-                generated_context_drafts=(draft,),
-                prior_last_announced_reading_position=None,
+            turn_context=_turn_context(
+                expected_selections,
+                content="ordered plural context",
             ),
         ),
-        generated_context_drafts=(draft,),
     )
 
     prepared = PreparedChatRun(
@@ -212,8 +220,10 @@ def test_prepared_replacement_plan_retains_one_immutable_selection_owner() -> No
     assert restored.human_message_update.resolved_selections.selections == (
         expected_selections
     )
-    assert restored.generated_context_drafts == (draft,)
-    assert restored.generated_context_drafts[0] is draft
+    assert (
+        restored.human_message_update.turn_context.frozen_model_context
+        == "ordered plural context"
+    )
     materialized_again = prepared.replacement_plan
     assert materialized_again is restored
 
@@ -395,11 +405,7 @@ def test_prepared_run_rejects_each_replacement_identity_mismatch(
                 selections=(),
                 selection_was_explicit=False,
             ),
-            turn_context=snapshot_from_generated_context(
-                selections=(),
-                generated_context_drafts=(),
-                prior_last_announced_reading_position=None,
-            ),
+            turn_context=_turn_context(()),
         ),
     )
 
@@ -787,14 +793,15 @@ async def test_edit_replacement_rolls_back_message_and_anchor_collection_togethe
         assert message.metadata_json == _selection_metadata(
             _selection(document_id, text="original selection")
         )
-        assert (
-            await session.scalar(
-                select(ChatMessage.turn_context_json).where(
-                    ChatMessage.id == human_message_id
-                )
+        restored_turn_context = await session.scalar(
+            select(ChatMessage.turn_context_json).where(
+                ChatMessage.id == human_message_id
             )
-            is None
         )
+        assert isinstance(restored_turn_context, dict)
+        assert [
+            selection["text"] for selection in restored_turn_context["selections"]
+        ] == ["original selection"]
         assert anchor is not None
         assert anchor.source == DocumentChatAnchorSource.submitted_selection
         assert anchor.selection_index == 0

@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from typing import TypeAlias
 from uuid import UUID
 
-from app.chat.context.generated_types import PersistableGeneratedContextMessageDraft
 from app.chat.context.turn_context_snapshot import TurnContextSnapshotV1
 from app.chat.runs.message_metadata import ResolvedEditSelections
 from app.chat.repository import ChatRepository
@@ -49,7 +48,6 @@ class EditReplacementPlan:
     turn_id: UUID
     delete_message_ids: tuple[UUID, ...]
     human_message_update: ChatMessageUpdatePlan
-    generated_context_drafts: tuple[PersistableGeneratedContextMessageDraft, ...] = ()
 
 
 RegenerationReplacementPlan: TypeAlias = (
@@ -93,19 +91,9 @@ async def apply_replacement_plan(
             else ()
         )
 
-        await repository.delete_context_messages_for_human(
-            thread_id=thread_id,
-            human_message_id=replacement_plan.human_message_id,
-        )
-        repository.stage_context_replacement_document_ledger(
+        repository.stage_turn_context_replacement_document_ledger(
             thread=thread,
-            generated_context_drafts=replacement_plan.generated_context_drafts,
-        )
-        repository.stage_context_messages_for_human(
-            thread_id=thread_id,
-            human_message_id=replacement_plan.human_message_id,
-            turn_id=replacement_plan.turn_id,
-            generated_context_drafts=replacement_plan.generated_context_drafts,
+            turn_context=replacement_plan.human_message_update.turn_context,
         )
         message = await repository.update_human_message_for_edit(
             message,

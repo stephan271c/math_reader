@@ -143,13 +143,6 @@ def _message_graph_snapshot(messages: list[ChatMessage]) -> list[tuple[object, .
             str(message.thread_id),
             message.role,
             message.content,
-            message.is_generated_context,
-            message.context_event,
-            (
-                str(message.context_human_message_id)
-                if message.context_human_message_id is not None
-                else None
-            ),
         )
         for message in messages
     )

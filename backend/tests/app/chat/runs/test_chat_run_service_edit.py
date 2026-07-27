@@ -1160,10 +1160,9 @@ async def test_prepare_edit_replaces_complete_collection_and_preserves_metadata(
     assert [selection.to_metadata() for selection in resolved.selections] == (
         admitted_replacement_selections
     )
-    assert [
-        draft.event for draft in prepared.replacement_plan.generated_context_drafts
-    ] == ["active_selections"]
-    assert prepared.replacement_plan.generated_context_drafts[0].metadata_json is None
+    replacement_snapshot = prepared.replacement_plan.human_message_update.turn_context
+    assert '<active_selections count="2">' in replacement_snapshot.frozen_model_context
+    assert replacement_snapshot.selections == resolved.selections
 
     async with session_factory() as session:
         await apply_replacement_plan(
@@ -1215,7 +1214,10 @@ async def test_prepare_edit_explicit_empty_clears_malformed_stored_selections(
     resolved = prepared.replacement_plan.human_message_update.resolved_selections
     assert resolved.selections == ()
     assert resolved.selection_was_explicit is True
-    assert prepared.replacement_plan.generated_context_drafts == ()
+    assert (
+        "<active_selections"
+        not in prepared.replacement_plan.human_message_update.turn_context.frozen_model_context
+    )
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
     assert "<active_selections" not in prepared.agent_input["messages"][0].content
 

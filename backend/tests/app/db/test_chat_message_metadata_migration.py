@@ -193,7 +193,7 @@ def test_chat_message_metadata_migration_lifts_supported_visible_rows(
     }
     assert rows[current_id][1] == current_metadata
     assert rows[unrelated_id][1] == unrelated_metadata
-    assert revision == "0049_human_turn_context"
+    assert revision == "0050_remove_context_sidecars"
 
     for message_id in (singular_human_id, plural_human_id, assistant_id, current_id):
         role, metadata = rows[message_id]

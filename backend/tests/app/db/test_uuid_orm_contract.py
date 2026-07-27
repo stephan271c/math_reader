@@ -41,21 +41,14 @@ async def test_app_owned_uuid_columns_round_trip_as_uuids(session_factory) -> No
         session.add(human)
         await session.flush()
 
-        generated_context = ChatMessage(
-            thread_id=thread.id,
-            role=ChatMessageRole.context,
-            content="Context",
-            context_human_message_id=human.id,
-        )
         assistant = ChatMessage(
             thread_id=thread.id,
             role=ChatMessageRole.ai,
             content="Answer",
         )
-        session.add_all([generated_context, assistant])
+        session.add(assistant)
         await session.flush()
 
-        generated_context_id = generated_context.id
         assistant_id = assistant.id
         human_id = human.id
         await session.commit()
@@ -69,14 +62,13 @@ async def test_app_owned_uuid_columns_round_trip_as_uuids(session_factory) -> No
         assert isinstance(membership.project_id, UUID)
         assert isinstance(membership.document_id, UUID)
 
-        reloaded_context = await session.get(ChatMessage, generated_context_id)
-        assert reloaded_context is not None
-        assert reloaded_context.context_human_message_id == human_id
-        assert isinstance(reloaded_context.context_human_message_id, UUID)
+        reloaded_human = await session.get(ChatMessage, human_id)
+        assert reloaded_human is not None
+        assert isinstance(reloaded_human.id, UUID)
 
         reloaded_assistant = await session.get(ChatMessage, assistant_id)
         assert reloaded_assistant is not None
-        assert reloaded_assistant.context_human_message_id is None
+        assert isinstance(reloaded_assistant.id, UUID)
 
         scalar_document_ids = list(
             await session.scalars(
