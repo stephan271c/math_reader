@@ -37,7 +37,9 @@ import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/hist
 import { useSettingsStore } from "@/lib/settings-store";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import {
+  ChatThreadCreateMockValidationError,
   chatThreadCreationOperationKey,
+  normalizeChatThreadCreate,
   normalizedChatThreadCreateFingerprint,
 } from "@/test/chat-thread-creation-mock";
 import { Toaster } from "@/components/ui/sonner";
@@ -749,14 +751,30 @@ export function renderRuntimeHarness(
       assert.ok(body && typeof body === "object");
       assert.ok("title" in body && typeof body.title === "string");
       assert.ok("workspaceState" in body && body.workspaceState !== null);
+      let normalizedBody;
+      try {
+        normalizedBody = normalizeChatThreadCreate(body as ChatThreadCreate);
+      } catch (error) {
+        if (!(error instanceof ChatThreadCreateMockValidationError)) {
+          throw error;
+        }
+        return Response.json(
+          {
+            error: {
+              code: "chat_workspace_state_invalid",
+              message: error.message,
+            },
+          },
+          { status: 422 },
+        );
+      }
       const operationKey = chatThreadCreationOperationKey(
         capturedProjectId,
         idempotencyKey,
       );
       let createdThread = createdThreadByIdempotencyKey.get(operationKey);
-      const payloadFingerprint = normalizedChatThreadCreateFingerprint(
-        body as ChatThreadCreate,
-      );
+      const payloadFingerprint =
+        normalizedChatThreadCreateFingerprint(normalizedBody);
       const originalPayload = createPayloadByIdempotencyKey.get(operationKey);
       if (originalPayload && originalPayload !== payloadFingerprint) {
         return Response.json(
@@ -774,7 +792,14 @@ export function renderRuntimeHarness(
         const serverThreadId = `99999999-9999-4999-8999-${String(
           createdThreadSequence++,
         ).padStart(12, "0")}`;
-        createdThread = threadFixture(serverThreadId, capturedProjectId);
+        createdThread = {
+          ...threadFixture(serverThreadId, capturedProjectId),
+          title: normalizedBody.title,
+          workspaceState: {
+            ...normalizedBody.workspaceState,
+            schemaVersion: 1 as const,
+          },
+        };
         createdThreadByIdempotencyKey.set(operationKey, createdThread);
         createPayloadByIdempotencyKey.set(operationKey, payloadFingerprint);
         ensuredThreads.unshift(createdThread);

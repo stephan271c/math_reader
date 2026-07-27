@@ -8,9 +8,11 @@ import {
 import { findThread, threadFixture, type SidebarWorkflowState } from "./state";
 import { threadSummaryFixture } from "../api-factories";
 import { apiRoutes, matchApiRoute } from "../api-routes";
-import type { ChatThreadWorkspaceStateUpdate } from "../../../src/lib/api-client/types.gen";
+import type { ChatThreadCreate } from "../../../src/lib/api-client/types.gen";
 import {
+  ChatThreadCreateMockValidationError,
   chatThreadCreationOperationKey,
+  normalizeChatThreadCreate,
   normalizedChatThreadCreateFingerprint,
 } from "../../../src/test/chat-thread-creation-mock";
 
@@ -99,10 +101,7 @@ export function threadHandlers(
           );
           return true;
         }
-        const body = request.postDataJSON() as {
-          title: string;
-          workspaceState?: ChatThreadWorkspaceStateUpdate;
-        };
+        const body = request.postDataJSON() as ChatThreadCreate;
         const idempotencyKey = request.headers()["idempotency-key"];
         if (!idempotencyKey) {
           await fulfillJson(
@@ -115,12 +114,27 @@ export function threadHandlers(
           );
           return true;
         }
+        let normalizedBody;
+        try {
+          normalizedBody = normalizeChatThreadCreate(body);
+        } catch (error) {
+          if (!(error instanceof ChatThreadCreateMockValidationError)) {
+            throw error;
+          }
+          await fulfillJson(
+            route,
+            errorResponse("chat_workspace_state_invalid", error.message),
+            422,
+          );
+          return true;
+        }
         const operationKey = chatThreadCreationOperationKey(
           projectId,
           idempotencyKey,
         );
         let thread = createdThreadByKey.get(operationKey);
-        const payloadFingerprint = normalizedChatThreadCreateFingerprint(body);
+        const payloadFingerprint =
+          normalizedChatThreadCreateFingerprint(normalizedBody);
         const originalFingerprint = createPayloadByKey.get(operationKey);
         if (
           originalFingerprint !== undefined &&
@@ -142,19 +156,17 @@ export function threadHandlers(
           ).padStart(12, "0")}`;
           const baseThread = threadFixture(
             serverThreadId,
-            body.title,
-            body.title,
+            normalizedBody.title,
+            normalizedBody.title,
             projectId,
           );
-          thread = body.workspaceState
-            ? {
-                ...baseThread,
-                workspaceState: {
-                  ...body.workspaceState,
-                  schemaVersion: 1 as const,
-                },
-              }
-            : baseThread;
+          thread = {
+            ...baseThread,
+            workspaceState: {
+              ...normalizedBody.workspaceState,
+              schemaVersion: 1 as const,
+            },
+          };
           createdThreadByKey.set(operationKey, thread);
           createPayloadByKey.set(operationKey, payloadFingerprint);
           projectThreads.unshift(thread);

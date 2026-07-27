@@ -28,7 +28,9 @@ import {
 } from "./api-factories";
 import { apiRoutes, matchApiRoute } from "./api-routes";
 import {
+  ChatThreadCreateMockValidationError,
   chatThreadCreationOperationKey,
+  normalizeChatThreadCreate,
   normalizedChatThreadCreateFingerprint,
 } from "../../src/test/chat-thread-creation-mock";
 
@@ -443,12 +445,27 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
       const body = request.postDataJSON() as ChatThreadCreate;
       const idempotencyKey = request.headers()["idempotency-key"];
       if (!idempotencyKey) return false;
+      let normalizedBody;
+      try {
+        normalizedBody = normalizeChatThreadCreate(body);
+      } catch (error) {
+        if (!(error instanceof ChatThreadCreateMockValidationError)) {
+          throw error;
+        }
+        await fulfillJson(
+          route,
+          errorResponse("chat_workspace_state_invalid", error.message),
+          422,
+        );
+        return true;
+      }
       const operationKey = chatThreadCreationOperationKey(
         createThreadMatch.projectId,
         idempotencyKey,
       );
       let thread = createdThreadByKey.get(operationKey);
-      const payloadFingerprint = normalizedChatThreadCreateFingerprint(body);
+      const payloadFingerprint =
+        normalizedChatThreadCreateFingerprint(normalizedBody);
       const originalFingerprint = createPayloadByKey.get(operationKey);
       if (
         originalFingerprint !== undefined &&
@@ -468,7 +485,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         const serverThreadId = `33333333-3333-4333-8333-${String(
           createdThreadSequence++,
         ).padStart(12, "0")}`;
-        const title = body.title;
+        const title = normalizedBody.title;
         const baseThread = threadFixture(
           serverThreadId,
           title,
@@ -476,15 +493,13 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
           createThreadMatch.projectId,
           now,
         );
-        thread = body.workspaceState
-          ? {
-              ...baseThread,
-              workspaceState: {
-                ...body.workspaceState,
-                schemaVersion: 1 as const,
-              },
-            }
-          : baseThread;
+        thread = {
+          ...baseThread,
+          workspaceState: {
+            ...normalizedBody.workspaceState,
+            schemaVersion: 1 as const,
+          },
+        };
         createdThreadByKey.set(operationKey, thread);
         createPayloadByKey.set(operationKey, payloadFingerprint);
         projectThreads.unshift(thread);

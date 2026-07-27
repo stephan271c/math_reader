@@ -644,6 +644,7 @@ test(
       () => assert.equal(harness.createRequests.length, 1),
       boundedWait,
     );
+    assert.equal(harness.createRequests[0]!.body.title, "Draft A");
     const canonicalA = harness.createRequests[0]!.threadId;
 
     fireEvent.click(controls.getByRole("button", { name: "New chat" }));
@@ -698,7 +699,7 @@ test(
       await controls.findByRole("button", { name: "Back to projects" }),
     );
     fireEvent.click(await controls.findByRole("button", { name: "Project A" }));
-    fireEvent.click(await controls.findByRole("button", { name: canonicalA }));
+    fireEvent.click(await controls.findByRole("button", { name: "Draft A" }));
     await waitFor(() => {
       assert.equal(
         first.controller.observation.getSelectedThread().remoteThreadId,

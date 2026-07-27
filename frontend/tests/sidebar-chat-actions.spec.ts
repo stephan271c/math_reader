@@ -212,7 +212,20 @@ test("only the canonical latest assistant exposes Reload in a multi-turn transcr
 });
 
 test.describe("chat creation replay", () => {
-  test.use({ expectedBrowserErrors: { entries: ["409 (Conflict)"] } });
+  test.use({
+    expectedBrowserErrors: {
+      entries: [
+        "409 (Conflict)",
+        "409 (Conflict)",
+        "409 (Conflict)",
+        "409 (Conflict)",
+        "409 (Conflict)",
+        "status of 422",
+        "status of 422",
+        "status of 422",
+      ],
+    },
+  });
 
   test("a lost create response retries the same idempotency operation", async ({
     page,
@@ -247,6 +260,156 @@ test.describe("chat creation replay", () => {
     expect(log.startBodies[0]).toMatchObject({
       message: { parts: [{ text: "Retry initialization" }] },
     });
+
+    const documentA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+    const documentB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
+    const normalizedReplay = await page.evaluate(
+      async ({ apiOrigin, documentA, documentB, projectId }) => {
+        const endpoint = `${apiOrigin}/api/v1/projects/${projectId}/chat/threads`;
+        const create = async (
+          idempotencyKey: string,
+          body: Record<string, unknown>,
+        ) => {
+          const response = await fetch(endpoint, {
+            body: JSON.stringify(body),
+            headers: {
+              "Content-Type": "application/json",
+              "Idempotency-Key": idempotencyKey,
+            },
+            method: "POST",
+          });
+          return { body: await response.json(), status: response.status };
+        };
+        const lowerPayload = {
+          title: "  Canonical   workspace ",
+          workspaceState: {
+            activeDocumentId: documentA,
+            openDocumentIds: [documentA, documentB],
+            pageByDocumentId: { [documentB]: 4, [documentA]: 2 },
+          },
+        };
+        const workspaceWithSpelling = (
+          spellUuid: (value: string) => string,
+        ) => ({
+          activeDocumentId: spellUuid(documentA),
+          openDocumentIds: [spellUuid(documentA), spellUuid(documentB)],
+          pageByDocumentId: {
+            [spellUuid(documentA)]: 2,
+            [spellUuid(documentB)]: 4,
+          },
+        });
+        const equivalentPayloads = [
+          workspaceWithSpelling((value) => value.toUpperCase()),
+          workspaceWithSpelling((value) => value.replaceAll("-", "")),
+          workspaceWithSpelling((value) => `{${value}}`),
+          workspaceWithSpelling((value) => `urn:uuid:${value}`),
+        ].map((workspaceState) => ({
+          title: "Canonical workspace",
+          workspaceState,
+        }));
+        const canonicalWorkspace = workspaceWithSpelling((value) => value);
+        const semanticDifferences = [
+          {
+            title: "Different title",
+            workspaceState: canonicalWorkspace,
+          },
+          {
+            title: "Canonical workspace",
+            workspaceState: {
+              ...canonicalWorkspace,
+              openDocumentIds: [documentB, documentA],
+            },
+          },
+          {
+            title: "Canonical workspace",
+            workspaceState: {
+              ...canonicalWorkspace,
+              activeDocumentId: documentB,
+            },
+          },
+          {
+            title: "Canonical workspace",
+            workspaceState: {
+              ...canonicalWorkspace,
+              pageByDocumentId: { [documentA]: 3, [documentB]: 4 },
+            },
+          },
+        ];
+        const first = await create("canonical-uuid-replay", lowerPayload);
+        const replays = [];
+        for (const payload of equivalentPayloads) {
+          replays.push(await create("canonical-uuid-replay", payload));
+        }
+        const conflicts = [];
+        for (const payload of semanticDifferences) {
+          conflicts.push(await create("canonical-uuid-replay", payload));
+        }
+        const invalid = await Promise.all([
+          create("invalid-duplicate-open", {
+            title: "Invalid duplicate",
+            workspaceState: {
+              activeDocumentId: documentA,
+              openDocumentIds: [documentA, `{${documentA}}`],
+              pageByDocumentId: {},
+            },
+          }),
+          create("invalid-active", {
+            title: "Invalid active",
+            workspaceState: {
+              activeDocumentId: `urn:uuid:${documentB}`,
+              openDocumentIds: [documentA.replaceAll("-", "")],
+              pageByDocumentId: {},
+            },
+          }),
+          create("invalid-page", {
+            title: "Invalid page",
+            workspaceState: {
+              activeDocumentId: documentA,
+              openDocumentIds: [`urn:uuid:${documentA}`],
+              pageByDocumentId: {
+                [documentB.replaceAll("-", "")]: 1,
+              },
+            },
+          }),
+        ]);
+        return { conflicts, first, invalid, replays };
+      },
+      {
+        apiOrigin: API_ORIGIN,
+        documentA,
+        documentB,
+        projectId: PROJECT_ALPHA_ID,
+      },
+    );
+    expect(normalizedReplay.first.status).toBe(200);
+    expect(normalizedReplay.replays).toHaveLength(4);
+    for (const replay of normalizedReplay.replays) {
+      expect(replay.status).toBe(200);
+      expect(replay.body.id).toBe(normalizedReplay.first.body.id);
+    }
+    expect(normalizedReplay.first.body).toMatchObject({
+      title: "Canonical workspace",
+      workspaceState: {
+        activeDocumentId: documentA,
+        openDocumentIds: [documentA, documentB],
+        pageByDocumentId: { [documentA]: 2, [documentB]: 4 },
+      },
+    });
+    expect(normalizedReplay.conflicts).toHaveLength(4);
+    for (const conflict of normalizedReplay.conflicts) {
+      expect(conflict).toMatchObject({
+        body: { error: { code: "chat_thread_idempotency_conflict" } },
+        status: 409,
+      });
+    }
+    expect(normalizedReplay.invalid).toHaveLength(3);
+    for (const invalid of normalizedReplay.invalid) {
+      expect(invalid).toMatchObject({
+        body: { error: { code: "chat_workspace_state_invalid" } },
+        status: 422,
+      });
+    }
+    expect(log.threadCreateBodies).toHaveLength(7);
 
     const conflict = await page.evaluate(
       async ({ apiOrigin, idempotencyKey, projectId }) => {
