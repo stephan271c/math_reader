@@ -1,0 +1,577 @@
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from doc_processing.latex_utils.references.normalization import SourceLabelKey
+from doc_processing.matching.content import (
+    ContentGateThresholds,
+)
+from doc_processing.references.tex_overlay import (
+    project_reconciled_tex_statement_reference_edges,
+)
+from doc_processing.reconciliation import (
+    ReconciliationPolicy,
+    reconcile_statements,
+)
+from doc_processing.tex_source.contracts import (
+    ProofOwnershipResolution,
+    TexDocumentPosition,
+    TexReferenceMention,
+    TexReferenceTarget,
+)
+from tests.doc_processing.reconciliation.scenarios import (
+    llm_statement as _llm,
+    source_span as _span,
+    tex_proof as _proof,
+    tex_result as _tex,
+    tex_statement as _statement,
+)
+
+
+def test_headingless_proof_without_proven_owner_is_dropped() -> None:
+    first = _statement(0, "Every compact metric space is complete.")
+    second = _statement(1, "Every finite metric space is compact.")
+    proof_text = (
+        "The assertion follows immediately from the definitions and finiteness."
+    )
+    markdown = f"# Theorem 1\n{first.raw_tex}\n# Theorem 2\n{second.raw_tex}\n# Proof\n{proof_text}"
+    proof = _proof(1, proof_text, owner_id=None, status="unassociated")
+    second_start = markdown.index(second.raw_tex)
+    result = reconcile_statements(
+        [_llm(first.raw_tex, 0), _llm(second.raw_tex, 1)],
+        markdown_text=markdown,
+        tex_result=_tex((first, second), (proof,)),
+        llm_spans={
+            0: (
+                markdown.index(first.raw_tex),
+                markdown.index(first.raw_tex) + len(first.raw_tex),
+            ),
+            1: (second_start, second_start + len(second.raw_tex)),
+        },
+    )
+    assert result.proof_decisions[0].owner_tex_index is None
+    assert result.proof_decisions[0].decision == "unmatched"
+    assert result.statements[1]["proof"] is None
+
+
+@pytest.mark.parametrize("recovery_enabled", [False, True])
+def test_headingless_proof_stays_unmatched_across_recovery_toggle(
+    recovery_enabled: bool,
+) -> None:
+    represented = _statement(0, "Every compact metric space is complete.")
+    recoverable = _statement(1, "Every finite metric space has a discrete topology.")
+    proof_text = (
+        "The assertion follows from the completeness criterion and compactness."
+    )
+    markdown = (
+        f"{represented.raw_tex}\n# Theorem 2\n{recoverable.raw_tex}"
+        f"\n# Proof\n{proof_text}"
+    )
+    proof = _proof(1, proof_text, owner_id=None, status="unassociated")
+    result = reconcile_statements(
+        [_llm(represented.raw_tex, 0)],
+        markdown_text=markdown,
+        tex_result=_tex((represented, recoverable), (proof,)),
+        llm_spans={0: (0, len(represented.raw_tex))},
+        policy=ReconciliationPolicy(automatic_recovery_enabled=recovery_enabled),
+    )
+    assert result.proof_decisions[0].owner_tex_index is None
+    assert result.proof_decisions[0].decision == "unmatched"
+
+
+def test_proof_before_typed_owner_is_rejected() -> None:
+    owner = _statement(0, "Every compact metric space is complete.", display_number="1")
+    proof_text = "The conclusion follows from sequential compactness."
+    proof = replace(
+        _proof(0, proof_text, owner_id=owner.tex_id, title="Theorem 1"),
+        source_order=-1,
+        document_position=TexDocumentPosition(0, 0),
+        ownership=ProofOwnershipResolution(
+            status="resolved",
+            claim_kind="visible",
+            method="tex_visible",
+            owner_statement_id=owner.tex_id,
+            raw_claim="Theorem 1",
+            claim_type="theorem",
+            claim_number="1",
+        ),
+    )
+    markdown = f"{owner.raw_tex}\n# Proof\n{proof_text}"
+    result = reconcile_statements(
+        [_llm(owner.raw_tex, 0)],
+        markdown_text=markdown,
+        tex_result=_tex((owner,), (proof,)),
+        llm_spans={0: (0, len(owner.raw_tex))},
+    )
+    assert result.proof_decisions[0].decision == "ambiguous"
+    assert result.proof_decisions[0].ownership.failure == "forward_owner"
+    assert result.proof_decisions[0].owner_tex_index is None
+
+
+def test_proof_span_containing_llm_only_statement_is_rejected() -> None:
+    owner_text = "Every compact metric space is complete."
+    embedded = "Every finite metric space is compact."
+    proof_text = f"First observe that {embedded} This completes the requested argument."
+    markdown = f"{owner_text}\n{proof_text}"
+    embedded_start = markdown.index(embedded)
+    proof = _proof(0, proof_text, owner_id="s0")
+    result = reconcile_statements(
+        [_llm(owner_text, 0), _llm(embedded, 1, statement_type="Lemma")],
+        markdown_text=markdown,
+        tex_result=_tex((_statement(0, owner_text),), (proof,)),
+        llm_spans={
+            0: (0, len(owner_text)),
+            1: (embedded_start, embedded_start + len(embedded)),
+        },
+    )
+    assert result.proof_decisions[0].decision == "statement_overlap"
+
+
+@pytest.mark.parametrize("recovery_enabled", [False, True])
+def test_proof_overlap_includes_safe_recovery_spans_in_both_modes(
+    recovery_enabled: bool,
+) -> None:
+    owner = _statement(0, "Every compact metric space is complete.")
+    recoverable = _statement(1, "Every finite metric space is compact.")
+    proof_text = (
+        f"First observe that {recoverable.raw_tex} "
+        "This completes the requested argument."
+    )
+    proof = replace(
+        _proof(2, proof_text, owner_id=owner.tex_id, title=r"Theorem \ref{thm:0}"),
+        ownership=ProofOwnershipResolution(
+            status="resolved",
+            claim_kind="source_label",
+            method="exact_source_label",
+            owner_statement_id=owner.tex_id,
+            raw_claim=r"\ref{thm:0}",
+            claim_labels=(SourceLabelKey("thm:0"),),
+        ),
+    )
+    markdown = f"{owner.raw_tex}\n# Proof\n{proof_text}"
+
+    result = reconcile_statements(
+        [_llm(owner.raw_tex, 0)],
+        markdown_text=markdown,
+        tex_result=_tex((owner, recoverable), (proof,)),
+        llm_spans={0: (0, len(owner.raw_tex))},
+        policy=ReconciliationPolicy(automatic_recovery_enabled=recovery_enabled),
+    )
+
+    assert result.statement_decisions[1].decision == "recovered"
+    assert result.proof_decisions[0].owner_tex_index == 0
+    assert result.proof_decisions[0].decision == "statement_overlap"
+
+
+@pytest.mark.parametrize("recovery_enabled", [False, True])
+def test_unrepresented_owner_still_runs_recovery_span_overlap_safety(
+    recovery_enabled: bool,
+) -> None:
+    owner = _statement(0, "Every compact metric space is complete.")
+    embedded = _statement(1, "Every finite metric space is compact.")
+    proof_text = (
+        f"First observe that {embedded.raw_tex} This completes the requested argument."
+    )
+    proof = replace(
+        _proof(2, proof_text, owner_id=owner.tex_id, title=r"Theorem \ref{thm:0}"),
+        ownership=ProofOwnershipResolution(
+            status="resolved",
+            claim_kind="source_label",
+            method="exact_source_label",
+            owner_statement_id=owner.tex_id,
+            raw_claim=r"\ref{thm:0}",
+            claim_labels=(SourceLabelKey("thm:0"),),
+        ),
+    )
+    markdown = f"# Theorem 1\n{owner.raw_tex}\n# Proof\n{proof_text}"
+
+    result = reconcile_statements(
+        [],
+        markdown_text=markdown,
+        tex_result=_tex((owner, embedded), (proof,)),
+        policy=ReconciliationPolicy(automatic_recovery_enabled=recovery_enabled),
+    )
+
+    assert all(
+        decision.decision == "recovered" for decision in result.statement_decisions
+    )
+    assert result.proof_decisions[0].owner_tex_index == 0
+    assert result.proof_decisions[0].decision == "statement_overlap"
+
+
+def test_conflicting_existing_llm_proof_is_not_overwritten() -> None:
+    owner_text = "Every compact metric space is complete."
+    tex_proof = (
+        "The conclusion follows from sequential compactness and the Cauchy criterion."
+    )
+    existing = "A different short argument was emitted by the language model."
+    markdown = owner_text
+    result = reconcile_statements(
+        [_llm(owner_text, 0, proof=existing)],
+        markdown_text=markdown,
+        tex_result=_tex(
+            (_statement(0, owner_text),), (_proof(0, tex_proof, owner_id="s0"),)
+        ),
+        llm_spans={0: (0, len(owner_text))},
+    )
+    assert result.proof_decisions[0].decision == "attachment_conflict"
+    assert result.proof_decisions[0].location_method is None
+    assert result.proof_decisions[0].markdown_start_offset is None
+    assert result.statements[0]["proof"] == existing
+
+
+def test_complete_existing_llm_proof_is_retained_without_duplication() -> None:
+    owner_text = "Every compact metric space is complete."
+    proof_text = (
+        "The conclusion follows from sequential compactness and the Cauchy criterion."
+    )
+    markdown = owner_text
+
+    result = reconcile_statements(
+        [_llm(owner_text, 0, proof=proof_text)],
+        markdown_text=markdown,
+        tex_result=_tex(
+            (_statement(0, owner_text),),
+            (_proof(0, proof_text, owner_id="s0"),),
+        ),
+        llm_spans={0: (0, len(owner_text))},
+    )
+
+    assert result.proof_decisions[0].decision == "already_complete"
+    assert result.proof_decisions[0].location_method is None
+    assert result.proof_decisions[0].markdown_start_offset is None
+    assert result.statements[0]["proof"] == proof_text
+
+
+def test_existing_proof_compatibility_uses_the_proof_content_gate() -> None:
+    owner_text = "Every compact metric space is complete."
+    proof_text = (
+        "The conclusion follows from sequential compactness and the Cauchy criterion."
+    )
+
+    result = reconcile_statements(
+        [_llm(owner_text, 0, proof=proof_text)],
+        markdown_text=owner_text,
+        tex_result=_tex(
+            (_statement(0, owner_text),),
+            (_proof(0, proof_text, owner_id="s0"),),
+        ),
+        llm_spans={0: (0, len(owner_text))},
+        policy=replace(
+            ReconciliationPolicy(),
+            proof_gate=ContentGateThresholds(100, 0.0, 0.0, 0.0),
+        ),
+    )
+
+    assert result.proof_decisions[0].decision == "attachment_conflict"
+    assert result.statements[0]["proof"] == proof_text
+
+
+def test_only_one_tex_proof_is_accepted_per_final_owner() -> None:
+    owner_text = "Every compact metric space is complete."
+    first_proof = "The first complete argument follows from sequential compactness."
+    second_proof = "A second independent argument follows from the Cauchy criterion."
+    markdown = f"{owner_text}\n{first_proof}\n{second_proof}"
+
+    result = reconcile_statements(
+        [_llm(owner_text, 0)],
+        markdown_text=markdown,
+        tex_result=_tex(
+            (_statement(0, owner_text),),
+            (
+                _proof(0, first_proof, owner_id="s0"),
+                _proof(1, second_proof, owner_id="s0"),
+            ),
+        ),
+        llm_spans={0: (0, len(owner_text))},
+    )
+
+    assert [decision.decision for decision in result.proof_decisions] == [
+        "attached",
+        "attachment_conflict",
+    ]
+    assert sum(decision.accepted for decision in result.proof_decisions) == 1
+    assert result.statements[0]["proof"] == first_proof
+
+
+def test_visible_claim_abstains_on_wrong_type_or_forward_owner() -> None:
+    earlier = _statement(0, "An earlier lemma.", statement_type="lemma")
+    later = _statement(1, "A later theorem.")
+    proof = replace(
+        _proof(0, "A proof body long enough to locate.", owner_id=None),
+        ownership=ProofOwnershipResolution(
+            status="failed",
+            claim_kind="visible",
+            failure="unresolved",
+            raw_claim="Theorem 3",
+            claim_type="theorem",
+            claim_number="3",
+        ),
+    )
+    markdown = f"{earlier.raw_tex}\n{proof.raw_tex}\n{later.raw_tex}"
+
+    result = reconcile_statements(
+        [
+            _llm(
+                earlier.raw_tex,
+                0,
+                statement_type="Lemma",
+                author_label="3",
+            ),
+            _llm(later.raw_tex, 1, author_label="3"),
+        ],
+        markdown_text=markdown,
+        tex_result=_tex((earlier, later), (proof,)),
+        llm_spans={
+            0: (0, len(earlier.raw_tex)),
+            1: (
+                markdown.index(later.raw_tex),
+                markdown.index(later.raw_tex) + len(later.raw_tex),
+            ),
+        },
+    )
+
+    assert result.proof_decisions[0].decision == "ambiguous"
+    assert result.proof_decisions[0].owner_tex_index is None
+    assert result.proof_decisions[0].ownership.failure == "forward_owner"
+    assert result.proof_decisions[0].ownership.claim_type == "theorem"
+    assert result.proof_decisions[0].ownership.claim_number == "3"
+
+
+def test_visible_claim_abstains_when_final_author_label_is_ambiguous() -> None:
+    first = _statement(0, "The first represented theorem.")
+    second = _statement(1, "The second represented theorem.")
+    proof = replace(
+        _proof(2, "A proof body long enough to locate.", owner_id=None),
+        ownership=ProofOwnershipResolution(
+            status="failed",
+            claim_kind="visible",
+            failure="unresolved",
+            raw_claim="Theorem 3",
+            claim_type="theorem",
+            claim_number="3",
+        ),
+    )
+    markdown = f"{first.raw_tex}\n{second.raw_tex}\n{proof.raw_tex}"
+    second_start = markdown.index(second.raw_tex)
+
+    result = reconcile_statements(
+        [
+            _llm(first.raw_tex, 0, author_label="3"),
+            _llm(second.raw_tex, 1, author_label="3"),
+        ],
+        markdown_text=markdown,
+        tex_result=_tex((first, second), (proof,)),
+        llm_spans={
+            0: (0, len(first.raw_tex)),
+            1: (second_start, second_start + len(second.raw_tex)),
+        },
+    )
+
+    assert result.proof_decisions[0].decision == "ambiguous"
+    assert result.proof_decisions[0].ownership.failure == "ambiguous"
+    assert "ambiguous" in (result.proof_decisions[0].reason or "")
+
+
+def test_explicit_numbered_proof_crosses_intervening_statement() -> None:
+    first = _statement(0, "Every compact metric space is complete.", display_number="1")
+    second = _statement(1, "Every finite metric space is compact.", display_number="2")
+    proof_text = "Sequential compactness supplies the required Cauchy subsequence."
+    markdown = (
+        f"# Theorem 1\n{first.raw_tex}\n# Theorem 2\n{second.raw_tex}"
+        f"\n# Proof of Theorem 1\n{proof_text}"
+    )
+    proof = replace(
+        _proof(2, proof_text, owner_id=first.tex_id, title="Theorem 1"),
+        ownership=ProofOwnershipResolution(
+            status="resolved",
+            claim_kind="visible",
+            method="tex_visible",
+            owner_statement_id=first.tex_id,
+            raw_claim="Theorem 1",
+            claim_type="theorem",
+            claim_number="1",
+        ),
+    )
+    result = reconcile_statements(
+        [_llm(first.raw_tex, 0), _llm(second.raw_tex, 1)],
+        markdown_text=markdown,
+        tex_result=_tex((first, second), (proof,)),
+        llm_spans={
+            0: (
+                markdown.index(first.raw_tex),
+                markdown.index(first.raw_tex) + len(first.raw_tex),
+            ),
+            1: (
+                markdown.index(second.raw_tex),
+                markdown.index(second.raw_tex) + len(second.raw_tex),
+            ),
+        },
+    )
+    assert result.proof_decisions[0].owner_tex_index == 0
+    assert result.proof_decisions[0].decision == "attached"
+
+
+def test_explicit_delayed_proof_reference_projects_from_decided_owner() -> None:
+    first = _statement(0, "Every compact metric space is complete.", display_number="1")
+    second = _statement(1, "Every finite metric space is compact.", display_number="2")
+    proof_text = "By the second theorem, the required compactness implication follows."
+    proof = replace(
+        _proof(2, proof_text, owner_id=first.tex_id, title="Theorem 1"),
+        proof_id="p0",
+        ownership=ProofOwnershipResolution(
+            status="resolved",
+            claim_kind="visible",
+            method="tex_visible",
+            owner_statement_id=first.tex_id,
+            raw_claim="Theorem 1",
+            claim_type="theorem",
+            claim_number="1",
+        ),
+    )
+    mention = TexReferenceMention(
+        mention_id="m0",
+        owner_kind="proof",
+        owner_id="p0",
+        raw_tex=r"\ref{thm:1}",
+        command="ref",
+        labels=("thm:1",),
+        span=_span(40),
+        resolution_status="linked",
+        target_ids=("t0",),
+    )
+    target = TexReferenceTarget(
+        target_id="t0",
+        target_kind="statement",
+        statement_id=second.tex_id,
+    )
+    base_tex_result = _tex((first, second), (proof,))
+    tex_result = replace(
+        base_tex_result,
+        reference_mentions=(mention,),
+        reference_targets=(target,),
+    )
+    markdown = (
+        f"# Theorem 1\n{first.raw_tex}\n# Theorem 2\n{second.raw_tex}"
+        f"\n# Proof of Theorem 1\n{proof_text}"
+    )
+    second_start = markdown.index(second.raw_tex)
+    reconciliation = reconcile_statements(
+        [_llm(first.raw_tex, 0), _llm(second.raw_tex, 1)],
+        markdown_text=markdown,
+        tex_result=tex_result,
+        llm_spans={
+            0: (
+                markdown.index(first.raw_tex),
+                markdown.index(first.raw_tex) + len(first.raw_tex),
+            ),
+            1: (second_start, second_start + len(second.raw_tex)),
+        },
+    )
+    projection = project_reconciled_tex_statement_reference_edges(
+        reconciliation.statements,
+        tex_result=tex_result,
+        reconciliation=reconciliation,
+    )
+    decision = projection.decisions[0]
+    assert reconciliation.proof_decisions[0].owner_tex_index == 0
+    assert decision.source_tex_index == 0
+    assert decision.target_tex_index == 1
+    assert decision.decision == "projected"
+
+
+def test_typed_explicit_label_avoids_prefix_collision() -> None:
+    first = replace(
+        _statement(0, "Every compact metric space is complete."),
+        latex_label="thm:1",
+    )
+    second = replace(
+        _statement(1, "Every finite metric space is compact."),
+        latex_label="thm:10",
+    )
+    proof_text = "The first theorem follows from the sequential criterion."
+    proof = replace(
+        _proof(2, proof_text, owner_id=first.tex_id, title=r"Theorem \ref{thm:1}"),
+        ownership=ProofOwnershipResolution(
+            status="resolved",
+            claim_kind="source_label",
+            method="exact_source_label",
+            owner_statement_id=first.tex_id,
+            raw_claim=r"\ref{thm:1}",
+            claim_labels=(SourceLabelKey("thm:1"),),
+        ),
+    )
+    markdown = f"{first.raw_tex}\n{second.raw_tex}\n# Proof\n{proof_text}"
+    second_start = markdown.index(second.raw_tex)
+    result = reconcile_statements(
+        [_llm(first.raw_tex, 0), _llm(second.raw_tex, 1)],
+        markdown_text=markdown,
+        tex_result=_tex((first, second), (proof,)),
+        llm_spans={
+            0: (0, len(first.raw_tex)),
+            1: (second_start, second_start + len(second.raw_tex)),
+        },
+    )
+    assert result.proof_decisions[0].owner_tex_id == first.tex_id
+    assert result.proof_decisions[0].owner_tex_index == 0
+
+
+def test_generic_proof_title_uses_structural_rule() -> None:
+    owner = _statement(0, "Every compact metric space is complete.")
+    proof_text = "The result follows from the sequential compactness criterion."
+    proof = replace(
+        _proof(0, proof_text, owner_id=owner.tex_id, title="Sketch"),
+        ownership=ProofOwnershipResolution(
+            status="resolved",
+            claim_kind="structural",
+            method="structural",
+            owner_statement_id=owner.tex_id,
+        ),
+    )
+    markdown = f"{owner.raw_tex}\n# Sketch\n{proof_text}"
+
+    result = reconcile_statements(
+        [_llm(owner.raw_tex, 0)],
+        markdown_text=markdown,
+        tex_result=_tex((owner,), (proof,)),
+        llm_spans={0: (0, len(owner.raw_tex))},
+    )
+
+    assert result.proof_decisions[0].owner_tex_index == 0
+    assert result.proof_decisions[0].decision == "attached"
+
+
+def test_ambiguous_explicit_owner_abstains() -> None:
+    first = _statement(0, "Every compact metric space is complete.")
+    second = _statement(1, "Every finite metric space is compact.")
+    proof = replace(
+        _proof(2, "A proof body long enough to locate safely.", owner_id=None),
+        ownership=ProofOwnershipResolution(
+            status="failed",
+            claim_kind="visible",
+            failure="ambiguous",
+            raw_claim="Theorem 1",
+            claim_type="theorem",
+            claim_number="1",
+        ),
+    )
+
+    result = reconcile_statements(
+        [_llm(first.raw_tex, 0), _llm(second.raw_tex, 1)],
+        markdown_text=f"{first.raw_tex}\n{second.raw_tex}",
+        tex_result=_tex((first, second), (proof,)),
+        llm_spans={
+            0: (0, len(first.raw_tex)),
+            1: (
+                len(first.raw_tex) + 1,
+                len(first.raw_tex) + 1 + len(second.raw_tex),
+            ),
+        },
+    )
+
+    assert result.proof_decisions[0].decision == "ambiguous"
+    assert "ambiguous" in (result.proof_decisions[0].reason or "")
+
+

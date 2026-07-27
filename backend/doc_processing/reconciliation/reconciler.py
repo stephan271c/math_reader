@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 import re
@@ -49,7 +48,9 @@ from .contracts import (
     StatementFidelityDecision,
     StatementTextOrigin,
 )
+from .assignment import ScoredAssignmentCandidate, reciprocal_best_assignments
 from .fidelity import plan_statement_fidelity
+from .intervals import SpanIndex, conflicting_span_indices
 from .location import OcrLocationIndex, build_ocr_location_index, locate_ocr_content
 from .scoring import has_conflicting_command_evidence
 
@@ -88,97 +89,6 @@ class _RecoveryEvidence:
     method: str
     scores: ContentMatchScores
     runner_up_score: float | None
-
-
-@dataclass(frozen=True, slots=True)
-class _FuzzyMatchCandidate:
-    tex_index: int
-    llm_index: int
-    scores: ContentMatchScores
-
-    @property
-    def score(self) -> float:
-        return self.scores.ordered_similarity
-
-
-@dataclass(frozen=True, slots=True)
-class _SpanIndex:
-    """Immutable overlap and document-order facts for positioned spans."""
-
-    starts: tuple[int, ...]
-    prefix_max_ends: tuple[int, ...]
-    suffix_min_positions: tuple[int, ...]
-    ends: tuple[int, ...]
-    prefix_max_positions: tuple[int, ...]
-
-    @classmethod
-    def build(cls, spans: Iterable[tuple[TextSpan, int]]) -> _SpanIndex:
-        positioned = tuple(spans)
-        by_start = sorted(
-            positioned,
-            key=lambda item: (item[0].start, item[0].end, item[1]),
-        )
-        starts = tuple(span.start for span, _ in by_start)
-        prefix_max_ends: list[int] = []
-        current_max_end = -1
-        for span, _ in by_start:
-            current_max_end = max(current_max_end, span.end)
-            prefix_max_ends.append(current_max_end)
-
-        suffix_min_positions = [0] * len(by_start)
-        current_min_position = 0
-        for index in range(len(by_start) - 1, -1, -1):
-            position = by_start[index][1]
-            current_min_position = (
-                position
-                if index == len(by_start) - 1
-                else min(current_min_position, position)
-            )
-            suffix_min_positions[index] = current_min_position
-
-        by_end = sorted(
-            positioned,
-            key=lambda item: (item[0].end, item[0].start, item[1]),
-        )
-        ends = tuple(span.end for span, _ in by_end)
-        prefix_max_positions: list[int] = []
-        current_max_position = -1
-        for _, position in by_end:
-            current_max_position = max(current_max_position, position)
-            prefix_max_positions.append(current_max_position)
-
-        return cls(
-            starts=starts,
-            prefix_max_ends=tuple(prefix_max_ends),
-            suffix_min_positions=tuple(suffix_min_positions),
-            ends=ends,
-            prefix_max_positions=tuple(prefix_max_positions),
-        )
-
-    def overlaps(self, span: TextSpan) -> bool:
-        candidate_count = bisect_left(self.starts, span.end)
-        return (
-            candidate_count > 0
-            and self.prefix_max_ends[candidate_count - 1] > span.start
-        )
-
-    def insertion_slot(
-        self,
-        span: TextSpan,
-        *,
-        row_count: int,
-    ) -> tuple[int | None, str | None]:
-        before_count = bisect_right(self.ends, span.start)
-        lower = self.prefix_max_positions[before_count - 1] + 1 if before_count else 0
-        after_index = bisect_left(self.starts, span.end)
-        upper = (
-            self.suffix_min_positions[after_index]
-            if after_index < len(self.starts)
-            else row_count
-        )
-        if lower != upper:
-            return None, "canonical spans do not prove a unique insertion point"
-        return lower, None
 
 
 def _canonical_llm_location(
@@ -329,27 +239,11 @@ def _claim_exact_matches(tex_rows: list[_TexRow], llm_rows: list[_LlmRow]) -> No
                 )
 
 
-def _unique_best(
-    candidates: list[_FuzzyMatchCandidate],
-) -> _FuzzyMatchCandidate | None:
-    ordered = sorted(
-        candidates,
-        key=lambda candidate: (
-            -candidate.score,
-            candidate.tex_index,
-            candidate.llm_index,
-        ),
-    )
-    if len(ordered) > 1 and ordered[0].score == ordered[1].score:
-        return None
-    return ordered[0]
-
-
 def _claim_fuzzy_matches(
     tex_rows: list[_TexRow], llm_rows: list[_LlmRow], policy: ReconciliationPolicy
 ) -> None:
-    by_tex: dict[int, list[_FuzzyMatchCandidate]] = defaultdict(list)
-    by_llm: dict[int, list[_FuzzyMatchCandidate]] = defaultdict(list)
+    candidates: list[ScoredAssignmentCandidate] = []
+    scores_by_pair: dict[tuple[int, int], ContentMatchScores] = {}
     for tex in tex_rows:
         if tex.decision.decision != "unmatched" or tex.decision.method == "exact":
             continue
@@ -361,77 +255,56 @@ def _claim_fuzzy_matches(
             scores = score_content(tex.normalized, llm.normalized)
             if not policy.duplicate_gate.accepts(scores):
                 continue
-            candidate = _FuzzyMatchCandidate(tex.position, llm.position, scores)
-            by_tex[tex.position].append(candidate)
-            by_llm[llm.position].append(candidate)
+            candidates.append(
+                ScoredAssignmentCandidate(
+                    source_index=tex.position,
+                    target_index=llm.position,
+                    score=scores.ordered_similarity,
+                )
+            )
+            scores_by_pair[(tex.position, llm.position)] = scores
 
-    tex_best = {
-        tex_index: _unique_best(candidates) for tex_index, candidates in by_tex.items()
-    }
-    llm_best = {
-        llm_index: _unique_best(candidates) for llm_index, candidates in by_llm.items()
-    }
-    for tex_index, options in sorted(by_tex.items()):
-        tex = tex_rows[tex_index]
-        best = tex_best[tex_index]
-        ranked = sorted(options, key=lambda candidate: candidate.score, reverse=True)
-        if best is None:
+    for outcome in reciprocal_best_assignments(candidates):
+        tex = tex_rows[outcome.source_index]
+        if outcome.status == "tied":
             tex.decision = replace(
                 tex.decision,
                 decision="ambiguous",
                 method="fuzzy",
-                score=ranked[0].score,
-                runner_up_score=ranked[1].score,
+                score=outcome.best_score,
+                runner_up_score=outcome.runner_up_score,
                 reason="fuzzy candidates have an exact best-score tie",
             )
             continue
-        if llm_best[best.llm_index] != best:
+        best = outcome.candidate
+        if best is None:
+            raise ValueError("non-tied scored assignment requires a candidate")
+        scores = scores_by_pair[(best.source_index, best.target_index)]
+        if outcome.status == "nonreciprocal":
             tex.decision = replace(
                 tex.decision,
                 decision="ambiguous",
                 method="fuzzy",
-                scores=best.scores,
-                score=best.score,
-                runner_up_score=ranked[1].score if len(ranked) > 1 else None,
+                scores=scores,
+                score=outcome.best_score,
+                runner_up_score=outcome.runner_up_score,
                 reason="best fuzzy candidate is not reciprocal",
             )
             continue
-        llm = llm_rows[best.llm_index]
-        llm.tex_index = tex_index
+        llm = llm_rows[best.target_index]
+        llm.tex_index = outcome.source_index
         tex.canonical_location = llm.location
         tex.decision = replace(
             tex.decision,
             decision="matched",
-            llm_index=best.llm_index,
+            llm_index=best.target_index,
             method="fuzzy",
-            scores=best.scores,
-            score=best.score,
-            runner_up_score=ranked[1].score if len(ranked) > 1 else None,
+            scores=scores,
+            score=outcome.best_score,
+            runner_up_score=outcome.runner_up_score,
             markdown_start_offset=llm.span.start if llm.span else None,
             markdown_end_offset=llm.span.end if llm.span else None,
         )
-
-
-def _conflicting_span_indices(spans: Mapping[int, TextSpan]) -> set[int]:
-    """Return every member of each overlapping interval component."""
-
-    ordered = sorted(
-        spans.items(),
-        key=lambda item: (item[1].start, item[1].end, item[0]),
-    )
-    conflicting: set[int] = set()
-    component: list[int] = []
-    component_end = -1
-    for identity, span in ordered:
-        if component and span.start >= component_end:
-            if len(component) > 1:
-                conflicting.update(component)
-            component = []
-        component.append(identity)
-        component_end = max(component_end, span.end) if len(component) > 1 else span.end
-    if len(component) > 1:
-        conflicting.update(component)
-    return conflicting
 
 
 def _template_source(statement: TexStatement) -> bool:
@@ -469,7 +342,7 @@ def _plan_recoveries(
     policy: ReconciliationPolicy,
     location_index: OcrLocationIndex,
 ) -> None:
-    llm_span_index = _SpanIndex.build(
+    llm_span_index = SpanIndex.build(
         [(row.span, row.position) for row in llm_rows if row.span is not None]
         + [
             (row.canonical_location.span, row.decision.llm_index)
@@ -568,7 +441,7 @@ def _plan_recoveries(
             ),
         )
 
-    conflicting = _conflicting_span_indices(
+    conflicting = conflicting_span_indices(
         {tex_index: evidence.span for tex_index, evidence in proposed.items()}
     )
     for tex_index, evidence in proposed.items():
@@ -1031,7 +904,7 @@ def _proof_decisions(
     matching_projection: RenderedTexMatchingProjection,
 ) -> tuple[list[ProofDecision], list[ReconciledStatementPayload]]:
     decisions: list[ProofDecision] = []
-    finalized_span_index = _SpanIndex.build(
+    finalized_span_index = SpanIndex.build(
         [
             (location.span, final_index)
             for final_index, location in statement_locations.items()

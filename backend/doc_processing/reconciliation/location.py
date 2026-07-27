@@ -373,7 +373,7 @@ def build_ocr_location_index(markdown_text: str) -> OcrLocationIndex:
     )
 
 
-def _structured_candidates(
+def structured_location_candidates(
     markdown_text: str,
     *,
     start: int,
@@ -422,7 +422,7 @@ def _structured_candidates(
     return candidates
 
 
-def _token_range_for_raw_bounds(
+def token_range_for_raw_bounds(
     location_index: OcrLocationIndex, start: int, end: int
 ) -> tuple[int, int]:
     return location_index.token_range_for_raw_bounds(start, end)
@@ -439,7 +439,7 @@ def _edge_token_candidates(
     location_index: OcrLocationIndex,
 ) -> list[OcrLocationCandidate]:
     tokenized = location_index.tokenized
-    range_start, range_end = _token_range_for_raw_bounds(location_index, start, end)
+    range_start, range_end = token_range_for_raw_bounds(location_index, start, end)
     window = tokenized.full_window.slice_absolute(range_start, range_end)
     if not source.tokens or not window.has_tokens:
         return []
@@ -525,7 +525,7 @@ def locate_ocr_content(
     if not source.tokens:
         return OcrLocationDecision(None, None, None, None, "empty_normalized_source")
 
-    candidates = _structured_candidates(
+    candidates = structured_location_candidates(
         markdown_text,
         start=start,
         end=end,
