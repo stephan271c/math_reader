@@ -102,7 +102,6 @@ test("stale PDF document sync cannot write document route after project/thread n
 
   await act(async () => {
     await runCapturedDocumentRouteWrite();
-    await new Promise((resolve) => setTimeout(resolve, 0));
   });
 
   const latestParams = new URLSearchParams(urlUpdates.at(-1));
@@ -267,13 +266,22 @@ test("project document failure preserves project workspace without a selected th
     initialData({ projectDocuments: null }),
   );
   const snapshots: ScopeSnapshot[] = [];
-  const restoreFetch = installFetchMock((request) => {
+  let markRequestStarted!: () => void;
+  const requestStarted = new Promise<void>((resolve) => {
+    markRequestStarted = resolve;
+  });
+  let releaseRequest!: (response: Response) => void;
+  const requestGate = new Promise<Response>((resolve) => {
+    releaseRequest = resolve;
+  });
+  const restoreFetch = installFetchMock(async (request) => {
     const url = new URL(request.url);
     if (
       request.method === "GET" &&
       url.pathname === "/api/v1/projects/project-1/documents"
     ) {
-      return new Response("Project documents failed", { status: 500 });
+      markRequestStarted();
+      return requestGate;
     }
     return new Response("Unexpected request", { status: 500 });
   });
@@ -312,8 +320,13 @@ test("project document failure preserves project workspace without a selected th
     assert.equal(snapshot.threadId, null);
     assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, false);
   });
+  await requestStarted;
 
-  await new Promise((resolve) => setTimeout(resolve, 600));
+  await act(async () => {
+    releaseRequest(new Response("Project documents failed", { status: 500 }));
+    await requestGate;
+  });
+  await waitFor(() => assert.equal(queryClient.isFetching(), 0));
 
   assert.deepEqual(
     useWorkspaceStateStore.getState().projects["project-1"],

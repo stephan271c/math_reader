@@ -812,7 +812,6 @@ test(
         expectedSettlementInvalidations(apiUrl, projectA, threadA),
       );
     }, boundedWait);
-    await new Promise((resolve) => window.setTimeout(resolve, 50));
     assert.equal(harness.resumeRequests.length, 1);
     assert.equal(document.querySelectorAll("[data-sonner-toast]").length, 1);
     assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
@@ -847,7 +846,6 @@ test(
     await waitFor(() => {
       assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
     }, boundedWait);
-    await new Promise((resolve) => window.setTimeout(resolve, 50));
     assert.deepEqual(harness.resumeRequests, []);
     assert.doesNotMatch(document.body.textContent ?? "", /private SQL failure/);
   },
@@ -1003,11 +1001,19 @@ test(
     assert.equal(harness.createRequests[0].projectId, projectB);
     await waitForStream(harness, canonicalThreadId);
     const invalidationsBeforeFinish = harness.invalidatedQueryKeys.length;
+    const readerSettlementsBeforeFinish =
+      harness.streamReaderSettlementCount(canonicalThreadId);
 
     await act(async () => {
       harness.stream(canonicalThreadId).finish();
     });
     await waitForStopped(draft.controller, [canonicalThreadId]);
+    await waitFor(() => {
+      assert.ok(
+        harness.streamReaderSettlementCount(canonicalThreadId) >
+          readerSettlementsBeforeFinish,
+      );
+    }, boundedWait);
     await waitFor(() => {
       assert.deepEqual(
         harness.invalidatedQueryKeys.slice(invalidationsBeforeFinish),
@@ -1018,8 +1024,5 @@ test(
       () => assert.equal(harness.pendingQueryCount(), 0),
       boundedWait,
     );
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 75));
-    });
   },
 );

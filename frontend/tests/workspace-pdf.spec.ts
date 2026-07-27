@@ -22,14 +22,16 @@ import {
 
 test.describe("PDF hydration failure", () => {
   test.use({
-    expectedBrowserErrors: [
-      "Failed to load resource: the server responded with a status of 503",
-      "Failed to fetch PDF",
-      "Failed to hydrate PDF workspace",
-      "Failed to load resource: the server responded with a status of 503",
-      "Failed to fetch PDF",
-      "Failed to hydrate PDF workspace",
-    ],
+    expectedBrowserErrors: {
+      entries: [
+        "Failed to load resource: the server responded with a status of 503",
+        "Failed to fetch PDF",
+        "Failed to hydrate PDF workspace",
+        "Failed to load resource: the server responded with a status of 503",
+        "Failed to fetch PDF",
+        "Failed to hydrate PDF workspace",
+      ],
+    },
   });
 
   test("stays above and isolates the embedded viewer", async ({ page }) => {

@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test";
 
 type BrowserContractState = {
   allowedOrigins: Set<string>;
+  expectedViolations: string[];
   violations: string[];
 };
 
@@ -13,6 +14,7 @@ export function installBrowserContractState(
 ): BrowserContractState {
   const state = {
     allowedOrigins: new Set(allowedOrigins),
+    expectedViolations: [],
     violations: [],
   };
   states.set(page, state);
@@ -37,7 +39,23 @@ export function reportBrowserContractViolation(
       `Browser contract violation before fixture setup: ${detail}`,
     );
   }
+  const expectedIndex = state.expectedViolations.indexOf(detail);
+  if (expectedIndex >= 0) {
+    state.expectedViolations.splice(expectedIndex, 1);
+    return;
+  }
   state.violations.push(detail);
+}
+
+export function expectBrowserContractViolation(
+  page: Page,
+  detail: string,
+): void {
+  const state = states.get(page);
+  if (!state) {
+    throw new Error("Browser contract state was not installed for this page.");
+  }
+  state.expectedViolations.push(detail);
 }
 
 export function removeBrowserContractState(page: Page): void {

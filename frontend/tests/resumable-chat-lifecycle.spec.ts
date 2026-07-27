@@ -276,12 +276,22 @@ test("concurrent threads retain distinct stream IDs across refresh and navigatio
 
 test.describe("stale post-Stop and post-delete settlement", () => {
   test.use({
-    expectedBrowserErrors: [
-      "Canonical chat tail did not match the completed stream.",
-      "Failed to load resource: the server responded with a status of 404 (Not Found)",
-      "Failed to load resource: the server responded with a status of 404 (Not Found)",
-      "Thread not found.",
-    ],
+    expectedBrowserErrors: {
+      entries: [
+        "Canonical chat tail did not match the completed stream.",
+        {
+          message:
+            "Failed to load resource: the server responded with a status of 404 (Not Found)",
+          urlPath: `/api/v1/chat/threads/${THREAD_SECOND_ID}/messages`,
+        },
+        {
+          message:
+            "Failed to load resource: the server responded with a status of 404 (Not Found)",
+          urlPath: `/api/v1/chat/threads/${THREAD_SECOND_ID}/messages`,
+        },
+        "Thread not found.",
+      ],
+    },
   });
 
   test("navigation keeps producer work alive, explicit Stop cancels it, and deletion settles first", async ({
@@ -331,6 +341,20 @@ test.describe("stale post-Stop and post-delete settlement", () => {
       await expect
         .poll(() => fixture.log.deleteOrder)
         .toEqual([`settle:${THREAD_SECOND_ID}`, `delete:${THREAD_SECOND_ID}`]);
+      await expect
+        .poll(() => fixture.log.staleMessageRequests)
+        .toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              reason: "canonical-tail",
+              threadId: THREAD_FIRST_ID,
+            }),
+            expect.objectContaining({
+              reason: "thread-missing",
+              threadId: THREAD_SECOND_ID,
+            }),
+          ]),
+        );
       expect(fixture.runState(THREAD_SECOND_ID)).toBe("stopped");
       expect(fixture.state.messagesByThread[THREAD_SECOND_ID]).toBeUndefined();
       expect(

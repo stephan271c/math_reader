@@ -71,12 +71,6 @@ function endEvent(
   };
 }
 
-async function settle(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-}
-
 type BackendCall = Parameters<SelectionResolutionBackendPort>[0];
 
 function createHarness({
@@ -105,6 +99,31 @@ function createHarness({
   const installedHighlights: string[] = [];
   const operations: string[] = [];
   const reports: SelectionResolutionReport[] = [];
+  const settledAttempts = new Set<string>();
+  const settledDrafts = new Set<number>();
+  const attemptWaiters = new Map<string, Array<() => void>>();
+  const draftWaiters = new Map<number, Array<() => void>>();
+
+  const publishSettlement = <TKey extends string | number>(
+    settled: Set<TKey>,
+    waiters: Map<TKey, Array<() => void>>,
+    key: TKey,
+  ) => {
+    settled.add(key);
+    waiters.get(key)?.forEach((resolve) => resolve());
+    waiters.delete(key);
+  };
+
+  const waitForSettlement = <TKey extends string | number>(
+    settled: Set<TKey>,
+    waiters: Map<TKey, Array<() => void>>,
+    key: TKey,
+  ): Promise<void> => {
+    if (settled.has(key)) return Promise.resolve();
+    return new Promise((resolve) => {
+      waiters.set(key, [...(waiters.get(key) ?? []), resolve]);
+    });
+  };
 
   const getViewerState = (): ViewerState => ({
     activeDocumentId,
@@ -219,7 +238,17 @@ function createHarness({
 
   const controller = createSelectionResolutionController({
     context: makeContext(),
-    report: (event) => reports.push(event),
+    report: (event) => {
+      if (event.type === "attempt-settled") {
+        publishSettlement(settledAttempts, attemptWaiters, event.entryId);
+        return;
+      }
+      if (event.type === "draft-settled") {
+        publishSettlement(settledDrafts, draftWaiters, event.revision);
+        return;
+      }
+      reports.push(event);
+    },
     resolveSelection,
   });
 
@@ -253,6 +282,12 @@ function createHarness({
     ) {
       backendIds[viewerDocumentId] = backendDocumentId;
     },
+    waitForAttemptSettlement(entryId: string) {
+      return waitForSettlement(settledAttempts, attemptWaiters, entryId);
+    },
+    waitForDraftSettlement(revision: number) {
+      return waitForSettlement(settledDrafts, draftWaiters, revision);
+    },
   };
 }
 
@@ -262,6 +297,5 @@ export {
   endEvent,
   formattedSelection,
   resolvedSelection,
-  settle,
 };
 export type { BackendCall };

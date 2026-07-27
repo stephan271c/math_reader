@@ -8,7 +8,6 @@ import {
   deferred,
   endEvent,
   resolvedSelection,
-  settle,
   type BackendCall,
 } from "./selection-resolution-controller-test-support";
 
@@ -23,13 +22,12 @@ test("selection end creates only a live draft and one exact-revision click reser
   });
 
   harness.controller.handleSelectionEvent(endEvent("viewer-a", 7));
-  await settle();
+  await harness.waitForDraftSettlement(7);
   assert.equal(harness.entries.length, 0);
   assert.equal(harness.draft?.revision, 7);
 
   harness.setActiveDocument("viewer-b");
   harness.controller.handleSelectionEvent(endEvent("viewer-a", 8, "stale"));
-  await settle();
   assert.equal(harness.draft?.revision, 7);
   harness.setActiveDocument("viewer-a");
 
@@ -42,14 +40,14 @@ test("selection end creates only a live draft and one exact-revision click reser
   assert.equal(calls.length, 1);
 
   resolution.resolve(resolvedSelection("backend-a", "resolved"));
-  await settle();
+  await harness.waitForAttemptSettlement("entry-1");
   assert.equal(harness.entries[0]?.status, "ready");
 });
 
 test("draft eligibility follows the current viewer-to-backend mapping without replacing its capture", async () => {
   const harness = createHarness({ backendIds: { "viewer-a": null } });
   harness.controller.handleSelectionEvent(endEvent("viewer-a", 4));
-  await settle();
+  await harness.waitForDraftSettlement(4);
   const rawSelection = harness.draft?.rawSelection;
 
   harness.setBackendDocumentId("viewer-a", "backend-a");
@@ -79,7 +77,7 @@ test("add consumes before native clear, hides afterward, and retains context whe
   });
   addDuringClear = () => harness.controller.addDraftToContext(6);
   harness.controller.handleSelectionEvent(endEvent("viewer-a", 6));
-  await settle();
+  await harness.waitForDraftSettlement(6);
   harness.operations.length = 0;
 
   assert.equal(harness.controller.addDraftToContext(6)?.ok, true);
@@ -99,5 +97,5 @@ test("add consumes before native clear, hides afterward, and retains context whe
   );
 
   resolution.resolve(resolvedSelection("backend-a", "resolved"));
-  await settle();
+  await harness.waitForAttemptSettlement("entry-1");
 });

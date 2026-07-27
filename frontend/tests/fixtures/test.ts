@@ -1,36 +1,46 @@
-import {
-  expect,
-  test as base,
-  type ConsoleMessage,
-  type Page,
-} from "@playwright/test";
+import { expect, test as base, type ConsoleMessage } from "@playwright/test";
 
-import { API_ORIGIN } from "./api-core";
 import {
   installBrowserContractState,
+  reportBrowserContractViolation,
   removeBrowserContractState,
 } from "./browser-contract";
 
+export type ExpectedBrowserError =
+  string | Readonly<{ message: string; urlPath: string }>;
+
 type BrowserContractOptions = {
-  expectedBrowserErrors: string[];
+  expectedBrowserErrors: Readonly<{ entries: ExpectedBrowserError[] }>;
 };
 
 function errorText(message: ConsoleMessage): string {
-  return `console.${message.type()}: ${message.text()}`;
+  const sourceUrl = message.location().url;
+  return `console.${message.type()}${sourceUrl ? ` [${sourceUrl}]` : ""}: ${message.text()}`;
+}
+
+function matchesExpectedBrowserError(
+  expected: ExpectedBrowserError,
+  detail: string,
+  sourceUrl?: string,
+): boolean {
+  if (typeof expected === "string") return detail.includes(expected);
+  if (!detail.includes(expected.message) || !sourceUrl) return false;
+  try {
+    return new URL(sourceUrl).pathname === expected.urlPath;
+  } catch {
+    return false;
+  }
 }
 
 export const test = base.extend<BrowserContractOptions>({
-  expectedBrowserErrors: [[], { option: true }],
+  expectedBrowserErrors: [{ entries: [] }, { option: true }],
   page: async ({ baseURL, expectedBrowserErrors, page }, use) => {
     if (!baseURL) throw new Error("Playwright baseURL is required.");
-    const state = installBrowserContractState(page, [
-      new URL(baseURL).origin,
-      API_ORIGIN,
-    ]);
-    const remainingExpectedErrors = [...expectedBrowserErrors];
-    const captureBrowserError = (detail: string) => {
-      const expectedIndex = remainingExpectedErrors.findIndex((fragment) =>
-        detail.includes(fragment),
+    const state = installBrowserContractState(page, [new URL(baseURL).origin]);
+    const remainingExpectedErrors = [...expectedBrowserErrors.entries];
+    const captureBrowserError = (detail: string, sourceUrl?: string) => {
+      const expectedIndex = remainingExpectedErrors.findIndex((expected) =>
+        matchesExpectedBrowserError(expected, detail, sourceUrl),
       );
       if (expectedIndex >= 0) {
         remainingExpectedErrors.splice(expectedIndex, 1);
@@ -40,7 +50,7 @@ export const test = base.extend<BrowserContractOptions>({
     };
     const onConsole = (message: ConsoleMessage) => {
       if (message.type() !== "error") return;
-      captureBrowserError(errorText(message));
+      captureBrowserError(errorText(message), message.location().url);
     };
     const onPageError = (error: Error) => {
       captureBrowserError(`pageerror: ${error.message}`);
@@ -57,13 +67,19 @@ export const test = base.extend<BrowserContractOptions>({
         await route.continue();
         return;
       }
-      state.violations.push(
+      // Contract violations flow through the same exact-match recorder as
+      // unhandled mock routes so fixture self-tests can prove fail-closed
+      // behavior without weakening ordinary journeys.
+      reportBrowserContractViolation(
+        page,
         `forbidden external request: ${route.request().method()} ${url.href}`,
       );
       await route.abort("blockedbyclient");
     });
 
     try {
+      // Playwright names its fixture continuation `use`; this is not a React hook.
+      // eslint-disable-next-line react-hooks/rules-of-hooks
       await use(page);
     } finally {
       page.off("console", onConsole);
@@ -72,7 +88,12 @@ export const test = base.extend<BrowserContractOptions>({
       removeBrowserContractState(page);
       state.violations.push(
         ...remainingExpectedErrors.map(
-          (fragment) => `expected browser error was not observed: ${fragment}`,
+          (expected) =>
+            `expected browser error was not observed: ${JSON.stringify(expected)}`,
+        ),
+        ...state.expectedViolations.map(
+          (detail) =>
+            `expected browser contract violation was not observed: ${detail}`,
         ),
       );
       expect(state.violations, "browser contract violations").toEqual([]);

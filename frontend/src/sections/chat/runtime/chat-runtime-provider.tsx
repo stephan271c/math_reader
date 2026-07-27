@@ -82,17 +82,21 @@ type ChatRuntimeContextValue = Readonly<{
 type ChatRuntimeProviderImplementationProps<TController> = Readonly<{
   children?: ReactNode;
   inspection?: Readonly<{
+    chatUiThrottleMs?: number | null;
     createController: (runtime: AssistantRuntime) => TController;
     onController: (controller: TController | null) => void;
+    onStreamReaderSettled?: (threadId: CanonicalThreadId) => void;
   }>;
 }>;
 
 type ChatRuntimeProviderProps = Readonly<{ children?: ReactNode }>;
 
 type ChatRuntimeProviderTestBoundaryProps<TController> = Readonly<{
+  chatUiThrottleMs?: number | null;
   children?: ReactNode;
   createController: (runtime: AssistantRuntime) => TController;
   onController: (controller: TController | null) => void;
+  onStreamReaderSettled?: (threadId: CanonicalThreadId) => void;
 }>;
 
 const ChatRuntimeContext = createContext<ChatRuntimeContextValue | null>(null);
@@ -135,13 +139,20 @@ export function ChatRuntimeProvider({ children }: ChatRuntimeProviderProps) {
 }
 
 export function ChatRuntimeProviderTestBoundary<TController>({
+  chatUiThrottleMs,
   children,
   createController,
   onController,
+  onStreamReaderSettled,
 }: ChatRuntimeProviderTestBoundaryProps<TController>) {
   const inspection = useMemo(
-    () => ({ createController, onController }),
-    [createController, onController],
+    () => ({
+      chatUiThrottleMs,
+      createController,
+      onController,
+      onStreamReaderSettled,
+    }),
+    [chatUiThrottleMs, createController, onController, onStreamReaderSettled],
   );
   return (
     <ChatRuntimeProviderImplementation inspection={inspection}>
@@ -372,7 +383,9 @@ function ChatRuntimeProviderImplementation<TController>({
     runtimeHook: function MathReaderThreadRuntime() {
       return usePerThreadChatRuntime({
         apiUrl,
+        chatUiThrottleMs: inspection?.chatUiThrottleMs,
         consumePendingCreatedThreadNavigation,
+        onStreamReaderSettled: inspection?.onStreamReaderSettled,
         ownershipForCanonical,
         projectId,
         registerStopHandler,

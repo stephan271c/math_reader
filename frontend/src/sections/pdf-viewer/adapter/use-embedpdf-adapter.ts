@@ -640,22 +640,6 @@ export function useEmbedPdfAdapter({
     ],
   );
 
-  useEffect(() => {
-    if (process.env.NEXT_PUBLIC_E2E !== "1") return;
-
-    const testWindow = window as typeof window & {
-      __mathReaderReportDocumentPage?: (
-        documentId: string,
-        pageNumber: number,
-      ) => void;
-    };
-    testWindow.__mathReaderReportDocumentPage = handleDocumentPageChange;
-
-    return () => {
-      delete testWindow.__mathReaderReportDocumentPage;
-    };
-  }, [handleDocumentPageChange]);
-
   return {
     annotationAutosavePort,
     actions: adapterActions,

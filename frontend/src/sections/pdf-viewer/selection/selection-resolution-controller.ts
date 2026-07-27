@@ -66,6 +66,14 @@ export type SelectionResolutionContext = Readonly<{
 
 export type SelectionResolutionReport =
   | Readonly<{
+      type: "draft-settled";
+      revision: number;
+    }>
+  | Readonly<{
+      type: "attempt-settled";
+      entryId: string;
+    }>
+  | Readonly<{
       type: "admission-rejected";
       reason: PendingSelectionAdmissionFailure;
     }>
@@ -257,107 +265,115 @@ export function createSelectionResolutionController({
   };
 
   const resolveEntry = async (attempt: EntryAttempt): Promise<void> => {
-    let resolved: ResolvedSelection;
     try {
-      resolved = await resolveSelection({
-        apiUrl: attempt.apiUrl,
-        backendDocumentId: attempt.entry.backendDocumentId,
-        rawSelection: attempt.entry.rawSelection,
-        signal: attempt.controller.signal,
-      });
-    } catch (error) {
-      if (attemptCurrent(attempt)) {
-        publishRawFallback(attempt, error);
-      }
-      return;
-    }
-
-    if (!attemptCurrent(attempt) || !context) return;
-
-    let resolvedData: ReturnType<typeof resolvedSelectionData>;
-    try {
-      resolvedData = resolvedSelectionData(
-        attempt.entry.rawSelection,
-        attempt.entry.backendDocumentId,
-        resolved,
-      );
-    } catch (error) {
-      publishRawFallback(attempt, error);
-      return;
-    }
-
-    const highlightRegions = resolvedData.expansionHighlightRegions?.length
-      ? resolvedData.expansionHighlightRegions
-      : attempt.entry.highlightRegions;
-    const outcome = context.resolvePendingSelection(attempt.entry.id, {
-      highlightRegions,
-      selection: resolvedData.pendingSelection,
-    });
-    if (outcome === "missing") {
-      finishAttempt(attempt);
-      return;
-    }
-    if (outcome === "limit-fallback") {
-      installHighlight(attempt, attempt.entry.highlightRegions);
-      if (attemptCurrent(attempt)) {
-        report({
-          type: "resolution-limit-fallback",
-          entryId: attempt.entry.id,
+      let resolved: ResolvedSelection;
+      try {
+        resolved = await resolveSelection({
+          apiUrl: attempt.apiUrl,
+          backendDocumentId: attempt.entry.backendDocumentId,
+          rawSelection: attempt.entry.rawSelection,
+          signal: attempt.controller.signal,
         });
+      } catch (error) {
+        if (attemptCurrent(attempt)) {
+          publishRawFallback(attempt, error);
+        }
+        return;
       }
-    } else {
-      installHighlight(attempt, highlightRegions);
+
+      if (!attemptCurrent(attempt) || !context) return;
+
+      let resolvedData: ReturnType<typeof resolvedSelectionData>;
+      try {
+        resolvedData = resolvedSelectionData(
+          attempt.entry.rawSelection,
+          attempt.entry.backendDocumentId,
+          resolved,
+        );
+      } catch (error) {
+        publishRawFallback(attempt, error);
+        return;
+      }
+
+      const highlightRegions = resolvedData.expansionHighlightRegions?.length
+        ? resolvedData.expansionHighlightRegions
+        : attempt.entry.highlightRegions;
+      const outcome = context.resolvePendingSelection(attempt.entry.id, {
+        highlightRegions,
+        selection: resolvedData.pendingSelection,
+      });
+      if (outcome === "missing") {
+        finishAttempt(attempt);
+        return;
+      }
+      if (outcome === "limit-fallback") {
+        installHighlight(attempt, attempt.entry.highlightRegions);
+        if (attemptCurrent(attempt)) {
+          report({
+            type: "resolution-limit-fallback",
+            entryId: attempt.entry.id,
+          });
+        }
+      } else {
+        installHighlight(attempt, highlightRegions);
+      }
+      finishAttempt(attempt);
+    } finally {
+      report({ type: "attempt-settled", entryId: attempt.entry.id });
     }
-    finishAttempt(attempt);
   };
 
   const materializeDraft = async (
     event: Extract<PdfSelectionEvent, { type: "end" }>,
     currentCapture: DraftCapture,
   ): Promise<void> => {
-    let textSegments: string[];
     try {
-      textSegments = await event.selectedText;
-    } catch {
-      if (capture === currentCapture) {
+      let textSegments: string[];
+      try {
+        textSegments = await event.selectedText;
+      } catch {
+        if (capture === currentCapture) {
+          capture = null;
+          publishDraft(null);
+        }
+        return;
+      }
+      const currentContext = context;
+      if (
+        disposed ||
+        !currentContext ||
+        capture !== currentCapture ||
+        contextKey(currentContext) !== currentCapture.contextKey ||
+        !documentOpen(currentContext, event.documentId) ||
+        currentContext.getViewerState().activeDocumentId !== event.documentId
+      ) {
+        return;
+      }
+      const rawSelection = buildPendingSelectionFromEmbedPdf(
+        event.documentId,
+        event.formattedSelection,
+        textSegments,
+        currentContext.getViewerState().documents[event.documentId]?.name,
+      );
+      if (!rawSelection || capture !== currentCapture) {
         capture = null;
         publishDraft(null);
+        return;
       }
-      return;
-    }
-    const currentContext = context;
-    if (
-      disposed ||
-      !currentContext ||
-      capture !== currentCapture ||
-      contextKey(currentContext) !== currentCapture.contextKey ||
-      !documentOpen(currentContext, event.documentId) ||
-      currentContext.getViewerState().activeDocumentId !== event.documentId
-    ) {
-      return;
-    }
-    const rawSelection = buildPendingSelectionFromEmbedPdf(
-      event.documentId,
-      event.formattedSelection,
-      textSegments,
-      currentContext.getViewerState().documents[event.documentId]?.name,
-    );
-    if (!rawSelection || capture !== currentCapture) {
       capture = null;
-      publishDraft(null);
-      return;
+      consumedRevision = null;
+      publishDraft({
+        backendDocumentId:
+          currentContext.viewerIdentity.backendDocumentIdForViewerId(
+            event.documentId,
+          ),
+        rawSelection,
+        revision: event.revision,
+        viewerDocumentId: event.documentId,
+      });
+    } finally {
+      report({ type: "draft-settled", revision: event.revision });
     }
-    capture = null;
-    consumedRevision = null;
-    publishDraft({
-      backendDocumentId:
-        currentContext.viewerIdentity.backendDocumentIdForViewerId(
-          event.documentId,
-        ),
-      rawSelection,
-      revision: event.revision,
-      viewerDocumentId: event.documentId,
-    });
   };
 
   const controller: SelectionResolutionController = {

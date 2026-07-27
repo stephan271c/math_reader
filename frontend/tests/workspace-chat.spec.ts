@@ -127,9 +127,11 @@ test("existing-thread workspace changes persist only at the next human turn", as
 
 test.describe("rejected chat admission", () => {
   test.use({
-    expectedBrowserErrors: [
-      "Failed to load resource: the server responded with a status of 422",
-    ],
+    expectedBrowserErrors: {
+      entries: [
+        "Failed to load resource: the server responded with a status of 422",
+      ],
+    },
   });
 
   test("leaves selected-thread PDFs open without a workspace-removal toast", async ({

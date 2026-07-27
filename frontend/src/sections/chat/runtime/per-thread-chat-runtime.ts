@@ -56,6 +56,7 @@ export type RegisterStopHandler = (
 
 export type PerThreadChatRuntimePorts = Readonly<{
   apiUrl: string;
+  chatUiThrottleMs?: number | null;
   consumePendingCreatedThreadNavigation: (
     localThreadId: string,
     remoteThreadId: CanonicalThreadId,
@@ -64,6 +65,7 @@ export type PerThreadChatRuntimePorts = Readonly<{
     owner: ThreadRouteOwner,
     canonicalThreadId: CanonicalThreadId,
   ) => ThreadOwnership | null;
+  onStreamReaderSettled?: (threadId: CanonicalThreadId) => void;
   projectId: string;
   registerStopHandler: RegisterStopHandler;
   sessionRuntimeCleanupIndex: SessionChatRuntimeCleanupIndex;
@@ -78,8 +80,10 @@ export type PerThreadChatRuntimePorts = Readonly<{
  */
 export function usePerThreadChatRuntime({
   apiUrl,
+  chatUiThrottleMs,
   consumePendingCreatedThreadNavigation,
   ownershipForCanonical,
+  onStreamReaderSettled,
   projectId,
   registerStopHandler,
   sessionRuntimeCleanupIndex,
@@ -221,37 +225,44 @@ export function usePerThreadChatRuntime({
     [ownedApiUrl, ownedProjectId, ownershipForCanonical, queryClient],
   );
 
-  const resumableSession = useResumableChatSession(resumableScope, {
-    resolveSubmissionScope() {
-      const canonicalId = resolveCanonicalThreadId();
-      const owner = readOwnership();
-      return {
-        apiUrl: owner?.apiUrl ?? ownedApiUrl,
-        threadId: canonicalId,
-      };
+  const resumableSession = useResumableChatSession(
+    resumableScope,
+    {
+      resolveSubmissionScope() {
+        const canonicalId = resolveCanonicalThreadId();
+        const owner = readOwnership();
+        return {
+          apiUrl: owner?.apiUrl ?? ownedApiUrl,
+          threadId: canonicalId,
+        };
+      },
+      prepareSendMessagesRequest(options, scope) {
+        const action = buildMathReaderStreamAction({
+          fallbackSettings: settingsRef.current,
+          messages: options.messages,
+          requestMetadata: options.requestMetadata,
+          trigger: options.trigger,
+        });
+        return {
+          anchorMutationScope: chatAnchorMutationScope(action),
+          request: prepareMathReaderStreamRequest({
+            action,
+            apiUrl: scope.apiUrl,
+            canonicalThreadId: scope.threadId,
+          }),
+          tailCursor: canonicalHistoryTailCursor(action, options.messages),
+        };
+      },
+      onSubmissionStarted(scope) {
+        consumePendingCreatedThreadNavigation(localThreadId, scope.threadId);
+      },
+      settleCanonicalHistory,
     },
-    prepareSendMessagesRequest(options, scope) {
-      const action = buildMathReaderStreamAction({
-        fallbackSettings: settingsRef.current,
-        messages: options.messages,
-        requestMetadata: options.requestMetadata,
-        trigger: options.trigger,
-      });
-      return {
-        anchorMutationScope: chatAnchorMutationScope(action),
-        request: prepareMathReaderStreamRequest({
-          action,
-          apiUrl: scope.apiUrl,
-          canonicalThreadId: scope.threadId,
-        }),
-        tailCursor: canonicalHistoryTailCursor(action, options.messages),
-      };
+    {
+      onTerminalObservationEnd: ({ scope }) =>
+        onStreamReaderSettled?.(scope.threadId),
     },
-    onSubmissionStarted(scope) {
-      consumePendingCreatedThreadNavigation(localThreadId, scope.threadId);
-    },
-    settleCanonicalHistory,
-  });
+  );
 
   // The pinned adapter forwards unclaimed options to useChat, but its public
   // option alias has not yet included useChat's stable throttle field.
@@ -260,9 +271,11 @@ export function usePerThreadChatRuntime({
     generateId: uuidv4,
     toCreateMessage: createPdfChatMessage,
     onFinish: resumableSession.handleSettlement,
-    throttle: CHAT_UI_THROTTLE_MS,
+    ...(chatUiThrottleMs === null
+      ? {}
+      : { throttle: chatUiThrottleMs ?? CHAT_UI_THROTTLE_MS }),
   } satisfies UseChatRuntimeOptions<PdfChatMessage> &
-    Pick<UseChatOptions<PdfChatMessage>, "throttle">;
+    Partial<Pick<UseChatOptions<PdfChatMessage>, "throttle">>;
   const runtime = useChatRuntime<PdfChatMessage>(chatRuntimeOptions);
 
   const stopActiveRun = useCallback(

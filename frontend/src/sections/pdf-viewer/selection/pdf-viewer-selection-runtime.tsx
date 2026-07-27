@@ -61,6 +61,9 @@ const resolveSelection: SelectionResolutionBackendPort = ({
 
 function reportSelectionResolution(event: SelectionResolutionReport): void {
   switch (event.type) {
+    case "draft-settled":
+    case "attempt-settled":
+      return;
     case "admission-rejected":
       toast.error("Selection was not added", {
         description:

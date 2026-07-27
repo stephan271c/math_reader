@@ -387,6 +387,7 @@ export type RuntimeHarness = Readonly<{
   messageRequests: Array<
     Readonly<{ fromMessageId: string | null; threadId: string }>
   >;
+  messageCacheUpdateCount: (threadId: string) => number;
   pendingQueryCount: () => number;
   postThreadIds: string[];
   resumeRequests: Array<Readonly<{ streamId: string; threadId: string }>>;
@@ -422,6 +423,7 @@ export type RuntimeHarness = Readonly<{
   snapshot: () => RuntimeSnapshot;
   stream: (threadId: string) => ControlledStream;
   streamBodies: ChatStreamRequest[];
+  streamReaderSettlementCount: (threadId: string) => number;
   streams: Map<string, ControlledStream>;
   stopRequests: Array<Readonly<{ threadId: string }>>;
   workspaceCaptureCount: () => number;
@@ -497,6 +499,7 @@ export function renderRuntimeHarness(
   }>,
 ): RuntimeHarness {
   const streams = new Map<string, ControlledStream>();
+  const streamReaderSettlements = new Map<string, number>();
   const activeStreams = new Set<ControlledStream>();
   const aborted = new Set<string>();
   const deletedThreads = new Set<string>();
@@ -1101,8 +1104,15 @@ export function renderRuntimeHarness(
               createElement(
                 TestChatRuntimeProvider,
                 {
+                  chatUiThrottleMs: null,
                   createController: createChatRuntimeTestController,
                   onController: handleTestController,
+                  onStreamReaderSettled: (threadId) => {
+                    streamReaderSettlements.set(
+                      threadId,
+                      (streamReaderSettlements.get(threadId) ?? 0) + 1,
+                    );
+                  },
                 },
                 createElement(
                   Fragment,
@@ -1242,6 +1252,10 @@ export function renderRuntimeHarness(
         queryKeys.threadMessages(apiUrl, canonicalThreadId(threadId)),
       ),
     invalidatedQueryKeys,
+    messageCacheUpdateCount: (threadId) =>
+      queryClient.getQueryState(
+        queryKeys.threadMessages(apiUrl, canonicalThreadId(threadId)),
+      )?.dataUpdateCount ?? 0,
     messageRequests,
     pendingQueryCount: () => queryClient.isFetching(),
     navigationAttempts,
@@ -1283,6 +1297,8 @@ export function renderRuntimeHarness(
       return stream;
     },
     streamBodies,
+    streamReaderSettlementCount: (threadId) =>
+      streamReaderSettlements.get(threadId) ?? 0,
     streams,
     stopRequests,
     workspaceCaptureCount: () => workspaceCaptureCount,

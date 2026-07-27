@@ -212,7 +212,7 @@ test("only the canonical latest assistant exposes Reload in a multi-turn transcr
 });
 
 test.describe("chat creation replay", () => {
-  test.use({ expectedBrowserErrors: ["409 (Conflict)"] });
+  test.use({ expectedBrowserErrors: { entries: ["409 (Conflict)"] } });
 
   test("a lost create response retries the same idempotency operation", async ({
     page,

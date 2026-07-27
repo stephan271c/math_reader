@@ -7,13 +7,12 @@ import {
   deferred,
   endEvent,
   resolvedSelection,
-  settle,
 } from "./selection-resolution-controller-test-support";
 
 test("unsynced local selections remain drafts and cannot reserve context", async () => {
   const harness = createHarness({ backendIds: { "local-viewer": null } });
   harness.controller.handleSelectionEvent(endEvent("local-viewer", 1));
-  await settle();
+  await harness.waitForDraftSettlement(1);
   assert.equal(harness.draft?.backendDocumentId, null);
   assert.equal(harness.controller.addDraftToContext(1), null);
   assert.equal(harness.entries.length, 0);
@@ -29,9 +28,9 @@ test("resolution failure keeps raw text while highlight failure keeps resolved t
   fallbackHarness.controller.handleSelectionEvent(
     endEvent("viewer-a", 1, "raw fallback"),
   );
-  await settle();
+  await fallbackHarness.waitForDraftSettlement(1);
   fallbackHarness.controller.addDraftToContext(1);
-  await settle();
+  await fallbackHarness.waitForAttemptSettlement("entry-1");
   assert.equal(fallbackHarness.entries[0]?.status, "ready");
   assert.equal(fallbackHarness.entries[0]?.selection.text, "raw fallback");
   assert.equal(
@@ -44,9 +43,9 @@ test("resolution failure keeps raw text while highlight failure keeps resolved t
 
   const highlightHarness = createHarness({ highlightStatus: "failed" });
   highlightHarness.controller.handleSelectionEvent(endEvent("viewer-a", 2));
-  await settle();
+  await highlightHarness.waitForDraftSettlement(2);
   highlightHarness.controller.addDraftToContext(2);
-  await settle();
+  await highlightHarness.waitForAttemptSettlement("entry-1");
   assert.equal(
     highlightHarness.entries[0]?.selection.text,
     "backend-a resolved",
@@ -68,9 +67,9 @@ test("selection identity mismatch preserves raw context and never installs misma
   harness.controller.handleSelectionEvent(
     endEvent("viewer-a", 1, "same-document raw text"),
   );
-  await settle();
+  await harness.waitForDraftSettlement(1);
   harness.controller.addDraftToContext(1);
-  await settle();
+  await harness.waitForAttemptSettlement("entry-1");
 
   assert.equal(harness.entries[0]?.status, "ready");
   assert.equal(harness.entries[0]?.selection.text, "same-document raw text");
@@ -96,13 +95,13 @@ test("rejected Add preserves the live draft and creates no phantom work", async 
     },
   });
   harness.controller.handleSelectionEvent(endEvent("viewer-a", 1));
-  await settle();
+  await harness.waitForDraftSettlement(1);
   harness.controller.addDraftToContext(1);
   assert.equal(resolutionCalls, 1);
 
   harness.setActiveDocument("viewer-b");
   harness.controller.handleSelectionEvent(endEvent("viewer-b", 2));
-  await settle();
+  await harness.waitForDraftSettlement(2);
   harness.rejectNextAdmission();
   assert.deepEqual(harness.controller.addDraftToContext(2), {
     ok: false,
@@ -121,9 +120,9 @@ test("a refused owner clear does not restore a removed pending entry", async () 
     clearHighlightOwner: () => false,
   });
   harness.controller.handleSelectionEvent(endEvent("viewer-a", 1));
-  await settle();
+  await harness.waitForDraftSettlement(1);
   harness.controller.addDraftToContext(1);
-  await settle();
+  await harness.waitForAttemptSettlement("entry-1");
   const entryId = harness.entries[0]!.id;
 
   harness.controller.removeEntries([{ id: entryId }]);

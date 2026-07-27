@@ -66,6 +66,7 @@ export type ResumableChatSessionPorts = Readonly<{
 
 type ResumableChatSessionOptions = Readonly<{
   fetch?: typeof globalThis.fetch;
+  onTerminalObservationEnd?: (identity: ResumableChatStreamIdentity) => void;
   stopScheduler?: ChatStopScheduler;
   stopTimeoutMs?: number;
 }>;
@@ -106,6 +107,8 @@ export class ResumableChatSession {
 
   readonly #fetch: typeof globalThis.fetch;
   readonly #hydration = createCanonicalHydrationBarrier();
+  readonly #onTerminalObservationEnd:
+    ((identity: ResumableChatStreamIdentity) => void) | undefined;
   readonly #stopScheduler: ChatStopScheduler;
   readonly #stopTimeoutMs: number;
   #ports: ResumableChatSessionPorts;
@@ -123,6 +126,7 @@ export class ResumableChatSession {
     this.#ports = ports;
     this.#fetch =
       options.fetch ?? ((input, init) => globalThis.fetch(input, init));
+    this.#onTerminalObservationEnd = options.onTerminalObservationEnd;
     this.#stopScheduler = options.stopScheduler ?? browserStopScheduler;
     this.#stopTimeoutMs = options.stopTimeoutMs ?? 10_000;
     this.transport = new AssistantChatTransport<PdfChatMessage>({
@@ -431,6 +435,7 @@ export class ResumableChatSession {
           if (this.#terminalObservation === observation) {
             this.#terminalObservation = null;
           }
+          this.#onTerminalObservationEnd?.(identity);
         },
         onTerminal: () => this.#storage.settleNaturalCompletion(identity),
         signal: observation.controller.signal,
@@ -475,8 +480,9 @@ export class ResumableChatSession {
 export function useResumableChatSession(
   scope: ResumableChatScope | null,
   ports: ResumableChatSessionPorts,
+  options: Pick<ResumableChatSessionOptions, "onTerminalObservationEnd"> = {},
 ): ResumableChatSession {
-  const [session] = useState(() => new ResumableChatSession(ports));
+  const [session] = useState(() => new ResumableChatSession(ports, options));
   useLayoutEffect(() => {
     session.updatePorts(ports);
     session.assignScope(scope);

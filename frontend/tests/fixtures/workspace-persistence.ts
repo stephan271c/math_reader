@@ -105,15 +105,6 @@ type ProbeState = {
   projectId: string;
 };
 
-declare global {
-  interface Window {
-    __mathReaderReportDocumentPage?: (
-      documentId: string,
-      pageNumber: number,
-    ) => void;
-  }
-}
-
 const projects: ProjectRead[] = [
   projectFixture(PROJECT_BETA_ID, "Beta Newest Project"),
   projectFixture(PROJECT_ALPHA_ID, "Alpha Persisted Project"),
@@ -913,18 +904,61 @@ export async function reportDocumentPage(
   documentId: string,
   pageNumber: number,
 ) {
-  await page.waitForFunction(
-    () => typeof window.__mathReaderReportDocumentPage === "function",
+  const documentTitles = Object.fromEntries(
+    Object.values(documentsByProject())
+      .flatMap((documents) => documents ?? [])
+      .map((document) => [document.id, document.title]),
   );
-  await page.evaluate(
-    ({ targetDocumentId, targetPageNumber }) => {
-      window.__mathReaderReportDocumentPage?.(
-        targetDocumentId,
-        targetPageNumber,
+  const targetTitle = documentTitles[documentId];
+  if (!targetTitle) {
+    throw new Error(`Unknown workspace fixture document: ${documentId}`);
+  }
+  if (!Number.isInteger(pageNumber) || pageNumber < 1) {
+    throw new Error(`Invalid target page number: ${pageNumber}`);
+  }
+
+  const originalActiveDocumentId = (await readProbeState(page))
+    .activeDocumentId;
+  const targetTab = page.getByRole("tab", {
+    exact: true,
+    name: targetTitle,
+  });
+  await targetTab.click();
+  await expect
+    .poll(() => readProbeState(page))
+    .toMatchObject({ activeDocumentId: documentId });
+
+  let currentPage = (await readProbeState(page)).currentPages[documentId];
+  while (currentPage !== pageNumber) {
+    const navigationButtonName =
+      currentPage < pageNumber ? "Next Page" : "Previous Page";
+    await page.getByRole("button", { name: navigationButtonName }).click();
+    const previousPage = currentPage;
+    await expect
+      .poll(async () => (await readProbeState(page)).currentPages[documentId])
+      .not.toBe(previousPage);
+    currentPage = (await readProbeState(page)).currentPages[documentId];
+  }
+
+  await expect
+    .poll(async () => (await readProbeState(page)).currentPages[documentId])
+    .toBe(pageNumber);
+
+  if (
+    originalActiveDocumentId !== null &&
+    originalActiveDocumentId !== documentId
+  ) {
+    const originalTitle = documentTitles[originalActiveDocumentId];
+    if (!originalTitle) {
+      throw new Error(
+        `Unknown active workspace fixture document: ${originalActiveDocumentId}`,
       );
-    },
-    { targetDocumentId: documentId, targetPageNumber: pageNumber },
-  );
+    }
+    await page.getByRole("tab", { exact: true, name: originalTitle }).click();
+    await expect
+      .poll(() => readProbeState(page))
+      .toMatchObject({ activeDocumentId: originalActiveDocumentId });
+  }
 }
 
 export async function expectRestoredProjectAWorkspace(page: Page) {

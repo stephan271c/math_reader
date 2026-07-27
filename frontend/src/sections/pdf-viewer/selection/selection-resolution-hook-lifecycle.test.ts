@@ -7,13 +7,12 @@ import {
   deferred,
   endEvent,
   resolvedSelection,
-  settle,
 } from "./selection-resolution-controller-test-support";
 
 test("add revalidates a draft whose backend mapping was removed before reservation", async () => {
   const harness = createHarness();
   harness.controller.handleSelectionEvent(endEvent("viewer-a", 5));
-  await settle();
+  await harness.waitForDraftSettlement(5);
 
   harness.setBackendDocumentId("viewer-a", null);
 
@@ -35,11 +34,11 @@ test("A then B keeps click order when independent resolutions settle B then A", 
   });
 
   harness.controller.handleSelectionEvent(endEvent("viewer-a", 1, "A raw"));
-  await settle();
+  await harness.waitForDraftSettlement(1);
   harness.controller.addDraftToContext(1);
   harness.setActiveDocument("viewer-b");
   harness.controller.handleSelectionEvent(endEvent("viewer-b", 2, "B raw"));
-  await settle();
+  await harness.waitForDraftSettlement(2);
   harness.controller.addDraftToContext(2);
 
   assert.deepEqual(
@@ -56,9 +55,9 @@ test("A then B keeps click order when independent resolutions settle B then A", 
   assert.equal(signals.get("backend-b")?.aborted, false);
 
   b.resolve(resolvedSelection("backend-b", "B resolved"));
-  await settle();
+  await harness.waitForAttemptSettlement("entry-2");
   a.resolve(resolvedSelection("backend-a", "A resolved"));
-  await settle();
+  await harness.waitForAttemptSettlement("entry-1");
   assert.deepEqual(
     harness.entries.map(({ backendDocumentId, selection }) => ({
       backendDocumentId,
@@ -84,11 +83,11 @@ test("clearing one resolving entry aborts and removes only that entry", async ()
     },
   });
   harness.controller.handleSelectionEvent(endEvent("viewer-a", 1));
-  await settle();
+  await harness.waitForDraftSettlement(1);
   harness.controller.addDraftToContext(1);
   harness.setActiveDocument("viewer-b");
   harness.controller.handleSelectionEvent(endEvent("viewer-b", 2));
-  await settle();
+  await harness.waitForDraftSettlement(2);
   harness.controller.addDraftToContext(2);
 
   harness.controller.removeEntries([harness.entries[0]!]);
@@ -102,7 +101,10 @@ test("clearing one resolving entry aborts and removes only that entry", async ()
 
   resolutions[0]!.resolve(resolvedSelection("backend-a", "stale"));
   resolutions[1]!.resolve(resolvedSelection("backend-b", "B resolved"));
-  await settle();
+  await Promise.all([
+    harness.waitForAttemptSettlement("entry-1"),
+    harness.waitForAttemptSettlement("entry-2"),
+  ]);
   assert.equal(harness.entries[0]?.selection.text, "B resolved");
 });
 
@@ -116,13 +118,13 @@ test("scope reconciliation aborts an old attempt and makes its result inert", as
     },
   });
   harness.controller.handleSelectionEvent(endEvent("viewer-a", 1));
-  await settle();
+  await harness.waitForDraftSettlement(1);
   harness.controller.addDraftToContext(1);
   harness.reconcileScope("http://other-api.test", "project-2");
   assert.equal(signal?.aborted, true);
 
   resolution.resolve(resolvedSelection("backend-a", "stale resolved"));
-  await settle();
+  await harness.waitForAttemptSettlement("entry-1");
   assert.deepEqual(harness.entries, []);
   assert.deepEqual(harness.clearedHighlights, ["viewer-a"]);
   assert.equal(harness.installedHighlights.length, 0);
@@ -131,13 +133,13 @@ test("scope reconciliation aborts an old attempt and makes its result inert", as
 test("active-document reconciliation clears only the live draft", async () => {
   const harness = createHarness();
   harness.controller.handleSelectionEvent(endEvent("viewer-a", 1));
-  await settle();
+  await harness.waitForDraftSettlement(1);
   harness.controller.addDraftToContext(1);
-  await settle();
+  await harness.waitForAttemptSettlement("entry-1");
   assert.equal(harness.entries[0]?.status, "ready");
 
   harness.controller.handleSelectionEvent(endEvent("viewer-a", 2, "new draft"));
-  await settle();
+  await harness.waitForDraftSettlement(2);
   assert.equal(harness.draft?.revision, 2);
   harness.setActiveDocument("viewer-b");
   harness.controller.reconcileOpenDocuments();
@@ -167,18 +169,18 @@ test("runtime dispose retires owned resolving entries but preserves ready entrie
 
   harness.setActiveDocument("viewer-b");
   harness.controller.handleSelectionEvent(endEvent("viewer-b", 1));
-  await settle();
+  await harness.waitForDraftSettlement(1);
   harness.controller.addDraftToContext(1);
-  await settle();
+  await harness.waitForAttemptSettlement("entry-1");
   assert.equal(harness.entries[0]?.status, "ready");
 
   harness.setActiveDocument("viewer-a");
   harness.controller.handleSelectionEvent(endEvent("viewer-a", 2));
-  await settle();
+  await harness.waitForDraftSettlement(2);
   harness.controller.addDraftToContext(2);
   harness.setActiveDocument("viewer-b");
   harness.controller.handleSelectionEvent(endEvent("viewer-b", 3, "draft B"));
-  await settle();
+  await harness.waitForDraftSettlement(3);
   assert.equal(harness.draft?.revision, 3);
 
   harness.controller.dispose();
@@ -194,7 +196,7 @@ test("runtime dispose retires owned resolving entries but preserves ready entrie
   assert.deepEqual(harness.clearedHighlights, ["viewer-a"]);
 
   pendingA.resolve(resolvedSelection("backend-a", "stale A"));
-  await settle();
+  await harness.waitForAttemptSettlement("entry-2");
   assert.equal(harness.entries.length, 1);
   assert.equal(harness.installedHighlights.length, 1);
 });

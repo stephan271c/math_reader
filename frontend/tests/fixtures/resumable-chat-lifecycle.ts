@@ -51,6 +51,11 @@ export type ResumableChatLifecycleLog = {
   consumerDetached: Array<{ streamId: string; threadId: string }>;
   deleteOrder: string[];
   resumeRequests: Array<{ streamId: string; threadId: string }>;
+  staleMessageRequests: Array<{
+    fromMessageId: string | null;
+    reason: "canonical-tail" | "cursor-missing" | "thread-missing";
+    threadId: string;
+  }>;
   startRequests: Array<{ streamId: string; threadId: string }>;
   stopRequests: Array<{ streamId: string; threadId: string }>;
 };
@@ -228,6 +233,7 @@ export async function setupResumableChatLifecycleMocks(
     consumerDetached: [],
     deleteOrder: [],
     resumeRequests: [],
+    staleMessageRequests: [],
     startRequests: [],
     stopRequests: [],
   };
@@ -458,6 +464,39 @@ export async function setupResumableChatLifecycleMocks(
     await installMockApi(
       page,
       [
+        async (context) => {
+          const messagesMatch = matchApiRoute(
+            context,
+            apiRoutes.listChatThreadMessages,
+          );
+          if (!messagesMatch) return false;
+          const threadId = messagesMatch.threadId;
+          const fromMessageId = context.url.searchParams.get("from_message_id");
+          const messages = state.messagesByThread[threadId];
+          if (!findThread(state, threadId) && !messages) {
+            log.staleMessageRequests.push({
+              fromMessageId,
+              reason: "thread-missing",
+              threadId,
+            });
+          } else if (
+            fromMessageId &&
+            !messages?.some((message) => message.id === fromMessageId)
+          ) {
+            log.staleMessageRequests.push({
+              fromMessageId,
+              reason: "cursor-missing",
+              threadId,
+            });
+          } else if (fromMessageId) {
+            log.staleMessageRequests.push({
+              fromMessageId,
+              reason: "canonical-tail",
+              threadId,
+            });
+          }
+          return false;
+        },
         async (context) => {
           if (
             matchApiRoute(context, apiRoutes.streamChatResponse) ||

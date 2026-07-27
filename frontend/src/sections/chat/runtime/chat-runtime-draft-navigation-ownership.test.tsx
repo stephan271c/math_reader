@@ -496,10 +496,18 @@ test(
     );
     assert.equal(harness.aborted.has(canonicalThreadId), false);
 
+    const readerSettlementsBeforeFinish =
+      harness.streamReaderSettlementCount(canonicalThreadId);
     await act(async () => {
       harness.stream(canonicalThreadId).finish();
     });
     await waitForStopped(initial.controller, [canonicalThreadId]);
+    await waitFor(() => {
+      assert.ok(
+        harness.streamReaderSettlementCount(canonicalThreadId) >
+          readerSettlementsBeforeFinish,
+      );
+    }, boundedWait);
     assert.equal(
       initial.controller.observation.getSelectedThread().remoteThreadId,
       threadB,
@@ -636,8 +644,5 @@ test(
       () => assert.equal(harness.pendingQueryCount(), 0),
       boundedWait,
     );
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 75));
-    });
   },
 );

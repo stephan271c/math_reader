@@ -315,11 +315,18 @@ for (const regenerationCase of regenerationCases) {
       assert.equal(harness.streamBodies.length, 1);
       assertRequestSettings(harness.streamBodies[0]!, newSettings);
 
+      const readerSettlementsBeforeFinish =
+        harness.streamReaderSettlementCount(threadA);
       await act(async () => {
         harness.stream(threadA).finish();
-        await new Promise((resolve) => setTimeout(resolve, 0));
       });
       await waitForStopped(runtime, [threadA]);
+      await waitFor(() => {
+        assert.ok(
+          harness.streamReaderSettlementCount(threadA) >
+            readerSettlementsBeforeFinish,
+        );
+      }, boundedWait);
       assert.equal(harness.streamBodies.length, 1);
       assert.equal(harness.workspaceCaptureCount(), 0);
     },
@@ -1044,13 +1051,22 @@ test(
     assert.equal("selections" in request, false);
     assertRequestSettings(request, newSettings);
 
+    const readerSettlementsBeforeFinish =
+      harness.streamReaderSettlementCount(threadA);
     await act(async () => {
       harness.stream(threadA).finish();
     });
     await waitForStopped(runtime, [threadA]);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    });
+    await waitFor(() => {
+      assert.ok(
+        harness.streamReaderSettlementCount(threadA) >
+          readerSettlementsBeforeFinish,
+      );
+    }, boundedWait);
+    await waitFor(
+      () => assert.equal(harness.pendingQueryCount(), 0),
+      boundedWait,
+    );
   },
 );
 
@@ -1152,6 +1168,10 @@ test(
     await act(async () => Promise.resolve());
     assert.equal(harness.streamBodies.length, 1);
 
+    const messageCacheUpdatesBeforeFinish =
+      harness.messageCacheUpdateCount(threadA);
+    const readerSettlementsBeforeFinish =
+      harness.streamReaderSettlementCount(threadA);
     await act(async () => {
       harness.stream(threadA).finish();
     });
@@ -1162,12 +1182,21 @@ test(
         { fromMessageId: userMessageId, threadId: threadA },
       ]);
     }, boundedWait);
+    await waitFor(() => {
+      assert.ok(
+        harness.messageCacheUpdateCount(threadA) >
+          messageCacheUpdatesBeforeFinish,
+      );
+    }, boundedWait);
+    await waitFor(() => {
+      assert.ok(
+        harness.streamReaderSettlementCount(threadA) >
+          readerSettlementsBeforeFinish,
+      );
+    }, boundedWait);
     await waitFor(
       () => assert.equal(harness.pendingQueryCount(), 0),
       boundedWait,
     );
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 75));
-    });
   },
 );
