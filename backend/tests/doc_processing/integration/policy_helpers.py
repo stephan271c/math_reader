@@ -9,13 +9,17 @@ import textwrap
 from pathlib import Path
 from typing import Literal
 
+from tests.safety import TEST_SUBPROCESS_TIMEOUT_SECONDS, sanitized_subprocess_env
+
 
 def run_json_probe(code: str) -> dict[str, object]:
     result = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(code)],
         check=True,
         capture_output=True,
+        env=sanitized_subprocess_env(),
         text=True,
+        timeout=TEST_SUBPROCESS_TIMEOUT_SECONDS,
     )
     try:
         parsed = json.loads(result.stdout)

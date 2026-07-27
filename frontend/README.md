@@ -60,11 +60,21 @@ The bounded runners accept `TEST_TIMEOUT_SECONDS`, `TEST_CASE_TIMEOUT_MS`,
 `TEST_NODE_HEAP_MAX_MB`, `TEST_MEMORY_MAX`, and `TEST_MEMORY_SWAP_MAX`. Keep
 swap at zero in automation so memory growth fails visibly.
 
+Automation also sets `TEST_REQUIRE_AGGREGATE_TIMEOUT=1` and
+`TEST_REQUIRE_MEMORY_BOUND=1`. GitHub-hosted jobs declare
+`TEST_EXTERNAL_MEMORY_BOUND=github-hosted`; the runners verify GitHub's default
+environment metadata and the VM's finite `MemTotal` before accepting that VM
+allocation as the external memory bound. Local runs stay best effort and print
+which cgroup or timeout bound is unavailable.
+
 Run Playwright browser tests against Chromium:
 
 ```bash
 pnpm test:e2e
 ```
+
+`test:e2e` is the bounded aggregate. Use `test:e2e:raw`,
+`test:e2e:all:raw`, or `test:e2e:ui:raw` only for explicit human debugging.
 
 Playwright is a mocked-browser contract suite, not a full-stack E2E suite. It
 starts an isolated Next.js dev server on `http://127.0.0.1:3100`, fails on
@@ -83,14 +93,18 @@ when user systemd is available.
 Run the full cross-browser Playwright suite:
 
 ```bash
-pnpm test:e2e:all
+pnpm test:e2e:all:raw
 ```
+
+This is an unbounded, opt-in path for human debugging.
 
 Use the Playwright UI for headed debugging:
 
 ```bash
-pnpm test:e2e:ui
+pnpm test:e2e:ui:raw
 ```
+
+This is also an unbounded, opt-in path for human debugging.
 
 ## Formatting
 

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import doc_processing.markdown.parsing as markdown_parsing
 import doc_processing.markdown.splitting as split_md
-from tests.safety import sanitized_subprocess_env
+from tests.safety import TEST_SUBPROCESS_TIMEOUT_SECONDS, sanitized_subprocess_env
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -491,6 +491,7 @@ class SplitMarkdownTests(unittest.TestCase):
                 capture_output=True,
                 env=sanitized_subprocess_env(),
                 text=True,
+                timeout=TEST_SUBPROCESS_TIMEOUT_SECONDS,
             )
 
         self.assertEqual(proc.returncode, 0)
@@ -515,6 +516,7 @@ class SplitMarkdownTests(unittest.TestCase):
                     capture_output=True,
                     env=sanitized_subprocess_env(),
                     text=True,
+                    timeout=TEST_SUBPROCESS_TIMEOUT_SECONDS,
                 )
                 self.assertEqual(proc.returncode, 1)
                 self.assertIn("Path does not exist", proc.stdout + proc.stderr)

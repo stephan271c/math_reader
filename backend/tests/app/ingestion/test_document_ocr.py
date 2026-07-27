@@ -64,7 +64,7 @@ from tests.ocr_fixtures import canonical_ocr_payload
 from tests.app.factories import default_ocr_source_pdf
 from tests.alignment_fixtures import alignment_source_fixture
 from tests.app.observability.logging_helpers import capture_app_logger
-from tests.safety import sanitized_subprocess_env
+from tests.safety import TEST_SUBPROCESS_TIMEOUT_SECONDS, sanitized_subprocess_env
 
 
 _SOURCE_PDF_SELECT_RE = re.compile(r"\bdocument_artifacts(?:_\d+)?\.source_pdf\b")
@@ -361,6 +361,7 @@ assert BLOCKED_IMPORTS.isdisjoint(sys.modules)
         capture_output=True,
         env=sanitized_subprocess_env(),
         text=True,
+        timeout=TEST_SUBPROCESS_TIMEOUT_SECONDS,
         check=False,
     )
 

@@ -1,4 +1,4 @@
-name: Bounded fast tests
+name: Bounded test contracts
 
 on:
   pull_request:
@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  backend-fast:
+  backend-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -18,9 +18,30 @@ jobs:
       - name: Install backend
         working-directory: backend
         run: uv sync --frozen --no-group research
-      - name: Run hermetic fast contracts
+      - name: Run hermetic harness smoke
         working-directory: backend
+        env:
+          TEST_EXTERNAL_MEMORY_BOUND: github-hosted
+          TEST_REQUIRE_AGGREGATE_TIMEOUT: "1"
+          TEST_REQUIRE_MEMORY_BOUND: "1"
         run: bash scripts/run-tests-bounded.sh fast tests/test_test_safety.py tests/app/core/test_settings.py
+
+  backend-domain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install backend
+        working-directory: backend
+        run: uv sync --frozen --no-group research
+      - name: Run bounded domain tier
+        working-directory: backend
+        env:
+          TEST_EXTERNAL_MEMORY_BOUND: github-hosted
+          TEST_REQUIRE_AGGREGATE_TIMEOUT: "1"
+          TEST_REQUIRE_MEMORY_BOUND: "1"
+        run: bash scripts/run-tests-bounded.sh domain
 
   backend-postgres:
     runs-on: ubuntu-latest
@@ -57,6 +78,10 @@ jobs:
           connection.close()"
       - name: Run focused PostgreSQL contracts
         working-directory: backend
+        env:
+          TEST_EXTERNAL_MEMORY_BOUND: github-hosted
+          TEST_REQUIRE_AGGREGATE_TIMEOUT: "1"
+          TEST_REQUIRE_MEMORY_BOUND: "1"
         run: >-
           bash scripts/run-tests-bounded.sh postgres
           tests/app/db/test_postgres_contracts.py
@@ -68,7 +93,7 @@ jobs:
           tests/app/observability/test_usage_postgres_bucketing.py
           tests/test_postgres_support.py::test_postgres_schema_failure_cleanup_restores_process_state
 
-  frontend-fast:
+  frontend-unit:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -84,6 +109,10 @@ jobs:
       - name: Install frontend
         working-directory: frontend
         run: pnpm install --frozen-lockfile
-      - name: Run fail-closed bounded contracts
+      - name: Run bounded frontend unit tier
         working-directory: frontend
-        run: pnpm test:unit:file:bounded -- src/test/fetch.test.ts src/test/dom-test-setup.test.ts
+        env:
+          TEST_EXTERNAL_MEMORY_BOUND: github-hosted
+          TEST_REQUIRE_AGGREGATE_TIMEOUT: "1"
+          TEST_REQUIRE_MEMORY_BOUND: "1"
+        run: pnpm test:unit

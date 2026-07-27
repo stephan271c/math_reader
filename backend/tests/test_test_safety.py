@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import socket
+import subprocess
+import sys
+import warnings
 
 import pytest
 
@@ -9,8 +13,10 @@ from app.core.config import get_settings
 from tests.app.db.migration_test_support import migration_database
 from tests.safety import (
     HERMETIC_DATABASE_URL,
+    HERMETIC_SYNC_DATABASE_URL,
     INVALID_CREDENTIAL,
     NetworkAccessDenied,
+    TEST_SUBPROCESS_TIMEOUT_SECONDS,
     sanitized_subprocess_env,
     test_settings as make_test_settings,
 )
@@ -45,14 +51,89 @@ def test_migration_database_url_cannot_leak_after_engine_disposal(
 
 
 def test_sanitized_subprocess_environment_has_allowlist_and_offline_policy() -> None:
-    env = sanitized_subprocess_env({"PYTHONPATH": "isolated-test-path"})
+    env = sanitized_subprocess_env(
+        {
+            "ALL_PROXY": "http://override.invalid",
+            "AWS_PROFILE": "override-profile-sentinel",
+            "DATABASE_URL": "postgresql://override.invalid/test",
+            "GITHUB_TOKEN": "override-github-sentinel",
+            "HF_HUB_OFFLINE": "0",
+            "HTTPS_PROXY": "http://override.invalid",
+            "HTTP_PROXY": "http://override.invalid",
+            "NETRC": "/override/netrc",
+            "NO_PROXY": "override.invalid",
+            "OPENAI_API_KEY": "override-credential-sentinel",
+            "PYTHONPATH": "isolated-test-path",
+            "SYNC_DATABASE_URL": "postgresql://override.invalid/test",
+        }
+    )
 
     assert env["PYTHONPATH"] == "isolated-test-path"
     assert env["HF_HUB_OFFLINE"] == "1"
     assert env["TRANSFORMERS_OFFLINE"] == "1"
+    assert env["DATABASE_URL"] == HERMETIC_DATABASE_URL
+    assert env["SYNC_DATABASE_URL"] == HERMETIC_SYNC_DATABASE_URL
+    assert env["HTTP_PROXY"] == "http://127.0.0.1:1"
+    assert env["HTTPS_PROXY"] == "http://127.0.0.1:1"
+    assert env["ALL_PROXY"] == "http://127.0.0.1:1"
+    assert env["NO_PROXY"] == "127.0.0.1,localhost,::1"
     assert env["OPENAI_API_KEY"] == INVALID_CREDENTIAL
     assert "GITHUB_TOKEN" not in env
     assert set(env).isdisjoint({"AWS_PROFILE", "NETRC"})
+
+
+def test_sanitized_child_removes_sentinel_credentials_and_runs_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    credential_names = (
+        "OPENAI_API_KEY",
+        "GITHUB_TOKEN",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_PROFILE",
+        "NETRC",
+    )
+    for name in credential_names:
+        monkeypatch.setenv(name, f"host-{name.lower()}-sentinel")
+    cleanup_marker = tmp_path / "child-cleanup-complete"
+    script = """
+import atexit
+import os
+from pathlib import Path
+
+credential_names = (
+    "OPENAI_API_KEY",
+    "GITHUB_TOKEN",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_PROFILE",
+    "NETRC",
+)
+assert all(not os.environ.get(name) for name in credential_names)
+marker = Path(os.environ["CHILD_CLEANUP_MARKER"])
+atexit.register(marker.write_text, "complete", encoding="utf-8")
+"""
+
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        check=False,
+        env=sanitized_subprocess_env(
+            {
+                **{
+                    name: f"override-{name.lower()}-sentinel"
+                    for name in credential_names
+                },
+                "CHILD_CLEANUP_MARKER": str(cleanup_marker),
+            }
+        ),
+        text=True,
+        timeout=TEST_SUBPROCESS_TIMEOUT_SECONDS,
+    )
+
+    assert result.returncode == 0
+    assert result.stdout == ""
+    assert result.stderr == ""
+    assert cleanup_marker.read_text(encoding="utf-8") == "complete"
 
 
 def test_ordinary_test_cannot_open_external_socket() -> None:
@@ -78,3 +159,17 @@ def test_environment_bootstrap_forces_supported_libraries_offline() -> None:
     assert os.environ["HF_DATASETS_OFFLINE"] == "1"
     assert os.environ["HF_HUB_OFFLINE"] == "1"
     assert os.environ["TRANSFORMERS_OFFLINE"] == "1"
+
+
+def test_unhandled_thread_warnings_are_promoted_to_errors(
+    pytestconfig: pytest.Config,
+) -> None:
+    assert "error::pytest.PytestUnhandledThreadExceptionWarning" in pytestconfig.getini(
+        "filterwarnings"
+    )
+    with pytest.raises(pytest.PytestUnhandledThreadExceptionWarning):
+        warnings.warn(
+            "synthetic unhandled thread warning",
+            pytest.PytestUnhandledThreadExceptionWarning,
+            stacklevel=1,
+        )

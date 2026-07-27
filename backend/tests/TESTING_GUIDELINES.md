@@ -48,6 +48,16 @@ default wall/memory envelope. Override `TEST_TIMEOUT_SECONDS`,
 toolchain case. An explicitly requested service lane fails immediately when its
 required environment is absent; it never starts infrastructure.
 
+Local runs remain usable without GNU `timeout` or user systemd, but the runner
+prints which bound is inactive. Automation sets
+`TEST_REQUIRE_AGGREGATE_TIMEOUT=1` and `TEST_REQUIRE_MEMORY_BOUND=1` so those
+warnings become failures. GitHub-hosted jobs declare
+`TEST_EXTERNAL_MEMORY_BOUND=github-hosted`; the runner verifies GitHub's
+`GITHUB_ACTIONS` and `RUNNER_ENVIRONMENT` metadata plus the VM's finite
+`MemTotal` before accepting the hosted VM allocation as the external bound.
+Use `bash scripts/run-tests-raw.sh <pytest paths/options>` only for explicit
+human debugging without aggregate resource bounds.
+
 ## PostgreSQL/pgvector contracts
 
 The PostgreSQL lane accepts only an explicit `POSTGRES_TEST_DATABASE_URL`. Its

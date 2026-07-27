@@ -30,6 +30,7 @@ from app.settings.ocr import (
     MineruOcrPreference,
     OCR_BOOT_PREFERENCE_ENV,
 )
+from tests.safety import TEST_SUBPROCESS_TIMEOUT_SECONDS, sanitized_subprocess_env
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -227,7 +228,9 @@ def test_dev_script_has_valid_bash_syntax_and_is_a_thin_delegate() -> None:
         ["bash", "-n", "scripts/dev.sh"],
         cwd=REPO_ROOT,
         capture_output=True,
+        env=sanitized_subprocess_env(),
         text=True,
+        timeout=TEST_SUBPROCESS_TIMEOUT_SECONDS,
     )
     script = DEV_SCRIPT.read_text(encoding="utf-8")
 

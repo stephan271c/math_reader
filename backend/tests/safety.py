@@ -12,6 +12,7 @@ from typing import Any
 INVALID_CREDENTIAL = ""
 HERMETIC_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 HERMETIC_SYNC_DATABASE_URL = "sqlite:///:memory:"
+TEST_SUBPROCESS_TIMEOUT_SECONDS = 60
 
 _CREDENTIAL_ENV_NAMES = (
     "ANTHROPIC_API_KEY",
@@ -26,6 +27,11 @@ _CREDENTIAL_ENV_NAMES = (
     "OCR_HF_TOKEN",
     "OPENAI_API_KEY",
     "OPENROUTER_API_KEY",
+)
+_CREDENTIAL_SELECTOR_ENV_NAMES = (
+    "AWS_PROFILE",
+    "GITHUB_TOKEN",
+    "NETRC",
 )
 _OFFLINE_ENV = {
     "CUDA_VISIBLE_DEVICES": "-1",
@@ -72,21 +78,30 @@ def install_hermetic_environment(environ: MutableMapping[str, str]) -> None:
     environ["NO_PROXY"] = "127.0.0.1,localhost,::1"
     for name in _CREDENTIAL_ENV_NAMES:
         environ[name] = INVALID_CREDENTIAL
+    for name in _CREDENTIAL_SELECTOR_ENV_NAMES:
+        environ.pop(name, None)
 
 
 def sanitized_subprocess_env(
     overrides: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
-    """Build a small subprocess environment without copying host secrets."""
+    """Build a small child environment without copying host secrets.
+
+    This controls environment inheritance only. Every subprocess call must also
+    pass a finite ``timeout`` (normally ``TEST_SUBPROCESS_TIMEOUT_SECONDS``) and
+    retain its own process-tree cleanup policy when it can create descendants.
+    """
 
     result = {
         name: value
         for name in _SAFE_HOST_ENV_NAMES
         if (value := os.environ.get(name)) is not None
     }
-    install_hermetic_environment(result)
     if overrides:
         result.update(overrides)
+    # Overrides may add test-specific paths or flags, but cannot relax the
+    # credential, database, proxy, or offline policy.
+    install_hermetic_environment(result)
     return result
 
 

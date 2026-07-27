@@ -143,6 +143,7 @@ async def isolated_postgres_schema(
 ) -> AsyncIterator[PostgresTestDatabase]:
     """Create one isolated schema and restore every process-global dependency."""
 
+    import app.db.session as session_module
     from app.core.config import get_settings
     from app.db.session import get_engine, get_session_factory
 
@@ -167,6 +168,25 @@ async def isolated_postgres_schema(
             pool_pre_ping=True,
         )
         with monkeypatch.context() as database_env:
+            application_engines: list[AsyncEngine] = []
+            application_engine_factory = session_module.create_async_engine
+
+            def create_schema_application_engine(*args, **kwargs) -> AsyncEngine:
+                connect_args = dict(kwargs.pop("connect_args", {}))
+                server_settings = dict(connect_args.pop("server_settings", {}))
+                server_settings["search_path"] = f"{schema},public"
+                connect_args.update(
+                    server_settings=server_settings,
+                    statement_cache_size=0,
+                )
+                engine = application_engine_factory(
+                    *args,
+                    connect_args=connect_args,
+                    **kwargs,
+                )
+                application_engines.append(engine)
+                return engine
+
             database_env.setenv(
                 "DATABASE_URL",
                 _asyncpg_url(url).render_as_string(hide_password=False),
@@ -176,6 +196,11 @@ async def isolated_postgres_schema(
                 url.set(drivername="postgresql+psycopg").render_as_string(
                     hide_password=False
                 ),
+            )
+            database_env.setattr(
+                session_module,
+                "create_async_engine",
+                create_schema_application_engine,
             )
             get_settings.cache_clear()
             get_engine.cache_clear()
@@ -192,22 +217,33 @@ async def isolated_postgres_schema(
                     url=url,
                 )
             finally:
-                get_settings.cache_clear()
-                get_engine.cache_clear()
+                disposal_error: BaseException | None = None
+                for application_engine in reversed(application_engines):
+                    try:
+                        await application_engine.dispose()
+                    except BaseException as exc:  # noqa: BLE001
+                        if disposal_error is None:
+                            disposal_error = exc
                 get_session_factory.cache_clear()
+                get_engine.cache_clear()
+                get_settings.cache_clear()
+                if disposal_error is not None:
+                    raise disposal_error
     finally:
-        if test_engine is not None:
-            await test_engine.dispose()
         try:
-            async with admin_engine.connect() as connection:
-                autocommit = await connection.execution_options(
-                    isolation_level="AUTOCOMMIT"
-                )
-                await autocommit.execute(
-                    text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
-                )
+            if test_engine is not None:
+                await test_engine.dispose()
         finally:
-            await admin_engine.dispose()
+            try:
+                async with admin_engine.connect() as connection:
+                    autocommit = await connection.execution_options(
+                        isolation_level="AUTOCOMMIT"
+                    )
+                    await autocommit.execute(
+                        text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+                    )
+            finally:
+                await admin_engine.dispose()
 
 
 @pytest_asyncio.fixture
