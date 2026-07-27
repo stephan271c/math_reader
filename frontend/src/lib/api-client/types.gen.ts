@@ -248,9 +248,9 @@ export type ChatMessageRead = {
 /**
  * ChatMessageRole
  *
- * Message roles that distinguish visible history from context sidecars.
+ * Visible conversation message roles.
  */
-export type ChatMessageRole = 'context' | 'human' | 'ai';
+export type ChatMessageRole = 'human' | 'ai';
 
 /**
  * ChatStreamEditActionRequest

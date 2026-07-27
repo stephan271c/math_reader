@@ -42,9 +42,41 @@ def _tables() -> tuple[sa.TableClause, sa.TableClause, sa.TableClause]:
     )
 
 
-def _selection() -> dict[str, object]:
-    return {
-        "document_id": str(uuid4()),
+def _selection() -> tuple[dict[str, object], dict[str, object]]:
+    document_id = str(uuid4())
+    stored = {
+        "document_id": document_id,
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [
+                    {
+                        "x0": 0.0,
+                        "y0": 0.0,
+                        "x1": 1.0,
+                        "y1": 1.0,
+                        "legacy_rect_fact": "ignored",
+                    }
+                ],
+                "legacy_page_fact": "ignored",
+            }
+        ],
+        "text": "selected",
+        "statements": [
+            {
+                "statement_index": 2,
+                "name": "Lemma 2",
+                "markdown_location": {
+                    "start_line": 7,
+                    "legacy_location_fact": "ignored",
+                },
+                "legacy_statement_fact": "ignored",
+            }
+        ],
+        "legacy_selection_fact": "ignored",
+    }
+    projected = {
+        "document_id": document_id,
         "pages": [
             {
                 "page_index": 0,
@@ -52,7 +84,20 @@ def _selection() -> dict[str, object]:
             }
         ],
         "text": "selected",
+        "statements": [
+            {
+                "statement_index": 2,
+                "name": "Lemma 2",
+                "markdown_location": {
+                    "start_line": 7,
+                    "end_line": None,
+                    "start_offset": None,
+                    "end_offset": None,
+                },
+            }
+        ],
     }
+    return stored, projected
 
 
 def _current_pdf(document_id: str, page_index: int) -> dict[str, object]:
@@ -112,6 +157,19 @@ def _insert_base(connection: sa.Connection) -> tuple[object, object]:
     return project_id, thread_id
 
 
+def _empty_snapshot(*, frozen_model_context: str = "") -> dict[str, object]:
+    return {
+        "version": 1,
+        "frozen_model_context": frozen_model_context,
+        "selections": [],
+        "project_documents_added": [],
+        "project_documents_changed": [],
+        "mentioned_statements": None,
+        "emitted_reading_position": None,
+        "last_announced_reading_position": None,
+    }
+
+
 def test_human_turn_context_migration_backfills_exact_bytes_and_sparse_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -126,7 +184,7 @@ def test_human_turn_context_migration_backfills_exact_bytes_and_sparse_state(
         human_ids = [uuid4(), uuid4(), uuid4()]
         turn_ids = [uuid4(), uuid4(), uuid4()]
         document_id = str(uuid4())
-        selection = _selection()
+        stored_selection, projected_selection = _selection()
         now = datetime.now(UTC)
         event_rows = [
             ("active_selections", "selection bytes", None),
@@ -150,7 +208,7 @@ def test_human_turn_context_migration_backfills_exact_bytes_and_sparse_state(
                         "role": "human",
                         "content": f"human {index}",
                         "metadata_json": (
-                            {"selections": [selection]} if index == 0 else None
+                            {"selections": [stored_selection]} if index == 0 else None
                         ),
                         "turn_id": turn_ids[index],
                         "is_generated_context": False,
@@ -215,16 +273,23 @@ def test_human_turn_context_migration_backfills_exact_bytes_and_sparse_state(
         "mention bytes",
         "selection bytes",
     ]
-    assert first["frozen_model_context"] == "\n\n".join(expected_contents)
-    assert first["selections"] == [selection]
-    assert first["emitted_reading_position"] == _current_pdf(document_id, 1)
-    assert first["last_announced_reading_position"] == _current_pdf(document_id, 1)
+    expected_reading_position = _current_pdf(document_id, 1)
+    project_events = _project_event(document_id)["project_document_events"]
+    assert first == {
+        "version": 1,
+        "frozen_model_context": "\n\n".join(expected_contents),
+        "selections": [projected_selection],
+        "project_documents_added": project_events,
+        "project_documents_changed": project_events,
+        "mentioned_statements": _mentioned(document_id),
+        "emitted_reading_position": expected_reading_position,
+        "last_announced_reading_position": expected_reading_position,
+    }
     for human_id in human_ids[1:]:
-        assert snapshots[human_id]["frozen_model_context"] == ""
-        assert snapshots[human_id]["emitted_reading_position"] is None
-        assert snapshots[human_id]["last_announced_reading_position"] == _current_pdf(
-            document_id, 1
-        )
+        assert snapshots[human_id] == {
+            **_empty_snapshot(),
+            "last_announced_reading_position": expected_reading_position,
+        }
     assert revision == "0050_remove_context_sidecars"
     assert remaining_roles == ["human", "human", "human"]
     assert {
@@ -232,6 +297,145 @@ def test_human_turn_context_migration_backfills_exact_bytes_and_sparse_state(
         "context_event",
         "context_human_message_id",
     }.isdisjoint(final_columns)
+
+
+def test_human_turn_context_migration_resumes_existing_column_and_partial_rows(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with migration_database(tmp_path, monkeypatch, "turn-context-resume.sqlite3") as (
+        _,
+        config,
+        engine,
+    ):
+        command.upgrade(config, "0048_chat_thread_creation")
+        _, _, messages = _tables()
+        human_ids = [uuid4(), uuid4()]
+        now = datetime.now(UTC)
+        with engine.begin() as connection:
+            _, thread_id = _insert_base(connection)
+            connection.execute(
+                messages.insert(),
+                [
+                    {
+                        "id": human_id,
+                        "thread_id": thread_id,
+                        "role": "human",
+                        "content": f"human {index}",
+                        "metadata_json": None,
+                        "turn_id": uuid4(),
+                        "is_generated_context": False,
+                        "context_event": None,
+                        "context_human_message_id": None,
+                        "created_at": now + timedelta(seconds=index),
+                        "updated_at": now + timedelta(seconds=index),
+                    }
+                    for index, human_id in enumerate(human_ids)
+                ],
+            )
+            connection.exec_driver_sql(
+                "ALTER TABLE chat_messages ADD COLUMN turn_context_json JSON"
+            )
+            migrated = sa.table(
+                "chat_messages",
+                sa.column("id", sa.Uuid()),
+                sa.column("turn_context_json", sa.JSON()),
+            )
+            connection.execute(
+                migrated.update()
+                .where(migrated.c.id == human_ids[0])
+                .values(turn_context_json=_empty_snapshot())
+            )
+            # A retry must trust the exact valid row without rewriting it.
+            connection.exec_driver_sql(
+                "CREATE TRIGGER reject_snapshot_rewrite "
+                "BEFORE UPDATE OF turn_context_json ON chat_messages "
+                f"WHEN OLD.id = '{human_ids[0].hex}' "
+                "BEGIN SELECT RAISE(ABORT, 'rewrote valid snapshot'); END"
+            )
+
+        command.upgrade(config, "0049_human_turn_context")
+        with engine.connect() as connection:
+            snapshots = {
+                row.id: row.turn_context_json
+                for row in connection.execute(
+                    select(migrated).where(migrated.c.id.in_(human_ids))
+                )
+            }
+            revision = connection.scalar(
+                text("SELECT version_num FROM alembic_version")
+            )
+
+    assert revision == "0049_human_turn_context"
+    assert snapshots == {human_id: _empty_snapshot() for human_id in human_ids}
+
+
+@pytest.mark.parametrize(
+    "existing_snapshot",
+    [
+        {"version": 1},
+        _empty_snapshot(frozen_model_context="conflicting bytes"),
+    ],
+    ids=["malformed", "conflicting"],
+)
+def test_human_turn_context_migration_rejects_untrusted_existing_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    existing_snapshot: dict[str, object],
+) -> None:
+    with migration_database(
+        tmp_path, monkeypatch, f"turn-context-{existing_snapshot['version']}.sqlite3"
+    ) as (_, config, engine):
+        command.upgrade(config, "0048_chat_thread_creation")
+        _, _, messages = _tables()
+        human_id = uuid4()
+        now = datetime.now(UTC)
+        with engine.begin() as connection:
+            _, thread_id = _insert_base(connection)
+            connection.execute(
+                messages.insert().values(
+                    id=human_id,
+                    thread_id=thread_id,
+                    role="human",
+                    content="human",
+                    metadata_json=None,
+                    turn_id=uuid4(),
+                    is_generated_context=False,
+                    context_event=None,
+                    context_human_message_id=None,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            connection.exec_driver_sql(
+                "ALTER TABLE chat_messages ADD COLUMN turn_context_json JSON"
+            )
+            migrated = sa.table(
+                "chat_messages",
+                sa.column("id", sa.Uuid()),
+                sa.column("turn_context_json", sa.JSON()),
+            )
+            connection.execute(
+                migrated.update()
+                .where(migrated.c.id == human_id)
+                .values(turn_context_json=existing_snapshot)
+            )
+
+        with pytest.raises(
+            RuntimeError,
+            match=rf"human={human_id} field=turn_context_json",
+        ):
+            command.upgrade(config, "0049_human_turn_context")
+        with engine.connect() as connection:
+            stored = connection.scalar(
+                select(migrated.c.turn_context_json).where(migrated.c.id == human_id)
+            )
+            revision = connection.scalar(
+                text("SELECT version_num FROM alembic_version")
+            )
+
+    assert revision == "0048_chat_thread_creation"
+    assert stored == existing_snapshot
 
 
 def test_human_turn_context_migration_preflight_has_no_partial_mutation(
@@ -299,7 +503,9 @@ def test_generated_context_contraction_rejects_invalid_snapshot_before_deletion(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    with migration_database(tmp_path, monkeypatch, "context-contract-invalid.sqlite3") as (
+    with migration_database(
+        tmp_path, monkeypatch, "context-contract-invalid.sqlite3"
+    ) as (
         _,
         config,
         engine,
@@ -348,8 +554,12 @@ def test_generated_context_contraction_rejects_invalid_snapshot_before_deletion(
             command.upgrade(config, "head")
 
         with engine.connect() as connection:
-            revision = connection.scalar(text("SELECT version_num FROM alembic_version"))
-            remaining_ids = set(connection.scalars(text("SELECT id FROM chat_messages")))
+            revision = connection.scalar(
+                text("SELECT version_num FROM alembic_version")
+            )
+            remaining_ids = set(
+                connection.scalars(text("SELECT id FROM chat_messages"))
+            )
             columns = {
                 column["name"]
                 for column in inspect(connection).get_columns("chat_messages")

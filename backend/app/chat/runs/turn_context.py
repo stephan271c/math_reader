@@ -96,7 +96,6 @@ async def resolve_new_turn_context(
     thread: ChatThread,
     project_id: UUID,
     payload: ChatSubmitCommand,
-    human_message_id: UUID,
     selections: Sequence[ChatSelectionSnapshot],
     document_loader: ProjectDocumentLoader,
     workspace_state: ThreadWorkspaceState,
@@ -140,16 +139,16 @@ async def resolve_new_turn_context(
         snapshots=current_document_snapshots,
     )
     build_inputs = TurnContextBuildInputs(
-            selections=selections,
+        selections=selections,
+        current_pdf=resolved_current_pdf.context,
+        include_reading_position=should_add_new_reading_position(
             current_pdf=resolved_current_pdf.context,
-            include_reading_position=should_add_new_reading_position(
-                current_pdf=resolved_current_pdf.context,
-                baseline=baseline,
-                latest_reading_position=latest_reading_position,
-            ),
-            project_documents_added=document_context_diff.added,
-            project_documents_changed=document_context_diff.changed,
-            mentioned_statements=mentioned_statements,
+            baseline=baseline,
+            latest_reading_position=latest_reading_position,
+        ),
+        project_documents_added=document_context_diff.added,
+        project_documents_changed=document_context_diff.changed,
+        mentioned_statements=mentioned_statements,
     )
     generated_context_drafts = build_turn_context_messages(build_inputs)
     return ResolvedTurnContext(
@@ -214,15 +213,15 @@ async def resolve_replay_turn_context(
         human_content=payload.message,
     )
     build_inputs = TurnContextBuildInputs(
-            selections=selections,
+        selections=selections,
+        current_pdf=resolved_current_pdf.context,
+        include_reading_position=should_preserve_or_add_replay_reading_position(
             current_pdf=resolved_current_pdf.context,
-            include_reading_position=should_preserve_or_add_replay_reading_position(
-                current_pdf=resolved_current_pdf.context,
-                baseline=baseline,
-            ),
-            project_documents_added=project_documents_added,
-            project_documents_changed=project_documents_changed,
-            mentioned_statements=mentioned_statements,
+            baseline=baseline,
+        ),
+        project_documents_added=project_documents_added,
+        project_documents_changed=project_documents_changed,
+        mentioned_statements=mentioned_statements,
     )
     generated_context_drafts = build_turn_context_messages(build_inputs)
     prior_reading_position = (

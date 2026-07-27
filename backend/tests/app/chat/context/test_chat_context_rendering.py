@@ -37,9 +37,6 @@ from app.chat.context.rendering import (
     render_active_selections_context,
     render_project_documents_context,
 )
-from app.chat.context.persisted_generated import (
-    persisted_chat_messages_to_langchain_messages,
-)
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.context.project_documents import project_documents_context_from_snapshots
 from app.chat.context.model_document_status import model_document_status
@@ -48,8 +45,6 @@ from app.chat.agent.turn_input import (
     build_current_turn_agent_messages_from_drafts,
     build_pdf_turn_agent_input,
 )
-from app.chat.enums import ChatMessageRole
-from app.chat.models import ChatMessage
 from app.documents.enums import DocumentStatus
 from app.projects.snapshots import ProjectDocumentSnapshot
 from app.statement_index.types import MentionedStatementSnapshot
@@ -120,19 +115,6 @@ def _statement_names_filling_body(*, overflow: int = 0) -> list[str]:
         + overflow
     )
     return [str(index) + "s" * (length - 1) for index, length in enumerate(lengths)]
-
-
-def _turn_context_snapshot(frozen_model_context: str) -> dict[str, object]:
-    return {
-        "version": 1,
-        "frozen_model_context": frozen_model_context,
-        "selections": [],
-        "project_documents_added": [],
-        "project_documents_changed": [],
-        "mentioned_statements": None,
-        "emitted_reading_position": None,
-        "last_announced_reading_position": None,
-    }
 
 
 def test_pdf_chat_prompt_excludes_turn_context() -> None:
@@ -1018,81 +1000,3 @@ def test_mentioned_rendering_uses_enclosing_document_and_all_children() -> None:
     assert "- Corollary 3" in rendered
     assert "markdown_lines: 20" in rendered
     assert "used_by: Proposition 4" in rendered
-
-
-def test_projected_generated_context_reconstructs_before_human_message() -> None:
-    thread_id = uuid4()
-    human_message_id = uuid4()
-    human_message = ChatMessage(
-        id=human_message_id,
-        thread_id=thread_id,
-        role=ChatMessageRole.human,
-        content="Typed text",
-        turn_context_json=_turn_context_snapshot(
-            "<active_selections>\nText\n</active_selections>"
-        ),
-    )
-
-    messages = persisted_chat_messages_to_langchain_messages([human_message])
-
-    assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
-    assert messages[0].content == "<active_selections>\nText\n</active_selections>"
-    assert messages[1].content == "Typed text"
-
-
-def test_mentioned_statement_replay_preserves_exact_historical_content() -> None:
-    thread_id = uuid4()
-    human_message_id = uuid4()
-    stored_content = (
-        '<mentioned_statements document_id="doc-1" '
-        'document_title="Historical.pdf">frozen</mentioned_statements>'
-    )
-    human_message = ChatMessage(
-        id=human_message_id,
-        thread_id=thread_id,
-        role=ChatMessageRole.human,
-        content="Typed text",
-        turn_context_json=_turn_context_snapshot(stored_content),
-    )
-
-    messages = persisted_chat_messages_to_langchain_messages([human_message])
-
-    assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
-    assert messages[0].content == stored_content
-    assert messages[1].content == "Typed text"
-
-
-def test_projected_generated_context_reconstructs_as_one_system_message() -> None:
-    thread_id = uuid4()
-    human_message_id = uuid4()
-    human_message = ChatMessage(
-        id=human_message_id,
-        thread_id=thread_id,
-        role=ChatMessageRole.human,
-        content="Typed text",
-        turn_context_json=_turn_context_snapshot(
-            "\n\n".join(
-                [
-                    "<project_document_added>added</project_document_added>",
-                    "<project_document_changed>changed</project_document_changed>",
-                    "<reading_position>Page 2</reading_position>",
-                    "<mentioned_statements>mentioned</mentioned_statements>",
-                    "<active_selections>Text</active_selections>",
-                ]
-            )
-        ),
-    )
-
-    messages = persisted_chat_messages_to_langchain_messages([human_message])
-
-    assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
-    assert messages[0].content == "\n\n".join(
-        [
-            "<project_document_added>added</project_document_added>",
-            "<project_document_changed>changed</project_document_changed>",
-            "<reading_position>Page 2</reading_position>",
-            "<mentioned_statements>mentioned</mentioned_statements>",
-            "<active_selections>Text</active_selections>",
-        ]
-    )
-    assert messages[1].content == "Typed text"

@@ -721,6 +721,21 @@ def test_openapi_chat_message_metadata_is_typed_and_allowlisted(
     assert "snippet" in components["PublicRagCitationSource"]["required"]
 
 
+def test_openapi_chat_history_exposes_only_visible_roles_and_no_private_snapshots(
+    openapi_schema: dict,
+) -> None:
+    components = openapi_schema["components"]["schemas"]
+
+    assert components["ChatMessageRole"] == {
+        "description": "Visible conversation message roles.",
+        "enum": ["human", "ai"],
+        "title": "ChatMessageRole",
+        "type": "string",
+    }
+    assert "turn_context_json" not in components["ChatMessageRead"]["properties"]
+    assert not any("TurnContext" in schema_name for schema_name in components)
+
+
 def test_representative_chat_history_validates_against_openapi_response_schema(
     openapi_schema: dict,
 ) -> None:

@@ -78,13 +78,6 @@ def test_app_main_import_does_not_load_embedding_runtime() -> None:
     )
 
 
-def test_mentioned_statement_replay_passes_in_fresh_process() -> None:
-    _run_isolated_pytest(
-        "tests/app/chat/context/test_chat_context_rendering.py::"
-        "test_mentioned_statement_replay_preserves_exact_historical_content"
-    )
-
-
 def test_selection_debug_metrics_passes_in_fresh_process() -> None:
     _run_isolated_pytest(
         "tests/app/chat/runs/test_chat_run_service_new_run.py::"

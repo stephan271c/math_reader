@@ -40,7 +40,7 @@ Recent commits and working-tree changes materially shifted the system in these w
 
 5. Chat anchors became document-owned records. `document_chat_anchors` link document selections to chat threads/messages so the reader can display clickable selection markers over PDFs.
 
-6. Chat generated context is persisted as hidden chat messages. `ChatMessage.role=context` rows carry reading-position, active-selections, and project-document context; indexed columns (`is_generated_context`, `context_event`, `context_human_message_id`) mirror metadata for efficient replay/edit/rerun queries.
+6. Each persisted human chat message owns a private versioned turn-context snapshot containing its frozen model context, selections, reading-position state, project-document deltas, and mentioned statements. Public chat history contains only human and AI rows.
 
 7. The chat runtime lives under `app/chat/agent`. It uses `langchain.agents.create_agent(...)` with middleware, runtime context, scoped tools, tool-call safety middleware, and a LangGraph checkpointer initialized by FastAPI lifespan.
 
@@ -160,7 +160,7 @@ The application model centers on projects, documents, artifacts, alignment pages
 - `DocumentStatementLabel`: normalized author-label/system-number lookup rows for statement search.
 - `DocumentChunk`: retrieval chunk text, source offsets, page/region metadata, statement indices, chunker metadata, and optional embedding vector.
 - `ChatThread`: project-owned thread with required non-blank title and metadata, including initial context baseline.
-- `ChatMessage`: persisted context/human/AI message content, turn ID, metadata, generated-context flags, and optional context-human linkage.
+- `ChatMessage`: persisted human/AI message content, turn ID, public rendering metadata, and the owning human turn's private context snapshot.
 
 Document statuses are explicit and reflect partial progress/failure:
 - `uploaded`
@@ -179,7 +179,7 @@ Repository classes keep persistence logic out of route handlers:
 - `projects/repository.py`: project CRUD, project/document membership, and project document snapshots.
 - `documents/repository.py`: document/artifact creation, OCR persistence, artifact hashes, alignment pages, annotations, chat anchors, status updates, and statement-index replacement orchestration.
 - `statement_index/repository.py`: statement/label replacement, lookup by label, overlap queries, listing, and resolved-payload serialization.
-- `chat/repository.py`: thread/message CRUD, hidden generated-context messages, preview resolution, edit/rerun helpers, and thread timestamp updates.
+- `chat/repository.py`: thread/message CRUD, private human-turn snapshot projections, preview resolution, edit/rerun helpers, and thread timestamp updates.
 - `rag/repository.py`: chunk replacement and RAG manifest persistence.
 
 Pydantic schemas live with their owning domains: `projects/schemas.py`, `documents/schemas.py`, `chat/schemas.py`, and `ingestion/schemas.py`. Selection geometry types such as `Rect` live with document route contracts rather than shared schemas. `statement_index/schemas.py` uses dataclasses for service-level records.
@@ -282,9 +282,10 @@ This package powers scoped document chat.
 - `pdf_chat.py`: builds a `langchain.agents.create_agent(...)` runtime with `PdfChatContext`, scoped tools, tool-call safety tools, middleware, and a checkpointer.
 - `chat_model.py`: creates `ChatLiteLLM` from frontend context settings or backend defaults; validates provider/reasoning options; exposes `EchoChatModel` for tests.
 - `middleware.py`: injects the PDF chat system prompt and chooses the runtime chat model.
-- `prompt.py` and `context_rendering.py`: render project document context, initial/updated reading position, and tool-use guidance.
-- `generated_context.py`: creates hidden context message drafts for ordered active selections, reading position, and project document changes; also converts persisted context back into LangChain messages.
-- `page_context.py`: resolves current visible page context to OCR line windows using alignment page summaries.
+- `prompt.py`: renders the stable PDF-chat system prompt and tool-use guidance.
+- `turn_input.py`: combines the stable system prompt, the current turn's frozen context blocks, and the human message into LangChain input.
+- `context/rendering.py` and `context/turn_context_snapshot.py`: render ordered turn context and encode/decode the private V1 human-owned snapshot.
+- `context/page_context.py`: resolves current visible page context to OCR line windows using alignment page summaries.
 - `tools.py`: scoped tool implementations:
   - `list_project_documents`
   - `retrieve_project_context`
@@ -311,7 +312,7 @@ The approved chat authority contract is:
 | --- | --- |
 | thread/human request identity | caller UUID, first committed record wins |
 | assistant identity | backend run preparation, canonical after DB commit |
-| human/context admission | one database transaction |
+| human/private-snapshot admission | one database transaction |
 | active execution | one process-owned retained producer after preparation commit |
 | same-thread concurrency | one reservation/producer; competing admission is rejected |
 | different-thread concurrency | independent retained producers and thread runtimes |
@@ -335,16 +336,16 @@ The route layer is split between process-owned execution and canonical persisten
   provides bounded byte replay, and fences destructive mutations.
 - `runs/mutation.py`: the short process-local durable-mutation and
   stream-preparation authority; it does not own provider execution.
-- `runs/service.py`: validates thread/project scope, persists new human messages and hidden context, resolves turn context, enforces latest-message edit/rerun rules, and prepares checkpoint replay.
+- `runs/service.py`: validates thread/project scope, persists new human messages with private turn snapshots, resolves turn context, enforces latest-message edit/rerun rules, and prepares checkpoint replay.
 - `runs/replacement.py`: typed edit/rerun replacement plans applied only inside successful assistant persistence.
 - `streaming/response.py`: executes and assembles the agent stream consumed by the retained producer, with best-effort provider cleanup and observability.
 - `streaming/persistence.py`: atomically applies a successful replacement, persists the assistant/tool UI parts, and commits canonical message state.
-- `repository.py`: persistence helpers for threads, visible messages, generated context, previews, tail checks, and message replacement.
+- `repository.py`: persistence helpers for threads, visible messages, private snapshot projections, previews, tail checks, and message replacement.
 
-The public message list excludes `ChatMessageRole.context` so generated context participates in agent replay without appearing as user-visible chat history.
+The public message list exposes only `ChatMessageRole.human` and `ChatMessageRole.ai`; private turn snapshots are never part of public message schemas.
 
 The initial stream request reserves the thread, prepares and commits
-human/context input once, then promotes one process-owned producer. Successful
+human/private-snapshot input once, then promotes one process-owned producer. Successful
 assistant persistence is a separate short atomic transaction. HTTP responses
 are disposable buffer readers and canonical thread/message reads remain pure.
 
@@ -709,7 +710,7 @@ frontend keeps no last-sent map or workspace delta ledger.
   final submitted user message, ordered selections, workspace snapshot, and
   runtime settings to the direct stream.
 - FastAPI validates scope under short mutation authority and
-  atomically commits the human message, selection anchors, generated context,
+  atomically commits the human message, selection anchors, private turn snapshot,
   and immutable prepared inputs before the model call.
 
 3. Agent execution and streaming:
@@ -822,7 +823,7 @@ This branch is independent of FastAPI/Celery/Next.js runtime state.
 - `app/documents`, `app/statement_index`, `app/ingestion`, and `app/rag` bridge route/task orchestration to persistence and domain libraries.
 - Runtime `doc_processing` capability packages should remain free of database, Celery, and HTTP dependencies.
 - Chat tools are scoped by project/document context and should not perform global document search.
-- Hidden generated-context chat messages are server-managed implementation details and should not be exposed in normal message list APIs.
+- Private human-turn snapshots are server-managed implementation details and must not be exposed in normal message list APIs.
 - Research stages communicate through stable file artifacts; product runtime communicates through database records and AI SDK SSE streams.
 
 ## 5. Tech Stack

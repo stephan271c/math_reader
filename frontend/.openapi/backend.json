@@ -466,9 +466,8 @@
         "type": "object"
       },
       "ChatMessageRole": {
-        "description": "Message roles that distinguish visible history from context sidecars.",
+        "description": "Visible conversation message roles.",
         "enum": [
-          "context",
           "human",
           "ai"
         ],

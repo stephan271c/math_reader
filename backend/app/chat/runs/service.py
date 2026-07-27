@@ -280,7 +280,6 @@ class ChatRunService:
                 thread=thread,
                 project_id=thread.project_id,
                 payload=payload,
-                human_message_id=human_message_id,
                 selections=selections,
                 document_loader=document_loader,
                 workspace_state=workspace_state,
