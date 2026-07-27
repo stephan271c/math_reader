@@ -41,6 +41,60 @@ class PaperArtifactBuilder:
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         return path
 
+    def write_canonical_llm_part(
+        self,
+        directory: Path,
+        name: str,
+        response: list[dict[str, Any]],
+        *,
+        source_file: str = "paper_part_001.md",
+        model: str = "GLM-5",
+    ) -> Path:
+        required = {
+            "type",
+            "author_label",
+            "system_number",
+            "inferred",
+            "statement",
+            "proof",
+            "equations",
+            "references",
+        }
+        for index, statement in enumerate(response):
+            missing = required - statement.keys()
+            if missing:
+                raise ValueError(
+                    f"canonical response[{index}] is missing: {sorted(missing)}"
+                )
+        return self.write_llm_part(
+            directory,
+            name,
+            response,
+            source_file=source_file,
+            model=model,
+            normalize_response=False,
+        )
+
+    def write_raw_llm_part(
+        self,
+        directory: Path,
+        name: str,
+        response: object,
+        *,
+        source_file: str = "paper_part_001.md",
+        model: str = "GLM-5",
+    ) -> Path:
+        """Write intentionally malformed/unvalidated provider output."""
+
+        return self.write_llm_part(
+            directory,
+            name,
+            response,
+            source_file=source_file,
+            model=model,
+            normalize_response=False,
+        )
+
     def write_split_source(
         self,
         paper_id: str,

@@ -34,6 +34,11 @@ from .sweep_reference_fuzzy_params import (
     load_resolved_reports,
     parse_float_values,
 )
+from .review_sweep_contracts import (
+    merge_review_label_rows,
+    simplex_triplets,
+    validate_grid_budget,
+)
 
 TRAIN_BUCKETS = ("1-100", "101-200", "201-300")
 EVAL_BUCKET = "301-400"
@@ -417,29 +422,10 @@ def iter_simplex_weights(
 ) -> list[ReferenceFuzzyWeights]:
     """Generate normalized reference composite weights on a discrete simplex."""
 
-    units = round(1.0 / step)
-    min_units = round(min_weight / step)
-    if step <= 0:
-        raise ValueError("Weight step must be positive.")
-    if min_weight < 0:
-        raise ValueError("Minimum weight must be non-negative.")
-    if abs(units * step - 1.0) > 1e-9:
-        raise ValueError("Weight step must divide 1.0 exactly.")
-
-    weights: list[ReferenceFuzzyWeights] = []
-    for edit_units in range(min_units, units + 1):
-        for partial_units in range(min_units, units + 1 - edit_units):
-            prefix_units = units - edit_units - partial_units
-            if prefix_units < min_units:
-                continue
-            weights.append(
-                ReferenceFuzzyWeights(
-                    edit=round(edit_units * step, 10),
-                    partial=round(partial_units * step, 10),
-                    prefix=round(prefix_units * step, 10),
-                )
-            )
-    return weights
+    return [
+        ReferenceFuzzyWeights(edit=first, partial=second, prefix=third)
+        for first, second, third in simplex_triplets(step=step, min_weight=min_weight)
+    ]
 
 
 def iter_refined_partial_heavy_weights(
@@ -547,12 +533,12 @@ def validate_profile_count(
 ) -> None:
     """Fail fast before accidentally launching an expensive reference grid."""
 
-    if allow_large_grid or profile_count <= max_profiles_without_allow:
-        return
-    raise ValueError(
-        f"Refusing to evaluate {profile_count} profiles without --allow-large-grid. "
-        f"Use --threshold-mode {DEFAULT_THRESHOLD_MODE} for the intended "
-        "weight-only sweep, or pass --allow-large-grid for a larger grid."
+    validate_grid_budget(
+        profile_count,
+        allow_large_grid=allow_large_grid,
+        max_profiles_without_allow=max_profiles_without_allow,
+        default_threshold_mode=DEFAULT_THRESHOLD_MODE,
+        grid_name="a larger grid",
     )
 
 
@@ -1073,20 +1059,14 @@ def sync_review_labels_with_provenance(
     generated_at_utc: str,
 ) -> list[dict[str, Any]]:
     existing = _read_label_rows([path]) if path.exists() else {}
-    label_rows = dict(seed_label_rows)
-    label_rows.update(existing)
-    for review_row in review_rows:
-        case_id = str(review_row.get("case_id") or "")
-        if not case_id or case_id in label_rows:
-            continue
-        label_rows[case_id] = _label_stub_with_provenance(
-            review_row,
-            run_id=run_id,
-            generated_at_utc=generated_at_utc,
-        )
-    ordered = sorted(
-        label_rows.values(),
-        key=lambda row: (
+    ordered = merge_review_label_rows(
+        review_rows=review_rows,
+        seed_rows=seed_label_rows,
+        existing_rows=existing,
+        make_stub=lambda review_row: _label_stub_with_provenance(
+            review_row, run_id=run_id, generated_at_utc=generated_at_utc
+        ),
+        sort_key=lambda row: (
             str(row.get("paper_id") or ""),
             int(row.get("statement_index") or 0),
             str(row.get("case_id") or ""),

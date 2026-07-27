@@ -108,246 +108,68 @@ class OpenRouterInferenceTests(unittest.TestCase):
             self.assertEqual(written["response"][0]["type"], "Theorem")
             self.assertNotIn("raw_completion", written)
 
-    def test_process_files_async_rejects_equation_ids_alias(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            split_file, prompt_file = self._setup_split_tree(root)
-
-            completion = {
-                "model": "openrouter/owl-alpha",
-                "usage": {
-                    "prompt_tokens": 10,
-                    "completion_tokens": 20,
-                    "total_tokens": 30,
+    def test_process_files_async_rejects_malformed_response_table(self) -> None:
+        valid = {
+            "type": "Lemma",
+            "author_label": "1.1",
+            "system_number": "1.1",
+            "inferred": False,
+            "statement": "A lemma.",
+            "proof": None,
+            "equations": [],
+            "references": [],
+        }
+        cases = {
+            "equation_ids_alias": [
+                {**valid, "equation_ids": ["(1.1)"], "equations": None}
+            ],
+            "statement_type_alias": [{**valid, "type": "prop"}],
+            "legacy_wrapper": {"statements": [valid]},
+            "equation_entry": [
+                {
+                    **valid,
+                    "type": "Equation",
+                    "statement": "x = y.",
+                    "equations": ["(1)"],
                 },
-                "choices": [
-                    {
-                        "finish_reason": "stop",
-                        "message": {
-                            "content": json.dumps(
-                                [
-                                    {
-                                        "type": "Theorem",
-                                        "author_label": "1.1",
-                                        "system_number": "1.1",
-                                        "inferred": False,
-                                        "statement": "A theorem.",
-                                        "proof": None,
-                                        "equation_ids": ["(1.1)"],
-                                        "references": [],
-                                    }
-                                ]
-                            )
-                        },
-                    }
-                ],
-            }
+                valid,
+            ],
+            "missing_references": [
+                {key: value for key, value in valid.items() if key != "references"}
+            ],
+        }
 
-            processed, skipped, errors = self._process_one_completion(
-                root,
-                prompt_file,
-                completion,
-                model="openrouter/owl-alpha",
-            )
+        for case_name, response in cases.items():
+            with self.subTest(case=case_name), tempfile.TemporaryDirectory() as tmpdir:
+                root = Path(tmpdir)
+                split_file, prompt_file = self._setup_split_tree(root)
+                completion = {
+                    "model": "openrouter/owl-alpha",
+                    "usage": {
+                        "prompt_tokens": 10,
+                        "completion_tokens": 20,
+                        "total_tokens": 30,
+                    },
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {"content": json.dumps(response)},
+                        }
+                    ],
+                }
 
-            self.assertEqual((processed, skipped, errors), (0, 0, 1))
-            output_path = llm_output_path_for_split(split_file, "openrouter/owl-alpha")
-            self.assertFalse(output_path.exists())
+                processed, skipped, errors = self._process_one_completion(
+                    root,
+                    prompt_file,
+                    completion,
+                    model="openrouter/owl-alpha",
+                )
 
-    def test_process_files_async_rejects_statement_type_alias(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            split_file, prompt_file = self._setup_split_tree(root)
-
-            completion = {
-                "model": "openrouter/owl-alpha",
-                "usage": {
-                    "prompt_tokens": 10,
-                    "completion_tokens": 20,
-                    "total_tokens": 30,
-                },
-                "choices": [
-                    {
-                        "finish_reason": "stop",
-                        "message": {
-                            "content": json.dumps(
-                                [
-                                    {
-                                        "type": "prop",
-                                        "author_label": "1.1",
-                                        "system_number": "1.1",
-                                        "inferred": False,
-                                        "statement": "A proposition.",
-                                        "proof": None,
-                                        "equations": [],
-                                        "references": [],
-                                    }
-                                ]
-                            )
-                        },
-                    }
-                ],
-            }
-
-            processed, skipped, errors = self._process_one_completion(
-                root,
-                prompt_file,
-                completion,
-                model="openrouter/owl-alpha",
-            )
-
-            self.assertEqual((processed, skipped, errors), (0, 0, 1))
-            output_path = llm_output_path_for_split(split_file, "openrouter/owl-alpha")
-            self.assertFalse(output_path.exists())
-
-    def test_process_files_async_rejects_legacy_statement_wrapper(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            split_file, prompt_file = self._setup_split_tree(root)
-
-            completion = {
-                "model": "openrouter/owl-alpha",
-                "usage": {
-                    "prompt_tokens": 10,
-                    "completion_tokens": 20,
-                    "total_tokens": 30,
-                },
-                "choices": [
-                    {
-                        "finish_reason": "stop",
-                        "message": {
-                            "content": json.dumps(
-                                {
-                                    "statements": [
-                                        {
-                                            "type": "Lemma",
-                                            "author_label": "1.1",
-                                            "system_number": "1.1",
-                                            "inferred": False,
-                                            "statement": "A lemma.",
-                                            "proof": None,
-                                            "equations": [],
-                                            "references": [],
-                                        }
-                                    ]
-                                }
-                            )
-                        },
-                    }
-                ],
-            }
-
-            processed, skipped, errors = self._process_one_completion(
-                root,
-                prompt_file,
-                completion,
-                model="openrouter/owl-alpha",
-            )
-
-            self.assertEqual((processed, skipped, errors), (0, 0, 1))
-            output_path = llm_output_path_for_split(split_file, "openrouter/owl-alpha")
-            self.assertFalse(output_path.exists())
-
-    def test_process_files_async_rejects_equation_entries(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            split_file, prompt_file = self._setup_split_tree(root)
-
-            completion = {
-                "model": "openrouter/owl-alpha",
-                "usage": {
-                    "prompt_tokens": 10,
-                    "completion_tokens": 20,
-                    "total_tokens": 30,
-                },
-                "choices": [
-                    {
-                        "finish_reason": "stop",
-                        "message": {
-                            "content": json.dumps(
-                                [
-                                    {
-                                        "type": "Equation",
-                                        "author_label": "(1)",
-                                        "system_number": "(1)",
-                                        "inferred": False,
-                                        "statement": "x = y.",
-                                        "proof": None,
-                                        "equations": ["(1)"],
-                                        "references": [],
-                                    },
-                                    {
-                                        "type": "Lemma",
-                                        "author_label": "1.1",
-                                        "system_number": "1.1",
-                                        "inferred": False,
-                                        "statement": "A lemma.",
-                                        "proof": None,
-                                        "equations": [],
-                                        "references": [],
-                                    },
-                                ]
-                            )
-                        },
-                    }
-                ],
-            }
-
-            processed, skipped, errors = self._process_one_completion(
-                root,
-                prompt_file,
-                completion,
-                model="openrouter/owl-alpha",
-            )
-
-            self.assertEqual((processed, skipped, errors), (0, 0, 1))
-            output_path = llm_output_path_for_split(split_file, "openrouter/owl-alpha")
-            self.assertFalse(output_path.exists())
-
-    def test_process_files_async_rejects_invalid_statement_shape(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            split_file, prompt_file = self._setup_split_tree(root)
-
-            completion = {
-                "model": "GLM-5",
-                "usage": {
-                    "prompt_tokens": 10,
-                    "completion_tokens": 20,
-                    "total_tokens": 30,
-                },
-                "choices": [
-                    {
-                        "finish_reason": "stop",
-                        "message": {
-                            "content": json.dumps(
-                                [
-                                    {
-                                        "type": "Theorem",
-                                        "author_label": "1.1",
-                                        "system_number": "1.1",
-                                        "inferred": False,
-                                        "statement": "A theorem.",
-                                        "proof": None,
-                                        "equations": [],
-                                    }
-                                ]
-                            )
-                        },
-                    }
-                ],
-            }
-
-            processed, skipped, errors = self._process_one_completion(
-                root,
-                prompt_file,
-                completion,
-                model="GLM-5",
-            )
-
-            self.assertEqual((processed, skipped, errors), (0, 0, 1))
-            output_path = llm_output_path_for_split(split_file, "GLM-5")
-            self.assertFalse(output_path.exists())
+                self.assertEqual((processed, skipped, errors), (0, 0, 1))
+                output_path = llm_output_path_for_split(
+                    split_file, "openrouter/owl-alpha"
+                )
+                self.assertFalse(output_path.exists())
 
 
 if __name__ == "__main__":

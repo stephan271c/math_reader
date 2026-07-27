@@ -42,6 +42,11 @@ from .sweep_statement_fuzzy_params import (
     find_llm_output_dirs,
     load_label_records,
 )
+from .review_sweep_contracts import (
+    merge_review_label_rows,
+    simplex_triplets,
+    validate_grid_budget,
+)
 from .statement_verifier.io import (
     find_all_statements_files,
     load_candidates,
@@ -214,24 +219,10 @@ def iter_simplex_weights(
 ) -> list[CompositeWeights]:
     """Generate normalized composite weights on a discrete simplex."""
 
-    units = round(1.0 / step)
-    min_units = round(min_weight / step)
-    if abs(units * step - 1.0) > 1e-9:
-        raise ValueError("Weight step must divide 1.0 exactly.")
-    weights: list[CompositeWeights] = []
-    for token_set_units in range(min_units, units + 1):
-        for token_ratio_units in range(min_units, units + 1 - token_set_units):
-            partial_units = units - token_set_units - token_ratio_units
-            if partial_units < min_units:
-                continue
-            weights.append(
-                CompositeWeights(
-                    token_set=round(token_set_units * step, 10),
-                    token_ratio=round(token_ratio_units * step, 10),
-                    partial=round(partial_units * step, 10),
-                )
-            )
-    return weights
+    return [
+        CompositeWeights(token_set=first, token_ratio=second, partial=third)
+        for first, second, third in simplex_triplets(step=step, min_weight=min_weight)
+    ]
 
 
 def iter_full_grid_profiles(
@@ -309,12 +300,12 @@ def validate_profile_count(
 ) -> None:
     """Fail fast before accidentally launching an expensive legacy grid."""
 
-    if allow_large_grid or profile_count <= max_profiles_without_allow:
-        return
-    raise ValueError(
-        f"Refusing to evaluate {profile_count} profiles without --allow-large-grid. "
-        f"Use --threshold-mode {DEFAULT_THRESHOLD_MODE} for the intended "
-        "weight-only sweep, or pass --allow-large-grid for the legacy full grid."
+    validate_grid_budget(
+        profile_count,
+        allow_large_grid=allow_large_grid,
+        max_profiles_without_allow=max_profiles_without_allow,
+        default_threshold_mode=DEFAULT_THRESHOLD_MODE,
+        grid_name="the legacy full grid",
     )
 
 
@@ -1293,22 +1284,14 @@ def _sync_labels(
     generated_at_utc: str,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     existing = _read_label_rows([path]) if path.exists() else {}
-    label_rows = dict(seed_label_rows)
-    label_rows.update(existing)
-
-    for review_row in review_rows:
-        case_id = str(review_row.get("case_id") or "")
-        if not case_id or case_id in label_rows:
-            continue
-        label_rows[case_id] = _label_stub_with_provenance(
-            review_row,
-            run_id=run_id,
-            generated_at_utc=generated_at_utc,
-        )
-
-    ordered = sorted(
-        label_rows.values(),
-        key=lambda row: (
+    ordered = merge_review_label_rows(
+        review_rows=review_rows,
+        seed_rows=seed_label_rows,
+        existing_rows=existing,
+        make_stub=lambda review_row: _label_stub_with_provenance(
+            review_row, run_id=run_id, generated_at_utc=generated_at_utc
+        ),
+        sort_key=lambda row: (
             str(row.get("paper_id") or ""),
             int(row.get("gold_index") or 0),
             int(row.get("candidate_global_index") or -1),

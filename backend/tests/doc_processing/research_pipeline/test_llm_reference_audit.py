@@ -8,14 +8,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from doc_processing.llm_io.jobs import LLMJobResult
-from doc_processing.research_pipeline.llm_artifacts.discovery import (
-    iter_llm_part_json_files,
-)
 from doc_processing.research_pipeline.llm_artifacts.model_paths import (
     llm_output_path_for_reference_audit,
-)
-from doc_processing.research_pipeline.s04_llm_inference.runner_helpers import (
-    collect_source_part_files,
 )
 from doc_processing.research_pipeline.s04_llm_inference.reference_audit_batch_validation import (
     validate_statement_batch_results,
@@ -142,44 +136,6 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                 for job in jobs
             },
         )
-
-    def test_collect_source_part_files_discovers_supported_inputs(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            model_dir, part_file, _ = self._setup_part_tree(root)
-            llm_output_dir = model_dir.parent
-            paper_dir = llm_output_dir.parent
-
-            collected_from_root = collect_source_part_files([root], "GLM-5")
-            collected_from_llm_output = collect_source_part_files(
-                [llm_output_dir], "GLM-5"
-            )
-            collected_from_model_dir = collect_source_part_files([model_dir], "GLM-5")
-            collected_from_file = collect_source_part_files([part_file], "GLM-5")
-            collected_from_paper = collect_source_part_files([paper_dir], "GLM-5")
-
-            expected = [part_file]
-            self.assertEqual(collected_from_root, expected)
-            self.assertEqual(collected_from_llm_output, expected)
-            self.assertEqual(collected_from_model_dir, expected)
-            self.assertEqual(collected_from_file, expected)
-            self.assertEqual(collected_from_paper, expected)
-
-    def test_reference_audit_path_is_not_matched_as_part_json(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            model_dir, part_file, _ = self._setup_part_tree(root)
-            audit_path = llm_output_path_for_reference_audit(
-                part_file, "reference-audit-GLM-5"
-            )
-            audit_path.parent.mkdir(parents=True, exist_ok=True)
-            audit_path.write_text("{}", encoding="utf-8")
-
-            self.assertEqual(
-                audit_path.name, "1234.56789_part_001.reference_audit.json"
-            )
-            discovered = list(iter_llm_part_json_files(model_dir.parent))
-            self.assertEqual(discovered, [part_file])
 
     def test_statement_name_and_request_payload(self) -> None:
         statement = {

@@ -21,6 +21,8 @@ from typing import Any, Iterable
 from project_paths import PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
 
 from ..llm_artifacts.model_paths import sanitize_model_name
+from .confusion_metrics import ConfusionMetrics as LabeledMetrics
+from .review_sweep_contracts import append_missing_review_labels
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit import (
     _audit_comparable_reference_entries_for_review,
 )
@@ -230,26 +232,6 @@ class LabelRecord:
     structured_identity: str
     programmatic_identity: str
     label: str
-
-
-@dataclass(frozen=True, slots=True)
-class LabeledMetrics:
-    true_positive: int = 0
-    false_positive: int = 0
-    false_negative: int = 0
-    precision: float | None = None
-    recall: float | None = None
-    f1: float | None = None
-
-    def to_summary_fields(self) -> dict[str, int | float | None]:
-        return {
-            "labeled_true_positive": self.true_positive,
-            "labeled_false_positive": self.false_positive,
-            "labeled_false_negative": self.false_negative,
-            "labeled_precision": self.precision,
-            "labeled_recall": self.recall,
-            "labeled_f1": self.f1,
-        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -974,24 +956,10 @@ def compute_labeled_metrics(
         if not correct_cases or accepted_case_ids.isdisjoint(correct_cases):
             false_negative += 1
 
-    precision_denominator = true_positive + false_positive
-    recall_denominator = true_positive + false_negative
-    precision = true_positive / precision_denominator if precision_denominator else None
-    recall = true_positive / recall_denominator if recall_denominator else None
-    f1 = None
-    if precision is not None and recall is not None:
-        f1 = (
-            2 * precision * recall / (precision + recall)
-            if (precision + recall) > 0
-            else 0.0
-        )
-    return LabeledMetrics(
+    return LabeledMetrics.from_counts(
         true_positive=true_positive,
         false_positive=false_positive,
         false_negative=false_negative,
-        precision=round(precision, 6) if precision is not None else None,
-        recall=round(recall, 6) if recall is not None else None,
-        f1=round(f1, 6) if f1 is not None else None,
     )
 
 
@@ -1129,44 +1097,12 @@ def _label_stub(review_row: dict[str, Any]) -> dict[str, Any]:
 
 
 def sync_review_labels(path: Path, review_rows: list[dict[str, Any]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    existing_case_ids: set[str] = set()
-    if path.exists():
-        with path.open(newline="", encoding="utf-8") as handle:
-            existing_case_ids = {
-                str(row.get("case_id") or "").strip()
-                for row in csv.DictReader(handle)
-                if str(row.get("case_id") or "").strip()
-            }
-
-    unique_cases: dict[str, dict[str, Any]] = {}
-    for row in review_rows:
-        case_id = str(row.get("case_id") or "")
-        if case_id and case_id not in unique_cases:
-            unique_cases[case_id] = row
-
-    missing_rows = [
-        row
-        for case_id, row in sorted(unique_cases.items())
-        if case_id not in existing_case_ids
-    ]
-    if not path.exists():
-        with path.open("w", newline="", encoding="utf-8") as handle:
-            writer = csv.DictWriter(
-                handle, fieldnames=REVIEW_LABEL_FIELDS, extrasaction="ignore"
-            )
-            writer.writeheader()
-            for row in missing_rows:
-                writer.writerow(_label_stub(row))
-        return
-
-    if missing_rows:
-        with path.open("a", newline="", encoding="utf-8") as handle:
-            writer = csv.DictWriter(
-                handle, fieldnames=REVIEW_LABEL_FIELDS, extrasaction="ignore"
-            )
-            for row in missing_rows:
-                writer.writerow(_label_stub(row))
+    append_missing_review_labels(
+        path,
+        fieldnames=REVIEW_LABEL_FIELDS,
+        review_rows=review_rows,
+        make_stub=_label_stub,
+    )
 
 
 def _config_distance_from_baseline(row: dict[str, Any]) -> float:

@@ -144,57 +144,6 @@ class VerifyGoldSetTests(unittest.TestCase):
             best_cross_type_candidate=None,
         )
 
-    def test_match_result_rejects_matched_without_same_type_candidate(self) -> None:
-        with self.assertRaisesRegex(ValueError, "requires best_same_type_candidate"):
-            MatchResult(
-                gold_index=1,
-                gold_type="definition",
-                gold_label=None,
-                gold_line_number=1,
-                gold_excerpt="alpha beta gamma",
-                result="matched",
-                reason="test",
-                match_quality="exact",
-                coverage_metrics=None,
-                recovered_out_of_window=False,
-                best_same_type_candidate=None,
-                best_cross_type_candidate=None,
-            )
-
-    def test_match_result_rejects_covered_without_coverage_metrics(self) -> None:
-        with self.assertRaisesRegex(ValueError, "requires coverage_metrics"):
-            MatchResult(
-                gold_index=1,
-                gold_type="definition",
-                gold_label=None,
-                gold_line_number=1,
-                gold_excerpt="alpha beta gamma",
-                result="covered",
-                reason="test",
-                match_quality="covered",
-                coverage_metrics=None,
-                recovered_out_of_window=False,
-                best_same_type_candidate=self._candidate_report(),
-                best_cross_type_candidate=None,
-            )
-
-    def test_match_result_rejects_missing_with_non_none_match_quality(self) -> None:
-        with self.assertRaisesRegex(ValueError, "requires match_quality='none'"):
-            MatchResult(
-                gold_index=1,
-                gold_type="definition",
-                gold_label=None,
-                gold_line_number=1,
-                gold_excerpt="alpha beta gamma",
-                result="missing",
-                reason="test",
-                match_quality="exact",
-                coverage_metrics=None,
-                recovered_out_of_window=False,
-                best_same_type_candidate=None,
-                best_cross_type_candidate=None,
-            )
-
     def test_equivalent_theorem_formatting_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)

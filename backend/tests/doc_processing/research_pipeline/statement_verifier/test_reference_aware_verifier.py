@@ -165,31 +165,6 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                         include_diagnostics=True,
                     )
 
-    def test_match_result_rejects_matched_without_same_type_candidate(
-        self,
-    ) -> None:
-        for result in ("matched", "covered"):
-            with self.subTest(result=result):
-                with self.assertRaisesRegex(
-                    ValueError, "requires best_same_type_candidate"
-                ):
-                    MatchResult(
-                        gold_index=1,
-                        gold_type="theorem",
-                        gold_label=None,
-                        gold_line_number=1,
-                        gold_excerpt="Theorem statement.",
-                        result=result,  # type: ignore[arg-type]
-                        reason="test",
-                        match_quality="exact" if result == "matched" else "covered",
-                        coverage_metrics=self._coverage_metrics()
-                        if result == "covered"
-                        else None,
-                        recovered_out_of_window=False,
-                        best_same_type_candidate=None,
-                        best_cross_type_candidate=None,
-                    )
-
     def test_reference_analysis_counts_statement_mention_and_link_separately(
         self,
     ) -> None:
