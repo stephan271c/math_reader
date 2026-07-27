@@ -240,7 +240,6 @@ async def delete_project_chat_thread(
                 thread_id,
                 exc_info=True,
             )
-        await manager.remove_thread_lifecycle((thread_id,))
 
 
 @router.get(

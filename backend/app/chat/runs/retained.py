@@ -39,8 +39,6 @@ logger = logging.getLogger(__name__)
 MAX_RETAINED_STREAM_BYTES = 4 * 1024 * 1024
 MAX_ACTIVE_CHAT_RUNS = 8
 MAX_TOTAL_RETAINED_BYTES = 32 * 1024 * 1024
-MAX_TERMINAL_CHAT_RUNS = 32
-TERMINAL_CHAT_RUN_TTL_SECONDS = 30.0
 CHAT_RUN_SHUTDOWN_TIMEOUT_SECONDS = 5.0
 CHAT_RUN_QUIESCENCE_TIMEOUT_SECONDS = 5.0
 
@@ -153,8 +151,6 @@ class RetainedChatRunLimits:
     max_stream_bytes: int = MAX_RETAINED_STREAM_BYTES
     max_active_runs: int = MAX_ACTIVE_CHAT_RUNS
     max_total_bytes: int = MAX_TOTAL_RETAINED_BYTES
-    max_terminal_runs: int = MAX_TERMINAL_CHAT_RUNS
-    terminal_ttl_seconds: float = TERMINAL_CHAT_RUN_TTL_SECONDS
     shutdown_timeout_seconds: float = CHAT_RUN_SHUTDOWN_TIMEOUT_SECONDS
     quiescence_timeout_seconds: float = CHAT_RUN_QUIESCENCE_TIMEOUT_SECONDS
 
@@ -167,10 +163,6 @@ class RetainedChatRunLimits:
             raise ValueError(
                 "Total retained byte limit cannot fit one failure contract."
             )
-        if self.max_terminal_runs < 0:
-            raise ValueError("Terminal retained chat run limit cannot be negative.")
-        if self.terminal_ttl_seconds < 0:
-            raise ValueError("Terminal retained chat run TTL cannot be negative.")
         if self.shutdown_timeout_seconds <= 0:
             raise ValueError("Retained chat run shutdown timeout must be positive.")
         if self.quiescence_timeout_seconds <= 0:
@@ -471,7 +463,7 @@ class RetainedChatRunManager:
         self._limits = limits or RetainedChatRunLimits()
         self._mutex = asyncio.Lock()
         self._changed = asyncio.Condition(self._mutex)
-        self._runs_by_stream: dict[UUID, _RetainedChatRun] = {}
+        self._active_runs_by_stream: dict[UUID, _RetainedChatRun] = {}
         self._active_by_thread: dict[UUID, _RetainedChatRun] = {}
         self._thread_fences: dict[UUID, tuple[UUID, UUID]] = {}
         self._project_fences: dict[UUID, UUID] = {}
@@ -501,7 +493,6 @@ class RetainedChatRunManager:
         )
         try:
             async with self._changed:
-                self._prune_locked(monotonic())
                 self._reserve_locked(run)
         except BaseException:
             await asyncio.shield(self._release_rejected_reservation(run))
@@ -568,23 +559,24 @@ class RetainedChatRunManager:
         """Attach at byte zero only while the exact producer remains active."""
 
         reader: RetainedChatRunReader | None = None
-        missed_run: _RetainedChatRun | None = None
         async with self._changed:
-            self._prune_locked(monotonic())
-            run = self._runs_by_stream.get(stream_id)
+            run = self._active_runs_by_stream.get(stream_id)
             if run is None:
-                miss_reason = "unknown"
+                miss_reason = "inactive"
             elif run.thread_id != thread_id:
                 miss_reason = "thread_mismatch"
-                run = None
-            elif run.phase is _RetainedChatRunPhase.TERMINAL:
-                miss_reason = "terminal"
-                missed_run = run
                 run = None
             elif run.phase is _RetainedChatRunPhase.BROKEN:
                 run.settled.result()
                 raise RetainedChatRunInvariantError(
                     "Broken retained chat run has a successful settlement."
+                )
+            elif run.phase not in {
+                _RetainedChatRunPhase.SCHEDULED,
+                _RetainedChatRunPhase.PRODUCING,
+            }:
+                raise RetainedChatRunInvariantError(
+                    "Inactive retained chat run remains indexed for resume."
                 )
             elif run.settled.done():
                 run.settled.result()
@@ -609,11 +601,7 @@ class RetainedChatRunManager:
         if run is None:
             _log_retained_lifecycle(
                 event="resume_missed",
-                run=missed_run,
                 request_id=request_id,
-                parent_request_id=(
-                    missed_run.request_id if missed_run is not None else None
-                ),
                 thread_id=thread_id,
                 stream_id=stream_id,
                 lifecycle_metrics=lifecycle_metrics,
@@ -789,28 +777,6 @@ class RetainedChatRunManager:
                 if self._thread_fences.get(thread_id) == (token, project_id):
                     del self._thread_fences[thread_id]
                 self._changed.notify_all()
-
-    async def remove_thread_lifecycle(self, thread_ids: tuple[UUID, ...]) -> None:
-        """Forget settled stream metadata without permanently poisoning UUIDs."""
-
-        unique_ids = set(thread_ids)
-        async with self._changed:
-            if any(thread_id in self._active_by_thread for thread_id in unique_ids):
-                raise RuntimeError("Cannot remove active retained chat lifecycle.")
-            for run in tuple(self._runs_by_stream.values()):
-                if run.thread_id in unique_ids:
-                    if run.phase is not _RetainedChatRunPhase.TERMINAL:
-                        raise RuntimeError(
-                            "Cannot remove unsettled retained chat lifecycle."
-                        )
-                    self._remove_terminal_index_locked(run, reason="deletion")
-            self._changed.notify_all()
-
-    async def prune(self) -> None:
-        """Expire bounded terminal metadata without touching active producers."""
-
-        async with self._changed:
-            self._prune_locked(monotonic())
 
     async def shutdown(self) -> None:
         """Stop admission and settle all producers before agent teardown."""
@@ -1146,6 +1112,10 @@ class RetainedChatRunManager:
                 raise RetainedChatRunInvariantError(
                     "Cannot settle an inactive retained chat run."
                 )
+            if self._active_runs_by_stream.get(run.stream_id) is not run:
+                raise RetainedChatRunInvariantError(
+                    "Cannot settle an unindexed retained chat run."
+                )
             run.begin_terminal_settlement(outcome, settled_at=settled_at)
             self._reserved_terminal_bytes -= len(_FAILURE_BYTES)
             if terminal_bytes:
@@ -1154,10 +1124,10 @@ class RetainedChatRunManager:
                 self._retained_bytes += len(terminal_bytes)
             if run.reader_count == 0:
                 self._release_buffer_locked(run)
-            self._prune_locked(settled_at)
+            run.publish_terminal_settlement()
+            del self._active_runs_by_stream[run.stream_id]
             del self._active_by_thread[run.thread_id]
             lifecycle_metrics = self._lifecycle_metrics_locked()
-            run.publish_terminal_settlement()
             self._changed.notify_all()
 
         _log_retained_lifecycle(
@@ -1178,7 +1148,15 @@ class RetainedChatRunManager:
         """Wake every local waiter exceptionally and keep the thread failed closed."""
 
         async with self._changed:
+            stream_owner = self._active_runs_by_stream.get(run.stream_id)
+            thread_owner = self._active_by_thread.get(run.thread_id)
+            if stream_owner not in {None, run} or thread_owner not in {None, run}:
+                raise RetainedChatRunInvariantError(
+                    "Cannot fail-close a retained chat run over conflicting ownership."
+                )
             run.fail_closed(exc)
+            self._active_runs_by_stream[run.stream_id] = run
+            self._active_by_thread[run.thread_id] = run
             self._changed.notify_all()
 
     async def _next_chunk(
@@ -1238,7 +1216,6 @@ class RetainedChatRunManager:
                 and run.reader_count == 0
             ):
                 self._release_buffer_locked(run)
-            self._prune_locked(monotonic())
             lifecycle_metrics = self._lifecycle_metrics_locked()
             reader_count = run.reader_count
             self._changed.notify_all()
@@ -1312,7 +1289,7 @@ class RetainedChatRunManager:
             > self._limits.max_total_bytes
         ):
             raise ChatRunCapacityError("Retained chat stream memory is full.")
-        self._runs_by_stream[run.stream_id] = run
+        self._active_runs_by_stream[run.stream_id] = run
         self._active_by_thread[run.thread_id] = run
         self._reserved_terminal_bytes += len(_FAILURE_BYTES)
 
@@ -1322,56 +1299,9 @@ class RetainedChatRunManager:
             if self._active_by_thread.get(run.thread_id) is run:
                 del self._active_by_thread[run.thread_id]
                 self._reserved_terminal_bytes -= len(_FAILURE_BYTES)
-            if self._runs_by_stream.get(run.stream_id) is run:
-                del self._runs_by_stream[run.stream_id]
+            if self._active_runs_by_stream.get(run.stream_id) is run:
+                del self._active_runs_by_stream[run.stream_id]
             self._changed.notify_all()
-
-    def _prune_locked(self, now: float) -> None:
-        terminal = [
-            run
-            for run in self._runs_by_stream.values()
-            if run.phase
-            in {
-                _RetainedChatRunPhase.SETTLING,
-                _RetainedChatRunPhase.TERMINAL,
-            }
-            and run.settled_at is not None
-        ]
-        terminal.sort(key=lambda run: run.settled_at or 0.0)
-        expired = {
-            run
-            for run in terminal
-            if now - (run.settled_at or now) >= self._limits.terminal_ttl_seconds
-        }
-        overflow = max(0, len(terminal) - self._limits.max_terminal_runs)
-        for run in terminal:
-            if run in expired:
-                self._remove_terminal_index_locked(run, reason="ttl")
-                if overflow > 0:
-                    overflow -= 1
-                continue
-            if overflow > 0:
-                self._remove_terminal_index_locked(run, reason="capacity")
-                overflow -= 1
-
-    def _remove_terminal_index_locked(
-        self,
-        run: _RetainedChatRun,
-        *,
-        reason: str,
-    ) -> None:
-        if self._runs_by_stream.get(run.stream_id) is not run:
-            return
-        del self._runs_by_stream[run.stream_id]
-        if run.reader_count == 0:
-            self._release_buffer_locked(run)
-        _log_retained_lifecycle(
-            event="pruned",
-            run=run,
-            request_id=run.request_id,
-            lifecycle_metrics=self._lifecycle_metrics_locked(),
-            prune_reason=reason,
-        )
 
     def _release_buffer_locked(self, run: _RetainedChatRun) -> None:
         if run.byte_count == 0:
@@ -1386,7 +1316,6 @@ class RetainedChatRunManager:
             "active_producer_count": sum(
                 run.has_active_producer_task for run in self._active_by_thread.values()
             ),
-            "retained_stream_count": len(self._runs_by_stream),
             "retained_bytes": self._retained_bytes,
             "reserved_terminal_bytes": self._reserved_terminal_bytes,
         }

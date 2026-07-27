@@ -183,7 +183,6 @@ async def delete_project(
                     project_id,
                     exc_info=True,
                 )
-        await manager.remove_thread_lifecycle(tuple(thread_ids))
 
 
 @router.get(

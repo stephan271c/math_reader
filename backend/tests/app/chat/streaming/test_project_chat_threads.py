@@ -42,10 +42,10 @@ def _route_request(app) -> Request:
 
 async def test_chat_threads_are_listed_by_project(client) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Threads"})).json()
-    thread_id = uuid4()
     created = (
-        await client.put(
-            f"/api/v1/projects/{project['id']}/chat/threads/{thread_id}",
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            headers={"Idempotency-Key": f"list-create-{uuid4()}"},
             json={"title": "  A   thread  "},
         )
     ).json()
@@ -257,8 +257,9 @@ async def test_create_chat_thread_rejects_unknown_fields(client) -> None:
     ).json()
 
     for unexpected_field in ("firstRun", "unknownField"):
-        response = await client.put(
-            f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
+        response = await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            headers={"Idempotency-Key": f"strict-create-{uuid4()}"},
             json={"title": "A thread", unexpected_field: {}},
         )
 
@@ -341,7 +342,6 @@ async def test_created_chat_thread_workspace_state_persists_and_round_trips(
         title="B.pdf",
         with_ocr=False,
     )
-    thread_id = uuid4()
     workspace_state = {
         "openDocumentIds": [str(first_document_id), str(second_document_id)],
         "activeDocumentId": str(first_document_id),
@@ -351,8 +351,9 @@ async def test_created_chat_thread_workspace_state_persists_and_round_trips(
         },
     }
 
-    response = await client.put(
-        f"/api/v1/projects/{project_id}/chat/threads/{thread_id}",
+    response = await client.post(
+        f"/api/v1/projects/{project_id}/chat/threads",
+        headers={"Idempotency-Key": f"workspace-create-{uuid4()}"},
         json={
             "title": "Workspace",
             "workspaceState": workspace_state,
@@ -360,6 +361,7 @@ async def test_created_chat_thread_workspace_state_persists_and_round_trips(
     )
 
     assert response.status_code == 200, response.text
+    thread_id = UUID(response.json()["id"])
     expected_workspace_state = {
         "schemaVersion": 1,
         "openDocumentIds": [str(first_document_id), str(second_document_id)],
@@ -404,8 +406,9 @@ async def test_chat_thread_creation_rejects_cross_project_workspace_documents(
         _other_project_id,
         other_document_id,
     ) = await app_factory.create_project_with_document()
-    response = await client.put(
-        f"/api/v1/projects/{project_id}/chat/threads/{uuid4()}",
+    response = await client.post(
+        f"/api/v1/projects/{project_id}/chat/threads",
+        headers={"Idempotency-Key": f"invalid-workspace-{uuid4()}"},
         json={
             "title": "Invalid workspace",
             "workspaceState": {
@@ -456,8 +459,9 @@ async def test_chat_thread_creation_rejects_inconsistent_workspace_payloads(
     ]
 
     for payload in invalid_payloads:
-        response = await client.put(
-            f"/api/v1/projects/{project_id}/chat/threads/{uuid4()}",
+        response = await client.post(
+            f"/api/v1/projects/{project_id}/chat/threads",
+            headers={"Idempotency-Key": f"invalid-workspace-{uuid4()}"},
             json={"title": "Invalid workspace", "workspaceState": payload},
         )
 
@@ -515,12 +519,14 @@ async def test_get_chat_thread_reconciles_unlinked_workspace_without_writing_met
 async def test_chat_thread_title_is_required_and_not_blank(client) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Threads"})).json()
 
-    missing = await client.put(
-        f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
+    missing = await client.post(
+        f"/api/v1/projects/{project['id']}/chat/threads",
+        headers={"Idempotency-Key": f"missing-title-{uuid4()}"},
         json={},
     )
-    blank = await client.put(
-        f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
+    blank = await client.post(
+        f"/api/v1/projects/{project['id']}/chat/threads",
+        headers={"Idempotency-Key": f"blank-title-{uuid4()}"},
         json={"title": "   "},
     )
 
@@ -984,19 +990,21 @@ async def test_thread_checkpoint_cleanup_failure_keeps_committed_sql_deletion(
     assert kwargs == {"exc_info": True}
 
 
-async def test_delete_allows_same_caller_id_to_be_recreated(
+async def test_delete_retains_consumed_creation_key(
     client,
     app,
 ) -> None:
     project = (
         await client.post("/api/v1/projects", json={"name": "Recreate thread"})
     ).json()
-    thread_id = uuid4()
-    created = await client.put(
-        f"/api/v1/projects/{project['id']}/chat/threads/{thread_id}",
+    creation_key = "delete-retains-consumed-key"
+    created = await client.post(
+        f"/api/v1/projects/{project['id']}/chat/threads",
+        headers={"Idempotency-Key": creation_key},
         json={"title": "First life"},
     )
     assert created.status_code == 200
+    thread_id = UUID(created.json()["id"])
     await _seed_checkpoint(app, thread_id)
     deleted = await client.delete(
         f"/api/v1/projects/{project['id']}/chat/threads/{thread_id}"
@@ -1007,13 +1015,15 @@ async def test_delete_allows_same_caller_id_to_be_recreated(
     await app.state.pdf_chat_checkpoint_history.delete_thread(thread_id)
     assert not await _checkpoint_exists(app, thread_id)
 
-    recreated = await client.put(
-        f"/api/v1/projects/{project['id']}/chat/threads/{thread_id}",
-        json={"title": "Second life"},
+    replayed = await client.post(
+        f"/api/v1/projects/{project['id']}/chat/threads",
+        headers={"Idempotency-Key": creation_key},
+        json={"title": "First life"},
     )
-    assert recreated.status_code == 200
-    assert recreated.json()["id"] == str(thread_id)
-    assert recreated.json()["title"] == "Second life"
+    assert replayed.status_code == 409
+    assert replayed.json()["error"]["code"] == (
+        "chat_thread_creation_replay_unavailable"
+    )
 
 
 async def _seed_checkpoint(app, thread_id: UUID) -> None:

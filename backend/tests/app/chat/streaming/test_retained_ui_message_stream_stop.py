@@ -396,7 +396,7 @@ async def test_stop_after_canonical_commit_waits_for_terminal_append(
     try:
         await asyncio.wait_for(commit_observed.wait(), timeout=1)
         await asyncio.wait_for(append_blocked.wait(), timeout=1)
-        run = manager._runs_by_stream[stream_id]
+        run = manager._active_runs_by_stream[stream_id]
         assert run.execution.durable_commit_won
         assert blocked_chunk is not None
         buffered_body = b"".join(run.chunks).decode()

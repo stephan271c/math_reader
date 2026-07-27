@@ -466,8 +466,8 @@ async def test_pre_commit_retained_delivery_limit_and_timing_settle_as_failed(
         _submit_body(thread["id"], sensitive_content),
     )
     stream_id = UUID(response.headers[RESUMABLE_STREAM_ID_HEADER])
+    run = manager._active_runs_by_stream[stream_id]
     body = b"".join([chunk async for chunk in response.body_iterator])
-    run = manager._runs_by_stream[stream_id]
 
     assert body == failure_contract
     assert not run.execution.durable_commit_won
@@ -551,7 +551,7 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
     stop_task: asyncio.Task[Any] | None = None
     try:
         await asyncio.wait_for(post_commit_append_blocked.wait(), timeout=1)
-        run = manager._runs_by_stream[stream_id]
+        run = manager._active_runs_by_stream[stream_id]
         assert run.execution.durable_commit_won
         assert run.execution.delivery_terminal is None
         pre_commit_body = b"".join(run.chunks).decode()
@@ -1286,29 +1286,3 @@ async def test_resume_route_replays_active_bytes_and_terminal_ids_miss(
     )
     assert settled.status_code == 204
     assert settled.body == b""
-
-
-async def test_expired_stream_id_resumes_with_no_content(client, app) -> None:
-    await app.state.retained_chat_run_manager.shutdown()
-    manager = RetainedChatRunManager(
-        app.state.chat_mutation_authority,
-        limits=RetainedChatRunLimits(terminal_ttl_seconds=0),
-    )
-    app.state.retained_chat_run_manager = manager
-    _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
-    thread = await _new_thread(client, "Expired stream")
-
-    completed = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/stream",
-        json=_submit_body(thread["id"], "Expire me"),
-    )
-    assert completed.status_code == 200
-    stream_id = UUID(completed.headers[RESUMABLE_STREAM_ID_HEADER])
-    await manager.prune()
-    assert stream_id not in manager._runs_by_stream
-
-    expired = await client.get(
-        f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}"
-    )
-    assert expired.status_code == 204
-    assert expired.content == b""
