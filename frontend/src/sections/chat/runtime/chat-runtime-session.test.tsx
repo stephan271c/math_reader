@@ -1031,11 +1031,11 @@ test(
 
     await submitComposer(harness, "Draft question");
     await waitFor(
-      () => assert.equal(harness.putRequests.length, 1),
+      () => assert.equal(harness.createRequests.length, 1),
       boundedWait,
     );
     const initializedId = refineCanonicalThreadId(
-      harness.putRequests[0]!.threadId,
+      harness.createRequests[0]!.threadId,
     );
     await waitForStream(harness, initializedId);
 
@@ -1639,16 +1639,16 @@ test(
     const localA = first.localThreadId;
     await submitComposer(harness, "Draft A");
     await waitFor(
-      () => assert.equal(harness.putRequests.length, 1),
+      () => assert.equal(harness.createRequests.length, 1),
       boundedWait,
     );
-    const canonicalA = harness.putRequests[0]!.threadId;
+    const canonicalA = harness.createRequests[0]!.threadId;
 
     fireEvent.click(controls.getByRole("button", { name: "New chat" }));
     await waitFor(() => {
       assert.equal(chatsTab.getAttribute("aria-pressed"), "true");
       assert.equal(harness.snapshot().localThreadId, localA);
-      assert.equal(harness.putRequests.length, 1);
+      assert.equal(harness.createRequests.length, 1);
       assert.deepEqual(harness.postThreadIds, []);
     }, boundedWait);
 
@@ -1669,11 +1669,15 @@ test(
 
     await submitComposer(harness, "Draft B");
     await waitFor(
-      () => assert.equal(harness.putRequests.length, 2),
+      () => assert.equal(harness.createRequests.length, 2),
       boundedWait,
     );
-    const canonicalB = harness.putRequests[1]!.threadId;
+    const canonicalB = harness.createRequests[1]!.threadId;
     assert.notEqual(canonicalA, canonicalB);
+    assert.notEqual(
+      harness.createRequests[0]!.idempotencyKey,
+      harness.createRequests[1]!.idempotencyKey,
+    );
     await waitForStream(harness, canonicalB);
 
     await act(async () => {
@@ -1752,10 +1756,10 @@ test(
     const localA = first.localThreadId;
     await submitComposer(harness, "Project A draft");
     await waitFor(
-      () => assert.equal(harness.putRequests.length, 1),
+      () => assert.equal(harness.createRequests.length, 1),
       boundedWait,
     );
-    const canonicalA = harness.putRequests[0]!.threadId;
+    const canonicalA = harness.createRequests[0]!.threadId;
 
     fireEvent.click(
       await within(harness.container).findByRole("button", {
@@ -1766,7 +1770,7 @@ test(
       assert.equal(harness.snapshot().projectId, projectB);
       assert.equal(harness.snapshot().localThreadId, localA);
     }, boundedWait);
-    assert.equal(harness.putRequests.length, 1);
+    assert.equal(harness.createRequests.length, 1);
     assert.deepEqual(harness.postThreadIds, []);
 
     await act(async () => harness.releaseInitialization());
@@ -1783,11 +1787,11 @@ test(
 
     await submitComposer(harness, "Project B draft");
     await waitFor(
-      () => assert.equal(harness.putRequests.length, 2),
+      () => assert.equal(harness.createRequests.length, 2),
       boundedWait,
     );
-    assert.equal(harness.putRequests[1]!.projectId, projectB);
-    const canonicalB = harness.putRequests[1]!.threadId;
+    assert.equal(harness.createRequests[1]!.projectId, projectB);
+    const canonicalB = harness.createRequests[1]!.threadId;
     await waitForStream(harness, canonicalB);
     assert.deepEqual(harness.streamRequests, [
       { bodyThreadId: canonicalA, pathThreadId: canonicalA },
@@ -1803,9 +1807,9 @@ test(
       assert.fail("Expected project B submit request");
     }
     const initializationWorkspaceA =
-      harness.putRequests[0]!.body.workspaceState;
+      harness.createRequests[0]!.body.workspaceState;
     const initializationWorkspaceB =
-      harness.putRequests[1]!.body.workspaceState;
+      harness.createRequests[1]!.body.workspaceState;
     assert.ok(initializationWorkspaceA);
     assert.ok(initializationWorkspaceB);
     assert.deepEqual(initializationWorkspaceA, workspaceA);
@@ -1876,11 +1880,11 @@ test(
     const draft = harness.snapshot();
     await submitComposer(harness, "Owned by project B");
     await waitFor(
-      () => assert.equal(harness.putRequests.length, 1),
+      () => assert.equal(harness.createRequests.length, 1),
       boundedWait,
     );
-    assert.equal(harness.putRequests[0]!.projectId, projectB);
-    const canonicalB = harness.putRequests[0]!.threadId;
+    assert.equal(harness.createRequests[0]!.projectId, projectB);
+    const canonicalB = harness.createRequests[0]!.threadId;
     await waitForStream(harness, canonicalB);
     await act(async () => harness.stream(canonicalB).finish());
     await waitForStopped(draft.controller, [canonicalB]);
@@ -1909,7 +1913,7 @@ test(
     const localA = first.localThreadId;
     await submitComposer(harness, "Failing draft A");
     await waitFor(
-      () => assert.equal(harness.putRequests.length, 1),
+      () => assert.equal(harness.createRequests.length, 1),
       boundedWait,
     );
     fireEvent.click(
@@ -1925,7 +1929,7 @@ test(
       first.controller.observation.getThreadList().newThreadId,
       localA,
     );
-    assert.equal(harness.putRequests.length, 1);
+    assert.equal(harness.createRequests.length, 1);
     assert.deepEqual(harness.postThreadIds, []);
     assert.deepEqual(harness.navigationAttempts, []);
     assert.deepEqual(harness.routeUpdates, []);
@@ -1949,11 +1953,13 @@ test(
     const initial = harness.snapshot();
     await submitComposer(harness, "Initialize under A");
     await waitFor(
-      () => assert.equal(harness.putRequests.length, 1),
+      () => assert.equal(harness.createRequests.length, 1),
       boundedWait,
     );
-    const initialization = harness.putRequests[0];
+    const initialization = harness.createRequests[0];
     assert.equal(initialization.projectId, projectA);
+    assert.notEqual(initialization.threadId, initialization.idempotencyKey);
+    assert.doesNotMatch(initialization.threadId, /^__LOCALID_/);
 
     await act(async () => {
       harness.releaseInitialization();
@@ -1988,17 +1994,16 @@ test(
     assert.deepEqual(
       harness.events.filter(
         (event) =>
-          event === `put:${initialization.threadId}` ||
+          event === `create:${initialization.threadId}` ||
           event === `post:${initialization.threadId}` ||
           event === `navigate:${initialization.threadId}`,
       ),
       [
-        `put:${initialization.threadId}`,
+        `create:${initialization.threadId}`,
         `post:${initialization.threadId}`,
         `navigate:${initialization.threadId}`,
       ],
     );
-    assert.doesNotMatch(initialization.threadId, /^__LOCALID_/);
     await act(async () => {
       harness.stream(initialization.threadId).finish();
     });
@@ -2032,13 +2037,13 @@ test(
     const draft = harness.snapshot();
     await submitComposer(harness, "Initialize under B");
     await waitFor(
-      () => assert.equal(harness.putRequests.length, 1),
+      () => assert.equal(harness.createRequests.length, 1),
       boundedWait,
     );
     const canonicalThreadId = refineCanonicalThreadId(
-      harness.putRequests[0].threadId,
+      harness.createRequests[0].threadId,
     );
-    assert.equal(harness.putRequests[0].projectId, projectB);
+    assert.equal(harness.createRequests[0].projectId, projectB);
     await waitForStream(harness, canonicalThreadId);
     const invalidationsBeforeFinish = harness.invalidatedQueryKeys.length;
 
@@ -2071,10 +2076,10 @@ test(
     const initial = harness.snapshot();
     await submitComposer(harness, "Initialize A before selecting B");
     await waitFor(
-      () => assert.equal(harness.putRequests.length, 1),
+      () => assert.equal(harness.createRequests.length, 1),
       boundedWait,
     );
-    const canonicalThreadId = harness.putRequests[0].threadId;
+    const canonicalThreadId = harness.createRequests[0].threadId;
 
     await selectProjectThreadFromControls(
       harness.container,
@@ -2167,7 +2172,7 @@ test(
     const initial = harness.snapshot();
     await submitComposer(harness, "Failed delayed initialization");
     await waitFor(
-      () => assert.equal(harness.putRequests.length, 1),
+      () => assert.equal(harness.createRequests.length, 1),
       boundedWait,
     );
 
@@ -2219,10 +2224,10 @@ test(
     const initial = harness.snapshot();
     await submitComposer(harness, "Initialize despite rejected navigation");
     await waitFor(
-      () => assert.equal(harness.putRequests.length, 1),
+      () => assert.equal(harness.createRequests.length, 1),
       boundedWait,
     );
-    const canonicalThreadId = harness.putRequests[0].threadId;
+    const canonicalThreadId = harness.createRequests[0].threadId;
     await act(async () => {
       harness.releaseInitialization();
     });
@@ -2254,12 +2259,12 @@ test(
     assert.deepEqual(
       harness.events.filter(
         (event) =>
-          event === `put:${canonicalThreadId}` ||
+          event === `create:${canonicalThreadId}` ||
           event === `post:${canonicalThreadId}` ||
           event === `navigate:${canonicalThreadId}`,
       ),
       [
-        `put:${canonicalThreadId}`,
+        `create:${canonicalThreadId}`,
         `post:${canonicalThreadId}`,
         `navigate:${canonicalThreadId}`,
       ],

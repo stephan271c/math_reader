@@ -15,6 +15,20 @@ class ThreadNotFoundError(NotFoundError):
     message = "Thread not found."
 
 
+class ChatThreadIdempotencyConflictError(ConflictError):
+    """The project-scoped creation key was used for another payload."""
+
+    code = "chat_thread_idempotency_conflict"
+    message = "The chat thread idempotency key was already used for another request."
+
+
+class ChatThreadCreationReplayUnavailableError(ConflictError):
+    """The key's original thread was durably deleted."""
+
+    code = "chat_thread_creation_replay_unavailable"
+    message = "The chat thread created by this idempotency key no longer exists."
+
+
 class InvalidChatRegenerationError(ConflictError):
     """Raised when a human turn cannot be regenerated canonically."""
 

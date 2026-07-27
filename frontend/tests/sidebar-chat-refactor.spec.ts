@@ -665,11 +665,11 @@ test("only the canonical latest assistant exposes Reload in a multi-turn transcr
   ).toBeVisible();
 });
 
-test("a lost initialize response retries the same candidate thread id", async ({
+test("a lost create response retries the same idempotency operation", async ({
   page,
 }) => {
   const log = await setupSidebarWorkflowMocks(page, {
-    loseFirstEnsureResponse: true,
+    loseFirstCreateResponse: true,
   });
   await page.goto(`/?projectId=${PROJECT_BETA_ID}`);
   const composer = page.getByPlaceholder("Ask about the open PDFs...");
@@ -683,10 +683,14 @@ test("a lost initialize response retries the same candidate thread id", async ({
   await page.getByRole("button", { name: "Send" }).click();
   await expect.poll(() => log.threadCreateBodies.length).toBe(2);
 
-  const ensuredIds = log.threadCreateBodies.map(({ threadId }) => threadId);
-  expect(new Set(ensuredIds).size).toBe(1);
-  expect(ensuredIds[1]).toBe(ensuredIds[0]);
-  await expect(page).toHaveURL(new RegExp(`threadId=${ensuredIds[0]}`));
+  const createdIds = log.threadCreateBodies.map(({ threadId }) => threadId);
+  const creationKeys = log.threadCreateBodies.map(
+    ({ idempotencyKey }) => idempotencyKey,
+  );
+  expect(new Set(createdIds).size).toBe(1);
+  expect(createdIds[1]).toBe(createdIds[0]);
+  expect(new Set(creationKeys).size).toBe(1);
+  await expect(page).toHaveURL(new RegExp(`threadId=${createdIds[0]}`));
   await expect.poll(() => log.startBodies.length).toBe(1);
 });
 

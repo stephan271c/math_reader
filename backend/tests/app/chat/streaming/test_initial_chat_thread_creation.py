@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
@@ -7,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.enums import ChatMessageRole
-from app.chat.models import ChatThread
+from app.chat.models import ChatThread, ChatThreadCreationRequest
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
 from app.chat.streaming.persistence import persist_assistant_message
@@ -67,16 +68,30 @@ def _named_selection_payload(
     }
 
 
+async def _create_thread(
+    client,
+    project_id: UUID,
+    body: dict[str, object],
+    *,
+    key: str | None = None,
+):
+    return await client.post(
+        f"/api/v1/projects/{project_id}/chat/threads",
+        headers={"Idempotency-Key": key or f"test-thread-create-{uuid4()}"},
+        json=body,
+    )
+
+
 async def test_create_thread_atomically_saves_workspace_without_messages(
     client,
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
-    thread_id = uuid4()
-    response = await client.put(
-        f"/api/v1/projects/{project_id}/chat/threads/{thread_id}",
-        json={
+    response = await _create_thread(
+        client,
+        project_id,
+        {
             "title": "Explain this selection",
             "workspaceState": {
                 "openDocumentIds": [str(document_id)],
@@ -88,7 +103,7 @@ async def test_create_thread_atomically_saves_workspace_without_messages(
 
     assert response.status_code == 200, response.text
     thread = response.json()
-    assert thread["id"] == str(thread_id)
+    UUID(thread["id"])
     assert thread["workspaceState"] == {
         "schemaVersion": 1,
         "openDocumentIds": [str(document_id)],
@@ -103,13 +118,13 @@ async def test_create_thread_atomically_saves_workspace_without_messages(
     assert messages_response.json() == []
 
 
-async def test_caller_addressed_thread_create_replays_canonical_mutable_state(
+async def test_idempotent_thread_create_replays_canonical_mutable_state(
     client,
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
-    thread_id = uuid4()
+    key = "route-replay-canonical-state"
     initial_body = {
         "title": "Initial title",
         "workspaceState": {
@@ -119,11 +134,9 @@ async def test_caller_addressed_thread_create_replays_canonical_mutable_state(
         },
     }
 
-    created = await client.put(
-        f"/api/v1/projects/{project_id}/chat/threads/{thread_id}",
-        json=initial_body,
-    )
+    created = await _create_thread(client, project_id, initial_body, key=key)
     assert created.status_code == 200, created.text
+    thread_id = UUID(created.json()["id"])
 
     renamed = await client.patch(
         f"/api/v1/chat/threads/{thread_id}",
@@ -140,10 +153,7 @@ async def test_caller_addressed_thread_create_replays_canonical_mutable_state(
         await session.commit()
     assert workspace_state.open_document_ids == ()
 
-    replayed = await client.put(
-        f"/api/v1/projects/{project_id}/chat/threads/{thread_id}",
-        json=initial_body,
-    )
+    replayed = await _create_thread(client, project_id, initial_body, key=key)
 
     assert replayed.status_code == 200, replayed.text
     assert replayed.json()["id"] == str(thread_id)
@@ -161,29 +171,107 @@ async def test_caller_addressed_thread_create_replays_canonical_mutable_state(
     assert thread_count == 1
 
 
-async def test_caller_thread_id_reuse_in_another_project_is_not_found(
+async def test_idempotency_key_is_scoped_to_project(
     client,
     app_factory: AppTestFactory,
 ) -> None:
     first_project_id = await app_factory.create_project(name="First scope")
     second_project_id = await app_factory.create_project(name="Second scope")
-    thread_id = uuid4()
-    created = await client.put(
-        f"/api/v1/projects/{first_project_id}/chat/threads/{thread_id}",
-        json={"title": "First canonical thread"},
+    key = "same-key-distinct-project-scope"
+    created = await _create_thread(
+        client,
+        first_project_id,
+        {"title": "First canonical thread"},
+        key=key,
     )
     assert created.status_code == 200, created.text
 
-    conflict = await client.put(
-        f"/api/v1/projects/{second_project_id}/chat/threads/{thread_id}",
-        json={"title": "Must not alias"},
+    second = await _create_thread(
+        client,
+        second_project_id,
+        {"title": "Second canonical thread"},
+        key=key,
     )
 
-    assert conflict.status_code == 404
-    assert conflict.json()["error"]["code"] == "chat_thread_not_found"
-    canonical = await client.get(f"/api/v1/chat/threads/{thread_id}")
-    assert canonical.json()["project_id"] == str(first_project_id)
-    assert canonical.json()["title"] == "First canonical thread"
+    assert second.status_code == 200, second.text
+    assert second.json()["id"] != created.json()["id"]
+    assert second.json()["project_id"] == str(second_project_id)
+
+
+async def test_idempotent_thread_create_rejects_conflicting_payload(
+    client,
+    app_factory: AppTestFactory,
+) -> None:
+    project_id = await app_factory.create_project()
+    key = "route-conflicting-payload-key"
+    created = await _create_thread(client, project_id, {"title": "Original"}, key=key)
+    conflict = await _create_thread(client, project_id, {"title": "Different"}, key=key)
+
+    assert created.status_code == 200, created.text
+    assert conflict.status_code == 409, conflict.text
+    assert conflict.json()["error"]["code"] == "chat_thread_idempotency_conflict"
+
+
+async def test_concurrent_http_replay_returns_one_server_generated_uuid(
+    client,
+    app_factory: AppTestFactory,
+) -> None:
+    project_id = await app_factory.create_project()
+    key = "route-concurrent-replay-key"
+    first, second = await asyncio.gather(
+        _create_thread(client, project_id, {"title": "Concurrent"}, key=key),
+        _create_thread(client, project_id, {"title": "Concurrent"}, key=key),
+    )
+
+    assert first.status_code == second.status_code == 200
+    assert first.json()["id"] == second.json()["id"]
+    UUID(first.json()["id"])
+
+
+async def test_idempotency_key_validation_is_strictly_bounded(
+    client,
+    app_factory: AppTestFactory,
+) -> None:
+    project_id = await app_factory.create_project()
+    url = f"/api/v1/projects/{project_id}/chat/threads"
+    for key in (None, "short", "x" * 129, "contains space key"):
+        headers = {} if key is None else {"Idempotency-Key": key}
+        response = await client.post(
+            url,
+            headers=headers,
+            json={"title": "Rejected"},
+        )
+        assert response.status_code == 422, response.text
+
+    client_supplied_identity = await client.post(
+        url,
+        headers={"Idempotency-Key": "reject-client-supplied-body-id"},
+        json={"id": str(uuid4()), "title": "Rejected"},
+    )
+    assert client_supplied_identity.status_code == 422, client_supplied_identity.text
+
+
+async def test_consumed_key_does_not_resurrect_deleted_thread(
+    client,
+    app_factory: AppTestFactory,
+) -> None:
+    project_id = await app_factory.create_project()
+    key = "route-deleted-thread-replay-key"
+    created = await _create_thread(
+        client, project_id, {"title": "Delete once"}, key=key
+    )
+    assert created.status_code == 200, created.text
+    thread_id = created.json()["id"]
+    deleted = await client.delete(
+        f"/api/v1/projects/{project_id}/chat/threads/{thread_id}"
+    )
+    assert deleted.status_code == 204, deleted.text
+
+    replayed = await _create_thread(
+        client, project_id, {"title": "Delete once"}, key=key
+    )
+    assert replayed.status_code == 409, replayed.text
+    assert replayed.json()["error"]["code"] == "chat_thread_creation_replay_unavailable"
 
 
 async def test_atomic_thread_create_enforces_255_character_title_limit(
@@ -194,14 +282,8 @@ async def test_atomic_thread_create_enforces_255_character_title_limit(
     title_at_limit = "T" * 255
     title_over_limit = "T" * 256
 
-    accepted = await client.put(
-        f"/api/v1/projects/{project_id}/chat/threads/{uuid4()}",
-        json={"title": title_at_limit},
-    )
-    rejected = await client.put(
-        f"/api/v1/projects/{project_id}/chat/threads/{uuid4()}",
-        json={"title": title_over_limit},
-    )
+    accepted = await _create_thread(client, project_id, {"title": title_at_limit})
+    rejected = await _create_thread(client, project_id, {"title": title_over_limit})
 
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["title"] == title_at_limit
@@ -219,10 +301,10 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
     message_id = uuid4()
-    requested_thread_id = uuid4()
-    create_response = await client.put(
-        f"/api/v1/projects/{project_id}/chat/threads/{requested_thread_id}",
-        json={
+    create_response = await _create_thread(
+        client,
+        project_id,
+        {
             "title": "First prompt",
             "workspaceState": {
                 "openDocumentIds": [str(document_id)],
@@ -233,7 +315,6 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
     )
     assert create_response.status_code == 200, create_response.text
     thread_id = UUID(create_response.json()["id"])
-    assert thread_id == requested_thread_id
 
     async with session_factory() as session:
         prepared = await ChatRunService(
@@ -320,12 +401,9 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
         project_id,
         title="Document B",
     )
-    thread_id = uuid4()
-    created = await client.put(
-        f"/api/v1/projects/{project_id}/chat/threads/{thread_id}",
-        json={"title": "Compare selections"},
-    )
+    created = await _create_thread(client, project_id, {"title": "Compare selections"})
     assert created.status_code == 200, created.text
+    thread_id = UUID(created.json()["id"])
 
     message_id = uuid4()
     selection_a = _named_selection_payload(
@@ -457,12 +535,11 @@ async def test_public_run_rejects_client_document_title_before_persistence(
     project_id, document_id = await app_factory.create_project_with_document(
         title="Backend title"
     )
-    thread_id = uuid4()
-    created = await client.put(
-        f"/api/v1/projects/{project_id}/chat/threads/{thread_id}",
-        json={"title": "Reject spoofed selection title"},
+    created = await _create_thread(
+        client, project_id, {"title": "Reject spoofed selection title"}
     )
     assert created.status_code == 200, created.text
+    thread_id = UUID(created.json()["id"])
 
     message_id = uuid4()
     response = await client.post(
@@ -523,9 +600,10 @@ async def test_invalid_initial_workspace_rolls_back_new_thread_and_message(
         _other_project_id,
         other_document_id,
     ) = await app_factory.create_project_with_document()
-    response = await client.put(
-        f"/api/v1/projects/{project_id}/chat/threads/{uuid4()}",
-        json={
+    response = await _create_thread(
+        client,
+        project_id,
+        {
             "title": "Invalid workspace",
             "workspaceState": {
                 "openDocumentIds": [str(other_document_id)],
@@ -540,5 +618,11 @@ async def test_invalid_initial_workspace_rolls_back_new_thread_and_message(
         thread = await session.scalar(
             select(ChatThread).where(ChatThread.project_id == project_id)
         )
+        receipt = await session.scalar(
+            select(ChatThreadCreationRequest).where(
+                ChatThreadCreationRequest.project_id == project_id
+            )
+        )
 
     assert thread is None
+    assert receipt is None

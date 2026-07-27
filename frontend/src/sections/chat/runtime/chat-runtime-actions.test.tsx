@@ -622,7 +622,7 @@ test(
     await userEvent.setup().type(input, "Delayed current context");
     fireEvent.click(panel.getByRole("button", { name: "Send" }));
     await waitFor(
-      () => assert.equal(harness.putRequests.length, 1),
+      () => assert.equal(harness.createRequests.length, 1),
       boundedWait,
     );
 
@@ -727,7 +727,7 @@ test(
       controller.observation.getThread(localThreadId).composer.text,
       "  \n\t  ",
     );
-    assert.equal(harness.putRequests.length, 0);
+    assert.equal(harness.createRequests.length, 0);
     assert.equal(harness.workspaceCaptureCount(), 0);
     assert.equal(harness.streamBodies.length, 0);
     assert.ok(
@@ -858,9 +858,9 @@ test(
 
     fireEvent.click(panel.getByRole("button", { name: "Send" }));
     await waitFor(() => {
-      assert.equal(harness.putRequests.length, 1);
+      assert.equal(harness.createRequests.length, 1);
       assert.equal(
-        harness.events.some((event) => event.startsWith("put:")),
+        harness.events.some((event) => event.startsWith("create:")),
         true,
       );
     }, boundedWait);
@@ -896,10 +896,14 @@ test(
       () => assert.equal(harness.streamBodies.length, 1),
       boundedWait,
     );
-    assert.equal(harness.putRequests.length, 2);
+    assert.equal(harness.createRequests.length, 2);
     assert.equal(
-      harness.putRequests[0]?.threadId,
-      harness.putRequests[1]?.threadId,
+      harness.createRequests[0]?.threadId,
+      harness.createRequests[1]?.threadId,
+    );
+    assert.equal(
+      harness.createRequests[0]?.idempotencyKey,
+      harness.createRequests[1]?.idempotencyKey,
     );
     const request = harness.streamBodies[0]!;
     assert.equal(request.trigger, "submit-message");

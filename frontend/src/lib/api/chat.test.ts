@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  ensureProjectChatThreadForApi,
+  createProjectChatThreadForApi,
   forkChatThreadAtMessageForApi,
   getChatThreadForApi,
   listChatThreadMessagesForApi,
@@ -14,6 +14,7 @@ import { captureFetchRequest, jsonResponse, withMockFetch } from "@/test/fetch";
 
 const apiUrl = "http://api.test";
 const threadId = canonicalThreadId("thread-1");
+const createdThreadId = "11111111-1111-4111-8111-111111111111";
 const now = "2026-07-13T12:00:00.000Z";
 const workspaceState = {
   activeDocumentId: "document-1",
@@ -66,41 +67,78 @@ test("fork sends the current workspace as its only request body", async () => {
   assert.deepEqual(request.jsonBody, { workspaceState });
 });
 
-test("thread initialization validates returned identity and workspace", async () => {
+test("thread creation sends one idempotency key and accepts the server UUID", async () => {
+  let request: Awaited<ReturnType<typeof captureFetchRequest>> | undefined;
+  let idempotencyKey: string | null = null;
   const initialized = await withMockFetch(
-    async () => jsonResponse(threadResponse()),
+    async (input, init) => {
+      const rawRequest =
+        input instanceof Request ? input : new Request(input, init);
+      idempotencyKey = rawRequest.headers.get("Idempotency-Key");
+      request = await captureFetchRequest(input, init);
+      return jsonResponse(threadResponse(createdThreadId));
+    },
     () =>
-      ensureProjectChatThreadForApi(apiUrl, "project-1", threadId, {
-        title: "Question",
-        workspaceState,
-      }),
+      createProjectChatThreadForApi(
+        apiUrl,
+        "project-1",
+        "creation-key-123456",
+        {
+          title: "Question",
+          workspaceState,
+        },
+      ),
   );
+  assert.equal(initialized.id, createdThreadId);
   assert.deepEqual(initialized.workspaceState, {
     ...workspaceState,
     schemaVersion: 1,
   });
+  assert.ok(request);
+  assert.equal(request.method, "POST");
+  assert.equal(request.url, `${apiUrl}/api/v1/projects/project-1/chat/threads`);
+  assert.equal(idempotencyKey, "creation-key-123456");
+  assert.deepEqual(request.jsonBody, { title: "Question", workspaceState });
 
   await assert.rejects(
     withMockFetch(
-      async () => jsonResponse(threadResponse("wrong-thread")),
+      async () =>
+        jsonResponse(threadResponse("server-thread", "wrong-project")),
       () =>
-        ensureProjectChatThreadForApi(
+        createProjectChatThreadForApi(
           apiUrl,
           "project-1",
-          threadId,
+          "creation-key-123456",
           "Question",
         ),
     ),
-    /mismatched identity/,
+    /mismatched project/,
   );
   await assert.rejects(
     withMockFetch(
-      async () => jsonResponse({ ...threadResponse(), workspaceState: null }),
+      async () => jsonResponse(threadResponse("not-a-uuid")),
       () =>
-        ensureProjectChatThreadForApi(
+        createProjectChatThreadForApi(
           apiUrl,
           "project-1",
-          threadId,
+          "creation-key-123456",
+          "Question",
+        ),
+    ),
+    /invalid canonical UUID/,
+  );
+  await assert.rejects(
+    withMockFetch(
+      async () =>
+        jsonResponse({
+          ...threadResponse(createdThreadId),
+          workspaceState: null,
+        }),
+      () =>
+        createProjectChatThreadForApi(
+          apiUrl,
+          "project-1",
+          "creation-key-123456",
           "Question",
         ),
     ),

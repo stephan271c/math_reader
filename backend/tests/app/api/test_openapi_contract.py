@@ -141,9 +141,9 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ("post", "/api/v1/documents/{document_id}/rag/retry"): "retryDocumentRag",
         ("get", "/api/v1/projects/{project_id}/chat/threads"): "listProjectChatThreads",
         (
-            "put",
-            "/api/v1/projects/{project_id}/chat/threads/{thread_id}",
-        ): "ensureProjectChatThread",
+            "post",
+            "/api/v1/projects/{project_id}/chat/threads",
+        ): "createProjectChatThread",
         (
             "delete",
             "/api/v1/projects/{project_id}/chat/threads/{thread_id}",
@@ -843,7 +843,7 @@ def test_openapi_uses_thread_summaries_only_for_project_list(
     assert set(summary_schema["required"]) == set(summary_schema["properties"])
 
     full_thread_operations = (
-        ("/api/v1/projects/{project_id}/chat/threads/{thread_id}", "put", "200"),
+        ("/api/v1/projects/{project_id}/chat/threads", "post", "200"),
         ("/api/v1/chat/threads/{thread_id}", "get", "200"),
         ("/api/v1/chat/threads/{thread_id}", "patch", "200"),
         (
@@ -857,6 +857,30 @@ def test_openapi_uses_thread_summaries_only_for_project_list(
             status_code
         ]["content"]["application/json"]["schema"]
         assert response_schema == {"$ref": "#/components/schemas/ChatThreadRead"}
+
+
+def test_openapi_exposes_only_server_generated_thread_creation(
+    openapi_schema: dict,
+) -> None:
+    collection_path = "/api/v1/projects/{project_id}/chat/threads"
+    item_path = "/api/v1/projects/{project_id}/chat/threads/{thread_id}"
+    assert set(openapi_schema["paths"][collection_path]) == {"get", "post"}
+    assert set(openapi_schema["paths"][item_path]) == {"delete"}
+
+    create = _operation(openapi_schema, collection_path, "post")
+    idempotency_header = next(
+        parameter
+        for parameter in create["parameters"]
+        if parameter["in"] == "header" and parameter["name"] == "Idempotency-Key"
+    )
+    assert idempotency_header["required"] is True
+    assert idempotency_header["schema"]["type"] == "string"
+    assert idempotency_header["schema"]["minLength"] == 16
+    assert idempotency_header["schema"]["maxLength"] == 128
+    assert idempotency_header["schema"]["pattern"] == r"^[\x21-\x7e]+$"
+    assert create["responses"]["409"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/ErrorResponse"
+    }
 
 
 def test_openapi_declares_shared_error_response_schema(openapi_schema: dict) -> None:

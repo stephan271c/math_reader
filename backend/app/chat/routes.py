@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import logging
 from http import HTTPStatus
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
@@ -144,25 +144,33 @@ async def list_project_chat_threads(
     ]
 
 
-@router.put(
-    "/projects/{project_id}/chat/threads/{thread_id}",
+@router.post(
+    "/projects/{project_id}/chat/threads",
     response_model=ChatThreadRead,
-    operation_id="ensureProjectChatThread",
+    operation_id="createProjectChatThread",
 )
-async def ensure_project_chat_thread(
+async def create_project_chat_thread(
     project_id: UUID,
-    thread_id: UUID,
     payload: ChatThreadCreate,
     request: Request,
+    idempotency_key: Annotated[
+        str,
+        Header(
+            alias="Idempotency-Key",
+            min_length=16,
+            max_length=128,
+            pattern=r"^[\x21-\x7e]+$",
+        ),
+    ],
     session: AsyncSession = Depends(get_session),
 ) -> ChatThreadRead:
     authority = get_chat_mutation_authority(request)
     async with authority.local_chat_mutation():
         repository = ChatRepository(session)
         workspace_state = payload.workspace_state
-        thread_read = await repository.create_or_get_thread(
-            thread_id=thread_id,
+        thread_read = await repository.create_thread_idempotently(
             project_id=project_id,
+            idempotency_key=idempotency_key,
             title=payload.title,
             open_document_ids=(
                 workspace_state.open_document_ids

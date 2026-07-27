@@ -5,7 +5,7 @@ import type {
   DeleteDocumentChatAnchorData,
   DeleteProjectChatThreadData,
   DeleteProjectData,
-  EnsureProjectChatThreadData,
+  CreateProjectChatThreadData,
   ForkChatThreadAtMessageData,
   GetChatThreadData,
   GetDocumentPdfData,
@@ -125,8 +125,10 @@ const documentPdfAnnotatedUrl = sharedUrl<
   SaveAnnotatedDocumentPdfData,
   ResetAnnotatedDocumentPdfData
 >("/api/v1/documents/{document_id}/pdf/annotated");
-const projectChatThreadsUrl: ListProjectChatThreadsData["url"] =
-  "/api/v1/projects/{project_id}/chat/threads";
+const projectChatThreadsUrl = sharedUrl<
+  ListProjectChatThreadsData,
+  CreateProjectChatThreadData
+>("/api/v1/projects/{project_id}/chat/threads");
 
 export const apiRoutes = {
   createDocumentChatAnchor: route<CreateDocumentChatAnchorData>(
@@ -134,10 +136,10 @@ export const apiRoutes = {
     documentChatAnchorsUrl,
   )({ document_id: "documentId" }),
   createProject: route<CreateProjectData>("POST", projectsUrl)({}),
-  ensureProjectChatThread: route<EnsureProjectChatThreadData>(
-    "PUT",
-    "/api/v1/projects/{project_id}/chat/threads/{thread_id}",
-  )({ project_id: "projectId", thread_id: "threadId" }),
+  createProjectChatThread: route<CreateProjectChatThreadData>(
+    "POST",
+    projectChatThreadsUrl,
+  )({ project_id: "projectId" }),
   deleteDocumentChatAnchor: route<DeleteDocumentChatAnchorData>(
     "DELETE",
     "/api/v1/documents/{document_id}/chat-anchors/{anchor_id}",

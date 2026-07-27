@@ -205,7 +205,7 @@ function coordinatorFixture(
     options.navigationIntent ?? navigationIntent;
   const coordinator = createChatRuntimeCoordinator({
     claimOwnership,
-    createThreadId: () => candidateThreadId,
+    createCreationToken: () => "coordinator-creation-token",
     getRuntime: () => runtime,
     logError: (message, error) => errors.push({ message, error }),
     ownershipForCanonical: (canonicalId) =>
@@ -539,7 +539,7 @@ test("draft navigation does not rescope an initializing empty singleton", async 
       { apiUrl: "http://prior-api.test", projectId: "prior-project" },
       null,
     ),
-    candidateThreadId,
+    "initializing-creation-token",
     initializationNavigationIntent,
     "Initializing question",
   );
@@ -558,7 +558,7 @@ test("draft navigation does not rescope an initializing empty singleton", async 
   assert.deepEqual(initializingOwnership, {
     apiUrl: "http://prior-api.test",
     lifecycle: {
-      candidateRemoteId: candidateThreadId,
+      creationToken: "initializing-creation-token",
       navigationIntent: initializationNavigationIntent,
       state: "initializing",
       title: "Initializing question",

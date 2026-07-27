@@ -101,7 +101,7 @@ type ChatRuntimeCoordinatorDependencies = Readonly<{
     owner: ThreadRouteOwner,
     canonicalId: CanonicalThreadId | null,
   ) => ThreadOwnership;
-  createThreadId: () => CanonicalThreadId;
+  createCreationToken: () => string;
   getRuntime: () => ChatRuntimeCoordinatorRuntimePort | null;
   logError: (message: string, error: unknown) => void;
   ownershipForCanonical: (
@@ -166,7 +166,7 @@ export function createChatRuntimeCoordinator(
       localThreadId,
       beginThreadInitialization(
         ownership,
-        dependencies.createThreadId(),
+        dependencies.createCreationToken(),
         {
           generation: navigationIntent.generation,
           visibleThreadId: navigationIntent.threadId,

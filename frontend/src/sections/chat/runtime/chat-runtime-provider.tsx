@@ -39,7 +39,7 @@ import {
 } from "@/hooks/use-server-state";
 import {
   deleteProjectChatThreadForApi,
-  ensureProjectChatThreadForApi,
+  createProjectChatThreadForApi,
   updateChatThreadTitleForApi,
 } from "@/lib/api/chat";
 import type { PdfChatMessage } from "@/lib/chat/types";
@@ -405,7 +405,7 @@ function ChatRuntimeProviderImplementation<TController>({
             ? ownership
             : beginThreadInitialization(
                 ownership,
-                canonicalThreadId(uuidv4()),
+                uuidv4(),
                 {
                   generation: navigationIntentRef.current.generation,
                   visibleThreadId: navigationIntentRef.current.threadId,
@@ -418,10 +418,10 @@ function ChatRuntimeProviderImplementation<TController>({
         }
         threadOwnerships.set(pendingOwnership);
         try {
-          const thread = await ensureProjectChatThreadForApi(
+          const thread = await createProjectChatThreadForApi(
             ownership.apiUrl,
             ownership.projectId,
-            pending.candidateRemoteId,
+            pending.creationToken,
             {
               title: pending.title,
               workspaceState,
@@ -606,7 +606,7 @@ function ChatRuntimeProviderImplementation<TController>({
     // eslint-disable-next-line react-hooks/refs
     return createChatRuntimeCoordinator({
       claimOwnership,
-      createThreadId: () => canonicalThreadId(uuidv4()),
+      createCreationToken: uuidv4,
       getRuntime: getCoordinatorRuntime,
       logError: logApiError,
       ownershipForCanonical: (canonicalId) =>

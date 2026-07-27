@@ -38,7 +38,7 @@ export async function setupSidebarWorkflowMocks(
     emptyProjects?: boolean;
     failFirstSubmitText?: string;
     includeThreadRead?: boolean;
-    loseFirstEnsureResponse?: boolean;
+    loseFirstCreateResponse?: boolean;
   } = {},
 ): Promise<SidebarWorkflowRequestLog> {
   const state = createSidebarWorkflowState();
@@ -57,7 +57,7 @@ export async function setupSidebarWorkflowMocks(
       ...documentHandlers(state),
       ...threadHandlers(state, {
         includeThreadRead: options.includeThreadRead,
-        loseFirstEnsureResponse: options.loseFirstEnsureResponse,
+        loseFirstCreateResponse: options.loseFirstCreateResponse,
       }),
       ...chatHandlers(state, {
         delayedSubmit: options.delayedSubmit,

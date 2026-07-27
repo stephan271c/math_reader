@@ -16,18 +16,18 @@ test("queued New Chat releases after acknowledgement while A streams offscreen",
     delayedSubmit: { text: "Draft A", until: aStreamGate },
   });
 
-  let releaseFirstEnsure!: () => void;
-  const firstEnsureGate = new Promise<void>((resolve) => {
-    releaseFirstEnsure = resolve;
+  let releaseFirstCreate!: () => void;
+  const firstCreateGate = new Promise<void>((resolve) => {
+    releaseFirstCreate = resolve;
   });
-  let ensureAttempts = 0;
-  await page.route("**/api/v1/projects/*/chat/threads/*", async (route) => {
-    if (route.request().method() !== "PUT") {
+  let createAttempts = 0;
+  await page.route("**/api/v1/projects/*/chat/threads", async (route) => {
+    if (route.request().method() !== "POST") {
       await route.fallback();
       return;
     }
-    ensureAttempts += 1;
-    if (ensureAttempts === 1) await firstEnsureGate;
+    createAttempts += 1;
+    if (createAttempts === 1) await firstCreateGate;
     await route.fallback();
   });
 
@@ -35,7 +35,7 @@ test("queued New Chat releases after acknowledgement while A streams offscreen",
   const composer = page.getByPlaceholder("Ask about the open PDFs...");
   await composer.fill("Draft A");
   await page.getByRole("button", { name: "Send" }).click();
-  await expect.poll(() => ensureAttempts).toBe(1);
+  await expect.poll(() => createAttempts).toBe(1);
 
   await page.getByRole("button", { name: "New chat" }).click();
   await expect.poll(() => log.threadCreateBodies.length).toBe(0);
@@ -48,7 +48,7 @@ test("queued New Chat releases after acknowledgement while A streams offscreen",
     .fill("model-selected-during-initialization");
   await page.keyboard.press("Escape");
 
-  releaseFirstEnsure();
+  releaseFirstCreate();
   await expect.poll(() => log.threadCreateBodies.length).toBe(1);
   await expect.poll(() => log.startBodies.length).toBe(1);
   const canonicalA = log.threadCreateBodies[0]!.threadId;
@@ -65,6 +65,9 @@ test("queued New Chat releases after acknowledgement while A streams offscreen",
   await expect.poll(() => log.startBodies.length).toBe(2);
   const canonicalB = log.threadCreateBodies[1]!.threadId;
   expect(canonicalB).not.toBe(canonicalA);
+  expect(log.threadCreateBodies[1]!.idempotencyKey).not.toBe(
+    log.threadCreateBodies[0]!.idempotencyKey,
+  );
   expect(log.threadCreateBodies.map(({ projectId }) => projectId)).toEqual([
     PROJECT_BETA_ID,
     PROJECT_BETA_ID,

@@ -67,6 +67,7 @@ export type WorkspacePersistenceRequestLog = {
   startBodies: ChatStreamSubmitRequest[];
   threadCreateBodies: Array<{
     body: ChatThreadCreate;
+    idempotencyKey: string;
     projectId: string;
     threadId: string;
   }>;
@@ -388,6 +389,8 @@ function documentHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
 }
 
 function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
+  let createdThreadSequence = 800;
+  const createdThreadByKey = new Map<string, ChatThreadRead>();
   return [
     async (context) => {
       const { route, url } = context;
@@ -427,7 +430,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
       const { request, route } = context;
       const createThreadMatch = matchApiRoute(
         context,
-        apiRoutes.ensureProjectChatThread,
+        apiRoutes.createProjectChatThread,
       );
       if (!createThreadMatch) {
         return false;
@@ -442,37 +445,40 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         return true;
       }
       const body = request.postDataJSON() as ChatThreadCreate;
+      const idempotencyKey = request.headers()["idempotency-key"];
+      if (!idempotencyKey) return false;
+      let thread = createdThreadByKey.get(idempotencyKey);
+      if (!thread) {
+        const serverThreadId = `33333333-3333-4333-8333-${String(
+          createdThreadSequence++,
+        ).padStart(12, "0")}`;
+        const title = body.title;
+        const baseThread = threadFixture(
+          serverThreadId,
+          title,
+          title,
+          createThreadMatch.projectId,
+          now,
+        );
+        thread = body.workspaceState
+          ? {
+              ...baseThread,
+              workspaceState: {
+                ...body.workspaceState,
+                schemaVersion: 1 as const,
+              },
+            }
+          : baseThread;
+        createdThreadByKey.set(idempotencyKey, thread);
+        projectThreads.unshift(thread);
+        state.messagesByThread[thread.id] = [];
+      }
       state.log.threadCreateBodies.push({
         body,
+        idempotencyKey,
         projectId: createThreadMatch.projectId,
-        threadId: createThreadMatch.threadId,
+        threadId: thread.id,
       });
-      const existing = projectThreads.find(
-        (thread) => thread.id === createThreadMatch.threadId,
-      );
-      if (existing) {
-        await fulfillJson(route, existing);
-        return true;
-      }
-      const title = body.title;
-      const baseThread = threadFixture(
-        createThreadMatch.threadId,
-        title,
-        title,
-        createThreadMatch.projectId,
-        now,
-      );
-      const thread = body.workspaceState
-        ? {
-            ...baseThread,
-            workspaceState: {
-              ...body.workspaceState,
-              schemaVersion: 1 as const,
-            },
-          }
-        : baseThread;
-      projectThreads.unshift(thread);
-      state.messagesByThread[thread.id] = [];
       await fulfillJson(route, thread);
       return true;
     },

@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import Boolean, Enum, ForeignKey, Index, Uuid
+from sqlalchemy import Boolean, Enum, ForeignKey, Index, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -46,6 +46,36 @@ class ChatThread(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     chat_anchors: Mapped[list["DocumentChatAnchor"]] = relationship(
         "DocumentChatAnchor",
         cascade="all, delete-orphan",
+    )
+
+
+class ChatThreadCreationRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Durable project-scoped receipt for one idempotent thread creation.
+
+    The opaque client key is stored only as a SHA-256 digest. Receipts survive
+    thread deletion so replay cannot create a replacement conversation under a
+    previously consumed key. Deleting the owning project removes its receipts.
+    """
+
+    __tablename__ = "chat_thread_creation_requests"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id",
+            "idempotency_key_digest",
+            name="uq_chat_thread_creation_requests_project_key",
+        ),
+        Index("ix_chat_thread_creation_requests_thread_id", "thread_id"),
+    )
+
+    project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    idempotency_key_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    thread_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("chat_threads.id", ondelete="SET NULL"),
+        nullable=True,
     )
 
 

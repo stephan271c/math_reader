@@ -35,14 +35,14 @@ const workspaceState = {
 
 function assertLifecycleNarrowing(lifecycle: ThreadOwnershipLifecycle) {
   if (lifecycle.state === "initializing") {
-    lifecycle.candidateRemoteId satisfies CanonicalThreadId;
+    lifecycle.creationToken satisfies string;
     // @ts-expect-error Initializing state has no ready canonical identity.
     void lifecycle.canonicalThreadId;
   }
   if (lifecycle.state === "ready") {
     lifecycle.canonicalThreadId satisfies CanonicalThreadId;
-    // @ts-expect-error Ready state has no active initialization candidate.
-    void lifecycle.candidateRemoteId;
+    // @ts-expect-error Ready state has no active creation operation.
+    void lifecycle.creationToken;
   }
 }
 
@@ -52,7 +52,7 @@ if (false) {
   const draft = claimThreadOwnership("__LOCALID_0", owner, null);
   const initializing = beginThreadInitialization(
     draft,
-    admittedThreadId,
+    "creation-operation-token",
     { generation: 1, visibleThreadId: null },
     "Title",
   );
@@ -80,7 +80,7 @@ if (false) {
 
   beginThreadInitialization(
     draft,
-    admittedThreadId,
+    "creation-operation-token",
     {
       // @ts-expect-error Navigation intent cannot duplicate owner API identity.
       apiUrl: owner.apiUrl,

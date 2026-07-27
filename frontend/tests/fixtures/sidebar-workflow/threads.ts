@@ -13,13 +13,18 @@ export function threadHandlers(
   state: SidebarWorkflowState,
   {
     includeThreadRead = true,
-    loseFirstEnsureResponse = false,
+    loseFirstCreateResponse = false,
   }: {
     includeThreadRead?: boolean;
-    loseFirstEnsureResponse?: boolean;
+    loseFirstCreateResponse?: boolean;
   } = {},
 ): MockApiHandler[] {
-  let lostEnsureResponse = false;
+  let lostCreateResponse = false;
+  let createdThreadSequence = 900;
+  const createdThreadByKey = new Map<
+    string,
+    ReturnType<typeof threadFixture>
+  >();
 
   return [
     async (context) => {
@@ -75,7 +80,7 @@ export function threadHandlers(
 
       const createThreadMatch = matchApiRoute(
         context,
-        apiRoutes.ensureProjectChatThread,
+        apiRoutes.createProjectChatThread,
       );
       if (createThreadMatch) {
         const projectId = createThreadMatch.projectId;
@@ -92,37 +97,50 @@ export function threadHandlers(
           title: string;
           workspaceState?: ChatThreadWorkspaceStateUpdate;
         };
-        state.log.threadCreateBodies.push({
-          body,
-          projectId,
-          threadId: createThreadMatch.threadId,
-        });
-        const existing = projectThreads.find(
-          (thread) => thread.id === createThreadMatch.threadId,
-        );
-        if (existing) {
-          await fulfillJson(route, existing);
+        const idempotencyKey = request.headers()["idempotency-key"];
+        if (!idempotencyKey) {
+          await fulfillJson(
+            route,
+            errorResponse(
+              "missing_idempotency_key",
+              "Missing Idempotency-Key.",
+            ),
+            422,
+          );
           return true;
         }
-        const baseThread = threadFixture(
-          createThreadMatch.threadId,
-          body.title,
-          body.title,
+        let thread = createdThreadByKey.get(idempotencyKey);
+        if (!thread) {
+          const serverThreadId = `33333333-3333-4333-8333-${String(
+            createdThreadSequence++,
+          ).padStart(12, "0")}`;
+          const baseThread = threadFixture(
+            serverThreadId,
+            body.title,
+            body.title,
+            projectId,
+          );
+          thread = body.workspaceState
+            ? {
+                ...baseThread,
+                workspaceState: {
+                  ...body.workspaceState,
+                  schemaVersion: 1 as const,
+                },
+              }
+            : baseThread;
+          createdThreadByKey.set(idempotencyKey, thread);
+          projectThreads.unshift(thread);
+          state.messagesByThread[thread.id] = [];
+        }
+        state.log.threadCreateBodies.push({
+          body,
+          idempotencyKey,
           projectId,
-        );
-        const thread = body.workspaceState
-          ? {
-              ...baseThread,
-              workspaceState: {
-                ...body.workspaceState,
-                schemaVersion: 1 as const,
-              },
-            }
-          : baseThread;
-        projectThreads.unshift(thread);
-        state.messagesByThread[thread.id] = [];
-        if (loseFirstEnsureResponse && !lostEnsureResponse) {
-          lostEnsureResponse = true;
+          threadId: thread.id,
+        });
+        if (loseFirstCreateResponse && !lostCreateResponse) {
+          lostCreateResponse = true;
           await route.abort("connectionreset");
           return true;
         }

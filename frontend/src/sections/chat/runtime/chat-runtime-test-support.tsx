@@ -547,9 +547,10 @@ export type RuntimeHarness = Readonly<{
   streamRequests: Array<
     Readonly<{ bodyThreadId: unknown; pathThreadId: string }>
   >;
-  putRequests: Array<
+  createRequests: Array<
     Readonly<{
       body: ChatThreadCreate;
+      idempotencyKey: string;
       projectId: string;
       threadId: string;
     }>
@@ -666,9 +667,10 @@ export function renderRuntimeHarness(
   const messageRequests: Array<
     Readonly<{ fromMessageId: string | null; threadId: string }>
   > = [];
-  const putRequests: Array<
+  const createRequests: Array<
     Readonly<{
       body: ChatThreadCreate;
+      idempotencyKey: string;
       projectId: string;
       threadId: string;
     }>
@@ -714,6 +716,8 @@ export function renderRuntimeHarness(
   let resolveMessagesGate: (() => void) | undefined;
   let resolveStreamResponseGate: (() => void) | undefined;
   let workspaceCaptureCount = 0;
+  let createdThreadSequence = 1;
+  const createdThreadByIdempotencyKey = new Map<string, ChatThread>();
   const initializationGate = options.delayInitialization
     ? new Promise<void>((resolve) => {
         resolveInitializationGate = resolve;
@@ -808,6 +812,9 @@ export function renderRuntimeHarness(
     const projectThreadMatch = url.pathname.match(
       /^\/api\/v1\/projects\/([^/]+)\/chat\/threads\/([^/]+)$/,
     );
+    const projectThreadsMatch = url.pathname.match(
+      /^\/api\/v1\/projects\/([^/]+)\/chat\/threads$/,
+    );
     const streamMatch = url.pathname.match(
       /^\/api\/v1\/chat\/threads\/([^/]+)\/stream$/,
     );
@@ -872,22 +879,34 @@ export function renderRuntimeHarness(
         matchingThreads.slice(offset, offset + limit).map(threadSummaryFixture),
       );
     }
-    if (request.method === "PUT" && projectThreadMatch) {
-      const [, capturedProjectId, candidateRemoteId] = projectThreadMatch;
+    if (request.method === "POST" && projectThreadsMatch) {
+      const capturedProjectId = projectThreadsMatch[1];
+      const idempotencyKey = request.headers.get("Idempotency-Key");
+      assert.ok(idempotencyKey);
       const body: unknown = await request.clone().json();
       assert.ok(body && typeof body === "object");
       assert.ok("title" in body && typeof body.title === "string");
       assert.ok("workspaceState" in body && body.workspaceState !== null);
-      putRequests.push({
+      let createdThread = createdThreadByIdempotencyKey.get(idempotencyKey);
+      if (!createdThread) {
+        const serverThreadId = `99999999-9999-4999-8999-${String(
+          createdThreadSequence++,
+        ).padStart(12, "0")}`;
+        createdThread = threadFixture(serverThreadId, capturedProjectId);
+        createdThreadByIdempotencyKey.set(idempotencyKey, createdThread);
+        ensuredThreads.unshift(createdThread);
+      }
+      createRequests.push({
         body: body as ChatThreadCreate,
+        idempotencyKey,
         projectId: capturedProjectId,
-        threadId: candidateRemoteId,
+        threadId: createdThread.id,
       });
       await initializationGate;
       if (cleanupStarted) {
         throw new DOMException("The test was cleaned up.", "AbortError");
       }
-      events.push(`put:${candidateRemoteId}`);
+      events.push(`create:${createdThread.id}`);
       if (initializationFailuresRemaining > 0) {
         initializationFailuresRemaining -= 1;
         return Response.json(
@@ -900,9 +919,7 @@ export function renderRuntimeHarness(
           { status: 500 },
         );
       }
-      const ensuredThread = threadFixture(candidateRemoteId, capturedProjectId);
-      ensuredThreads.unshift(ensuredThread);
-      return Response.json(ensuredThread);
+      return Response.json(createdThread);
     }
     if (request.method === "DELETE" && projectThreadMatch) {
       const threadId = projectThreadMatch[2];
@@ -1048,7 +1065,7 @@ export function renderRuntimeHarness(
       /^\/api\/v1\/chat\/threads\/[^/]+$/.test(url.pathname)
     ) {
       const remoteId = url.pathname.split("/").at(-1)!;
-      const initialized = putRequests.find(
+      const initialized = createRequests.find(
         (request) => request.threadId === remoteId,
       );
       if (initialized) {
@@ -1311,7 +1328,7 @@ export function renderRuntimeHarness(
     resumeRequests,
     resumeSnapshots,
     streamRequests,
-    putRequests,
+    createRequests,
     renameRequests,
     rejectNavigation: () => {
       assert.ok(rejectPendingNavigation);

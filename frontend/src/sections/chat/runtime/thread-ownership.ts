@@ -12,7 +12,7 @@ export type ThreadNavigationIntent = Readonly<{
 }>;
 
 export type ThreadInitialization = Readonly<{
-  candidateRemoteId: CanonicalThreadId;
+  creationToken: string;
   navigationIntent: ThreadNavigationIntent;
   state: "initializing";
   title: string;
@@ -70,7 +70,7 @@ export function claimThreadOwnership(
   }
   if (current?.lifecycle.state === "initializing" && canonicalId !== null) {
     throw new Error(
-      "Initializing chat threads must complete through their candidate ID.",
+      "Initializing chat threads must complete through the creation transition.",
     );
   }
   return {
@@ -91,7 +91,7 @@ export function claimThreadOwnership(
 
 export function beginThreadInitialization(
   ownership: ThreadOwnership,
-  candidateRemoteId: CanonicalThreadId,
+  creationToken: string,
   navigationIntent: ThreadNavigationIntent,
   title: string,
 ): ThreadOwnership {
@@ -101,10 +101,10 @@ export function beginThreadInitialization(
   return {
     ...ownership,
     lifecycle: {
-      candidateRemoteId:
+      creationToken:
         ownership.lifecycle.state === "initializing"
-          ? ownership.lifecycle.candidateRemoteId
-          : candidateRemoteId,
+          ? ownership.lifecycle.creationToken
+          : creationToken,
       navigationIntent:
         ownership.lifecycle.state === "initializing"
           ? ownership.lifecycle.navigationIntent
@@ -122,9 +122,6 @@ export function completeThreadInitialization(
 ): ThreadOwnership {
   if (ownership.lifecycle.state !== "initializing") {
     throw new Error("Only an initializing chat thread can become ready.");
-  }
-  if (ownership.lifecycle.candidateRemoteId !== canonicalId) {
-    throw new Error("Chat thread initialization returned an unexpected ID.");
   }
   return {
     ...ownership,

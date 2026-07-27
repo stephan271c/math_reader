@@ -6,16 +6,18 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import event, select, text
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-import app.chat.repository as chat_repository_module
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.enums import ChatMessageRole
-from app.chat.exceptions import ChatWorkspaceStateInvalidError
-from app.chat.models import ChatMessage, ChatThread
+from app.chat.exceptions import (
+    ChatThreadCreationReplayUnavailableError,
+    ChatThreadIdempotencyConflictError,
+    ChatWorkspaceStateInvalidError,
+)
+from app.chat.models import ChatMessage, ChatThread, ChatThreadCreationRequest
 from app.chat.repository import ChatMessagesMissingError, ChatRepository
 from app.chat.thread_workspace_state import ThreadWorkspaceStateInvariantError
 from app.projects.models import Project
@@ -39,18 +41,18 @@ async def _seed_thread(
         return UUID(str(project.id)), UUID(str(thread.id))
 
 
-async def test_caller_addressed_concurrent_creates_converge_on_one_thread(
+async def test_idempotent_concurrent_creates_converge_on_one_server_uuid(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
     project_id = await app_factory.create_project()
-    thread_id = uuid4()
+    idempotency_key = "repository-concurrent-create-key"
 
     async def create() -> UUID:
         async with session_factory() as session:
-            thread_read = await ChatRepository(session).create_or_get_thread(
-                thread_id=thread_id,
+            thread_read = await ChatRepository(session).create_thread_idempotently(
                 project_id=project_id,
+                idempotency_key=idempotency_key,
                 title="Concurrent thread",
             )
             await session.commit()
@@ -58,45 +60,59 @@ async def test_caller_addressed_concurrent_creates_converge_on_one_thread(
 
     created_ids = await asyncio.gather(create(), create())
 
-    assert created_ids == [thread_id, thread_id]
+    assert created_ids[0] == created_ids[1]
     async with session_factory() as session:
         rows = list(
             (
                 await session.scalars(
-                    select(ChatThread).where(ChatThread.id == thread_id)
+                    select(ChatThread).where(ChatThread.project_id == project_id)
                 )
             ).all()
         )
     assert len(rows) == 1
 
 
-async def test_caller_addressed_collision_does_not_swallow_other_integrity_errors(
+async def test_idempotent_create_rejects_conflicting_payload_and_deleted_replay(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project_id = await app_factory.create_project()
-    original_insert = chat_repository_module.dialect_upsert_insert
-
-    class InvalidTitleInsert:
-        def __init__(self, session: AsyncSession, model: type[ChatThread]) -> None:
-            self._insert = original_insert(session, model)
-
-        def values(self, **values: object):
-            return self._insert.values(**{**values, "title": None})
-
-    monkeypatch.setattr(
-        chat_repository_module,
-        "dialect_upsert_insert",
-        InvalidTitleInsert,
-    )
+    key = "repository-conflict-delete-key"
 
     async with session_factory() as session:
-        with pytest.raises(IntegrityError):
-            await ChatRepository(session).create_or_get_thread(
-                thread_id=uuid4(),
+        repository = ChatRepository(session)
+        created = await repository.create_thread_idempotently(
+            project_id=project_id,
+            idempotency_key=key,
+            title="Original payload",
+        )
+        await session.commit()
+        created_id = UUID(str(created.thread.id))
+
+    async with session_factory() as session:
+        with pytest.raises(ChatThreadIdempotencyConflictError):
+            await ChatRepository(session).create_thread_idempotently(
                 project_id=project_id,
-                title="Valid before forced database failure",
+                idempotency_key=key,
+                title="Different payload",
+            )
+
+    async with session_factory() as session:
+        thread = await session.get(ChatThread, created_id)
+        assert thread is not None
+        await session.delete(thread)
+        await session.commit()
+
+    async with session_factory() as session:
+        receipt = await session.scalar(select(ChatThreadCreationRequest))
+        assert receipt is not None
+        assert receipt.thread_id is None
+        assert receipt.idempotency_key_digest != key
+        with pytest.raises(ChatThreadCreationReplayUnavailableError):
+            await ChatRepository(session).create_thread_idempotently(
+                project_id=project_id,
+                idempotency_key=key,
+                title="Original payload",
             )
 
 

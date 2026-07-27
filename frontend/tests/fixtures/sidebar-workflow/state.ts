@@ -50,6 +50,7 @@ export type SidebarWorkflowRequestLog = {
   stopRequests: string[];
   threadCreateBodies: Array<{
     body: unknown;
+    idempotencyKey: string;
     projectId: string;
     threadId: string;
   }>;

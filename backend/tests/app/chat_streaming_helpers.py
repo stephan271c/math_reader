@@ -113,9 +113,9 @@ async def _create_chat_thread(
     *,
     title: str = "Test chat",
 ) -> dict[str, Any]:
-    thread_id = uuid4()
-    response = await client.put(
-        f"/api/v1/projects/{project_id}/chat/threads/{thread_id}",
+    response = await client.post(
+        f"/api/v1/projects/{project_id}/chat/threads",
+        headers={"Idempotency-Key": f"test-create-{uuid4()}"},
         json={"title": title},
     )
     assert response.status_code == 200

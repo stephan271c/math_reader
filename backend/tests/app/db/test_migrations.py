@@ -137,6 +137,7 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
             "document_artifacts",
             "document_chunks",
             "chat_threads",
+            "chat_thread_creation_requests",
             "chat_messages",
             "document_chat_anchors",
             "document_alignment_pages",
@@ -149,6 +150,28 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         }.issubset(tables)
         assert "chat_turns" not in tables
         assert "chat_turn_admissions" not in tables
+
+        creation_columns = {
+            column["name"]
+            for column in inspector.get_columns("chat_thread_creation_requests")
+        }
+        assert creation_columns == {
+            "id",
+            "project_id",
+            "idempotency_key_digest",
+            "payload_fingerprint",
+            "thread_id",
+            "created_at",
+            "updated_at",
+        }
+        creation_uniques = inspector.get_unique_constraints(
+            "chat_thread_creation_requests"
+        )
+        assert any(
+            unique["name"] == "uq_chat_thread_creation_requests_project_key"
+            and set(unique["column_names"]) == {"project_id", "idempotency_key_digest"}
+            for unique in creation_uniques
+        )
 
         document_chunk_columns = {
             column["name"] for column in inspector.get_columns("document_chunks")

@@ -1,6 +1,6 @@
 import {
+  createProjectChatThread,
   deleteProjectChatThread,
-  ensureProjectChatThread,
   forkChatThreadAtMessage,
   getChatThread,
   listChatThreadMessages,
@@ -16,7 +16,7 @@ import type {
   ChatThreadSummaryRead,
   ChatThreadWorkspaceStateRead,
   ChatThreadWorkspaceStateUpdate,
-  EnsureProjectChatThreadData,
+  CreateProjectChatThreadData,
   GetChatThreadData,
   ForkChatThreadAtMessageData,
   ListProjectChatThreadsData,
@@ -41,8 +41,10 @@ import {
 export type ChatThreadWorkspaceStateForApi = ChatThreadWorkspaceStateRead;
 
 const CHAT_THREAD_TITLE_MAX_LENGTH = 255;
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-export type EnsureProjectChatThreadInput = {
+export type CreateProjectChatThreadInput = {
   title: string;
   workspaceState?: ChatThreadWorkspaceStateUpdate;
 };
@@ -162,11 +164,11 @@ export async function getChatThreadForApi(
   }
 }
 
-export async function ensureProjectChatThreadForApi(
+export async function createProjectChatThreadForApi(
   apiUrl: string,
   projectId: string,
-  threadId: CanonicalThreadId,
-  input: string | EnsureProjectChatThreadInput,
+  idempotencyKey: string,
+  input: string | CreateProjectChatThreadInput,
   signal?: AbortSignal,
 ): Promise<ChatThread> {
   const options = typeof input === "string" ? { title: input } : input;
@@ -178,22 +180,27 @@ export async function ensureProjectChatThreadForApi(
   } satisfies ChatThreadCreate;
 
   try {
-    const thread = await ensureProjectChatThread({
+    const thread = await createProjectChatThread({
       body,
-      client: commandClient(apiUrl, "Failed to ensure thread"),
+      client: commandClient(apiUrl, "Failed to create thread"),
+      headers: {
+        "Idempotency-Key": idempotencyKey,
+      } satisfies CreateProjectChatThreadData["headers"],
       path: {
         project_id: projectId,
-        thread_id: threadId,
-      } satisfies EnsureProjectChatThreadData["path"],
+      } satisfies CreateProjectChatThreadData["path"],
       signal,
       throwOnError: true,
     });
-    if (thread.id !== threadId || thread.project_id !== projectId) {
-      throw new ApiError("Thread creation returned mismatched identity.");
+    if (thread.project_id !== projectId) {
+      throw new ApiError("Thread creation returned a mismatched project.");
+    }
+    if (!UUID_PATTERN.test(thread.id)) {
+      throw new ApiError("Thread creation returned an invalid canonical UUID.");
     }
     return normalizeChatThread(thread);
   } catch (error) {
-    throw toApiError(error, "Failed to ensure thread");
+    throw toApiError(error, "Failed to create thread");
   }
 }
 

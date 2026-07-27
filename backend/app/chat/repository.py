@@ -13,6 +13,8 @@ from collections.abc import Collection, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from hashlib import sha256
+import json
 from types import MappingProxyType
 from typing import Any, cast
 from uuid import UUID
@@ -26,9 +28,15 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.chat.models import (
     ChatMessage,
     ChatThread,
+    ChatThreadCreationRequest,
 )
 from app.chat.enums import ChatMessageRole
-from app.chat.exceptions import ChatTurnConflictError, ThreadNotFoundError
+from app.chat.exceptions import (
+    ChatThreadCreationReplayUnavailableError,
+    ChatThreadIdempotencyConflictError,
+    ChatTurnConflictError,
+    ThreadNotFoundError,
+)
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.types import (
     ChatContextBaselineInvalidError,
@@ -170,22 +178,17 @@ class ChatRepository:
         await self.session.refresh(thread)
         return thread
 
-    async def create_or_get_thread(
+    async def create_thread_idempotently(
         self,
         *,
-        thread_id: UUID,
         project_id: UUID,
+        idempotency_key: str,
         title: str,
         open_document_ids: Sequence[UUID] | None = None,
         active_document_id: UUID | None = None,
         page_by_document_id: Mapping[UUID, int] | None = None,
     ) -> ChatThreadWorkspaceRead:
-        """Create one caller-addressed thread or return its canonical replay."""
-
-        existing = await self.get_thread_basic(thread_id)
-        if existing is not None:
-            return await self._project_thread_workspace_read(existing, project_id)
-
+        """Create one server-addressed thread or replay its durable receipt."""
         project = await ProjectsRepository(self.session).get(project_id)
         if project is None:
             raise ProjectNotFoundError()
@@ -209,22 +212,97 @@ class ChatRepository:
                     workspace_state
                 )
             }
-        statement = (
-            dialect_upsert_insert(self.session, ChatThread)
-            .values(
-                id=thread_id,
-                project_id=project_id,
-                title=_normalize_thread_title(title),
-                metadata_json=metadata_json,
-            )
-            .on_conflict_do_nothing(index_elements=[ChatThread.id])
+        normalized_title = _normalize_thread_title(title)
+        payload_fingerprint = _thread_creation_payload_fingerprint(
+            title=normalized_title,
+            workspace_state=workspace_state,
         )
-        await self.session.execute(statement)
+        key_digest = sha256(idempotency_key.encode("utf-8")).hexdigest()
+        existing_request = await self._get_thread_creation_request(
+            project_id=project_id,
+            key_digest=key_digest,
+        )
+        if existing_request is not None:
+            return await self._replay_thread_creation_request(
+                existing_request,
+                payload_fingerprint=payload_fingerprint,
+            )
 
-        canonical = await self.get_thread_basic(thread_id)
-        if canonical is None:
-            raise RuntimeError("Caller-addressed chat thread insert returned no row.")
-        return await self._project_thread_workspace_read(canonical, project_id)
+        candidate = ChatThread(
+            project_id=project_id,
+            title=normalized_title,
+            metadata_json=metadata_json,
+        )
+        self.session.add(candidate)
+        await self.session.flush()
+
+        receipt_id = uuid4()
+        inserted_receipt_id = await self.session.scalar(
+            dialect_upsert_insert(self.session, ChatThreadCreationRequest)
+            .values(
+                id=receipt_id,
+                project_id=project_id,
+                idempotency_key_digest=key_digest,
+                payload_fingerprint=payload_fingerprint,
+                thread_id=candidate.id,
+            )
+            .on_conflict_do_nothing(
+                index_elements=[
+                    ChatThreadCreationRequest.project_id,
+                    ChatThreadCreationRequest.idempotency_key_digest,
+                ]
+            )
+            .returning(ChatThreadCreationRequest.id)
+        )
+        if inserted_receipt_id is not None:
+            await self.session.refresh(candidate)
+            return ChatThreadWorkspaceRead(
+                thread=candidate,
+                workspace_state=workspace_state,
+            )
+
+        # A concurrent request won the project/key receipt. The candidate has
+        # never been committed and must not become an orphan thread.
+        await self.session.delete(candidate)
+        await self.session.flush()
+        existing_request = await self._get_thread_creation_request(
+            project_id=project_id,
+            key_digest=key_digest,
+        )
+        if existing_request is None:
+            raise RuntimeError("Idempotent chat thread creation returned no receipt.")
+        return await self._replay_thread_creation_request(
+            existing_request,
+            payload_fingerprint=payload_fingerprint,
+        )
+
+    async def _get_thread_creation_request(
+        self,
+        *,
+        project_id: UUID,
+        key_digest: str,
+    ) -> ChatThreadCreationRequest | None:
+        return await self.session.scalar(
+            select(ChatThreadCreationRequest).where(
+                ChatThreadCreationRequest.project_id == project_id,
+                ChatThreadCreationRequest.idempotency_key_digest == key_digest,
+            )
+        )
+
+    async def _replay_thread_creation_request(
+        self,
+        request: ChatThreadCreationRequest,
+        *,
+        payload_fingerprint: str,
+    ) -> ChatThreadWorkspaceRead:
+        if request.payload_fingerprint != payload_fingerprint:
+            raise ChatThreadIdempotencyConflictError()
+        if request.thread_id is None:
+            raise ChatThreadCreationReplayUnavailableError()
+        thread = await self.get_thread_basic(request.thread_id)
+        if thread is None:
+            raise ChatThreadCreationReplayUnavailableError()
+        return await self._project_thread_workspace_read(thread, request.project_id)
 
     async def _project_thread_workspace_read(
         self,
@@ -1401,6 +1479,25 @@ def _normalize_thread_title(text: str) -> str:
     if len(title) > 255:
         raise ValueError("Chat thread title must be 255 characters or fewer.")
     return title
+
+
+def _thread_creation_payload_fingerprint(
+    *,
+    title: str,
+    workspace_state: ThreadWorkspaceState,
+) -> str:
+    """Hash the canonical semantic create payload, never its transport spelling."""
+
+    encoded = json.dumps(
+        {
+            "title": title,
+            "workspace_state": workspace_state_to_metadata(workspace_state),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    return sha256(encoded).hexdigest()
 
 
 def _metadata_json_to_dict(
