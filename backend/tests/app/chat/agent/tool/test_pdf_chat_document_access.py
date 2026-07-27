@@ -8,56 +8,36 @@ from app.chat.agent.tool.document_access import require_project_document
 
 
 async def test_require_project_document_returns_uuid_for_linked_document(
-    client,
+    app_factory,
     session_factory,
-    pdf_bytes: bytes,
 ) -> None:
-    project = (
-        await client.post("/api/v1/projects", json={"name": "Document Access"})
-    ).json()
-    document = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-            data={"title": "paper.pdf"},
-        )
-    ).json()
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="paper.pdf"
+    )
 
     async with session_factory() as session:
         result = await require_project_document(
             session,
-            project_id=UUID(project["id"]),
-            document_id=document["id"],
+            project_id=project_id,
+            document_id=str(document_id),
         )
 
-    assert result == UUID(document["id"])
+    assert result == document_id
 
 
 async def test_require_project_document_rejects_unlinked_document(
-    client,
+    app_factory,
     session_factory,
-    pdf_bytes: bytes,
 ) -> None:
-    linked_project = (
-        await client.post("/api/v1/projects", json={"name": "Linked"})
-    ).json()
-    other_project = (
-        await client.post("/api/v1/projects", json={"name": "Other"})
-    ).json()
-    document = (
-        await client.post(
-            f"/api/v1/projects/{linked_project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-            data={"title": "paper.pdf"},
-        )
-    ).json()
+    _, document_id = await app_factory.create_project_with_document(title="paper.pdf")
+    other_project_id = await app_factory.create_project(name="Other")
 
     async with session_factory() as session:
         with pytest.raises(ValueError, match="not linked to the configured project"):
             await require_project_document(
                 session,
-                project_id=UUID(other_project["id"]),
-                document_id=document["id"],
+                project_id=other_project_id,
+                document_id=str(document_id),
             )
 
 

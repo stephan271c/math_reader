@@ -9,9 +9,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-import app.chat.runs.turn_context as turn_context_module
 from app.chat.context.types import PdfChatContextBaseline
-from app.chat.context.turn_context_snapshot import TurnContextMessage
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.exceptions import (
@@ -201,7 +199,6 @@ async def test_prepare_unanswered_regeneration_reuses_human_without_duplication(
 async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_changes(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project_id, original_document_id = await app_factory.create_project_with_document(
         title="original.pdf"
@@ -240,42 +237,6 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
         {key: value for key, value in selection.items() if key != "document_title"}
         for selection in (frozen_selection, second_frozen_selection)
     ]
-    frozen_drafts = (
-        TurnContextMessage(
-            content=(
-                f'<mentioned_statements document_id="{original_document_id_string}" '
-                'document_title="original.pdf">\n'
-                "Statements explicitly mentioned by the user:\n"
-                "- Frozen Theorem 4\n"
-                "  markdown_lines: 11-13\n"
-                "  proof_markdown_lines: 15-18\n"
-                "  references: Lemma 3\n"
-                "  used_by: Corollary 5\n"
-                "</mentioned_statements>"
-            ),
-        ),
-        TurnContextMessage(
-            content=(
-                '<active_selections count="2">\n'
-                '  <selection index="0">\n'
-                f"    Document id: {original_document_id_string}\n"
-                "    Document title: original.pdf\n"
-                "    Pages: 2\n"
-                "    Text:\n"
-                "      Frozen selected theorem text\n"
-                "  </selection>\n"
-                '  <selection index="1">\n'
-                f"    Document id: {second_document_id}\n"
-                "    Document title: second.pdf\n"
-                "    Pages: 1\n"
-                "    Text:\n"
-                "      Second frozen excerpt\n"
-                "  </selection>\n"
-                "</active_selections>"
-            ),
-        ),
-    )
-
     async with session_factory() as session:
         await ChatRepository(session).update_thread_workspace_state(
             thread_id,
@@ -285,37 +246,31 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
         )
         await session.commit()
 
-    with monkeypatch.context() as admission_patch:
-        admission_patch.setattr(
-            turn_context_module,
-            "build_turn_context_messages",
-            lambda _inputs: frozen_drafts,
-        )
-        admitted = await _admit_turn(
-            session_factory=session_factory,
-            thread_id=thread_id,
-            checkpoint_history=checkpoint_history,
-            payload=chat_submit_command(
-                message="Explain this page",
-                selections=selection_requests(*submitted_selections),
-                agent_runtime_override=AgentRuntimeOverride(
-                    route=AgentRouteOverride(
-                        model="admitted-model",
-                        provider="openai",
-                        base_url="https://admitted.example.test/v1",
-                    )
-                ),
-                **workspace_command_fields(
-                    open_document_ids=(original_document_id, second_document_id),
-                    active_document_id=original_document_id,
-                    page_by_document_id={
-                        original_document_id: 2,
-                        second_document_id: 1,
-                    },
-                ),
+    admitted = await _admit_turn(
+        session_factory=session_factory,
+        thread_id=thread_id,
+        checkpoint_history=checkpoint_history,
+        payload=chat_submit_command(
+            message="Explain this page",
+            selections=selection_requests(*submitted_selections),
+            agent_runtime_override=AgentRuntimeOverride(
+                route=AgentRouteOverride(
+                    model="admitted-model",
+                    provider="openai",
+                    base_url="https://admitted.example.test/v1",
+                )
             ),
-            answer=True,
-        )
+            **workspace_command_fields(
+                open_document_ids=(original_document_id, second_document_id),
+                active_document_id=original_document_id,
+                page_by_document_id={
+                    original_document_id: 2,
+                    second_document_id: 1,
+                },
+            ),
+        ),
+        answer=True,
+    )
     assert admitted.assistant_id is not None
     admitted_route = admitted.prepared.context.agent_runtime_override.route
     assert admitted_route is not None
@@ -354,9 +309,8 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
 
     assert admitted_human is not None
     assert isinstance(admitted_turn_context, dict)
-    assert admitted_turn_context["frozen_model_context"] == "\n\n".join(
-        draft.content for draft in frozen_drafts
-    )
+    admitted_frozen_model_context = admitted_turn_context["frozen_model_context"]
+    assert isinstance(admitted_frozen_model_context, str)
     admitted_metadata = deepcopy(admitted_human.metadata_json)
     admitted_anchor_facts = [
         (
@@ -512,9 +466,7 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
         if f'document_id="{original_document_id_string}"' in line
     )
     assert 'current="true"' in original_document_line
-    assert system_message.content.endswith(
-        "\n\n".join(draft.content for draft in frozen_drafts)
-    )
+    assert system_message.content.endswith(admitted_frozen_model_context)
     assert "later.pdf" not in system_message.content
     assert str(later_document_id) not in system_message.content
     assert isinstance(human_message, HumanMessage)

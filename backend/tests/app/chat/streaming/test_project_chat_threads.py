@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import Request
 from langgraph.checkpoint.base import empty_checkpoint
-from sqlalchemy import event
+from sqlalchemy import event, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -65,70 +65,88 @@ async def test_chat_threads_are_listed_by_project(client) -> None:
     assert "workspaceState" not in threads[0]
 
 
-async def test_chat_thread_list_does_not_load_workspace_state(
-    client,
-    app_factory: AppTestFactory,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project_id, _document_id = await app_factory.create_project_with_document()
-    await app_factory.create_thread(project_id=project_id)
-
-    async def fail_workspace_loading(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("thread list must not load workspace state")
-
-    monkeypatch.setattr(
-        ChatRepository,
-        "thread_workspace_read",
-        fail_workspace_loading,
-    )
-    monkeypatch.setattr(
-        ProjectsRepository,
-        "list_project_document_ids",
-        fail_workspace_loading,
-    )
-
-    response = await client.get(f"/api/v1/projects/{project_id}/chat/threads")
-
-    assert response.status_code == 200, response.text
-    assert len(response.json()) == 1
-    assert "workspaceState" not in response.json()[0]
-
-
-async def test_chat_thread_list_sql_selects_only_summary_columns(
+async def test_thread_summary_query_work_is_history_independent(
     client,
     app_factory: AppTestFactory,
     session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    project_id, _document_id = await app_factory.create_project_with_document()
-    await app_factory.create_thread(project_id=project_id)
-    statements: list[str] = []
-    engine = session_factory.kw["bind"]
+    """Budget one thread-summary SELECT for 1 or 25 rows, with no workspace query.
 
-    def capture_sql(
-        _connection: object,
-        _cursor: object,
-        statement: str,
-        _parameters: object,
-        _context: object,
-        _executemany: object,
-    ) -> None:
-        if "FROM chat_threads" in statement:
-            statements.append(" ".join(statement.split()))
+    The output size is intentionally different. The metric is observed SQL work, so
+    alternate repository implementations remain valid while N+1 workspace loading
+    or per-thread project lookups fail deterministically.
+    """
 
-    event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
-    try:
-        response = await client.get(f"/api/v1/projects/{project_id}/chat/threads")
-    finally:
-        event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
+    async def list_with_statement_count(thread_count: int) -> tuple[int, list[dict]]:
+        project_id = await app_factory.create_project(
+            name=f"History {thread_count} {uuid4()}"
+        )
+        for index in range(thread_count):
+            await app_factory.create_thread(
+                project_id=project_id,
+                title=f"Thread {index}",
+            )
 
-    assert response.status_code == 200, response.text
-    assert len(statements) == 1
-    selected_columns = statements[0].partition(" FROM chat_threads")[0]
-    assert selected_columns == (
-        "SELECT chat_threads.id, chat_threads.project_id, chat_threads.title, "
-        "chat_threads.created_at, chat_threads.updated_at"
+        statements: list[str] = []
+        engine = session_factory.kw["bind"]
+
+        def capture_sql(
+            _connection: object,
+            _cursor: object,
+            statement: str,
+            _parameters: object,
+            _context: object,
+            _executemany: object,
+        ) -> None:
+            if "FROM chat_threads" in statement:
+                statements.append(" ".join(statement.split()))
+
+        event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
+        try:
+            response = await client.get(f"/api/v1/projects/{project_id}/chat/threads")
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
+
+        assert response.status_code == 200, response.text
+        return len(statements), response.json()
+
+    short_count, short_summaries = await list_with_statement_count(1)
+    long_count, long_summaries = await list_with_statement_count(25)
+
+    assert short_count == long_count == 1
+    assert len(short_summaries) == 1
+    assert len(long_summaries) == 25
+    assert all("workspaceState" not in summary for summary in long_summaries)
+
+    original_list = ChatRepository.list_project_thread_previews
+
+    async def n_plus_one_regression(
+        repository: ChatRepository,
+        project_id: UUID,
+        *,
+        offset: int | None = None,
+        limit: int | None = None,
+    ):
+        summaries = await original_list(
+            repository,
+            project_id,
+            offset=offset,
+            limit=limit,
+        )
+        for summary in summaries:
+            await repository.session.scalar(
+                select(ChatThread.id).where(ChatThread.id == summary.id)
+            )
+        return summaries
+
+    monkeypatch.setattr(
+        ChatRepository,
+        "list_project_thread_previews",
+        n_plus_one_regression,
     )
-    assert "metadata_json" not in statements[0]
+    mutated_count, _mutated_summaries = await list_with_statement_count(25)
+    assert mutated_count > 1
 
 
 async def test_public_history_queries_only_visible_rows_and_supports_a_tail(
@@ -506,21 +524,17 @@ async def test_chat_thread_title_is_required_and_not_blank(client) -> None:
 async def test_project_chat_thread_delete_removes_thread_messages_and_anchors(
     client,
     app,
+    app_factory: AppTestFactory,
     session_factory: async_sessionmaker[AsyncSession],
-    pdf_bytes: bytes,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Delete"})).json()
-    upload = await client.post(
-        f"/api/v1/projects/{project['id']}/documents/upload",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        data={"title": "paper.pdf"},
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="Anchor owner",
+        original_filename="anchor-owner.pdf",
     )
-    assert upload.status_code == 201
-    document = upload.json()
     thread = await _create_chat_thread(
         client,
-        project["id"],
+        str(project_id),
         title="Delete me",
     )
     message_id = uuid4()
@@ -536,7 +550,7 @@ async def test_project_chat_thread_delete_removes_thread_messages_and_anchors(
         await session.commit()
 
     anchor_response = await client.post(
-        f"/api/v1/documents/{document['id']}/chat-anchors",
+        f"/api/v1/documents/{document_id}/chat-anchors",
         json={
             "thread_id": thread["id"],
             "message_id": str(message_id),
@@ -568,21 +582,17 @@ async def test_project_chat_thread_delete_removes_thread_messages_and_anchors(
     monkeypatch.setattr(history, "delete_thread", delete_checkpoint_after_sql_commit)
 
     delete_response = await client.delete(
-        f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}"
+        f"/api/v1/projects/{project_id}/chat/threads/{thread['id']}"
     )
     assert delete_response.status_code == 204
 
-    threads = (
-        await client.get(f"/api/v1/projects/{project['id']}/chat/threads")
-    ).json()
+    threads = (await client.get(f"/api/v1/projects/{project_id}/chat/threads")).json()
     assert threads == []
     messages_response = await client.get(
         f"/api/v1/chat/threads/{thread['id']}/messages"
     )
     assert messages_response.status_code == 404
-    anchors_response = await client.get(
-        f"/api/v1/documents/{document['id']}/chat-anchors"
-    )
+    anchors_response = await client.get(f"/api/v1/documents/{document_id}/chat-anchors")
     assert anchors_response.json() == []
     async with session_factory() as session:
         assert await session.get(ChatMessage, message_id) is None

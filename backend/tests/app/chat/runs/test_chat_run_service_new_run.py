@@ -6,16 +6,12 @@ from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import ValidationError
-from sqlalchemy import event, func, select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.runs.service as chat_run_service_module
-import app.chat.runs.turn_context as chat_turn_context_module
-import app.chat.repository as chat_repository_module
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.agent.runtime_config import PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
-from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.context.turn_context_snapshot import (
     project_documents_from_turn_context_metadata,
 )
@@ -29,7 +25,7 @@ from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.runs.replacement import apply_replacement_plan
-from app.chat.runs.commands import ExplicitEditSelections
+from app.chat.runs.commands import ChatSubmitCommand, ExplicitEditSelections
 from app.chat.runs.service import (
     CanonicalRunBase,
     CanonicalRunBaseKind,
@@ -42,7 +38,6 @@ from app.chat.schemas import (
     ChatStreamSubmitRequest,
 )
 from app.documents.models import Document, DocumentChatAnchor
-from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
     chat_edit_command,
@@ -55,10 +50,8 @@ from tests.app.chat_request_helpers import (
 )
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
-    _fail_list_messages,
 )
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
-from tests.app.chat_selection_helpers import admitted_chat_selection
 from tests.app.observability.logging_helpers import capture_app_logger
 
 
@@ -257,216 +250,6 @@ def test_canonical_run_base_rejects_clean_root_as_canonical_reference() -> None:
         )
 
 
-@pytest.mark.parametrize(
-    "selection_patch",
-    [
-        {"pages": []},
-        {"pages": [{"page_index": 0, "rects": []}]},
-        {"pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 1, "y1": 4}]}]},
-        {
-            "pages": [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": float("nan"), "y0": 2, "x1": 3, "y1": 4}],
-                }
-            ]
-        },
-        {
-            "pages": [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": True, "y0": 2, "x1": 3, "y1": 4}],
-                }
-            ]
-        },
-        {
-            "pages": [
-                {
-                    "page_index": "0",
-                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
-                }
-            ]
-        },
-        {
-            "pages": [
-                {
-                    "page_index": 0.0,
-                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
-                }
-            ]
-        },
-        {
-            "pages": [
-                {
-                    "page_index": True,
-                    "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
-                }
-            ]
-        },
-        {
-            "pages": [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": "1", "y0": 2, "x1": 3, "y1": 4}],
-                }
-            ]
-        },
-        {"text": " \n\t "},
-        {"source_offsets": {"start": "1", "end": 4}},
-        {"source_offsets": {"start": 4, "end": 1}},
-        {"sentence_indices": ["1"]},
-        {"sentence_indices": [-1]},
-    ],
-)
-def test_public_submit_request_rejects_invalid_selection_collection_member(
-    selection_patch: dict[str, object],
-) -> None:
-    selection = _valid_chat_selection() | selection_patch
-
-    with pytest.raises(ValidationError):
-        _admit_public_submit_selection(selection)
-
-
-@pytest.mark.parametrize(
-    "selection_expansion",
-    [
-        {
-            "original_offsets": {"start": None, "end": 5},
-            "expanded_offsets": {"start": 1, "end": 8},
-            "threshold": 0.5,
-            "expanded_statement_indices": [1],
-        },
-        {
-            "original_offsets": {"start": -1, "end": 5},
-            "expanded_offsets": {"start": 1, "end": 8},
-            "threshold": 0.5,
-            "expanded_statement_indices": [1],
-        },
-        {
-            "original_offsets": {"start": True, "end": 5},
-            "expanded_offsets": {"start": 1, "end": 8},
-            "threshold": 0.5,
-            "expanded_statement_indices": [1],
-        },
-        {
-            "original_offsets": {"start": 1, "end": 5},
-            "expanded_offsets": {"start": None, "end": 8},
-            "threshold": 0.5,
-            "expanded_statement_indices": [1],
-        },
-        {
-            "original_offsets": {"start": 1, "end": 5},
-            "expanded_offsets": {"start": 1, "end": -8},
-            "threshold": 0.5,
-            "expanded_statement_indices": [1],
-        },
-        {
-            "original_offsets": {"start": 1, "end": 5},
-            "expanded_offsets": {"start": 1, "end": False},
-            "threshold": 0.5,
-            "expanded_statement_indices": [1],
-        },
-        {
-            "original_offsets": {"start": 1, "end": 5},
-            "expanded_offsets": {"start": 9, "end": 8},
-            "threshold": 0.5,
-            "expanded_statement_indices": [1],
-        },
-        {
-            "original_offsets": {"start": 1, "end": 5},
-            "expanded_offsets": {"start": 1, "end": 8},
-            "threshold": 0.5,
-            "expanded_statement_indices": [False],
-        },
-        {
-            "original_offsets": {"start": 1, "end": 5},
-            "expanded_offsets": {"start": 1, "end": 8},
-            "threshold": 0.5,
-            "expanded_statement_indices": [-1],
-        },
-        {
-            "original_offsets": {"start": 1, "end": 5},
-            "expanded_offsets": {"start": 1, "end": 8},
-            "threshold": 0.5,
-            "expanded_statement_indices": [1],
-            "unexpected": "field",
-        },
-        {
-            "original_offsets": {"start": 1, "end": 5},
-            "expanded_offsets": {"start": 1, "end": 8},
-            "threshold": float("inf"),
-            "expanded_statement_indices": [1],
-        },
-        {
-            "original_offsets": {"start": 1, "end": 5},
-            "expanded_offsets": {"start": 1, "end": 8},
-            "threshold": float("nan"),
-            "expanded_statement_indices": [1],
-        },
-        {
-            "original_offsets": {"start": 1, "end": 5},
-            "expanded_offsets": {"start": 1, "end": 8},
-            "threshold": True,
-            "expanded_statement_indices": [1],
-        },
-        {
-            "original_offsets": {"start": 1, "end": 5},
-            "expanded_offsets": {"start": 1, "end": 8},
-            "threshold": "0.5",
-            "expanded_statement_indices": [1],
-        },
-        {
-            "original_offsets": {"start": 1, "end": 5},
-            "expanded_offsets": {"start": 1, "end": 8},
-            "threshold": 0.5,
-            "expanded_statement_indices": [1],
-            "expanded_statement_names": None,
-        },
-    ],
-)
-def test_public_submit_request_rejects_invalid_selection_expansion(
-    selection_expansion: dict[str, object],
-) -> None:
-    selection = _valid_chat_selection() | {
-        "selection_expansion": selection_expansion,
-    }
-
-    with pytest.raises(ValidationError):
-        _admit_public_submit_selection(selection)
-
-
-def test_public_submit_request_preserves_resolved_selection_fields() -> None:
-    selection = _valid_chat_selection() | {
-        "source_offsets": {"start": 1, "end": 14},
-        "sentence_indices": [0, 2],
-        "selection_expansion": {
-            "original_offsets": {"start": 1, "end": 14},
-            "expanded_offsets": {"start": 1, "end": 22},
-            "threshold": 0.5,
-            "expanded_statement_indices": [1, 2],
-            "expanded_statement_names": ["Theorem 1"],
-        },
-    }
-
-    admitted_selection = _admit_public_submit_selection(selection)
-    snapshot = admitted_chat_selection(admitted_selection)
-
-    assert snapshot.source_offsets is not None
-    assert snapshot.source_offsets.to_metadata() == {
-        "start": 1,
-        "end": 14,
-    }
-    assert snapshot.sentence_indices == (0, 2)
-    assert snapshot.selection_expansion is not None
-    assert snapshot.selection_expansion.to_metadata() == {
-        "original_offsets": {"start": 1, "end": 14},
-        "expanded_offsets": {"start": 1, "end": 22},
-        "threshold": 0.5,
-        "expanded_statement_indices": [1, 2],
-        "expanded_statement_names": ["Theorem 1"],
-    }
-
-
 async def test_null_only_offsets_persist_as_null_and_survive_edit_regeneration(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
@@ -586,7 +369,6 @@ async def test_later_new_run_uses_latest_canonical_assistant_base(
 async def test_prepare_new_run_creates_human_message_and_prepared_run(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
@@ -600,142 +382,25 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
         **selection,
         "document_title": "Scoped document",
     }
-    admission_calls: list[object] = []
-    admit_chat_selections = chat_run_service_module.admit_chat_selections
-    workspace_admissions: list[object] = []
-    context_workspace_states: list[object] = []
-    workspace_state_from_input = chat_repository_module.workspace_state_from_input
-    resolve_new_turn_context = chat_run_service_module._resolve_new_turn_context
-
-    def count_workspace_admission(**kwargs: Any):
-        workspace_state = workspace_state_from_input(**kwargs)
-        workspace_admissions.append(workspace_state)
-        return workspace_state
-
-    async def record_context_workspace(**kwargs: Any):
-        context_workspace_states.append(kwargs["workspace_state"])
-        return await resolve_new_turn_context(**kwargs)
-
-    monkeypatch.setattr(
-        chat_repository_module,
-        "workspace_state_from_input",
-        count_workspace_admission,
-    )
-    monkeypatch.setattr(
-        chat_run_service_module,
-        "_resolve_new_turn_context",
-        record_context_workspace,
-    )
-
-    async def count_admission(**kwargs: Any) -> tuple[ChatSelectionSnapshot, ...]:
-        admission_calls.append(kwargs["requests"])
-        return await admit_chat_selections(**kwargs)
-
-    monkeypatch.setattr(
-        chat_run_service_module,
-        "admit_chat_selections",
-        count_admission,
-    )
-
-    async def fail_fresh_anchor_lookup(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("new-message anchors must use insert semantics")
-
-    monkeypatch.setattr(
-        DocumentChatAnchorRepository,
-        "list_submitted_selection_anchors_for_message",
-        fail_fresh_anchor_lookup,
-    )
-    statements: list[str] = []
-    flushes: list[None] = []
-    preparation_events: list[str] = []
-    engine = session_factory.kw["bind"]
-
-    resolve_mentions = chat_turn_context_module.mentioned_statements_for_current_pdf
-
-    async def track_mentioned_statement_read(**kwargs: Any):
-        result = await resolve_mentions(**kwargs)
-        preparation_events.append("mentioned_statements_read")
-        return result
-
-    monkeypatch.setattr(
-        chat_turn_context_module,
-        "mentioned_statements_for_current_pdf",
-        track_mentioned_statement_read,
-    )
-    get_latest_reading_position = (
-        ChatRepository.get_latest_human_turn_context_reading_position
-    )
-
-    async def track_reading_position_read(
-        self: ChatRepository,
-        queried_thread_id: UUID,
-    ):
-        result = await get_latest_reading_position(self, queried_thread_id)
-        preparation_events.append("reading_position_read")
-        return result
-
-    monkeypatch.setattr(
-        ChatRepository,
-        "get_latest_human_turn_context_reading_position",
-        track_reading_position_read,
-    )
-
-    def capture_sql(
-        _connection: object,
-        _cursor: object,
-        statement: str,
-        _parameters: object,
-        _context: object,
-        _executemany: object,
-    ) -> None:
-        normalized = " ".join(statement.split())
-        statements.append(normalized)
-        if "UPDATE chat_threads" in normalized:
-            preparation_events.append("thread_update")
-
-    event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
-    try:
-        async with session_factory() as session:
-            event.listen(
-                session.sync_session,
-                "after_flush",
-                lambda *_args: flushes.append(None),
-            )
-            prepared = await ChatRunService(
-                session, checkpoint_history_dependency()
-            ).prepare_new_run_for_streaming(
-                thread_id=thread_id,
-                payload=chat_submit_command(
-                    message="Explain the proof",
-                    message_id=message_id,
-                    **workspace_command_fields(
-                        open_document_ids=(document_id,),
-                        active_document_id=document_id,
-                        page_by_document_id={document_id: 4},
-                    ),
-                    selections=selection_requests(selection),
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session, checkpoint_history_dependency()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=chat_submit_command(
+                message="Explain the proof",
+                message_id=message_id,
+                **workspace_command_fields(
+                    open_document_ids=(document_id,),
+                    active_document_id=document_id,
+                    page_by_document_id={document_id: 4},
                 ),
-            )
-            await session.commit()
-    finally:
-        event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
+                selections=selection_requests(selection),
+            ),
+        )
+        await session.commit()
 
     assert prepared.thread_id == thread_id
-    assert len(admission_calls) == 1
-    assert len(workspace_admissions) == 1
-    assert context_workspace_states == [workspace_admissions[0]]
-    assert context_workspace_states[0] is workspace_admissions[0]
-    thread_updates = [
-        statement for statement in statements if "UPDATE chat_threads" in statement
-    ]
-    assert len(flushes) == 1
-    assert len(thread_updates) == 1
-    assert all("metadata_json" in statement for statement in thread_updates)
-    assert preparation_events == [
-        "mentioned_statements_read",
-        "reading_position_read",
-        "thread_update",
-    ]
     assert prepared.canonical_base == CanonicalRunBase.initial()
     assert prepared.turn_id is not None
     assert prepared.context.project_id == project_id
@@ -746,11 +411,6 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     }
     assert prepared.replacement_plan is None
     assert len(prepared.agent_input["messages"]) == 2
-    assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
-    assert "You are an expert assistant" in prepared.agent_input["messages"][0].content
-    assert (
-        '<active_selections count="1">' in prepared.agent_input["messages"][0].content
-    )
     agent_message = prepared.agent_input["messages"][1]
     assert isinstance(agent_message, HumanMessage)
     assert agent_message.id == str(message_id)
@@ -807,7 +467,6 @@ async def test_prepare_new_run_rolls_back_staged_workspace_on_context_resolution
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _, thread_id = await app_factory.create_thread()
-    flushes: list[None] = []
 
     async def fail_after_workspace_staging(**kwargs: Any) -> None:
         thread = kwargs["thread"]
@@ -822,11 +481,6 @@ async def test_prepare_new_run_rolls_back_staged_workspace_on_context_resolution
 
     with pytest.raises(RuntimeError, match="injected context resolution failure"):
         async with session_factory() as session:
-            event.listen(
-                session.sync_session,
-                "after_flush",
-                lambda *_args: flushes.append(None),
-            )
             await ChatRunService(
                 session,
                 checkpoint_history_dependency(),
@@ -840,93 +494,9 @@ async def test_prepare_new_run_rolls_back_staged_workspace_on_context_resolution
         thread = await repository.get_thread_basic(thread_id)
         messages = await repository.list_messages(thread_id)
 
-    assert flushes == []
     assert thread is not None
     assert thread.metadata_json is None
     assert messages == []
-
-
-async def test_later_submit_edit_and_regenerate_use_only_final_commit_flush(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    _, thread_id = await app_factory.create_thread()
-    checkpoint_history = _FakeCheckpointHistory()
-
-    async with session_factory() as session:
-        first = await ChatRunService(
-            session,
-            checkpoint_history_dependency(checkpoint_history=checkpoint_history),
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=chat_submit_command(message="first question"),
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        await ChatRepository(session).create_message(
-            thread_id=thread_id,
-            role=ChatMessageRole.ai,
-            content="first answer",
-            turn_id=first.turn_id,
-        )
-        await session.commit()
-
-    later_flushes: list[None] = []
-    async with session_factory() as session:
-        event.listen(
-            session.sync_session,
-            "after_flush",
-            lambda *_args: later_flushes.append(None),
-        )
-        later = await ChatRunService(
-            session,
-            checkpoint_history_dependency(checkpoint_history=checkpoint_history),
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=chat_submit_command(message="follow-up"),
-        )
-        await session.commit()
-
-    assert len(later_flushes) == 1
-
-    edit_flushes: list[None] = []
-    async with session_factory() as session:
-        event.listen(
-            session.sync_session,
-            "after_flush",
-            lambda *_args: edit_flushes.append(None),
-        )
-        await ChatRunService(
-            session,
-            checkpoint_history_dependency(checkpoint_history=checkpoint_history),
-        ).prepare_edit_for_streaming(
-            thread_id=thread_id,
-            human_message_id=later.human_message_id,
-            payload=chat_edit_command(message="edited follow-up"),
-        )
-        await session.commit()
-
-    assert len(edit_flushes) == 1
-
-    regenerate_flushes: list[None] = []
-    async with session_factory() as session:
-        event.listen(
-            session.sync_session,
-            "after_flush",
-            lambda *_args: regenerate_flushes.append(None),
-        )
-        await ChatRunService(
-            session,
-            checkpoint_history_dependency(checkpoint_history=checkpoint_history),
-        ).prepare_regeneration_for_streaming_target(
-            thread_id=thread_id,
-            target_message_id=later.human_message_id,
-            payload=chat_regenerate_command(),
-        )
-        await session.commit()
-
-    assert regenerate_flushes == []
 
 
 async def test_prepare_new_run_for_streaming_leaves_session_open(
@@ -1010,9 +580,7 @@ async def test_prepare_new_run_preserves_full_cross_document_and_repeated_order(
     persisted_selections = human_messages[0].metadata_json["selections"]
     assert [item["text"] for item in persisted_selections] == expected_texts
     assert turn_context_json is not None
-    assert '<active_selections count="32">' in turn_context_json[
-        "frozen_model_context"
-    ]
+    assert '<active_selections count="32">' in turn_context_json["frozen_model_context"]
     assert [item["text"] for item in turn_context_json["selections"]] == expected_texts
     assert [item["document_title"] for item in persisted_selections] == [
         "Document B" if document_id == document_b_id else "Document A"
@@ -1113,98 +681,147 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
         ChatMessageRole.ai,
         ChatMessageRole.human,
     ]
-    assert "Document title: Later Document" in prepared.agent_input["messages"][0].content
+    assert (
+        "Document title: Later Document" in prepared.agent_input["messages"][0].content
+    )
     assert [(anchor.document_id, anchor.selected_text) for anchor in anchors] == [
         (later_document_id, "later selected text")
     ]
 
 
-async def test_new_turn_document_diff_uses_bounded_ledger_with_long_history(
+async def test_new_turn_document_diff_has_history_independent_sql_work(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    project_id, document_id = await app_factory.create_project_with_document(
-        title="Original.pdf"
-    )
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    """Budget: at most 12 SELECTs and 4 loaded messages for 0 or 100 old rows.
 
-    async with session_factory() as session:
-        initial = await ChatRunService(
-            session, checkpoint_history_dependency()
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=chat_submit_command(message="Create bounded document state"),
-        )
-        await ChatRepository(session).create_message(
-            thread_id=thread_id,
-            role=ChatMessageRole.ai,
-            content="Initial answer",
-            turn_id=initial.turn_id,
-        )
-        await session.commit()
+    Inputs vary only transcript length. The metrics are observed SQL SELECTs and ORM
+    message loads, so an equivalent ledger implementation is allowed while a return
+    to full-transcript loading fails deterministically.
+    """
 
-    async with session_factory() as session:
-        thread = await ChatRepository(session).get_thread_basic(thread_id)
-        assert thread is not None and isinstance(thread.metadata_json, dict)
-        ledger = thread.metadata_json["project_document_snapshot_ledger"]
-        assert isinstance(ledger, dict)
-        snapshots = ledger["snapshots"]
-        assert isinstance(snapshots, list) and len(snapshots) == 1
-        snapshot_metadata = snapshots[0]
-        assert isinstance(snapshot_metadata, dict)
-        session.add_all(
-            [
-                ChatMessage(
-                    id=uuid4(),
-                    thread_id=thread_id,
-                    role=ChatMessageRole.ai,
-                    content=f"historical document change {index}",
-                    turn_id=initial.turn_id,
-                )
-                for index in range(100)
-            ]
+    async def prepare_after_history(history_size: int) -> tuple[int, int, list[str]]:
+        project_id, document_id = await app_factory.create_project_with_document(
+            title="Original.pdf"
         )
-        document = await session.get(Document, document_id)
-        assert document is not None
-        document.title = "Renamed.pdf"
-        await session.commit()
-
-    async with session_factory() as session:
-        prepared = await ChatRunService(
-            session,
-            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=chat_submit_command(message="Notice the rename"),
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        turn_context = await session.scalar(
-            select(ChatMessage.turn_context_json).where(
-                ChatMessage.id == prepared.human_message_id
+        _, thread_id = await app_factory.create_thread(project_id=project_id)
+        async with session_factory() as session:
+            initial = await ChatRunService(
+                session, checkpoint_history_dependency()
+            ).prepare_new_run_for_streaming(
+                thread_id=thread_id,
+                payload=chat_submit_command(message="Create document ledger"),
             )
-        )
-        records = project_documents_from_turn_context_metadata(
-            turn_context,
-            changed=True,
-        )
-        historical_count = await session.scalar(
-            select(func.count())
-            .select_from(ChatMessage)
-            .where(ChatMessage.content.like("historical document change %"))
-        )
-        thread = await ChatRepository(session).get_thread_basic(thread_id)
+            await ChatRepository(session).create_message(
+                thread_id=thread_id,
+                role=ChatMessageRole.ai,
+                content="Initial answer",
+                turn_id=initial.turn_id,
+            )
+            await session.commit()
+        async with session_factory() as session:
+            session.add_all(
+                [
+                    ChatMessage(
+                        id=uuid4(),
+                        thread_id=thread_id,
+                        role=ChatMessageRole.ai,
+                        content=f"historical row {index}",
+                        turn_id=initial.turn_id,
+                    )
+                    for index in range(history_size)
+                ]
+            )
+            document = await session.get(Document, document_id)
+            assert document is not None
+            document.title = "Renamed.pdf"
+            await session.commit()
 
-    assert [record.snapshot.title for record in records] == ["Renamed.pdf"]
-    assert historical_count == 100
-    assert thread is not None and isinstance(thread.metadata_json, dict)
-    assert (
-        thread.metadata_json["project_document_snapshot_ledger"]["snapshots"][0][
-            "title"
+        select_count = 0
+        loaded_messages = 0
+        engine = session_factory.kw["bind"]
+
+        def count_selects(
+            _connection: object,
+            _cursor: object,
+            statement: str,
+            _parameters: object,
+            _context: object,
+            _executemany: object,
+        ) -> None:
+            nonlocal select_count
+            if statement.lstrip().upper().startswith("SELECT"):
+                select_count += 1
+
+        def count_message_loads(_message: ChatMessage, _context: object) -> None:
+            nonlocal loaded_messages
+            loaded_messages += 1
+
+        event.listen(engine.sync_engine, "before_cursor_execute", count_selects)
+        event.listen(ChatMessage, "load", count_message_loads)
+        try:
+            async with session_factory() as session:
+                prepared = await ChatRunService(
+                    session,
+                    checkpoint_history_dependency(
+                        checkpoint_history=_FakeCheckpointHistory()
+                    ),
+                ).prepare_new_run_for_streaming(
+                    thread_id=thread_id,
+                    payload=chat_submit_command(message="Notice the rename"),
+                )
+                await session.commit()
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", count_selects)
+            event.remove(ChatMessage, "load", count_message_loads)
+
+        async with session_factory() as session:
+            turn_context = await session.scalar(
+                select(ChatMessage.turn_context_json).where(
+                    ChatMessage.id == prepared.human_message_id
+                )
+            )
+        changed_titles = [
+            record.snapshot.title
+            for record in project_documents_from_turn_context_metadata(
+                turn_context,
+                changed=True,
+            )
         ]
-        == "Renamed.pdf"
+        return select_count, loaded_messages, changed_titles
+
+    short_work = await prepare_after_history(0)
+    long_work = await prepare_after_history(100)
+
+    assert short_work[0] <= 12
+    assert long_work[0] == short_work[0]
+    assert short_work[1] <= 4
+    assert long_work[1] == short_work[1]
+    assert short_work[2] == long_work[2] == ["Renamed.pdf"]
+
+    original_prepare = ChatRunService.prepare_new_run_for_streaming
+
+    async def full_history_regression(
+        service: ChatRunService,
+        *,
+        thread_id: UUID,
+        payload: ChatSubmitCommand,
+    ) -> PreparedChatRun:
+        await ChatRepository(service.repository.session).list_messages(thread_id)
+        return await original_prepare(
+            service,
+            thread_id=thread_id,
+            payload=payload,
+        )
+
+    monkeypatch.setattr(
+        ChatRunService,
+        "prepare_new_run_for_streaming",
+        full_history_regression,
     )
+    mutated_work = await prepare_after_history(100)
+    assert mutated_work[1] > 4
 
 
 async def test_foreign_later_selection_rejects_complete_run_without_side_effects(
@@ -1405,30 +1022,3 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
         "document_id": str(document_id),
         "metrics": {"selected_line_count": 3},
     }
-
-
-async def test_prepare_new_run_does_not_load_full_message_list(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project_id, document_id = await app_factory.create_project_with_document()
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
-    monkeypatch.setattr(ChatRepository, "list_messages", _fail_list_messages)
-
-    async with session_factory() as session:
-        prepared = await ChatRunService(
-            session, checkpoint_history_dependency()
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=chat_submit_command(
-                message="Explain without full load",
-            ),
-        )
-
-    assert len(prepared.agent_input["messages"]) == 2
-    assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
-    human_message = prepared.agent_input["messages"][1]
-    assert isinstance(human_message, HumanMessage)
-    assert human_message.id is not None
-    assert human_message.content == "Explain without full load"

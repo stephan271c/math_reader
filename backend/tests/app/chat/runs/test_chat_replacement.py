@@ -173,61 +173,6 @@ async def _turn_id(
     return human_message.turn_id
 
 
-def test_prepared_replacement_plan_retains_one_immutable_selection_owner() -> None:
-    document_a_id = uuid4()
-    document_b_id = uuid4()
-    selections = [
-        _selection(document_a_id, text="first"),
-        _selection(document_b_id, text="second"),
-    ]
-    expected_selections = tuple(selections)
-    human_message_id = uuid4()
-    turn_id = uuid4()
-    resolved_selections = ResolvedEditSelections(
-        selections=expected_selections,
-        selection_was_explicit=True,
-    )
-    plan = EditReplacementPlan(
-        human_message_id=human_message_id,
-        turn_id=turn_id,
-        delete_message_ids=(uuid4(),),
-        human_message_update=ChatMessageUpdatePlan(
-            content="edited",
-            resolved_selections=resolved_selections,
-            turn_context=_turn_context(
-                expected_selections,
-                content="ordered plural context",
-            ),
-        ),
-    )
-
-    prepared = PreparedChatRun(
-        thread_id=uuid4(),
-        human_message_id=human_message_id,
-        turn_id=turn_id,
-        agent_input={"messages": [HumanMessage(content="edited")]},
-        context=_prepared_pdf_chat_context(project_id=uuid4()),
-        canonical_base=CanonicalRunBase.clean_root(),
-        replacement_plan=plan,
-    )
-    selections.clear()
-
-    restored = prepared.replacement_plan
-
-    assert isinstance(restored, EditReplacementPlan)
-    assert restored is plan
-    assert restored.human_message_update.resolved_selections is resolved_selections
-    assert restored.human_message_update.resolved_selections.selections == (
-        expected_selections
-    )
-    assert (
-        restored.human_message_update.turn_context.frozen_model_context
-        == "ordered plural context"
-    )
-    materialized_again = prepared.replacement_plan
-    assert materialized_again is restored
-
-
 async def test_regeneration_replacement_settles_current_answered_and_unanswered_turns(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,

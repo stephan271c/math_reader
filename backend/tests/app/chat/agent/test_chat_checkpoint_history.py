@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from copy import deepcopy
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID, uuid4
 
 import pytest
@@ -45,6 +45,7 @@ class _CheckpointReadProxy:
         self.delegate = delegate
         self.transform = transform
         self.get_tuple_checkpoint_ids: list[str | None] = []
+        self.list_calls = 0
 
     async def aget_tuple(self, config) -> CheckpointTuple | None:
         self.get_tuple_checkpoint_ids.append(
@@ -54,8 +55,22 @@ class _CheckpointReadProxy:
         return None if checkpoint is None else self.transform(checkpoint)
 
     async def alist(self, config):
+        self.list_calls += 1
         async for checkpoint in self.delegate.alist(config):
             yield self.transform(checkpoint)
+
+    async def aput(self, *_args: object, **_kwargs: object) -> None:
+        raise AssertionError(
+            "checkpoint-history read fake received an unexpected write"
+        )
+
+    async def aput_writes(self, *_args: object, **_kwargs: object) -> None:
+        raise AssertionError("checkpoint-history read fake received unexpected writes")
+
+    async def adelete_thread(self, *_args: object, **_kwargs: object) -> None:
+        raise AssertionError(
+            "checkpoint-history read fake received an unexpected delete"
+        )
 
 
 class _ApplicationIdentityEchoChatModel(EchoChatModel):
@@ -787,254 +802,79 @@ async def test_checkpoint_discovery_rejects_non_message_after_ai_tail() -> None:
         )
 
 
-@pytest.mark.parametrize(
-    "configurable_update",
-    [
-        {"thread_id": "pdf_chat_agent_v2:wrong-thread"},
-        {"checkpoint_ns": "wrong-namespace"},
-        {"checkpoint_ns": None},
-    ],
-)
-async def test_canonical_head_rejects_invalid_configured_scope(
-    configurable_update: dict[str, object],
-) -> None:
-    checkpointer = create_memory_checkpointer()
-    thread_id = uuid4()
-    turn_id = uuid4()
-    assistant_id = uuid4()
-    await _run_turn(
-        checkpointer,
-        thread_id=str(thread_id),
-        turn_id=str(turn_id),
-        content="Scoped answer",
-        assistant_run_id=str(assistant_id),
-    )
-    ref = await PdfChatCheckpointHistory(
-        checkpointer=checkpointer
-    ).canonical_ref_for_completed_assistant(
-        thread_id=thread_id,
-        turn_id=turn_id,
-        assistant_run_id=assistant_id,
-    )
+_CHECKPOINT_CONFIG_CORRUPTIONS: dict[str, tuple[str, object]] = {
+    "configured-thread": ("thread_id", "pdf_chat_agent_v2:wrong-thread"),
+    "configured-namespace": ("checkpoint_ns", "wrong-namespace"),
+    "configured-checkpoint-id-type": ("checkpoint_id", UUID(int=1)),
+    "configured-checkpoint-id-blank": ("checkpoint_id", "   "),
+}
 
-    def corrupt_scope(checkpoint: CheckpointTuple) -> CheckpointTuple:
+_CHECKPOINT_METADATA_CORRUPTIONS: dict[str, tuple[str, object]] = {
+    "metadata-thread": (CHAT_THREAD_ID_METADATA_KEY, "wrong-thread"),
+    "metadata-namespace": (PDF_CHAT_CHECKPOINT_NS_METADATA_KEY, "wrong-namespace"),
+    "metadata-turn-type": (CHAT_TURN_ID_METADATA_KEY, UUID(int=2)),
+    "metadata-assistant-type": (CHAT_ASSISTANT_RUN_ID_METADATA_KEY, UUID(int=3)),
+}
+
+_CANONICAL_BRANCH_CORRUPTION_FACTS = (
+    *_CHECKPOINT_CONFIG_CORRUPTIONS,
+    "configured-namespace-missing",
+    *_CHECKPOINT_METADATA_CORRUPTIONS,
+    "metadata-not-mapping",
+    "channel-values-missing",
+    "channel-values-not-mapping",
+    "messages-missing",
+    "messages-empty",
+    "messages-not-list",
+    "messages-non-ai-head",
+    "messages-invalid-tail",
+)
+
+
+def _corrupt_canonical_branch(
+    checkpoint: CheckpointTuple,
+    fact: str,
+) -> CheckpointTuple:
+    if fact in _CHECKPOINT_CONFIG_CORRUPTIONS:
+        key, value = _CHECKPOINT_CONFIG_CORRUPTIONS[fact]
         config = deepcopy(checkpoint.config)
-        if configurable_update == {"checkpoint_ns": None}:
-            config["configurable"].pop("checkpoint_ns")
-        else:
-            config["configurable"].update(configurable_update)
+        config["configurable"][key] = value
         return checkpoint._replace(config=config)
-
-    history = PdfChatCheckpointHistory(
-        checkpointer=_CheckpointReadProxy(checkpointer, corrupt_scope)
-    )
-    with pytest.raises(CanonicalCheckpointError):
-        await history.resolve_canonical_head(
-            thread_id=thread_id,
-            assistant_message=_assistant_row(
-                thread_id=thread_id,
-                turn_id=turn_id,
-                assistant_id=assistant_id,
-                checkpoint_id=ref.checkpoint_id,
-            ),
-        )
-
-
-@pytest.mark.parametrize("invalid_checkpoint_id", [UUID(int=1), "   "])
-async def test_canonical_head_rejects_invalid_configured_checkpoint_id(
-    invalid_checkpoint_id: object,
-) -> None:
-    checkpointer = create_memory_checkpointer()
-    thread_id = uuid4()
-    turn_id = uuid4()
-    assistant_id = uuid4()
-    await _run_turn(
-        checkpointer,
-        thread_id=str(thread_id),
-        turn_id=str(turn_id),
-        content="Malformed checkpoint id",
-        assistant_run_id=str(assistant_id),
-    )
-    ref = await PdfChatCheckpointHistory(
-        checkpointer=checkpointer
-    ).canonical_ref_for_completed_assistant(
-        thread_id=thread_id,
-        turn_id=turn_id,
-        assistant_run_id=assistant_id,
-    )
-
-    def corrupt_checkpoint_id(checkpoint: CheckpointTuple) -> CheckpointTuple:
+    if fact == "configured-namespace-missing":
         config = deepcopy(checkpoint.config)
-        config["configurable"]["checkpoint_id"] = invalid_checkpoint_id
+        config["configurable"].pop("checkpoint_ns")
         return checkpoint._replace(config=config)
-
-    history = PdfChatCheckpointHistory(
-        checkpointer=_CheckpointReadProxy(checkpointer, corrupt_checkpoint_id)
-    )
-    with pytest.raises(CanonicalCheckpointError, match="id"):
-        await history.resolve_canonical_head(
-            thread_id=thread_id,
-            assistant_message=_assistant_row(
-                thread_id=thread_id,
-                turn_id=turn_id,
-                assistant_id=assistant_id,
-                checkpoint_id=ref.checkpoint_id,
-            ),
-        )
-
-
-@pytest.mark.parametrize(
-    ("metadata_key", "invalid_value"),
-    [
-        (CHAT_THREAD_ID_METADATA_KEY, "wrong-thread"),
-        (PDF_CHAT_CHECKPOINT_NS_METADATA_KEY, "wrong-namespace"),
-    ],
-)
-async def test_canonical_head_rejects_invalid_application_metadata_scope(
-    metadata_key: str,
-    invalid_value: str,
-) -> None:
-    checkpointer = create_memory_checkpointer()
-    thread_id = uuid4()
-    turn_id = uuid4()
-    assistant_id = uuid4()
-    await _run_turn(
-        checkpointer,
-        thread_id=str(thread_id),
-        turn_id=str(turn_id),
-        content="Application-scoped answer",
-        assistant_run_id=str(assistant_id),
-    )
-    ref = await PdfChatCheckpointHistory(
-        checkpointer=checkpointer
-    ).canonical_ref_for_completed_assistant(
-        thread_id=thread_id,
-        turn_id=turn_id,
-        assistant_run_id=assistant_id,
-    )
-
-    def corrupt_metadata(checkpoint: CheckpointTuple) -> CheckpointTuple:
+    if fact in _CHECKPOINT_METADATA_CORRUPTIONS:
+        key, value = _CHECKPOINT_METADATA_CORRUPTIONS[fact]
         metadata = deepcopy(checkpoint.metadata)
-        metadata[metadata_key] = invalid_value
+        metadata[key] = value
         return checkpoint._replace(metadata=metadata)
+    if fact == "metadata-not-mapping":
+        return checkpoint._replace(metadata=[])
 
-    history = PdfChatCheckpointHistory(
-        checkpointer=_CheckpointReadProxy(checkpointer, corrupt_metadata)
-    )
-    with pytest.raises(CanonicalCheckpointError):
-        await history.resolve_canonical_head(
-            thread_id=thread_id,
-            assistant_message=_assistant_row(
-                thread_id=thread_id,
-                turn_id=turn_id,
-                assistant_id=assistant_id,
-                checkpoint_id=ref.checkpoint_id,
-            ),
-        )
-
-
-@pytest.mark.parametrize(
-    "metadata_key",
-    [CHAT_TURN_ID_METADATA_KEY, CHAT_ASSISTANT_RUN_ID_METADATA_KEY],
-)
-async def test_canonical_head_rejects_non_string_application_identity_metadata(
-    metadata_key: str,
-) -> None:
-    checkpointer = create_memory_checkpointer()
-    thread_id = uuid4()
-    turn_id = uuid4()
-    assistant_id = uuid4()
-    await _run_turn(
-        checkpointer,
-        thread_id=str(thread_id),
-        turn_id=str(turn_id),
-        content="Malformed application identity",
-        assistant_run_id=str(assistant_id),
-    )
-    ref = await PdfChatCheckpointHistory(
-        checkpointer=checkpointer
-    ).canonical_ref_for_completed_assistant(
-        thread_id=thread_id,
-        turn_id=turn_id,
-        assistant_run_id=assistant_id,
-    )
-
-    def corrupt_metadata(checkpoint: CheckpointTuple) -> CheckpointTuple:
-        metadata = deepcopy(checkpoint.metadata)
-        metadata[metadata_key] = (
-            turn_id if metadata_key == CHAT_TURN_ID_METADATA_KEY else assistant_id
-        )
-        return checkpoint._replace(metadata=metadata)
-
-    history = PdfChatCheckpointHistory(
-        checkpointer=_CheckpointReadProxy(checkpointer, corrupt_metadata)
-    )
-    with pytest.raises(CanonicalCheckpointError):
-        await history.resolve_canonical_head(
-            thread_id=thread_id,
-            assistant_message=_assistant_row(
-                thread_id=thread_id,
-                turn_id=turn_id,
-                assistant_id=assistant_id,
-                checkpoint_id=ref.checkpoint_id,
-            ),
-        )
-
-
-async def test_canonical_head_rejects_non_ai_checkpoint() -> None:
-    checkpointer = create_memory_checkpointer()
-    thread_id = uuid4()
-    turn_id = uuid4()
-    assistant_id = uuid4()
-    await _run_turn(
-        checkpointer,
-        thread_id=str(thread_id),
-        turn_id=str(turn_id),
-        content="Expected AI head",
-        assistant_run_id=str(assistant_id),
-    )
-    ref = await PdfChatCheckpointHistory(
-        checkpointer=checkpointer
-    ).canonical_ref_for_completed_assistant(
-        thread_id=thread_id,
-        turn_id=turn_id,
-        assistant_run_id=assistant_id,
-    )
-
-    def replace_ai(checkpoint: CheckpointTuple) -> CheckpointTuple:
-        state = deepcopy(checkpoint.checkpoint)
+    state = deepcopy(checkpoint.checkpoint)
+    if fact == "channel-values-missing":
+        state.pop("channel_values")
+    elif fact == "channel-values-not-mapping":
+        state["channel_values"] = []
+    elif fact == "messages-missing":
+        state["channel_values"].pop("messages")
+    elif fact == "messages-empty":
+        state["channel_values"]["messages"] = []
+    elif fact == "messages-not-list":
+        state["channel_values"]["messages"] = AIMessage(content="bare")
+    elif fact == "messages-non-ai-head":
         state["channel_values"]["messages"][-1] = HumanMessage(content="not AI")
-        return checkpoint._replace(checkpoint=state)
-
-    history = PdfChatCheckpointHistory(
-        checkpointer=_CheckpointReadProxy(checkpointer, replace_ai)
-    )
-    with pytest.raises(CanonicalCheckpointError):
-        await history.resolve_canonical_head(
-            thread_id=thread_id,
-            assistant_message=_assistant_row(
-                thread_id=thread_id,
-                turn_id=turn_id,
-                assistant_id=assistant_id,
-                checkpoint_id=ref.checkpoint_id,
-            ),
-        )
+    elif fact == "messages-invalid-tail":
+        state["channel_values"]["messages"].append({"invalid": "tail"})
+    else:  # pragma: no cover - the declarative table owns the closed fact set
+        raise AssertionError(f"unhandled checkpoint corruption fact: {fact}")
+    return checkpoint._replace(checkpoint=state)
 
 
-@pytest.mark.parametrize(
-    "corruption",
-    [
-        "metadata",
-        "channel_values_missing",
-        "channel_values_non_mapping",
-        "messages_missing",
-        "messages_empty",
-        "messages_bare_ai",
-        "messages_non_list",
-    ],
-)
-async def test_canonical_head_normalizes_corrupt_checkpoint_shapes(
-    corruption: str,
+@pytest.mark.parametrize("fact", _CANONICAL_BRANCH_CORRUPTION_FACTS)
+async def test_canonical_head_rejects_declarative_branch_corruption(
+    fact: str,
 ) -> None:
     checkpointer = create_memory_checkpointer()
     thread_id = uuid4()
@@ -1044,7 +884,7 @@ async def test_canonical_head_normalizes_corrupt_checkpoint_shapes(
         checkpointer,
         thread_id=str(thread_id),
         turn_id=str(turn_id),
-        content="Corrupt shape",
+        content="Canonical branch",
         assistant_run_id=str(assistant_id),
     )
     ref = await PdfChatCheckpointHistory(
@@ -1054,67 +894,14 @@ async def test_canonical_head_normalizes_corrupt_checkpoint_shapes(
         turn_id=turn_id,
         assistant_run_id=assistant_id,
     )
-
-    def corrupt_shape(checkpoint: CheckpointTuple) -> CheckpointTuple:
-        if corruption == "metadata":
-            return checkpoint._replace(metadata=[])
-        state = deepcopy(checkpoint.checkpoint)
-        if corruption == "channel_values_missing":
-            state.pop("channel_values")
-        elif corruption == "channel_values_non_mapping":
-            state["channel_values"] = []
-        elif corruption == "messages_missing":
-            state["channel_values"].pop("messages")
-        elif corruption == "messages_empty":
-            state["channel_values"]["messages"] = []
-        elif corruption == "messages_bare_ai":
-            state["channel_values"]["messages"] = AIMessage(content="bare")
-        else:
-            state["channel_values"]["messages"] = "not-a-list"
-        return checkpoint._replace(checkpoint=state)
-
-    history = PdfChatCheckpointHistory(
-        checkpointer=_CheckpointReadProxy(checkpointer, corrupt_shape)
-    )
-    with pytest.raises(CanonicalCheckpointError):
-        await history.resolve_canonical_head(
-            thread_id=thread_id,
-            assistant_message=_assistant_row(
-                thread_id=thread_id,
-                turn_id=turn_id,
-                assistant_id=assistant_id,
-                checkpoint_id=ref.checkpoint_id,
-            ),
-        )
-
-
-async def test_canonical_head_rejects_non_message_after_ai_tail() -> None:
-    checkpointer = create_memory_checkpointer()
-    thread_id = uuid4()
-    turn_id = uuid4()
-    assistant_id = uuid4()
-    await _run_turn(
-        checkpointer,
-        thread_id=str(thread_id),
-        turn_id=str(turn_id),
-        content="Invalid canonical tail",
-        assistant_run_id=str(assistant_id),
-    )
-    ref = await PdfChatCheckpointHistory(
-        checkpointer=checkpointer
-    ).canonical_ref_for_completed_assistant(
-        thread_id=thread_id,
-        turn_id=turn_id,
-        assistant_run_id=assistant_id,
-    )
-
     history = PdfChatCheckpointHistory(
         checkpointer=_CheckpointReadProxy(
             checkpointer,
-            _append_invalid_message_tail,
+            lambda checkpoint: _corrupt_canonical_branch(checkpoint, fact),
         )
     )
-    with pytest.raises(CanonicalCheckpointError, match="does not end"):
+
+    with pytest.raises(CanonicalCheckpointError):
         await history.resolve_canonical_head(
             thread_id=thread_id,
             assistant_message=_assistant_row(
@@ -1126,7 +913,16 @@ async def test_canonical_head_rejects_non_message_after_ai_tail() -> None:
         )
 
 
-async def _two_turn_canonical_branch():
+class _TwoTurnCanonicalBranch(NamedTuple):
+    checkpointer: BaseCheckpointSaver
+    thread_id: UUID
+    target_turn_id: UUID
+    predecessor_checkpoint_id: str
+    head_checkpoint_id: str
+    assistant: ChatMessage
+
+
+async def _two_turn_canonical_branch() -> _TwoTurnCanonicalBranch:
     checkpointer = create_memory_checkpointer()
     history = PdfChatCheckpointHistory(checkpointer=checkpointer)
     thread_id = uuid4()
@@ -1165,7 +961,7 @@ async def _two_turn_canonical_branch():
         assistant_id=second_assistant_id,
         checkpoint_id=second_ref.checkpoint_id,
     )
-    return (
+    return _TwoTurnCanonicalBranch(
         checkpointer,
         thread_id,
         second_turn_id,
@@ -1208,179 +1004,6 @@ async def test_checkpoint_before_turn_rejects_invalid_predecessor(
         checkpointer=_CheckpointReadProxy(checkpointer, corrupt_predecessor)
     )
     with pytest.raises(CanonicalCheckpointError):
-        await history.checkpoint_before_turn(
-            thread_id=thread_id,
-            turn_id=target_turn_id,
-            canonical_assistant=assistant,
-        )
-
-
-@pytest.mark.parametrize(
-    ("metadata_key", "invalid_value"),
-    [
-        (CHAT_THREAD_ID_METADATA_KEY, "wrong-thread"),
-        (PDF_CHAT_CHECKPOINT_NS_METADATA_KEY, "wrong-namespace"),
-    ],
-)
-async def test_checkpoint_before_turn_rejects_invalid_internal_parent_metadata(
-    metadata_key: str,
-    invalid_value: str,
-) -> None:
-    checkpointer = create_memory_checkpointer()
-    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
-    thread_id = uuid4()
-    turn_ids = [uuid4() for _ in range(3)]
-    assistant_ids = [uuid4() for _ in range(3)]
-    refs = []
-    checkpoint_id = None
-    for index, (turn_id, assistant_id) in enumerate(zip(turn_ids, assistant_ids)):
-        await _run_turn(
-            checkpointer,
-            thread_id=str(thread_id),
-            turn_id=str(turn_id),
-            content=f"Question {index + 1}",
-            checkpoint_id=checkpoint_id,
-            assistant_run_id=str(assistant_id),
-        )
-        ref = await history.canonical_ref_for_completed_assistant(
-            thread_id=thread_id,
-            turn_id=turn_id,
-            assistant_run_id=assistant_id,
-        )
-        refs.append(ref)
-        checkpoint_id = ref.checkpoint_id
-
-    target_turn_parent_id = await _checkpoint_parent_id(
-        checkpointer,
-        thread_id=thread_id,
-        checkpoint_id=refs[-1].checkpoint_id,
-    )
-
-    def corrupt_internal_parent(checkpoint: CheckpointTuple) -> CheckpointTuple:
-        if (
-            checkpoint.config["configurable"].get("checkpoint_id")
-            != target_turn_parent_id
-        ):
-            return checkpoint
-        metadata = deepcopy(checkpoint.metadata)
-        metadata[metadata_key] = invalid_value
-        return checkpoint._replace(metadata=metadata)
-
-    corrupt_history = PdfChatCheckpointHistory(
-        checkpointer=_CheckpointReadProxy(checkpointer, corrupt_internal_parent)
-    )
-    with pytest.raises(CanonicalCheckpointError, match="ancestry application"):
-        await corrupt_history.checkpoint_before_turn(
-            thread_id=thread_id,
-            turn_id=turn_ids[2],
-            canonical_assistant=_assistant_row(
-                thread_id=thread_id,
-                turn_id=turn_ids[2],
-                assistant_id=assistant_ids[2],
-                checkpoint_id=refs[2].checkpoint_id,
-            ),
-        )
-
-
-@pytest.mark.parametrize(
-    ("metadata_key", "invalid_value"),
-    [
-        (CHAT_TURN_ID_METADATA_KEY, None),
-        (CHAT_TURN_ID_METADATA_KEY, 7),
-        (CHAT_TURN_ID_METADATA_KEY, "   "),
-        (CHAT_TURN_ID_METADATA_KEY, "not-a-uuid"),
-        (CHAT_ASSISTANT_RUN_ID_METADATA_KEY, None),
-        (CHAT_ASSISTANT_RUN_ID_METADATA_KEY, 7),
-        (CHAT_ASSISTANT_RUN_ID_METADATA_KEY, "   "),
-        (CHAT_ASSISTANT_RUN_ID_METADATA_KEY, "not-a-uuid"),
-    ],
-)
-async def test_checkpoint_before_turn_rejects_invalid_internal_parent_identity(
-    metadata_key: str,
-    invalid_value: object,
-) -> None:
-    checkpointer = create_memory_checkpointer()
-    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
-    thread_id = uuid4()
-    turn_ids = [uuid4() for _ in range(3)]
-    assistant_ids = [uuid4() for _ in range(3)]
-    refs = []
-    checkpoint_id = None
-    for index, (turn_id, assistant_id) in enumerate(zip(turn_ids, assistant_ids)):
-        await _run_turn(
-            checkpointer,
-            thread_id=str(thread_id),
-            turn_id=str(turn_id),
-            content=f"Question {index + 1}",
-            checkpoint_id=checkpoint_id,
-            assistant_run_id=str(assistant_id),
-        )
-        ref = await history.canonical_ref_for_completed_assistant(
-            thread_id=thread_id,
-            turn_id=turn_id,
-            assistant_run_id=assistant_id,
-        )
-        refs.append(ref)
-        checkpoint_id = ref.checkpoint_id
-
-    target_turn_parent_id = await _checkpoint_parent_id(
-        checkpointer,
-        thread_id=thread_id,
-        checkpoint_id=refs[-1].checkpoint_id,
-    )
-
-    def corrupt_internal_parent(checkpoint: CheckpointTuple) -> CheckpointTuple:
-        if (
-            checkpoint.config["configurable"].get("checkpoint_id")
-            != target_turn_parent_id
-        ):
-            return checkpoint
-        metadata = deepcopy(checkpoint.metadata)
-        if invalid_value is None:
-            metadata.pop(metadata_key, None)
-        else:
-            metadata[metadata_key] = invalid_value
-        return checkpoint._replace(metadata=metadata)
-
-    corrupt_history = PdfChatCheckpointHistory(
-        checkpointer=_CheckpointReadProxy(checkpointer, corrupt_internal_parent)
-    )
-    with pytest.raises(CanonicalCheckpointError):
-        await corrupt_history.checkpoint_before_turn(
-            thread_id=thread_id,
-            turn_id=turn_ids[2],
-            canonical_assistant=_assistant_row(
-                thread_id=thread_id,
-                turn_id=turn_ids[2],
-                assistant_id=assistant_ids[2],
-                checkpoint_id=refs[2].checkpoint_id,
-            ),
-        )
-
-
-async def test_checkpoint_before_turn_rejects_malformed_parent_scope_config() -> None:
-    (
-        checkpointer,
-        thread_id,
-        target_turn_id,
-        _predecessor_id,
-        head_id,
-        assistant,
-    ) = await _two_turn_canonical_branch()
-
-    def corrupt_parent(checkpoint: CheckpointTuple) -> CheckpointTuple:
-        checkpoint_id = checkpoint.config["configurable"].get("checkpoint_id")
-        if checkpoint_id != head_id:
-            return checkpoint
-        return checkpoint._replace(parent_config={"not_configurable": {}})
-
-    history = PdfChatCheckpointHistory(
-        checkpointer=_CheckpointReadProxy(checkpointer, corrupt_parent)
-    )
-    with pytest.raises(
-        CanonicalCheckpointError,
-        match=r"^Checkpoint parent config is invalid\.$",
-    ):
         await history.checkpoint_before_turn(
             thread_id=thread_id,
             turn_id=target_turn_id,

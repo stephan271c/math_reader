@@ -6,7 +6,6 @@ from uuid import UUID, uuid4
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.models import ChatMessage
-from app.chat.repository import ChatRepository
 from doc_processing.layout.alignment_policy import (
     ALIGNMENT_POLICY_PROVENANCE_VERSION,
     ALIGNMENT_POLICY_ID,
@@ -94,13 +93,6 @@ def _page_alignment_json(
             ),
         },
     }
-
-
-async def _fail_list_messages(
-    self: ChatRepository, thread_id: UUID
-) -> list[ChatMessage]:
-    del self, thread_id
-    raise AssertionError("list_messages should not be used")
 
 
 def _selection(document_id: UUID | None = None) -> dict:

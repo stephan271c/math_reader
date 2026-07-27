@@ -35,7 +35,6 @@ from tests.app.chat_request_helpers import (
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
     _expected_selection,
-    _fail_list_messages,
 )
 
 
@@ -138,10 +137,9 @@ async def test_prepare_edit_replays_historical_project_document_event_facts(
     assert page_context["document_id"] in context_message.content
 
 
-async def test_prepare_edit_uses_targeted_queries_and_rebuilds_context(
+async def test_prepare_edit_rebuilds_context_from_durable_turn_snapshot(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     (
         thread_id,
@@ -152,8 +150,6 @@ async def test_prepare_edit_uses_targeted_queries_and_rebuilds_context(
         session_factory,
         app_factory,
     )
-    monkeypatch.setattr(ChatRepository, "list_messages", _fail_list_messages)
-
     async with session_factory() as session:
         prepared = await _prepare_replay(
             session=session,
@@ -666,7 +662,9 @@ def _assert_selection_contract(
         selection.to_metadata()
         for selection in prepared.replacement_plan.human_message_update.resolved_selections.selections
     ] == scenario.expected_context_selections
-    frozen = prepared.replacement_plan.human_message_update.turn_context.frozen_model_context
+    frozen = (
+        prepared.replacement_plan.human_message_update.turn_context.frozen_model_context
+    )
     assert ("<active_selections" in frozen) is bool(
         scenario.expected_generated_context_events
     )

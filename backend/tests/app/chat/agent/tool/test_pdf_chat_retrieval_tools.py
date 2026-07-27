@@ -34,7 +34,10 @@ async def _retrieve_seeded_tool_chunks(
 ):
     statement = (
         select(DocumentChunk)
-        .join(ProjectDocument)
+        .join(
+            ProjectDocument,
+            ProjectDocument.document_id == DocumentChunk.document_id,
+        )
         .where(ProjectDocument.project_id == project_id)
     )
     if document_id is not None:
@@ -54,23 +57,17 @@ async def _retrieve_seeded_tool_chunks(
 
 
 async def test_list_project_documents_returns_project_documents(
-    client, session_factory, pdf_bytes: bytes
+    app_factory, session_factory
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "LangAgent"})).json()
-    first_document = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("first.pdf", pdf_bytes, "application/pdf")},
-            data={"title": "first"},
-        )
-    ).json()
-    second_document = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("second.pdf", pdf_bytes, "application/pdf")},
-            data={"title": "second"},
-        )
-    ).json()
+    project_id, first_document_id = await app_factory.create_project_with_document(
+        title="first"
+    )
+    second_document_id = await app_factory.add_project_document(
+        project_id, title="second", status=DocumentStatus.uploaded, with_ocr=False
+    )
+    project = {"id": str(project_id)}
+    first_document = {"id": str(first_document_id)}
+    second_document = {"id": str(second_document_id)}
     async with session_factory() as session:
         document = await session.get(Document, UUID(first_document["id"]))
         assert document is not None
@@ -100,38 +97,21 @@ async def test_list_project_documents_returns_project_documents(
 
 
 async def test_retrieve_project_context_defaults_to_project_and_can_filter_document(
-    client,
+    app_factory,
     session_factory,
-    pdf_bytes: bytes,
     monkeypatch,
 ) -> None:
-    project = (
-        await client.post("/api/v1/projects", json={"name": "Project Retrieval"})
-    ).json()
-    first_document = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("first.pdf", pdf_bytes, "application/pdf")},
-            data={"title": "first"},
-        )
-    ).json()
-    second_document = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("second.pdf", pdf_bytes, "application/pdf")},
-            data={"title": "second"},
-        )
-    ).json()
-    other_project = (
-        await client.post("/api/v1/projects", json={"name": "Other Project"})
-    ).json()
-    other_document = (
-        await client.post(
-            f"/api/v1/projects/{other_project['id']}/documents/upload",
-            files={"file": ("other.pdf", pdf_bytes, "application/pdf")},
-            data={"title": "other"},
-        )
-    ).json()
+    project_id, first_document_id = await app_factory.create_project_with_document(
+        title="first"
+    )
+    second_document_id = await app_factory.add_project_document(
+        project_id, title="second", status=DocumentStatus.uploaded, with_ocr=False
+    )
+    _, other_document_id = await app_factory.create_project_with_document(title="other")
+    project = {"id": str(project_id)}
+    first_document = {"id": str(first_document_id)}
+    second_document = {"id": str(second_document_id)}
+    other_document = {"id": str(other_document_id)}
     monkeypatch.setattr(RetrievalService, "retrieve", _retrieve_seeded_tool_chunks)
 
     async with session_factory() as session:
@@ -363,21 +343,15 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
 
 
 async def test_retrieve_project_context_statement_relationships_use_names_only(
-    client,
+    app_factory,
     session_factory,
-    pdf_bytes: bytes,
     monkeypatch,
 ) -> None:
-    project = (
-        await client.post("/api/v1/projects", json={"name": "Named Relationships"})
-    ).json()
-    document = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("relationships.pdf", pdf_bytes, "application/pdf")},
-            data={"title": "relationships.pdf"},
-        )
-    ).json()
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="relationships.pdf"
+    )
+    project = {"id": str(project_id)}
+    document = {"id": str(document_id)}
     monkeypatch.setattr(RetrievalService, "retrieve", _retrieve_seeded_tool_chunks)
 
     document_id = UUID(document["id"])
@@ -466,37 +440,22 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
 
 
 async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload_with_source(
-    client,
+    app_factory,
     session_factory,
-    pdf_bytes: bytes,
 ) -> None:
-    project = (
-        await client.post("/api/v1/projects", json={"name": "Statement Search"})
-    ).json()
-    current_document = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("current.pdf", pdf_bytes, "application/pdf")},
-            data={"title": "current"},
-        )
-    ).json()
-    other_document = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("other.pdf", pdf_bytes, "application/pdf")},
-            data={"title": "other"},
-        )
-    ).json()
-    external_project = (
-        await client.post("/api/v1/projects", json={"name": "External Statements"})
-    ).json()
-    external_document = (
-        await client.post(
-            f"/api/v1/projects/{external_project['id']}/documents/upload",
-            files={"file": ("external.pdf", pdf_bytes, "application/pdf")},
-            data={"title": "external"},
-        )
-    ).json()
+    project_id, current_document_id = await app_factory.create_project_with_document(
+        title="current"
+    )
+    other_document_id = await app_factory.add_project_document(
+        project_id, title="other", status=DocumentStatus.uploaded, with_ocr=False
+    )
+    _, external_document_id = await app_factory.create_project_with_document(
+        title="external"
+    )
+    project = {"id": str(project_id)}
+    current_document = {"id": str(current_document_id)}
+    other_document = {"id": str(other_document_id)}
+    external_document = {"id": str(external_document_id)}
 
     async with session_factory() as session:
         repository = StatementIndexRepository(session)

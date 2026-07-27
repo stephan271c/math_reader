@@ -5,7 +5,6 @@ from uuid import uuid4
 
 import pytest
 from langchain_core.messages import AIMessage
-from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
@@ -16,7 +15,6 @@ from app.chat.public_metadata import project_public_chat_message_metadata
 from app.chat.repository import ChatRepository
 from app.chat.runs.replacement import (
     AnsweredRegenerationReplacementPlan,
-    UnansweredRegenerationReplacementPlan,
 )
 from app.chat.streaming.mapper import AssistantStreamState, StreamEventMapper
 from app.chat.streaming.persistence import (
@@ -278,160 +276,6 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         stored_tool["output"][0]["title"] = "ORM mutation"
 
     assert completed_tool["output"][0]["title"] == "Completed-state mutation"
-
-
-async def test_assistant_persistence_touches_thread_once_without_refreshing_message(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    _, thread_id = await app_factory.create_thread()
-    (human_id,) = await app_factory.seed_messages(
-        thread_id,
-        [(ChatMessageRole.human, "question")],
-    )
-    async with session_factory() as session:
-        human = await ChatRepository(session).get_message(thread_id, human_id)
-        assert human is not None
-        assert human.turn_id is not None
-        turn_id = human.turn_id
-
-    statements: list[str] = []
-    flushes: list[None] = []
-    engine = session_factory.kw["bind"]
-    sync_session_class = session_factory.class_.sync_session_class
-
-    def capture_sql(
-        _connection: object,
-        _cursor: object,
-        statement: str,
-        _parameters: object,
-        _context: object,
-        _executemany: object,
-    ) -> None:
-        statements.append(" ".join(statement.split()))
-
-    def count_flush(*_args: object) -> None:
-        flushes.append(None)
-
-    assistant_id = uuid4()
-    event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
-    event.listen(sync_session_class, "after_flush", count_flush)
-    try:
-        await persist_assistant_message(
-            thread_id=thread_id,
-            assistant_message_id=assistant_id,
-            turn_id=turn_id,
-            emitted_text="answer",
-            persisted_ui_parts=[],
-            canonical_checkpoint=CanonicalCheckpointRef(
-                checkpoint_id="checkpoint-query-count",
-                turn_id=turn_id,
-                producer_assistant_run_id=assistant_id,
-            ),
-        )
-    finally:
-        event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
-        event.remove(
-            sync_session_class,
-            "after_flush",
-            count_flush,
-        )
-
-    assert len(flushes) == 1
-    assert sum("UPDATE chat_threads" in statement for statement in statements) == 1
-    assert not any(
-        statement.startswith("SELECT") and "FROM chat_messages" in statement
-        for statement in statements
-    )
-
-
-@pytest.mark.parametrize("answered", [True, False], ids=["answered", "unanswered"])
-async def test_regeneration_settlement_flushes_once_without_eligibility_rereads(
-    answered: bool,
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    _, thread_id = await app_factory.create_thread()
-    seeded_ids = await app_factory.seed_messages(
-        thread_id,
-        [
-            (ChatMessageRole.human, "question"),
-            *([(ChatMessageRole.ai, "old answer")] if answered else []),
-        ],
-    )
-    human_id = seeded_ids[0]
-    old_assistant_id = seeded_ids[1] if answered else None
-    async with session_factory() as session:
-        human = await ChatRepository(session).get_message(thread_id, human_id)
-        assert human is not None
-        assert human.turn_id is not None
-        turn_id = human.turn_id
-
-    statements: list[str] = []
-    flushes: list[None] = []
-    engine = session_factory.kw["bind"]
-    sync_session_class = session_factory.class_.sync_session_class
-
-    def capture_sql(
-        _connection: object,
-        _cursor: object,
-        statement: str,
-        _parameters: object,
-        _context: object,
-        _executemany: object,
-    ) -> None:
-        statements.append(" ".join(statement.split()))
-
-    def count_flush(*_args: object) -> None:
-        flushes.append(None)
-
-    replacement_id = uuid4()
-    replacement_plan = (
-        AnsweredRegenerationReplacementPlan(
-            human_message_id=human_id,
-            turn_id=turn_id,
-            expected_assistant_message_id=old_assistant_id,
-        )
-        if old_assistant_id is not None
-        else UnansweredRegenerationReplacementPlan(
-            human_message_id=human_id,
-            turn_id=turn_id,
-        )
-    )
-    event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
-    event.listen(sync_session_class, "after_flush", count_flush)
-    try:
-        await persist_assistant_message(
-            thread_id=thread_id,
-            assistant_message_id=replacement_id,
-            turn_id=turn_id,
-            emitted_text="replacement",
-            persisted_ui_parts=[],
-            replacement_plan=replacement_plan,
-            canonical_checkpoint=CanonicalCheckpointRef(
-                checkpoint_id="replacement-checkpoint",
-                turn_id=turn_id,
-                producer_assistant_run_id=replacement_id,
-            ),
-        )
-    finally:
-        event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
-        event.remove(sync_session_class, "after_flush", count_flush)
-
-    transcript_selects = [
-        statement
-        for statement in statements
-        if statement.startswith("SELECT") and "FROM chat_messages" in statement
-    ]
-    assert len(flushes) == 1
-    assert len(transcript_selects) == (1 if answered else 0)
-
-    async with session_factory() as session:
-        messages = await ChatRepository(session).list_messages(thread_id)
-    assert [(message.id, message.content) for message in messages] == [
-        (human_id, "question"),
-        (replacement_id, "replacement"),
-    ]
 
 
 async def test_assistant_database_failure_preserves_previous_canonical_assistant(

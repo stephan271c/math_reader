@@ -66,7 +66,10 @@ async def _retrieve_seeded_agent_chunks(
 ):
     statement = (
         select(DocumentChunk)
-        .join(ProjectDocument)
+        .join(
+            ProjectDocument,
+            ProjectDocument.document_id == DocumentChunk.document_id,
+        )
         .where(ProjectDocument.project_id == project_id)
     )
     if document_id is not None:
@@ -80,7 +83,7 @@ async def _retrieve_seeded_agent_chunks(
         )
     )
     return [
-        retrieval_result_from_persisted_chunk(chunk, score=1 / (60 + rank))
+        retrieval_result_from_persisted_chunk(chunk, score=2 / (60 + rank))
         for rank, chunk in enumerate(chunks[:limit], start=1)
     ]
 
@@ -457,22 +460,16 @@ async def test_pdf_chat_agent_keeps_initial_and_later_system_messages_separate()
 
 
 async def test_agent_uses_retrieval_tool_for_one_turn(
-    client,
+    app_factory,
     session_factory,
-    pdf_bytes: bytes,
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(RetrievalService, "retrieve", _retrieve_seeded_agent_chunks)
-    project = (
-        await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})
-    ).json()
-    document = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-            data={"title": "paper"},
-        )
-    ).json()
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="paper"
+    )
+    project = {"id": str(project_id)}
+    document = {"id": str(document_id)}
     await _seed_ready_document(session_factory, document["id"])
 
     fake_model = ScriptedToolChatModel(
@@ -898,29 +895,20 @@ async def test_agent_statement_search_rejects_document_from_other_project(
 
 
 async def test_agent_retrieval_scope_current_pdf_uses_runtime_context(
-    client,
+    app_factory,
     session_factory,
-    pdf_bytes: bytes,
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(RetrievalService, "retrieve", _retrieve_seeded_agent_chunks)
-    project = (
-        await client.post("/api/v1/projects", json={"name": "PDF Chat Current RAG"})
-    ).json()
-    current_document = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("current.pdf", pdf_bytes, "application/pdf")},
-            data={"title": "current"},
-        )
-    ).json()
-    other_document = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("other.pdf", pdf_bytes, "application/pdf")},
-            data={"title": "other"},
-        )
-    ).json()
+    project_id, current_document_id = await app_factory.create_project_with_document(
+        title="current"
+    )
+    other_document_id = await app_factory.add_project_document(
+        project_id, title="other", with_ocr=False
+    )
+    project = {"id": str(project_id)}
+    current_document = {"id": str(current_document_id)}
+    other_document = {"id": str(other_document_id)}
 
     async with session_factory() as session:
         session.add_all(
@@ -991,20 +979,14 @@ async def test_agent_retrieval_scope_current_pdf_uses_runtime_context(
 
 
 async def test_agent_can_read_file_before_answering(
-    client,
+    app_factory,
     session_factory,
-    pdf_bytes: bytes,
 ) -> None:
-    project = (
-        await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})
-    ).json()
-    document = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-            data={"title": "paper"},
-        )
-    ).json()
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="paper"
+    )
+    project = {"id": str(project_id)}
+    document = {"id": str(document_id)}
     await _seed_ready_document(
         session_factory, document["id"], markdown="Alpha\nBeta\nGamma"
     )
@@ -1050,20 +1032,14 @@ async def test_agent_can_read_file_before_answering(
 
 
 async def test_agent_read_file_defaults_to_current_pdf_document(
-    client,
+    app_factory,
     session_factory,
-    pdf_bytes: bytes,
 ) -> None:
-    project = (
-        await client.post("/api/v1/projects", json={"name": "PDF Chat Current"})
-    ).json()
-    document = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-            data={"title": "paper"},
-        )
-    ).json()
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="paper"
+    )
+    project = {"id": str(project_id)}
+    document = {"id": str(document_id)}
     await _seed_ready_document(session_factory, document["id"], markdown="Alpha\nBeta")
 
     fake_model = ScriptedToolChatModel(
@@ -1105,22 +1081,16 @@ async def test_agent_read_file_defaults_to_current_pdf_document(
 
 
 async def test_agent_can_make_multiple_tool_calls_before_answering(
-    client,
+    app_factory,
     session_factory,
-    pdf_bytes: bytes,
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(RetrievalService, "retrieve", _retrieve_seeded_agent_chunks)
-    project = (
-        await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})
-    ).json()
-    document = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-            data={"title": "paper"},
-        )
-    ).json()
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="paper"
+    )
+    project = {"id": str(project_id)}
+    document = {"id": str(document_id)}
     await _seed_ready_document(session_factory, document["id"])
 
     fake_model = ScriptedToolChatModel(
@@ -1224,22 +1194,16 @@ async def test_agent_can_make_multiple_tool_calls_before_answering(
 
 
 async def test_agent_uses_selection_prompt_context_and_persists_messages(
-    client,
+    app_factory,
     session_factory,
-    pdf_bytes: bytes,
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(RetrievalService, "retrieve", _retrieve_seeded_agent_chunks)
-    project = (
-        await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})
-    ).json()
-    document = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/documents/upload",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-            data={"title": "paper"},
-        )
-    ).json()
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="paper"
+    )
+    project = {"id": str(project_id)}
+    document = {"id": str(document_id)}
     await _seed_ready_document(session_factory, document["id"])
 
     fake_model = ScriptedToolChatModel(
