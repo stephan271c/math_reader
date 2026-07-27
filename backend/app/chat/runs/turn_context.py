@@ -15,16 +15,15 @@ from app.chat.context.events.registry import (
     build_generated_context_drafts,
 )
 from app.chat.context.generated_types import (
-    FrozenGeneratedContextMessage,
     PersistableGeneratedContextMessageDraft,
 )
 from app.chat.context.project_documents import (
     ProjectDocumentSnapshotLedgerInvalidError,
     project_document_context_diff,
-    project_documents_from_turn,
 )
 from app.chat.context.selection_types import ChatSelectionSnapshot
 from app.chat.context.turn_context_snapshot import (
+    FrozenTurnContextMessage,
     TurnContextSnapshotV1,
     snapshot_from_generated_context,
 )
@@ -52,20 +51,13 @@ from app.chat.thread_workspace_state import ThreadWorkspaceState
 
 
 class RegenerationContextRepository(Protocol):
-    async def list_frozen_generated_context_for_human_turn(
+    async def get_human_turn_context_for_regeneration(
         self,
         *,
         thread_id: UUID,
         human_message_id: UUID,
         turn_id: UUID,
-    ) -> tuple[FrozenGeneratedContextMessage, ...]: ...
-
-    async def get_latest_reading_position_context_through_human(
-        self,
-        *,
-        thread_id: UUID,
-        human_message,
-    ) -> CurrentPdfContext | None: ...
+    ) -> tuple[str, CurrentPdfContext | None]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,7 +73,7 @@ class ResolvedTurnContext:
 class ResolvedRegenerationTurnContext:
     """A replay context whose prompt sidecars are frozen content projections."""
 
-    generated_context_drafts: tuple[FrozenGeneratedContextMessage, ...]
+    generated_context_drafts: tuple[FrozenTurnContextMessage, ...]
     chat_context: PreparedPdfChatContext
 
 
@@ -127,8 +119,8 @@ async def resolve_new_turn_context(
         current_pdf=resolved_current_pdf,
         human_content=payload.message,
     )
-    latest_reading_position = await repository.get_latest_reading_position_context(
-        thread_id
+    latest_reading_position = (
+        await repository.get_latest_human_turn_context_reading_position(thread_id)
     )
     baseline = await ensure_context_baseline(
         repository=repository,
@@ -198,12 +190,13 @@ async def resolve_replay_turn_context(
 ) -> ResolvedTurnContext:
     """Rebuild context for an edit using persisted turn records as input."""
 
-    persisted_context_records = (
-        await repository.list_project_document_context_for_human_turn(
-            thread_id=thread.id,
-            human_message_id=human_message_id,
-            turn_id=source_turn_id,
-        )
+    (
+        project_documents_added,
+        project_documents_changed,
+    ) = await repository.get_human_turn_context_project_documents(
+        thread_id=thread.id,
+        human_message_id=human_message_id,
+        turn_id=source_turn_id,
     )
     resolved_current_pdf = await resolve_current_pdf_for_workspace(
         session=session,
@@ -234,21 +227,13 @@ async def resolve_replay_turn_context(
                 current_pdf=resolved_current_pdf.context,
                 baseline=baseline,
             ),
-            project_documents_added=project_documents_from_turn(
-                persisted_context_records,
-                human_message_id,
-                event="project_document_added",
-            ),
-            project_documents_changed=project_documents_from_turn(
-                persisted_context_records,
-                human_message_id,
-                event="project_document_changed",
-            ),
+            project_documents_added=project_documents_added,
+            project_documents_changed=project_documents_changed,
             mentioned_statements=mentioned_statements,
         )
     )
     prior_reading_position = (
-        await repository.get_latest_reading_position_context_before_human(
+        await repository.get_prior_human_turn_context_reading_position(
             thread_id=thread.id,
             human_message_id=human_message_id,
         )
@@ -275,10 +260,8 @@ async def resolve_regeneration_turn_context(
     thread: ChatThread,
     project_id: UUID,
     payload: ChatRegenerateCommand,
-    human_message,
     human_message_id: UUID,
     source_turn_id: UUID,
-    selections: Sequence[ChatSelectionSnapshot],
 ) -> ResolvedRegenerationTurnContext:
     """Reuse only persisted safe prompt facts for one admitted human turn."""
 
@@ -289,17 +272,19 @@ async def resolve_regeneration_turn_context(
         )
     baseline = PdfChatContextBaseline.from_metadata(metadata["context_baseline"])
 
-    current_pdf = (
-        await repository.get_latest_reading_position_context_through_human(
-            thread_id=thread.id,
-            human_message=human_message,
-        )
-        or baseline.initial_current_pdf
-    )
-    drafts = await repository.list_frozen_generated_context_for_human_turn(
+    (
+        frozen_model_context,
+        last_announced_reading_position,
+    ) = await repository.get_human_turn_context_for_regeneration(
         thread_id=thread.id,
         human_message_id=human_message_id,
         turn_id=source_turn_id,
+    )
+    current_pdf = last_announced_reading_position or baseline.initial_current_pdf
+    drafts = (
+        (FrozenTurnContextMessage(content=frozen_model_context),)
+        if frozen_model_context
+        else ()
     )
     return ResolvedRegenerationTurnContext(
         generated_context_drafts=drafts,

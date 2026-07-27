@@ -9,14 +9,14 @@ mutation authority; this repository does not claim a cross-process fence.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 import json
 from types import MappingProxyType
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 from uuid import UUID
 from uuid import uuid4
 
@@ -48,7 +48,6 @@ from app.chat.context.generated_types import (
     PersistableGeneratedContextMessageDraft,
 )
 from app.chat.context.generated_metadata import GeneratedContextMetadata
-from app.chat.context.generated_context_event_types import ContextEvent
 from app.chat.context.message_metadata_types import (
     CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
     ChatMessageMetadata,
@@ -58,6 +57,13 @@ from app.chat.context.selection_types import (
     chat_selection_snapshots_to_metadata,
 )
 from app.chat.context.turn_context_snapshot import TurnContextSnapshotV1
+from app.chat.context.turn_context_snapshot import (
+    TurnContextSnapshotDecodeError,
+    frozen_model_context_from_metadata,
+    project_documents_from_turn_context_metadata,
+    reading_position_from_metadata,
+    selections_from_turn_context_metadata,
+)
 from app.chat.context.generated_records import (
     GeneratedContextInvariantError,
     required_generated_context_record_from_message,
@@ -74,6 +80,7 @@ from app.chat.context.project_documents import (
     project_document_snapshot_ledger_to_metadata,
     update_project_document_snapshot_ledger,
 )
+from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.context.persisted_generated import (
     sort_persisted_chat_messages_with_generated_context,
 )
@@ -106,6 +113,7 @@ FORK_SOURCE_THREAD_ID_METADATA_KEY = "chat_fork_source_thread_id"
 
 
 type ChatMetadataJson = ChatMessageMetadata | GeneratedContextMetadata
+_TurnContextProjection = TypeVar("_TurnContextProjection")
 
 
 class ChatMessagesMissingError(RuntimeError):
@@ -326,9 +334,14 @@ class ChatRepository:
         """Clone persisted conversation state through one assistant message."""
 
         source_thread_id = source_thread.id
-        source_messages = await self.list_messages(
-            source_thread_id,
-            include_turn_context=True,
+        source_messages = list(
+            (
+                await self.session.scalars(
+                    _visible_messages_select(source_thread_id)
+                    .options(undefer(ChatMessage.turn_context_json))
+                    .order_by(ChatMessage.created_at.asc())
+                )
+            ).all()
         )
         visible_prefix: list[ChatMessage] = []
         for message in source_messages:
@@ -340,19 +353,7 @@ class ChatRepository:
         else:
             raise ValueError("Assistant fork target is not in the source thread.")
 
-        copied_human_ids = {
-            message.id
-            for message in visible_prefix
-            if message.role == ChatMessageRole.human
-        }
-        owned_context_rows = [
-            message
-            for message in source_messages
-            if message.role == ChatMessageRole.context
-            and message.context_human_message_id is not None
-            and message.context_human_message_id in copied_human_ids
-        ]
-        messages_to_copy = [*visible_prefix, *owned_context_rows]
+        messages_to_copy = visible_prefix
 
         fork_base_title, fork_index = await self._next_fork_identity(source_thread)
         fork_title = _fork_title(fork_base_title, fork_index)
@@ -366,7 +367,11 @@ class ChatRepository:
         )
         fork_document_snapshots = _project_document_snapshots_for_fork_prefix(
             baseline=baseline,
-            owned_context_rows=owned_context_rows,
+            human_messages=tuple(
+                message
+                for message in visible_prefix
+                if message.role == ChatMessageRole.human
+            ),
         )
         metadata = {
             "context_baseline": baseline.to_metadata(),
@@ -397,18 +402,7 @@ class ChatRepository:
             )
             for message in visible_prefix
         ]
-        context_clones = [
-            _forked_message(
-                message,
-                forked_thread_id=forked_thread_id,
-                message_id_map=message_id_map,
-            )
-            for message in owned_context_rows
-        ]
-
         self.session.add_all(visible_clones)
-        await self.session.flush()
-        self.session.add_all(context_clones)
         await self.session.flush()
 
         await self._copy_message_anchors(
@@ -926,6 +920,178 @@ class ChatRepository:
             )
         return [messages_by_id[message_id] for message_id in message_ids]
 
+    async def get_human_turn_context_selections(
+        self,
+        *,
+        thread_id: UUID,
+        human_message_id: UUID,
+        turn_id: UUID,
+    ) -> tuple[ChatSelectionSnapshot, ...]:
+        raw = await self._require_human_turn_context_json(
+            thread_id=thread_id,
+            human_message_id=human_message_id,
+            turn_id=turn_id,
+        )
+        return _project_turn_context_field(
+            human_message_id,
+            "selections",
+            lambda: selections_from_turn_context_metadata(raw),
+        )
+
+    async def get_human_turn_context_project_documents(
+        self,
+        *,
+        thread_id: UUID,
+        human_message_id: UUID,
+        turn_id: UUID,
+    ) -> tuple[
+        tuple[ProjectDocumentContextEvent, ...],
+        tuple[ProjectDocumentContextEvent, ...],
+    ]:
+        raw = await self._require_human_turn_context_json(
+            thread_id=thread_id,
+            human_message_id=human_message_id,
+            turn_id=turn_id,
+        )
+        added = _project_turn_context_field(
+            human_message_id,
+            "project_documents_added",
+            lambda: project_documents_from_turn_context_metadata(raw, changed=False),
+        )
+        changed = _project_turn_context_field(
+            human_message_id,
+            "project_documents_changed",
+            lambda: project_documents_from_turn_context_metadata(raw, changed=True),
+        )
+        return added, changed
+
+    async def get_human_turn_context_for_regeneration(
+        self,
+        *,
+        thread_id: UUID,
+        human_message_id: UUID,
+        turn_id: UUID,
+    ) -> tuple[str, CurrentPdfContext | None]:
+        raw = await self._require_human_turn_context_json(
+            thread_id=thread_id,
+            human_message_id=human_message_id,
+            turn_id=turn_id,
+        )
+        frozen = _project_turn_context_field(
+            human_message_id,
+            "frozen_model_context",
+            lambda: frozen_model_context_from_metadata(raw),
+        )
+        reading = _project_turn_context_field(
+            human_message_id,
+            "last_announced_reading_position",
+            lambda: reading_position_from_metadata(
+                raw, "last_announced_reading_position"
+            ),
+        )
+        return frozen, reading
+
+    async def get_latest_human_turn_context_reading_position(
+        self,
+        thread_id: UUID,
+    ) -> CurrentPdfContext | None:
+        row = (
+            await self.session.execute(
+                _human_messages_select(thread_id)
+                .with_only_columns(
+                    ChatMessage.id,
+                    ChatMessage.turn_context_json,
+                )
+                .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+                .limit(1)
+            )
+        ).one_or_none()
+        if row is None:
+            return None
+        return _project_turn_context_field(
+            row.id,
+            "last_announced_reading_position",
+            lambda: reading_position_from_metadata(
+                row.turn_context_json,
+                "last_announced_reading_position",
+            ),
+        )
+
+    async def get_prior_human_turn_context_reading_position(
+        self,
+        *,
+        thread_id: UUID,
+        human_message_id: UUID,
+    ) -> CurrentPdfContext | None:
+        target_created_at = await self.session.scalar(
+            select(ChatMessage.created_at).where(
+                ChatMessage.thread_id == thread_id,
+                ChatMessage.id == human_message_id,
+                ChatMessage.role == ChatMessageRole.human,
+            )
+        )
+        if target_created_at is None:
+            raise ChatMessagesMissingError(
+                thread_id=thread_id,
+                missing_message_ids=(human_message_id,),
+            )
+        row = (
+            await self.session.execute(
+                _human_messages_select(thread_id)
+                .with_only_columns(
+                    ChatMessage.id,
+                    ChatMessage.turn_context_json,
+                )
+                .where(
+                    or_(
+                        ChatMessage.created_at < target_created_at,
+                        (ChatMessage.created_at == target_created_at)
+                        & (ChatMessage.id < human_message_id),
+                    )
+                )
+                .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+                .limit(1)
+            )
+        ).one_or_none()
+        if row is None:
+            return None
+        return _project_turn_context_field(
+            row.id,
+            "last_announced_reading_position",
+            lambda: reading_position_from_metadata(
+                row.turn_context_json,
+                "last_announced_reading_position",
+            ),
+        )
+
+    async def _require_human_turn_context_json(
+        self,
+        *,
+        thread_id: UUID,
+        human_message_id: UUID,
+        turn_id: UUID,
+    ) -> object:
+        row = (
+            await self.session.execute(
+                select(ChatMessage.turn_context_json).where(
+                    ChatMessage.thread_id == thread_id,
+                    ChatMessage.id == human_message_id,
+                    ChatMessage.role == ChatMessageRole.human,
+                    ChatMessage.turn_id == turn_id,
+                )
+            )
+        ).one_or_none()
+        if row is None:
+            raise ChatMessagesMissingError(
+                thread_id=thread_id,
+                missing_message_ids=(human_message_id,),
+            )
+        if row.turn_context_json is None:
+            raise TurnContextSnapshotDecodeError(
+                f"Human message {human_message_id} has no turn context snapshot."
+            )
+        return row.turn_context_json
+
     async def list_project_document_context_for_human_turn(
         self,
         *,
@@ -1346,6 +1512,20 @@ def _visible_messages_select(thread_id: UUID):
     )
 
 
+def _project_turn_context_field(
+    human_message_id: UUID,
+    field: str,
+    projection: Callable[[], _TurnContextProjection],
+) -> _TurnContextProjection:
+    try:
+        return projection()
+    except TurnContextSnapshotDecodeError as exc:
+        raise TurnContextSnapshotDecodeError(
+            f"Human message {human_message_id} has invalid turn context field "
+            f"{field!r}: {exc}"
+        ) from exc
+
+
 def _fork_title(base_title: str, fork_index: int) -> str:
     suffix = f" ({fork_index})"
     return f"{base_title[: 255 - len(suffix)].rstrip()}{suffix}"
@@ -1413,27 +1593,30 @@ def _forked_message_metadata(
 def _project_document_snapshots_for_fork_prefix(
     *,
     baseline: PdfChatContextBaseline,
-    owned_context_rows: Sequence[ChatMessage],
+    human_messages: Sequence[ChatMessage],
 ) -> tuple[ProjectDocumentSnapshot, ...]:
-    """Rebuild the fork ledger from its baseline and copied event prefix."""
+    """Rebuild the fork ledger from human-owned snapshot facts."""
 
     snapshots_by_id = {
         snapshot.id: snapshot for snapshot in baseline.project_document_snapshots
     }
     ordered_ids = list(snapshots_by_id)
-    for message in owned_context_rows:
-        event = message.context_event
-        if event not in {"project_document_added", "project_document_changed"}:
-            continue
-        snapshot = hydrate_generated_context_snapshot(
-            cast(ContextEvent, event),
-            message.metadata_json,
+    for message in human_messages:
+        added = _project_turn_context_field(
+            message.id,
+            "project_documents_added",
+            lambda: project_documents_from_turn_context_metadata(
+                message.turn_context_json, changed=False
+            ),
         )
-        if not isinstance(snapshot, ProjectDocumentsContextSnapshot):
-            raise GeneratedContextInvariantError(
-                "Fork project-document context hydrated a different variant."
-            )
-        for project_document_event in snapshot.project_document_events:
+        changed = _project_turn_context_field(
+            message.id,
+            "project_documents_changed",
+            lambda: project_documents_from_turn_context_metadata(
+                message.turn_context_json, changed=True
+            ),
+        )
+        for project_document_event in (*added, *changed):
             document = project_document_event.snapshot
             if document.id not in snapshots_by_id:
                 ordered_ids.append(document.id)

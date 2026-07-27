@@ -31,7 +31,6 @@ from app.chat.runs.message_metadata import (
     log_selection_debug_metrics as _log_selection_debug_metrics,
     message_metadata_from_selections as _message_metadata_from_selections,
     resolve_edit_selections as _resolve_edit_selections,
-    stored_message_selections as _stored_message_selections,
 )
 from app.chat.runs.commands import (
     ChatEditCommand,
@@ -362,7 +361,6 @@ class ChatRunService:
         """Prepare one already-resolved canonical regeneration target."""
 
         human_message = eligibility.human_message
-        selections = _stored_message_selections(human_message)
         canonical_base = await self._regeneration_base(
             thread_id=thread_id,
             eligibility=eligibility,
@@ -372,10 +370,8 @@ class ChatRunService:
             thread=thread,
             project_id=thread.project_id,
             payload=payload,
-            human_message=human_message,
             human_message_id=eligibility.target.human_message_id,
             source_turn_id=eligibility.turn_id,
-            selections=selections,
         )
         return PreparedChatRun(
             thread_id=thread_id,
@@ -438,9 +434,21 @@ class ChatRunService:
                 payload.selection_intent,
                 document_loader=document_loader,
             )
+            turn_id = human_message.turn_id
+            if turn_id is None:
+                raise ChatTurnReplayUnavailableError()
+            stored_selections = (
+                await self.repository.get_human_turn_context_selections(
+                    thread_id=thread_id,
+                    human_message_id=human_message_id,
+                    turn_id=turn_id,
+                )
+                if isinstance(selection_intent, OmittedEditSelections)
+                else ()
+            )
             resolved_selections = _resolve_edit_selections(
                 selection_intent=selection_intent,
-                human_message=human_message,
+                stored_selections=stored_selections,
             )
             if (
                 isinstance(payload.selection_intent, ExplicitEditSelections)

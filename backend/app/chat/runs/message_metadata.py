@@ -88,22 +88,12 @@ def log_selection_debug_metrics(
 def resolve_edit_selections(
     *,
     selection_intent: EditSelectionIntent[ChatSelectionSnapshot],
-    human_message: ChatMessage,
+    stored_selections: Sequence[ChatSelectionSnapshot],
 ) -> ResolvedEditSelections:
-    """Hydrate or admit selections once without serializing the replacement."""
+    """Preserve omitted snapshot selections or admit an explicit replacement."""
 
-    stored_metadata = _stored_message_metadata(human_message)
     if isinstance(selection_intent, OmittedEditSelections):
-        selections = (
-            tuple(
-                _required_stored_selections(
-                    stored_metadata.get("selections"),
-                    message_id=human_message.id,
-                )
-            )
-            if stored_metadata is not None and "selections" in stored_metadata
-            else ()
-        )
+        selections = tuple(stored_selections)
     else:
         selections = selection_intent.selections
     return ResolvedEditSelections(

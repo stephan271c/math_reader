@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 import app.chat.runs.turn_context as turn_context_module
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.enums import ChatMessageRole
+from app.chat.models import ChatMessage
 from app.chat.exceptions import (
     ChatCheckpointUnavailableError,
     InvalidChatRegenerationError,
@@ -351,6 +352,11 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
             thread_id,
             admitted.prepared.human_message_id,
         )
+        admitted_turn_context = await session.scalar(
+            select(ChatMessage.turn_context_json).where(
+                ChatMessage.id == admitted.prepared.human_message_id
+            )
+        )
         admitted_thread = await repository.get_thread_basic(thread_id)
         assert admitted_thread is not None
         assert isinstance(admitted_thread.metadata_json, dict)
@@ -372,6 +378,10 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
         )
 
     assert admitted_human is not None
+    assert isinstance(admitted_turn_context, dict)
+    assert admitted_turn_context["frozen_model_context"] == "\n\n".join(
+        draft.content for draft in frozen_drafts
+    )
     admitted_metadata = deepcopy(admitted_human.metadata_json)
     admitted_anchor_facts = [
         (
@@ -426,6 +436,22 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
             page_by_document_id={later_document_id: 7},
         )
         await session.commit()
+
+    async def fail_legacy_sidecar_query(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("regeneration must not read legacy context sidecars")
+
+    for method_name in (
+        "list_project_document_context_for_human_turn",
+        "list_frozen_generated_context_for_human_turn",
+        "get_latest_reading_position_context_through_human",
+        "get_latest_reading_position_context_before_human",
+        "get_latest_reading_position_context",
+    ):
+        monkeypatch.setattr(
+            ChatRepository,
+            method_name,
+            fail_legacy_sidecar_query,
+        )
 
     async with session_factory() as session:
         regenerated = await ChatRunService(

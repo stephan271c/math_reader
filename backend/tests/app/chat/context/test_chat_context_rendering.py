@@ -126,23 +126,24 @@ def _statement_names_filling_body(*, overflow: int = 0) -> list[str]:
     return [str(index) + "s" * (length - 1) for index, length in enumerate(lengths)]
 
 
+def _turn_context_snapshot(frozen_model_context: str) -> dict[str, object]:
+    return {
+        "version": 1,
+        "frozen_model_context": frozen_model_context,
+        "selections": [],
+        "project_documents_added": [],
+        "project_documents_changed": [],
+        "mentioned_statements": None,
+        "emitted_reading_position": None,
+        "last_announced_reading_position": None,
+    }
+
+
 def test_pdf_chat_prompt_excludes_turn_context() -> None:
     prompt = build_pdf_chat_system_prompt(
         _prepared_pdf_chat_context(
             project_id=UUID("9db6430f-139d-4c7d-a5ea-1659c16fe3d4"),
             current_pdf=CurrentPdfContext(name="Active Paper.pdf"),
-            selections=[
-                _selection_snapshot(
-                    document_id="e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
-                    pages=[
-                        {
-                            "page_index": 0,
-                            "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
-                        }
-                    ],
-                    text="Selected theorem text",
-                )
-            ],
         )
     )
 
@@ -1069,6 +1070,7 @@ def test_metadata_only_context_does_not_reconstruct_before_human_message() -> No
         thread_id=thread_id,
         role=ChatMessageRole.human,
         content="Typed text",
+        turn_context_json=_turn_context_snapshot(""),
     )
     ai_message = ChatMessage(
         id=uuid4(),
@@ -1081,11 +1083,7 @@ def test_metadata_only_context_does_not_reconstruct_before_human_message() -> No
         [human_message, ai_message, context_message]
     )
 
-    assert [type(message) for message in messages] == [
-        HumanMessage,
-        AIMessage,
-        SystemMessage,
-    ]
+    assert [type(message) for message in messages] == [HumanMessage, AIMessage]
     assert messages[0].content == "Typed text"
 
 
@@ -1120,6 +1118,9 @@ def test_projected_generated_context_reconstructs_before_human_message() -> None
         thread_id=thread_id,
         role=ChatMessageRole.human,
         content="Typed text",
+        turn_context_json=_turn_context_snapshot(
+            "<active_selections>\nText\n</active_selections>"
+        ),
     )
 
     messages = persisted_chat_messages_to_langchain_messages(
@@ -1168,6 +1169,7 @@ def test_mentioned_statement_replay_preserves_exact_historical_content() -> None
         thread_id=thread_id,
         role=ChatMessageRole.human,
         content="Typed text",
+        turn_context_json=_turn_context_snapshot(stored_content),
     )
 
     messages = persisted_chat_messages_to_langchain_messages(
@@ -1226,6 +1228,17 @@ def test_projected_generated_context_reconstructs_as_one_system_message() -> Non
         thread_id=thread_id,
         role=ChatMessageRole.human,
         content="Typed text",
+        turn_context_json=_turn_context_snapshot(
+            "\n\n".join(
+                [
+                    "<project_document_added>added</project_document_added>",
+                    "<project_document_changed>changed</project_document_changed>",
+                    "<reading_position>Page 2</reading_position>",
+                    "<mentioned_statements>mentioned</mentioned_statements>",
+                    "<active_selections>Text</active_selections>",
+                ]
+            )
+        ),
     )
 
     messages = persisted_chat_messages_to_langchain_messages(
@@ -1233,6 +1246,13 @@ def test_projected_generated_context_reconstructs_as_one_system_message() -> Non
     )
 
     assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
-    assert "<reading_position>" in messages[0].content
-    assert "<active_selections>" in messages[0].content
+    assert messages[0].content == "\n\n".join(
+        [
+            "<project_document_added>added</project_document_added>",
+            "<project_document_changed>changed</project_document_changed>",
+            "<reading_position>Page 2</reading_position>",
+            "<mentioned_statements>mentioned</mentioned_statements>",
+            "<active_selections>Text</active_selections>",
+        ]
+    )
     assert messages[1].content == "Typed text"

@@ -33,6 +33,7 @@ from app.chat.context.selection_types import (
     MAX_SELECTION_TEXT_CHARS,
     ChatSelectionSnapshot,
 )
+from app.chat.context.turn_context_snapshot import TurnContextSnapshotDecodeError
 from app.chat.runs.service import CanonicalRunBase, ChatRunService
 from app.chat.runs.commands import ExplicitEditSelections, OmittedEditSelections
 from app.chat.runs.replacement import apply_replacement_plan
@@ -165,12 +166,6 @@ def test_edit_selection_intent_resolves_once_without_serializing(
     }
     selection = admitted_chat_selection(selection_metadata)
     explicit_selection = admitted_chat_selection(explicit_selection_metadata)
-    human_message = ChatMessage(
-        thread_id=uuid4(),
-        role=ChatMessageRole.human,
-        content="old question",
-        metadata_json={"selections": [selection.to_metadata()], "other": "metadata"},
-    )
     hydration_payloads: list[object] = []
     serialized_collections: list[object] = []
     hydrate = message_metadata_module.hydrate_chat_selection_snapshots
@@ -199,15 +194,15 @@ def test_edit_selection_intent_resolves_once_without_serializing(
 
     omitted = resolve_edit_selections(
         selection_intent=OmittedEditSelections(),
-        human_message=human_message,
+        stored_selections=(selection,),
     )
     explicit_empty = resolve_edit_selections(
         selection_intent=ExplicitEditSelections([]),
-        human_message=human_message,
+        stored_selections=(selection,),
     )
     explicit = resolve_edit_selections(
         selection_intent=ExplicitEditSelections([explicit_selection]),
-        human_message=human_message,
+        stored_selections=(selection,),
     )
 
     assert omitted.selections == (selection,)
@@ -216,7 +211,7 @@ def test_edit_selection_intent_resolves_once_without_serializing(
     assert explicit_empty.selection_was_explicit is True
     assert explicit.selections == (explicit_selection,)
     assert explicit.selection_was_explicit is True
-    assert hydration_payloads == [[selection.to_metadata()]]
+    assert hydration_payloads == []
     assert serialized_collections == []
 
 
@@ -247,26 +242,12 @@ def test_selection_metadata_helpers_reject_present_non_object_with_identity() ->
     )
     message.metadata_json = cast(Any, ["not", "an", "object"])
 
-    operations = (
-        lambda: stored_message_selections(message),
-        lambda: resolve_edit_selections(
-            selection_intent=OmittedEditSelections(),
-            human_message=message,
-        ),
-        lambda: resolve_edit_selections(
-            selection_intent=ExplicitEditSelections([]),
-            human_message=message,
-        ),
-        lambda: resolve_edit_selections(
-            selection_intent=ExplicitEditSelections([selection]),
-            human_message=message,
-        ),
-    )
-
-    for operation in operations:
-        with pytest.raises(ChatSelectionsMetadataInvalidError) as exc_info:
-            operation()
-        assert str(message.id) in str(exc_info.value)
+    with pytest.raises(ChatSelectionsMetadataInvalidError) as exc_info:
+        stored_message_selections(message)
+    assert str(message.id) in str(exc_info.value)
+    assert resolve_edit_selections(
+        selection_intent=OmittedEditSelections(), stored_selections=(selection,)
+    ).selections == (selection,)
 
 
 @pytest.mark.parametrize(
@@ -757,9 +738,7 @@ async def test_prepare_edit_admits_each_explicit_selection_intent_once(
         if intent_kind == "omitted"
         else [() if intent_kind == "explicit-empty" else ordered_requests]
     )
-    assert hydration_payloads == (
-        [[_selection(document_id)]] if intent_kind == "omitted" else []
-    )
+    assert hydration_payloads == []
     assert catalog_calls == [project_id]
     assert membership_calls == []
     assert initial_thread_loads == [thread_id]
@@ -1258,7 +1237,7 @@ async def test_prepare_edit_omitted_selections_rejects_malformed_stored_collecti
     )
 
     async with session_factory() as session:
-        with pytest.raises(ChatSelectionsMetadataInvalidError):
+        with pytest.raises(TurnContextSnapshotDecodeError, match="selections"):
             await ChatRunService(
                 session,
                 checkpoint_history_dependency(
@@ -1280,7 +1259,7 @@ async def test_prepare_edit_omitted_selections_rejects_malformed_stored_collecti
 
 
 @pytest.mark.parametrize("explicit_empty", [False, True], ids=["omitted", "explicit"])
-async def test_prepare_edit_rejects_present_non_object_message_metadata(
+async def test_prepare_edit_ignores_non_object_public_metadata(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
     explicit_empty: bool,
@@ -1308,19 +1287,15 @@ async def test_prepare_edit_rejects_present_non_object_message_metadata(
         else chat_edit_command(message="new question")
     )
     async with session_factory() as session:
-        with pytest.raises(ChatSelectionsMetadataInvalidError) as exc_info:
-            await ChatRunService(
-                session,
-                checkpoint_history_dependency(
-                    checkpoint_history=_FakeCheckpointHistory()
-                ),
-            ).prepare_edit_for_streaming(
-                thread_id=thread_id,
-                human_message_id=human_id,
-                payload=payload,
-            )
-
-    assert str(human_id) in str(exc_info.value)
+        prepared = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+        ).prepare_edit_for_streaming(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            payload=payload,
+        )
+    assert prepared.human_message_id == human_id
 
 
 async def test_prepare_edit_omitted_selections_rejects_empty_rects(
@@ -1343,7 +1318,7 @@ async def test_prepare_edit_omitted_selections_rejects_empty_rects(
     )
 
     async with session_factory() as session:
-        with pytest.raises(ChatSelectionsMetadataInvalidError):
+        with pytest.raises(TurnContextSnapshotDecodeError, match="selections"):
             await ChatRunService(
                 session,
                 checkpoint_history_dependency(

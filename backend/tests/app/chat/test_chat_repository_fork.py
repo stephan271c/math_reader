@@ -8,15 +8,19 @@ from uuid import UUID, uuid4
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.chat.context.current_pdf import CurrentPdfContext, CurrentPdfPage
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.context.generated_snapshots import (
+    ActiveSelectionsContextSnapshot,
     MentionedStatementsContextSnapshot,
     ProjectDocumentsContextSnapshot,
-    hydrate_generated_context_snapshot,
 )
+from app.chat.context.turn_context_snapshot import snapshot_from_generated_context
+from app.chat.context.turn_context_snapshot import TurnContextSnapshotV1
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
+from app.chat.runs.current_pdf import should_add_new_reading_position
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
@@ -131,6 +135,21 @@ def _selection(text_value: str) -> dict[str, object]:
     }
 
 
+def _turn_context_for_drafts(
+    *drafts,
+    prior_last_announced_reading_position: CurrentPdfContext | None = None,
+):
+    selections = ()
+    for draft in drafts:
+        if isinstance(draft.snapshot, ActiveSelectionsContextSnapshot):
+            selections = draft.snapshot.selections
+    return snapshot_from_generated_context(
+        selections=selections,
+        generated_context_drafts=drafts,
+        prior_last_announced_reading_position=prior_last_announced_reading_position,
+    )
+
+
 def _message_fact(message: ChatMessage) -> _MessageFact:
     return _MessageFact(
         id=UUID(str(message.id)),
@@ -236,24 +255,37 @@ async def _create_source_graph(
         assert source_thread is not None
         source_thread.metadata_json = deepcopy(_SOURCE_THREAD_METADATA)
 
+        prefix_draft = generated_context_draft(
+            event="active_selections",
+            content="<active_selections>prefix context</active_selections>",
+            metadata_json={"selections": [_selection("prefix context")]},
+        )
+        prefix_reading_position = CurrentPdfContext(
+            name="Scoped document",
+            document_id=str(document_id),
+            page=CurrentPdfPage(page_index=4, markdown_window=None),
+        )
         await repository.create_message(
             thread_id=thread_id,
             role=ChatMessageRole.human,
             content="First question",
             message_id=first_human_id,
+            turn_context=_turn_context_for_drafts(
+                prefix_draft,
+                prior_last_announced_reading_position=prefix_reading_position,
+            ),
             turn_id=first_turn_id,
         )
         await repository.replace_context_messages_for_human(
             thread_id=thread_id,
             human_message_id=first_human_id,
             turn_id=first_turn_id,
-            generated_context_drafts=[
-                generated_context_draft(
-                    event="active_selections",
-                    content="<active_selections>prefix context</active_selections>",
-                    metadata_json={"selections": [_selection("prefix context")]},
-                )
-            ],
+            generated_context_drafts=[prefix_draft],
+        )
+        later_draft = generated_context_draft(
+            event="active_selections",
+            content="<active_selections>later context</active_selections>",
+            metadata_json={"selections": [_selection("later context")]},
         )
         await repository.create_message(
             thread_id=thread_id,
@@ -274,19 +306,14 @@ async def _create_source_graph(
             role=ChatMessageRole.human,
             content="Second question",
             message_id=second_human_id,
+            turn_context=_turn_context_for_drafts(later_draft),
             turn_id=second_turn_id,
         )
         await repository.replace_context_messages_for_human(
             thread_id=thread_id,
             human_message_id=second_human_id,
             turn_id=second_turn_id,
-            generated_context_drafts=[
-                generated_context_draft(
-                    event="active_selections",
-                    content="<active_selections>later context</active_selections>",
-                    metadata_json={"selections": [_selection("later context")]},
-                )
-            ],
+            generated_context_drafts=[later_draft],
         )
         await repository.create_message(
             thread_id=thread_id,
@@ -389,7 +416,6 @@ async def test_fork_clones_dependency_safe_prefix_and_rebinds_ownership(
             "snapshots": deepcopy(_SOURCE_CONTEXT_BASELINE["projectDocumentSnapshots"]),
         }
         assert set(clone.message_id_map) == {
-            graph.prefix_context_id,
             graph.first_human_id,
             graph.fork_target_id,
         }
@@ -401,17 +427,6 @@ async def test_fork_clones_dependency_safe_prefix_and_rebinds_ownership(
 
         fork_rows = await repository.list_messages(fork_thread_id)
         assert tuple(_message_fact(message) for message in fork_rows) == (
-            _MessageFact(
-                id=clone.message_id_map[graph.prefix_context_id],
-                thread_id=fork_thread_id,
-                role=ChatMessageRole.context,
-                content="<active_selections>prefix context</active_selections>",
-                metadata_json={"selections": [_selection("prefix context")]},
-                turn_id=graph.first_turn_id,
-                is_generated_context=True,
-                context_event="active_selections",
-                context_human_message_id=clone.message_id_map[graph.first_human_id],
-            ),
             _MessageFact(
                 id=clone.message_id_map[graph.first_human_id],
                 thread_id=fork_thread_id,
@@ -460,6 +475,22 @@ async def test_fork_clones_dependency_safe_prefix_and_rebinds_ownership(
         assert copied_anchor.source_offsets_json == {"start": 0, "end": 6}
         assert copied_anchor.sentence_indices_json == [0]
 
+        copied_reading_position = (
+            await repository.get_latest_human_turn_context_reading_position(
+                fork_thread_id
+            )
+        )
+        assert copied_reading_position == CurrentPdfContext(
+            name="Scoped document",
+            document_id=str(graph.document_id),
+            page=CurrentPdfPage(page_index=4, markdown_window=None),
+        )
+        assert not should_add_new_reading_position(
+            current_pdf=copied_reading_position,
+            baseline=PdfChatContextBaseline.from_metadata(copied_baseline_metadata),
+            latest_reading_position=copied_reading_position,
+        )
+
         await session.rollback()
 
     async with session_factory() as fresh_session:
@@ -493,6 +524,11 @@ async def test_fork_preserves_project_document_snapshot_status_and_content(
             }
         ]
     }
+    draft = generated_context_draft(
+        event="project_document_changed",
+        content=stored_content,
+        metadata_json=metadata,
+    )
 
     async with session_factory() as session:
         repository = ChatRepository(session)
@@ -501,19 +537,14 @@ async def test_fork_preserves_project_document_snapshot_status_and_content(
             role=ChatMessageRole.human,
             content="Question",
             message_id=human_id,
+            turn_context=_turn_context_for_drafts(draft),
             turn_id=turn_id,
         )
         await repository.replace_context_messages_for_human(
             thread_id=thread_id,
             human_message_id=human_id,
             turn_id=turn_id,
-            generated_context_drafts=(
-                generated_context_draft(
-                    event="project_document_changed",
-                    content=stored_content,
-                    metadata_json=metadata,
-                ),
-            ),
+            generated_context_drafts=(draft,),
         )
         assistant = await repository.create_message(
             thread_id=thread_id,
@@ -533,25 +564,27 @@ async def test_fork_preserves_project_document_snapshot_status_and_content(
             page_by_document_id={},
         )
         forked_human_id = clone.message_id_map[human_id]
-        records = await repository.list_project_document_context_for_human_turn(
+        added, changed = await repository.get_human_turn_context_project_documents(
             thread_id=clone.thread.id,
             human_message_id=forked_human_id,
             turn_id=turn_id,
         )
-        forked_rows = await repository.list_messages(clone.thread.id)
+        frozen, _reading = await repository.get_human_turn_context_for_regeneration(
+            thread_id=clone.thread.id,
+            human_message_id=forked_human_id,
+            turn_id=turn_id,
+        )
 
-    [record] = records
-    assert isinstance(record.snapshot, ProjectDocumentsContextSnapshot)
-    [event] = record.snapshot.project_document_events
+    assert added == ()
+    [event] = changed
     assert event.snapshot.title == "Historical fork title.pdf"
     assert event.model_status == "fully_indexed"
-    assert 'title="Historical fork title.pdf"' in record.snapshot.render()
-    assert 'status="fully_indexed"' in record.snapshot.render()
-    assert [
-        message.content
-        for message in forked_rows
-        if message.context_event == "project_document_changed"
-    ] == [stored_content]
+    snapshot = ProjectDocumentsContextSnapshot(
+        event="project_document_changed", project_document_events=changed
+    )
+    assert 'title="Historical fork title.pdf"' in snapshot.render()
+    assert 'status="fully_indexed"' in snapshot.render()
+    assert frozen == stored_content
 
 
 async def test_fork_preserves_mentioned_statement_snapshot_and_content(
@@ -579,6 +612,11 @@ async def test_fork_preserves_mentioned_statement_snapshot_and_content(
             }
         ],
     }
+    draft = generated_context_draft(
+        event="mentioned_statements",
+        content=stored_content,
+        metadata_json=metadata,
+    )
 
     async with session_factory() as session:
         repository = ChatRepository(session)
@@ -587,19 +625,14 @@ async def test_fork_preserves_mentioned_statement_snapshot_and_content(
             role=ChatMessageRole.human,
             content="Question",
             message_id=human_id,
+            turn_context=_turn_context_for_drafts(draft),
             turn_id=turn_id,
         )
         await repository.replace_context_messages_for_human(
             thread_id=thread_id,
             human_message_id=human_id,
             turn_id=turn_id,
-            generated_context_drafts=(
-                generated_context_draft(
-                    event="mentioned_statements",
-                    content=stored_content,
-                    metadata_json=metadata,
-                ),
-            ),
+            generated_context_drafts=(draft,),
         )
         assistant = await repository.create_message(
             thread_id=thread_id,
@@ -618,19 +651,15 @@ async def test_fork_preserves_mentioned_statement_snapshot_and_content(
             active_document_id=document_id,
             page_by_document_id={},
         )
-        forked_rows = await repository.list_messages(clone.thread.id)
+        copied_turn_context = await session.scalar(
+            select(ChatMessage.turn_context_json).where(
+                ChatMessage.id == clone.message_id_map[human_id]
+            )
+        )
 
-    copied_context = next(
-        message
-        for message in forked_rows
-        if message.context_event == "mentioned_statements"
-    )
-    snapshot = hydrate_generated_context_snapshot(
-        "mentioned_statements",
-        copied_context.metadata_json,
-    )
+    aggregate = TurnContextSnapshotV1.from_metadata(copied_turn_context)
+    snapshot = aggregate.mentioned_statements
     assert isinstance(snapshot, MentionedStatementsContextSnapshot)
-    assert copied_context.context_human_message_id == clone.message_id_map[human_id]
     assert snapshot.document_id == str(document_id)
     assert snapshot.document_title == "Historical fork title.pdf"
     [statement] = snapshot.mentioned_statements
@@ -639,7 +668,7 @@ async def test_fork_preserves_mentioned_statement_snapshot_and_content(
     assert statement.used_by_names == ("Corollary 8",)
     assert 'document_title="Historical fork title.pdf"' in snapshot.render()
     assert "- Historical Theorem 7" in snapshot.render()
-    assert copied_context.content == stored_content
+    assert aggregate.frozen_model_context == stored_content
 
 
 async def test_fork_commit_leaves_durable_source_graph_unchanged(
@@ -735,6 +764,9 @@ async def test_fork_copies_every_submitted_selection_index_and_payload(
             content=source_human.content,
             metadata_json={"selections": selections},
         )
+        source_human.turn_context_json = dict(
+            _turn_context_for_drafts(plural_context).to_metadata()
+        )
         await repository.replace_context_messages_for_human(
             thread_id=graph.thread_id,
             human_message_id=graph.first_human_id,
@@ -788,13 +820,16 @@ async def test_fork_copies_every_submitted_selection_index_and_payload(
             for message in copied_messages
             if message.role is ChatMessageRole.human
         )
-        assert len(copied_context) == 1
-        assert copied_context[0].context_event == "active_selections"
-        assert copied_context[0].content == plural_context.content
-        assert copied_context[0].metadata_json == {"selections": selections}
-        assert copied_context[0].context_human_message_id == copied_human.id
+        assert copied_context == []
         assert copied_human.metadata_json == {"selections": selections}
-        assert copied_context[0].content == plural_context.content
+        copied_turn_context = await session.scalar(
+            select(ChatMessage.turn_context_json).where(
+                ChatMessage.id == copied_human.id
+            )
+        )
+        assert isinstance(copied_turn_context, dict)
+        assert copied_turn_context["frozen_model_context"] == plural_context.content
+        assert copied_turn_context["selections"] == selections
 
         copied_submitted = sorted(
             (

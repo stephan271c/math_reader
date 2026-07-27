@@ -399,3 +399,33 @@ def test_mapping_availability_changes_position_but_confidence_alone_does_not() -
         baseline=_baseline(unmapped),
         latest_reading_position=high,
     )
+
+
+def test_sparse_reading_position_sequence_uses_last_announced_position() -> None:
+    document_id = str(uuid4())
+    page_a = CurrentPdfContext(
+        name="Paper.pdf",
+        document_id=document_id,
+        page=CurrentPdfPage(page_index=0, markdown_window=None),
+    )
+    page_b = CurrentPdfContext(
+        name="Paper.pdf",
+        document_id=document_id,
+        page=CurrentPdfPage(page_index=1, markdown_window=None),
+    )
+    baseline = _baseline(page_a)
+    last_announced: CurrentPdfContext | None = None
+    emitted: list[bool] = []
+
+    for current_pdf in (page_a, page_b, page_a, page_b):
+        should_emit = should_add_new_reading_position(
+            current_pdf=current_pdf,
+            baseline=baseline,
+            latest_reading_position=last_announced,
+        )
+        emitted.append(should_emit)
+        if should_emit:
+            last_announced = current_pdf
+
+    assert emitted == [False, True, False, False]
+    assert last_announced == page_b

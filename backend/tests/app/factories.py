@@ -645,6 +645,24 @@ class AppTestFactory:
                         role=role,
                         content=content,
                         metadata_json=(metadata_by_index or {}).get(index),
+                        turn_context_json=(
+                            {
+                                "version": 1,
+                                "frozen_model_context": "",
+                                "selections": (
+                                    ((metadata_by_index or {}).get(index) or {}).get(
+                                        "selections", []
+                                    )
+                                ),
+                                "project_documents_added": [],
+                                "project_documents_changed": [],
+                                "mentioned_statements": None,
+                                "emitted_reading_position": None,
+                                "last_announced_reading_position": None,
+                            }
+                            if role == ChatMessageRole.human
+                            else None
+                        ),
                         turn_id=turn_id,
                         created_at=base_time + timedelta(seconds=index),
                         updated_at=base_time + timedelta(seconds=index),

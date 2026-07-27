@@ -54,6 +54,13 @@ class TurnContextSnapshotDecodeError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class FrozenTurnContextMessage:
+    """One exact aggregate prompt block projected for model replay."""
+
+    content: str
+
+
+@dataclass(frozen=True, slots=True)
 class TurnContextSnapshotV1:
     """All model-context facts captured for one human turn."""
 

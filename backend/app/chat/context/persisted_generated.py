@@ -17,6 +17,10 @@ from app.chat.enums import ChatMessageRole
 from app.chat.context.events.registry import context_event_order, is_context_event
 from app.chat.context.generated_context_event_types import ContextEvent
 from app.chat.context.generated_records import GeneratedContextInvariantError
+from app.chat.context.turn_context_snapshot import (
+    TurnContextSnapshotDecodeError,
+    frozen_model_context_from_metadata,
+)
 
 if TYPE_CHECKING:
     from app.chat.models import ChatMessage
@@ -112,34 +116,24 @@ def _project_generated_context_message(
 def persisted_chat_messages_to_langchain_messages(
     messages: Sequence["ChatMessage"],
 ) -> list[BaseMessage]:
-    """Convert DB rows into LangChain messages, coalescing same-turn context."""
+    """Convert visible rows using each human-owned exact frozen context block."""
+
     converted: list[BaseMessage] = []
-    generated_context_buffer: list[ChatMessage] = []
-    for entry in _sorted_persisted_chat_message_entries(messages):
-        if isinstance(entry, _GeneratedContextMessage):
-            generated_context_buffer.append(entry.message)
-            continue
-        message = entry
-        _append_generated_context_message(converted, generated_context_buffer)
-        generated_context_buffer = []
+    for message in messages:
         if message.role == ChatMessageRole.context:
-            converted.append(SystemMessage(content=message.content, id=str(message.id)))
-        elif message.role == ChatMessageRole.human:
+            continue
+        if message.role == ChatMessageRole.human:
+            try:
+                frozen_context = frozen_model_context_from_metadata(
+                    message.turn_context_json
+                )
+            except TurnContextSnapshotDecodeError as exc:
+                raise TurnContextSnapshotDecodeError(
+                    f"Human message {message.id} has invalid frozen model context: {exc}"
+                ) from exc
+            if frozen_context:
+                converted.append(SystemMessage(content=frozen_context))
             converted.append(HumanMessage(content=message.content, id=str(message.id)))
         elif message.role == ChatMessageRole.ai:
             converted.append(AIMessage(content=message.content, id=str(message.id)))
-    _append_generated_context_message(converted, generated_context_buffer)
     return converted
-
-
-def _append_generated_context_message(
-    converted: list[BaseMessage],
-    context_messages: Sequence["ChatMessage"],
-) -> None:
-    if not context_messages:
-        return
-    content = "\n\n".join(message.content for message in context_messages)
-    if len(context_messages) == 1:
-        converted.append(SystemMessage(content=content, id=str(context_messages[0].id)))
-        return
-    converted.append(SystemMessage(content=content))

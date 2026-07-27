@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.context.current_pdf import CurrentPdfContext
@@ -106,6 +107,19 @@ async def test_prepare_edit_replays_historical_project_document_event_facts(
             thread,
             snapshots=(historical_snapshot,),
         )
+        stored_turn_context = await session.scalar(
+            select(ChatMessage.turn_context_json).where(ChatMessage.id == human_id)
+        )
+        assert isinstance(stored_turn_context, dict)
+        human.turn_context_json = {
+            **stored_turn_context,
+            "project_documents_added": [
+                {
+                    "snapshot": historical_snapshot.to_metadata(),
+                    "model_status": "fully_indexed",
+                }
+            ],
+        }
         session.add(
             ChatMessage(
                 thread_id=thread_id,

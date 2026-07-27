@@ -668,7 +668,9 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
         "mentioned_statements_for_current_pdf",
         track_mentioned_statement_read,
     )
-    get_latest_reading_position = ChatRepository.get_latest_reading_position_context
+    get_latest_reading_position = (
+        ChatRepository.get_latest_human_turn_context_reading_position
+    )
 
     async def track_reading_position_read(
         self: ChatRepository,
@@ -680,7 +682,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
 
     monkeypatch.setattr(
         ChatRepository,
-        "get_latest_reading_position_context",
+        "get_latest_human_turn_context_reading_position",
         track_reading_position_read,
     )
 
