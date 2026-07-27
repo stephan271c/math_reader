@@ -16,6 +16,11 @@ export function resolvedSelectionData(
   backendDocumentId: string,
   resolved: ResolvedSelection,
 ): ResolvedSelectionData {
+  if (resolved.document_id !== backendDocumentId) {
+    throw new Error(
+      `Resolved selection document identity mismatch: expected ${backendDocumentId}, received ${resolved.document_id}.`,
+    );
+  }
   return {
     pendingSelection: pendingSelectionFromResolvedSelection(
       rawSelection,

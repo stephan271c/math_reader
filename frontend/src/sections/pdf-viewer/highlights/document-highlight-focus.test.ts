@@ -3,8 +3,6 @@ import "@/test/dom-test-setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderHook } from "@testing-library/react";
-import { createElement } from "react";
-import { renderToString } from "react-dom/server";
 import { toast, type ToastT } from "sonner";
 
 import {
@@ -74,19 +72,14 @@ function renderActions({
     initialOpenDocumentIds: getViewerState().openDocumentIds,
     viewerIdentity,
   });
-  let controls!: ReturnType<typeof useDocumentHighlightActions>;
-
-  function Harness() {
-    controls = useDocumentHighlightActions({
+  const hook = renderHook(() =>
+    useDocumentHighlightActions({
       adapter,
       controller,
       ensureBackendDocumentOpen,
-    });
-    return null;
-  }
-
-  renderToString(createElement(Harness));
-  return { controller, controls };
+    }),
+  );
+  return { controller, controls: hook.result.current };
 }
 
 test("citation highlighting stops after explicit backend open failure", async () => {
@@ -240,6 +233,57 @@ test("citation highlighting opens, activates, creates, and scrolls in order", as
     `scroll:${documentId}`,
   ]);
 });
+
+for (const scenario of [
+  {
+    expectedEvents: ["activate", "scroll:4"],
+    expectedToastType: "warning",
+    name: "with a cited page",
+    pageIndices: [4],
+  },
+  {
+    expectedEvents: ["activate"],
+    expectedToastType: "error",
+    name: "without a cited page",
+    pageIndices: undefined,
+  },
+] as const) {
+  test(`empty citation geometry ${scenario.name} keeps focus behavior observable`, async () => {
+    const toastCount = toast.getToasts().length;
+    const documentId = "backend-doc";
+    const viewerState = openViewerState(documentId);
+    const events: string[] = [];
+    const { controls } = renderActions({
+      adapter: {
+        activateViewerDocument: () => {
+          events.push("activate");
+          return true;
+        },
+        isViewerDocumentAvailable: () => true,
+        scrollToPage: (_viewerDocumentId, pageIndex) =>
+          events.push(`scroll:${pageIndex}`),
+      },
+      ensureBackendDocumentOpen: async () => undefined,
+      getViewerState: () => viewerState,
+    });
+
+    assert.equal(
+      await controls.highlightBackendDocumentRegions(documentId, [], {
+        pageIndices: scenario.pageIndices
+          ? [...scenario.pageIndices]
+          : undefined,
+      }),
+      true,
+    );
+    assert.deepEqual(events, scenario.expectedEvents);
+    assert.equal(toast.getToasts().length, toastCount + 1);
+    assert.equal(lastToast().type, scenario.expectedToastType);
+    assert.equal(
+      lastToast().title,
+      "No usable highlight geometry was available.",
+    );
+  });
+}
 
 test("citation highlighting reports a refused annotation create and still scrolls", async () => {
   const toastCount = toast.getToasts().length;

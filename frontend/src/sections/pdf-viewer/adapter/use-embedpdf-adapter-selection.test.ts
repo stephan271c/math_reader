@@ -3,7 +3,7 @@ import "@/test/dom-test-setup";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { PdfTask } from "@embedpdf/models";
-import { act } from "@testing-library/react";
+import { act, waitFor } from "@testing-library/react";
 
 import type {
   DocumentManagerCapability,
@@ -11,6 +11,7 @@ import type {
   EmbedPdfSelectionCapability,
 } from "./embedpdf-capabilities";
 import type { PdfSelectionEvent } from "./types";
+import { createSelectionResolutionController } from "@/sections/pdf-viewer/selection/selection-resolution-controller";
 import {
   createDocumentManager,
   fileBackedBy,
@@ -180,4 +181,93 @@ test("adapter owns per-document selection listeners and captures end geometry/te
     harness.adapter.selectionPort.clearNativeSelection("viewer-b"),
     false,
   );
+});
+
+test("real selection controller consumes the adapter event backed by the runtime store", async () => {
+  const documentId = "backend-document";
+  const openDocuments: EmbedPdfDocumentState[] = [
+    { id: documentId, name: "Paper.pdf", status: "loaded", error: null },
+  ];
+  const manager = createDocumentManager({
+    getActiveDocumentId: () => documentId,
+    getDocumentOrder: () => [documentId],
+    getOpenDocuments: () => openDocuments,
+    isDocumentOpen: (candidate) => candidate === documentId,
+  });
+  const selection = selectionCapability();
+  const harnessRef: {
+    current: ReturnType<typeof renderLiveAdapterHarness> | null;
+  } = { current: null };
+  const drafts: Array<{ revision: number; viewerDocumentId: string }> = [];
+  const controller = createSelectionResolutionController({
+    context: {
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      clearNativeSelection: () => true,
+      clearTransientHighlightOwner: () => true,
+      completePendingSelectionWithRawFallback: () => true,
+      getViewerState: () => {
+        assert.ok(harnessRef.current);
+        return harnessRef.current.adapter.selectors.getViewerState();
+      },
+      publishViewerSelectionDraft: (draft) => {
+        if (draft) drafts.push(draft);
+      },
+      removeCapturedPendingSelections: () => [],
+      replaceTransientHighlightOwner: () => ({ status: "applied" }),
+      reservePendingSelection: () => ({ ok: false, reason: "count-limit" }),
+      resolvePendingSelection: () => "missing",
+      viewerIdentity: {
+        backendDocumentIdForViewerId: (viewerDocumentId) => viewerDocumentId,
+        openViewerDocumentIdForBackendId: (backendDocumentId) =>
+          backendDocumentId === documentId ? documentId : null,
+      },
+    },
+    report: () => undefined,
+    resolveSelection: async () => {
+      throw new Error("Draft publication must not resolve selection.");
+    },
+  });
+  const harness = renderLiveAdapterHarness({
+    docManager: manager,
+    handleSelectionEvent: controller.handleSelectionEvent,
+    selection: selection.capability,
+  });
+  harnessRef.current = harness;
+
+  await runAfterViewerReady(
+    harness,
+    () =>
+      harness.adapter.actions.openLocalBuffer({
+        file: fileBackedBy(new Uint8Array([1, 2, 3]).buffer),
+        fileName: "Local.pdf",
+        tempId: "local-preview",
+      }),
+    manager,
+  );
+  assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
+    documentId,
+  ]);
+  assert.equal(
+    harness.adapter.snapshot.viewerState.activeDocumentId,
+    documentId,
+  );
+
+  selection.controls.get(documentId)?.emitChange({});
+  selection.controls.get(documentId)?.emitEnd();
+  await waitFor(() => assert.equal(controller.getDraft()?.revision, 2));
+
+  assert.deepEqual(
+    drafts.map(({ revision, viewerDocumentId }) => ({
+      revision,
+      viewerDocumentId,
+    })),
+    [{ revision: 2, viewerDocumentId: documentId }],
+  );
+  assert.equal(controller.getDraft()?.backendDocumentId, documentId);
+  assert.equal(
+    controller.getDraft()?.rawSelection.identity.viewerDocumentId,
+    documentId,
+  );
+  controller.dispose();
 });

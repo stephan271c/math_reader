@@ -517,19 +517,6 @@ export class TransientHighlightController {
       return { status: "applied" };
     }
 
-    if (process.env.NODE_ENV !== "production" && isCurrent()) {
-      (
-        window as typeof window & {
-          __mathReaderLastHighlight?: {
-            documentId: string;
-            refCount: number;
-          };
-        }
-      ).__mathReaderLastHighlight = {
-        documentId: viewerDocumentId,
-        refCount: new Set(regions.map((region) => region.page_index)).size,
-      };
-    }
     if (firstPageIndex !== undefined && isCurrent()) {
       commandFocusPorts.adapter.scrollToPage(
         viewerDocumentId,

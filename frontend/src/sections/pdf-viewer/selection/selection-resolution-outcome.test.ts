@@ -105,6 +105,18 @@ test("resolved selection data without expansion has no expansion highlight regio
   assert.equal(data.pendingSelection.text, "Resolved markdown");
 });
 
+test("resolved selection data rejects a mismatched backend document identity", () => {
+  assert.throws(
+    () =>
+      resolvedSelectionData(
+        rawSelection,
+        "backend-doc",
+        resolvedSelection({ document_id: "different-backend-doc" }),
+      ),
+    /document identity mismatch: expected backend-doc, received different-backend-doc/,
+  );
+});
+
 test("unexpected non-validation errors are not swallowed", () => {
   const malformedRawSelection = {
     ...rawSelection,
