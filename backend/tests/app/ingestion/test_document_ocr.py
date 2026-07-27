@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 import hashlib
 import logging
@@ -183,6 +184,18 @@ class _FakeProvider:
             "ocr_manage_container": True,
             "verify_generation": verify_generation,
         }
+
+
+class _PausedParseProvider(_FakeProvider):
+    def __init__(self) -> None:
+        super().__init__()
+        self.parse_started = asyncio.Event()
+        self.resume_parse = asyncio.Event()
+
+    async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+        self.parse_started.set()
+        await self.resume_parse.wait()
+        return await super().parse_pdf(source_pdf)
 
 
 class _FailingReadyProvider(_FakeProvider):
@@ -1161,6 +1174,53 @@ async def test_document_ocr_service_clears_stale_statement_index(
         )
         assert statement is None
         assert chunk is None
+
+
+async def test_document_ocr_service_suppresses_stale_source_publication(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id = await app_factory.create_ocr_pending_document(
+        source_pdf=b"%PDF-1.4 fake",
+        annotated_pdf=None,
+    )
+    provider = _PausedParseProvider()
+    processing = asyncio.create_task(
+        DocumentOcrService(session_factory, provider=provider).process_document(
+            document_id
+        )
+    )
+    await provider.parse_started.wait()
+
+    replacement_pdf = default_ocr_source_pdf()
+    replacement_blocks = canonical_ocr_payload("Newer OCR", index=9)
+    await app_factory.add_artifact(
+        document_id,
+        source_pdf=replacement_pdf,
+        ocr_markdown="# Newer OCR",
+        ocr_blocks_json=replacement_blocks,
+        rag_manifest_json={"revision": "newer"},
+    )
+    provider.resume_parse.set()
+
+    assert await processing is PipelineTaskOutcome.SKIPPED
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+
+    assert document is not None
+    assert artifact is not None
+    assert document.status == DocumentStatus.ocr_pending
+    assert artifact.source_pdf == replacement_pdf
+    assert artifact.ocr_markdown == "# Newer OCR"
+    assert artifact.ocr_blocks_json == replacement_blocks
+    assert artifact.rag_manifest_json == {"revision": "newer"}
+    storage_event = await _event_by_type(
+        session_factory,
+        document_id,
+        "document_pipeline.ocr.storage.skipped",
+    )
+    assert storage_event.payload_json["stale_source"] is True
 
 
 async def test_document_ocr_service_marks_document_failed_on_exception(

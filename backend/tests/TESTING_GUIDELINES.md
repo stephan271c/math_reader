@@ -47,3 +47,29 @@ default wall/memory envelope. Override `TEST_TIMEOUT_SECONDS`,
 `TEST_MEMORY_MAX`, or `TEST_MEMORY_SWAP_MAX` explicitly when diagnosing a real
 toolchain case. An explicitly requested service lane fails immediately when its
 required environment is absent; it never starts infrastructure.
+
+## PostgreSQL/pgvector contracts
+
+The PostgreSQL lane accepts only an explicit `POSTGRES_TEST_DATABASE_URL`. Its
+database name must start with `test_` or end with `_test`; remote hosts also
+require `ALLOW_REMOTE_POSTGRES_TESTS=1`. Never point this lane at production,
+shared development data, or a database whose contents matter. The runner does
+not create or start PostgreSQL and fails if the configured service or installed
+`vector` extension is unavailable.
+
+Provision a dedicated empty database and install pgvector before invoking the
+lane. For example, a local administrator can create `math_reader_test`, run
+`CREATE EXTENSION vector` in it, and then export an asyncpg URL for that
+database. Do not place a production URL in shell history, repository files, or
+CI logs.
+
+Ordinary PostgreSQL contracts create a random schema, build application
+metadata there, disable asyncpg's prepared-statement cache, and drop the schema
+with `CASCADE` during teardown. Production-style `commit()` calls are isolated
+behind an outer transaction/savepoint fixture. DDL migration tests instead use
+a random sibling test database because PostgreSQL migrations cannot be safely
+contained by the schema fixture. The lane is intentionally serial; setting
+`TEST_PYTEST_WORKERS` above 1 is rejected.
+
+CI provisions its own pgvector service, installs the extension explicitly, and
+runs only focused PostgreSQL contracts. Test rows are synthetic and disposable.

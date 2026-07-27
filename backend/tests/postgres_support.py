@@ -1,0 +1,288 @@
+"""Safe, explicit PostgreSQL/pgvector fixtures for focused integration tests."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass
+import os
+import re
+import sys
+from uuid import uuid4
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+
+
+POSTGRES_TEST_DATABASE_ENV = "POSTGRES_TEST_DATABASE_URL"
+_SAFE_DATABASE_RE = re.compile(r"(?:^test_|_test$)")
+
+
+class UnsafePostgresTestTarget(ValueError):
+    """The configured database is not an unambiguous test target."""
+
+
+class PostgresTestServiceUnavailable(RuntimeError):
+    """The explicitly configured PostgreSQL/pgvector service is unavailable."""
+
+
+@dataclass(frozen=True)
+class PostgresTestDatabase:
+    engine: AsyncEngine
+    schema: str
+    url: URL
+
+
+def validated_postgres_test_url(raw_url: str) -> URL:
+    """Validate an explicit URL without ever rendering its credentials."""
+
+    if not raw_url.strip():
+        raise UnsafePostgresTestTarget(
+            f"{POSTGRES_TEST_DATABASE_ENV} must be set explicitly."
+        )
+    try:
+        url = make_url(raw_url)
+    except Exception as exc:  # noqa: BLE001
+        raise UnsafePostgresTestTarget("PostgreSQL test URL is malformed.") from exc
+    if url.get_backend_name() != "postgresql":
+        raise UnsafePostgresTestTarget("PostgreSQL tests require a postgresql URL.")
+    if not url.database or _SAFE_DATABASE_RE.search(url.database) is None:
+        raise UnsafePostgresTestTarget(
+            "PostgreSQL test database name must start with test_ or end with _test."
+        )
+    if not url.host:
+        raise UnsafePostgresTestTarget("PostgreSQL test URL must include a host.")
+    if (
+        url.host not in {"127.0.0.1", "::1", "localhost"}
+        and os.environ.get("ALLOW_REMOTE_POSTGRES_TESTS") != "1"
+    ):
+        raise UnsafePostgresTestTarget(
+            "Remote PostgreSQL tests require ALLOW_REMOTE_POSTGRES_TESTS=1."
+        )
+    return url
+
+
+def configured_postgres_test_url() -> URL:
+    """Read and validate the one explicit PostgreSQL test URL."""
+
+    return validated_postgres_test_url(os.environ.get(POSTGRES_TEST_DATABASE_ENV, ""))
+
+
+def preflight_postgres_test_service(url: URL) -> None:
+    """Require PostgreSQL and pgvector without modifying the configured service."""
+
+    sync_url = url.set(drivername="postgresql+psycopg")
+    engine = create_engine(
+        sync_url,
+        connect_args={"connect_timeout": 3},
+        pool_pre_ping=True,
+    )
+    try:
+        with engine.connect() as connection:
+            dialect = connection.execute(
+                text("SELECT current_setting('server_version')")
+            )
+            if not dialect.scalar_one():
+                raise PostgresTestServiceUnavailable(
+                    "PostgreSQL server version could not be read."
+                )
+            extension = connection.execute(
+                text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
+            ).scalar_one_or_none()
+            if not extension:
+                raise PostgresTestServiceUnavailable(
+                    "The configured PostgreSQL test database lacks the vector extension."
+                )
+    except PostgresTestServiceUnavailable:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise PostgresTestServiceUnavailable(
+            "The configured PostgreSQL test service is unavailable."
+        ) from exc
+    finally:
+        engine.dispose()
+
+
+def postgres_test_url_or_skip() -> URL:
+    """Skip direct marked nodes when no lane is configured; never guess a URL."""
+
+    raw_url = os.environ.get(POSTGRES_TEST_DATABASE_ENV, "")
+    if not raw_url:
+        pytest.skip(f"{POSTGRES_TEST_DATABASE_ENV} is not configured")
+    url = validated_postgres_test_url(raw_url)
+    try:
+        preflight_postgres_test_service(url)
+    except PostgresTestServiceUnavailable as exc:
+        pytest.fail(str(exc), pytrace=False)
+    return url
+
+
+def _asyncpg_url(url: URL) -> URL:
+    return url.set(drivername="postgresql+asyncpg")
+
+
+def _schema_connect_args(schema: str) -> dict[str, object]:
+    return {
+        "server_settings": {"search_path": f"{schema},public"},
+        "statement_cache_size": 0,
+    }
+
+
+@asynccontextmanager
+async def isolated_postgres_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[PostgresTestDatabase]:
+    """Create one isolated schema and restore every process-global dependency."""
+
+    from app.core.config import get_settings
+    from app.db.session import get_engine, get_session_factory
+
+    url = await asyncio.to_thread(postgres_test_url_or_skip)
+    schema = f"test_{uuid4().hex}"
+    admin_engine = create_async_engine(
+        _asyncpg_url(url),
+        connect_args={"statement_cache_size": 0},
+        pool_pre_ping=True,
+    )
+    test_engine: AsyncEngine | None = None
+    try:
+        async with admin_engine.connect() as connection:
+            autocommit = await connection.execution_options(
+                isolation_level="AUTOCOMMIT"
+            )
+            await autocommit.execute(text(f'CREATE SCHEMA "{schema}"'))
+
+        test_engine = create_async_engine(
+            _asyncpg_url(url),
+            connect_args=_schema_connect_args(schema),
+            pool_pre_ping=True,
+        )
+        with monkeypatch.context() as database_env:
+            database_env.setenv(
+                "DATABASE_URL",
+                _asyncpg_url(url).render_as_string(hide_password=False),
+            )
+            database_env.setenv(
+                "SYNC_DATABASE_URL",
+                url.set(drivername="postgresql+psycopg").render_as_string(
+                    hide_password=False
+                ),
+            )
+            get_settings.cache_clear()
+            get_engine.cache_clear()
+            get_session_factory.cache_clear()
+            try:
+                import app.db.models  # noqa: F401
+                from app.db.base import Base
+
+                async with test_engine.begin() as connection:
+                    await connection.run_sync(Base.metadata.create_all)
+                yield PostgresTestDatabase(
+                    engine=test_engine,
+                    schema=schema,
+                    url=url,
+                )
+            finally:
+                get_settings.cache_clear()
+                get_engine.cache_clear()
+                get_session_factory.cache_clear()
+    finally:
+        if test_engine is not None:
+            await test_engine.dispose()
+        try:
+            async with admin_engine.connect() as connection:
+                autocommit = await connection.execution_options(
+                    isolation_level="AUTOCOMMIT"
+                )
+                await autocommit.execute(
+                    text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+                )
+        finally:
+            await admin_engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def postgres_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[PostgresTestDatabase]:
+    async with isolated_postgres_schema(monkeypatch) as database:
+        yield database
+
+
+@pytest_asyncio.fixture
+async def postgres_session_factory(
+    postgres_database: PostgresTestDatabase,
+) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    """Allow production commit() calls while an outer rollback owns isolation."""
+
+    connection = await postgres_database.engine.connect()
+    transaction = await connection.begin()
+    factory = async_sessionmaker(
+        bind=connection,
+        expire_on_commit=False,
+        join_transaction_mode="create_savepoint",
+    )
+    try:
+        yield factory
+    finally:
+        if transaction.is_active:
+            await transaction.rollback()
+        await connection.close()
+
+
+@contextmanager
+def isolated_postgres_migration_url() -> Iterator[URL]:
+    """Create a separate disposable database for DDL migration contracts."""
+
+    base_url = postgres_test_url_or_skip().set(drivername="postgresql+psycopg")
+    database_name = f"math_reader_migration_test_{uuid4().hex}"
+    admin_engine = create_engine(
+        base_url,
+        connect_args={"connect_timeout": 3},
+        isolation_level="AUTOCOMMIT",
+    )
+    quoted_name = admin_engine.dialect.identifier_preparer.quote(database_name)
+    created = False
+    try:
+        with admin_engine.connect() as connection:
+            connection.execute(text(f"CREATE DATABASE {quoted_name}"))
+        created = True
+        yield base_url.set(database=database_name)
+    finally:
+        try:
+            if created:
+                with admin_engine.connect() as connection:
+                    connection.execute(
+                        text(
+                            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                            "WHERE datname = :database_name "
+                            "AND pid <> pg_backend_pid()"
+                        ),
+                        {"database_name": database_name},
+                    )
+                    connection.execute(text(f"DROP DATABASE IF EXISTS {quoted_name}"))
+        finally:
+            admin_engine.dispose()
+
+
+def _main() -> int:
+    try:
+        url = configured_postgres_test_url()
+        preflight_postgres_test_service(url)
+    except (UnsafePostgresTestTarget, PostgresTestServiceUnavailable) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

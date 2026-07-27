@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
-import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -11,15 +8,13 @@ from alembic.config import Config
 import pytest
 import sqlalchemy as sa
 from sqlalchemy import create_engine, inspect, text
-from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.engine import Engine
 
 from app.core.config import get_settings
 from tests.app.db.migration_test_support import migration_database
+from tests.postgres_support import isolated_postgres_migration_url
 
 
-_DEFAULT_POSTGRES_TEST_DATABASE_URL = (
-    "postgresql+asyncpg://postgres:postgres@localhost:5433/math_reader"
-)
 _REMOVED_PROVENANCE_COLUMNS = {
     "source_ocr_markdown_sha256",
     "source_ocr_blocks_sha256",
@@ -48,13 +43,26 @@ def test_document_chunk_run_provenance_migration_preserves_chunk_rows(
 def test_document_chunk_run_provenance_migration_on_postgres(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    with _postgres_migration_database_or_skip(monkeypatch) as (config, engine):
-        command.upgrade(config, "0039_collapse_current_pdf_context")
-        chunk_id = _seed_representative_chunk(engine)
+    with isolated_postgres_migration_url() as migration_url:
+        with monkeypatch.context() as migration_env:
+            migration_env.setenv(
+                "SYNC_DATABASE_URL",
+                migration_url.render_as_string(hide_password=False),
+            )
+            get_settings.cache_clear()
+            config = Config("alembic.ini")
+            engine = create_engine(migration_url)
+            try:
+                _create_repository_width_alembic_version_table(engine)
+                command.upgrade(config, "0039_collapse_current_pdf_context")
+                chunk_id = _seed_representative_chunk(engine)
 
-        command.upgrade(config, "head")
+                command.upgrade(config, "head")
 
-        _assert_chunk_survived_without_provenance(engine, chunk_id)
+                _assert_chunk_survived_without_provenance(engine, chunk_id)
+            finally:
+                engine.dispose()
+                get_settings.cache_clear()
 
 
 def _seed_representative_chunk(engine: Engine) -> str:
@@ -163,52 +171,6 @@ def _assert_chunk_survived_without_provenance(engine: Engine, chunk_id: str) -> 
         "canonical chunk text",
         False,
     )
-
-
-@contextmanager
-def _postgres_migration_database_or_skip(
-    monkeypatch: pytest.MonkeyPatch,
-) -> Iterator[tuple[Config, Engine]]:
-    configured_url = os.environ.get(
-        "POSTGRES_TEST_DATABASE_URL",
-        _DEFAULT_POSTGRES_TEST_DATABASE_URL,
-    )
-    admin_url = make_url(configured_url).set(drivername="postgresql+psycopg")
-    admin_engine = create_engine(admin_url, connect_args={"connect_timeout": 1})
-    database_name = f"math_reader_migration_test_{uuid4().hex}"
-    quoted_database_name = admin_engine.dialect.identifier_preparer.quote(database_name)
-
-    try:
-        with admin_engine.connect().execution_options(
-            isolation_level="AUTOCOMMIT"
-        ) as connection:
-            connection.execute(text("SELECT 1"))
-            connection.execute(text(f"CREATE DATABASE {quoted_database_name}"))
-    except Exception as exc:  # noqa: BLE001
-        admin_engine.dispose()
-        pytest.skip(f"Postgres test database is unavailable: {exc}")
-
-    migration_url = admin_url.set(database=database_name)
-    monkeypatch.setenv(
-        "SYNC_DATABASE_URL",
-        migration_url.render_as_string(hide_password=False),
-    )
-    get_settings.cache_clear()
-    config = Config("alembic.ini")
-    engine = create_engine(migration_url)
-    try:
-        _create_repository_width_alembic_version_table(engine)
-        yield config, engine
-    finally:
-        engine.dispose()
-        get_settings.cache_clear()
-        try:
-            with admin_engine.connect().execution_options(
-                isolation_level="AUTOCOMMIT"
-            ) as connection:
-                connection.execute(text(f"DROP DATABASE {quoted_database_name}"))
-        finally:
-            admin_engine.dispose()
 
 
 def _create_repository_width_alembic_version_table(engine: Engine) -> None:

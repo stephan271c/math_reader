@@ -11,9 +11,10 @@ import hashlib
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.results import dml_rowcount
 from app.db.upsert import dialect_upsert_insert
 from app.documents.models import DocumentArtifact
 from doc_processing.layout.bbox_index import OcrBlocksPayload
@@ -287,6 +288,39 @@ class DocumentArtifactRepository:
             )
         )
         await self.session.flush()
+
+    async def store_ocr_success_artifact_if_source_current(
+        self,
+        *,
+        document_id: UUID,
+        source: AlignmentSourceSnapshot,
+        pdf_line_index: PdfLineIndex,
+        expected_source_pdf_sha256: str,
+    ) -> bool:
+        """Replace OCR payloads only while the parsed PDF is still current."""
+
+        source_hashes = source.source_hashes
+        result = await self.session.execute(
+            update(DocumentArtifact)
+            .where(
+                DocumentArtifact.document_id == document_id,
+                DocumentArtifact.source_pdf_sha256 == expected_source_pdf_sha256,
+            )
+            .values(
+                source_pdf=source.source_pdf,
+                ocr_markdown=source.content.markdown,
+                ocr_blocks_json=source.content.borrow_blocks(),
+                pdf_line_index_json=pdf_line_index.to_payload(),
+                pdf_line_index_version=PDF_LINE_INDEX_VERSION,
+                pdf_line_index_source_pdf_sha256=source_hashes.source_pdf_sha256,
+                rag_manifest_json=None,
+                **source_hashes.as_artifact_update(),
+            )
+        )
+        if dml_rowcount(result) != 1:
+            return False
+        await self.session.flush()
+        return True
 
     async def store_annotated_pdf(
         self,

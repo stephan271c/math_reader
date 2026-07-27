@@ -18,6 +18,7 @@ from app.core.config import Settings, get_settings
 from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
+    OcrPublicationSourceStaleError,
 )
 from app.documents.alignment.service import AlignmentIndexService
 from app.documents.alignment.sources import (
@@ -89,6 +90,8 @@ class DocumentOcrService:
                 recorder=recorder,
             )
         except DocumentPipelineDocumentMissing:
+            return PipelineTaskOutcome.SKIPPED
+        except OcrPublicationSourceStaleError:
             return PipelineTaskOutcome.SKIPPED
         except Exception:
             await self._mark_failed(document_id)
@@ -215,6 +218,12 @@ class DocumentOcrService:
                     message="OCR storage skipped because the document is missing.",
                     payload={"missing_document": True},
                 ),
+                ObservedStageExceptionStatus(
+                    exception_type=OcrPublicationSourceStaleError,
+                    status="skipped",
+                    message=("OCR storage skipped because its source PDF is stale."),
+                    payload={"stale_source": True},
+                ),
             ),
         )
 
@@ -258,6 +267,7 @@ class DocumentOcrService:
                 document_id=document_id,
                 source=source,
                 pdf_line_index=pdf_line_index,
+                expected_source_pdf_sha256=source_pdf.sha256,
             )
             alignment_pages_available = False
             alignment_start = perf_counter()

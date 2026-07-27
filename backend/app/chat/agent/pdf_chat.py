@@ -185,14 +185,10 @@ def create_pdf_chat_agent(
         [], async_sessionmaker[AsyncSession]
     ] = get_session_factory,
     middleware: Sequence[ChatAgentMiddleware] | None = None,
-    allow_non_postgres_retrieval_fallback: bool = False,
 ) -> PdfChatAgent:
     """Create the PDF chat graph with RAG tools and runtime safety boundaries."""
     extra_middleware = list(middleware or ())
-    rag_tools = build_pdf_chat_tools(
-        session_factory_provider=session_factory_provider,
-        allow_non_postgres_retrieval_fallback=allow_non_postgres_retrieval_fallback,
-    )
+    rag_tools = build_pdf_chat_tools(session_factory_provider=session_factory_provider)
     visible_tool_names = _registered_tool_names(
         tools=rag_tools,
         middleware=extra_middleware,

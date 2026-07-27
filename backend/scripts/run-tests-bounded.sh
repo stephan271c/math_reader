@@ -68,6 +68,11 @@ case "$workers" in
     ;;
 esac
 
+if [ "$tier" = "postgres" ] && [ "$workers" != "1" ]; then
+  echo "The postgres lane is serial until per-worker isolation is proven." >&2
+  exit 2
+fi
+
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 backend_root="$(cd "$script_dir/.." && pwd)"
 cd "$backend_root"
@@ -79,8 +84,7 @@ fi
 source .venv/bin/activate
 
 if [ "$tier" = "postgres" ]; then
-  if ! uv run --no-sync python -c "import os; from sqlalchemy import create_engine; from sqlalchemy.engine import make_url; url = make_url(os.environ['POSTGRES_TEST_DATABASE_URL']).set(drivername='postgresql+psycopg'); engine = create_engine(url, connect_args={'connect_timeout': 3}); connection = engine.connect(); connection.exec_driver_sql('SELECT 1'); connection.close(); engine.dispose()" >/dev/null 2>&1; then
-    echo "The configured PostgreSQL test service is unavailable." >&2
+  if ! uv run --no-sync python -m tests.postgres_support; then
     exit 1
   fi
 fi

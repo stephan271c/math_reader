@@ -1,17 +1,14 @@
 """Retrieve persisted RAG chunks across the PostgreSQL/pgvector boundary.
 
 Production retrieval uses pgvector semantic search, PostgreSQL full-text search,
-and reciprocal rank fusion. The in-process fallback is explicit test-only
-behavior and must not silently replace the database-backed path.
+and reciprocal rank fusion.
 """
 
 from __future__ import annotations
 
 import asyncio
-import re
 from uuid import UUID
 
-import numpy as np
 from sqlalchemy import Integer, cast, false, func, literal_column, select, text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import UnboundExecutionError
@@ -26,16 +23,12 @@ from app.rag.retrieval_config import normalize_hnsw_iterative_scan
 from app.rag.retrieval_results import (
     retrieval_result_from_persisted_chunk,
 )
-from doc_processing.retrieval.search_normalization import (
-    normalize_search_query,
-    normalize_websearch_query,
-)
+from doc_processing.retrieval.search_normalization import normalize_websearch_query
 
 RRF_K = 60
 RRF_CANDIDATE_MULTIPLIER = 10
 RRF_MIN_CANDIDATES = 50
 TEXT_SEARCH_CONFIG = "simple"
-_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
 
 
 class RetrievalDatabaseBoundaryError(RuntimeError):
@@ -43,14 +36,9 @@ class RetrievalDatabaseBoundaryError(RuntimeError):
 
 
 class RetrievalService:
-    """Hybrid retrieval service with an explicit non-Postgres test fallback."""
+    """Hybrid retrieval service backed by PostgreSQL and pgvector."""
 
-    def __init__(
-        self,
-        session: AsyncSession,
-        *,
-        allow_non_postgres_fallback: bool = False,
-    ) -> None:
+    def __init__(self, session: AsyncSession) -> None:
         if not isinstance(session, AsyncSession):
             raise TypeError(
                 "RetrievalService requires sqlalchemy.ext.asyncio.AsyncSession; "
@@ -58,7 +46,6 @@ class RetrievalService:
             )
         self.session = session
         self._is_pg = _is_postgresql_session(session)
-        self._allow_non_postgres_fallback = allow_non_postgres_fallback
 
     async def retrieve(
         self,
@@ -73,10 +60,9 @@ class RetrievalService:
         if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
             raise ValueError("Retrieval limit must be a positive integer.")
 
-        if not self._is_pg and not self._allow_non_postgres_fallback:
+        if not self._is_pg:
             raise RetrievalDatabaseBoundaryError(
-                "RetrievalService requires PostgreSQL/pgvector unless "
-                "non-Postgres fallback is explicitly enabled."
+                "RetrievalService requires PostgreSQL/pgvector."
             )
 
         if not query.strip():
@@ -84,13 +70,7 @@ class RetrievalService:
 
         query_vec = await asyncio.to_thread(embed_query, query)
 
-        if self._is_pg:
-            return await self._retrieve_pg(
-                query, query_vec, project_id, document_id, limit
-            )
-        return await self._retrieve_fallback(
-            query, query_vec, project_id, document_id, limit
-        )
+        return await self._retrieve_pg(query, query_vec, project_id, document_id, limit)
 
     async def _retrieve_pg(
         self,
@@ -216,89 +196,6 @@ class RetrievalService:
             for chunk, score in rows
         ]
 
-    async def _retrieve_fallback(
-        self,
-        query: str,
-        query_vec: list[float],
-        project_id: UUID,
-        document_id: UUID | None,
-        limit: int,
-    ) -> list[retrieval_results.RetrievalResult]:
-        """Approximate hybrid ranking in memory for explicit non-Postgres tests."""
-
-        stmt = (
-            select(DocumentChunk)
-            .join(
-                ProjectDocument,
-                ProjectDocument.document_id == DocumentChunk.document_id,
-            )
-            .where(
-                ProjectDocument.project_id == project_id,
-                DocumentChunk.embedding.is_not(None),
-            )
-        )
-        if document_id is not None:
-            stmt = stmt.where(DocumentChunk.document_id == document_id)
-        rows = await self.session.scalars(stmt)
-        query_arr = np.asarray(query_vec, dtype=np.float32)
-        chunks = list(rows)
-        semantic_ranked: list[tuple[float, DocumentChunk]] = []
-        for chunk in chunks:
-            emb = np.asarray(chunk.embedding, dtype=np.float32)
-            similarity = float(np.dot(query_arr, emb))
-            semantic_ranked.append((similarity, chunk))
-        semantic_ranked.sort(
-            key=lambda pair: (-pair[0], str(pair[1].document_id), pair[1].chunk_id)
-        )
-
-        semantic_ranks = {
-            chunk.id: rank
-            for rank, (_score, chunk) in enumerate(semantic_ranked, start=1)
-        }
-        query_tokens = _token_counts(normalize_search_query(query))
-        keyword_ranked = [
-            (score, chunk)
-            for chunk in chunks
-            if (
-                score := _keyword_overlap_score(
-                    query_tokens,
-                    chunk.search_text,
-                )
-            )
-            > 0
-        ]
-        keyword_ranked.sort(
-            key=lambda pair: (-pair[0], str(pair[1].document_id), pair[1].chunk_id)
-        )
-        keyword_ranks = {
-            chunk.id: rank
-            for rank, (_score, chunk) in enumerate(keyword_ranked, start=1)
-        }
-
-        fused_ranked = [
-            (
-                _rrf_score(semantic_ranks.get(chunk.id), keyword_ranks.get(chunk.id)),
-                semantic_ranks.get(chunk.id),
-                keyword_ranks.get(chunk.id),
-                chunk,
-            )
-            for chunk in chunks
-            if chunk.id in semantic_ranks or chunk.id in keyword_ranks
-        ]
-        fused_ranked.sort(
-            key=lambda item: (
-                -item[0],
-                item[1] if item[1] is not None else len(chunks) + 1,
-                item[2] if item[2] is not None else len(chunks) + 1,
-                str(item[3].document_id),
-                item[3].chunk_id,
-            )
-        )
-        return [
-            retrieval_result_from_persisted_chunk(chunk, score=score)
-            for score, _semantic_rank, _keyword_rank, chunk in fused_ranked[:limit]
-        ]
-
     async def _configure_hnsw_search(self) -> None:
         """Apply pgvector HNSW settings for the current transaction only."""
 
@@ -341,29 +238,3 @@ def _is_postgresql_session(session: AsyncSession) -> bool:
             "from the session bind."
         )
     return dialect_name == "postgresql"
-
-
-def _rrf_score(semantic_rank: int | None, keyword_rank: int | None) -> float:
-    score = 0.0
-    if semantic_rank is not None:
-        score += 1.0 / (RRF_K + semantic_rank)
-    if keyword_rank is not None:
-        score += 1.0 / (RRF_K + keyword_rank)
-    return score
-
-
-def _token_counts(text_value: str) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for token in _TOKEN_RE.findall(text_value.lower()):
-        counts[token] = counts.get(token, 0) + 1
-    return counts
-
-
-def _keyword_overlap_score(query_tokens: dict[str, int], text_value: str) -> int:
-    if not query_tokens:
-        return 0
-    chunk_tokens = _token_counts(text_value)
-    return sum(
-        min(query_count, chunk_tokens.get(token, 0))
-        for token, query_count in query_tokens.items()
-    )

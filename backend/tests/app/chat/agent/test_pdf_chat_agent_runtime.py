@@ -20,6 +20,7 @@ from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
 from langchain.tools import tool
 from langgraph.runtime import Runtime
+from sqlalchemy import select
 
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.chat_model import (
@@ -42,7 +43,10 @@ from app.chat.agent.runtime_config import (
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.types import PdfChatModelCallContext
 from app.chat.agent.zai_chat_model import ZaiChatModel
+from app.projects.models import ProjectDocument
 from app.rag.models import DocumentChunk
+from app.rag.retrieval import RetrievalService
+from app.rag.retrieval_results import retrieval_result_from_persisted_chunk
 
 from tests.app.chat_agent_helpers import (
     ScriptedToolChatModel,
@@ -50,6 +54,35 @@ from tests.app.chat_agent_helpers import (
     _seed_ready_document,
 )
 from tests.app.chat_selection_helpers import admitted_chat_selection
+
+
+async def _retrieve_seeded_agent_chunks(
+    service: RetrievalService,
+    *,
+    project_id: UUID,
+    document_id: UUID | None = None,
+    limit: int,
+    **_kwargs,
+):
+    statement = (
+        select(DocumentChunk)
+        .join(ProjectDocument)
+        .where(ProjectDocument.project_id == project_id)
+    )
+    if document_id is not None:
+        statement = statement.where(DocumentChunk.document_id == document_id)
+    chunks = list((await service.session.scalars(statement)).all())
+    chunks.sort(
+        key=lambda chunk: (
+            -float(chunk.embedding[0]),
+            str(chunk.document_id),
+            chunk.chunk_id,
+        )
+    )
+    return [
+        retrieval_result_from_persisted_chunk(chunk, score=1 / (60 + rank))
+        for rank, chunk in enumerate(chunks[:limit], start=1)
+    ]
 
 
 def _assert_credential_not_rendered(value: object, credential: str) -> None:
@@ -429,7 +462,7 @@ async def test_agent_uses_retrieval_tool_for_one_turn(
     pdf_bytes: bytes,
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+    monkeypatch.setattr(RetrievalService, "retrieve", _retrieve_seeded_agent_chunks)
     project = (
         await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})
     ).json()
@@ -464,7 +497,6 @@ async def test_agent_uses_retrieval_tool_for_one_turn(
         model=fake_model,
         checkpointer=create_memory_checkpointer(),
         session_factory_provider=lambda: session_factory,
-        allow_non_postgres_retrieval_fallback=True,
     )
     config = {
         "configurable": {
@@ -871,6 +903,7 @@ async def test_agent_retrieval_scope_current_pdf_uses_runtime_context(
     pdf_bytes: bytes,
     monkeypatch,
 ) -> None:
+    monkeypatch.setattr(RetrievalService, "retrieve", _retrieve_seeded_agent_chunks)
     project = (
         await client.post("/api/v1/projects", json={"name": "PDF Chat Current RAG"})
     ).json()
@@ -888,7 +921,6 @@ async def test_agent_retrieval_scope_current_pdf_uses_runtime_context(
             data={"title": "other"},
         )
     ).json()
-    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
 
     async with session_factory() as session:
         session.add_all(
@@ -939,7 +971,6 @@ async def test_agent_retrieval_scope_current_pdf_uses_runtime_context(
         model=fake_model,
         checkpointer=create_memory_checkpointer(),
         session_factory_provider=lambda: session_factory,
-        allow_non_postgres_retrieval_fallback=True,
     )
 
     result = await agent.ainvoke(
@@ -1079,7 +1110,7 @@ async def test_agent_can_make_multiple_tool_calls_before_answering(
     pdf_bytes: bytes,
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+    monkeypatch.setattr(RetrievalService, "retrieve", _retrieve_seeded_agent_chunks)
     project = (
         await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})
     ).json()
@@ -1129,7 +1160,6 @@ async def test_agent_can_make_multiple_tool_calls_before_answering(
         model=fake_model,
         checkpointer=create_memory_checkpointer(),
         session_factory_provider=lambda: session_factory,
-        allow_non_postgres_retrieval_fallback=True,
     )
     context = _pdf_chat_model_call_context(project_id=project["id"])
 
@@ -1199,7 +1229,7 @@ async def test_agent_uses_selection_prompt_context_and_persists_messages(
     pdf_bytes: bytes,
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+    monkeypatch.setattr(RetrievalService, "retrieve", _retrieve_seeded_agent_chunks)
     project = (
         await client.post("/api/v1/projects", json={"name": "PDF Chat Agent"})
     ).json()
@@ -1237,7 +1267,6 @@ async def test_agent_uses_selection_prompt_context_and_persists_messages(
         model=fake_model,
         checkpointer=create_memory_checkpointer(),
         session_factory_provider=lambda: session_factory,
-        allow_non_postgres_retrieval_fallback=True,
     )
     config = {
         "configurable": {

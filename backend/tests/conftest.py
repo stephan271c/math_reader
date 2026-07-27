@@ -8,6 +8,10 @@ from pathlib import Path
 import pytest
 
 from tests.safety import deny_network, install_hermetic_environment
+from tests.postgres_support import (  # noqa: F401
+    postgres_database,
+    postgres_session_factory,
+)
 
 
 # Apply the safety policy before pytest imports application test modules. This

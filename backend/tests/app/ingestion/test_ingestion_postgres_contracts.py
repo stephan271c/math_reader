@@ -1,0 +1,447 @@
+from __future__ import annotations
+
+import asyncio
+from uuid import UUID
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.config import get_settings
+from app.document_pipeline.state import DocumentPipelineStateService
+from app.documents.alignment.service import AlignmentIndexService
+from app.documents.enums import DocumentStatus
+from app.documents.exceptions import DocumentRagRetryNotAllowedError
+from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
+from app.documents.repositories.artifacts import set_artifact_source_hashes
+from app.ingestion.ingest import DocumentIngestService
+from app.ingestion.ocr import DocumentOcrService
+from app.ingestion.ocr_providers.contracts import (
+    OcrParseResult,
+    OcrProviderIdentity,
+)
+from app.observability.pipeline import PipelineTaskOutcome
+from app.rag.drafts import RagChunkDraft, RagIndexingResult, RagSourceSnapshot
+from app.rag.models import DocumentChunk
+from app.rag.repository import RAGIndexingSourceStaleError, RAGRepository
+from app.statement_index.models import DocumentStatement
+from doc_processing.layout.ocr_content import CanonicalOcrContent
+from doc_processing.retrieval.contracts import (
+    RAGChunkingConfig,
+    RagChunkerSnapshot,
+    RagStatementSpanMatchCounts,
+    RagStatementSpanValidationSnapshot,
+)
+from tests.app.factories import AppTestFactory, default_ocr_source_pdf
+from tests.alignment_fixtures import alignment_source_fixture
+from tests.ocr_fixtures import canonical_ocr_payload
+
+
+pytestmark = pytest.mark.postgres
+
+
+def _factory(postgres_database) -> async_sessionmaker[AsyncSession]:
+    return async_sessionmaker(
+        postgres_database.engine,
+        expire_on_commit=False,
+    )
+
+
+class _TwoPartyBarrier:
+    def __init__(self) -> None:
+        self._arrived = 0
+        self._lock = asyncio.Lock()
+        self._release = asyncio.Event()
+
+    async def wait(self) -> None:
+        async with self._lock:
+            self._arrived += 1
+            if self._arrived == 2:
+                self._release.set()
+        await self._release.wait()
+
+
+class _CanonicalProvider:
+    identity = OcrProviderIdentity(name="postgres-fake", version="1")
+
+    async def ensure_ready(self, *, verify_generation: bool = True) -> None:
+        assert verify_generation is False
+
+    async def parse_pdf(self, _source_pdf: bytes) -> OcrParseResult:
+        return OcrParseResult(
+            content=CanonicalOcrContent.from_admitted(
+                markdown="# Replacement OCR",
+                blocks=canonical_ocr_payload("Replacement OCR", index=2),
+            )
+        )
+
+    def runtime_observability_payload(
+        self,
+        *,
+        verify_generation: bool,
+    ) -> dict[str, object]:
+        return {"verify_generation": verify_generation}
+
+
+class _PausedCanonicalProvider(_CanonicalProvider):
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.resume = asyncio.Event()
+
+    async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+        self.started.set()
+        await self.resume.wait()
+        return await super().parse_pdf(source_pdf)
+
+
+def _rag_result(document_id: UUID, source: RagSourceSnapshot):
+    result = RagIndexingResult(
+        document_id=document_id,
+        source=source,
+        chunker=RagChunkerSnapshot(
+            version="postgres-contract",
+            config=RAGChunkingConfig(max_chars=120, min_chunk_chars=0),
+        ),
+        statement_span_validation=RagStatementSpanValidationSnapshot(
+            match_kind_counts=RagStatementSpanMatchCounts(
+                exact=0,
+                compact_whitespace=0,
+                fuzzy=0,
+                partial=0,
+                mismatch=0,
+                invalid_offsets=0,
+            ),
+            skipped_examples=(),
+        ),
+        chunks=(
+            RagChunkDraft(
+                chunk_id="stale",
+                text="Stale text.",
+                search_text="stale text",
+                pdf_regions=(),
+                line_regions=(),
+            ),
+        ),
+    )
+    dimensions = get_settings().pgvector_dimensions
+    return result.with_embeddings(
+        [[0.1] * dimensions],
+        expected_dimensions=dimensions,
+    )
+
+
+async def test_postgres_statement_retry_admits_one_publisher(
+    postgres_database,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = _factory(postgres_database)
+    app_factory = AppTestFactory(factory)
+    document_id = await app_factory.create_ocr_ready_document()
+    async with factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.statement_failed
+        await session.commit()
+
+    barrier = _TwoPartyBarrier()
+    original = (
+        DocumentPipelineStateService.mark_statement_extraction_pending_if_resumable
+    )
+
+    async def synchronized_update(self, claimed_document_id):
+        await barrier.wait()
+        return await original(self, claimed_document_id)
+
+    monkeypatch.setattr(
+        DocumentPipelineStateService,
+        "mark_statement_extraction_pending_if_resumable",
+        synchronized_update,
+    )
+
+    async def retry():
+        async with factory() as session:
+            admission = await DocumentIngestService(
+                session
+            ).mark_statement_extraction_pending_for_resume(document_id)
+            await session.commit()
+            return admission
+
+    first, second = await asyncio.gather(retry(), retry())
+
+    assert sorted((first.should_enqueue, second.should_enqueue)) == [False, True]
+    assert (
+        first.document.status
+        == second.document.status
+        == (DocumentStatus.statements_pending)
+    )
+
+
+async def test_postgres_rag_retry_admits_exactly_one_transition(
+    postgres_database,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = _factory(postgres_database)
+    app_factory = AppTestFactory(factory)
+    document_id = await app_factory.create_statement_ready_document()
+    async with factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.indexing_failed
+        await session.commit()
+
+    barrier = _TwoPartyBarrier()
+    original = DocumentPipelineStateService.mark_rag_pending_if_retryable
+
+    async def synchronized_update(self, claimed_document_id):
+        await barrier.wait()
+        return await original(self, claimed_document_id)
+
+    monkeypatch.setattr(
+        DocumentPipelineStateService,
+        "mark_rag_pending_if_retryable",
+        synchronized_update,
+    )
+
+    async def retry():
+        async with factory() as session:
+            try:
+                document = await DocumentIngestService(
+                    session
+                ).mark_rag_pending_for_retry(document_id)
+                await session.commit()
+                return document
+            except DocumentRagRetryNotAllowedError as exc:
+                await session.rollback()
+                return exc
+
+    results = await asyncio.gather(retry(), retry())
+
+    assert sum(isinstance(result, Document) for result in results) == 1
+    assert (
+        sum(isinstance(result, DocumentRagRetryNotAllowedError) for result in results)
+        == 1
+    )
+
+
+async def test_postgres_stale_ocr_publication_preserves_newer_source(
+    postgres_database,
+) -> None:
+    factory = _factory(postgres_database)
+    app_factory = AppTestFactory(factory)
+    source_pdf = default_ocr_source_pdf()
+    document_id = await app_factory.create_ocr_pending_document(
+        source_pdf=source_pdf,
+        annotated_pdf=None,
+    )
+    provider = _PausedCanonicalProvider()
+    processing = asyncio.create_task(
+        DocumentOcrService(factory, provider=provider).process_document(document_id)
+    )
+    await provider.started.wait()
+
+    newer_pdf = source_pdf + b"\n% newer revision"
+    newer_blocks = canonical_ocr_payload("Newer OCR", index=8)
+    async with factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert document is not None
+        assert artifact is not None
+        artifact.source_pdf = newer_pdf
+        artifact.ocr_markdown = "# Newer OCR"
+        artifact.ocr_blocks_json = newer_blocks
+        artifact.rag_manifest_json = {"revision": "newer"}
+        set_artifact_source_hashes(artifact)
+        document.checksum_sha256 = artifact.source_pdf_sha256 or ""
+        await session.commit()
+
+    provider.resume.set()
+    assert await processing is PipelineTaskOutcome.SKIPPED
+
+    async with factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+    assert document is not None
+    assert artifact is not None
+    assert document.status == DocumentStatus.ocr_pending
+    assert artifact.source_pdf == newer_pdf
+    assert artifact.ocr_markdown == "# Newer OCR"
+    assert artifact.ocr_blocks_json == newer_blocks
+    assert artifact.rag_manifest_json == {"revision": "newer"}
+
+
+async def test_postgres_stale_rag_publication_preserves_newer_graph(
+    postgres_database,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = _factory(postgres_database)
+    app_factory = AppTestFactory(factory)
+    document_id = await app_factory.create_ocr_ready_document()
+    async with factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert document is not None
+        assert artifact is not None
+        document.status = DocumentStatus.indexing_pending
+        stale_source = RagSourceSnapshot(
+            ocr_markdown_sha256=artifact.ocr_markdown_sha256,
+            ocr_blocks_sha256=artifact.ocr_blocks_sha256,
+            source_pdf_sha256=artifact.source_pdf_sha256,
+        )
+        await session.commit()
+
+    claim_reached = asyncio.Event()
+    resume_claim = asyncio.Event()
+    original_claim = RAGRepository._claim_current_source_snapshot
+
+    async def paused_claim(self, *, result):
+        claim_reached.set()
+        await resume_claim.wait()
+        return await original_claim(self, result=result)
+
+    monkeypatch.setattr(RAGRepository, "_claim_current_source_snapshot", paused_claim)
+
+    async def publish_stale() -> None:
+        async with factory() as session:
+            with pytest.raises(RAGIndexingSourceStaleError):
+                await RAGRepository(session).store_rag_result(
+                    result=_rag_result(document_id, stale_source)
+                )
+
+    stale_task = asyncio.create_task(publish_stale())
+    await claim_reached.wait()
+    async with factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert document is not None
+        assert artifact is not None
+        artifact.ocr_markdown = "# Newer source"
+        artifact.ocr_blocks_json = canonical_ocr_payload("Newer source", index=7)
+        artifact.rag_manifest_json = {"revision": "newer"}
+        set_artifact_source_hashes(artifact)
+        document.status = DocumentStatus.indexed
+        session.add(
+            DocumentChunk(
+                document_id=document_id,
+                chunk_id="newer",
+                text="Newer text.",
+                search_text="newer text",
+            )
+        )
+        await session.commit()
+    resume_claim.set()
+    await stale_task
+
+    async with factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        chunk_ids = list(
+            await session.scalars(
+                select(DocumentChunk.chunk_id).where(
+                    DocumentChunk.document_id == document_id
+                )
+            )
+        )
+    assert document is not None
+    assert artifact is not None
+    assert document.status == DocumentStatus.indexed
+    assert artifact.rag_manifest_json == {"revision": "newer"}
+    assert chunk_ids == ["newer"]
+
+
+async def test_postgres_ocr_alignment_failure_rolls_back_old_graph(
+    postgres_database,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = _factory(postgres_database)
+    app_factory = AppTestFactory(factory)
+    replacement = alignment_source_fixture("Replacement OCR")
+    document_id = await app_factory.create_ocr_ready_document(
+        source_pdf=replacement.source_pdf,
+        ocr_markdown="# Old OCR",
+        ocr_blocks_json=canonical_ocr_payload("Old OCR", index=1),
+    )
+    async with factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert document is not None
+        assert artifact is not None
+        document.status = DocumentStatus.ocr_pending
+        artifact.rag_manifest_json = {"revision": "old"}
+        session.add_all(
+            [
+                DocumentStatement(
+                    document_id=document_id,
+                    statement_index=0,
+                    statement_type="Lemma",
+                    system_number="1",
+                    statement_text="Old statement.",
+                ),
+                DocumentChunk(
+                    document_id=document_id,
+                    chunk_id="old",
+                    text="Old chunk.",
+                    search_text="old chunk",
+                ),
+                DocumentAlignmentPage(
+                    document_id=document_id,
+                    page_index=0,
+                    alignment_version=1,
+                    alignment_json={"owner": "old"},
+                ),
+            ]
+        )
+        await session.commit()
+
+    class _FixtureProvider(_CanonicalProvider):
+        async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+            assert source_pdf == replacement.source_pdf
+            return OcrParseResult(
+                content=CanonicalOcrContent.from_admitted(
+                    markdown=replacement.markdown_text,
+                    blocks=replacement.ocr_blocks,
+                )
+            )
+
+    original_build = (
+        AlignmentIndexService.build_or_replace_all_alignment_pages_from_source
+    )
+
+    async def build_then_fail(self, **kwargs):
+        await original_build(self, **kwargs)
+        raise RuntimeError("fail after real alignment replacement")
+
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "build_or_replace_all_alignment_pages_from_source",
+        build_then_fail,
+    )
+    with pytest.raises(RuntimeError, match="real alignment replacement"):
+        await DocumentOcrService(
+            factory,
+            provider=_FixtureProvider(),
+        ).process_document(document_id)
+
+    async with factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        statement = await session.scalar(
+            select(DocumentStatement).where(
+                DocumentStatement.document_id == document_id
+            )
+        )
+        chunk = await session.scalar(
+            select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
+        alignment = await session.get(
+            DocumentAlignmentPage,
+            {"document_id": document_id, "page_index": 0},
+        )
+
+    assert document is not None
+    assert artifact is not None
+    assert document.status == DocumentStatus.failed
+    assert artifact.ocr_markdown == "# Old OCR"
+    assert artifact.rag_manifest_json == {"revision": "old"}
+    assert statement is not None and statement.statement_text == "Old statement."
+    assert chunk is not None and chunk.chunk_id == "old"
+    assert alignment is not None and alignment.alignment_json == {"owner": "old"}

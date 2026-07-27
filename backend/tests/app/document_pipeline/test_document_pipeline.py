@@ -21,7 +21,6 @@ from app.ingestion.extraction_cache import (
 )
 from app.observability.models import ObservabilityEvent
 from app.rag.models import DocumentChunk
-from app.rag.retrieval import RetrievalService
 from app.statement_index.models import DocumentStatement
 from app.statement_index import repository as statement_index_repository
 from app.statement_index.contracts import StatementIndexContractError
@@ -918,14 +917,3 @@ async def test_statement_rerun_clears_existing_rag_until_reindex(
             "New statement."
         ]
         assert chunks == []
-
-        retrieval_results = await RetrievalService(
-            session,
-            allow_non_postgres_fallback=True,
-        ).retrieve(
-            query="old chunk",
-            project_id=project_id,
-            document_id=document_id,
-            limit=1,
-        )
-        assert retrieval_results == []

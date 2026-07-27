@@ -32,7 +32,6 @@ async def retrieve_project_context_impl(
     document_id: str | None = None,
     limit: int = 5,
     tool_call_id: str | None = None,
-    allow_non_postgres_fallback: bool = False,
 ) -> tuple[list[RetrievalModelResult], RetrievalSourceArtifact]:
     """Run project-authorized retrieval and return model JSON plus UI sources."""
 
@@ -44,10 +43,7 @@ async def retrieve_project_context_impl(
                 project_id=project_id,
                 document_id=document_id,
             )
-        retrieval_results = await RetrievalService(
-            session,
-            allow_non_postgres_fallback=allow_non_postgres_fallback,
-        ).retrieve(
+        retrieval_results = await RetrievalService(session).retrieve(
             query=query,
             project_id=project_id,
             document_id=scoped_document_id,

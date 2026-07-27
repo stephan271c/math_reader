@@ -38,6 +38,10 @@ class StatementPublicationSourceStaleError(ValueError):
     """Raised when completed statement output no longer matches current OCR."""
 
 
+class OcrPublicationSourceStaleError(ValueError):
+    """Raised when completed OCR output no longer matches the current source PDF."""
+
+
 _PRE_PDF_LINE_INDEX_OCR_REPAIR_STATUSES = (
     DocumentStatus.ocr_ready,
     DocumentStatus.statements_ready,
@@ -266,6 +270,7 @@ class DocumentPipelineStateService:
         document_id: UUID,
         source: AlignmentSourceSnapshot,
         pdf_line_index: PdfLineIndex,
+        expected_source_pdf_sha256: str | None = None,
         status: DocumentStatus = DocumentStatus.ocr_ready,
     ) -> Document:
         """Store OCR success and invalidate outputs derived from older OCR.
@@ -280,11 +285,23 @@ class DocumentPipelineStateService:
                 f"Document {document_id} was not found."
             )
 
-        await DocumentArtifactRepository(self.session).store_ocr_success_artifact(
+        artifacts = DocumentArtifactRepository(self.session)
+        if expected_source_pdf_sha256 is None:
+            await artifacts.store_ocr_success_artifact(
+                document_id=document_id,
+                source=source,
+                pdf_line_index=pdf_line_index,
+            )
+        elif not await artifacts.store_ocr_success_artifact_if_source_current(
             document_id=document_id,
             source=source,
             pdf_line_index=pdf_line_index,
-        )
+            expected_source_pdf_sha256=expected_source_pdf_sha256,
+        ):
+            raise OcrPublicationSourceStaleError(
+                f"OCR output for document {document_id} does not match the "
+                "current source PDF digest."
+            )
         document.status = status
         document.processing_progress_json = None
         # OCR replacement invalidates every downstream artifact keyed by OCR text

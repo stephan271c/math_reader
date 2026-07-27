@@ -3,6 +3,7 @@ from __future__ import annotations
 from uuid import UUID
 
 import pytest
+from sqlalchemy import select
 
 from app.chat.agent.tool.document_target import resolve_statement_search_document_id
 from app.chat.agent.tool.project_documents import list_project_documents_impl
@@ -11,13 +12,45 @@ from app.chat.agent.tool.statement_search import statement_search_impl
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
+from app.projects.models import ProjectDocument
 from app.rag.models import DocumentChunk
+from app.rag.retrieval import RetrievalService
+from app.rag.retrieval_results import retrieval_result_from_persisted_chunk
 from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 
 
 from tests.app.chat_agent_helpers import _pdf_chat_context
+
+
+async def _retrieve_seeded_tool_chunks(
+    service: RetrievalService,
+    *,
+    project_id: UUID,
+    document_id: UUID | None = None,
+    limit: int,
+    **_kwargs,
+):
+    statement = (
+        select(DocumentChunk)
+        .join(ProjectDocument)
+        .where(ProjectDocument.project_id == project_id)
+    )
+    if document_id is not None:
+        statement = statement.where(DocumentChunk.document_id == document_id)
+    chunks = list((await service.session.scalars(statement)).all())
+    chunks.sort(
+        key=lambda chunk: (
+            -float(chunk.embedding[0]),
+            str(chunk.document_id),
+            chunk.chunk_id,
+        )
+    )
+    return [
+        retrieval_result_from_persisted_chunk(chunk, score=1 / (60 + rank))
+        for rank, chunk in enumerate(chunks[:limit], start=1)
+    ]
 
 
 async def test_list_project_documents_returns_project_documents(
@@ -99,7 +132,7 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
             data={"title": "other"},
         )
     ).json()
-    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+    monkeypatch.setattr(RetrievalService, "retrieve", _retrieve_seeded_tool_chunks)
 
     async with session_factory() as session:
         session.add_all(
@@ -236,7 +269,6 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         query="context",
         limit=2,
         tool_call_id="call-rag",
-        allow_non_postgres_fallback=True,
     )
     document_results, document_artifact = await retrieve_project_context_impl(
         session_factory=session_factory,
@@ -244,7 +276,6 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         query="context",
         document_id=second_document["id"],
         limit=2,
-        allow_non_postgres_fallback=True,
     )
 
     assert [item["chunk_id"] for item in project_results] == [
@@ -347,7 +378,7 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
             data={"title": "relationships.pdf"},
         )
     ).json()
-    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+    monkeypatch.setattr(RetrievalService, "retrieve", _retrieve_seeded_tool_chunks)
 
     document_id = UUID(document["id"])
     async with session_factory() as session:
@@ -423,7 +454,6 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
         project_id=UUID(project["id"]),
         query="lemma",
         limit=1,
-        allow_non_postgres_fallback=True,
     )
 
     statement = results[0]["statements"][0]
