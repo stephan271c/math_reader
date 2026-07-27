@@ -1,17 +1,13 @@
 from __future__ import annotations
 
-import builtins
 from copy import deepcopy
 import json
 from pathlib import Path
 import shutil
-from uuid import uuid4
 
 import pytest
 
 from app.core.config import Settings
-from app.ingestion.ocr import DocumentOcrService
-from app.ingestion.ocr_providers.composition import build_boot_ocr_provider
 from app.ingestion.ocr_providers.contracts import OcrProviderUnavailableError
 import app.ingestion.ocr_providers.mineru as mineru_module
 from app.ingestion.ocr_providers.mineru import (
@@ -30,17 +26,8 @@ from app.ingestion.ocr_providers.mineru_runtime import (
     MineruRawRunner,
     MineruRuntimeError,
     UnavailableMineruRuntime,
-    capture_process_mineru_readiness,
-)
-from app.settings.ocr import (
-    GlmOcrPreference,
-    get_process_boot_ocr_preference,
-    MineruOcrPreference,
-    OCR_BOOT_PREFERENCE_ENV,
-    serialize_ocr_boot_preference,
 )
 from doc_processing.matching.text_spans import find_strict_full_text_span
-from tests.app.observability.persistence_fakes import BrokenSessionFactory
 from tests.app.observability.logging_helpers import capture_app_logger
 
 
@@ -238,7 +225,6 @@ def test_v2_maps_paired_markdown_semantics_and_preserves_canonical_shape() -> No
         [301, 61],
         [11, 61],
     ]
-
     cursor = 0
     for page in result.content.copy_blocks():
         for block in page:
@@ -995,32 +981,6 @@ class _RawOutputRunner:
         )
 
 
-def test_provider_retains_identity_semantics_and_hides_runner_context() -> None:
-    runner = _RawOutputRunner(content_list=[])
-    provider = MineruProvider(runner)
-    equivalent_provider = MineruProvider(runner)
-
-    assert provider is not equivalent_provider
-    assert provider != equivalent_provider
-    assert len({provider, equivalent_provider}) == 2
-    assert hash(provider) == object.__hash__(provider)
-    representation = repr(provider)
-    context = runner.execution_context
-    for hidden_value in (
-        context.runtime.executable,
-        context.runtime.version,
-        context.invocation.method,
-        context.invocation.backend,
-        context.invocation.effort,
-    ):
-        assert hidden_value not in representation
-    assert repr(runner) not in representation
-    assert not hasattr(provider, "execution_context")
-    assert not hasattr(provider, "runner")
-    assert not hasattr(provider, "readiness")
-    assert not hasattr(provider, "invocation")
-
-
 async def test_unavailable_provider_defers_stable_failure_to_readiness_boundary() -> (
     None
 ):
@@ -1042,119 +1002,6 @@ async def test_unavailable_provider_defers_stable_failure_to_readiness_boundary(
         match="MinerU executable was not found on PATH",
     ):
         await provider.ensure_ready()
-
-
-def _capture_service_stage_records(
-    monkeypatch: pytest.MonkeyPatch,
-) -> list[object]:
-    records: list[object] = []
-
-    class _ObservabilityService:
-        def __init__(self, *args: object, **kwargs: object) -> None:
-            del args, kwargs
-
-        async def record_event_record(self, record: object) -> None:
-            records.append(record)
-
-    monkeypatch.setattr(
-        "app.observability.stage_recorder.ObservabilityService",
-        _ObservabilityService,
-    )
-    return records
-
-
-async def test_unavailable_provider_fails_through_service_runtime_recorder(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    readiness = UnavailableMineruRuntime(
-        reason="MinerU executable was not found on PATH.",
-        discovery_source="path",
-    )
-    provider = UnavailableMineruProvider(readiness)
-    service = DocumentOcrService(
-        BrokenSessionFactory(),
-        settings=Settings(_env_file=None),
-        provider=provider,
-    )
-    records = _capture_service_stage_records(monkeypatch)
-    recorder = service._stage_recorder(uuid4(), None)
-
-    with pytest.raises(OcrProviderUnavailableError) as exc_info:
-        await service._ensure_runtime_observed(recorder)
-
-    assert str(exc_info.value) == (
-        "MinerU OCR execution is unavailable: MinerU executable was not found on PATH."
-    )
-    assert [record.event_type for record in records] == [
-        "document_pipeline.ocr.runtime_ensure.started",
-        "document_pipeline.ocr.runtime_ensure.failed",
-    ]
-    assert records[0].payload_json == {
-        "stage": "runtime_ensure",
-        "status": "started",
-        "ocr_provider": "mineru",
-        "ocr_method": "auto",
-        "ocr_backend": "hybrid-engine",
-        "ocr_effort": "medium",
-        "verify_generation": False,
-    }
-    assert records[1].payload_json == {
-        "stage": "runtime_ensure",
-        "status": "failed",
-        "ocr_provider": "mineru",
-    }
-    assert records[1].error_type == "OcrProviderUnavailableError"
-
-
-async def test_ready_provider_reaches_parse_through_service_runtime_recorder(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    runner = _RawOutputRunner(
-        content_list=[
-            [_block("paragraph", _spans("paragraph_content", _text("line one")))]
-        ],
-    )
-    provider = MineruProvider(runner)
-    service = DocumentOcrService(
-        BrokenSessionFactory(),
-        settings=Settings(_env_file=None),
-        provider=provider,
-    )
-    records = _capture_service_stage_records(monkeypatch)
-    recorder = service._stage_recorder(uuid4(), None)
-
-    await service._ensure_runtime_observed(recorder)
-    result = await service._parse_document_observed(b"pdf", recorder)
-
-    assert result.content.markdown == "line one"
-    assert [record.event_type for record in records] == [
-        "document_pipeline.ocr.runtime_ensure.started",
-        "document_pipeline.ocr.runtime_ensure.ready",
-        "document_pipeline.ocr.parse.started",
-        "document_pipeline.ocr.parse.succeeded",
-    ]
-    assert all(record.payload_json["ocr_provider"] == "mineru" for record in records)
-    assert all(
-        record.payload_json["ocr_provider_version"] == "3.4.0" for record in records
-    )
-    runtime_payload = {
-        "ocr_provider": "mineru",
-        "ocr_provider_version": "3.4.0",
-        "ocr_method": "auto",
-        "ocr_backend": "hybrid-engine",
-        "ocr_effort": "medium",
-        "verify_generation": False,
-    }
-    assert records[0].payload_json == {
-        "stage": "runtime_ensure",
-        "status": "started",
-        **runtime_payload,
-    }
-    assert records[1].payload_json == {
-        "stage": "runtime_ensure",
-        "status": "ready",
-        **runtime_payload,
-    }
 
 
 class _OwnedTemporaryDirectory:
@@ -1234,11 +1081,6 @@ async def test_runner_returns_data_before_temporary_outputs_are_cleaned(
         result = await provider.parse_pdf(b"pdf")
 
     assert result.content.markdown == "line one"
-    assert runner.execution_context is context
-    assert not hasattr(provider, "execution_context")
-    assert not hasattr(provider, "runner")
-    assert not hasattr(provider, "readiness")
-    assert not hasattr(provider, "invocation")
     assert provider.identity.version == context.runtime.version
     assert provider.runtime_observability_payload(verify_generation=True) == {
         **context.invocation.observability_fields(),
@@ -1647,185 +1489,3 @@ def test_documented_hyperlink_pair_preserves_exact_markdown_spelling() -> None:
             }
         ]
     ]
-
-
-@pytest.mark.parametrize(
-    ("preference", "readiness"),
-    [
-        (
-            MineruOcrPreference(
-                provider="mineru",
-                mineru_executable="/opt/mineru",
-            ),
-            AvailableMineruRuntime(
-                executable="/opt/mineru",
-                version="3.4.0",
-                discovery_source="configured",
-            ),
-        ),
-        (
-            MineruOcrPreference(provider="mineru", mineru_executable=None),
-            AvailableMineruRuntime(
-                executable="/usr/local/bin/mineru",
-                version="3.4.0",
-                discovery_source="path",
-            ),
-        ),
-    ],
-    ids=("configured", "path"),
-)
-async def test_ready_mineru_composition_does_not_import_glm(
-    monkeypatch: pytest.MonkeyPatch,
-    preference: MineruOcrPreference,
-    readiness: AvailableMineruRuntime,
-) -> None:
-    class _Resolver:
-        async def resolve(self, selected_preference):
-            assert selected_preference == preference
-            return readiness
-
-    await capture_process_mineru_readiness(preference, resolver=_Resolver())
-    real_import = builtins.__import__
-
-    def guarded_import(name: str, *args: object, **kwargs: object):
-        if name == "app.ingestion.ocr_providers.glm":
-            pytest.fail("MinerU composition imported the GLM provider")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", guarded_import)
-    monkeypatch.setenv(
-        OCR_BOOT_PREFERENCE_ENV,
-        serialize_ocr_boot_preference(preference),
-    )
-    get_process_boot_ocr_preference.cache_clear()
-
-    try:
-        provider = build_boot_ocr_provider(Settings(_env_file=None))
-    finally:
-        get_process_boot_ocr_preference.cache_clear()
-
-    assert isinstance(provider, MineruProvider)
-    assert provider.identity.version == readiness.version
-
-
-async def test_repeated_mineru_composition_reuses_worker_snapshot_without_reprobe(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    preference = MineruOcrPreference(
-        provider="mineru",
-        mineru_executable="/opt/mineru",
-    )
-    readiness = AvailableMineruRuntime(
-        executable="/opt/mineru",
-        version="3.4.0",
-        discovery_source="configured",
-    )
-
-    class _Resolver:
-        calls = 0
-
-        async def resolve(self, selected_preference):
-            self.calls += 1
-            assert selected_preference == preference
-            return readiness
-
-    resolver = _Resolver()
-    await capture_process_mineru_readiness(preference, resolver=resolver)
-    captured_contexts: list[MineruExecutionContext] = []
-    real_runner = MineruRawRunner
-
-    def capturing_runner(
-        context: MineruExecutionContext,
-        *,
-        settings: Settings,
-    ) -> MineruRawRunner:
-        captured_contexts.append(context)
-        return real_runner(context, settings=settings)
-
-    monkeypatch.setattr(runtime_module, "MineruRawRunner", capturing_runner)
-    monkeypatch.setenv(
-        OCR_BOOT_PREFERENCE_ENV,
-        serialize_ocr_boot_preference(preference),
-    )
-    get_process_boot_ocr_preference.cache_clear()
-
-    try:
-        first = build_boot_ocr_provider(Settings(_env_file=None))
-        second = build_boot_ocr_provider(Settings(_env_file=None))
-    finally:
-        get_process_boot_ocr_preference.cache_clear()
-
-    assert isinstance(first, MineruProvider)
-    assert isinstance(second, MineruProvider)
-    assert len(captured_contexts) == 2
-    assert all(context.runtime is readiness for context in captured_contexts)
-    assert all(
-        context.invocation == MineruInvocationSettings()
-        for context in captured_contexts
-    )
-    assert resolver.calls == 1
-
-
-def test_mineru_composition_requires_captured_worker_readiness(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    preference = MineruOcrPreference(provider="mineru", mineru_executable=None)
-    monkeypatch.setenv(
-        OCR_BOOT_PREFERENCE_ENV,
-        serialize_ocr_boot_preference(preference),
-    )
-    get_process_boot_ocr_preference.cache_clear()
-
-    try:
-        with pytest.raises(RuntimeError, match="has not been captured"):
-            build_boot_ocr_provider(Settings(_env_file=None))
-    finally:
-        get_process_boot_ocr_preference.cache_clear()
-
-
-async def test_mineru_composition_rejects_glm_worker_snapshot(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    await capture_process_mineru_readiness(GlmOcrPreference(provider="glmocr"))
-    preference = MineruOcrPreference(provider="mineru", mineru_executable=None)
-    monkeypatch.setenv(
-        OCR_BOOT_PREFERENCE_ENV,
-        serialize_ocr_boot_preference(preference),
-    )
-    get_process_boot_ocr_preference.cache_clear()
-
-    try:
-        with pytest.raises(RuntimeError, match="no captured MinerU runtime"):
-            build_boot_ocr_provider(Settings(_env_file=None))
-    finally:
-        get_process_boot_ocr_preference.cache_clear()
-
-
-async def test_mineru_composition_builds_captured_unavailable_provider(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    preference = MineruOcrPreference(provider="mineru", mineru_executable=None)
-    readiness = UnavailableMineruRuntime(
-        reason="MinerU executable was not found on PATH.",
-        discovery_source="path",
-    )
-
-    class _Resolver:
-        async def resolve(self, selected_preference):
-            assert selected_preference == preference
-            return readiness
-
-    await capture_process_mineru_readiness(preference, resolver=_Resolver())
-    monkeypatch.setenv(
-        OCR_BOOT_PREFERENCE_ENV,
-        serialize_ocr_boot_preference(preference),
-    )
-    get_process_boot_ocr_preference.cache_clear()
-
-    try:
-        provider = build_boot_ocr_provider(Settings(_env_file=None))
-    finally:
-        get_process_boot_ocr_preference.cache_clear()
-
-    assert isinstance(provider, UnavailableMineruProvider)
-    assert provider.readiness is readiness

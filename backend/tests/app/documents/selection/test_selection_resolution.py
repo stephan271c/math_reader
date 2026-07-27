@@ -578,8 +578,10 @@ async def test_resolve_with_alignment_reuses_bounded_sentence_spans_by_ocr_diges
     session_factory,
     monkeypatch,
 ) -> None:
-    first_markdown = "First sentence. Second sentence."
-    second_markdown = "A changed OCR revision."
+    markdown_revisions = [
+        f"OCR revision {revision}. A second sentence."
+        for revision in range(9)
+    ]
     segmented_markdown: list[str] = []
     original_splitter = selection_resolution_module.split_markdown_sentences
 
@@ -617,22 +619,29 @@ async def test_resolve_with_alignment_reuses_bounded_sentence_spans_by_ocr_diges
 
     try:
         async with session_factory() as session:
-            first_source = _selection_source(uuid4(), first_markdown)
             service = SelectionResolutionService()
+            sources = [
+                _selection_source(uuid4(), markdown)
+                for markdown in markdown_revisions
+            ]
+            for source in sources:
+                await service.resolve_with_alignment(
+                    source=source,
+                    pages=pages,
+                    raw_text="Raw text",
+                    session=session,
+                )
+
+            # The newest of nine revisions remains cached, while the oldest was
+            # evicted from the eight-entry cache and must be segmented again.
             await service.resolve_with_alignment(
-                source=first_source,
+                source=sources[-1],
                 pages=pages,
                 raw_text="Raw text",
                 session=session,
             )
             await service.resolve_with_alignment(
-                source=first_source,
-                pages=pages,
-                raw_text="Raw text",
-                session=session,
-            )
-            await service.resolve_with_alignment(
-                source=_selection_source(uuid4(), second_markdown),
+                source=sources[0],
                 pages=pages,
                 raw_text="Raw text",
                 session=session,
@@ -640,4 +649,4 @@ async def test_resolve_with_alignment_reuses_bounded_sentence_spans_by_ocr_diges
     finally:
         selection_resolution_module._sentence_spans_by_ocr_digest.clear()
 
-    assert segmented_markdown == [first_markdown, second_markdown]
+    assert segmented_markdown == [*markdown_revisions, markdown_revisions[0]]

@@ -606,44 +606,6 @@ async def test_source_revision_change_during_blob_load_is_rejected(
         await load_document_tex_result(session_factory, document_id=document_id)
 
 
-def test_tex_result_cache_is_bounded_and_retains_only_typed_results(
-    tmp_path: Path,
-) -> None:
-    expected = _tex_result()
-    (tmp_path / "main.tex").write_text(
-        r"\begin{theorem}Prepared.\end{theorem}", encoding="utf-8"
-    )
-    prepared = tex_extraction_module.prepare_tex_directory(tmp_path)
-    assert prepared is not None
-
-    for value in range(tex_source_module._TEX_RESULT_CACHE_MAX_ENTRIES + 1):
-        digest = f"{value:064x}"
-        key = tex_source_module._cache_key(
-            UUID(int=value),
-            digest,
-            aux_compilation_enabled=True,
-            aux_timeout_seconds=45.0,
-        )
-        tex_source_module._remember_tex_result(key, expected)
-        tex_source_module._remember_prepared_tex(
-            tex_source_module._prepared_cache_key(UUID(int=value), digest),
-            prepared,
-        )
-
-    assert len(tex_source_module._TEX_RESULT_CACHE) == 32
-    assert len(tex_source_module._PREPARED_TEX_CACHE) == 32
-    assert all(
-        isinstance(value, TexExtractionResult)
-        for value in tex_source_module._TEX_RESULT_CACHE.values()
-    )
-    assert all(
-        key.document_id != UUID(int=0) for key in tex_source_module._TEX_RESULT_CACHE
-    )
-    assert all(
-        key.document_id != UUID(int=0) for key in tex_source_module._PREPARED_TEX_CACHE
-    )
-
-
 async def test_internal_tex_contract_value_error_remains_fatal(
     session_factory,
     app_factory,

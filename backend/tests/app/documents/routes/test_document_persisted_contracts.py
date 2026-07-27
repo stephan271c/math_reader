@@ -147,6 +147,43 @@ def test_chat_anchor_serialization_reports_persisted_page_contract_detail(
     assert expected_reason in message
 
 
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_chat_anchor_serialization_rejects_non_finite_rectangles(
+    value: float,
+) -> None:
+    anchor = _chat_anchor_context(
+        pages_json=[
+            {
+                "page_index": 0,
+                "rects": [{"x0": value, "y0": 0, "x1": 10, "y1": 5}],
+            }
+        ]
+    )
+
+    with pytest.raises(
+        DocumentSelectionInvariantError,
+        match="persisted anchor coordinates must be finite",
+    ):
+        serialize_chat_anchor(anchor)
+
+
+def test_chat_anchor_serialization_rejects_overflowing_rectangles() -> None:
+    anchor = _chat_anchor_context(
+        pages_json=[
+            {
+                "page_index": 0,
+                "rects": [
+                    {"x0": 10**400, "y0": 0, "x1": 10, "y1": 5},
+                    {"x0": 2, "y0": 3, "x1": 4, "y1": 5},
+                ],
+            }
+        ]
+    )
+
+    with pytest.raises(DocumentSelectionInvariantError):
+        serialize_chat_anchor(anchor)
+
+
 @pytest.mark.parametrize(
     ("source_offsets_json", "expected_path", "expected_reason"),
     [

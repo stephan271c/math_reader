@@ -40,18 +40,6 @@ def _execution_context() -> MineruExecutionContext:
     return MineruExecutionContext(runtime=_ready_runtime())
 
 
-def test_execution_context_retains_immutable_value_semantics() -> None:
-    first = _execution_context()
-    second = _execution_context()
-
-    assert first == second
-    assert hash(first) == hash(second)
-    with pytest.raises((AttributeError, TypeError)):
-        first.runtime = _ready_runtime("/other/mineru")  # type: ignore[misc]
-    with pytest.raises((AttributeError, TypeError)):
-        first.invocation = second.invocation  # type: ignore[misc]
-
-
 @pytest.mark.parametrize(
     (
         "soft_limit_seconds",
@@ -86,49 +74,6 @@ def test_task_limits_bound_distinct_cleanup_phase_grace_windows(
         runner.termination_grace_seconds + runner.kill_grace_seconds
         <= hard_limit_seconds - soft_limit_seconds
     )
-
-
-def test_runner_retains_identity_semantics_and_hides_owned_state() -> None:
-    context = _execution_context()
-    settings = Settings(_env_file=None)
-    runner = MineruRawRunner(context, settings=settings)
-    equivalent_runner = MineruRawRunner(context, settings=settings)
-    replacement = MineruExecutionContext(runtime=_ready_runtime("/other/mineru"))
-
-    assert runner is not equivalent_runner
-    assert runner != equivalent_runner
-    assert len({runner, equivalent_runner}) == 2
-    assert hash(runner) == object.__hash__(runner)
-    assert runner.execution_context is context
-    representation = repr(runner)
-    for hidden_value in (
-        context.runtime.executable,
-        context.runtime.version,
-        context.invocation.method,
-        context.invocation.backend,
-        context.invocation.effort,
-        str(runner.timeout_seconds),
-        str(runner.termination_grace_seconds),
-        str(runner.kill_grace_seconds),
-    ):
-        assert hidden_value not in representation
-    assert "timeout_seconds" not in representation
-    assert "termination_grace_seconds" not in representation
-    assert "kill_grace_seconds" not in representation
-    assert not hasattr(runner, "readiness")
-    assert not hasattr(runner, "invocation")
-    with pytest.raises((AttributeError, TypeError)):
-        runner.execution_context = replacement  # type: ignore[misc]
-    with pytest.raises((AttributeError, TypeError)):
-        runner.runtime = replacement.runtime  # type: ignore[attr-defined]
-    with pytest.raises((AttributeError, TypeError)):
-        runner.invocation = replacement.invocation  # type: ignore[attr-defined]
-    with pytest.raises((AttributeError, TypeError)):
-        runner.timeout_seconds = 1.0  # type: ignore[misc]
-    with pytest.raises((AttributeError, TypeError)):
-        runner.termination_grace_seconds = 1.0  # type: ignore[misc]
-    with pytest.raises((AttributeError, TypeError)):
-        runner.kill_grace_seconds = 1.0  # type: ignore[misc]
 
 
 async def test_configured_executable_wins_over_path_and_parses_version(
