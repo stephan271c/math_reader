@@ -109,9 +109,37 @@ async def test_get_and_put_do_not_probe_or_report_active_mineru_readiness(
     assert changed.json()["restart_required"] is True
 
 
+@pytest.mark.parametrize(
+    "invalid_body",
+    [
+        pytest.param(
+            {"schema_version": 1, "ocr": {"provider": "glmocr"}},
+            id="repository-envelope",
+        ),
+        pytest.param(
+            {
+                "active": {"provider": "glmocr"},
+                "configured": {"provider": "glmocr"},
+                "restart_required": False,
+            },
+            id="status-response",
+        ),
+        pytest.param(
+            {"provider": "glmocr", "mineru_executable": None},
+            id="glm-with-mineru-field",
+        ),
+        pytest.param({"provider": "mineru"}, id="mineru-missing-executable"),
+        pytest.param(
+            {"provider": "mineru", "mineru_executable": "relative/mineru"},
+            id="relative-executable",
+        ),
+        pytest.param({"provider": "unknown"}, id="unknown-provider"),
+    ],
+)
 async def test_invalid_put_preserves_existing_config_bytes_and_status(
     client,
     app,
+    invalid_body: dict[str, object],
 ) -> None:
     service = app.state.ocr_settings_service
     existing = MineruOcrPreference(
@@ -126,28 +154,14 @@ async def test_invalid_put_preserves_existing_config_bytes_and_status(
     previous_status = previous_response.json()
     assert previous_status["configured"] == existing.model_dump(mode="json")
 
-    invalid_bodies = [
-        {"schema_version": 1, "ocr": {"provider": "glmocr"}},
-        {
-            "active": {"provider": "glmocr"},
-            "configured": {"provider": "glmocr"},
-            "restart_required": False,
-        },
-        {"provider": "glmocr", "mineru_executable": None},
-        {"provider": "mineru"},
-        {"provider": "mineru", "mineru_executable": "relative/mineru"},
-        {"provider": "unknown"},
-    ]
+    response = await client.put("/api/v1/settings/ocr", json=invalid_body)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "request_validation_failed"
+    assert config_path.read_bytes() == previous_bytes
 
-    for body in invalid_bodies:
-        response = await client.put("/api/v1/settings/ocr", json=body)
-        assert response.status_code == 422, body
-        assert response.json()["error"]["code"] == "request_validation_failed"
-        assert config_path.read_bytes() == previous_bytes, body
-
-        current = await client.get("/api/v1/settings/ocr")
-        assert current.status_code == 200
-        assert current.json() == previous_status, body
+    current = await client.get("/api/v1/settings/ocr")
+    assert current.status_code == 200
+    assert current.json() == previous_status
 
 
 async def test_present_malformed_config_fails_explicitly(client, app) -> None:

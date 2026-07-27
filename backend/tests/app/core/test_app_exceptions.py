@@ -1,10 +1,15 @@
 from __future__ import annotations
 
-from fastapi import Body
+from fastapi import Body, FastAPI
 from httpx import ASGITransport, AsyncClient
 from pydantic import BaseModel, Field
+import pytest
 
 from app.core.exceptions import ConflictError, UnprocessableEntityError
+from app.core.exception_handlers import register_exception_handlers
+from app.core.request_id import request_id_middleware
+from app.core.config import Settings
+from app.main import create_app
 
 
 class ExampleConflictError(ConflictError):
@@ -21,6 +26,23 @@ class ValidationTestPayload(BaseModel):
     name: str = Field(min_length=1)
 
 
+@pytest.fixture
+def handler_app() -> FastAPI:
+    app = FastAPI()
+    app.middleware("http")(request_id_middleware)
+    register_exception_handlers(app)
+    return app
+
+
+@pytest.fixture
+async def handler_client(handler_app: FastAPI):
+    async with AsyncClient(
+        transport=ASGITransport(app=handler_app, raise_app_exceptions=False),
+        base_url="http://testserver",
+    ) as client:
+        yield client
+
+
 def _error(response) -> dict:
     payload = response.json()
     assert "detail" not in payload
@@ -28,12 +50,15 @@ def _error(response) -> dict:
     return payload["error"]
 
 
-async def test_app_error_handler_returns_error_response(app, client) -> None:
-    @app.get("/app-error-test")
+async def test_app_error_handler_returns_error_response(
+    handler_app,
+    handler_client,
+) -> None:
+    @handler_app.get("/app-error-test")
     async def raise_app_error() -> None:
         raise ExampleConflictError(details={"field": "name"})
 
-    response = await client.get(
+    response = await handler_client.get(
         "/app-error-test",
         headers={"X-Request-ID": "req_test"},
     )
@@ -47,12 +72,15 @@ async def test_app_error_handler_returns_error_response(app, client) -> None:
     }
 
 
-async def test_app_error_handler_returns_422_error_response(app, client) -> None:
-    @app.get("/app-error-422-test")
+async def test_app_error_handler_returns_422_error_response(
+    handler_app,
+    handler_client,
+) -> None:
+    @handler_app.get("/app-error-422-test")
     async def raise_app_error() -> None:
         raise ExampleUnprocessableEntityError()
 
-    response = await client.get("/app-error-422-test")
+    response = await handler_client.get("/app-error-422-test")
 
     assert response.status_code == 422
     error = _error(response)
@@ -63,15 +91,16 @@ async def test_app_error_handler_returns_422_error_response(app, client) -> None
 
 
 async def test_request_validation_error_handler_returns_error_response(
-    app, client
+    handler_app,
+    handler_client,
 ) -> None:
-    @app.post("/validation-error-test")
+    @handler_app.post("/validation-error-test")
     async def validate_payload(
         payload: ValidationTestPayload = Body(...),
     ) -> dict[str, str]:
         return {"name": payload.name}
 
-    response = await client.post("/validation-error-test", json={})
+    response = await handler_client.post("/validation-error-test", json={})
 
     assert response.status_code == 422
     error = _error(response)
@@ -87,8 +116,10 @@ async def test_request_validation_error_handler_returns_error_response(
     ]
 
 
-async def test_http_exception_handler_returns_not_found_error_response(client) -> None:
-    response = await client.get("/api/v1/not-a-route")
+async def test_http_exception_handler_returns_not_found_error_response(
+    handler_client,
+) -> None:
+    response = await handler_client.get("/not-a-route")
 
     assert response.status_code == 404
     error = _error(response)
@@ -98,14 +129,14 @@ async def test_http_exception_handler_returns_not_found_error_response(client) -
 
 
 async def test_http_exception_handler_returns_method_not_allowed_error_response(
-    app,
-    client,
+    handler_app,
+    handler_client,
 ) -> None:
-    @app.get("/method-not-allowed-test")
+    @handler_app.get("/method-not-allowed-test")
     async def method_not_allowed_test() -> dict[str, bool]:
         return {"ok": True}
 
-    response = await client.post(
+    response = await handler_client.post(
         "/method-not-allowed-test",
         headers={"X-Request-ID": "req_405"},
     )
@@ -121,16 +152,15 @@ async def test_http_exception_handler_returns_method_not_allowed_error_response(
     }
 
 
-async def test_unexpected_exception_handler_returns_safe_error(app) -> None:
-    @app.get("/unexpected-error-test")
+async def test_unexpected_exception_handler_returns_safe_error(
+    handler_app,
+    handler_client,
+) -> None:
+    @handler_app.get("/unexpected-error-test")
     async def raise_unexpected_error() -> None:
         raise RuntimeError("provider secret leaked")
 
-    async with AsyncClient(
-        transport=ASGITransport(app=app, raise_app_exceptions=False),
-        base_url="http://testserver",
-    ) as client:
-        response = await client.get("/unexpected-error-test")
+    response = await handler_client.get("/unexpected-error-test")
 
     assert response.status_code == 500
     assert "provider secret leaked" not in response.text
@@ -138,3 +168,23 @@ async def test_unexpected_exception_handler_returns_safe_error(app) -> None:
     assert error["code"] == "internal_server_error"
     assert error["message"] == "Internal server error."
     assert error["details"] == {}
+
+
+async def test_create_app_wires_public_exception_contract() -> None:
+    app = create_app(Settings(_env_file=None))
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        response = await client.get(
+            "/api/v1/not-a-route",
+            headers={"X-Request-ID": "req_full_app"},
+        )
+
+    assert response.status_code == 404
+    assert _error(response) == {
+        "code": "http_not_found",
+        "message": "Not Found",
+        "details": {},
+        "request_id": "req_full_app",
+    }

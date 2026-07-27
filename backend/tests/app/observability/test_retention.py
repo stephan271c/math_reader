@@ -8,13 +8,13 @@ from sqlalchemy import func, select
 import pytest
 
 from app.core.config import Settings
+from app.core.daily_run import DailyRunGate
 import app.observability.maintenance as observability_maintenance
 from app.observability.maintenance import (
     ObservabilityPruneResult,
     best_effort_prune_observability_logs_once_per_day,
     build_parser,
     prune_observability_logs,
-    reset_startup_prune_guard_for_tests,
 )
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
 from tests.app.observability.logging_helpers import capture_app_logger
@@ -144,12 +144,11 @@ async def test_prune_observability_logs_rejects_naive_now_without_pruning(
 
 
 async def test_best_effort_prune_logs_and_swallows_failure(caplog) -> None:
-    reset_startup_prune_guard_for_tests()
-
     with capture_app_logger(caplog, logging.WARNING, "app.observability.maintenance"):
         result = await best_effort_prune_observability_logs_once_per_day(
             BrokenSessionFactory(),
             Settings(_env_file=None, observability_log_retention_days=30),
+            gate=DailyRunGate(),
             now=datetime(2026, 2, 1, 12, 0, tzinfo=UTC),
         )
 
@@ -159,14 +158,12 @@ async def test_best_effort_prune_logs_and_swallows_failure(caplog) -> None:
         for record in caplog.records
         if record.name == "app.observability.maintenance"
     ] == ["Failed to prune observability logs."]
-    reset_startup_prune_guard_for_tests()
 
 
 async def test_best_effort_prune_rejects_naive_now_without_pruning_or_logging(
     session_factory,
     caplog,
 ) -> None:
-    reset_startup_prune_guard_for_tests()
     async with session_factory() as session:
         session.add_all(
             [
@@ -176,34 +173,32 @@ async def test_best_effort_prune_rejects_naive_now_without_pruning_or_logging(
         )
         await session.commit()
 
-    try:
-        with capture_app_logger(
-            caplog,
-            logging.WARNING,
-            "app.observability.maintenance",
-        ):
-            with pytest.raises(ValueError, match="timezone-aware"):
-                await best_effort_prune_observability_logs_once_per_day(
-                    session_factory,
-                    Settings(_env_file=None, observability_log_retention_days=30),
-                    now=datetime(2026, 2, 1, 12, 0, 0),
-                )
+    with capture_app_logger(
+        caplog,
+        logging.WARNING,
+        "app.observability.maintenance",
+    ):
+        with pytest.raises(ValueError, match="timezone-aware"):
+            await best_effort_prune_observability_logs_once_per_day(
+                session_factory,
+                Settings(_env_file=None, observability_log_retention_days=30),
+                gate=DailyRunGate(),
+                now=datetime(2026, 2, 1, 12, 0, 0),
+            )
 
-        assert [
-            record.message
-            for record in caplog.records
-            if record.name == "app.observability.maintenance"
-        ] == []
-        assert await _count_events(session_factory) == (1, 1)
-    finally:
-        reset_startup_prune_guard_for_tests()
+    assert [
+        record.message
+        for record in caplog.records
+        if record.name == "app.observability.maintenance"
+    ] == []
+    assert await _count_events(session_factory) == (1, 1)
 
 
 async def test_best_effort_prune_runs_once_per_day_per_process(
     session_factory,
 ) -> None:
-    reset_startup_prune_guard_for_tests()
     now = datetime(2026, 2, 1, 12, 0, tzinfo=UTC)
+    gate = DailyRunGate()
 
     async with session_factory() as session:
         session.add(_event("old_event_1", datetime(2026, 1, 1, 12, 0, tzinfo=UTC)))
@@ -212,6 +207,7 @@ async def test_best_effort_prune_runs_once_per_day_per_process(
     first = await best_effort_prune_observability_logs_once_per_day(
         session_factory,
         Settings(_env_file=None, observability_log_retention_days=30),
+        gate=gate,
         now=now,
     )
 
@@ -222,6 +218,7 @@ async def test_best_effort_prune_runs_once_per_day_per_process(
     second = await best_effort_prune_observability_logs_once_per_day(
         session_factory,
         Settings(_env_file=None, observability_log_retention_days=30),
+        gate=gate,
         now=now,
     )
 
@@ -233,16 +230,15 @@ async def test_best_effort_prune_runs_once_per_day_per_process(
         events = list(await session.scalars(select(ObservabilityEvent.event_type)))
 
     assert events == ["old_event_2"]
-    reset_startup_prune_guard_for_tests()
 
 
 async def test_failed_best_effort_prune_does_not_advance_daily_guard(
     session_factory,
     monkeypatch,
 ) -> None:
-    reset_startup_prune_guard_for_tests()
     now = datetime(2026, 2, 1, 12, 0, tzinfo=UTC)
     calls = 0
+    gate = DailyRunGate()
 
     async def fail_once(session_factory, settings, *, now=None):
         nonlocal calls
@@ -265,16 +261,19 @@ async def test_failed_best_effort_prune_does_not_advance_daily_guard(
     first = await observability_maintenance.best_effort_prune_observability_logs_once_per_day(
         session_factory,
         Settings(_env_file=None, observability_log_retention_days=30),
+        gate=gate,
         now=now,
     )
     second = await observability_maintenance.best_effort_prune_observability_logs_once_per_day(
         session_factory,
         Settings(_env_file=None, observability_log_retention_days=30),
+        gate=gate,
         now=now,
     )
     third = await observability_maintenance.best_effort_prune_observability_logs_once_per_day(
         session_factory,
         Settings(_env_file=None, observability_log_retention_days=30),
+        gate=gate,
         now=now,
     )
 
@@ -287,7 +286,6 @@ async def test_failed_best_effort_prune_does_not_advance_daily_guard(
     )
     assert third is None
     assert calls == 2
-    reset_startup_prune_guard_for_tests()
 
 
 def test_retention_cli_rejects_naive_now_timestamp() -> None:

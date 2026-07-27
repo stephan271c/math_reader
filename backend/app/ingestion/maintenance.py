@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -11,11 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.ingestion.extraction_config_repository import (
     ExtractionPipelineConfigRepository,
 )
+from app.core.daily_run import DailyRunGate
 
 
 logger = logging.getLogger(__name__)
-
-_last_startup_prune_date: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,28 +71,17 @@ async def best_effort_prune_expired_extraction_configs(
 async def best_effort_prune_extraction_pipeline_configs_once_per_day(
     session_factory: async_sessionmaker[AsyncSession],
     *,
+    gate: DailyRunGate,
     now: datetime | None = None,
 ) -> ExtractionConfigPruneResult | None:
-    global _last_startup_prune_date
-
     run_date = _as_utc(now or datetime.now(UTC)).date()
-    if _last_startup_prune_date == run_date:
-        return None
-
-    result = await best_effort_prune_expired_extraction_configs(
-        session_factory,
-        now=now,
+    return await gate.run(
+        run_date,
+        lambda: best_effort_prune_expired_extraction_configs(
+            session_factory,
+            now=now,
+        ),
     )
-    if result is None:
-        return None
-
-    _last_startup_prune_date = run_date
-    return result
-
-
-def reset_startup_prune_guard_for_tests() -> None:
-    global _last_startup_prune_date
-    _last_startup_prune_date = None
 
 
 def _as_utc(value: datetime) -> datetime:

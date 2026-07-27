@@ -6,7 +6,7 @@ ordering, and exact child process-group ownership have one implementation.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 import json
@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 from types import FrameType
-from typing import Any, Literal, cast
+from typing import Any, Literal, Protocol, cast
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
@@ -155,38 +155,137 @@ class ManagedChild:
     process: subprocess.Popen[bytes]
     process_group_id: int
 
-    def group_is_alive(self) -> bool:
+
+class LauncherClock(Protocol):
+    """Time port used by readiness and shutdown deadlines."""
+
+    def monotonic(self) -> float: ...
+
+    def sleep(self, seconds: float) -> None: ...
+
+
+class LauncherExecutor(Protocol):
+    """Synchronous command execution and tool-discovery port."""
+
+    def require_commands(self, commands: tuple[str, ...]) -> None: ...
+
+    def execute(
+        self,
+        command: Command,
+        *,
+        check: bool = True,
+        capture_output: bool = False,
+        isolate_process_group: bool = False,
+    ) -> subprocess.CompletedProcess[str]: ...
+
+
+class LauncherProcessPort(Protocol):
+    """Owned child-process and process-group lifecycle port."""
+
+    def start(self, name: str, command: Command) -> ManagedChild: ...
+
+    def poll(self, child: ManagedChild) -> int | None: ...
+
+    def group_is_alive(self, child: ManagedChild) -> bool: ...
+
+    def request_termination(self, child: ManagedChild) -> None: ...
+
+    def force_kill(self, child: ManagedChild) -> None: ...
+
+    def wait(self, child: ManagedChild, timeout: float) -> None: ...
+
+
+class LauncherReadinessPort(Protocol):
+    """HTTP readiness port; tests provide deterministic response sequences."""
+
+    def status(self, url: str, *, timeout: float) -> int: ...
+
+    def json(self, url: str, *, timeout: float) -> object: ...
+
+
+class SystemLauncherClock:
+    def monotonic(self) -> float:
+        return time.monotonic()
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+
+class SystemLauncherExecutor:
+    def require_commands(self, commands: tuple[str, ...]) -> None:
+        for command in commands:
+            if shutil.which(command) is None:
+                raise LocalDevError(f"Missing required command: {command}")
+
+    def execute(
+        self,
+        command: Command,
+        *,
+        check: bool = True,
+        capture_output: bool = False,
+        isolate_process_group: bool = False,
+    ) -> subprocess.CompletedProcess[str]:
+        result = subprocess.run(
+            command.argv,
+            cwd=command.cwd,
+            env=command.env,
+            check=False,
+            capture_output=capture_output,
+            text=True,
+            start_new_session=isolate_process_group,
+        )
+        if check and result.returncode != 0:
+            raise LaunchCommandError(command, result.returncode)
+        return result
+
+
+class SystemLauncherProcessPort:
+    def start(self, name: str, command: Command) -> ManagedChild:
+        process = subprocess.Popen(
+            command.argv,
+            cwd=command.cwd,
+            env=command.env,
+            start_new_session=True,
+        )
+        return ManagedChild(name, process, process.pid)
+
+    def poll(self, child: ManagedChild) -> int | None:
+        return child.process.poll()
+
+    def group_is_alive(self, child: ManagedChild) -> bool:
         # Reap an exited direct wrapper before probing the group so the wrapper's
         # zombie does not make an otherwise settled group appear live.
-        self.process.poll()
+        child.process.poll()
         try:
-            os.killpg(self.process_group_id, 0)
+            os.killpg(child.process_group_id, 0)
         except ProcessLookupError:
             return False
         return True
 
-    def request_termination(self) -> None:
+    def request_termination(self, child: ManagedChild) -> None:
         try:
-            os.killpg(self.process_group_id, signal.SIGTERM)
+            os.killpg(child.process_group_id, signal.SIGTERM)
         except ProcessLookupError:
             pass
 
-    def force_kill(self) -> None:
+    def force_kill(self, child: ManagedChild) -> None:
         try:
-            os.killpg(self.process_group_id, signal.SIGKILL)
+            os.killpg(child.process_group_id, signal.SIGKILL)
         except ProcessLookupError:
             pass
 
-    def verify_settled(self) -> None:
-        if self.process.poll() is None:
-            raise LocalDevError(
-                f"Launcher-owned {self.name} root process was not reaped."
-            )
-        if self.group_is_alive():
-            raise LocalDevError(
-                f"Launcher-owned {self.name} process group "
-                f"{self.process_group_id} still has live members."
-            )
+    def wait(self, child: ManagedChild, timeout: float) -> None:
+        child.process.wait(timeout=timeout)
+
+
+class UrlLauncherReadinessPort:
+    def status(self, url: str, *, timeout: float) -> int:
+        with urlopen(url, timeout=timeout) as response:
+            return response.status
+
+    def json(self, url: str, *, timeout: float) -> object:
+        with urlopen(url, timeout=timeout) as response:
+            return json.load(response)
 
 
 def _require_supported_platform(platform_name: str) -> None:
@@ -433,13 +532,17 @@ class LocalDevLauncher:
         self,
         plan: LaunchPlan,
         *,
-        sleep: Callable[[float], None] = time.sleep,
-        monotonic: Callable[[], float] = time.monotonic,
+        executor: LauncherExecutor | None = None,
+        processes: LauncherProcessPort | None = None,
+        readiness: LauncherReadinessPort | None = None,
+        clock: LauncherClock | None = None,
         interruptions: LauncherInterruptState | None = None,
     ) -> None:
         self.plan = plan
-        self._sleep = sleep
-        self._monotonic = monotonic
+        self._executor = executor or SystemLauncherExecutor()
+        self._processes = processes or SystemLauncherProcessPort()
+        self._readiness = readiness or UrlLauncherReadinessPort()
+        self._clock = clock or SystemLauncherClock()
         self._interruptions = interruptions or LauncherInterruptState()
         self._children: list[ManagedChild] = []
         self._compose_owned = False
@@ -510,7 +613,7 @@ class LocalDevLauncher:
             f"backend {self.plan.backend_ready_url}."
         )
         if self.plan.provider == "glmocr":
-            now = self._monotonic()
+            now = self._clock.monotonic()
             self._glm_startup_deadline = now + self.plan.glm_timeout_seconds
             self._glm_next_probe_at = now
             self._log(
@@ -524,12 +627,12 @@ class LocalDevLauncher:
     def wait(self) -> int:
         while True:
             for child in self._children:
-                returncode = child.process.poll()
+                returncode = self._processes.poll(child)
                 if returncode is not None:
                     self._log(f"{child.name} exited with status {returncode}.")
                     return returncode if returncode != 0 else 1
             self._advance_glm_startup()
-            self._sleep(0.25)
+            self._clock.sleep(0.25)
 
     def cleanup(self) -> None:
         self._interruptions.begin_cleanup()
@@ -542,25 +645,27 @@ class LocalDevLauncher:
             self._log("Stopping launcher-owned host processes...")
             for child in reversed(self._children):
                 try:
-                    child.request_termination()
+                    self._processes.request_termination(child)
                 except Exception as exc:
                     errors.append(exc)
                     force_children.append(child)
 
             pending = [child for child in self._children if child not in force_children]
-            graceful_deadline = self._monotonic() + self.plan.shutdown_timeout_seconds
-            while pending and self._monotonic() < graceful_deadline:
+            graceful_deadline = (
+                self._clock.monotonic() + self.plan.shutdown_timeout_seconds
+            )
+            while pending and self._clock.monotonic() < graceful_deadline:
                 still_alive: list[ManagedChild] = []
                 for child in pending:
                     try:
-                        if child.group_is_alive():
+                        if self._processes.group_is_alive(child):
                             still_alive.append(child)
                     except Exception as exc:
                         errors.append(exc)
                         force_children.append(child)
                 pending = still_alive
                 if pending:
-                    self._sleep(0.05)
+                    self._clock.sleep(0.05)
             for child in pending:
                 if child not in force_children:
                     force_children.append(child)
@@ -568,15 +673,18 @@ class LocalDevLauncher:
             for child in reversed(force_children):
                 self._log(f"Force-stopping uncooperative {child.name}...")
                 try:
-                    child.force_kill()
+                    self._processes.force_kill(child)
                 except Exception as exc:
                     errors.append(exc)
 
-            settlement_deadline = self._monotonic() + self.plan.shutdown_timeout_seconds
+            settlement_deadline = (
+                self._clock.monotonic() + self.plan.shutdown_timeout_seconds
+            )
             for child in reversed(self._children):
                 try:
-                    child.process.wait(
-                        timeout=max(0.0, settlement_deadline - self._monotonic())
+                    self._processes.wait(
+                        child,
+                        timeout=max(0.0, settlement_deadline - self._clock.monotonic()),
                     )
                 except subprocess.TimeoutExpired:
                     errors.append(
@@ -589,21 +697,21 @@ class LocalDevLauncher:
                     errors.append(exc)
 
             unsettled_groups = list(self._children)
-            while unsettled_groups and self._monotonic() < settlement_deadline:
+            while unsettled_groups and self._clock.monotonic() < settlement_deadline:
                 still_alive = []
                 for child in unsettled_groups:
                     try:
-                        if child.group_is_alive():
+                        if self._processes.group_is_alive(child):
                             still_alive.append(child)
                     except Exception as exc:
                         errors.append(exc)
                 unsettled_groups = still_alive
                 if unsettled_groups:
-                    self._sleep(0.05)
+                    self._clock.sleep(0.05)
 
             for child in reversed(self._children):
                 try:
-                    child.verify_settled()
+                    self._verify_settled(child)
                 except Exception as exc:
                     errors.append(exc)
             self._children.clear()
@@ -636,13 +744,11 @@ class LocalDevLauncher:
             raise CleanupError(errors)
 
     def _require_commands(self) -> None:
-        for command in ("docker", "pnpm", "uv"):
-            if shutil.which(command) is None:
-                raise LocalDevError(f"Missing required command: {command}")
+        self._executor.require_commands(("docker", "pnpm", "uv"))
 
     def _wait_for_infrastructure(self) -> None:
-        deadline = self._monotonic() + self.plan.infrastructure_timeout_seconds
-        while self._monotonic() < deadline:
+        deadline = self._clock.monotonic() + self.plan.infrastructure_timeout_seconds
+        while self._clock.monotonic() < deadline:
             postgres = self._execute(
                 self.plan.postgres_ready,
                 check=False,
@@ -657,7 +763,7 @@ class LocalDevLauncher:
                 redis.returncode == 0 and redis.stdout.strip() == "PONG"
             ):
                 return
-            self._sleep(1.0)
+            self._clock.sleep(1.0)
         raise LocalDevError(
             "PostgreSQL and Redis were not ready within "
             f"{self.plan.infrastructure_timeout_seconds:g} seconds."
@@ -669,12 +775,12 @@ class LocalDevLauncher:
         if self._glm_startup_deadline is None or self._glm_next_probe_at is None:
             return
 
-        now = self._monotonic()
+        now = self._clock.monotonic()
         if now < self._glm_next_probe_at:
             return
 
         ready, last_error = self._probe_glm_once()
-        now = self._monotonic()
+        now = self._clock.monotonic()
         if ready:
             self._log("GLM-OCR is ready.")
             self._start_and_register_child("Celery worker", self.plan.worker)
@@ -695,21 +801,16 @@ class LocalDevLauncher:
 
     def _probe_glm_once(self) -> tuple[bool, str]:
         try:
-            with urlopen(self.plan.glm_health_url, timeout=5) as health_response:
-                if health_response.status != 200:
-                    return (
-                        False,
-                        f"{self.plan.glm_health_url} returned HTTP "
-                        f"{health_response.status}",
-                    )
-            with urlopen(self.plan.glm_models_url, timeout=5) as models_response:
-                if models_response.status != 200:
-                    return (
-                        False,
-                        f"{self.plan.glm_models_url} returned HTTP "
-                        f"{models_response.status}",
-                    )
-                payload = json.load(models_response)
+            health_status = self._readiness.status(
+                self.plan.glm_health_url,
+                timeout=5,
+            )
+            if health_status != 200:
+                return (
+                    False,
+                    f"{self.plan.glm_health_url} returned HTTP {health_status}",
+                )
+            payload = self._readiness.json(self.plan.glm_models_url, timeout=5)
         except (HTTPError, URLError, OSError, ValueError) as exc:
             return False, str(exc)
 
@@ -721,18 +822,18 @@ class LocalDevLauncher:
         return True, "GLM-OCR is ready."
 
     def _wait_for_http(self, name: str, url: str, timeout_seconds: float) -> None:
-        deadline = self._monotonic() + timeout_seconds
+        deadline = self._clock.monotonic() + timeout_seconds
         last_error = f"{name} did not respond successfully."
-        while self._monotonic() < deadline:
+        while self._clock.monotonic() < deadline:
             self._raise_if_child_exited()
             try:
-                with urlopen(url, timeout=2) as response:
-                    if 200 <= response.status < 400:
-                        return
-                    last_error = f"{url} returned HTTP {response.status}"
+                status = self._readiness.status(url, timeout=2)
+                if 200 <= status < 400:
+                    return
+                last_error = f"{url} returned HTTP {status}"
             except (HTTPError, URLError, OSError) as exc:
                 last_error = str(exc)
-            self._sleep(1.0)
+            self._clock.sleep(1.0)
         raise LocalDevError(
             f"{name.capitalize()} was not ready within {timeout_seconds:g} seconds. "
             f"Last error: {last_error}"
@@ -740,7 +841,7 @@ class LocalDevLauncher:
 
     def _raise_if_child_exited(self) -> None:
         for child in self._children:
-            returncode = child.process.poll()
+            returncode = self._processes.poll(child)
             if returncode is not None:
                 raise LaunchCommandError(
                     Command((child.name,), WORKSPACE_ROOT),
@@ -749,39 +850,38 @@ class LocalDevLauncher:
 
     def _start_child(self, name: str, command: Command) -> ManagedChild:
         self._log(f"Starting {name}...")
-        process = subprocess.Popen(
-            command.argv,
-            cwd=command.cwd,
-            env=command.env,
-            start_new_session=True,
-        )
-        return ManagedChild(name, process, process.pid)
+        return self._processes.start(name, command)
 
     def _start_and_register_child(self, name: str, command: Command) -> None:
         with self._interruptions.defer_during_spawn_registration():
             child = self._start_child(name, command)
             self._children.append(child)
 
-    @staticmethod
+    def _verify_settled(self, child: ManagedChild) -> None:
+        if self._processes.poll(child) is None:
+            raise LocalDevError(
+                f"Launcher-owned {child.name} root process was not reaped."
+            )
+        if self._processes.group_is_alive(child):
+            raise LocalDevError(
+                f"Launcher-owned {child.name} process group "
+                f"{child.process_group_id} still has live members."
+            )
+
     def _execute(
+        self,
         command: Command,
         *,
         check: bool = True,
         capture_output: bool = False,
         isolate_process_group: bool = False,
     ) -> subprocess.CompletedProcess[str]:
-        result = subprocess.run(
-            command.argv,
-            cwd=command.cwd,
-            env=command.env,
-            check=False,
+        return self._executor.execute(
+            command,
+            check=check,
             capture_output=capture_output,
-            text=True,
-            start_new_session=isolate_process_group,
+            isolate_process_group=isolate_process_group,
         )
-        if check and result.returncode != 0:
-            raise LaunchCommandError(command, result.returncode)
-        return result
 
     @staticmethod
     def _log(message: str) -> None:

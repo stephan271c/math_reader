@@ -8,6 +8,13 @@ from uuid import uuid4
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
 
 
+_QUERY_FIXTURE_DATE = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
+
+
+def _created_at(minute: int) -> datetime:
+    return _QUERY_FIXTURE_DATE.replace(minute=minute)
+
+
 async def test_observability_events_trace_request_id_across_parent_and_child(
     client,
     session_factory,
@@ -23,7 +30,7 @@ async def test_observability_events_trace_request_id_across_parent_and_child(
             [
                 ObservabilityEvent(
                     id=uuid4(),
-                    created_at=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
+                    created_at=_created_at(0),
                     level="info",
                     event_type="http.request",
                     message="HTTP request completed.",
@@ -41,7 +48,7 @@ async def test_observability_events_trace_request_id_across_parent_and_child(
                 ),
                 ObservabilityEvent(
                     id=uuid4(),
-                    created_at=datetime(2026, 6, 1, 12, 1, tzinfo=UTC),
+                    created_at=_created_at(1),
                     level="info",
                     event_type="document_pipeline.ocr.started",
                     message="OCR started.",
@@ -56,7 +63,7 @@ async def test_observability_events_trace_request_id_across_parent_and_child(
                 ),
                 LlmUsageEvent(
                     id=uuid4(),
-                    created_at=datetime(2026, 6, 1, 12, 2, tzinfo=UTC),
+                    created_at=_created_at(2),
                     parent_request_id="req_trace",
                     celery_task_id="celery-2",
                     document_id=document_id,
@@ -84,7 +91,7 @@ async def test_observability_events_trace_request_id_across_parent_and_child(
                 ),
                 ObservabilityEvent(
                     id=uuid4(),
-                    created_at=datetime(2026, 6, 1, 12, 3, tzinfo=UTC),
+                    created_at=_created_at(3),
                     level="info",
                     event_type="unrelated",
                     message="Unrelated.",
@@ -147,7 +154,7 @@ async def test_observability_events_redacts_natural_language_allowlisted_payload
         session.add(
             ObservabilityEvent(
                 id=uuid4(),
-                created_at=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
+                created_at=_created_at(0),
                 level="info",
                 event_type="document_pipeline.ocr.started",
                 message="OCR started.",
@@ -187,7 +194,7 @@ async def test_observability_events_filters_kind_and_limit(
             [
                 ObservabilityEvent(
                     id=uuid4(),
-                    created_at=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
+                    created_at=_created_at(0),
                     level="info",
                     event_type="document_pipeline.ocr.started",
                     message="OCR started.",
@@ -197,7 +204,7 @@ async def test_observability_events_filters_kind_and_limit(
                 ),
                 ObservabilityEvent(
                     id=uuid4(),
-                    created_at=datetime(2026, 6, 1, 12, 1, tzinfo=UTC),
+                    created_at=_created_at(1),
                     level="info",
                     event_type="document_pipeline.rag.started",
                     message="RAG started.",
@@ -207,7 +214,7 @@ async def test_observability_events_filters_kind_and_limit(
                 ),
                 LlmUsageEvent(
                     id=uuid4(),
-                    created_at=datetime(2026, 6, 1, 12, 2, tzinfo=UTC),
+                    created_at=_created_at(2),
                     document_id=document_id,
                     pipeline_phase="ocr",
                     llm_call_id="llm_filter",
@@ -281,7 +288,7 @@ async def test_observability_events_event_only_filters_exclude_llm_usage(
             [
                 ObservabilityEvent(
                     id=uuid4(),
-                    created_at=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
+                    created_at=_created_at(0),
                     level="warning",
                     event_type="document_pipeline.ocr.failed",
                     message="OCR failed.",
@@ -291,7 +298,7 @@ async def test_observability_events_event_only_filters_exclude_llm_usage(
                 ),
                 LlmUsageEvent(
                     id=uuid4(),
-                    created_at=datetime(2026, 6, 1, 12, 1, tzinfo=UTC),
+                    created_at=_created_at(1),
                     document_id=document_id,
                     pipeline_phase="ocr",
                     llm_call_id="llm_event_only_filter",

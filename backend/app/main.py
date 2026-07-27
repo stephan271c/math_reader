@@ -27,6 +27,7 @@ from app.chat.agent.runtime import (
 from app.chat.runs.mutation import ChatMutationAuthority
 from app.chat.runs.retained import RetainedChatRunManager
 from app.core.config import Settings, get_settings
+from app.core.daily_run import DailyRunGate
 from app.core.exception_handlers import register_exception_handlers
 from app.core.request_id import request_id_middleware
 from app.db.session import get_session_factory
@@ -57,11 +58,15 @@ async def _run_startup_maintenance(app: FastAPI) -> None:
         best_effort_prune_observability_logs_once_per_day(
             session_factory,
             app.state.settings,
+            gate=app.state.observability_prune_gate,
         ),
     )
     await _run_startup_maintenance_step(
         "extraction pipeline config cleanup",
-        best_effort_prune_extraction_pipeline_configs_once_per_day(session_factory),
+        best_effort_prune_extraction_pipeline_configs_once_per_day(
+            session_factory,
+            gate=app.state.extraction_config_prune_gate,
+        ),
     )
     logger.info("Startup maintenance completed.")
 
@@ -129,6 +134,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     app.state.settings = settings
+    app.state.observability_prune_gate = DailyRunGate()
+    app.state.extraction_config_prune_gate = DailyRunGate()
     # Chat mutation correctness deliberately assumes one trusted local user and
     # exactly one chat-serving API process. Celery workers do not mutate
     # ChatThread.metadata_json. Supporting shared users or multiple chat writers

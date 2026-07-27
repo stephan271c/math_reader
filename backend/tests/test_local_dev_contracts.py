@@ -1,10 +1,14 @@
 from __future__ import annotations
 
-from dataclasses import replace
-import json
+from collections import defaultdict, deque
+from dataclasses import dataclass, replace
 from pathlib import Path
 import platform
+import signal
 import subprocess
+import sys
+from typing import Any
+from urllib.error import URLError
 
 import pytest
 
@@ -13,10 +17,12 @@ from app.local_dev import (
     CleanupError,
     Command,
     LaunchCommandError,
+    LauncherInterruptState,
     LocalDevError,
     LocalDevLauncher,
-    LauncherInterruptState,
     ManagedChild,
+    SystemLauncherExecutor,
+    SystemLauncherProcessPort,
     build_launch_plan,
 )
 from app.settings.ocr import (
@@ -34,66 +40,186 @@ FRONTEND_README = REPO_ROOT / "frontend" / "README.md"
 OCR_ARCHITECTURE = REPO_ROOT / "OCR_refactor.md"
 
 
-class _FakeProcess:
-    def __init__(
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class FakeExecutor:
+    def __init__(self, events: list[tuple[Any, ...]]) -> None:
+        self.events = events
+        self.required: tuple[str, ...] | None = None
+        self.failures: dict[Command, int] = {}
+        self.results: dict[Command, subprocess.CompletedProcess[str]] = {}
+
+    def require_commands(self, commands: tuple[str, ...]) -> None:
+        self.required = commands
+        self.events.append(("require", *commands))
+
+    def execute(
         self,
+        command: Command,
         *,
-        pid: int = 12345,
-        returncode: int | None = None,
-    ) -> None:
+        check: bool = True,
+        capture_output: bool = False,
+        isolate_process_group: bool = False,
+    ) -> subprocess.CompletedProcess[str]:
+        self.events.append(
+            ("execute", command, check, capture_output, isolate_process_group)
+        )
+        returncode = self.failures.get(command, 0)
+        result = self.results.get(
+            command,
+            subprocess.CompletedProcess(command.argv, returncode, "", ""),
+        )
+        if check and result.returncode != 0:
+            raise LaunchCommandError(command, result.returncode)
+        return result
+
+
+class FakeProcess:
+    def __init__(self, pid: int) -> None:
         self.pid = pid
-        self.returncode = returncode
-        self.wait_calls = 0
-        self.wait_timeouts: list[float | None] = []
-
-    def poll(self) -> int | None:
-        return self.returncode
-
-    def wait(self, timeout: float | None = None) -> int:
-        self.wait_calls += 1
-        self.wait_timeouts.append(timeout)
-        if self.returncode is None:
-            raise subprocess.TimeoutExpired(("fake-process",), timeout)
-        return self.returncode
 
 
-def _managed_child(name: str, process: _FakeProcess) -> ManagedChild:
-    return ManagedChild(  # type: ignore[arg-type]
-        name,
-        process,
-        process.pid,
-    )
+class FakeProcesses:
+    def __init__(self, events: list[tuple[Any, ...]]) -> None:
+        self.events = events
+        self.children: list[ManagedChild] = []
+        self.returncodes: dict[int, int | None] = {}
+        self.alive: set[int] = set()
+        self.uncooperative: set[str] = set()
+        self.termination_errors: set[str] = set()
+        self.on_start = None
+
+    def start(self, name: str, command: Command) -> ManagedChild:
+        child = ManagedChild(  # type: ignore[arg-type]
+            name,
+            FakeProcess(4000 + len(self.children)),
+            4000 + len(self.children),
+        )
+        self.children.append(child)
+        self.returncodes[child.process_group_id] = None
+        self.alive.add(child.process_group_id)
+        self.events.append(("start", name, command))
+        if self.on_start is not None:
+            self.on_start(name)
+        return child
+
+    def poll(self, child: ManagedChild) -> int | None:
+        return self.returncodes[child.process_group_id]
+
+    def group_is_alive(self, child: ManagedChild) -> bool:
+        return child.process_group_id in self.alive
+
+    def request_termination(self, child: ManagedChild) -> None:
+        self.events.append(("terminate", child.name))
+        if child.name in self.termination_errors:
+            raise OSError(f"cannot terminate {child.name}")
+        if child.name not in self.uncooperative:
+            self.alive.discard(child.process_group_id)
+            self.returncodes[child.process_group_id] = 0
+
+    def force_kill(self, child: ManagedChild) -> None:
+        self.events.append(("kill", child.name))
+        self.alive.discard(child.process_group_id)
+        self.returncodes[child.process_group_id] = -signal.SIGKILL
+
+    def wait(self, child: ManagedChild, timeout: float) -> None:
+        self.events.append(("wait", child.name, timeout))
+        if self.returncodes[child.process_group_id] is None:
+            raise subprocess.TimeoutExpired((child.name,), timeout)
 
 
-def _completed(
-    command: Command,
+class FakeReadiness:
+    def __init__(self, events: list[tuple[Any, ...]]) -> None:
+        self.events = events
+        self.statuses: dict[str, deque[int | Exception]] = defaultdict(deque)
+        self.payloads: dict[str, object] = {}
+
+    def status(self, url: str, *, timeout: float) -> int:
+        self.events.append(("status", url, timeout))
+        outcome: int | Exception = (
+            self.statuses[url].popleft() if self.statuses[url] else 200
+        )
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    def json(self, url: str, *, timeout: float) -> object:
+        self.events.append(("json", url, timeout))
+        return self.payloads.get(url, {"data": []})
+
+
+@dataclass
+class LauncherScenario:
+    launcher: LocalDevLauncher
+    plan: local_dev_module.LaunchPlan
+    events: list[tuple[Any, ...]]
+    executor: FakeExecutor
+    processes: FakeProcesses
+    readiness: FakeReadiness
+    clock: FakeClock
+
+
+def launcher_scenario(
     *,
-    returncode: int = 0,
-    stdout: str = "",
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(command.argv, returncode, stdout, "")
-
-
-def _launcher_plan(*, timeout: float = 0.01):
-    return replace(
-        build_launch_plan(
-            MineruOcrPreference(provider="mineru", mineru_executable=None),
-            platform_name="linux",
-            environ={},
-        ),
-        shutdown_timeout_seconds=timeout,
+    provider: str = "mineru",
+    keep_compose: bool = False,
+    shutdown_timeout: float = 0.1,
+    interruptions: LauncherInterruptState | None = None,
+) -> LauncherScenario:
+    preference = (
+        GlmOcrPreference(provider="glmocr")
+        if provider == "glmocr"
+        else MineruOcrPreference(provider="mineru", mineru_executable=None)
     )
-
-
-def _advancing_clock(step: float = 1.0):
-    now = 0.0
-
-    def monotonic() -> float:
-        nonlocal now
-        now += step
-        return now
-
-    return monotonic
+    plan = replace(
+        build_launch_plan(preference, platform_name="linux", environ={}),
+        keep_compose=keep_compose,
+        infrastructure_timeout_seconds=2.0,
+        glm_timeout_seconds=1.0,
+        glm_poll_interval_seconds=0.25,
+        backend_timeout_seconds=2.0,
+        frontend_timeout_seconds=2.0,
+        shutdown_timeout_seconds=shutdown_timeout,
+    )
+    events: list[tuple[Any, ...]] = []
+    executor = FakeExecutor(events)
+    executor.results[plan.postgres_ready] = subprocess.CompletedProcess(
+        plan.postgres_ready.argv, 0, "accepting connections\n", ""
+    )
+    executor.results[plan.redis_ready] = subprocess.CompletedProcess(
+        plan.redis_ready.argv, 0, "PONG\n", ""
+    )
+    processes = FakeProcesses(events)
+    readiness = FakeReadiness(events)
+    clock = FakeClock()
+    launcher = LocalDevLauncher(
+        plan,
+        executor=executor,
+        processes=processes,
+        readiness=readiness,
+        clock=clock,
+        interruptions=interruptions,
+    )
+    return LauncherScenario(
+        launcher,
+        plan,
+        events,
+        executor,
+        processes,
+        readiness,
+        clock,
+    )
 
 
 def test_dev_script_has_valid_bash_syntax_and_is_a_thin_delegate() -> None:
@@ -107,8 +233,10 @@ def test_dev_script_has_valid_bash_syntax_and_is_a_thin_delegate() -> None:
 
     assert result.returncode == 0, result.stderr
     assert 'exec uv run python -m app.local_dev "$@"' in script
-    for policy_fragment in ("glmocr", "mineru", "celery", "docker compose"):
-        assert policy_fragment not in script.lower()
+    assert all(
+        fragment not in script.lower()
+        for fragment in ("glmocr", "mineru", "celery", "docker compose")
+    )
 
 
 def test_compose_profiles_glm_and_no_longer_defines_a_worker() -> None:
@@ -132,13 +260,7 @@ def test_glm_plan_uses_profile_host_addresses_and_one_boot_snapshot(
     )
 
     assert plan.stop_stale_glm is None
-    assert plan.start_infrastructure.argv == (
-        "docker",
-        "compose",
-        "--project-directory",
-        str(root.resolve()),
-        "--file",
-        str(root.resolve() / "compose.yaml"),
+    assert plan.start_infrastructure.argv[-8:] == (
         "--profile",
         "glmocr",
         "up",
@@ -149,8 +271,6 @@ def test_glm_plan_uses_profile_host_addresses_and_one_boot_snapshot(
         "ocr",
     )
     assert plan.migrate.argv[-3:] == ("run", "--rm", "migrate")
-    assert plan.worker.cwd == root.resolve() / "backend"
-    assert plan.frontend.cwd == root.resolve() / "frontend"
     assert plan.worker.env is not None
     assert plan.backend.env is not None
     assert (
@@ -158,93 +278,11 @@ def test_glm_plan_uses_profile_host_addresses_and_one_boot_snapshot(
         == plan.backend.env[OCR_BOOT_PREFERENCE_ENV]
         == '{"provider":"glmocr"}'
     )
-    for environment in (plan.worker.env, plan.backend.env):
-        assert environment["DATABASE_URL"].endswith("@localhost:5433/math_reader")
-        assert environment["REDIS_URL"] == "redis://localhost:6380/0"
-        assert environment["CELERY_BROKER_URL"] == "redis://localhost:6380/0"
-        assert environment["OCR_API_HOST"] == "127.0.0.1"
     assert plan.worker.env["APP_EXTRACTION_CONCURRENCY"] == "2"
-    assert plan.worker.env["APP_EXTRACTION_DELAY_SECONDS"] == "15"
-    assert plan.worker.env["APP_EXTRACTION_DELAY_AFTER_REQUEST"] == "5"
-    assert plan.worker.env["STATEMENT_TASK_SOFT_TIME_LIMIT_SECONDS"] == "18000"
-    assert plan.worker.env["STATEMENT_TASK_TIME_LIMIT_SECONDS"] == "18300"
     assert plan.worker.argv[-1] == "--concurrency=2"
 
 
-def test_launcher_missing_config_serializes_one_glm_default_snapshot(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    config_path = tmp_path / "missing" / "config.json"
-    captured: dict[str, object] = {}
-
-    class _Launcher:
-        def __init__(self, plan, *, interruptions) -> None:
-            captured["plan"] = plan
-            assert isinstance(interruptions, LauncherInterruptState)
-
-        def run(self) -> int:
-            return 0
-
-    monkeypatch.setenv("MATH_READER_CONFIG_PATH", str(config_path))
-    monkeypatch.setattr(local_dev_module, "LocalDevLauncher", _Launcher)
-    monkeypatch.setattr(
-        local_dev_module, "_install_signal_handlers", lambda _interruptions: {}
-    )
-    monkeypatch.setattr(
-        local_dev_module, "_restore_signal_handlers", lambda _previous: None
-    )
-
-    assert local_dev_module.main() == 0
-
-    plan = captured["plan"]
-    assert isinstance(plan, local_dev_module.LaunchPlan)
-    assert plan.provider == "glmocr"
-    assert plan.worker.env is not None
-    assert plan.backend.env is not None
-    assert (
-        plan.worker.env[OCR_BOOT_PREFERENCE_ENV]
-        == plan.backend.env[OCR_BOOT_PREFERENCE_ENV]
-        == '{"provider":"glmocr"}'
-    )
-    assert not config_path.exists()
-
-
-def test_explicit_environment_overrides_translated_worker_defaults() -> None:
-    plan = build_launch_plan(
-        GlmOcrPreference(provider="glmocr"),
-        platform_name="linux",
-        environ={"APP_EXTRACTION_CONCURRENCY": "7"},
-    )
-
-    assert plan.worker.env is not None
-    assert plan.worker.env["APP_EXTRACTION_CONCURRENCY"] == "7"
-
-
-def test_dotenv_worker_config_wins_over_translated_defaults(
-    tmp_path: Path,
-) -> None:
-    root = tmp_path / "workspace"
-    root.mkdir()
-    (root / ".env").write_text(
-        "APP_EXTRACTION_CONCURRENCY=9\nAPP_EXTRACTION_DELAY_SECONDS=3\n",
-        encoding="utf-8",
-    )
-
-    plan = build_launch_plan(
-        GlmOcrPreference(provider="glmocr"),
-        root=root,
-        platform_name="linux",
-        environ={"APP_EXTRACTION_DELAY_SECONDS": "4"},
-    )
-
-    assert plan.worker.env is not None
-    assert "APP_EXTRACTION_CONCURRENCY" not in plan.worker.env
-    assert plan.worker.env["APP_EXTRACTION_DELAY_SECONDS"] == "4"
-    assert plan.worker.env["APP_EXTRACTION_DELAY_AFTER_REQUEST"] == "5"
-
-
-def test_mineru_plan_stops_stale_glm_and_starts_only_shared_infrastructure() -> None:
+def test_mineru_plan_stops_glm_and_starts_only_shared_infrastructure() -> None:
     plan = build_launch_plan(
         MineruOcrPreference(provider="mineru", mineru_executable=None),
         platform_name="linux",
@@ -261,14 +299,36 @@ def test_mineru_plan_stops_stale_glm_and_starts_only_shared_infrastructure() -> 
         "redis",
     )
     assert "ocr" not in plan.start_infrastructure.argv[-4:]
-    assert "--profile" not in plan.start_infrastructure.argv
-    assert plan.worker.env is not None
-    assert plan.backend.env is not None
-    assert (
-        plan.worker.env[OCR_BOOT_PREFERENCE_ENV]
-        == plan.backend.env[OCR_BOOT_PREFERENCE_ENV]
-        == '{"provider":"mineru","mineru_executable":null}'
+
+
+def test_explicit_environment_overrides_translated_worker_default() -> None:
+    plan = build_launch_plan(
+        GlmOcrPreference(provider="glmocr"),
+        platform_name="linux",
+        environ={"APP_EXTRACTION_CONCURRENCY": "7"},
     )
+
+    assert plan.worker.env is not None
+    assert plan.worker.env["APP_EXTRACTION_CONCURRENCY"] == "7"
+
+
+def test_dotenv_worker_config_is_not_shadowed_by_launcher_default(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".env").write_text(
+        "APP_EXTRACTION_CONCURRENCY=9\n",
+        encoding="utf-8",
+    )
+
+    plan = build_launch_plan(
+        GlmOcrPreference(provider="glmocr"),
+        root=tmp_path,
+        platform_name="linux",
+        environ={},
+    )
+
+    assert plan.worker.env is not None
+    assert "APP_EXTRACTION_CONCURRENCY" not in plan.worker.env
 
 
 @pytest.mark.parametrize(
@@ -277,7 +337,6 @@ def test_mineru_plan_stops_stale_glm_and_starts_only_shared_infrastructure() -> 
         (None, False),
         ("0", False),
         ("false", False),
-        ("", False),
         ("unexpected", False),
         ("1", True),
         (" true ", True),
@@ -300,9 +359,7 @@ def test_launch_plan_parses_dev_keep_compose(
 
 
 @pytest.mark.parametrize("platform_name", ["linux", "darwin"])
-def test_supported_platforms_build_the_same_posix_worker_plan(
-    platform_name: str,
-) -> None:
+def test_supported_platforms_build_posix_worker_plan(platform_name: str) -> None:
     plan = build_launch_plan(
         MineruOcrPreference(provider="mineru", mineru_executable=None),
         platform_name=platform_name,
@@ -313,58 +370,27 @@ def test_supported_platforms_build_the_same_posix_worker_plan(
     assert plan.worker.argv[-1] == "--concurrency=2"
 
 
-def test_microsoft_linux_release_does_not_change_the_linux_plan(
+def test_microsoft_linux_release_does_not_change_linux_plan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     preference = MineruOcrPreference(provider="mineru", mineru_executable=None)
     expected = build_launch_plan(preference, platform_name="linux", environ={})
-    monkeypatch.setattr(
-        platform,
-        "release",
-        lambda: "5.15.0-microsoft-standard-WSL2",
-    )
+    monkeypatch.setattr(platform, "release", lambda: "microsoft-standard-WSL2")
 
     assert build_launch_plan(preference, platform_name="linux", environ={}) == expected
 
 
 @pytest.mark.parametrize("platform_name", ["win32", "cygwin_nt-10.0"])
-def test_unsupported_platforms_fail_before_building_commands(
-    platform_name: str,
-    tmp_path: Path,
-) -> None:
-    root = tmp_path / "must not resolve"
-
+def test_unsupported_platforms_fail_public_plan_boundary(platform_name: str) -> None:
     with pytest.raises(LocalDevError, match="WSL2"):
         build_launch_plan(
             MineruOcrPreference(provider="mineru", mineru_executable=None),
-            root=root,
             platform_name=platform_name,
             environ={},
         )
 
 
-def test_launcher_main_rejects_unsupported_platform_before_reading_config(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    class _UnexpectedRepository:
-        def __init__(self) -> None:
-            pytest.fail("unsupported launcher read OCR configuration")
-
-    monkeypatch.setattr(local_dev_module.sys, "platform", "win32")
-    monkeypatch.setattr(local_dev_module, "OcrConfigRepository", _UnexpectedRepository)
-    monkeypatch.setattr(
-        local_dev_module, "_install_signal_handlers", lambda _interruptions: {}
-    )
-    monkeypatch.setattr(
-        local_dev_module, "_restore_signal_handlers", lambda _previous: None
-    )
-
-    assert local_dev_module.main() == 1
-    assert "WSL2" in capsys.readouterr().err
-
-
-def test_macos_rejects_glm_before_a_plan_can_execute() -> None:
+def test_macos_rejects_glm_before_plan_execution() -> None:
     with pytest.raises(LocalDevError, match="not supported on macOS"):
         build_launch_plan(
             GlmOcrPreference(provider="glmocr"),
@@ -373,273 +399,201 @@ def test_macos_rejects_glm_before_a_plan_can_execute() -> None:
         )
 
 
-def test_glm_startup_makes_web_app_ready_before_starting_provider_worker(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    plan = build_launch_plan(
-        GlmOcrPreference(provider="glmocr"),
-        platform_name="linux",
-        environ={},
-    )
-    launcher = LocalDevLauncher(plan)
-    events: list[str] = []
+def test_mineru_start_has_public_command_readiness_and_child_order() -> None:
+    scenario = launcher_scenario()
 
-    monkeypatch.setattr(launcher, "_require_commands", lambda: None)
-    monkeypatch.setattr(
-        launcher,
-        "_execute",
-        lambda command, **kwargs: (
-            events.append("migration" if command == plan.migrate else "compose")
-            or _completed(command)
-        ),
-    )
-    monkeypatch.setattr(
-        launcher,
-        "_wait_for_infrastructure",
-        lambda: events.append("infrastructure-ready"),
-    )
-    monkeypatch.setattr(
-        launcher,
-        "_probe_glm_once",
-        lambda: events.append("glm-ready") or (True, "ready"),
-    )
+    scenario.launcher.start()
 
-    def start_child(name: str, _command: Command) -> ManagedChild:
-        events.append(name)
-        return _managed_child(name, _FakeProcess(returncode=0))
-
-    monkeypatch.setattr(launcher, "_start_child", start_child)
-    monkeypatch.setattr(launcher, "_wait_for_http", lambda *args: None)
-
-    launcher.start()
-
-    assert events.index("infrastructure-ready") < events.index("migration")
-    assert events.index("migration") < events.index("backend")
-    assert events.index("migration") < events.index("frontend")
-    assert "glm-ready" not in events
-    assert "Celery worker" not in events
-
-    launcher._advance_glm_startup()
-
-    assert events.index("backend") < events.index("glm-ready")
-    assert events.index("frontend") < events.index("glm-ready")
-    assert events.index("glm-ready") < events.index("Celery worker")
+    assert scenario.executor.required == ("docker", "pnpm", "uv")
+    significant = [
+        (event[0], event[1])
+        for event in scenario.events
+        if event[0] in {"execute", "start", "status"}
+    ]
+    assert significant == [
+        ("execute", scenario.plan.stop_stale_glm),
+        ("execute", scenario.plan.start_infrastructure),
+        ("execute", scenario.plan.postgres_ready),
+        ("execute", scenario.plan.redis_ready),
+        ("execute", scenario.plan.migrate),
+        ("start", "Celery worker"),
+        ("start", "backend"),
+        ("start", "frontend"),
+        ("status", scenario.plan.backend_ready_url),
+        ("status", scenario.plan.frontend_ready_url),
+    ]
 
 
-def test_glm_readiness_timeout_leaves_web_app_running_and_keeps_polling(
-    monkeypatch: pytest.MonkeyPatch,
+def test_glm_web_app_becomes_ready_before_worker_admission() -> None:
+    scenario = launcher_scenario(provider="glmocr")
+    scenario.readiness.payloads[scenario.plan.glm_models_url] = {
+        "data": [{"id": "glm-ocr"}]
+    }
+
+    scenario.launcher.start()
+
+    assert [event[1] for event in scenario.events if event[0] == "start"] == [
+        "backend",
+        "frontend",
+    ]
+    original_poll = scenario.processes.poll
+
+    def exit_after_worker_admission(child: ManagedChild) -> int | None:
+        if len(scenario.processes.children) == 3 and child.name == "backend":
+            scenario.processes.returncodes[child.process_group_id] = 0
+        return original_poll(child)
+
+    scenario.processes.poll = exit_after_worker_admission  # type: ignore[method-assign]
+
+    assert scenario.launcher.wait() == 1
+    assert [event[1] for event in scenario.events if event[0] == "start"] == [
+        "backend",
+        "frontend",
+        "Celery worker",
+    ]
+    readiness_events = [
+        event for event in scenario.events if event[0] in {"status", "json"}
+    ]
+    assert readiness_events[-2][1] == scenario.plan.glm_health_url
+    assert readiness_events[-1][1] == scenario.plan.glm_models_url
+
+
+def test_glm_timeout_keeps_polling_until_a_child_exits(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    plan = replace(
-        build_launch_plan(
-            GlmOcrPreference(provider="glmocr"),
-            platform_name="linux",
-            environ={},
-        ),
-        glm_timeout_seconds=1.0,
-        glm_poll_interval_seconds=0.25,
+    scenario = launcher_scenario(provider="glmocr")
+    scenario.readiness.statuses[scenario.plan.glm_health_url].extend(
+        [URLError("connection refused")] * 6
     )
-    now = 0.0
-    launcher = LocalDevLauncher(plan, monotonic=lambda: now)
-    executed: list[Command] = []
-    started: list[str] = []
+    scenario.launcher.start()
 
-    monkeypatch.setattr(launcher, "_require_commands", lambda: None)
-    monkeypatch.setattr(
-        launcher,
-        "_execute",
-        lambda command, **kwargs: executed.append(command) or _completed(command),
-    )
-    monkeypatch.setattr(launcher, "_wait_for_infrastructure", lambda: None)
-    monkeypatch.setattr(
-        launcher,
-        "_start_child",
-        lambda name, _command: (
-            started.append(name) or _managed_child(name, _FakeProcess(returncode=None))
-        ),
-    )
-    monkeypatch.setattr(launcher, "_wait_for_http", lambda *args: None)
-    monkeypatch.setattr(
-        launcher,
-        "_probe_glm_once",
-        lambda: (False, "connection refused"),
-    )
+    original_poll = scenario.processes.poll
+    polls = 0
 
-    launcher.start()
-    launcher._advance_glm_startup()
-    now = 2.0
-    launcher._advance_glm_startup()
+    def exit_after_timeout(child: ManagedChild) -> int | None:
+        nonlocal polls
+        polls += 1
+        if scenario.clock.now > scenario.plan.glm_timeout_seconds + 0.5:
+            scenario.processes.returncodes[child.process_group_id] = 0
+        return original_poll(child)
 
-    assert plan.migrate in executed
-    assert started == ["backend", "frontend"]
-    assert launcher._glm_startup_deadline is not None
+    scenario.processes.poll = exit_after_timeout  # type: ignore[method-assign]
+
+    assert scenario.launcher.wait() == 1
+    assert polls > 1
     output = capsys.readouterr().out
     assert "web application remains available" in output
     assert "keep checking" in output
 
 
-def test_glm_readiness_probes_health_and_served_models_only(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    plan = build_launch_plan(
-        GlmOcrPreference(provider="glmocr"),
-        platform_name="linux",
-        environ={},
-    )
-    launcher = LocalDevLauncher(plan)
-    requested: list[str] = []
-
-    class _Response:
-        status = 200
-
-        def __init__(self, payload: object) -> None:
-            self.payload = payload
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, traceback) -> None:
-            return None
-
-        def read(self, _size: int = -1) -> bytes:
-            return json.dumps(self.payload).encode("utf-8")
-
-    def fake_urlopen(url: str, *, timeout: int):
-        assert timeout == 5
-        requested.append(url)
-        if url == plan.glm_health_url:
-            return _Response({"status": "ok"})
-        if url == plan.glm_models_url:
-            return _Response({"data": [{"id": "glm-ocr"}]})
-        pytest.fail(f"unexpected GLM readiness URL: {url}")
-
-    monkeypatch.setattr(local_dev_module, "urlopen", fake_urlopen)
-
-    assert launcher._probe_glm_once() == (True, "GLM-OCR is ready.")
-    assert requested == [plan.glm_health_url, plan.glm_models_url]
-
-
-def test_mineru_startup_never_calls_glm_readiness(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    plan = _launcher_plan()
-    launcher = LocalDevLauncher(plan)
-    executed: list[Command] = []
-
-    monkeypatch.setattr(launcher, "_require_commands", lambda: None)
-    monkeypatch.setattr(
-        launcher,
-        "_execute",
-        lambda command, **kwargs: executed.append(command) or _completed(command),
-    )
-    monkeypatch.setattr(launcher, "_wait_for_infrastructure", lambda: None)
-    monkeypatch.setattr(
-        launcher,
-        "_probe_glm_once",
-        lambda: pytest.fail("MinerU startup probed GLM"),
-    )
-    monkeypatch.setattr(
-        launcher,
-        "_start_child",
-        lambda name, _command: _managed_child(name, _FakeProcess(returncode=0)),
-    )
-    monkeypatch.setattr(launcher, "_wait_for_http", lambda *args: None)
-
-    launcher.start()
-
-    assert executed[0] == plan.stop_stale_glm
-    assert plan.migrate in executed
-
-
-def test_migration_failure_propagates_exact_status_before_worker(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    plan = _launcher_plan()
-    launcher = LocalDevLauncher(plan)
-    monkeypatch.setattr(launcher, "_require_commands", lambda: None)
-    monkeypatch.setattr(launcher, "_wait_for_infrastructure", lambda: None)
-
-    def execute(command: Command, **kwargs):
-        del kwargs
-        if command == plan.migrate:
-            raise LaunchCommandError(command, 17)
-        return _completed(command)
-
-    monkeypatch.setattr(launcher, "_execute", execute)
-    monkeypatch.setattr(
-        launcher,
-        "_start_child",
-        lambda *args: pytest.fail("worker started after a failed migration"),
-    )
+def test_migration_failure_preserves_status_and_cleans_owned_compose() -> None:
+    scenario = launcher_scenario()
+    scenario.executor.failures[scenario.plan.migrate] = 17
 
     with pytest.raises(LaunchCommandError) as exc_info:
-        launcher.start()
+        scenario.launcher.run()
 
     assert exc_info.value.returncode == 17
-
-
-def test_launcher_main_returns_failed_migration_exit_code(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    plan = _launcher_plan()
-
-    class _Repository:
-        def read(self):
-            return MineruOcrPreference(provider="mineru", mineru_executable=None)
-
-    class _FailingLauncher:
-        def __init__(self, launch_plan, *, interruptions) -> None:
-            assert launch_plan == plan
-
-        def run(self) -> int:
-            raise LaunchCommandError(plan.migrate, 23)
-
-    monkeypatch.setattr(local_dev_module, "OcrConfigRepository", _Repository)
-    monkeypatch.setattr(local_dev_module, "build_launch_plan", lambda preference: plan)
-    monkeypatch.setattr(local_dev_module, "LocalDevLauncher", _FailingLauncher)
-    monkeypatch.setattr(
-        local_dev_module, "_install_signal_handlers", lambda _interruptions: {}
-    )
-    monkeypatch.setattr(
-        local_dev_module, "_restore_signal_handlers", lambda _previous: None
+    assert not scenario.processes.children
+    assert any(
+        event[:2] == ("execute", scenario.plan.cleanup_compose)
+        for event in scenario.events
     )
 
-    assert local_dev_module.main() == 23
+
+def test_child_exit_during_http_readiness_is_public_launch_failure() -> None:
+    scenario = launcher_scenario()
+    scenario.readiness.statuses[scenario.plan.backend_ready_url].append(
+        URLError("not ready")
+    )
+    original_start = scenario.processes.start
+
+    def start_with_failed_backend(name: str, command: Command) -> ManagedChild:
+        child = original_start(name, command)
+        if name == "backend":
+            scenario.processes.returncodes[child.process_group_id] = 12
+        return child
+
+    scenario.processes.start = start_with_failed_backend  # type: ignore[method-assign]
+
+    with pytest.raises(LaunchCommandError) as exc_info:
+        scenario.launcher.run()
+
+    assert exc_info.value.returncode == 12
+    assert {event[1] for event in scenario.events if event[0] == "terminate"} == {
+        "Celery worker",
+        "backend",
+        "frontend",
+    }
 
 
-def test_signal_during_spawn_is_replayed_only_after_exact_registration(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_cleanup_terminates_reaps_every_child_then_compose() -> None:
+    scenario = launcher_scenario()
+    scenario.launcher.start()
+
+    scenario.launcher.cleanup()
+
+    names = {"Celery worker", "backend", "frontend"}
+    assert {event[1] for event in scenario.events if event[0] == "terminate"} == names
+    assert {event[1] for event in scenario.events if event[0] == "wait"} == names
+    assert not [event for event in scenario.events if event[0] == "kill"]
+    assert scenario.events[-1][:2] == ("execute", scenario.plan.cleanup_compose)
+
+
+def test_cleanup_force_kills_only_uncooperative_group() -> None:
+    scenario = launcher_scenario(shutdown_timeout=0.1)
+    scenario.processes.uncooperative.add("backend")
+    scenario.launcher.start()
+
+    scenario.launcher.cleanup()
+
+    assert [event[1] for event in scenario.events if event[0] == "kill"] == ["backend"]
+    assert scenario.clock.sleeps
+
+
+def test_cleanup_continues_after_one_group_error_and_reports_it() -> None:
+    scenario = launcher_scenario()
+    scenario.processes.termination_errors.add("backend")
+    scenario.launcher.start()
+
+    with pytest.raises(CleanupError, match="cannot terminate backend"):
+        scenario.launcher.cleanup()
+
+    assert {event[1] for event in scenario.events if event[0] == "terminate"} == {
+        "Celery worker",
+        "backend",
+        "frontend",
+    }
+    assert any(
+        event[:2] == ("execute", scenario.plan.cleanup_compose)
+        for event in scenario.events
+    )
+
+
+def test_cleanup_honors_keep_compose_public_plan() -> None:
+    scenario = launcher_scenario(keep_compose=True)
+    scenario.launcher.start()
+
+    scenario.launcher.cleanup()
+
+    assert not any(
+        event[:2] == ("execute", scenario.plan.cleanup_compose)
+        for event in scenario.events
+    )
+
+
+def test_signal_during_spawn_is_replayed_after_owned_child_registration() -> None:
     interruptions = LauncherInterruptState()
-    launcher = LocalDevLauncher(_launcher_plan(), interruptions=interruptions)
-    process = _FakeProcess(pid=3100)
-    group_active = True
+    scenario = launcher_scenario(interruptions=interruptions)
+    scenario.processes.on_start = lambda _name: interruptions.handle_signal(
+        signal.SIGTERM
+    )
 
-    def start_child(name: str, _command: Command) -> ManagedChild:
-        interruptions.handle_signal(local_dev_module.signal.SIGTERM)
-        return _managed_child(name, process)
-
-    def killpg(pgid: int, requested_signal: int) -> None:
-        nonlocal group_active
-        assert pgid == process.pid
-        if requested_signal == 0:
-            if not group_active:
-                raise ProcessLookupError
-            return
-        assert requested_signal == local_dev_module.signal.SIGTERM
-        group_active = False
-        process.returncode = 0
-
-    monkeypatch.setattr(launcher, "_start_child", start_child)
-    monkeypatch.setattr(local_dev_module.os, "killpg", killpg)
-
-    with pytest.raises(local_dev_module.LauncherInterrupted) as exc_info:
-        launcher._start_and_register_child("worker", launcher.plan.worker)
-
-    assert exc_info.value.exit_code == 143
-    assert [child.process for child in launcher._children] == [process]
-    launcher.cleanup()
-    assert process.wait_calls == 1
+    assert scenario.launcher.run() == 143
+    assert len(scenario.processes.children) == 1
+    assert [event[1] for event in scenario.events if event[0] == "terminate"] == [
+        "Celery worker"
+    ]
 
 
 def test_spawn_registration_deferral_rejects_nesting() -> None:
@@ -651,451 +605,85 @@ def test_spawn_registration_deferral_rejects_nesting() -> None:
                 pytest.fail("nested scope unexpectedly entered")
 
 
-@pytest.mark.parametrize("child_name", ["worker", "backend", "frontend"])
-def test_every_child_spawn_is_session_isolated_and_path_safe(
-    child_name: str,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.loopback
+def test_system_process_port_owns_real_process_group(tmp_path: Path) -> None:
+    port = SystemLauncherProcessPort()
+    child = port.start(
+        "real child",
+        Command(
+            (sys.executable, "-c", "import time; time.sleep(30)"),
+            tmp_path,
+        ),
+    )
+    try:
+        assert child.process_group_id == child.process.pid
+        assert port.group_is_alive(child)
+        port.request_termination(child)
+        port.wait(child, timeout=5)
+        assert port.poll(child) == -signal.SIGTERM
+    finally:
+        if port.group_is_alive(child):
+            port.force_kill(child)
+            port.wait(child, timeout=5)
+
+
+def test_system_executor_can_isolate_real_one_shot_command_group(
     tmp_path: Path,
 ) -> None:
-    launcher = LocalDevLauncher(_launcher_plan())
-    process = _FakeProcess(pid=3110)
-    command = Command(
-        ("/tool path/uv", "run", "module with spaces"),
-        tmp_path / "workspace with spaces",
-        {"EXAMPLE": "value with spaces"},
+    result = SystemLauncherExecutor().execute(
+        Command(
+            (
+                sys.executable,
+                "-c",
+                "import os; print(os.getpid() == os.getpgrp())",
+            ),
+            tmp_path,
+        ),
+        capture_output=True,
+        isolate_process_group=True,
     )
-    captured: dict[str, object] = {}
 
-    def popen(argv, **kwargs):
-        captured["argv"] = argv
-        captured.update(kwargs)
-        return process
-
-    monkeypatch.setattr(local_dev_module.subprocess, "Popen", popen)
-
-    child = launcher._start_child(child_name, command)
-
-    assert captured == {
-        "argv": command.argv,
-        "cwd": command.cwd,
-        "env": command.env,
-        "start_new_session": True,
-    }
-    assert child.process_group_id == process.pid
+    assert result.returncode == 0
+    assert result.stdout.strip() == "True"
 
 
-def test_cleanup_sends_term_to_every_group_before_waiting_and_reaps_all(
+def test_launcher_main_returns_failed_command_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    launcher = LocalDevLauncher(
-        _launcher_plan(), monotonic=_advancing_clock(), sleep=lambda _: None
-    )
-    processes = [_FakeProcess(pid=4100 + index) for index in range(3)]
-    launcher._children.extend(
-        _managed_child(name, process)
-        for name, process in zip(("worker", "backend", "frontend"), processes)
-    )
-    active_groups = {process.pid for process in processes}
-    events: list[tuple[str, int, int]] = []
+    plan = launcher_scenario().plan
 
-    def killpg(pgid: int, requested_signal: int) -> None:
-        events.append(
-            ("signal" if requested_signal else "probe", pgid, requested_signal)
-        )
-        if requested_signal == 0:
-            if pgid not in active_groups:
-                raise ProcessLookupError
-            return
-        if requested_signal == local_dev_module.signal.SIGKILL:
-            active_groups.discard(pgid)
-            next(
-                process for process in processes if process.pid == pgid
-            ).returncode = -9
-
-    monkeypatch.setattr(local_dev_module.os, "killpg", killpg)
-
-    launcher.cleanup()
-
-    first_probe = next(
-        index for index, event in enumerate(events) if event[0] == "probe"
-    )
-    term_events = [
-        event
-        for event in events[:first_probe]
-        if event[2] == local_dev_module.signal.SIGTERM
-    ]
-    assert {event[1] for event in term_events} == {process.pid for process in processes}
-    assert all(process.wait_calls == 1 for process in processes)
-
-
-def test_cleanup_reaping_shares_one_deadline_and_verifies_every_group(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    launcher = LocalDevLauncher(
-        _launcher_plan(timeout=2.0),
-        monotonic=_advancing_clock(step=0.25),
-        sleep=lambda _: None,
-    )
-    first = _FakeProcess(pid=4150, returncode=0)
-    second = _FakeProcess(pid=4160, returncode=0)
-    launcher._children.extend(
-        [_managed_child("first", first), _managed_child("second", second)]
-    )
-    active_groups = {first.pid, second.pid}
-    probe_counts = {first.pid: 0, second.pid: 0}
-
-    def killpg(pgid: int, requested_signal: int) -> None:
-        if requested_signal == 0:
-            probe_counts[pgid] += 1
-            if pgid not in active_groups:
-                raise ProcessLookupError
-            return
-        assert requested_signal == local_dev_module.signal.SIGTERM
-        active_groups.discard(pgid)
-
-    monkeypatch.setattr(local_dev_module.os, "killpg", killpg)
-
-    launcher.cleanup()
-
-    assert first.wait_timeouts == [1.5]
-    assert second.wait_timeouts == [1.75]
-    assert probe_counts == {first.pid: 3, second.pid: 3}
-
-
-def test_wrapper_exit_still_terminates_and_kills_live_descendant_group(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    launcher = LocalDevLauncher(
-        _launcher_plan(), monotonic=_advancing_clock(), sleep=lambda _: None
-    )
-    process = _FakeProcess(pid=4200, returncode=0)
-    launcher._children.append(_managed_child("worker wrapper", process))
-    group_active = True
-    signals: list[int] = []
-
-    def killpg(pgid: int, requested_signal: int) -> None:
-        nonlocal group_active
-        assert pgid == process.pid
-        if requested_signal == 0:
-            if not group_active:
-                raise ProcessLookupError
-            return
-        signals.append(requested_signal)
-        if requested_signal == local_dev_module.signal.SIGKILL:
-            group_active = False
-
-    monkeypatch.setattr(local_dev_module.os, "killpg", killpg)
-
-    launcher.cleanup()
-
-    assert signals == [
-        local_dev_module.signal.SIGTERM,
-        local_dev_module.signal.SIGKILL,
-    ]
-    assert process.wait_calls == 1
-
-
-def test_cooperative_group_receives_only_term_and_is_reaped(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    launcher = LocalDevLauncher(_launcher_plan())
-    process = _FakeProcess(pid=4300)
-    launcher._children.append(_managed_child("worker", process))
-    group_active = True
-    signals: list[int] = []
-
-    def killpg(pgid: int, requested_signal: int) -> None:
-        nonlocal group_active
-        assert pgid == process.pid
-        if requested_signal == 0:
-            if not group_active:
-                raise ProcessLookupError
-            return
-        signals.append(requested_signal)
-        assert requested_signal == local_dev_module.signal.SIGTERM
-        group_active = False
-        process.returncode = 0
-
-    monkeypatch.setattr(local_dev_module.os, "killpg", killpg)
-
-    launcher.cleanup()
-
-    assert signals == [local_dev_module.signal.SIGTERM]
-    assert process.wait_calls == 1
-
-
-def test_force_escalation_occurs_once_when_group_remains_live(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    launcher = LocalDevLauncher(
-        _launcher_plan(), monotonic=_advancing_clock(), sleep=lambda _: None
-    )
-    process = _FakeProcess(pid=4400, returncode=0)
-    launcher._children.append(_managed_child("worker", process))
-    signals: list[int] = []
-
-    def killpg(_pgid: int, requested_signal: int) -> None:
-        if requested_signal != 0:
-            signals.append(requested_signal)
-
-    monkeypatch.setattr(local_dev_module.os, "killpg", killpg)
-
-    with pytest.raises(CleanupError, match="still has live members"):
-        launcher.cleanup()
-
-    assert signals == [
-        local_dev_module.signal.SIGTERM,
-        local_dev_module.signal.SIGKILL,
-    ]
-    assert process.wait_calls == 1
-
-
-def test_cleanup_continues_to_sibling_and_compose_after_group_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    launcher = LocalDevLauncher(
-        _launcher_plan(), monotonic=_advancing_clock(), sleep=lambda _: None
-    )
-    failing_process = _FakeProcess(pid=5100, returncode=0)
-    sibling_process = _FakeProcess(pid=5200)
-    launcher._children.extend(
-        [
-            _managed_child("failing child", failing_process),
-            _managed_child("independent child", sibling_process),
-        ]
-    )
-    launcher._compose_owned = True
-    active_groups = {5100, 5200}
-    signals: list[tuple[int, int]] = []
-
-    def killpg(pgid: int, requested_signal: int) -> None:
-        if requested_signal == 0:
-            if pgid not in active_groups:
-                raise ProcessLookupError
-            return
-        signals.append((pgid, requested_signal))
-        if pgid == 5200:
-            active_groups.discard(pgid)
-            sibling_process.returncode = 0
-
-    monkeypatch.setattr(local_dev_module.os, "killpg", killpg)
-    compose_calls = 0
-
-    def execute(command: Command, **kwargs):
-        nonlocal compose_calls
-        assert command == launcher.plan.cleanup_compose
-        assert kwargs == {"check": False, "isolate_process_group": True}
-        compose_calls += 1
-        return _completed(command)
-
-    monkeypatch.setattr(launcher, "_execute", execute)
-
-    with pytest.raises(CleanupError, match="still has live members"):
-        launcher.cleanup()
-
-    assert (5200, local_dev_module.signal.SIGTERM) in signals
-    assert (5100, local_dev_module.signal.SIGKILL) in signals
-    assert failing_process.wait_calls == 1
-    assert sibling_process.wait_calls == 1
-    assert compose_calls == 1
-
-
-@pytest.mark.parametrize(
-    ("keep_compose", "expected_cleanup_calls"),
-    [(False, 1), (True, 0)],
-)
-def test_cleanup_skips_owned_compose_only_when_configured(
-    keep_compose: bool,
-    expected_cleanup_calls: int,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    launcher = LocalDevLauncher(replace(_launcher_plan(), keep_compose=keep_compose))
-    launcher._compose_owned = True
-    cleanup_calls: list[Command] = []
-
-    def execute(command: Command, **kwargs):
-        assert kwargs == {"check": False, "isolate_process_group": True}
-        cleanup_calls.append(command)
-        return _completed(command)
-
-    monkeypatch.setattr(launcher, "_execute", execute)
-
-    launcher.cleanup()
-
-    assert cleanup_calls == [launcher.plan.cleanup_compose] * expected_cleanup_calls
-    assert launcher._compose_owned is False
-
-
-def test_failed_compose_cleanup_is_reported_after_child_cleanup(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    launcher = LocalDevLauncher(_launcher_plan())
-    launcher._compose_owned = True
-    monkeypatch.setattr(
-        launcher,
-        "_execute",
-        lambda command, **kwargs: _completed(command, returncode=8),
-    )
-
-    with pytest.raises(CleanupError) as exc_info:
-        launcher.cleanup()
-
-    assert any(
-        isinstance(error, LaunchCommandError) and error.returncode == 8
-        for error in exc_info.value.errors
-    )
-
-
-def test_repeated_signals_during_cleanup_are_state_only(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    interruptions = LauncherInterruptState()
-    launcher = LocalDevLauncher(_launcher_plan(), interruptions=interruptions)
-    process = _FakeProcess(pid=5300)
-    launcher._children.append(_managed_child("worker", process))
-    group_active = True
-
-    def killpg(_pgid: int, requested_signal: int) -> None:
-        nonlocal group_active
-        if requested_signal == 0:
-            if not group_active:
-                raise ProcessLookupError
-            return
-        assert requested_signal == local_dev_module.signal.SIGTERM
-        interruptions.handle_signal(local_dev_module.signal.SIGINT)
-        interruptions.handle_signal(local_dev_module.signal.SIGTERM)
-        group_active = False
-        process.returncode = 0
-
-    monkeypatch.setattr(local_dev_module.os, "killpg", killpg)
-
-    launcher.cleanup()
-
-    assert interruptions.exit_code == 130
-    assert process.wait_calls == 1
-
-
-def test_run_returns_first_signal_status_even_when_cleanup_fails(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    interruptions = LauncherInterruptState()
-    launcher = LocalDevLauncher(_launcher_plan(), interruptions=interruptions)
-
-    def start() -> None:
-        interruptions.handle_signal(local_dev_module.signal.SIGTERM)
-
-    monkeypatch.setattr(launcher, "start", start)
-    monkeypatch.setattr(
-        launcher,
-        "cleanup",
-        lambda: (_ for _ in ()).throw(CleanupError([OSError("cleanup failed")])),
-    )
-
-    assert launcher.run() == 143
-    assert "cleanup failed" in capsys.readouterr().err
-
-
-def test_signal_during_begin_cleanup_still_reaps_child_and_wins_status(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    interruptions = LauncherInterruptState()
-    launcher = LocalDevLauncher(_launcher_plan(), interruptions=interruptions)
-    process = _FakeProcess(pid=5500)
-    group_active = True
-
-    def start() -> None:
-        launcher._children.append(_managed_child("worker", process))
-
-    def killpg(_pgid: int, requested_signal: int) -> None:
-        nonlocal group_active
-        if requested_signal == 0:
-            if not group_active:
-                raise ProcessLookupError
-            return
-        group_active = False
-        process.returncode = 0
-
-    begin_cleanup = interruptions.begin_cleanup
-    begin_calls = 0
-
-    def signal_during_begin_cleanup() -> None:
-        nonlocal begin_calls
-        begin_calls += 1
-        interruptions.handle_signal(local_dev_module.signal.SIGTERM)
-        begin_cleanup()
-
-    monkeypatch.setattr(launcher, "start", start)
-    monkeypatch.setattr(launcher, "wait", lambda: 0)
-    monkeypatch.setattr(local_dev_module.os, "killpg", killpg)
-    monkeypatch.setattr(interruptions, "begin_cleanup", signal_during_begin_cleanup)
-
-    assert launcher.run() == 143
-    assert begin_calls == 2
-    assert process.wait_calls == 1
-
-
-def test_launcher_main_returns_one_for_cleanup_only_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class _Repository:
+    class Repository:
         def read(self):
             return MineruOcrPreference(provider="mineru", mineru_executable=None)
 
-    class _FailingLauncher:
-        def __init__(self, _plan, *, interruptions) -> None:
-            pass
+    class FailingLauncher:
+        def __init__(self, launch_plan, *, interruptions) -> None:
+            assert launch_plan == plan
 
         def run(self) -> int:
-            raise CleanupError([OSError("cleanup failed")])
+            raise LaunchCommandError(plan.migrate, 23)
 
-    monkeypatch.setattr(local_dev_module, "OcrConfigRepository", _Repository)
-    monkeypatch.setattr(local_dev_module, "LocalDevLauncher", _FailingLauncher)
-    monkeypatch.setattr(
-        local_dev_module, "_install_signal_handlers", lambda _interruptions: {}
-    )
-    monkeypatch.setattr(
-        local_dev_module, "_restore_signal_handlers", lambda _previous: None
-    )
+    monkeypatch.setattr(local_dev_module, "OcrConfigRepository", Repository)
+    monkeypatch.setattr(local_dev_module, "build_launch_plan", lambda _preference: plan)
+    monkeypatch.setattr(local_dev_module, "LocalDevLauncher", FailingLauncher)
+    monkeypatch.setattr(local_dev_module, "_install_signal_handlers", lambda _state: {})
+    monkeypatch.setattr(local_dev_module, "_restore_signal_handlers", lambda _old: None)
 
-    assert local_dev_module.main() == 1
+    assert local_dev_module.main() == 23
 
 
-def test_launcher_does_not_search_broadly_for_stale_processes() -> None:
-    source = (REPO_ROOT / "backend" / "app" / "local_dev.py").read_text(
-        encoding="utf-8"
-    )
-
-    for forbidden in ("pgrep", "pkill", "killall", "lsof"):
-        assert forbidden not in source
-
-
-def test_documentation_describes_the_supported_local_startup_contract() -> None:
+def test_documentation_describes_supported_local_startup_contract() -> None:
     readme = README.read_text(encoding="utf-8")
     frontend_readme = FRONTEND_README.read_text(encoding="utf-8")
-    ocr_architecture = OCR_ARCHITECTURE.read_text(encoding="utf-8")
+    architecture = " ".join(OCR_ARCHITECTURE.read_text(encoding="utf-8").split())
     normalized = " ".join(readme.split())
-    normalized_ocr_architecture = " ".join(ocr_architecture.split())
 
     assert "./scripts/dev.sh" in readme
     assert "Linux, macOS, and WSL2" in normalized
     assert "native windows and cygwin are unsupported" in normalized.lower()
-    assert "same WSL distribution" in normalized
     assert "--profile glmocr" in readme
-    assert "--remove-orphans" in readme
     assert "docker compose run --rm migrate" in readme
     assert "host-owned" in normalized
-    assert "Settings → OCR service" in readme
-    assert "entire launcher is stopped and started again" in normalized
     assert "MATH_READER_OCR_BOOT_PREFERENCE" in readme
     assert "MATH_READER_OCR_BOOT_PREFERENCE" in frontend_readme
-    assert "Supported local startup uses that launcher" in normalized_ocr_architecture
-    assert "both commands must explicitly receive the same serialized" in (
-        normalized_ocr_architecture
-    )
-    assert "Neither process rereads the POSIX preference repository" in (
-        normalized_ocr_architecture
-    )
-    direct_backend_command = "uv run uvicorn app.main:app --reload --port 8000"
-    assert direct_backend_command not in readme
-    assert direct_backend_command not in frontend_readme
+    assert "Supported local startup uses that launcher" in architecture

@@ -11,6 +11,7 @@ from kombu.exceptions import OperationalError as KombuOperationalError
 from sqlalchemy import select
 
 from app.documents.enums import DocumentStatus
+from app.core.daily_run import DailyRunGate
 from app.documents.models import Document
 from app.ingestion.extraction_config_dispatcher import (
     ExtractionConfigHandoffDispatcher,
@@ -490,7 +491,7 @@ async def test_failed_startup_prune_does_not_advance_daily_guard(
 ) -> None:
     now = datetime(2026, 6, 8, 12, 0, tzinfo=UTC)
     calls = 0
-    extraction_config_maintenance.reset_startup_prune_guard_for_tests()
+    gate = DailyRunGate()
 
     async def fail_once(session_factory, *, now=None):
         nonlocal calls
@@ -510,14 +511,17 @@ async def test_failed_startup_prune_does_not_advance_daily_guard(
 
     first = await extraction_config_maintenance.best_effort_prune_extraction_pipeline_configs_once_per_day(
         session_factory,
+        gate=gate,
         now=now,
     )
     second = await extraction_config_maintenance.best_effort_prune_extraction_pipeline_configs_once_per_day(
         session_factory,
+        gate=gate,
         now=now,
     )
     third = await extraction_config_maintenance.best_effort_prune_extraction_pipeline_configs_once_per_day(
         session_factory,
+        gate=gate,
         now=now,
     )
 
@@ -528,7 +532,6 @@ async def test_failed_startup_prune_does_not_advance_daily_guard(
     )
     assert third is None
     assert calls == 2
-    extraction_config_maintenance.reset_startup_prune_guard_for_tests()
 
 
 def _document(document_id: UUID, *, title: str) -> Document:

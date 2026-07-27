@@ -13,6 +13,7 @@ from app.chat.runs.retained import RetainedChatRunExecution, RetainedChatRunMana
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.chat.streaming.protocol import StartChunk
 from app.core.config import Settings
+from app.core.daily_run import DailyRunGate
 import app.ingestion.ocr_providers.mineru_runtime as mineru_runtime_module
 import app.main as main_module
 from app.settings.ocr import (
@@ -335,13 +336,17 @@ async def test_startup_maintenance_calls_both_prune_steps_with_app_dependencies(
     async def prune_observability_logs_once_per_day(
         received_session_factory,
         settings,
+        *,
+        gate,
     ) -> None:
-        calls.append(("observability", received_session_factory, settings))
+        calls.append(("observability", received_session_factory, (settings, gate)))
 
     async def prune_extraction_pipeline_configs_once_per_day(
         received_session_factory,
+        *,
+        gate,
     ) -> None:
-        calls.append(("extraction", received_session_factory, None))
+        calls.append(("extraction", received_session_factory, gate))
 
     monkeypatch.setattr(
         main_module,
@@ -357,12 +362,16 @@ async def test_startup_maintenance_calls_both_prune_steps_with_app_dependencies(
     app = FastAPI()
     settings = Settings(_env_file=None, observability_log_retention_days=30)
     app.state.settings = settings
+    observability_gate = DailyRunGate()
+    extraction_gate = DailyRunGate()
+    app.state.observability_prune_gate = observability_gate
+    app.state.extraction_config_prune_gate = extraction_gate
 
     await main_module._run_startup_maintenance(app)
 
     assert calls == [
-        ("observability", session_factory, settings),
-        ("extraction", session_factory, None),
+        ("observability", session_factory, (settings, observability_gate)),
+        ("extraction", session_factory, extraction_gate),
     ]
 
 

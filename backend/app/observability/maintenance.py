@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from dataclasses import asdict, dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 import json
 import logging
 from typing import Sequence
@@ -17,13 +17,12 @@ from typing import Sequence
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
+from app.core.daily_run import DailyRunGate
 from app.db.session import get_session_factory
 from app.observability.repository import ObservabilityRepository
 
 
 logger = logging.getLogger(__name__)
-
-_last_startup_prune_date: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,27 +75,27 @@ async def best_effort_prune_observability_logs_once_per_day(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
     *,
+    gate: DailyRunGate,
     now: datetime | None = None,
 ) -> ObservabilityPruneResult | None:
     """Run startup pruning at most once per process-local UTC date."""
 
-    global _last_startup_prune_date
-
     run_date = _as_utc(now or datetime.now(UTC)).date()
-    if _last_startup_prune_date == run_date:
-        return None
 
-    try:
-        result = await prune_observability_logs(
-            session_factory,
-            settings,
-            now=now,
-        )
-    except Exception:
-        logger.warning("Failed to prune observability logs.", exc_info=True)
-        return None
+    async def prune() -> ObservabilityPruneResult | None:
+        try:
+            return await prune_observability_logs(
+                session_factory,
+                settings,
+                now=now,
+            )
+        except Exception:
+            logger.warning("Failed to prune observability logs.", exc_info=True)
+            return None
 
-    _last_startup_prune_date = run_date
+    result = await gate.run(run_date, prune)
+    if result is None:
+        return None
     if result.enabled:
         logger.info(
             "Pruned observability logs before %s: observability_events=%s, "
@@ -108,11 +107,6 @@ async def best_effort_prune_observability_logs_once_per_day(
     else:
         logger.info("Observability log retention is disabled.")
     return result
-
-
-def reset_startup_prune_guard_for_tests() -> None:
-    global _last_startup_prune_date
-    _last_startup_prune_date = None
 
 
 def build_parser() -> argparse.ArgumentParser:
