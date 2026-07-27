@@ -94,8 +94,10 @@ def test_spanless_llm_rows_keep_order_and_block_uncertain_insertion() -> None:
         policy=ReconciliationPolicy(automatic_recovery_enabled=True),
     )
     assert [row["statement"] for row in result.statements] == [first, second]
-    assert result.statement_decisions[0].decision == "unmatched"
-    assert "unique insertion point" in (result.statement_decisions[0].reason or "")
+    assert result.link_decisions[0].outcome == "unlinked"
+    assert result.body_repair_decisions == ()
+    assert result.tex_to_final_index == ()
+    assert result.statement_locations == ()
 
 
 def test_typed_llm_input_is_preserved_when_tex_is_missing() -> None:
@@ -281,7 +283,6 @@ def test_result_rejects_non_integer_mapping_indices(invalid_index: object) -> No
 def test_policy_default_content_gates_preserve_current_thresholds() -> None:
     policy = ReconciliationPolicy()
 
-    assert policy.duplicate_gate == ContentGateThresholds(8, 0.80, 0.70, 0.70)
     assert policy.statement_location_gate == ContentGateThresholds(1, 0.94, 0.90, 0.84)
     assert policy.proof_gate == ContentGateThresholds(1, 0.92, 0.88, 0.80)
 
@@ -369,13 +370,13 @@ def test_result_rejects_statement_and_proof_owner_mutations() -> None:
         ),
         llm_spans={0: (0, len(owner_text))},
     )
-    with pytest.raises(ValueError, match="matched statement"):
+    with pytest.raises(ValueError, match="incomplete evidence"):
         replace(
             result,
-            statement_decisions=(
-                replace(result.statement_decisions[0], llm_index=None),
-            ),
+            link_decisions=(replace(result.link_decisions[0], llm_stable_id=None),),
         )
+    with pytest.raises(ValueError, match="cover every linked pair"):
+        replace(result, body_repair_decisions=())
     with pytest.raises(ValueError, match="owner identity"):
         replace(
             result,

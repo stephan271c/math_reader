@@ -5,6 +5,7 @@ from dataclasses import replace
 import pytest
 
 import doc_processing.reconciliation.reconciler as reconciler_module
+import doc_processing.reconciliation.location as location_module
 from doc_processing.matching.content import (
     ContentGateThresholds,
 )
@@ -418,3 +419,97 @@ def test_statement_and_proof_locations_use_their_named_content_gates() -> None:
 
     assert rejected_proof.accepted is None
     assert rejected_proof.reason == "completeness_gate"
+
+
+def test_locator_returns_partial_internal_fragment_as_geometry_only() -> None:
+    source = " ".join(f"token{index}" for index in range(60))
+    fragment = " ".join(f"token{index}" for index in range(25, 33))
+
+    decision = reconciler_module.locate_ocr_content(fragment, source)
+
+    assert decision.accepted is None
+    assert decision.evidence_grade == "partial"
+    assert decision.geometry_candidate is decision.best
+    assert decision.best is not None
+    assert decision.best.candidate.method == "internal_tokens"
+    assert (decision.best.candidate.start, decision.best.candidate.end) == (
+        0,
+        len(fragment),
+    )
+
+
+def test_duplicate_internal_fragments_remain_weak_geometry_evidence() -> None:
+    source = " ".join(f"token{index}" for index in range(60))
+    fragment = " ".join(f"token{index}" for index in range(25, 33))
+    markdown = f"{fragment}\n\n{fragment}"
+
+    decision = reconciler_module.locate_ocr_content(markdown, source)
+
+    assert decision.accepted is None
+    assert decision.evidence_grade == "weak"
+    assert decision.geometry_candidate is None
+    assert decision.best is not None
+    assert decision.runner_up is not None
+    assert decision.ambiguity_margin == 0
+
+
+def test_tiny_internal_fragment_of_a_very_long_statement_remains_weak() -> None:
+    source = " ".join(f"token{index}" for index in range(500))
+    fragment = " ".join(f"token{index}" for index in range(250, 256))
+
+    decision = reconciler_module.locate_ocr_content(fragment, source)
+
+    assert decision.accepted is None
+    assert decision.evidence_grade == "weak"
+    assert decision.geometry_candidate is None
+
+
+def test_overlapping_views_of_one_occurrence_do_not_create_false_ambiguity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = "alpha beta gamma delta epsilon zeta eta theta"
+    markdown = f"{source} nearby"
+    monkeypatch.setattr(
+        location_module,
+        "structured_location_candidates",
+        lambda *args, **kwargs: [
+            location_module.OcrLocationCandidate(0, len(markdown), "heading")
+        ],
+    )
+    monkeypatch.setattr(
+        location_module,
+        "_edge_token_candidates",
+        lambda *args, **kwargs: [],
+    )
+    monkeypatch.setattr(
+        location_module,
+        "_internal_fragment_candidates",
+        lambda *args, **kwargs: [
+            location_module.OcrLocationCandidate(0, len(source), "internal_tokens")
+        ],
+    )
+    policy = replace(
+        ReconciliationPolicy(),
+        statement_location_gate=ContentGateThresholds(100, 0.0, 0.0, 0.0),
+    )
+
+    decision = location_module.locate_ocr_content(
+        markdown,
+        source,
+        policy=policy,
+    )
+
+    assert decision.accepted is None
+    assert decision.evidence_grade == "partial"
+    assert decision.geometry_candidate is decision.best
+    assert decision.runner_up is None
+
+
+def test_complete_locator_acceptance_remains_strict_body_authority() -> None:
+    body = "Every compact metric space is sequentially compact."
+
+    decision = reconciler_module.locate_ocr_content(body, body)
+
+    assert decision.accepted is not None
+    assert decision.evidence_grade == "complete"
+    assert decision.geometry_candidate is decision.accepted

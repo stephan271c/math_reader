@@ -310,7 +310,9 @@ def test_projects_plain_citations_only_when_all_markers_are_graph_resolved() -> 
     assert projection.markdown == "Use [4, 9]."
 
 
-def test_abstains_when_a_reference_was_not_resolved() -> None:
+def test_retains_an_unresolved_reference_without_abstaining_the_whole_projection() -> (
+    None
+):
     raw = r"Use \eqref{missing}."
     statement, result, source, graph = _fixture(raw)
 
@@ -321,12 +323,93 @@ def test_abstains_when_a_reference_was_not_resolved() -> None:
         source_graph=graph,
     )
 
-    assert projection.status == "abstained"
-    assert projection.markdown is None
-    assert _codes(projection) == {"unresolved_reference"}
+    assert projection.status == "rendered"
+    assert projection.markdown == "Use [unresolved equation reference: missing]."
 
 
-def test_abstains_on_used_parameterized_or_recursive_macros() -> None:
+def test_projects_common_presentation_commands_and_quote_blocks() -> None:
+    raw = (
+        r"\begin{quote}For $x \in \langle A\rangle$,"
+        r"\qquad $\boxed{x \xrightarrow{f} y \longmapsto z"
+        r" \qquad a \circ b \bigvee c \bullet d}$.\end{quote}"
+    )
+    statement, result, source, graph = _fixture(raw)
+
+    projection = _project(
+        statement,
+        result,
+        source_texts={"paper.tex": source},
+        source_graph=graph,
+    )
+
+    assert projection.status == "rendered"
+    assert projection.markdown == (
+        r"For $x \in \langle A\rangle$, "
+        r"$\boxed{x \xrightarrow{f} y \longmapsto z"
+        r" \qquad a \circ b \bigvee c \bullet d}$."
+    )
+
+
+def test_retains_unresolved_citation_key_and_preserves_escaped_brackets() -> None:
+    raw = r"Compare \cite[see][p. 2]{source} and \[the bounded case."
+    statement, result, source, graph = _fixture(raw)
+
+    projection = _project(
+        statement,
+        result,
+        source_texts={"paper.tex": source},
+        source_graph=graph,
+    )
+
+    assert projection.status == "rendered"
+    assert projection.markdown == (
+        "Compare [unresolved citation: source] and [the bounded case."
+    )
+
+
+def test_best_effort_preserves_alignment_wrappers_and_drops_list_layout() -> None:
+    prefix = r"\newcommand{\pair}[2]{(#1,#2)}" "\n"
+    raw = (
+        r"\begin{enumerate}[itemsep=0pt]"
+        r"\item The relation is "
+        r"\begin{align}x &= \pair{a}{b} \\ y &= 2\end{align}"
+        r"\end{enumerate}"
+    )
+    statement, result, source, graph = _fixture(raw, prefix=prefix)
+
+    projection = _project(
+        statement,
+        result,
+        source_texts={"paper.tex": source},
+        source_graph=graph,
+    )
+
+    assert projection.status == "best_effort"
+    assert "itemsep=0pt" not in projection.markdown
+    assert r"\begin{aligned}" in projection.markdown
+    assert r"\end{aligned}" in projection.markdown
+
+
+def test_projects_bounded_top_level_math_environments() -> None:
+    raw = r"\begin{pmatrix}a & b \\ c & d\end{pmatrix}"
+    statement, result, source, graph = _fixture(raw)
+
+    projection = _project(
+        statement,
+        result,
+        source_texts={"paper.tex": source},
+        source_graph=graph,
+    )
+
+    assert projection.status == "rendered"
+    assert projection.markdown == (
+        "$$\n"
+        r"\begin{pmatrix}a & b \\ c & d\end{pmatrix}"
+        "\n$$"
+    )
+
+
+def test_best_effort_retains_used_parameterized_or_recursive_macros() -> None:
     parameterized_prefix = "\\newcommand{\\pair}[2]{(#1,#2)}\n"
     raw = r"Let $\pair{x}{y}$ be fixed."
     statement, result, source, graph = _fixture(raw, prefix=parameterized_prefix)
@@ -338,7 +421,7 @@ def test_abstains_on_used_parameterized_or_recursive_macros() -> None:
         source_graph=graph,
     )
 
-    assert parameterized.status == "abstained"
+    assert parameterized.status == "best_effort"
     assert "complex_macro" in _codes(parameterized)
 
     malformed_prefix = r"\newcommand{\badzero}{#1}" "\n"
@@ -352,7 +435,7 @@ def test_abstains_on_used_parameterized_or_recursive_macros() -> None:
         source_graph=graph,
     )
 
-    assert malformed.status == "abstained"
+    assert malformed.status == "best_effort"
     assert "complex_macro" in _codes(malformed)
 
     recursive_prefix = "\\newcommand{\\loopmacro}{\\loopmacro}\n"
@@ -366,11 +449,11 @@ def test_abstains_on_used_parameterized_or_recursive_macros() -> None:
         source_graph=graph,
     )
 
-    assert recursive.status == "abstained"
+    assert recursive.status == "best_effort"
     assert "recursive_macro" in _codes(recursive)
 
 
-def test_abstains_on_macros_with_ambiguous_activation_semantics() -> None:
+def test_best_effort_retains_macros_with_ambiguous_activation_semantics() -> None:
     prefixes = (
         r"{\newcommand{\Foo}{grouped}}" "\n",
         r"\providecommand{\Foo}{provided}" "\n",
@@ -389,11 +472,11 @@ def test_abstains_on_macros_with_ambiguous_activation_semantics() -> None:
             source_graph=graph,
         )
 
-        assert projection.status == "abstained"
+        assert projection.status == "best_effort"
         assert _codes(projection) == {"unsupported_command"}
 
 
-def test_abstains_on_macros_defined_only_inside_environment_or_math_scope() -> None:
+def test_best_effort_retains_macros_defined_inside_local_scope() -> None:
     prefixes = (
         r"\begin{center}\def\Foo{environment}\end{center}" "\n",
         r"$x \def\Foo{math} y$" "\n",
@@ -410,11 +493,11 @@ def test_abstains_on_macros_defined_only_inside_environment_or_math_scope() -> N
             source_graph=graph,
         )
 
-        assert projection.status == "abstained"
+        assert projection.status == "best_effort"
         assert _codes(projection) == {"unsupported_command"}
 
 
-def test_abstains_before_a_deep_macro_chain_can_exhaust_python_recursion() -> None:
+def test_best_effort_retains_text_after_macro_expansion_limit() -> None:
     names = tuple(
         f"M{chr(65 + index // 26)}{chr(65 + index % 26)}" for index in range(40)
     )
@@ -433,11 +516,11 @@ def test_abstains_before_a_deep_macro_chain_can_exhaust_python_recursion() -> No
         source_graph=graph,
     )
 
-    assert projection.status == "abstained"
+    assert projection.status == "best_effort"
     assert _codes(projection) == {"macro_expansion_limit"}
 
 
-def test_abstains_on_unknown_commands_and_unsupported_environments() -> None:
+def test_best_effort_retains_unknown_commands_and_environment_bodies() -> None:
     unknown_raw = r"Let $x \mysteryrel y$."
     statement, result, source, graph = _fixture(unknown_raw)
 
@@ -448,7 +531,7 @@ def test_abstains_on_unknown_commands_and_unsupported_environments() -> None:
         source_graph=graph,
     )
 
-    assert unknown.status == "abstained"
+    assert unknown.status == "best_effort"
     assert _codes(unknown) == {"unsupported_command"}
 
     for environment in ("table", "figure", "tikzpicture"):
@@ -462,11 +545,58 @@ def test_abstains_on_unknown_commands_and_unsupported_environments() -> None:
             source_graph=graph,
         )
 
-        assert projection.status == "abstained"
+        assert projection.status == "best_effort"
         assert "unsupported_environment" in _codes(projection)
 
 
-def test_abstains_on_semantically_unsupported_or_malformed_math_environments() -> None:
+@pytest.mark.parametrize(
+    ("raw", "diagnostic", "expected_markdown"),
+    [
+        (
+            r"Let $x \mysteryrel y$.",
+            "unsupported_command",
+            r"Let $x \mysteryrel y$.",
+        ),
+        (
+            r"Before. \begin{eqnarray}x &= y\end{eqnarray} After.",
+            "unsupported_environment",
+            "Before.\nx &= y\n After.",
+        ),
+        (
+            r"Let $x=\begin{cases}y\end{matrix}$.",
+            "malformed_environment",
+            r"Let $x=\begin{cases}y\end{matrix}$.",
+        ),
+    ],
+    ids=("unsupported-command", "unsupported-environment", "malformed-environment"),
+)
+def test_best_effort_failure_inventory_is_deterministic_and_source_visible(
+    raw: str,
+    diagnostic: str,
+    expected_markdown: str,
+) -> None:
+    statement, result, source, graph = _fixture(raw)
+
+    first = _project(
+        statement,
+        result,
+        source_texts={"paper.tex": source},
+        source_graph=graph,
+    )
+    second = _project(
+        statement,
+        result,
+        source_texts={"paper.tex": source},
+        source_graph=graph,
+    )
+
+    assert first == second
+    assert first.status == "best_effort"
+    assert first.markdown == expected_markdown
+    assert diagnostic in _codes(first)
+
+
+def test_best_effort_retains_unsupported_or_malformed_math_environments() -> None:
     for environment in ("alignat", "eqnarray"):
         raw = rf"\begin{{{environment}}}x &= y\end{{{environment}}}"
         statement, result, source, graph = _fixture(raw)
@@ -478,7 +608,7 @@ def test_abstains_on_semantically_unsupported_or_malformed_math_environments() -
             source_graph=graph,
         )
 
-        assert projection.status == "abstained"
+        assert projection.status == "best_effort"
         assert _codes(projection) == {"unsupported_environment"}
 
     raw = r"Let $x=\begin{cases}y\end{matrix}$."
@@ -490,7 +620,7 @@ def test_abstains_on_semantically_unsupported_or_malformed_math_environments() -
         source_graph=graph,
     )
 
-    assert malformed.status == "abstained"
+    assert malformed.status == "best_effort"
     assert _codes(malformed) == {"malformed_environment"}
 
 
@@ -520,11 +650,11 @@ def test_environment_checks_preserve_tex_case_and_boundary_syntax() -> None:
             source_graph=graph,
         )
 
-        assert projection.status == "abstained"
+        assert projection.status == "best_effort"
         assert _codes(projection) == {reason}
 
 
-def test_abstains_instead_of_dropping_malformed_text_or_list_content() -> None:
+def test_best_effort_retains_malformed_text_or_list_content() -> None:
     cases = (
         "Value {is malformed.",
         r"\begin{enumerate}Lost preamble. \item Kept.\end{enumerate}",
@@ -539,11 +669,11 @@ def test_abstains_instead_of_dropping_malformed_text_or_list_content() -> None:
             source_graph=graph,
         )
 
-        assert projection.status == "abstained"
+        assert projection.status == "best_effort"
         assert _codes(projection) & {"malformed_group", "malformed_list"}
 
 
-def test_abstains_if_supplied_source_does_not_match_the_statement_span() -> None:
+def test_best_effort_uses_statement_text_if_supplied_source_span_disagrees() -> None:
     statement, result, _, graph = _fixture("Canonical body.")
 
     projection = _project(
@@ -553,7 +683,7 @@ def test_abstains_if_supplied_source_does_not_match_the_statement_span() -> None
         source_graph=graph,
     )
 
-    assert projection.status == "abstained"
+    assert projection.status == "best_effort"
     assert _codes(projection) == {"source_span_mismatch"}
 
 

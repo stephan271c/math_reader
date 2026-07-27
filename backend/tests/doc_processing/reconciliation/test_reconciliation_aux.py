@@ -52,22 +52,19 @@ def test_aux_rendered_ref_turns_dropped_reference_fuzzy_match_into_exact_match(
         tex_result=fallback,
         llm_spans={0: (0, len(rendered))},
     )
-    enriched_decision = next(
-        decision
-        for decision in enriched_result.statement_decisions
-        if enriched.statements[decision.tex_index].canonical_type == "theorem"
+    theorem_index = next(
+        index
+        for index, row in enumerate(enriched.statements)
+        if row.canonical_type == "theorem"
     )
-    fallback_decision = next(
-        decision
-        for decision in fallback_result.statement_decisions
-        if fallback.statements[decision.tex_index].canonical_type == "theorem"
-    )
+    enriched_decision = enriched_result.link_decisions[theorem_index]
+    fallback_decision = fallback_result.link_decisions[theorem_index]
 
-    assert enriched_decision.decision == "matched"
-    assert enriched_decision.method == "exact"
-    assert fallback_decision.method != "exact"
-    assert enriched_decision.score == 1.0
-    assert fallback_decision.score is None or fallback_decision.score < 1.0
+    assert enriched_decision.outcome == "linked"
+    assert enriched_decision.exact_safe is True
+    assert fallback_decision.exact_safe is False
+    assert enriched_decision.scores is not None
+    assert enriched_decision.scores.ordered_similarity == 1.0
 
 
 def test_aux_token_materially_improves_a_non_exact_fuzzy_match(
@@ -104,25 +101,25 @@ def test_aux_token_materially_improves_a_non_exact_fuzzy_match(
         tex_result=fallback,
         llm_spans={0: (0, len(rendered))},
     )
-    enriched_decision = next(
-        decision
-        for decision in enriched_result.statement_decisions
-        if enriched.statements[decision.tex_index].canonical_type == "theorem"
+    theorem_index = next(
+        index
+        for index, statement in enumerate(enriched.statements)
+        if statement.canonical_type == "theorem"
     )
-    fallback_decision = next(
-        decision
-        for decision in fallback_result.statement_decisions
-        if fallback.statements[decision.tex_index].canonical_type == "theorem"
-    )
+    enriched_decision = enriched_result.link_decisions[theorem_index]
+    fallback_decision = fallback_result.link_decisions[theorem_index]
 
-    assert enriched_decision.method == "fuzzy"
-    assert enriched_decision.score is not None
+    assert enriched_decision.outcome == "linked"
+    assert enriched_decision.exact_safe is False
     assert enriched_decision.scores is not None
     assert enriched_decision.scores.multiset_precision > 0.92
-    assert fallback_decision.method == "fuzzy"
-    assert fallback_decision.score is not None
-    assert enriched_decision.score > fallback_decision.score
-    assert fallback_decision.decision == "matched"
+    assert fallback_decision.outcome == "linked"
+    assert fallback_decision.exact_safe is False
+    assert fallback_decision.scores is not None
+    assert (
+        enriched_decision.scores.ordered_similarity
+        > fallback_decision.scores.ordered_similarity
+    )
 
 
 def test_secondary_source_label_alias_renders_primary_target_display(
@@ -164,12 +161,13 @@ def test_secondary_source_label_alias_renders_primary_target_display(
         tex_result=tex_result,
         llm_spans={0: (0, len(rendered))},
     )
-    decision = reconciliation.statement_decisions[tex_result.statements.index(theorem)]
+    decision = reconciliation.link_decisions[tex_result.statements.index(theorem)]
 
     assert target.latex_label == "primary"
     assert target.latex_label != mention.labels[0]
     assert target.display_number == "8.1"
-    assert decision.method == "exact"
+    assert decision.outcome == "linked"
+    assert decision.exact_safe is True
 
 
 @pytest.mark.parametrize(
@@ -204,13 +202,14 @@ def test_incomplete_aux_statuses_never_guess_visible_reference_text(
         tex_result=tex_result,
         llm_spans={0: (0, len(rendered))},
     )
-    theorem_decision = next(
-        decision
-        for decision in result.statement_decisions
-        if tex_result.statements[decision.tex_index].canonical_type == "theorem"
+    theorem_index = next(
+        index
+        for index, statement in enumerate(tex_result.statements)
+        if statement.canonical_type == "theorem"
     )
+    theorem_decision = result.link_decisions[theorem_index]
 
-    assert theorem_decision.method != "exact"
+    assert theorem_decision.exact_safe is not True
 
 
 def test_exact_source_keys_render_only_their_own_distinct_aux_numbers(
@@ -255,7 +254,7 @@ def test_exact_source_keys_render_only_their_own_distinct_aux_numbers(
         tex_result=tex_result,
         llm_spans={0: (0, len(rendered))},
     )
-    theorem_decision = reconciliation.statement_decisions[
+    theorem_decision = reconciliation.link_decisions[
         tex_result.statements.index(theorem)
     ]
 
@@ -264,8 +263,8 @@ def test_exact_source_keys_render_only_their_own_distinct_aux_numbers(
         target_by_id[mention.target_ids[0]].display_number
         for mention in theorem_mentions
     ] == list(numbers)
-    assert theorem_decision.decision == "matched"
-    assert theorem_decision.method == "exact"
+    assert theorem_decision.outcome == "linked"
+    assert theorem_decision.exact_safe is True
 
 
 def test_aux_rendered_eqref_and_partial_mapping_use_only_proven_display_facts(
@@ -297,7 +296,9 @@ def test_aux_rendered_eqref_and_partial_mapping_use_only_proven_display_facts(
         if statement.canonical_type == "theorem"
     )
 
-    assert reconciliation.statement_decisions[theorem_index].method == "exact"
+    theorem_link = reconciliation.link_decisions[theorem_index]
+    assert theorem_link.outcome == "linked"
+    assert theorem_link.exact_safe is True
 
 
 def test_aux_reference_suffix_disambiguates_recovery_edge_and_completeness(
@@ -328,22 +329,22 @@ def test_aux_reference_suffix_disambiguates_recovery_edge_and_completeness(
     fallback_result = reconcile_statements(
         [], markdown_text=markdown, tex_result=fallback
     )
-    enriched_theorem = next(
-        decision
-        for decision in enriched_result.statement_decisions
-        if enriched.statements[decision.tex_index].canonical_type == "theorem"
+    theorem_index = next(
+        index
+        for index, statement in enumerate(enriched.statements)
+        if statement.canonical_type == "theorem"
     )
-    fallback_theorem = next(
-        decision
-        for decision in fallback_result.statement_decisions
-        if fallback.statements[decision.tex_index].canonical_type == "theorem"
-    )
+    enriched_theorem = enriched_result.link_decisions[theorem_index]
+    fallback_theorem = fallback_result.link_decisions[theorem_index]
 
-    assert enriched_theorem.decision == "recovered"
-    assert enriched_theorem.scores is not None
-    assert enriched_theorem.scores.multiset_recall == 1.0
-    assert enriched_theorem.scores.ordered_similarity == 1.0
-    assert fallback_theorem.decision != "recovered"
+    assert enriched_theorem.outcome == "unlinked"
+    assert fallback_theorem.outcome == "unlinked"
+    assert [row["statement"] for row in enriched_result.statements] == [
+        "The carefully chosen conclusion uses Lemma 4.2."
+    ]
+    assert len(enriched_result.statement_locations) == 1
+    assert fallback_result.statements == ()
+    assert fallback_result.statement_locations == ()
 
 
 def test_aux_rendered_proof_references_select_unique_ocr_proof_without_reownership(

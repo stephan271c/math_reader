@@ -25,6 +25,7 @@ def llm_statement(
     statement_type: str = "Theorem",
     author_label: str | None = None,
     proof: str | None = None,
+    equations: list[str] | None = None,
     references: list[dict[str, object]] | None = None,
 ) -> FlattenedStatement:
     return FlattenedStatement.from_payload(
@@ -35,7 +36,7 @@ def llm_statement(
             "inferred": False,
             "statement": text,
             "proof": proof,
-            "equations": [],
+            "equations": equations or [],
             "references": references or [],
             "index": index,
             "part_file": "part.json",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Literal
 
 import pytest
@@ -11,6 +12,21 @@ from tests.statement_scenarios import (
     available_tex_result,
     unusable_tex_result,
 )
+
+
+def test_production_reconciliation_has_no_research_or_retired_policy_imports() -> None:
+    root = Path(__file__).parents[3] / "doc_processing" / "reconciliation"
+    source = "\n".join(path.read_text(encoding="utf-8") for path in root.glob("*.py"))
+
+    assert "research_pipeline" not in source
+    for retired in (
+        "StatementRepairCandidate",
+        "StatementFidelityDecision",
+        "OccupiedSpanRepairDecision",
+        "automatic_fidelity_repair_enabled",
+        "automatic_occupied_span_repair_enabled",
+    ):
+        assert retired not in source
 
 
 @pytest.mark.parametrize("tex_status", ["invalid", "unavailable"])
@@ -30,11 +46,11 @@ def test_unusable_tex_preserves_the_complete_admitted_llm_payload(
 
     assert result.statements == (payload,)
     assert result.statement_text_origins == ("llm",)
-    assert result.statement_decisions == ()
-    assert result.fidelity_decisions == ()
+    assert result.link_decisions == ()
+    assert result.body_repair_decisions == ()
 
 
-def test_untrusted_tex_can_match_but_cannot_replace_the_admitted_statement() -> None:
+def test_linked_incomplete_statement_uses_complete_tex_guided_ocr_body() -> None:
     admitted = (
         "Every compact metric space has a finite epsilon net and one countable "
         "dense subset under the stated regularity assumptions."
@@ -48,10 +64,9 @@ def test_untrusted_tex_can_match_but_cannot_replace_the_admitted_statement() -> 
         markdown_text=source_claim,
         tex_result=tex_result,
         llm_spans={0: (0, len(admitted))},
-        tex_source_trusted=False,
     )
 
-    assert result.statement_decisions[0].decision == "matched"
-    assert result.fidelity_decisions[0].action == "abstain"
-    assert result.fidelity_decisions[0].final_text_origin == "llm"
-    assert result.statements[0] == admitted_statement_payload(admitted)
+    assert result.link_decisions[0].outcome == "linked"
+    assert result.body_repair_decisions[0].action == "replace_from_ocr"
+    assert result.statement_text_origins == ("ocr",)
+    assert result.statements[0]["statement"] == source_claim

@@ -130,7 +130,7 @@ def test_proof_span_containing_llm_only_statement_is_rejected() -> None:
 
 
 @pytest.mark.parametrize("recovery_enabled", [False, True])
-def test_proof_overlap_includes_safe_recovery_spans_in_both_modes(
+def test_proof_heading_content_is_not_recovered_as_a_statement(
     recovery_enabled: bool,
 ) -> None:
     owner = _statement(0, "Every compact metric space is complete.")
@@ -160,9 +160,12 @@ def test_proof_overlap_includes_safe_recovery_spans_in_both_modes(
         policy=ReconciliationPolicy(automatic_recovery_enabled=recovery_enabled),
     )
 
-    assert result.statement_decisions[1].decision == "recovered"
+    assert result.link_decisions[1].outcome == "unlinked"
+    assert result.tex_to_final_index == ((0, 0),)
+    assert len(result.statements) == 1
     assert result.proof_decisions[0].owner_tex_index == 0
-    assert result.proof_decisions[0].decision == "statement_overlap"
+    assert result.proof_decisions[0].decision == "attached"
+    assert result.statements[0]["proof"] == proof_text
 
 
 @pytest.mark.parametrize("recovery_enabled", [False, True])
@@ -194,11 +197,17 @@ def test_unrepresented_owner_still_runs_recovery_span_overlap_safety(
         policy=ReconciliationPolicy(automatic_recovery_enabled=recovery_enabled),
     )
 
-    assert all(
-        decision.decision == "recovered" for decision in result.statement_decisions
-    )
+    assert [decision.outcome for decision in result.link_decisions] == [
+        "unlinked",
+        "unlinked",
+    ]
     assert result.proof_decisions[0].owner_tex_index == 0
-    assert result.proof_decisions[0].decision == "statement_overlap"
+    assert result.proof_decisions[0].decision == (
+        "attached" if recovery_enabled else "owner_not_represented"
+    )
+    assert len(result.statements) == (1 if recovery_enabled else 0)
+    assert result.tex_to_final_index == (((0, 0),) if recovery_enabled else ())
+    assert len(result.statement_locations) == (1 if recovery_enabled else 0)
 
 
 def test_conflicting_existing_llm_proof_is_not_overwritten() -> None:
