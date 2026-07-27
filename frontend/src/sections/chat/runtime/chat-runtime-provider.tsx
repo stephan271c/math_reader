@@ -4,19 +4,10 @@
 
 import {
   AssistantRuntimeProvider,
-  type AppendMessage,
   type AssistantRuntime,
-  type RemoteThreadListAdapter,
-  useAuiState,
   useRemoteThreadListRuntime,
 } from "@assistant-ui/react";
-import {
-  useChatRuntime,
-  type UseChatRuntimeOptions,
-} from "@assistant-ui/react-ai-sdk";
 import { useQueryClient } from "@tanstack/react-query";
-import type { CreateUIMessage, UseChatOptions } from "@ai-sdk/react";
-import type { UIMessage } from "ai";
 import {
   createContext,
   use,
@@ -27,69 +18,37 @@ import {
   useRef,
   useState,
   type ReactNode,
-  type RefObject,
 } from "react";
 import { v4 as uuidv4 } from "uuid";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import {
-  fetchChatThreadDetail,
-  setChatThreadDetailCache,
-  useThreadMessages,
-} from "@/hooks/use-server-state";
-import {
-  deleteProjectChatThreadForApi,
-  createProjectChatThreadForApi,
-  updateChatThreadTitleForApi,
-} from "@/lib/api/chat";
-import type { PdfChatMessage } from "@/lib/chat/types";
-import {
   canonicalThreadId,
   type CanonicalThreadId,
 } from "@/lib/chat/canonical-thread-id";
 import { logApiError } from "@/lib/frontend-logger";
-import { queryKeys } from "@/lib/query-keys";
-import { invalidateChatAnchorMutationScope } from "@/lib/chat/threads/anchor-cache";
-import { reconcileCleanChatHistory } from "@/lib/chat/threads/history-cache";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
-import {
-  invalidateProjectThreads,
-  projectThreadDirectoryForQuery,
-  upsertProjectThread,
-} from "@/lib/chat/threads/list-cache";
-import { removeDeletedThreadFromCache } from "@/lib/chat/threads/destructive-cache";
+import { projectThreadDirectoryForQuery } from "@/lib/chat/threads/list-cache";
 import { useWorkspaceCaptureRef } from "@/sections/chat/run/chat-surface-context";
 import { useAgentSettingsSnapshot } from "@/sections/chat/run/agent-settings";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import {
-  buildMathReaderStreamAction,
-  canonicalHistoryTailCursor,
-  chatAnchorMutationScope,
-  canonicalMessageRepository,
-  mathReaderRunContext,
-  prepareMathReaderStreamRequest,
-  type AgentSettingsInput,
-} from "./stream-request";
-import {
-  beginThreadInitialization,
-  completeThreadInitialization,
   consumeThreadNavigationIntent,
   sameThreadOwner,
   ThreadOwnershipDirectory,
-  type ThreadOwnership,
   type ThreadRouteOwner,
 } from "./thread-ownership";
 import {
   SessionChatRuntimeDestructiveActionsProvider,
   SessionChatRuntimeCleanupIndex,
 } from "./session-chat-runtime";
-import type { ResumableChatScope } from "./resumable-chat";
+import type { ChatStopOutcome } from "./resumable-chat-session";
 import {
-  useResumableChatSession,
-  type CanonicalHistorySettlement,
-  type ChatStopOutcome,
-} from "./resumable-chat-session";
+  usePerThreadChatRuntime,
+  type RegisterStopHandler,
+} from "./per-thread-chat-runtime";
+import { createRemoteThreadAdapter } from "./remote-thread-adapter";
 import {
   createChatRuntimeCoordinator,
   type ChatNavigationIntent,
@@ -136,13 +95,7 @@ type ChatRuntimeProviderTestBoundaryProps<TController> = Readonly<{
   onController: (controller: TController | null) => void;
 }>;
 
-type RegisterStopHandler = (
-  localThreadId: string,
-  handler: () => Promise<ChatStopOutcome>,
-) => () => void;
-
 const ChatRuntimeContext = createContext<ChatRuntimeContextValue | null>(null);
-const CHAT_UI_THROTTLE_MS = 50;
 
 function coordinatorRuntimePort(
   runtime: AssistantRuntime,
@@ -363,187 +316,41 @@ function ChatRuntimeProviderImplementation<TController>({
     },
     [navigateToOwnedThread, ownershipForCanonical, scopeRef, threadOwnerships],
   );
-
-  const adapter = useMemo<RemoteThreadListAdapter>(
-    () => ({
-      async list({ after } = {}) {
-        if (!projectId) return { threads: [] };
-        const page = await projectThreadDirectory.list(after);
-        for (const thread of page.threads) {
-          claimOwnership(
-            thread.id,
-            { apiUrl, projectId: thread.project_id },
-            thread.id,
-          );
-        }
-        return {
-          threads: page.threads.map((thread) => ({
-            status: "regular" as const,
-            remoteId: thread.id,
-            title: thread.title,
-            lastMessageAt: new Date(thread.updated_at),
-            custom: { projectId: thread.project_id },
-          })),
-          nextCursor: page.nextCursor,
-        };
-      },
-      async initialize(localThreadId) {
-        const scope = { apiUrl, projectId };
-        const existing = threadOwnerships.get(localThreadId);
-        const ownership =
-          existing ?? claimOwnership(localThreadId, scope, null);
-        if (!ownership.projectId) {
-          throw new Error("Select a project before starting a chat.");
-        }
-        const capturedWorkspace = captureWorkspaceRef.current?.();
-        const workspaceState = capturedWorkspace?.payload;
-        if (!workspaceState) {
-          throw new Error("The reader workspace is not ready for chat.");
-        }
-        const pendingOwnership =
-          ownership.lifecycle.state === "initializing"
-            ? ownership
-            : beginThreadInitialization(
-                ownership,
-                uuidv4(),
-                {
-                  generation: navigationIntentRef.current.generation,
-                  visibleThreadId: navigationIntentRef.current.threadId,
-                },
-                "New chat",
-              );
-        const pending = pendingOwnership.lifecycle;
-        if (pending.state !== "initializing") {
-          throw new Error("Chat thread initialization did not begin.");
-        }
-        threadOwnerships.set(pendingOwnership);
-        try {
-          const thread = await createProjectChatThreadForApi(
-            ownership.apiUrl,
-            ownership.projectId,
-            pending.creationToken,
-            {
-              title: pending.title,
-              workspaceState,
-            },
-          );
-          const current = threadOwnerships.get(localThreadId) ?? ownership;
-          const settledThreadId = thread.id;
-          threadOwnerships.set(
-            completeThreadInitialization(
-              current,
-              settledThreadId,
-              workspaceState,
-            ),
-          );
-          try {
-            setChatThreadDetailCache(queryClient, ownership.apiUrl, thread);
-            upsertProjectThread(queryClient, ownership, thread);
-          } catch (error) {
-            logApiError("Failed to publish the initialized chat thread", error);
-          }
-          return { remoteId: settledThreadId, externalId: undefined };
-        } catch (error) {
-          if (
-            threadOwnerships.get(localThreadId)?.lifecycle.state !== "ready"
-          ) {
-            threadOwnerships.set(pendingOwnership);
-          }
-          throw error;
-        }
-      },
-      async fetch(remoteId) {
-        const scope = { apiUrl, projectId };
-        const requestedThreadId = canonicalThreadId(remoteId);
-        const thread = await fetchChatThreadDetail(
-          queryClient,
-          scope.apiUrl,
-          requestedThreadId,
-        );
-        claimOwnership(
-          thread.id,
-          { apiUrl: scope.apiUrl, projectId: thread.project_id },
-          thread.id,
-        );
-        return {
-          status: "regular",
-          remoteId: thread.id,
-          title: thread.title,
-          lastMessageAt: new Date(thread.updated_at),
-          custom: { projectId: thread.project_id },
-        };
-      },
-      async rename(remoteId, title) {
-        const targetThreadId = canonicalThreadId(remoteId);
-        const owner = threadOwnerships.findCanonical(targetThreadId);
-        if (!owner) {
-          throw new Error(
-            "Cannot rename a chat thread before its canonical owner is registered.",
-          );
-        }
-        const renamed = await updateChatThreadTitleForApi(
-          owner.apiUrl,
-          targetThreadId,
-          title,
-        );
-        setChatThreadDetailCache(queryClient, owner.apiUrl, renamed);
-        upsertProjectThread(queryClient, owner, renamed);
-      },
-      async delete(remoteId) {
-        const targetThreadId = canonicalThreadId(remoteId);
-        const owner = threadOwnerships.findCanonical(targetThreadId);
-        if (!owner) {
-          throw new Error(
-            "Cannot delete a chat thread before its canonical owner is registered.",
-          );
-        }
-        await deleteProjectChatThreadForApi(
-          owner.apiUrl,
-          owner.projectId,
-          targetThreadId,
-        );
-        threadOwnerships.delete(owner.localThreadId);
-        try {
-          removeDeletedThreadFromCache(queryClient, {
-            apiUrl: owner.apiUrl,
-            projectId: owner.projectId,
-            threadId: targetThreadId,
-          });
-        } catch (error) {
-          logApiError("Failed to remove deleted chat thread from cache", error);
-        }
-        try {
-          await invalidateProjectThreads(queryClient, owner);
-        } catch (error) {
-          logApiError("Failed to refresh chat threads after deletion", error);
-        }
-      },
-      archive() {
-        return Promise.resolve();
-      },
-      unarchive() {
-        return Promise.resolve();
-      },
-      generateTitle() {
-        return Promise.resolve(
-          new ReadableStream({
-            start(controller) {
-              controller.close();
-            },
-          }),
-        );
-      },
-    }),
-    [
-      apiUrl,
-      captureWorkspaceRef,
-      claimOwnership,
-      projectId,
-      projectThreadDirectory,
-      queryClient,
-      threadOwnerships,
-    ],
+  const captureWorkspace = useCallback(
+    () => captureWorkspaceRef.current?.() ?? null,
+    [captureWorkspaceRef],
   );
+  const readNavigationIntent = useCallback(
+    () => navigationIntentRef.current,
+    [],
+  );
+
+  const adapter = useMemo(() => {
+    // The adapter stores these lazy readers; it does not invoke them during
+    // render. React's ref lint cannot distinguish that dependency contract.
+    // eslint-disable-next-line react-hooks/refs
+    return createRemoteThreadAdapter({
+      captureWorkspace,
+      claimOwnership,
+      createCreationToken: uuidv4,
+      destructiveActions: sessionRuntimeCleanupIndex,
+      directory: projectThreadDirectory,
+      ownerships: threadOwnerships,
+      queryClient,
+      readNavigationIntent,
+      scope: { apiUrl, projectId },
+    });
+  }, [
+    apiUrl,
+    captureWorkspace,
+    claimOwnership,
+    projectThreadDirectory,
+    projectId,
+    queryClient,
+    readNavigationIntent,
+    sessionRuntimeCleanupIndex,
+    threadOwnerships,
+  ]);
 
   const runtime = useRemoteThreadListRuntime({
     adapter,
@@ -563,16 +370,16 @@ function ChatRuntimeProviderImplementation<TController>({
       navigateToOwnedThread(ownership, canonicalId);
     },
     runtimeHook: function MathReaderThreadRuntime() {
-      return useMathReaderThreadRuntime(
+      return usePerThreadChatRuntime({
         apiUrl,
-        projectId,
-        agentSettingsRef,
-        sessionRuntimeCleanupIndex,
-        registerStopHandler,
         consumePendingCreatedThreadNavigation,
         ownershipForCanonical,
+        projectId,
+        registerStopHandler,
+        sessionRuntimeCleanupIndex,
+        settingsRef: agentSettingsRef,
         threadOwnerships,
-      );
+      });
     },
   });
   useLayoutEffect(() => {
@@ -589,10 +396,6 @@ function ChatRuntimeProviderImplementation<TController>({
   const readAgentSettings = useCallback(
     () => agentSettingsRef.current,
     [agentSettingsRef],
-  );
-  const readNavigationIntent = useCallback(
-    () => navigationIntentRef.current,
-    [],
   );
   const readScope = useCallback(() => scopeRef.current, [scopeRef]);
   const readWorkspaceCapture = useCallback(
@@ -711,286 +514,4 @@ function ChatRuntimeProviderImplementation<TController>({
       </SessionChatRuntimeDestructiveActionsProvider>
     </ChatRuntimeContext.Provider>
   );
-}
-
-function useMathReaderThreadRuntime(
-  apiUrl: string,
-  projectId: string,
-  settingsRef: RefObject<AgentSettingsInput>,
-  sessionRuntimeCleanupIndex: SessionChatRuntimeCleanupIndex,
-  registerStopHandler: RegisterStopHandler,
-  consumePendingCreatedThreadNavigation: (
-    localThreadId: string,
-    remoteThreadId: CanonicalThreadId,
-  ) => void,
-  ownershipForCanonical: (
-    owner: ThreadRouteOwner,
-    canonicalThreadId: CanonicalThreadId,
-  ) => ThreadOwnership | null,
-  threadOwnerships: ThreadOwnershipDirectory,
-) {
-  const queryClient = useQueryClient();
-  const localThreadId = useAuiState((state) => state.threadListItem.id);
-  const remoteId = useAuiState((state) => state.threadListItem.remoteId);
-  const remoteCanonicalId = remoteId ? canonicalThreadId(remoteId) : null;
-  const metadataProjectId = useAuiState((state) => {
-    const custom = state.threadListItem.custom;
-    if (!custom || typeof custom !== "object") return undefined;
-    const value = (custom as { projectId?: unknown }).projectId;
-    return typeof value === "string" ? value : undefined;
-  });
-  const isRunning = useAuiState((state) => state.thread.isRunning);
-  const [[initialApiUrl, initialProjectId]] = useState(
-    () => [apiUrl, projectId] as const,
-  );
-  const readOwnership = useCallback(() => {
-    return (
-      threadOwnerships.get(localThreadId) ??
-      (remoteCanonicalId
-        ? ownershipForCanonical(
-            {
-              apiUrl: initialApiUrl,
-              projectId: metadataProjectId ?? initialProjectId,
-            },
-            remoteCanonicalId,
-          )
-        : null)
-    );
-  }, [
-    initialApiUrl,
-    initialProjectId,
-    localThreadId,
-    metadataProjectId,
-    ownershipForCanonical,
-    remoteCanonicalId,
-    threadOwnerships,
-  ]);
-  const ownership = readOwnership();
-  const ownedApiUrl = ownership?.apiUrl ?? initialApiUrl;
-  const ownedProjectId =
-    ownership?.projectId ?? metadataProjectId ?? initialProjectId;
-  const messagesQuery = useThreadMessages(ownedApiUrl, remoteCanonicalId, {
-    enabled: remoteCanonicalId !== null,
-    staleTime: Infinity,
-  });
-  const hydratedAtRef = useRef(0);
-  const initialHydrationImportedRef = useRef(false);
-  const settlementAttemptRef = useRef(0);
-  const pendingCleanSettlementRef = useRef<number | null>(null);
-  const resumableScope = (
-    remoteCanonicalId
-      ? { apiUrl: ownedApiUrl, threadId: remoteCanonicalId }
-      : ownership?.lifecycle.state === "ready"
-        ? {
-            apiUrl: ownership.apiUrl,
-            threadId: ownership.lifecycle.canonicalThreadId,
-          }
-        : null
-  ) satisfies ResumableChatScope | null;
-
-  const resolveCanonicalThreadId = useCallback((): CanonicalThreadId => {
-    if (remoteCanonicalId) return remoteCanonicalId;
-    const lifecycle = readOwnership()?.lifecycle;
-    if (lifecycle?.state !== "ready") {
-      throw new Error("Chat thread initialization did not settle.");
-    }
-    return lifecycle.canonicalThreadId;
-  }, [readOwnership, remoteCanonicalId]);
-
-  const settleCanonicalHistory = useCallback(
-    (threadId: CanonicalThreadId, settlement: CanonicalHistorySettlement) => {
-      const settlementAttempt = ++settlementAttemptRef.current;
-      const owner = ownershipForCanonical(
-        { apiUrl: ownedApiUrl, projectId: ownedProjectId },
-        threadId,
-      );
-      const targetApiUrl = owner?.apiUrl ?? ownedApiUrl;
-      const targetProjectId = owner?.projectId ?? ownedProjectId;
-      void invalidateChatAnchorMutationScope(
-        queryClient,
-        targetApiUrl,
-        settlement.anchorMutationScope,
-      );
-      if (targetProjectId) {
-        void queryClient.invalidateQueries({
-          queryKey: queryKeys.projectThreadsRoot(targetApiUrl, targetProjectId),
-        });
-      }
-      const messagesKey = queryKeys.threadMessages(targetApiUrl, threadId);
-      if (settlement.kind === "reconcile") {
-        void queryClient.invalidateQueries({
-          queryKey: messagesKey,
-          exact: true,
-        });
-        return;
-      }
-      if (pendingCleanSettlementRef.current !== null) {
-        void queryClient.invalidateQueries({
-          queryKey: messagesKey,
-          exact: true,
-        });
-        return;
-      }
-      pendingCleanSettlementRef.current = settlementAttempt;
-      void reconcileCleanChatHistory(
-        queryClient,
-        targetApiUrl,
-        threadId,
-        settlement,
-        {
-          isCurrent: () => settlementAttemptRef.current === settlementAttempt,
-        },
-      )
-        .then(() => {
-          if (settlementAttemptRef.current !== settlementAttempt) return;
-          if (!settlement.requireExistingMessage) {
-            hydratedAtRef.current =
-              queryClient.getQueryState(messagesKey)?.dataUpdatedAt ?? 0;
-          }
-        })
-        .catch((error: unknown) => {
-          logApiError("Failed to reconcile completed chat history", error);
-          void queryClient.invalidateQueries({
-            queryKey: messagesKey,
-            exact: true,
-          });
-        })
-        .finally(() => {
-          if (pendingCleanSettlementRef.current === settlementAttempt) {
-            pendingCleanSettlementRef.current = null;
-          }
-        });
-    },
-    [ownedApiUrl, ownedProjectId, ownershipForCanonical, queryClient],
-  );
-
-  const resumableSession = useResumableChatSession(resumableScope, {
-    resolveSubmissionScope() {
-      const canonicalId = resolveCanonicalThreadId();
-      const owner = readOwnership();
-      return {
-        apiUrl: owner?.apiUrl ?? ownedApiUrl,
-        threadId: canonicalId,
-      };
-    },
-    prepareSendMessagesRequest(options, scope) {
-      const action = buildMathReaderStreamAction({
-        fallbackSettings: settingsRef.current,
-        messages: options.messages,
-        requestMetadata: options.requestMetadata,
-        trigger: options.trigger,
-      });
-      return {
-        anchorMutationScope: chatAnchorMutationScope(action),
-        request: prepareMathReaderStreamRequest({
-          action,
-          apiUrl: scope.apiUrl,
-          canonicalThreadId: scope.threadId,
-        }),
-        tailCursor: canonicalHistoryTailCursor(action, options.messages),
-      };
-    },
-    onSubmissionStarted(scope) {
-      consumePendingCreatedThreadNavigation(localThreadId, scope.threadId);
-    },
-    settleCanonicalHistory,
-  });
-
-  // The pinned adapter forwards unclaimed options to useChat, but its public
-  // option alias has not yet included useChat's stable throttle field.
-  const chatRuntimeOptions = {
-    transport: resumableSession.transport,
-    generateId: uuidv4,
-    toCreateMessage: createPdfChatMessage,
-    onFinish: resumableSession.handleSettlement,
-    throttle: CHAT_UI_THROTTLE_MS,
-  } satisfies UseChatRuntimeOptions<PdfChatMessage> &
-    Pick<UseChatOptions<PdfChatMessage>, "throttle">;
-  const runtime = useChatRuntime<PdfChatMessage>(chatRuntimeOptions);
-
-  const stopActiveRun = useCallback(
-    () => resumableSession.stop(() => runtime.thread.cancelRun()),
-    [resumableSession, runtime],
-  );
-
-  useEffect(
-    () => registerStopHandler(localThreadId, stopActiveRun),
-    [localThreadId, registerStopHandler, stopActiveRun],
-  );
-
-  useEffect(() => {
-    if (!remoteCanonicalId || !ownedProjectId) return;
-    return sessionRuntimeCleanupIndex.register(
-      {
-        apiUrl: ownedApiUrl,
-        projectId: ownedProjectId,
-        threadId: remoteCanonicalId,
-      },
-      () =>
-        resumableSession.detachAfterDeletion(() => runtime.thread.cancelRun()),
-    );
-  }, [
-    ownedApiUrl,
-    ownedProjectId,
-    remoteCanonicalId,
-    resumableSession,
-    runtime,
-    sessionRuntimeCleanupIndex,
-  ]);
-
-  useEffect(() => {
-    if (!remoteCanonicalId) return;
-    if (
-      messagesQuery.data &&
-      messagesQuery.dataUpdatedAt &&
-      messagesQuery.dataUpdatedAt !== hydratedAtRef.current &&
-      (!isRunning ||
-        (!initialHydrationImportedRef.current &&
-          resumableSession.hasRefreshRecoveryCandidate()))
-    ) {
-      hydratedAtRef.current = messagesQuery.dataUpdatedAt;
-      runtime.thread.importExternalState(
-        canonicalMessageRepository(messagesQuery.data),
-      );
-      initialHydrationImportedRef.current = true;
-      resumableSession.releaseHydration("ready");
-      return;
-    }
-    if (messagesQuery.isError && !messagesQuery.data) {
-      resumableSession.releaseHydration("failed");
-    }
-  }, [
-    isRunning,
-    messagesQuery.data,
-    messagesQuery.dataUpdatedAt,
-    messagesQuery.isError,
-    remoteCanonicalId,
-    resumableSession,
-    runtime,
-  ]);
-
-  return runtime;
-}
-
-function createPdfChatMessage<UI_MESSAGE extends UIMessage = UIMessage>(
-  message: AppendMessage,
-): CreateUIMessage<UI_MESSAGE> {
-  const context = mathReaderRunContext(message.runConfig);
-  const sourceId = message.sourceId?.trim();
-  return {
-    id: uuidv4(),
-    role: message.role,
-    parts: message.content
-      .filter((part) => part.type === "text")
-      .map((part) => ({ type: "text" as const, text: part.text })),
-    metadata: {
-      ...(context?.selections.length ? { selections: context.selections } : {}),
-      ...(sourceId
-        ? {
-            backend_message_id: sourceId,
-            edit_target_message_id: sourceId,
-          }
-        : {}),
-    },
-  } as unknown as CreateUIMessage<UI_MESSAGE>;
 }

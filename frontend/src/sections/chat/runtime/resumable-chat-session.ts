@@ -74,6 +74,16 @@ type ActiveTerminalObservation = Readonly<{
   identity: ResumableChatStreamIdentity;
 }>;
 
+type SettlementLifecycle =
+  | Readonly<{ state: "idle" }>
+  | Readonly<{
+      anchorMutationScope: ChatAnchorMutationScope;
+      requiresCanonicalReload: boolean;
+      scope: ResumableChatScope;
+      state: "active";
+      tailCursor: CanonicalHistoryTailCursor | null;
+    }>;
+
 const RESUME_ERROR_TITLE = "Unable to resume the assistant response.";
 const UNKNOWN_CHAT_ANCHOR_MUTATION_SCOPE = {
   kind: "unknown",
@@ -87,10 +97,7 @@ export class ResumableChatSession {
   readonly #stopTimeoutMs: number;
   #ports: ResumableChatSessionPorts;
   #scope: ResumableChatScope | null = null;
-  #settlementAnchorMutationScope: ChatAnchorMutationScope | null = null;
-  #settlementScope: ResumableChatScope | null = null;
-  #settlementTailCursor: CanonicalHistoryTailCursor | null = null;
-  #settlementRequiresCanonicalReload = false;
+  #settlement: SettlementLifecycle = { state: "idle" };
   #terminalObservation: ActiveTerminalObservation | null = null;
   // Stream persistence follows the backend's canonical identity. An
   // assistant-ui local draft ID is temporary and must never address storage.
@@ -111,20 +118,21 @@ export class ResumableChatSession {
         this.#storage.beginStreamIdCapture(scope);
         try {
           this.assignScope(scope);
-          this.#settlementScope = scope;
           const prepared = this.#ports.prepareSendMessagesRequest(
             requestOptions,
             scope,
           );
-          this.#settlementAnchorMutationScope = prepared.anchorMutationScope;
-          this.#settlementTailCursor = prepared.tailCursor;
-          this.#settlementRequiresCanonicalReload = false;
+          this.#settlement = {
+            anchorMutationScope: prepared.anchorMutationScope,
+            requiresCanonicalReload: false,
+            scope,
+            state: "active",
+            tailCursor: prepared.tailCursor,
+          };
           return prepared.request;
         } catch (error) {
           this.#storage.clear();
-          this.#settlementAnchorMutationScope = null;
-          this.#settlementScope = null;
-          this.#settlementTailCursor = null;
+          this.#settlement = { state: "idle" };
           throw error;
         }
       },
@@ -139,10 +147,19 @@ export class ResumableChatSession {
               "Resumable stream identity is unavailable for resume.",
             );
           }
-          this.#settlementScope = active.scope;
-          this.#settlementAnchorMutationScope ??=
-            UNKNOWN_CHAT_ANCHOR_MUTATION_SCOPE;
-          this.#settlementRequiresCanonicalReload = true;
+          this.#settlement = {
+            anchorMutationScope:
+              this.#settlement.state === "active"
+                ? this.#settlement.anchorMutationScope
+                : UNKNOWN_CHAT_ANCHOR_MUTATION_SCOPE,
+            requiresCanonicalReload: true,
+            scope: active.scope,
+            state: "active",
+            tailCursor:
+              this.#settlement.state === "active"
+                ? this.#settlement.tailCursor
+                : null,
+          };
           return this.#streamUrl(active.scope, streamId);
         },
         storage: this.#storage,
@@ -173,10 +190,14 @@ export class ResumableChatSession {
   }
 
   handleSettlement: ChatOnFinishCallback<PdfChatMessage> = (outcome): void => {
-    const scope = this.#settlementScope;
-    const tailCursor = this.#settlementTailCursor;
+    const settlement = this.#settlement;
+    const scope = settlement.state === "active" ? settlement.scope : null;
+    const tailCursor =
+      settlement.state === "active" ? settlement.tailCursor : null;
     const anchorMutationScope =
-      this.#settlementAnchorMutationScope ?? UNKNOWN_CHAT_ANCHOR_MUTATION_SCOPE;
+      settlement.state === "active"
+        ? settlement.anchorMutationScope
+        : UNKNOWN_CHAT_ANCHOR_MUTATION_SCOPE;
     const completedAssistantMessageId =
       outcome.message.role === "assistant"
         ? outcome.message.metadata?.backend_message_id?.trim()
@@ -185,7 +206,8 @@ export class ResumableChatSession {
       scope &&
       tailCursor &&
       completedAssistantMessageId &&
-      !this.#settlementRequiresCanonicalReload &&
+      settlement.state === "active" &&
+      !settlement.requiresCanonicalReload &&
       !outcome.isAbort &&
       !outcome.isDisconnect &&
       !outcome.isError &&
@@ -203,10 +225,7 @@ export class ResumableChatSession {
         kind: "reconcile",
       });
     }
-    this.#settlementAnchorMutationScope = null;
-    this.#settlementScope = null;
-    this.#settlementTailCursor = null;
-    this.#settlementRequiresCanonicalReload = false;
+    this.#settlement = { state: "idle" };
   };
 
   async stop(detachLocalReader: () => void): Promise<ChatStopOutcome> {
@@ -214,8 +233,16 @@ export class ResumableChatSession {
     const scope =
       this.#storage.getSubmissionScope() ??
       initialIdentity?.scope ??
-      this.#settlementScope;
-    this.#settlementScope ??= scope;
+      (this.#settlement.state === "active" ? this.#settlement.scope : null);
+    if (scope && this.#settlement.state === "idle") {
+      this.#settlement = {
+        anchorMutationScope: UNKNOWN_CHAT_ANCHOR_MUTATION_SCOPE,
+        requiresCanonicalReload: true,
+        scope,
+        state: "active",
+        tailCursor: null,
+      };
+    }
     let outcome: ChatStopOutcome = "unconfirmed";
     if (scope) {
       const timeoutController = new AbortController();
@@ -262,10 +289,7 @@ export class ResumableChatSession {
       this.#cancelTerminalObservation();
       this.#storage.getActiveStream();
       this.#storage.clear();
-      this.#settlementAnchorMutationScope = null;
-      this.#settlementScope = null;
-      this.#settlementTailCursor = null;
-      this.#settlementRequiresCanonicalReload = false;
+      this.#settlement = { state: "idle" };
     }
   }
 
@@ -273,8 +297,11 @@ export class ResumableChatSession {
     // Session disposal drops only this HTTP reader. The retained producer and
     // captured identity remain available to a refreshed session. Mark the
     // mounted settlement before cancellation turns its pending read into EOF.
-    if (this.#terminalObservation) {
-      this.#settlementRequiresCanonicalReload = true;
+    if (this.#terminalObservation && this.#settlement.state === "active") {
+      this.#settlement = {
+        ...this.#settlement,
+        requiresCanonicalReload: true,
+      };
     }
     this.#cancelTerminalObservation();
   }
@@ -316,7 +343,8 @@ export class ResumableChatSession {
     input: RequestInfo | URL,
     init?: RequestInit,
   ): Promise<Response> {
-    const scope = this.#settlementScope;
+    const scope =
+      this.#settlement.state === "active" ? this.#settlement.scope : null;
     const identity = this.#storage.getActiveStream();
     const hydration = await this.#hydration.wait();
     if (!scope || !identity || hydration === "failed") {
@@ -407,18 +435,13 @@ export class ResumableChatSession {
     // active identity that refresh recovery still needs.
     this.#cancelTerminalObservation();
     this.#storage.clear();
-    if (scope && this.#settlementScope) {
+    if (scope && this.#settlement.state === "active") {
       this.#ports.settleCanonicalHistory(scope.threadId, {
-        anchorMutationScope:
-          this.#settlementAnchorMutationScope ??
-          UNKNOWN_CHAT_ANCHOR_MUTATION_SCOPE,
+        anchorMutationScope: this.#settlement.anchorMutationScope,
         kind: "reconcile",
       });
     }
-    this.#settlementAnchorMutationScope = null;
-    this.#settlementScope = null;
-    this.#settlementTailCursor = null;
-    this.#settlementRequiresCanonicalReload = false;
+    this.#settlement = { state: "idle" };
   }
 
   #cancelTerminalObservation(): void {
