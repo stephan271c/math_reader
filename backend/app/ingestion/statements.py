@@ -7,7 +7,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import Settings, get_settings
+from app.core.config import Settings
 from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
@@ -54,17 +54,16 @@ class StatementExtractionService:
         self,
         session_factory: async_sessionmaker[AsyncSession],
         *,
-        settings: Settings | None = None,
+        settings: Settings,
     ) -> None:
         self.session_factory = session_factory
-        self.settings = settings or get_settings()
+        self.settings = settings
 
     async def run_statement_extraction(
         self,
         *,
         document_id: UUID,
         config: StatementPipelineConfig,
-        extraction_payloads: list[dict] | None = None,
         force_refresh: bool = False,
         correlation: CorrelationSnapshot | None = None,
     ) -> int:
@@ -153,7 +152,7 @@ class StatementExtractionService:
                 async with self.session_factory() as progress_session:
                     await DocumentPipelineStateService(
                         progress_session
-                    ).update_statement_progress(
+                    ).update_processing_progress(
                         document_id=document_id,
                         progress=progress,
                     )
@@ -179,7 +178,6 @@ class StatementExtractionService:
                 markdown_text=source_ocr.ocr_source.content.markdown,
                 layout_context=source_ocr.layout_context,
                 config=config,
-                extraction_payloads=extraction_payloads,
                 extraction_cache=DocumentStatementExtractionCache(
                     self.session_factory,
                     document_id=document_id,
@@ -189,11 +187,10 @@ class StatementExtractionService:
                 observer=StatementPipelineTelemetryAdapter(stage_recorder),
                 usage_observer=usage_recorder,
                 tex_result=tex_result,
-                tex_source_trusted=tex_result is not None,
                 reconciliation_policy=ReconciliationPolicy(
                     automatic_recovery_enabled=(
                         self.settings.tex_automatic_recovery_enabled
-                    )
+                    ),
                 ),
             )
         except Exception as exc:

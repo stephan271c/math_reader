@@ -7,11 +7,15 @@ import math
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from app.core.schemas import ORMModel
-from app.documents.enums import DocumentStatus
+from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.progress import DocumentProcessingProgress
+from app.selection.contracts import (
+    SelectionOffsetRange,
+    SelectionStatementLabelInput,
+)
 from app.selection.geometry import StrictSelectionRect
 from app.selection.sentence_indices import SentenceIndex
 from app.selection.debug_metrics import SelectionDebugMetrics
@@ -88,16 +92,6 @@ class SelectionMarkdownLocation(BaseModel):
     end_offset: int | None
 
 
-class SelectionStatementLabelInput(BaseModel):
-    """Exact canonical lookup label transported through selection workflows."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    kind: str = Field(strict=True)
-    type: str = Field(strict=True)
-    label: str = Field(strict=True)
-
-
 def empty_selection_markdown_location() -> SelectionMarkdownLocation:
     return SelectionMarkdownLocation(
         start_line=None,
@@ -141,40 +135,6 @@ class SelectionStatementContext(BaseModel):
         ):
             raise ValueError("coverage and record_coverage must not disagree")
         return self
-
-
-class SelectionOffsetRange(BaseModel):
-    """Nullable pair of zero-based half-open offsets for resolved source text."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    start: int | None
-    end: int | None
-
-    @field_validator("start", "end", mode="before")
-    @classmethod
-    def reject_coerced_offsets(cls, value: object) -> object:
-        if value is None:
-            return value
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise ValueError("selection offsets must be strict integers or null")
-        if value < 0:
-            raise ValueError("selection offsets must be non-negative")
-        return value
-
-    @model_validator(mode="after")
-    def validate_offset_range(self) -> "SelectionOffsetRange":
-        if self.start is None and self.end is None:
-            return self
-        if self.start is None or self.end is None:
-            raise ValueError("selection offsets must include both start and end")
-        if self.end <= self.start:
-            raise ValueError("selection offsets must satisfy start < end")
-        return self
-
-    @property
-    def has_known_span(self) -> bool:
-        return self.start is not None and self.end is not None
 
 
 class MatchedBlocksByPagePayload(BaseModel):
@@ -240,6 +200,7 @@ class DocumentRead(ORMModel):
     checksum_sha256: str
     status: DocumentStatus
     processing_progress: DocumentProcessingProgress | None = None
+    rag_indexing_state: RAGIndexingState | None = None
     created_at: datetime
     updated_at: datetime
     project_ids: list[UUID] = Field(default_factory=list)
@@ -284,7 +245,7 @@ class DocumentStatementDetailRead(BaseModel):
     aliases: list[str] = Field(default_factory=list)
     statement_text: str
     statement_text_origin: Literal["llm", "ocr", "tex"] = "llm"
-    fidelity: dict[str, object] | None = None
+    body_repair: dict[str, object] | None = None
     proof_text: str | None = None
     references: list[int] = Field(default_factory=list)
     used_by: list[int] = Field(default_factory=list)

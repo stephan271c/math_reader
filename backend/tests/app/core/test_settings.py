@@ -127,6 +127,43 @@ def test_observability_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None
     assert settings.observability_log_retention_days == 14
 
 
+def test_embedding_execution_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    for env_name in (
+        "EMBEDDING_DEVICE",
+        "EMBEDDING_BACKEND",
+        "EMBEDDING_BATCH_SIZE",
+        "EMBEDDING_VERBOSE_DIAGNOSTICS",
+    ):
+        monkeypatch.delenv(env_name, raising=False)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.embedding_device == "cpu"
+    assert settings.embedding_backend == "torch"
+    assert settings.embedding_batch_size == 32
+    assert settings.embedding_verbose_diagnostics is False
+
+
+def test_embedding_execution_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBEDDING_DEVICE", "cuda")
+    monkeypatch.setenv("EMBEDDING_BACKEND", "onnx")
+    monkeypatch.setenv("EMBEDDING_BATCH_SIZE", "16")
+    monkeypatch.setenv("EMBEDDING_VERBOSE_DIAGNOSTICS", "true")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.embedding_device == "cuda"
+    assert settings.embedding_backend == "onnx"
+    assert settings.embedding_batch_size == 16
+    assert settings.embedding_verbose_diagnostics is True
+
+
+@pytest.mark.parametrize("batch_size", [0, -1])
+def test_embedding_batch_size_must_be_positive(batch_size: int) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, embedding_batch_size=batch_size)
+
+
 @pytest.mark.parametrize("env_value", ["", "none", "null", "None", "NULL"])
 def test_observability_retention_can_be_disabled_from_env(
     monkeypatch: pytest.MonkeyPatch,

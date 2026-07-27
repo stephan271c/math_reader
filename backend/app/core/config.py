@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -11,6 +11,7 @@ from project_paths import ARTIFACTS_ROOT, WORKSPACE_ROOT
 
 
 DOCUMENT_PIPELINE_QUEUE_NAME = "math_reader.ocr"
+EmbeddingBackend = Literal["torch", "onnx", "openvino"]
 
 
 class Settings(BaseSettings):
@@ -35,6 +36,10 @@ class Settings(BaseSettings):
     pgvector_dimensions: int = 1024
     embedding_model_name: str = "microsoft/harrier-oss-v1-0.6b"
     embedding_query_prompt_name: str | None = "web_search_query"
+    embedding_device: str = "cpu"
+    embedding_backend: EmbeddingBackend = "torch"
+    embedding_batch_size: int = Field(default=32, ge=1)
+    embedding_verbose_diagnostics: bool = False
     llm_model: str | None = None
     llm_api_key: str | None = None
     llm_provider: str | None = None
@@ -71,10 +76,6 @@ class Settings(BaseSettings):
     extraction_pipeline_config_retention_hours: int = Field(default=24, ge=1)
     app_rag_chunk_max_chars: int = Field(default=4_000, ge=1)
     app_rag_min_chunk_chars: int = Field(default=1_000, ge=0)
-    pdf_chat_test_mode: str | None = None
-    stub_assistant_message: str = (
-        "Agent execution is not implemented yet. This is a scaffold response."
-    )
     redis_url: str = "redis://localhost:6380/0"
     celery_broker_url: str | None = None
     ocr_task_soft_time_limit_seconds: int = Field(default=1800, gt=0)

@@ -129,7 +129,7 @@ class DocumentStatement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         default="llm",
         server_default="llm",
     )
-    fidelity_json: Mapped[dict[str, object] | None] = mapped_column(
+    body_repair_json: Mapped[dict[str, object] | None] = mapped_column(
         NulStrippingJSON(), nullable=True
     )
     proof_text: Mapped[str | None] = mapped_column(NulStrippingText(), nullable=True)

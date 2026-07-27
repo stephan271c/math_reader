@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
+from app.core.config import get_settings
 from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
@@ -32,7 +33,7 @@ from doc_processing.reconciliation.contracts import RECONCILIATION_POLICY_VERSIO
 from doc_processing.reconciliation.observability import (
     ProofDecisionCounts,
     ReconciliationObservabilitySummary,
-    StatementDecisionCounts,
+    StatementLinkCounts,
 )
 from tests.app.factories import default_ocr_source_pdf
 from tests.ocr_fixtures import canonical_ocr_payload
@@ -74,7 +75,7 @@ def _empty_pipeline_result() -> StatementPipelineResult:
         resolved_statements={"statements": [], "summary": {}},
         reconciliation_summary=ReconciliationObservabilitySummary(
             policy_version=RECONCILIATION_POLICY_VERSION,
-            statement_counts=StatementDecisionCounts(0, 0, 0, 0, 0),
+            link_counts=StatementLinkCounts(),
             proof_counts=ProofDecisionCounts(0, 0, 0, 0, 0, 0, 0, 0),
         ),
     )
@@ -87,7 +88,7 @@ async def test_statement_progress_persistence_failure_is_best_effort(
     document_id = uuid4()
     await _seed_ocr_ready_document(session_factory, document_id)
 
-    async def fail_update_statement_progress(self, *, document_id, progress):
+    async def fail_update_processing_progress(self, *, document_id, progress):
         raise RuntimeError("progress persistence failed")
 
     async def fake_acompletion(**kwargs):
@@ -113,8 +114,8 @@ async def test_statement_progress_persistence_failure_is_best_effort(
 
     monkeypatch.setattr(
         DocumentPipelineStateService,
-        "update_statement_progress",
-        fail_update_statement_progress,
+        "update_processing_progress",
+        fail_update_processing_progress,
     )
     monkeypatch.setattr(
         "doc_processing.llm_io.litellm_client._load_litellm_runtime",
@@ -122,7 +123,8 @@ async def test_statement_progress_persistence_failure_is_best_effort(
     )
 
     statement_count = await StatementExtractionService(
-        session_factory
+        session_factory,
+        settings=get_settings(),
     ).run_statement_extraction(
         document_id=document_id,
         config=StatementPipelineConfig(
@@ -188,7 +190,10 @@ async def test_statement_progress_construction_error_is_not_best_effort(
     caplog.set_level(logging.WARNING, logger="app.ingestion.statements")
 
     with pytest.raises(RuntimeError) as exc_info:
-        await StatementExtractionService(session_factory).run_statement_extraction(
+        await StatementExtractionService(
+            session_factory,
+            settings=get_settings(),
+        ).run_statement_extraction(
             document_id=document_id,
             config=StatementPipelineConfig(),
         )
@@ -222,7 +227,10 @@ async def test_statement_progress_deleted_document_raises_typed_error(
     )
 
     with pytest.raises(DocumentPipelineDocumentMissing):
-        await StatementExtractionService(session_factory).run_statement_extraction(
+        await StatementExtractionService(
+            session_factory,
+            settings=get_settings(),
+        ).run_statement_extraction(
             document_id=document_id,
             config=StatementPipelineConfig(),
         )

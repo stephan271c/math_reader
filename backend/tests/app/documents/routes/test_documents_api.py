@@ -10,6 +10,7 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
+from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from tests.ocr_fixtures import canonical_ocr_payload
 from tests.ocr_source_fixtures import one_page_pdf_with_text
@@ -229,14 +230,7 @@ async def test_get_document_statement_detail_returns_rich_context(
             system_number="T4.5",
             statement_text="Theorem 4.5. A useful result.",
             statement_text_origin="llm",
-            fidelity_json={
-                "schema_version": 1,
-                "outcome": "equivalent",
-                "action": "keep_llm",
-                "reason_codes": ["normalized_text_equal"],
-                "tex_statement_id": "statement:4",
-                "tex_source_tree_hash": "source-tree-v1",
-            },
+            body_repair_json=None,
             proof_text="Proof of Theorem 4.5.",
             markdown_start_line=12,
             markdown_end_line=14,
@@ -348,14 +342,7 @@ async def test_get_document_statement_detail_returns_rich_context(
     assert payload["aliases"] == ["Theorem 4.5", "4.5", "T4.5", "thm:detail"]
     assert payload["statement_text"] == "Theorem 4.5. A useful result."
     assert payload["statement_text_origin"] == "llm"
-    assert payload["fidelity"] == {
-        "schema_version": 1,
-        "outcome": "equivalent",
-        "action": "keep_llm",
-        "reason_codes": ["normalized_text_equal"],
-        "tex_statement_id": "statement:4",
-        "tex_source_tree_hash": "source-tree-v1",
-    }
+    assert payload["body_repair"] is None
     assert payload["proof_text"] == "Proof of Theorem 4.5."
     assert payload["references"] == [3]
     assert payload["used_by"] == [5]
@@ -480,6 +467,79 @@ async def test_project_document_listing_includes_processing_progress(
         "completed": 5,
         "total": 15,
         "unit": "parts",
+        "message": None,
+    }
+
+
+async def test_project_document_listing_derives_ocr_ready_indexing_progress_from_chunks(
+    client,
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        project = Project(name=f"Project {uuid4()}")
+        empty_document = Document(
+            title="Not started",
+            original_filename="not-started.pdf",
+            file_size=8,
+            checksum_sha256="2" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        partial_document = Document(
+            title="Partially indexed",
+            original_filename="partial.pdf",
+            file_size=8,
+            checksum_sha256="3" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add_all([project, empty_document, partial_document])
+        await session.flush()
+        session.add_all(
+            [
+                ProjectDocument(
+                    project_id=project.id,
+                    document_id=empty_document.id,
+                ),
+                ProjectDocument(
+                    project_id=project.id,
+                    document_id=partial_document.id,
+                ),
+                DocumentChunk(
+                    document_id=partial_document.id,
+                    chunk_id="chunk-1",
+                    text="Embedded chunk",
+                    search_text="embedded chunk",
+                    embedding=[0.1],
+                ),
+                DocumentChunk(
+                    document_id=partial_document.id,
+                    chunk_id="chunk-2",
+                    text="Pending chunk",
+                    search_text="pending chunk",
+                    embedding=None,
+                ),
+            ]
+        )
+        await session.commit()
+        project_id = project.id
+        empty_document_id = empty_document.id
+        partial_document_id = partial_document.id
+
+    response = await client.get(f"/api/v1/projects/{project_id}/documents")
+
+    assert response.status_code == 200
+    payload_by_id = {item["id"]: item for item in response.json()}
+    assert payload_by_id[str(empty_document_id)]["processing_progress"] == {
+        "phase": "indexing",
+        "completed": 0,
+        "total": 0,
+        "unit": "chunks",
+        "message": None,
+    }
+    assert payload_by_id[str(partial_document_id)]["processing_progress"] == {
+        "phase": "indexing",
+        "completed": 1,
+        "total": 2,
+        "unit": "chunks",
         "message": None,
     }
 

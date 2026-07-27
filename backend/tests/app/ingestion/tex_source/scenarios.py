@@ -11,7 +11,7 @@ from doc_processing.reconciliation.contracts import RECONCILIATION_POLICY_VERSIO
 from doc_processing.reconciliation.observability import (
     ProofDecisionCounts,
     ReconciliationObservabilitySummary,
-    StatementDecisionCounts,
+    StatementLinkCounts,
 )
 from doc_processing.references.tex_overlay import TexReferenceProjectionTotals
 from doc_processing.tex_source import (
@@ -27,7 +27,7 @@ def _reconciliation_summary(
 ) -> ReconciliationObservabilitySummary:
     return ReconciliationObservabilitySummary(
         policy_version=RECONCILIATION_POLICY_VERSION,
-        statement_counts=StatementDecisionCounts(0, 0, 0, 0, 0),
+        link_counts=StatementLinkCounts(),
         proof_counts=ProofDecisionCounts(0, 0, 0, 0, 0, 0, 0, 0),
         reference_projection_totals=(
             TexReferenceProjectionTotals(0, 0, 0, 0, 0, 0, 0, 0) if projection else None

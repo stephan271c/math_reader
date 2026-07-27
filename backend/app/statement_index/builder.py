@@ -16,7 +16,7 @@ from app.statement_index.location_evidence import StatementLocationEvidence
 from app.statement_index.sanitization import (
     AppResolvedStatements,
     AppStatementRow,
-    StatementFidelityProvenance,
+    StatementBodyRepairProvenance,
     StatementTextOrigin,
 )
 from doc_processing.latex_utils.references.normalization import (
@@ -51,7 +51,7 @@ class StatementRowDraft:
     system_number: str
     statement_text: str
     statement_text_origin: StatementTextOrigin
-    fidelity: StatementFidelityProvenance | None
+    body_repair: StatementBodyRepairProvenance | None
     proof_text: str | None
     markdown_start_offset: int | None
     markdown_end_offset: int | None
@@ -229,7 +229,7 @@ def _build_statement_row_draft(
         system_number=statement.system_number,
         statement_text=statement.statement_text,
         statement_text_origin=statement.statement_text_origin,
-        fidelity=statement.fidelity,
+        body_repair=statement.body_repair,
         proof_text=statement.proof_text,
         markdown_start_offset=markdown_start_offset,
         markdown_end_offset=markdown_end_offset,

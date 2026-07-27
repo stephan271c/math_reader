@@ -107,7 +107,7 @@ def serialize_statement_detail(
         aliases=context["aliases"],
         statement_text=statement.statement_text,
         statement_text_origin=statement.statement_text_origin,
-        fidelity=statement.fidelity,
+        body_repair=statement.body_repair,
         proof_text=statement.proof_text,
         references=statement.references,
         used_by=statement.used_by,

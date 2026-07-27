@@ -41,7 +41,7 @@ from app.statement_index.names import require_statement_display_name_from_parts
 from app.statement_index.sanitization import (
     AppResolvedStatements,
     StatementTextOrigin,
-    hydrate_statement_fidelity_from_canonical_payload,
+    hydrate_statement_body_repair_from_canonical_payload,
     validate_statement_location_payload,
 )
 from app.statement_index.schemas import (
@@ -140,8 +140,8 @@ def _document_statement_from_draft(
         system_number=draft.system_number,
         statement_text=draft.statement_text,
         statement_text_origin=draft.statement_text_origin,
-        fidelity_json=(
-            draft.fidelity.to_payload() if draft.fidelity is not None else None
+        body_repair_json=(
+            draft.body_repair.to_payload() if draft.body_repair is not None else None
         ),
         proof_text=draft.proof_text,
         markdown_start_offset=draft.markdown_start_offset,
@@ -697,8 +697,8 @@ def serialize_statement_index_record(
             StatementTextOrigin,
             statement.statement_text_origin,
         )
-        fidelity = hydrate_statement_fidelity_from_canonical_payload(
-            statement.fidelity_json
+        body_repair = hydrate_statement_body_repair_from_canonical_payload(
+            statement.body_repair_json
         )
         statement_location = validate_statement_location_payload(
             statement.statement_location_json,
@@ -759,7 +759,7 @@ def serialize_statement_index_record(
             system_number=statement.system_number,
             statement_text=statement.statement_text,
             statement_text_origin=statement_text_origin,
-            fidelity=fidelity.to_payload() if fidelity is not None else None,
+            body_repair=(body_repair.to_payload() if body_repair is not None else None),
             proof_text=statement.proof_text,
             labels=labels,
             source_span=source_span,

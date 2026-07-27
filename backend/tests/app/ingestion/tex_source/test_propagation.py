@@ -10,7 +10,6 @@ from sqlalchemy import select
 
 import app.ingestion.tex_source as tex_source_module
 from app.arxiv.models import ArxivDocumentSource
-from app.arxiv.repository import ArxivDocumentSourceRepository
 from app.core.config import Settings
 from app.ingestion.statements import StatementExtractionService
 from app.ingestion.tex_source import load_document_tex_result
@@ -31,7 +30,11 @@ from tests.app.ingestion.tex_source.scenarios import (
     _seed_arxiv_source,
     _tex_result,
 )
-from tests.app.statement_pipeline_fakes import build_statement_pipeline_result
+from tests.app.statement_pipeline_fakes import (
+    build_statement_pipeline_result,
+    deterministic_extraction_config,
+    install_statement_litellm_transport,
+)
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
@@ -63,7 +66,7 @@ async def test_persisted_source_outcomes_round_trip_through_repository(
     await _seed_arxiv_source(session_factory, document_id, source=source)
 
     async with session_factory() as session:
-        persisted = await ArxivDocumentSourceRepository(session).get(document_id)
+        persisted = await session.get(ArxivDocumentSource, document_id)
 
     assert persisted is not None
     assert persisted.source_fetch_status == source.status.value
@@ -386,12 +389,13 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
         tex_result=fallback,
         llm_spans={0: (0, len(rendered))},
     )
-    fallback_theorem = next(
-        decision
-        for decision in fallback_reconciliation.statement_decisions
-        if fallback.statements[decision.tex_index].canonical_type == "theorem"
+    theorem_index = next(
+        index
+        for index, row in enumerate(fallback.statements)
+        if row.canonical_type == "theorem"
     )
-    assert fallback_theorem.decision == "unmatched"
+    fallback_theorem = fallback_reconciliation.link_decisions[theorem_index]
+    assert fallback_theorem.outcome == "unlinked"
 
     tex_result = extract_tex_directory(tmp_path, aux_compiler=compile_aux)
     raw_statements = tuple(statement.raw_tex for statement in tex_result.statements)
@@ -400,39 +404,33 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
         return tex_result
 
     monkeypatch.setattr("app.ingestion.statements.load_document_tex_result", fake_load)
-    extraction_payloads = [
+    extracted_statements = [
         {
-            "source_file": "chunk_001.md",
-            "model": "fixture-model",
-            "usage": {},
-            "finish_reason": None,
-            "reasoning": [],
-            "raw_response_chars": 0,
-            "response": [
-                {
-                    "type": "Theorem",
-                    "author_label": "4.3",
-                    "system_number": "1",
-                    "inferred": False,
-                    "statement": rendered,
-                    "proof": proof,
-                    "references": [],
-                    "equations": [],
-                }
-            ],
+            "type": "Theorem",
+            "author_label": "4.3",
+            "system_number": "1",
+            "inferred": False,
+            "statement": rendered,
+            "proof": proof,
+            "references": [],
+            "equations": [],
         }
     ]
+    transport_calls = install_statement_litellm_transport(
+        monkeypatch,
+        statements=extracted_statements,
+    )
 
     statement_count = await StatementExtractionService(
         session_factory,
         settings=Settings(_env_file=None),
     ).run_statement_extraction(
         document_id=document_id,
-        config=StatementPipelineConfig(),
-        extraction_payloads=extraction_payloads,
+        config=StatementPipelineConfig(extraction=deterministic_extraction_config()),
     )
 
     assert statement_count == 1
+    assert len(transport_calls) == 1
     assert (
         tuple(statement.raw_tex for statement in tex_result.statements)
         == raw_statements
@@ -446,7 +444,7 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
             )
         )
     assert reconciliation_event is not None
-    assert reconciliation_event.payload_json["matched_statement_count"] == 1
+    assert reconciliation_event.payload_json["linked_statement_count"] == 1
 
 
 @pytest.mark.parametrize("tex_status", ["available", "partial"])
@@ -487,7 +485,10 @@ async def test_missing_projection_summary_records_no_completed_resolution_event(
     )
 
     with pytest.raises(ValueError, match="no reference projection totals"):
-        await StatementExtractionService(session_factory).run_statement_extraction(
+        await StatementExtractionService(
+            session_factory,
+            settings=Settings(_env_file=None),
+        ).run_statement_extraction(
             document_id=document_id,
             config=StatementPipelineConfig(),
         )

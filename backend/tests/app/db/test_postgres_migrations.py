@@ -98,16 +98,191 @@ def test_postgres_alembic_base_to_head_builds_types_and_concurrent_indexes(
                 ).tuples()
             }
 
-        assert revision == "0050_remove_context_sidecars"
+        assert revision == "0057_restore_tex_origin"
         assert artifact_columns["ocr_blocks_json"] == "JSONB"
         assert chunk_columns["embedding"].startswith("VECTOR")
         assert message_columns["turn_context_json"] == "JSONB"
         assert {
             "ix_document_chunks_embedding_hnsw_ip",
-            "ix_document_chunks_search_text_gin",
+            "ix_document_chunks_search_text_english_gin",
         }.issubset(indexes)
         assert valid_indexes["ix_document_chunks_embedding_hnsw_ip"] is True
-        assert valid_indexes["ix_document_chunks_search_text_gin"] is True
+        assert valid_indexes["ix_document_chunks_search_text_english_gin"] is True
+
+
+def test_postgres_observability_cost_legacy_upgrade_renames_without_data_loss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migrated_database(monkeypatch) as (config, engine):
+        command.upgrade(config, "0053_rag_indexing_authority")
+        usage = sa.Table(
+            "llm_usage_events",
+            sa.MetaData(),
+            autoload_with=engine,
+        )
+        event_id = uuid4()
+        exact_cost = "1234567890.12345678"
+        with engine.begin() as connection:
+            connection.execute(
+                usage.insert().values(
+                    id=event_id,
+                    operation="postgres_migration_test",
+                    success=True,
+                    cost_usd=exact_cost,
+                    currency="USD",
+                )
+            )
+
+        command.upgrade(config, "head")
+
+        columns = {
+            str(column["name"]): column
+            for column in inspect(engine).get_columns("llm_usage_events")
+        }
+        canonical_usage = sa.Table(
+            "llm_usage_events",
+            sa.MetaData(),
+            autoload_with=engine,
+        )
+        with engine.connect() as connection:
+            cost = connection.scalar(
+                select(canonical_usage.c.cost).where(canonical_usage.c.id == event_id)
+            )
+        assert set(columns).intersection({"cost", "cost_usd", "currency"}) == {"cost"}
+        assert columns["cost"]["nullable"] is True
+        assert columns["cost"]["type"].precision == 18
+        assert columns["cost"]["type"].scale == 8
+        assert str(cost) == exact_cost
+
+
+def test_postgres_v2_chat_cutover_rolls_back_then_repairs_missing_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migrated_database(monkeypatch) as (config, engine):
+        command.upgrade(config, "0055_use_english_rag_fts")
+        metadata = sa.MetaData()
+        projects = sa.Table("projects", metadata, autoload_with=engine)
+        threads = sa.Table("chat_threads", metadata, autoload_with=engine)
+        messages = sa.Table("chat_messages", metadata, autoload_with=engine)
+        project_id = uuid4()
+        thread_id = uuid4()
+        valid_id = uuid4()
+        invalid_id = uuid4()
+        location = {
+            "start_line": 10,
+            "end_line": 12,
+            "start_offset": None,
+            "end_offset": None,
+        }
+        statement_output = {
+            "document_id": "doc-1",
+            "document_title": "Notes",
+            "name": "Theorem 1",
+            "statement": "Exact visible statement",
+            "proof": None,
+            "markdown_location": location,
+            "proof_markdown_location": location,
+            "equations": [],
+            "references": [],
+            "used_by": [],
+        }
+        valid_metadata = {
+            "message_schema_version": 1,
+            "ui_parts": [
+                {
+                    "type": "tool-statement_search",
+                    "toolCallId": "statement-legacy",
+                    "state": "output-available",
+                    "input": {"query": "Theorem 1"},
+                    "output": statement_output,
+                    "title": "Using statement search",
+                }
+            ],
+        }
+        invalid_metadata = {
+            "message_schema_version": 1,
+            "ui_parts": [{"type": "text", "text": "invalid", "state": "done"}],
+        }
+        with engine.begin() as connection:
+            connection.execute(projects.insert().values(id=project_id, name="Legacy"))
+            connection.execute(
+                threads.insert().values(
+                    id=thread_id,
+                    project_id=project_id,
+                    title="Legacy chat",
+                    metadata_json=None,
+                )
+            )
+            connection.execute(
+                messages.insert(),
+                [
+                    {
+                        "id": valid_id,
+                        "thread_id": thread_id,
+                        "role": "ai",
+                        "content": "valid",
+                        "metadata_json": valid_metadata,
+                        "turn_id": uuid4(),
+                    },
+                    {
+                        "id": invalid_id,
+                        "thread_id": thread_id,
+                        "role": "ai",
+                        "content": "invalid",
+                        "metadata_json": invalid_metadata,
+                        "turn_id": uuid4(),
+                    },
+                ],
+            )
+
+        with pytest.raises(RuntimeError, match=str(invalid_id)):
+            command.upgrade(config, "head")
+
+        with engine.connect() as connection:
+            revision = connection.scalar(
+                text("SELECT version_num FROM alembic_version")
+            )
+            stored = dict(
+                connection.execute(
+                    select(messages.c.id, messages.c.metadata_json).where(
+                        messages.c.id.in_([valid_id, invalid_id])
+                    )
+                ).tuples()
+            )
+        assert revision == "0055_use_english_rag_fts"
+        assert stored == {valid_id: valid_metadata, invalid_id: invalid_metadata}
+
+        repaired_metadata = {
+            "message_schema_version": 1,
+            "ui_parts": [{"type": "step-start"}],
+        }
+        with engine.begin() as connection:
+            connection.execute(
+                messages.update()
+                .where(messages.c.id == invalid_id)
+                .values(metadata_json=repaired_metadata)
+            )
+
+        command.upgrade(config, "head")
+
+        with engine.connect() as connection:
+            revision = connection.scalar(
+                text("SELECT version_num FROM alembic_version")
+            )
+            stored = dict(
+                connection.execute(
+                    select(messages.c.id, messages.c.metadata_json).where(
+                        messages.c.id.in_([valid_id, invalid_id])
+                    )
+                ).tuples()
+            )
+        assert revision == "0057_restore_tex_origin"
+        assert stored[valid_id] == {**valid_metadata, "message_schema_version": 2}
+        assert "name_resolution" not in stored[valid_id]["ui_parts"][0]["output"]
+        assert stored[invalid_id] == {
+            **repaired_metadata,
+            "message_schema_version": 2,
+        }
 
 
 def test_postgres_0024_to_head_preserves_json_and_chat_metadata_exactly(
@@ -311,7 +486,7 @@ def test_postgres_0024_to_head_preserves_json_and_chat_metadata_exactly(
         assert message_rows[human_ids[0]].metadata_json is None
         assert message_rows[human_ids[1]].metadata_json == {}
         assert message_rows[human_ids[2]].metadata_json == {
-            "message_schema_version": 1,
+            "message_schema_version": 2,
             "selections": [
                 {
                     "document_id": str(document_id),

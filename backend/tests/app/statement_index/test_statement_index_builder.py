@@ -460,7 +460,7 @@ def test_repository_hydrates_legacy_location_without_fabricating_missing_evidenc
         proof_line_regions_json=[],
         statement_location_json=_location_evidence(canonical=True),
         proof_location_json=None,
-        fidelity_json=None,
+        body_repair_json=None,
         author_label=None,
         labels=[],
         equations=[],

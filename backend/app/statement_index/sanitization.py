@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+import hashlib
 import math
 from typing import Any, cast
 
@@ -28,12 +29,11 @@ from app.statement_index.names import (
     canonical_statement_type,
     statement_display_name_from_parts,
 )
-from doc_processing.reconciliation.contracts import (
-    FIDELITY_ACTIONS_BY_OUTCOME,
-    FidelityAction,
-    FidelityOutcome,
-    StatementTextOrigin,
+from doc_processing.reconciliation.contracts import StatementTextOrigin
+from doc_processing.reconciliation.statement_body_repair import (
+    STATEMENT_BODY_REPAIR_VERSION,
 )
+from doc_processing.reconciliation.statement_linker import STATEMENT_LINKER_VERSION
 from doc_processing.statement_location_contracts import (
     BOUNDARY_EVIDENCE_VALUES,
     STATEMENT_LOCATION_METHODS,
@@ -53,7 +53,7 @@ APP_STATEMENT_FIELDS = frozenset(
         "system_number",
         "statement",
         "statement_text_origin",
-        "fidelity",
+        "body_repair",
         "proof",
         "markdown_start_offset",
         "markdown_end_offset",
@@ -75,59 +75,51 @@ APP_STATEMENT_FIELDS = frozenset(
 )
 
 _STATEMENT_TEXT_ORIGINS = frozenset({"llm", "ocr", "tex"})
-_FIDELITY_OUTCOMES = frozenset(FIDELITY_ACTIONS_BY_OUTCOME)
-_FIDELITY_ACTIONS = frozenset(
-    action for actions in FIDELITY_ACTIONS_BY_OUTCOME.values() for action in actions
-)
-_FIDELITY_REQUIRED_FIELDS = frozenset(
+_BODY_REPAIR_FIELDS = frozenset(
     {
         "schema_version",
-        "outcome",
         "action",
-        "reason_codes",
-        "tex_statement_id",
-        "tex_source_tree_hash",
-    }
-)
-_FIDELITY_OPTIONAL_FIELDS = frozenset(
-    {
-        "original_statement_text",
-        "renderer_version",
-        "visible_ocr_spans",
+        "tex_row_id",
+        "llm_row_id",
+        "linker_version",
+        "repair_version",
+        "original_body",
+        "final_ocr_body",
+        "accepted_ocr_span",
     }
 )
 
 
 @dataclass(frozen=True, slots=True)
-class StatementFidelityProvenance:
-    """Immutable version-1 fidelity audit data admitted by the app boundary."""
+class StatementBodyRepairProvenance:
+    """Exact audit data for one whole-body OCR replacement."""
 
-    outcome: FidelityOutcome
-    action: FidelityAction
-    reason_codes: tuple[str, ...]
-    tex_statement_id: str
-    tex_source_tree_hash: str
-    original_statement_text: str | None = None
-    renderer_version: str | None = None
-    visible_ocr_span: tuple[int, int] | None = None
+    tex_row_id: str
+    llm_row_id: str
+    linker_version: str
+    repair_version: str
+    original_body: str
+    final_ocr_body: str
+    accepted_ocr_span: tuple[str, int, int]
+    schema_version: int = 1
 
     def to_payload(self) -> dict[str, object]:
-        payload: dict[str, object] = {
-            "schema_version": 1,
-            "outcome": self.outcome,
-            "action": self.action,
-            "reason_codes": list(self.reason_codes),
-            "tex_statement_id": self.tex_statement_id,
-            "tex_source_tree_hash": self.tex_source_tree_hash,
+        span_id, start, end = self.accepted_ocr_span
+        return {
+            "schema_version": self.schema_version,
+            "action": "replace_from_ocr",
+            "tex_row_id": self.tex_row_id,
+            "llm_row_id": self.llm_row_id,
+            "linker_version": self.linker_version,
+            "repair_version": self.repair_version,
+            "original_body": self.original_body,
+            "final_ocr_body": self.final_ocr_body,
+            "accepted_ocr_span": {
+                "span_id": span_id,
+                "start_offset": start,
+                "end_offset": end,
+            },
         }
-        if self.original_statement_text is not None:
-            payload["original_statement_text"] = self.original_statement_text
-        if self.renderer_version is not None:
-            payload["renderer_version"] = self.renderer_version
-        if self.visible_ocr_span is not None:
-            start, end = self.visible_ocr_span
-            payload["visible_ocr_spans"] = [{"start_offset": start, "end_offset": end}]
-        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,7 +132,7 @@ class AppStatementRow:
     system_number: str
     statement_text: str
     statement_text_origin: StatementTextOrigin
-    fidelity: StatementFidelityProvenance | None
+    body_repair: StatementBodyRepairProvenance | None
     proof_text: str | None
     markdown_start_offset: int | None
     markdown_end_offset: int | None
@@ -304,299 +296,168 @@ def _statement_text_origin(
     return cast(StatementTextOrigin, value)
 
 
-def _require_non_empty_string(
-    payload: dict[str, Any],
-    field_name: str,
-    *,
-    statement_index: int,
-) -> str:
-    value = payload[field_name]
-    if not isinstance(value, str) or not value.strip():
-        raise StatementIndexContractError(
-            f"Statement fidelity field {field_name} must be a non-empty string "
-            f"for statement_index={statement_index}."
-        )
-    return value
+def _body_repair_error(
+    message: str, *, statement_index: int
+) -> StatementIndexContractError:
+    return StatementIndexContractError(
+        f"Statement body repair {message} for statement_index={statement_index}."
+    )
 
 
-def _validate_visible_ocr_spans(
-    value: Any,
+def _decode_statement_body_repair_payload(
+    value: object,
     *,
     statement_index: int,
-) -> list[dict[str, int]]:
-    if not isinstance(value, list) or len(value) != 1:
-        raise StatementIndexContractError(
-            "Statement fidelity visible_ocr_spans must contain exactly one "
-            f"evidence span for statement_index={statement_index}."
+) -> StatementBodyRepairProvenance:
+    if not isinstance(value, dict) or frozenset(value) != _BODY_REPAIR_FIELDS:
+        raise _body_repair_error(
+            "must use the exact version-1 field vocabulary",
+            statement_index=statement_index,
         )
-    span = value[0]
+    schema_version = value.get("schema_version")
+    if schema_version != 1 or isinstance(schema_version, bool):
+        raise _body_repair_error(
+            "schema_version must be the strict integer 1",
+            statement_index=statement_index,
+        )
+    if value.get("action") != "replace_from_ocr":
+        raise _body_repair_error(
+            "action must be replace_from_ocr", statement_index=statement_index
+        )
+    strings: dict[str, str] = {}
+    for name in (
+        "tex_row_id",
+        "llm_row_id",
+        "linker_version",
+        "repair_version",
+        "original_body",
+        "final_ocr_body",
+    ):
+        raw = value.get(name)
+        if not isinstance(raw, str) or (
+            name not in {"original_body", "final_ocr_body"} and not raw.strip()
+        ):
+            raise _body_repair_error(
+                f"{name} must be valid text", statement_index=statement_index
+            )
+        strings[name] = raw
+    if strings["original_body"] == strings["final_ocr_body"]:
+        raise _body_repair_error(
+            "must describe a changed whole body", statement_index=statement_index
+        )
+    span = value.get("accepted_ocr_span")
     if not isinstance(span, dict) or frozenset(span) != {
+        "span_id",
         "start_offset",
         "end_offset",
     }:
-        raise StatementIndexContractError(
-            "Statement fidelity OCR evidence span must have exact start_offset/"
-            f"end_offset fields for statement_index={statement_index}."
+        raise _body_repair_error(
+            "must carry one exact accepted OCR span", statement_index=statement_index
         )
-    start = span["start_offset"]
-    end = span["end_offset"]
+    span_id = span.get("span_id")
+    start_offset = strict_int_or_none(span.get("start_offset"))
+    end_offset = strict_int_or_none(span.get("end_offset"))
     if (
-        strict_int_or_none(start) is None
-        or strict_int_or_none(end) is None
-        or start < 0
-        or start >= end
+        not isinstance(span_id, str)
+        or not span_id
+        or start_offset is None
+        or end_offset is None
+        or start_offset < 0
+        or start_offset >= end_offset
     ):
-        raise StatementIndexContractError(
-            "Statement fidelity OCR evidence span must be an ordered, non-negative "
-            f"half-open span for statement_index={statement_index}."
+        raise _body_repair_error(
+            "accepted OCR span is invalid", statement_index=statement_index
         )
-    return [{"start_offset": start, "end_offset": end}]
+    assert start_offset is not None
+    assert end_offset is not None
+    expected = hashlib.sha256(
+        f"{start_offset}:{end_offset}:{strings['final_ocr_body']}".encode()
+    ).hexdigest()
+    if span_id != expected:
+        raise _body_repair_error(
+            "accepted OCR span identity is inconsistent",
+            statement_index=statement_index,
+        )
+    return StatementBodyRepairProvenance(
+        tex_row_id=strings["tex_row_id"],
+        llm_row_id=strings["llm_row_id"],
+        linker_version=strings["linker_version"],
+        repair_version=strings["repair_version"],
+        original_body=strings["original_body"],
+        final_ocr_body=strings["final_ocr_body"],
+        accepted_ocr_span=(span_id, start_offset, end_offset),
+    )
 
 
-def admit_statement_fidelity_payload(
+def admit_statement_body_repair_payload(
     value: Any,
     *,
     final_statement_text: str,
     statement_text_origin: StatementTextOrigin,
+    canonical_start_offset: int | None,
+    canonical_end_offset: int | None,
     statement_index: int,
-) -> StatementFidelityProvenance | None:
-    """Semantically admit raw pipeline fidelity into canonical app state."""
+) -> StatementBodyRepairProvenance | None:
+    """Admit the only durable production body-repair payload."""
 
     if value is None:
-        if statement_text_origin == "tex":
-            raise StatementIndexContractError(
-                "TeX-origin statement text requires fidelity provenance for "
-                f"statement_index={statement_index}."
-            )
         return None
-    if not isinstance(value, dict):
-        raise StatementIndexContractError(
-            "Statement fidelity must be an object or None for "
-            f"statement_index={statement_index}."
+    if statement_text_origin != "ocr":
+        raise _body_repair_error(
+            "is only valid for OCR-origin text", statement_index=statement_index
         )
-    payload = cast(dict[str, Any], value)
-    fields = frozenset(payload)
-    if not _FIDELITY_REQUIRED_FIELDS.issubset(fields) or not fields.issubset(
-        _FIDELITY_REQUIRED_FIELDS | _FIDELITY_OPTIONAL_FIELDS
-    ):
-        raise StatementIndexContractError(
-            "Statement fidelity must use the exact version-1 field vocabulary for "
-            f"statement_index={statement_index}."
+    provenance = _decode_statement_body_repair_payload(
+        value, statement_index=statement_index
+    )
+    if provenance.linker_version != STATEMENT_LINKER_VERSION:
+        raise _body_repair_error(
+            "linker_version is not current", statement_index=statement_index
         )
-    if strict_int_or_none(payload["schema_version"]) != 1:
-        raise StatementIndexContractError(
-            "Statement fidelity schema_version must be the strict integer 1 for "
-            f"statement_index={statement_index}."
+    if provenance.repair_version != STATEMENT_BODY_REPAIR_VERSION:
+        raise _body_repair_error(
+            "repair_version is not current", statement_index=statement_index
         )
-
-    outcome = payload["outcome"]
-    action = payload["action"]
-    if not isinstance(outcome, str) or outcome not in _FIDELITY_OUTCOMES:
-        raise StatementIndexContractError(
-            f"Statement fidelity outcome is invalid for statement_index={statement_index}."
+    if provenance.final_ocr_body != final_statement_text:
+        raise _body_repair_error(
+            "final body does not match statement text", statement_index=statement_index
         )
-    if not isinstance(action, str) or action not in _FIDELITY_ACTIONS:
-        raise StatementIndexContractError(
-            f"Statement fidelity action is invalid for statement_index={statement_index}."
+    if canonical_start_offset is None or canonical_end_offset is None:
+        raise _body_repair_error(
+            "requires canonical OCR offsets", statement_index=statement_index
         )
-    typed_outcome = cast(FidelityOutcome, outcome)
-    typed_action = cast(FidelityAction, action)
-    if typed_action not in FIDELITY_ACTIONS_BY_OUTCOME[typed_outcome]:
-        raise StatementIndexContractError(
-            "Statement fidelity action is incompatible with its outcome for "
-            f"statement_index={statement_index}."
-        )
-    reasons = payload["reason_codes"]
+    _, provenance_start, provenance_end = provenance.accepted_ocr_span
     if (
-        not isinstance(reasons, list)
-        or not reasons
-        or any(not isinstance(reason, str) or not reason.strip() for reason in reasons)
+        provenance_start != canonical_start_offset
+        or provenance_end != canonical_end_offset
     ):
-        raise StatementIndexContractError(
-            "Statement fidelity reason_codes must be a non-empty string list for "
-            f"statement_index={statement_index}."
-        )
-
-    tex_statement_id = _require_non_empty_string(
-        payload,
-        "tex_statement_id",
-        statement_index=statement_index,
-    )
-    tex_source_tree_hash = _require_non_empty_string(
-        payload,
-        "tex_source_tree_hash",
-        statement_index=statement_index,
-    )
-    original_text = payload.get("original_statement_text")
-    if original_text is not None and not isinstance(original_text, str):
-        raise StatementIndexContractError(
-            "Statement fidelity original_statement_text must be a string when "
-            f"present for statement_index={statement_index}."
-        )
-    renderer_version = payload.get("renderer_version")
-    if renderer_version is not None and (
-        not isinstance(renderer_version, str) or not renderer_version.strip()
-    ):
-        raise StatementIndexContractError(
-            "Statement fidelity renderer_version must be a non-empty string when "
-            f"present for statement_index={statement_index}."
-        )
-    visible_ocr_spans = (
-        _validate_visible_ocr_spans(
-            payload["visible_ocr_spans"],
+        raise _body_repair_error(
+            "accepted OCR span must equal canonical statement offsets",
             statement_index=statement_index,
         )
-        if "visible_ocr_spans" in payload
-        else None
-    )
-
-    replacement_action = action in {"replace_from_ocr", "replace_from_tex"}
-    if replacement_action != (original_text is not None):
-        raise StatementIndexContractError(
-            "Statement fidelity original_statement_text must be present exactly for "
-            f"replacement actions for statement_index={statement_index}."
-        )
-    if original_text is not None and original_text == final_statement_text:
-        raise StatementIndexContractError(
-            "Statement fidelity replacement must change the statement text for "
-            f"statement_index={statement_index}."
-        )
-    expected_origin = {
-        "replace_from_ocr": "ocr",
-        "replace_from_tex": "tex",
-    }.get(action, "llm")
-    if statement_text_origin != expected_origin:
-        raise StatementIndexContractError(
-            "Statement fidelity action does not agree with statement_text_origin "
-            f"for statement_index={statement_index}."
-        )
-    if action == "replace_from_ocr" and visible_ocr_spans is None:
-        raise StatementIndexContractError(
-            "OCR statement replacement requires its canonical OCR evidence span for "
-            f"statement_index={statement_index}."
-        )
-
-    visible_ocr_span = (
-        (
-            visible_ocr_spans[0]["start_offset"],
-            visible_ocr_spans[0]["end_offset"],
-        )
-        if visible_ocr_spans is not None
-        else None
-    )
-    return StatementFidelityProvenance(
-        outcome=typed_outcome,
-        action=typed_action,
-        reason_codes=tuple(reasons),
-        tex_statement_id=tex_statement_id,
-        tex_source_tree_hash=tex_source_tree_hash,
-        original_statement_text=original_text,
-        renderer_version=renderer_version,
-        visible_ocr_span=visible_ocr_span,
-    )
+    return provenance
 
 
-def hydrate_statement_fidelity_from_canonical_payload(
+def hydrate_statement_body_repair_from_canonical_payload(
     value: object,
-) -> StatementFidelityProvenance | None:
-    """Mechanically hydrate application-written fidelity JSON by schema version."""
+) -> StatementBodyRepairProvenance | None:
+    """Mechanically hydrate application-written version-1 repair JSON."""
 
     if value is None:
         return None
-    if not isinstance(value, dict):
-        raise TypeError("Canonical statement fidelity payload must be an object.")
-    schema_version = value.get("schema_version")
-    if (
-        not isinstance(schema_version, int)
-        or isinstance(schema_version, bool)
-        or schema_version != 1
-    ):
-        raise ValueError(
-            f"Unsupported canonical statement fidelity schema: {schema_version!r}."
-        )
-    return _hydrate_statement_fidelity_v1(value)
-
-
-def _hydrate_statement_fidelity_v1(
-    payload: dict[object, object],
-) -> StatementFidelityProvenance:
-    fields = frozenset(payload)
-    if not _FIDELITY_REQUIRED_FIELDS.issubset(fields) or not fields.issubset(
-        _FIDELITY_REQUIRED_FIELDS | _FIDELITY_OPTIONAL_FIELDS
-    ):
-        raise ValueError("Canonical statement fidelity has invalid version-1 fields.")
-
-    outcome = payload["outcome"]
-    action = payload["action"]
-    reasons = payload["reason_codes"]
-    tex_statement_id = payload["tex_statement_id"]
-    tex_source_tree_hash = payload["tex_source_tree_hash"]
-    if not isinstance(outcome, str) or outcome not in _FIDELITY_OUTCOMES:
-        raise TypeError("Canonical statement fidelity outcome must be recognized text.")
-    if not isinstance(action, str) or action not in _FIDELITY_ACTIONS:
-        raise TypeError("Canonical statement fidelity action must be recognized text.")
-    if not isinstance(reasons, list) or any(
-        not isinstance(reason, str) for reason in reasons
-    ):
-        raise TypeError("Canonical statement fidelity reasons must be a string list.")
-    if not isinstance(tex_statement_id, str) or not isinstance(
-        tex_source_tree_hash, str
-    ):
-        raise TypeError("Canonical statement fidelity TeX identity must be text.")
-
-    original_text: str | None = None
-    if "original_statement_text" in payload:
-        raw_original_text = payload["original_statement_text"]
-        if not isinstance(raw_original_text, str):
-            raise TypeError("Canonical statement fidelity original text must be text.")
-        original_text = raw_original_text
-
-    renderer_version: str | None = None
-    if "renderer_version" in payload:
-        raw_renderer_version = payload["renderer_version"]
-        if not isinstance(raw_renderer_version, str):
-            raise TypeError(
-                "Canonical statement fidelity renderer version must be text."
-            )
-        renderer_version = raw_renderer_version
-
-    visible_ocr_span: tuple[int, int] | None = None
-    if "visible_ocr_spans" in payload:
-        visible_ocr_spans = payload["visible_ocr_spans"]
-        if not isinstance(visible_ocr_spans, list) or len(visible_ocr_spans) != 1:
-            raise TypeError(
-                "Canonical statement fidelity OCR evidence must contain one span."
-            )
-        span = visible_ocr_spans[0]
-        if not isinstance(span, dict) or frozenset(span) != {
-            "start_offset",
-            "end_offset",
-        }:
-            raise TypeError(
-                "Canonical statement fidelity OCR evidence has invalid fields."
-            )
-        start = span["start_offset"]
-        end = span["end_offset"]
-        if (
-            not isinstance(start, int)
-            or isinstance(start, bool)
-            or not isinstance(end, int)
-            or isinstance(end, bool)
-        ):
-            raise TypeError(
-                "Canonical statement fidelity OCR evidence offsets must be integers."
-            )
-        visible_ocr_span = (start, end)
-
-    return StatementFidelityProvenance(
-        outcome=cast(FidelityOutcome, outcome),
-        action=cast(FidelityAction, action),
-        reason_codes=tuple(reasons),
-        tex_statement_id=tex_statement_id,
-        tex_source_tree_hash=tex_source_tree_hash,
-        original_statement_text=original_text,
-        renderer_version=renderer_version,
-        visible_ocr_span=visible_ocr_span,
+    payload = cast(dict[str, object], value)
+    span = cast(dict[str, object], payload["accepted_ocr_span"])
+    return StatementBodyRepairProvenance(
+        tex_row_id=cast(str, payload["tex_row_id"]),
+        llm_row_id=cast(str, payload["llm_row_id"]),
+        linker_version=cast(str, payload["linker_version"]),
+        repair_version=cast(str, payload["repair_version"]),
+        original_body=cast(str, payload["original_body"]),
+        final_ocr_body=cast(str, payload["final_ocr_body"]),
+        accepted_ocr_span=(
+            cast(str, span["span_id"]),
+            cast(int, span["start_offset"]),
+            cast(int, span["end_offset"]),
+        ),
     )
 
 
@@ -1187,36 +1048,6 @@ def _validate_preserved_fields(
     )
 
 
-def _validate_statement_origin_location(
-    statement: dict[str, Any],
-    *,
-    statement_index: int,
-    statement_text_origin: StatementTextOrigin,
-) -> None:
-    if statement_text_origin != "tex":
-        return
-    populated_location_fields = [
-        field_name
-        for field_name in (
-            "markdown_start_offset",
-            "markdown_end_offset",
-            "markdown_start_line",
-            "markdown_end_line",
-        )
-        if statement.get(field_name) is not None
-    ]
-    populated_region_fields = [
-        field_name
-        for field_name in ("pdf_regions", "line_regions")
-        if statement.get(field_name) not in (None, [])
-    ]
-    if populated_location_fields or populated_region_fields:
-        raise StatementIndexContractError(
-            "TeX-origin statement text cannot claim canonical OCR locations or "
-            f"regions for statement_index={statement_index}."
-        )
-
-
 def _sanitize_statement(
     statement: dict[str, Any],
     *,
@@ -1249,10 +1080,16 @@ def _sanitize_statement(
         sanitized_statement,
         statement_index=statement_index,
     )
-    fidelity = admit_statement_fidelity_payload(
-        sanitized_statement.get("fidelity"),
+    body_repair = admit_statement_body_repair_payload(
+        sanitized_statement.get("body_repair"),
         final_statement_text=cast(str, sanitized_statement["statement"]),
         statement_text_origin=statement_text_origin,
+        canonical_start_offset=cast(
+            int | None, sanitized_statement.get("markdown_start_offset")
+        ),
+        canonical_end_offset=cast(
+            int | None, sanitized_statement.get("markdown_end_offset")
+        ),
         statement_index=statement_index,
     )
     statement_location = validate_statement_location_payload(
@@ -1271,11 +1108,6 @@ def _sanitize_statement(
             sanitized_statement.get("proof_markdown_start_offset") is not None
         ),
     )
-    _validate_statement_origin_location(
-        sanitized_statement,
-        statement_index=statement_index,
-        statement_text_origin=statement_text_origin,
-    )
     projection_fields = frozenset(sanitized_statement)
 
     return AppStatementRow(
@@ -1285,7 +1117,7 @@ def _sanitize_statement(
         system_number=system_number,
         statement_text=cast(str, sanitized_statement["statement"]),
         statement_text_origin=statement_text_origin,
-        fidelity=fidelity,
+        body_repair=body_repair,
         proof_text=cast(str | None, sanitized_statement.get("proof")),
         markdown_start_offset=cast(
             int | None, sanitized_statement.get("markdown_start_offset")
@@ -1425,9 +1257,9 @@ def _statement_row_to_projection(row: AppStatementRow) -> dict[str, Any]:
     statement["statement"] = row.statement_text
     if "statement_text_origin" in fields or row.statement_text_origin != "llm":
         statement["statement_text_origin"] = row.statement_text_origin
-    if "fidelity" in fields:
-        statement["fidelity"] = (
-            row.fidelity.to_payload() if row.fidelity is not None else None
+    if "body_repair" in fields:
+        statement["body_repair"] = (
+            row.body_repair.to_payload() if row.body_repair is not None else None
         )
     if "proof" in fields:
         statement["proof"] = row.proof_text
