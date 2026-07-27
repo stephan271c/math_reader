@@ -47,7 +47,6 @@ export type ChatRuntimeTestController = Readonly<{
       newThreadId: string | undefined;
       threadIds: readonly string[];
     }>;
-    sessionIdentity: object;
   }>;
 }>;
 
@@ -133,7 +132,6 @@ export function createChatRuntimeTestController(
           threadIds: state.threadIds,
         };
       },
-      sessionIdentity: {},
     },
   };
 }

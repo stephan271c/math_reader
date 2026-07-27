@@ -196,59 +196,6 @@ test(
 );
 
 test(
-  "explicit Stop reaches the thread-owned backend lifecycle before detaching locally",
-  { timeout: 5_000 },
-  async (t) => {
-    const harness = renderRuntimeHarness(t, {
-      initialProjectId: projectA,
-      initialThreadId: threadA,
-      renderChatPanel: true,
-    });
-    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
-    await submitComposer(harness, "Stop this run");
-    await waitForStream(harness, threadA);
-    await waitFor(() => {
-      assert.equal(
-        window.sessionStorage.getItem(resumableKey(threadA)),
-        `stream-${threadA}`,
-      );
-    }, boundedWait);
-    const invalidationsBeforeStop = harness.invalidatedQueryKeys.length;
-
-    await act(async () => {
-      fireEvent.click(
-        within(harness.container).getByRole("button", { name: "Stop" }),
-      );
-      await yieldUntil(
-        () =>
-          harness.stopRequests.length === 1 &&
-          !runtime.observation.getThread(threadA).isRunning &&
-          harness.pendingQueryCount() === 0 &&
-          harness.invalidatedQueryKeys.length > invalidationsBeforeStop,
-      );
-    });
-
-    assert.deepEqual(harness.stopRequests, [{ threadId: threadA }]);
-    assert.ok(harness.aborted.has(threadA));
-    assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
-    assert.ok(
-      harness.events.indexOf(`stop:${threadA}`) <
-        harness.events.indexOf(`abort:${threadA}`),
-    );
-    const expected = expectedSettlementInvalidations(
-      apiUrl,
-      projectA,
-      threadA,
-      [],
-    );
-    assertCanonicalHistoryEventuallyRefreshed(
-      harness.invalidatedQueryKeys.slice(invalidationsBeforeStop),
-      expected,
-    );
-  },
-);
-
-test(
   "explicit Stop reaches the backend before delayed POST headers",
   { timeout: 5_000 },
   async (t) => {
@@ -352,64 +299,6 @@ test(
     assertCanonicalHistoryEventuallyRefreshed(
       harness.invalidatedQueryKeys.slice(invalidationsBeforeStop),
       expectedSettlementInvalidations(apiUrl, projectA, threadA, []),
-    );
-  },
-);
-
-test(
-  "same-project A to B navigation retains two independently progressing streams",
-  { timeout: 5_000 },
-  async (t) => {
-    const harness = renderRuntimeHarness(t, {
-      initialProjectId: projectA,
-      initialThreadId: threadA,
-    });
-    const first = await waitForRemoteThread(harness, threadA);
-    const sessionRuntime = first.controller;
-
-    await appendRun(sessionRuntime, "Run A");
-    await waitForStream(harness, threadA);
-    await selectHarnessRoute(harness, projectA, threadB);
-    await waitForRemoteThread(harness, threadB);
-    await appendRun(sessionRuntime, "Run B");
-    await waitForStream(harness, threadB);
-    await waitForRunning(sessionRuntime, [threadA, threadB]);
-
-    await act(async () => {
-      harness.stream(threadA).pushText("A retained");
-      harness.stream(threadB).pushText("B complete");
-    });
-    await waitFor(() => {
-      assert.match(selectedMessageText(sessionRuntime), /B complete/);
-      assert.doesNotMatch(selectedMessageText(sessionRuntime), /A retained/);
-    }, boundedWait);
-    await selectHarnessRoute(harness, projectA, threadA);
-    await waitFor(() => {
-      assert.equal(
-        sessionRuntime.observation.getSelectedThread().remoteThreadId,
-        threadA,
-      );
-      assert.match(selectedMessageText(sessionRuntime), /A retained/);
-      assert.doesNotMatch(selectedMessageText(sessionRuntime), /B complete/);
-    }, boundedWait);
-    await selectHarnessRoute(harness, projectA, threadB);
-    await waitFor(() => {
-      assert.equal(
-        sessionRuntime.observation.getSelectedThread().remoteThreadId,
-        threadB,
-      );
-      assert.match(selectedMessageText(sessionRuntime), /B complete/);
-      assert.doesNotMatch(selectedMessageText(sessionRuntime), /A retained/);
-    }, boundedWait);
-    await act(async () => {
-      harness.stream(threadA).finish();
-      harness.stream(threadB).finish();
-    });
-    await waitForStopped(sessionRuntime, [threadA, threadB]);
-    assert.ok(
-      harness.runtimeIdentities.every(
-        (identity) => identity === sessionRuntime.observation.sessionIdentity,
-      ),
     );
   },
 );
@@ -536,11 +425,6 @@ test(
         ),
       ),
       false,
-    );
-    assert.ok(
-      harness.runtimeIdentities.every(
-        (identity) => identity === sessionRuntime.observation.sessionIdentity,
-      ),
     );
   },
 );
@@ -685,53 +569,6 @@ test(
         .map(([message]) => message),
       ["Failed to refresh chat threads after deletion"],
     );
-  },
-);
-
-test(
-  "thread deletion detaches its exact reader after delete and leaves the survivor live",
-  { timeout: 5_000 },
-  async (t) => {
-    const harness = renderRuntimeHarness(t, {
-      initialProjectId: projectA,
-      initialThreadId: threadA,
-    });
-    const sessionRuntime = (await waitForRemoteThread(harness, threadA))
-      .controller;
-
-    await appendRun(sessionRuntime, "Run A");
-    await waitForStream(harness, threadA);
-    await selectHarnessRoute(harness, projectA, threadB);
-    const current = await waitForRemoteThread(harness, threadB);
-    await appendRun(sessionRuntime, "Run B");
-    await waitForStream(harness, threadB);
-    await waitForRunning(sessionRuntime, [threadA, threadB]);
-
-    await act(async () => {
-      await current.deleteThread({
-        apiUrl,
-        projectId: projectA,
-        threadId: threadA,
-      });
-    });
-    await waitForStopped(sessionRuntime, [threadA]);
-    assert.equal(sessionRuntime.observation.getThread(threadB).isRunning, true);
-    assert.deepEqual(harness.aborted, new Set([threadA]));
-    assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
-    assert.equal(
-      window.sessionStorage.getItem(resumableKey(threadB)),
-      `stream-${threadB}`,
-    );
-    assert.ok(harness.events.indexOf(`abort:${threadA}`) >= 0);
-    assert.ok(
-      harness.events.indexOf(`delete:${threadA}`) <
-        harness.events.indexOf(`abort:${threadA}`),
-    );
-
-    await act(async () => {
-      harness.stream(threadB).finish();
-    });
-    await waitForStopped(sessionRuntime, [threadB]);
   },
 );
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from copy import deepcopy
-from typing import Any, NamedTuple
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -813,7 +813,12 @@ _CHECKPOINT_METADATA_CORRUPTIONS: dict[str, tuple[str, object]] = {
     "metadata-thread": (CHAT_THREAD_ID_METADATA_KEY, "wrong-thread"),
     "metadata-namespace": (PDF_CHAT_CHECKPOINT_NS_METADATA_KEY, "wrong-namespace"),
     "metadata-turn-type": (CHAT_TURN_ID_METADATA_KEY, UUID(int=2)),
+    "metadata-turn-malformed": (CHAT_TURN_ID_METADATA_KEY, "not-a-turn-uuid"),
     "metadata-assistant-type": (CHAT_ASSISTANT_RUN_ID_METADATA_KEY, UUID(int=3)),
+    "metadata-assistant-malformed": (
+        CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
+        "not-an-assistant-uuid",
+    ),
 }
 
 _CANONICAL_BRANCH_CORRUPTION_FACTS = (
@@ -913,16 +918,14 @@ async def test_canonical_head_rejects_declarative_branch_corruption(
         )
 
 
-class _TwoTurnCanonicalBranch(NamedTuple):
-    checkpointer: BaseCheckpointSaver
-    thread_id: UUID
-    target_turn_id: UUID
-    predecessor_checkpoint_id: str
-    head_checkpoint_id: str
-    assistant: ChatMessage
-
-
-async def _two_turn_canonical_branch() -> _TwoTurnCanonicalBranch:
+async def _two_turn_canonical_branch() -> tuple[
+    BaseCheckpointSaver,
+    UUID,
+    UUID,
+    str,
+    str,
+    ChatMessage,
+]:
     checkpointer = create_memory_checkpointer()
     history = PdfChatCheckpointHistory(checkpointer=checkpointer)
     thread_id = uuid4()
@@ -961,7 +964,7 @@ async def _two_turn_canonical_branch() -> _TwoTurnCanonicalBranch:
         assistant_id=second_assistant_id,
         checkpoint_id=second_ref.checkpoint_id,
     )
-    return _TwoTurnCanonicalBranch(
+    return (
         checkpointer,
         thread_id,
         second_turn_id,
@@ -1082,6 +1085,7 @@ async def test_checkpoint_before_turn_rejects_blank_parent_checkpoint_id() -> No
     [
         ("thread", r"^Checkpoint parent thread is invalid\.$"),
         ("namespace", r"^Checkpoint parent namespace is invalid\.$"),
+        ("configurable-not-mapping", r"^Checkpoint parent config is invalid\.$"),
     ],
 )
 async def test_checkpoint_before_turn_rejects_parent_config_outside_scope(
@@ -1102,6 +1106,9 @@ async def test_checkpoint_before_turn_rejects_parent_config_outside_scope(
         if checkpoint_id != head_id or checkpoint.parent_config is None:
             return checkpoint
         parent_config = deepcopy(checkpoint.parent_config)
+        if corruption == "configurable-not-mapping":
+            parent_config["configurable"] = []
+            return checkpoint._replace(parent_config=parent_config)
         configurable = parent_config["configurable"]
         if corruption == "thread":
             configurable["thread_id"] = "pdf_chat_agent_v2:wrong-thread"

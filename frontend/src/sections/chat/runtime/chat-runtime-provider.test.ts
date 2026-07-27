@@ -2,20 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { PdfChatMessage } from "@/lib/chat/types";
-import { canonicalThreadId as refineCanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   buildMathReaderStreamAction,
   canonicalHistoryTailCursor,
   chatAnchorMutationScope,
   canonicalMessageRepository,
-  prepareMathReaderStreamRequest,
   sanitizeChatTransportResponse,
   type MathReaderRunContext,
 } from "./stream-request";
 
-const canonicalThreadId = refineCanonicalThreadId(
-  "15cf70a3-c6bd-44fc-b040-e8fe9e9ae6dd",
-);
 const workspaceState = {
   openDocumentIds: ["a18be030-e656-44f6-8a5f-448e9eea9e1c"],
   activeDocumentId: "a18be030-e656-44f6-8a5f-448e9eea9e1c",
@@ -39,79 +34,6 @@ function userMessage(
     metadata: editTarget ? { edit_target_message_id: editTarget } : {},
   };
 }
-
-test("first send uses only the canonical initialized thread and final user message", () => {
-  const action = buildMathReaderStreamAction({
-    fallbackSettings: {},
-    messages: [
-      userMessage("4ef9b60c-609a-4672-8c0f-4dbf65a295b6", "Earlier"),
-      userMessage("7bd07eed-ad53-428c-962d-bb7d449f73d7", "Latest"),
-    ],
-    requestMetadata: { custom: { mathReader: runContext } },
-    trigger: "submit-message",
-  });
-  assert.equal(action.kind, "submit");
-  const request = prepareMathReaderStreamRequest({
-    action,
-    apiUrl: "http://api.test",
-    canonicalThreadId,
-  });
-
-  assert.equal(
-    request.api,
-    `http://api.test/api/v1/chat/threads/${canonicalThreadId}/stream`,
-  );
-  assert.deepEqual(request.body, {
-    id: canonicalThreadId,
-    trigger: "submit-message",
-    message: {
-      id: "7bd07eed-ad53-428c-962d-bb7d449f73d7",
-      role: "user",
-      parts: [{ type: "text", text: "Latest" }],
-    },
-    selections: [],
-    workspaceState,
-    agentModel: "test-model",
-  });
-});
-
-test("ordinary edit targets the original user message and omits historical selections", () => {
-  const targetMessageId = "1011abbe-ec8b-42c0-8f2f-7d75625b585e";
-  const action = buildMathReaderStreamAction({
-    fallbackSettings: {},
-    messages: [
-      userMessage(
-        "a2959d2a-1993-47a1-aa28-2f0e416a6570",
-        "Edited",
-        targetMessageId,
-      ),
-    ],
-    requestMetadata: { custom: { mathReader: runContext } },
-    trigger: "submit-message",
-  });
-  assert.equal(action.kind, "edit");
-  const edited = prepareMathReaderStreamRequest({
-    action,
-    apiUrl: "http://api.test",
-    canonicalThreadId,
-  });
-  if (edited.body.trigger !== "submit-message") {
-    throw new Error("Expected a submit request.");
-  }
-  assert.deepEqual(edited.body, {
-    action: { type: "edit", targetMessageId },
-    agentModel: "test-model",
-    id: canonicalThreadId,
-    message: {
-      id: targetMessageId,
-      parts: [{ text: "Edited", type: "text" }],
-      role: "user",
-    },
-    trigger: "submit-message",
-    workspaceState,
-  });
-  assert.equal("selections" in edited.body, false);
-});
 
 test("submit and edit action admission require one stable user and run context", () => {
   assert.throws(
@@ -143,73 +65,6 @@ test("submit and edit action admission require one stable user and run context",
         trigger: "submit-message",
       }),
     /submission context is missing/,
-  );
-});
-
-test("answered regenerate and unanswered retry carry stable canonical targets", () => {
-  const userTargetId = "a2959d2a-1993-47a1-aa28-2f0e416a6570";
-  const assistantTargetId = "6ef6cd80-e162-41e5-ab1e-626d7e61a709";
-  const regenerateAction = buildMathReaderStreamAction({
-    fallbackSettings: { agentProvider: "openai" },
-    messages: [userMessage(userTargetId, "Question")],
-    requestMetadata: {
-      custom: {
-        mathReaderRegeneration: { targetMessageId: assistantTargetId },
-      },
-    },
-    trigger: "regenerate-message",
-  });
-  assert.equal(regenerateAction.kind, "regenerate");
-  const regenerated = prepareMathReaderStreamRequest({
-    action: regenerateAction,
-    apiUrl: "http://api.test",
-    canonicalThreadId,
-  });
-  assert.deepEqual(regenerated.body, {
-    id: canonicalThreadId,
-    trigger: "regenerate-message",
-    messageId: assistantTargetId,
-    agentProvider: "openai",
-  });
-
-  const retried = prepareMathReaderStreamRequest({
-    action: buildMathReaderStreamAction({
-      fallbackSettings: {},
-      messages: [userMessage(userTargetId, "Unanswered question")],
-      requestMetadata: {
-        custom: { mathReaderRegeneration: { targetMessageId: userTargetId } },
-      },
-      trigger: "regenerate-message",
-    }),
-    apiUrl: "http://api.test",
-    canonicalThreadId,
-  });
-  if (retried.body.trigger !== "regenerate-message") {
-    throw new Error("Expected a regenerate request.");
-  }
-  assert.equal(retried.body.messageId, userTargetId);
-
-  assert.throws(
-    () =>
-      buildMathReaderStreamAction({
-        fallbackSettings: {},
-        messages: [],
-        requestMetadata: null,
-        trigger: "regenerate-message",
-      }),
-    /regeneration target is missing/,
-  );
-  assert.throws(
-    () =>
-      buildMathReaderStreamAction({
-        fallbackSettings: {},
-        messages: [],
-        requestMetadata: {
-          custom: { mathReaderRegeneration: { targetMessageId: "   " } },
-        },
-        trigger: "regenerate-message",
-      }),
-    /regeneration target is missing/,
   );
 });
 

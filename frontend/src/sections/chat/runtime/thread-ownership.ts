@@ -39,10 +39,6 @@ export type ThreadOwnership = ThreadRouteOwner &
     localThreadId: string;
   }>;
 
-type ThreadOwnershipDirectoryOptions = Readonly<{
-  onCanonicalLookup?: () => void;
-}>;
-
 export function sameThreadOwner(
   left: ThreadRouteOwner,
   right: ThreadRouteOwner,
@@ -185,12 +181,6 @@ export class ThreadOwnershipDirectory {
     string,
     Map<string, Map<CanonicalThreadId, ThreadOwnership>>
   >();
-  readonly #onCanonicalLookup: (() => void) | undefined;
-
-  constructor(options: ThreadOwnershipDirectoryOptions = {}) {
-    this.#onCanonicalLookup = options.onCanonicalLookup;
-  }
-
   get size(): number {
     return this.#byLocalThreadId.size;
   }
@@ -203,7 +193,6 @@ export class ThreadOwnershipDirectory {
     owner: ThreadRouteOwner,
     canonicalId: CanonicalThreadId,
   ): ThreadOwnership | null {
-    this.#onCanonicalLookup?.();
     return (
       this.#byCanonicalThreadId
         .get(owner.apiUrl)

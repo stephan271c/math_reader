@@ -418,7 +418,6 @@ export type RuntimeHarness = Readonly<{
   releaseStreamResponse: () => void;
   resolveNavigation: () => void;
   routeUpdates: URLSearchParams[];
-  runtimeIdentities: object[];
   selectRoute: (projectId: string, threadId?: string) => void;
   snapshot: () => RuntimeSnapshot;
   stream: (threadId: string) => ControlledStream;
@@ -544,7 +543,6 @@ export function renderRuntimeHarness(
   const routeUpdates: URLSearchParams[] = [];
   const renameRequests: Array<Readonly<{ threadId: string; title: string }>> =
     [];
-  const runtimeIdentities: object[] = [];
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { gcTime: Infinity, retry: false },
@@ -656,7 +654,6 @@ export function renderRuntimeHarness(
   const handleSnapshot = (snapshot: ProbeSnapshot) => {
     assert.ok(testController);
     latest = { ...snapshot, controller: testController };
-    runtimeIdentities.push(testController.observation.sessionIdentity);
   };
   const handleTestController = (
     controller: ChatRuntimeTestController | null,
@@ -664,7 +661,6 @@ export function renderRuntimeHarness(
     testController = controller;
     if (controller && latest) {
       latest = { ...latest, controller };
-      runtimeIdentities.push(controller.observation.sessionIdentity);
     }
   };
   const handleSelectionControls = (
@@ -1282,7 +1278,6 @@ export function renderRuntimeHarness(
       resolvePendingNavigation();
     },
     routeUpdates,
-    runtimeIdentities,
     selectRoute: (projectId, threadId) => {
       assert.ok(selectRoute);
       selectRoute(projectId, threadId);

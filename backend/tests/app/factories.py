@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, NamedTuple, cast
+from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
 import pymupdf
@@ -47,16 +47,6 @@ def _blank_partial_non_alignment_pdf_bytes() -> bytes:
 
 
 _PARTIAL_NON_ALIGNMENT_OCR_SOURCE_PDF = _blank_partial_non_alignment_pdf_bytes()
-
-
-class ProjectDocumentScenario(NamedTuple):
-    project_id: UUID
-    document_id: UUID
-
-
-class ThreadScenario(NamedTuple):
-    project_id: UUID
-    thread_id: UUID
 
 
 def partial_non_alignment_ocr_source_pdf() -> bytes:
@@ -297,7 +287,7 @@ class AppTestFactory:
         title: str = "Scoped document",
         original_filename: str = "scoped.pdf",
         status: DocumentStatus = DocumentStatus.uploaded,
-    ) -> ProjectDocumentScenario:
+    ) -> tuple[UUID, UUID]:
         async with self._session_factory() as session:
             project = await ProjectsRepository(session).create(
                 name=f"Project {uuid4()}"
@@ -311,7 +301,7 @@ class AppTestFactory:
             )
             await ProjectsRepository(session).add_documents(project_id, [document_id])
             await session.commit()
-            return ProjectDocumentScenario(project_id, document_id)
+            return project_id, document_id
 
     async def create_project_with_ocr_document(
         self,
@@ -321,7 +311,7 @@ class AppTestFactory:
         source_pdf: bytes | None = _PARTIAL_NON_ALIGNMENT_OCR_SOURCE_PDF,
         ocr_markdown: str = "line 1\nline 2\nline 3\nline 4\n",
         ocr_blocks_json: OcrBlocksPayload | None = None,
-    ) -> ProjectDocumentScenario:
+    ) -> tuple[UUID, UUID]:
         """Create a project OCR document with partial defaults unless overridden."""
         async with self._session_factory() as session:
             project = await ProjectsRepository(session).create(
@@ -347,7 +337,7 @@ class AppTestFactory:
                 ),
             )
             await session.commit()
-            return ProjectDocumentScenario(project_id, document_id)
+            return project_id, document_id
 
     async def create_project_with_alignment_ready_document(
         self,
@@ -355,7 +345,7 @@ class AppTestFactory:
         title: str = "Alignment document",
         original_filename: str = "alignment.pdf",
         markdown_text: str = "Mapped markdown.",
-    ) -> ProjectDocumentScenario:
+    ) -> tuple[UUID, UUID]:
         source_fixture = alignment_source_fixture(markdown_text)
         return await self.create_project_with_ocr_document(
             title=title,
@@ -613,7 +603,7 @@ class AppTestFactory:
         *,
         project_id: UUID | None = None,
         title: str = "New chat",
-    ) -> ThreadScenario:
+    ) -> tuple[UUID, UUID]:
         async with self._session_factory() as session:
             if project_id is None:
                 project = await ProjectsRepository(session).create(
@@ -625,7 +615,7 @@ class AppTestFactory:
                 title=title,
             )
             await session.commit()
-            return ThreadScenario(project_id, UUID(str(thread.id)))
+            return project_id, UUID(str(thread.id))
 
     async def seed_messages(
         self,
