@@ -17,6 +17,23 @@ if TYPE_CHECKING:
     from tests.app.task_captures import CapturedDocumentTasks
 
 
+@pytest.fixture(scope="session")
+def openapi_schema() -> dict:
+    """Generate the public manifest once for all domain OpenAPI contracts."""
+    from app.core.config import Settings
+    from app.main import create_app
+
+    app = create_app(
+        Settings(
+            _env_file=None,
+            ocr_enabled=False,
+            ocr_manage_container=False,
+            pdf_chat_test_mode="echo",
+        )
+    )
+    return app.openapi()
+
+
 @pytest.fixture(autouse=True)
 def isolate_user_configuration(
     tmp_path: Path,
@@ -175,6 +192,15 @@ async def app(
     monkeypatch.setenv("OCR_MANAGE_CONTAINER", "false")
     monkeypatch.setenv("PDF_CHAT_TEST_MODE", "echo")
     get_settings.cache_clear()
+
+    async def no_startup_maintenance(_app: FastAPI) -> None:
+        return None
+
+    # Ordinary request tests do not own daily-maintenance behavior. Keeping that
+    # background database task out of the shared app fixture also guarantees its
+    # aiosqlite worker cannot outlive the per-test event loop. Startup wiring and
+    # failure isolation are exercised directly in test_startup_maintenance.py.
+    monkeypatch.setattr("app.main._run_startup_maintenance", no_startup_maintenance)
     test_app = create_app()
 
     async def override_get_session() -> AsyncIterator[AsyncSession]:

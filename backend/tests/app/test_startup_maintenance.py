@@ -218,6 +218,8 @@ async def test_startup_maintenance_logs_and_swallows_step_failures(
 
     app = FastAPI()
     app.state.settings = Settings(_env_file=None)
+    app.state.observability_prune_gate = DailyRunGate()
+    app.state.extraction_config_prune_gate = DailyRunGate()
 
     with capture_app_logger(caplog, logging.WARNING, "app.main"):
         await main_module._run_startup_maintenance(app)
