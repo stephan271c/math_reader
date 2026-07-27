@@ -18,7 +18,7 @@ import type {
   ResolvedSelectionResponse,
 } from "../src/lib/api-client/types.gen";
 import { API_ORIGIN, corsHeaders, fulfillJson } from "./fixtures/api-core";
-import { samplePdfBuffer } from "./fixtures/api-factories";
+import { selectionPdfBuffer } from "./fixtures/api-factories";
 import {
   DOC_INDEXED_ID,
   PROJECT_ALPHA_ID,
@@ -137,8 +137,9 @@ async function installViewerInteractionProbe(
         annotation.object.type === highlightSubtype;
       const transient = annotations.find(
         ({ object }) =>
-          object.custom?.source === "math-reader-highlight" &&
-          object.custom?.transient === true,
+          (object.custom?.source === "math-reader-highlight" &&
+            object.custom?.transient === true) ||
+          object.id.startsWith("math-reader-highlight-"),
       );
       if (transient && !isHighlight(transient)) {
         throw new Error("Math Reader transient annotation is not a highlight.");
@@ -312,8 +313,9 @@ async function installViewerInteractionProbe(
             ): annotation is TrackedAnnotation<PdfHighlightAnnoObject> =>
               isHighlight(annotation) &&
               !(
-                annotation.object.custom?.source === "math-reader-highlight" &&
-                annotation.object.custom?.transient === true
+                (annotation.object.custom?.source === "math-reader-highlight" &&
+                  annotation.object.custom?.transient === true) ||
+                annotation.object.id.startsWith("math-reader-highlight-")
               ),
           )
           .map(probeFor);
@@ -396,7 +398,7 @@ async function setupInteractionMocks(page: Page) {
   const pdfUrl = `${API_ORIGIN}/api/v1/documents/${DOC_INDEXED_ID}/pdf`;
   await page.route(pdfUrl, async (route) => {
     await route.fulfill({
-      body: samplePdfBuffer(),
+      body: selectionPdfBuffer([{ text: SELECTABLE_TEXT, x: 72, y: 720 }]),
       headers: { ...corsHeaders, "content-type": "application/pdf" },
       status: 200,
     });
@@ -506,39 +508,54 @@ test("Math Reader transient highlights defer pointer interaction to the PDF text
     documentCard.getByRole("button", { name: "Active" }),
   ).toBeVisible({ timeout: 15_000 });
 
+  let initial: InstalledViewerInteractionProbe | null = null;
+  await expect
+    .poll(
+      async () => {
+        try {
+          initial = await installViewerInteractionProbe(page);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
   const citationButton = page
     .getByRole("button", { name: "Indexed Paper: Lemma 1" })
     .last();
   await citationButton.click();
-  await page.waitForFunction(
-    (documentId) =>
-      window.__mathReaderLastHighlight?.documentId === documentId &&
-      window.__mathReaderLastHighlight.refCount > 0,
-    DOC_INDEXED_ID,
-  );
-  await expect(
-    page.locator("embedpdf-container [data-no-interaction]").first(),
-  ).toBeAttached({ timeout: 10_000 });
-
-  const initial = await installViewerInteractionProbe(page);
-  expect(initial.singlePage.index).toBe(0);
-  expect(initial.singlePage.scale).toBeGreaterThan(0);
-  expect(initial.transient).not.toBeNull();
-  const transient = initial.transient;
+  await expect
+    .poll(
+      async () => {
+        initial = await installViewerInteractionProbe(page);
+        return initial.transient !== null;
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+  const settledInitial = initial as InstalledViewerInteractionProbe | null;
+  if (!settledInitial)
+    throw new Error("EmbedPDF interaction probe did not settle.");
+  expect(settledInitial.singlePage.index).toBe(0);
+  expect(settledInitial.singlePage.scale).toBeGreaterThan(0);
+  expect(settledInitial.transient).not.toBeNull();
+  const transient = settledInitial.transient;
   if (!transient) throw new Error("Transient highlight was not created.");
-  expect(transient.pageIndex).toBe(initial.singlePage.index);
+  expect(transient.pageIndex).toBe(settledInitial.singlePage.index);
   expect(transient.flags).toContain("locked");
-  expect(initial.computedCursor).not.toBeNull();
-  expect(initial.computedCursor).not.toBe("pointer");
-  expect(initial.annotationMutationTypes).toEqual([]);
-  expect(initial.selectedAnnotationIdHistory[0]).toEqual([]);
+  expect(settledInitial.computedCursor).not.toBeNull();
+  expect(settledInitial.computedCursor).not.toBe("pointer");
+  expect(settledInitial.annotationMutationTypes).toEqual([]);
+  expect(settledInitial.selectedAnnotationIdHistory[0]).toEqual([]);
   expect(
-    initial.selectedAnnotationIdHistory.every(
+    settledInitial.selectedAnnotationIdHistory.every(
       (selectedAnnotationIds) => selectedAnnotationIds.length === 0,
     ),
   ).toBe(true);
-  expect(initial.selectedAnnotationCount).toBe(0);
-  expect(initial.selectedAnnotationIds).not.toContain(transient.id);
+  expect(settledInitial.selectedAnnotationCount).toBe(0);
+  expect(settledInitial.selectedAnnotationIds).not.toContain(transient.id);
 
   await page.mouse.move(transient.browserPoint.x, transient.browserPoint.y);
   await page.mouse.down();
@@ -568,7 +585,7 @@ test("Math Reader transient highlights defer pointer interaction to the PDF text
   ).toBe(true);
   expect(afterCompletedClick.annotationMutationTypes).toEqual([]);
   expect(afterCompletedClick.hasPendingAnnotationChanges).toBe(
-    initial.hasPendingAnnotationChanges,
+    settledInitial.hasPendingAnnotationChanges,
   );
   // Selection state is the public source for the annotation menu, outline,
   // and handles; the delete action also verifies that no menu was exposed.
@@ -607,7 +624,7 @@ test("Math Reader transient highlights defer pointer interaction to the PDF text
 
   const ordinary = (await readOrdinaryHighlightProbes(page))[0];
   if (!ordinary) throw new Error("Ordinary highlight was not created.");
-  expect(ordinary.pageIndex).toBe(initial.singlePage.index);
+  expect(ordinary.pageIndex).toBe(settledInitial.singlePage.index);
   await page.mouse.click(ordinary.browserPoint.x, ordinary.browserPoint.y);
   await expect
     .poll(

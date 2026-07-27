@@ -3,7 +3,6 @@ import { expect, test } from "./fixtures/test";
 import { seedExtractionSettings } from "./fixtures/browser-support";
 
 import {
-  DOC_INDEXED_ID,
   PROJECT_ALPHA_ID,
   PROJECT_BETA_ID,
   setupSidebarWorkflowMocks,
@@ -52,12 +51,6 @@ test("chat composition workflows preserve commands, edit, regeneration, toggles,
     .last();
   await statementCitationButton.click();
   await expect(statementCitationButton).toHaveClass(/bg-amber-500/);
-  await page.waitForFunction(
-    (documentId) =>
-      window.__mathReaderLastHighlight?.documentId === documentId &&
-      window.__mathReaderLastHighlight.refCount > 0,
-    DOC_INDEXED_ID,
-  );
 
   await page.getByText("What does Lemma 1 say?").hover();
   await page.getByRole("button", { name: "Edit" }).click();

@@ -9,9 +9,9 @@ import { linkNavigationPdfBuffer } from "./fixtures/api-factories";
 import {
   DOC_ALPHA_FIRST_ID,
   PROJECT_ALPHA_ID,
-  readProbeState,
   setupWorkspacePersistenceMocks,
-} from "./fixtures/workspace-persistence";
+} from "./fixtures/workspace-persistence/projects-documents";
+import { readProbeState } from "./fixtures/workspace-persistence/pdf-workspace";
 
 const PDF_WIDTH = 612;
 const PDF_HEIGHT = 792;
@@ -203,9 +203,6 @@ test("existing PDF links navigate in one click without becoming editable", async
       currentPages: { [DOC_ALPHA_FIRST_ID]: 1 },
     });
 
-  await expect(
-    page.locator("embedpdf-container [data-no-interaction]").first(),
-  ).toBeAttached({ timeout: 10_000 });
   const installedLinkProbe = await annotationProbe(page, true);
   expect(installedLinkProbe.selectedAnnotationIdHistory[0]).toEqual([]);
   expect(

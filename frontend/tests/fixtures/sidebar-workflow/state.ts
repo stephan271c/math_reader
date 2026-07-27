@@ -78,15 +78,6 @@ export type SidebarWorkflowState = {
   threadsByProject: Partial<Record<string, ChatThreadRead[]>>;
 };
 
-declare global {
-  interface Window {
-    __mathReaderLastHighlight?: {
-      documentId: string;
-      refCount: number;
-    };
-  }
-}
-
 export function documentFixture(
   id: string,
   title: string,

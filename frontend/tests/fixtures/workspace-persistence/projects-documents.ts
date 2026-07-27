@@ -1,0 +1,16 @@
+export {
+  DOC_ALPHA_FIRST_ID,
+  DOC_ALPHA_SECOND_ID,
+  DOC_ALPHA_THIRD_ID,
+  DOC_BETA_ONLY_ID,
+  DOC_MISSING_ID,
+  LOCAL_ONLY_DOCUMENT_ID,
+  openDocumentFromProjects,
+  openProjectDocumentsView,
+  openProjectFolderList,
+  openSelectedProjectDetail,
+  PROJECT_ALPHA_ID,
+  PROJECT_BETA_ID,
+  PROJECT_MISSING_ID,
+  setupWorkspacePersistenceMocks,
+} from "../workspace-persistence";
