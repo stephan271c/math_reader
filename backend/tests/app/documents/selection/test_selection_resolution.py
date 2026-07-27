@@ -579,8 +579,7 @@ async def test_resolve_with_alignment_reuses_bounded_sentence_spans_by_ocr_diges
     monkeypatch,
 ) -> None:
     markdown_revisions = [
-        f"OCR revision {revision}. A second sentence."
-        for revision in range(9)
+        f"OCR revision {revision}. A second sentence." for revision in range(9)
     ]
     segmented_markdown: list[str] = []
     original_splitter = selection_resolution_module.split_markdown_sentences
@@ -621,8 +620,7 @@ async def test_resolve_with_alignment_reuses_bounded_sentence_spans_by_ocr_diges
         async with session_factory() as session:
             service = SelectionResolutionService()
             sources = [
-                _selection_source(uuid4(), markdown)
-                for markdown in markdown_revisions
+                _selection_source(uuid4(), markdown) for markdown in markdown_revisions
             ]
             for source in sources:
                 await service.resolve_with_alignment(

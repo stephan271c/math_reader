@@ -573,5 +573,3 @@ def test_ambiguous_explicit_owner_abstains() -> None:
 
     assert result.proof_decisions[0].decision == "ambiguous"
     assert "ambiguous" in (result.proof_decisions[0].reason or "")
-
-

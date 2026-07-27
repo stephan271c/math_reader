@@ -399,9 +399,7 @@ async def test_link_existing_document_into_new_project(
     client,
     app_factory,
 ) -> None:
-    _source_project_id, document_id = (
-        await app_factory.create_project_with_document()
-    )
+    _source_project_id, document_id = await app_factory.create_project_with_document()
     target_project_id = await app_factory.create_project()
 
     link_response = await client.post(

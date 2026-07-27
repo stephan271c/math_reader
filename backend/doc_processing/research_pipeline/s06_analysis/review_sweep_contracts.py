@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import csv
+import math
 from collections.abc import Callable, Iterable
+from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -13,14 +15,20 @@ def simplex_triplets(
 ) -> list[tuple[float, float, float]]:
     """Return a discrete three-weight simplex after validating its grid."""
 
-    if step <= 0:
+    if not math.isfinite(step) or step <= 0:
         raise ValueError("Weight step must be positive.")
-    if min_weight < 0:
+    if not math.isfinite(min_weight) or min_weight < 0:
         raise ValueError("Minimum weight must be non-negative.")
-    units = round(1.0 / step)
-    min_units = round(min_weight / step)
-    if abs(units * step - 1.0) > 1e-9:
+    step_decimal = Decimal(str(step))
+    units_decimal = Decimal(1) / step_decimal
+    if units_decimal != units_decimal.to_integral_value():
         raise ValueError("Weight step must divide 1.0 exactly.")
+    units = int(units_decimal)
+    min_units = int(
+        (Decimal(str(min_weight)) / step_decimal).to_integral_value(
+            rounding=ROUND_CEILING
+        )
+    )
     return [
         (
             round(first * step, 10),

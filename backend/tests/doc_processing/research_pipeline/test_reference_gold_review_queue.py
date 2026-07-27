@@ -16,6 +16,53 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
+def _write_no_gold_queue_fixture(
+    tmp_path: Path, *, reference_comparison: dict[str, Any]
+) -> tuple[Path, Path, Path, SimpleNamespace]:
+    paper_id = "2012.40074"
+    data_root = tmp_path / "data"
+    statements_path = data_root / "1-100" / paper_id / "statements.json"
+    _write_json(statements_path, {"statements": []})
+    report_path = (
+        tmp_path
+        / "processed"
+        / "1-100"
+        / paper_id
+        / "llm_output"
+        / "GLM-5"
+        / "verification_report.json"
+    )
+    _write_json(
+        report_path,
+        {
+            "paper_id": paper_id,
+            "reference_analysis": {"status": "ok"},
+            "matches": [
+                {
+                    "gold_index": 1,
+                    "gold_type": "theorem",
+                    "gold_label": "main",
+                    "result": "matched",
+                    "best_same_type_candidate": {
+                        "global_index": 9,
+                        "part_file": "paper_part_001.json",
+                        "index_in_part": 0,
+                        "excerpt": "Candidate theorem",
+                    },
+                    "reference_comparison": reference_comparison,
+                }
+            ],
+        },
+    )
+    gold_statement = SimpleNamespace(
+        references=[],
+        statement_type="theorem",
+        label="main",
+        content_raw="Gold theorem",
+    )
+    return data_root, statements_path, report_path, gold_statement
+
+
 def test_queue_artifact_covers_occurrences_links_and_unmatched_statements(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -158,6 +205,431 @@ def test_queue_artifact_covers_occurrences_links_and_unmatched_statements(
     ]
     assert len({row["case_id"] for row in first}) == len(first)
     assert all(tuple(row) == queue.QUEUE_FIELDS for row in first)
+
+
+def test_ordinary_gold_reference_uses_real_payload_contract(tmp_path: Path) -> None:
+    paper_id = "2012.40075"
+    data_root = tmp_path / "data"
+    statements_path = data_root / "1-100" / paper_id / "statements.json"
+    _write_json(
+        statements_path,
+        {
+            "statements": [
+                {
+                    "statement": "Gold theorem",
+                    "type": "theorem",
+                    "label": "1",
+                    "references": [
+                        {
+                            "raw": "Lemma 2",
+                            "kind": "absolute",
+                            "target": "2",
+                            "target_collection": "statements",
+                            "target_index": 1,
+                        }
+                    ],
+                },
+                {
+                    "statement": "Referenced lemma",
+                    "type": "lemma",
+                    "label": "2",
+                },
+            ]
+        },
+    )
+    report_path = (
+        tmp_path
+        / "processed"
+        / "1-100"
+        / paper_id
+        / "llm_output"
+        / "GLM-5"
+        / "verification_report.json"
+    )
+    _write_json(
+        report_path,
+        {
+            "paper_id": paper_id,
+            "reference_analysis": {"status": "ok"},
+            "matches": [
+                {
+                    "gold_index": 1,
+                    "gold_type": "theorem",
+                    "gold_label": "1",
+                    "result": "matched",
+                    "best_same_type_candidate": {
+                        "global_index": 7,
+                        "part_file": "paper_part_001.json",
+                        "index_in_part": 0,
+                    },
+                    "reference_comparison": {
+                        "missing_signatures": [
+                            {
+                                "signature": {
+                                    "category": "target_statement",
+                                    "key": "lemma|2",
+                                },
+                                "count": 1,
+                            }
+                        ],
+                        "extra_signatures": [],
+                    },
+                }
+            ],
+        },
+    )
+
+    rows = queue.build_queue_rows(
+        data_root=data_root,
+        report_paths=[report_path],
+        resolved_report_name="resolved_statements.json",
+    )
+
+    assert [row["case_kind"] for row in rows] == ["missing_mention", "missing_link"]
+    assert [row["gold_reference_raw"] for row in rows] == ["Lemma 2", "Lemma 2"]
+    assert [row["reference_kind"] for row in rows] == ["absolute", "absolute"]
+    assert rows[0]["gold_signature"] == "target_statement|lemma|2"
+    assert rows[1]["gold_link_signature"] == "statement|1"
+
+
+def test_no_gold_matched_statement_emits_predicted_extras_deterministically(
+    monkeypatch, tmp_path: Path
+) -> None:
+    paper_id = "2012.40072"
+    data_root = tmp_path / "data"
+    statements_path = data_root / "1-100" / paper_id / "statements.json"
+    _write_json(statements_path, {"statements": []})
+    report_path = (
+        tmp_path
+        / "processed"
+        / "1-100"
+        / paper_id
+        / "llm_output"
+        / "GLM-5"
+        / "verification_report.json"
+    )
+    _write_json(
+        report_path,
+        {
+            "paper_id": paper_id,
+            "reference_analysis": {"status": "ok"},
+            "matches": [
+                {
+                    "gold_index": 1,
+                    "gold_type": "theorem",
+                    "gold_label": "main",
+                    "result": "covered",
+                    "best_same_type_candidate": {
+                        "global_index": 9,
+                        "part_file": "paper_part_001.json",
+                        "index_in_part": 0,
+                        "excerpt": "Candidate theorem",
+                    },
+                    "reference_comparison": {},
+                }
+            ],
+        },
+    )
+    _write_json(report_path.parent / "resolved_statements.json", {"statements": []})
+    gold_statement = SimpleNamespace(
+        references=[],
+        statement_type="theorem",
+        label="main",
+        content_raw="Gold theorem",
+    )
+    monkeypatch.setattr(queue, "find_statements_file", lambda *_: statements_path)
+    monkeypatch.setattr(
+        queue,
+        "load_gold_paper",
+        lambda *_: SimpleNamespace(statements=[gold_statement]),
+    )
+    monkeypatch.setattr(queue, "_resolved_statement_maps", lambda *_: ({9: {}}, {}, {}))
+    monkeypatch.setattr(
+        queue,
+        "_predicted_reference_details",
+        lambda *_args, **_kwargs: {
+            "mention_raw": {
+                "target_statement|lemma:2": [("Lemma 2", "absolute")],
+                "target_statement|theorem:3": [
+                    ("Theorem 3", "semantic"),
+                    ("Theorem 3 again", "semantic"),
+                ],
+            },
+            "link_raw": {"candidate:3": [("Theorem 3", "semantic")]},
+        },
+    )
+
+    first = queue.build_queue_rows(
+        data_root=data_root,
+        report_paths=[report_path],
+        resolved_report_name="resolved_statements.json",
+    )
+    second = queue.build_queue_rows(
+        data_root=data_root,
+        report_paths=[report_path],
+        resolved_report_name="resolved_statements.json",
+    )
+
+    assert first == second
+    assert [row["case_kind"] for row in first] == [
+        "extra_mention",
+        "extra_mention",
+        "extra_mention",
+        "extra_link",
+    ]
+    assert [row["predicted_reference_raw"] for row in first] == [
+        "Lemma 2",
+        "Theorem 3",
+        "Theorem 3 again",
+        "Theorem 3",
+    ]
+    assert [row["reference_kind"] for row in first] == [
+        "absolute",
+        "semantic",
+        "semantic",
+        "semantic",
+    ]
+    assert all(row["gold_statement_label"] == "main" for row in first)
+    assert all(row["label"] == "" for row in first)
+    assert len({row["case_id"] for row in first}) == len(first)
+
+
+def test_no_gold_matched_statement_with_no_predictions_emits_no_rows(
+    monkeypatch, tmp_path: Path
+) -> None:
+    paper_id = "2012.40073"
+    data_root = tmp_path / "data"
+    statements_path = data_root / "1-100" / paper_id / "statements.json"
+    _write_json(statements_path, {"statements": []})
+    report_path = (
+        tmp_path
+        / "processed"
+        / "1-100"
+        / paper_id
+        / "llm_output"
+        / "GLM-5"
+        / "verification_report.json"
+    )
+    _write_json(
+        report_path,
+        {
+            "paper_id": paper_id,
+            "reference_analysis": {"status": "ok"},
+            "matches": [
+                {
+                    "gold_index": 1,
+                    "result": "matched",
+                    "best_same_type_candidate": {"global_index": 4},
+                    "reference_comparison": {},
+                }
+            ],
+        },
+    )
+    gold_statement = SimpleNamespace(
+        references=[], statement_type="lemma", label=None, content_raw="Gold lemma"
+    )
+    monkeypatch.setattr(queue, "find_statements_file", lambda *_: statements_path)
+    monkeypatch.setattr(
+        queue,
+        "load_gold_paper",
+        lambda *_: SimpleNamespace(statements=[gold_statement]),
+    )
+    monkeypatch.setattr(
+        queue,
+        "_predicted_reference_details",
+        lambda *_args, **_kwargs: {"mention_raw": {}, "link_raw": {}},
+    )
+
+    assert (
+        queue.build_queue_rows(
+            data_root=data_root,
+            report_paths=[report_path],
+            resolved_report_name="resolved_statements.json",
+        )
+        == []
+    )
+
+
+def test_persisted_extras_survive_missing_resolved_artifact(
+    monkeypatch, tmp_path: Path
+) -> None:
+    persisted_signature = {
+        "signature": {"category": "target_statement", "key": "lemma:2"},
+        "count": 2,
+    }
+    data_root, statements_path, report_path, gold_statement = (
+        _write_no_gold_queue_fixture(
+            tmp_path,
+            reference_comparison={"extra_signatures": [persisted_signature]},
+        )
+    )
+    monkeypatch.setattr(queue, "find_statements_file", lambda *_: statements_path)
+    monkeypatch.setattr(
+        queue,
+        "load_gold_paper",
+        lambda *_: SimpleNamespace(statements=[gold_statement]),
+    )
+
+    first = queue.build_queue_rows(
+        data_root=data_root,
+        report_paths=[report_path],
+        resolved_report_name="resolved_statements.json",
+    )
+    second = queue.build_queue_rows(
+        data_root=data_root,
+        report_paths=[report_path],
+        resolved_report_name="resolved_statements.json",
+    )
+
+    assert first == second
+    assert [row["case_kind"] for row in first] == ["extra_mention", "extra_mention"]
+    assert [row["predicted_signature"] for row in first] == [
+        "target_statement|lemma:2",
+        "target_statement|lemma:2",
+    ]
+    assert [row["predicted_reference_raw"] for row in first] == ["", ""]
+    assert len({row["case_id"] for row in first}) == 2
+
+
+def test_persisted_extra_count_wins_over_optional_resolved_details(
+    monkeypatch, tmp_path: Path
+) -> None:
+    persisted_signature = {
+        "signature": {"category": "target_statement", "key": "theorem:3"},
+        "count": 2,
+    }
+    data_root, statements_path, report_path, gold_statement = (
+        _write_no_gold_queue_fixture(
+            tmp_path,
+            reference_comparison={"extra_signatures": [persisted_signature]},
+        )
+    )
+    _write_json(report_path.parent / "resolved_statements.json", {"statements": []})
+    monkeypatch.setattr(queue, "find_statements_file", lambda *_: statements_path)
+    monkeypatch.setattr(
+        queue,
+        "load_gold_paper",
+        lambda *_: SimpleNamespace(statements=[gold_statement]),
+    )
+    monkeypatch.setattr(queue, "_resolved_statement_maps", lambda *_: ({9: {}}, {}, {}))
+    monkeypatch.setattr(
+        queue,
+        "_predicted_reference_details",
+        lambda *_args, **_kwargs: {
+            "mention_raw": {
+                "target_statement|lemma:2": [("Lemma 2", "absolute")],
+                "target_statement|theorem:3": [("Theorem 3", "semantic")],
+            },
+            "link_raw": {},
+        },
+    )
+
+    rows = queue.build_queue_rows(
+        data_root=data_root,
+        report_paths=[report_path],
+        resolved_report_name="resolved_statements.json",
+    )
+
+    assert [row["predicted_signature"] for row in rows] == [
+        "target_statement|theorem:3",
+        "target_statement|theorem:3",
+    ]
+    assert [row["predicted_reference_raw"] for row in rows] == ["Theorem 3", ""]
+    assert [row["reference_kind"] for row in rows] == ["semantic", ""]
+
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    payload["matches"][0]["reference_comparison"]["extra_signatures"] = []
+    _write_json(report_path, payload)
+    assert (
+        queue.build_queue_rows(
+            data_root=data_root,
+            report_paths=[report_path],
+            resolved_report_name="resolved_statements.json",
+        )
+        == []
+    )
+
+
+def test_null_extra_diagnostic_uses_resolved_compatibility_fallback(
+    monkeypatch, tmp_path: Path
+) -> None:
+    data_root, statements_path, report_path, gold_statement = (
+        _write_no_gold_queue_fixture(
+            tmp_path,
+            reference_comparison={"extra_signatures": None},
+        )
+    )
+    _write_json(report_path.parent / "resolved_statements.json", {"statements": []})
+    monkeypatch.setattr(queue, "find_statements_file", lambda *_: statements_path)
+    monkeypatch.setattr(
+        queue,
+        "load_gold_paper",
+        lambda *_: SimpleNamespace(statements=[gold_statement]),
+    )
+    monkeypatch.setattr(queue, "_resolved_statement_maps", lambda *_: ({9: {}}, {}, {}))
+    monkeypatch.setattr(
+        queue,
+        "_predicted_reference_details",
+        lambda *_args, **_kwargs: {
+            "mention_raw": {
+                "target_statement|lemma:2": [
+                    ("Lemma 2", "absolute"),
+                    ("Lemma 2 again", "absolute"),
+                ]
+            },
+            "link_raw": {},
+        },
+    )
+
+    rows = queue.build_queue_rows(
+        data_root=data_root,
+        report_paths=[report_path],
+        resolved_report_name="resolved_statements.json",
+    )
+
+    assert [row["predicted_reference_raw"] for row in rows] == [
+        "Lemma 2",
+        "Lemma 2 again",
+    ]
+    assert len({row["case_id"] for row in rows}) == 2
+
+
+def test_invalid_utf8_resolved_artifact_preserves_persisted_disagreements(
+    monkeypatch, tmp_path: Path
+) -> None:
+    persisted_signature = {
+        "signature": {"category": "target_statement", "key": "lemma:2"},
+        "count": 2,
+    }
+    data_root, statements_path, report_path, gold_statement = (
+        _write_no_gold_queue_fixture(
+            tmp_path,
+            reference_comparison={"extra_signatures": [persisted_signature]},
+        )
+    )
+    (report_path.parent / "resolved_statements.json").write_bytes(b"\xff")
+    monkeypatch.setattr(queue, "find_statements_file", lambda *_: statements_path)
+    monkeypatch.setattr(
+        queue,
+        "load_gold_paper",
+        lambda *_: SimpleNamespace(statements=[gold_statement]),
+    )
+
+    first = queue.build_queue_rows(
+        data_root=data_root,
+        report_paths=[report_path],
+        resolved_report_name="resolved_statements.json",
+    )
+    second = queue.build_queue_rows(
+        data_root=data_root,
+        report_paths=[report_path],
+        resolved_report_name="resolved_statements.json",
+    )
+
+    assert first == second
+    assert [row["case_kind"] for row in first] == ["extra_mention", "extra_mention"]
+    assert [row["predicted_reference_raw"] for row in first] == ["", ""]
+    assert len({row["case_id"] for row in first}) == 2
 
 
 def test_queue_output_preserves_reviewed_labels_and_adds_new_stubs(

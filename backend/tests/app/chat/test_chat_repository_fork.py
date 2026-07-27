@@ -165,8 +165,10 @@ async def test_fork_copies_visible_prefix_snapshot_ledger_and_sparse_state(
                 ChatMessage.id == source_human_id
             )
         )
-        copied_reading = await repository.get_latest_human_turn_context_reading_position(
-            fork_thread_id
+        copied_reading = (
+            await repository.get_latest_human_turn_context_reading_position(
+                fork_thread_id
+            )
         )
 
     assert [(message.role, message.content) for message in fork_messages] == [

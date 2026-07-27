@@ -12,6 +12,8 @@ from doc_processing.latex_utils.statements.types import (
 from doc_processing.matching.types import MatchScores
 from doc_processing.references.signatures import ReferenceSignature
 
+from ..confusion_metrics import ConfusionMetrics
+
 STRICTNESS_PRESETS: dict[str, dict[str, float]] = {
     "balanced": {
         "min_composite": 78.0,
@@ -305,12 +307,16 @@ class ReferenceSummary:
     gold_mention_unavailable_total: int = 0
     gold_link_unavailable_total: int = 0
 
-    def to_dict(self) -> dict[str, int | float]:
-        recall = (self.found_total / self.gold_total) if self.gold_total else 1.0
-        link_recall = (
-            (self.correct_link_total / self.gold_link_total)
-            if self.gold_link_total
-            else 1.0
+    def to_dict(self) -> dict[str, int | float | None]:
+        mention_metrics = ConfusionMetrics.from_counts(
+            true_positive=self.found_total,
+            false_positive=self.extra_total,
+            false_negative=self.missing_total,
+        )
+        link_metrics = ConfusionMetrics.from_counts(
+            true_positive=self.correct_link_total,
+            false_positive=self.extra_pred_link_total,
+            false_negative=self.missing_link_total,
         )
         return {
             "statements_total": self.statements_total,
@@ -325,8 +331,8 @@ class ReferenceSummary:
             "extra_pred_link_total": self.extra_pred_link_total,
             "gold_mention_unavailable_total": self.gold_mention_unavailable_total,
             "gold_link_unavailable_total": self.gold_link_unavailable_total,
-            "recall": round(recall, 6),
-            "link_recall": round(link_recall, 6),
+            "recall": mention_metrics.recall,
+            "link_recall": link_metrics.recall,
         }
 
 

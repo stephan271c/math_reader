@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import json
 from pathlib import Path
 
@@ -14,12 +15,52 @@ from doc_processing.research_pipeline.s06_analysis.evaluate_union_reference_veri
     _copy_resolved_references_by_index,
     _resolved_data_from_union_statements,
     evaluate_reports,
+    write_outputs,
 )
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import (
     Candidate,
     ParseIssue,
     ReferenceAnalysisReport,
+    ReferenceSummary,
 )
+
+
+@pytest.mark.parametrize(
+    ("counts", "expected"),
+    [
+        ((0, 0, 0), (None, None, None)),
+        ((2, 0, 0), (1.0, 1.0, 1.0)),
+        ((0, 2, 0), (0.0, None, None)),
+        ((0, 0, 2), (None, 0.0, None)),
+        ((2, 1, 2), (0.666667, 0.5, 0.571429)),
+    ],
+)
+def test_persisted_union_summary_uses_shared_confusion_policy(
+    counts: tuple[int, int, int],
+    expected: tuple[float | None, float | None, float | None],
+) -> None:
+    true_positive, false_positive, false_negative = counts
+    rates = evaluate_union_reference_verifier._summary_rates(
+        {
+            "found_total": true_positive,
+            "extra_total": false_positive,
+            "missing_total": false_negative,
+            "correct_link_total": true_positive,
+            "extra_pred_link_total": false_positive,
+            "missing_link_total": false_negative,
+        }
+    )
+
+    assert (
+        rates["mention_precision"],
+        rates["mention_recall"],
+        rates["mention_f1"],
+    ) == expected
+    assert (
+        rates["link_precision"],
+        rates["link_recall"],
+        rates["link_f1"],
+    ) == expected
 
 
 def test_union_reference_verifier_uses_resolved_programmatic_references() -> None:
@@ -99,20 +140,17 @@ def test_union_reference_verifier_uses_resolved_programmatic_references() -> Non
     source_statement = resolved_data.candidate_global_to_statement[7]
     assert source_statement["part_file"] == "paper_part_001.json"
     assert source_statement["part_statement_index"] == 1
-    assert source_statement["references"] == [
-        {
-            "raw": "Lemma 1",
-            "kind": "absolute",
-            "citation": None,
-            "target": "1",
-            "source_field": "proof",
-            "resolved_index": 0,
-            "resolved_type": "Lemma",
-            "resolution_method": "absolute_target_registry",
-            "resolution_confidence": "high",
-            "analysis_status": "success",
-        }
-    ]
+    [reference] = source_statement["references"]
+    assert reference["raw"] == "Lemma 1"
+    assert reference["kind"] == "absolute"
+    assert reference["citation"] is None
+    assert reference["target"] == "1"
+    assert reference["source_field"] == "proof"
+    assert reference["resolved_index"] == 0
+    assert reference["resolved_type"] == "Lemma"
+    assert reference["resolution_method"] == "exact_unique_author_label"
+    assert reference["analysis_status"] == "success"
+    assert reference["candidate_resolutions"]
 
 
 def _write_minimal_union_verifier_fixture(
@@ -190,6 +228,93 @@ def _write_minimal_union_verifier_fixture(
         encoding="utf-8",
     )
     return data_root, processed_root, model_dir / "verification_report.json"
+
+
+@pytest.mark.parametrize(
+    ("counts", "expected", "expected_csv"),
+    [
+        pytest.param((0, 0, 0), (None, None, None), ("", "", ""), id="empty"),
+        pytest.param((2, 0, 0), (1.0, 1.0, 1.0), ("1.0", "1.0", "1.0"), id="tp-only"),
+        pytest.param((0, 2, 0), (0.0, None, None), ("0.0", "", ""), id="fp-only"),
+        pytest.param((0, 0, 2), (None, 0.0, None), ("", "0.0", ""), id="fn-only"),
+        pytest.param(
+            (2, 1, 2),
+            (0.666667, 0.5, 0.571429),
+            ("0.666667", "0.5", "0.571429"),
+            id="mixed",
+        ),
+    ],
+)
+def test_evaluate_reports_persists_shared_metric_policy_to_json_and_csv(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    counts: tuple[int, int, int],
+    expected: tuple[float | None, float | None, float | None],
+    expected_csv: tuple[str, str, str],
+) -> None:
+    data_root, processed_root, report_path = _write_minimal_union_verifier_fixture(
+        tmp_path
+    )
+    true_positive, false_positive, false_negative = counts
+
+    def analyze_references_with_counts(**kwargs):
+        return (
+            ReferenceAnalysisReport(
+                enabled=True,
+                status="ok",
+                reason=None,
+                summary=ReferenceSummary(
+                    found_total=true_positive,
+                    extra_total=false_positive,
+                    missing_total=false_negative,
+                    correct_link_total=true_positive,
+                    extra_pred_link_total=false_positive,
+                    missing_link_total=false_negative,
+                ),
+            ),
+            [],
+        )
+
+    monkeypatch.setattr(
+        evaluate_union_reference_verifier,
+        "analyze_references",
+        analyze_references_with_counts,
+    )
+
+    summary = evaluate_reports(
+        [report_path],
+        data_root=data_root,
+        processed_root=processed_root,
+        model="GLM-5",
+        run_id="test-run",
+    )
+    output_dir = tmp_path / "output"
+    write_outputs(summary, output_dir)
+
+    persisted = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
+    with (output_dir / "summary.csv").open(newline="", encoding="utf-8") as handle:
+        [csv_row] = list(csv.DictReader(handle))
+
+    assert (
+        persisted["mention_precision"],
+        persisted["mention_recall"],
+        persisted["mention_f1"],
+    ) == expected
+    assert (
+        persisted["link_precision"],
+        persisted["link_recall"],
+        persisted["link_f1"],
+    ) == expected
+    assert (
+        csv_row["mention_precision"],
+        csv_row["mention_recall"],
+        csv_row["mention_f1"],
+    ) == expected_csv
+    assert (
+        csv_row["link_precision"],
+        csv_row["link_recall"],
+        csv_row["link_f1"],
+    ) == expected_csv
 
 
 def test_evaluate_reports_propagates_unexpected_analysis_errors(

@@ -418,5 +418,3 @@ def test_statement_and_proof_locations_use_their_named_content_gates() -> None:
 
     assert rejected_proof.accepted is None
     assert rejected_proof.reason == "completeness_gate"
-
-

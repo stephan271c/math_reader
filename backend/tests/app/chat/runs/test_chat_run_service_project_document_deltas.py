@@ -53,9 +53,7 @@ async def test_document_delta_is_stored_only_in_the_human_snapshot(
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
-            checkpoint_history_dependency(
-                checkpoint_history=_FakeCheckpointHistory()
-            ),
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=chat_submit_command(message="Notice the rename"),

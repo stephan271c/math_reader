@@ -84,13 +84,19 @@ def test_field_projectors_ignore_malformed_unconsumed_snapshot_fields() -> None:
         "last_announced_reading_position": reading_position,
     }
 
-    assert selections_from_turn_context_metadata(
-        {**malformed_unconsumed, "selections": []}
-    ) == ()
-    assert project_documents_from_turn_context_metadata(
-        {**malformed_unconsumed, "project_documents_added": []},
-        changed=False,
-    ) == ()
+    assert (
+        selections_from_turn_context_metadata(
+            {**malformed_unconsumed, "selections": []}
+        )
+        == ()
+    )
+    assert (
+        project_documents_from_turn_context_metadata(
+            {**malformed_unconsumed, "project_documents_added": []},
+            changed=False,
+        )
+        == ()
+    )
     assert (
         reading_position_from_metadata(
             malformed_unconsumed,

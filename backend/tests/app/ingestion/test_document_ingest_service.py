@@ -73,9 +73,7 @@ async def test_link_existing_documents_stages_only_missing_distinct_memberships(
     async with session_factory() as session:
         links = list(
             await session.scalars(
-                select(ProjectDocument).where(
-                    ProjectDocument.project_id == project_id
-                )
+                select(ProjectDocument).where(ProjectDocument.project_id == project_id)
             )
         )
     assert {link.document_id for link in links} == {

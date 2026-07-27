@@ -92,9 +92,7 @@ def test_pinned_glm_sdk_identity_and_local_openai_transport_contract() -> None:
     assert (method, path) == ("POST", "/v1/chat/completions")
     assert generation == {
         "model": "glm-ocr",
-        "messages": [
-            {"role": "user", "content": [{"type": "text", "text": "hello"}]}
-        ],
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "hello"}]}],
         "max_tokens": 1,
         "temperature": 0.0,
     }

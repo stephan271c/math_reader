@@ -555,5 +555,3 @@ def test_fuzzy_match_requires_the_minimum_shared_token_evidence() -> None:
 
     assert default.statement_decisions[0].decision == "unmatched"
     assert relaxed.statement_decisions[0].decision == "matched"
-
-

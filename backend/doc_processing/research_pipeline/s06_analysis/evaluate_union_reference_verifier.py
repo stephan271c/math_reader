@@ -22,6 +22,9 @@ from typing import Any
 from project_paths import DATA_ROOT, PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
 
 from doc_processing.references.resolver import resolve_references
+from doc_processing.research_pipeline.s06_analysis.confusion_metrics import (
+    ConfusionMetrics,
+)
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit import (
     audit_references_for_statement,
 )
@@ -83,24 +86,6 @@ _JSON_LOAD_FAILED = object()
 
 def _empty_metrics() -> Counter[str]:
     return Counter({key: 0 for key in METRIC_KEYS})
-
-
-def _rate(numerator: int, denominator: int) -> float:
-    return round(numerator / denominator, 6) if denominator else 1.0
-
-
-def _precision(tp: int, fp: int) -> float:
-    return _rate(tp, tp + fp)
-
-
-def _recall(tp: int, fn: int) -> float:
-    return _rate(tp, tp + fn)
-
-
-def _f1(precision: float, recall: float) -> float:
-    if precision + recall == 0:
-        return 0.0
-    return round(2 * precision * recall / (precision + recall), 6)
 
 
 def _default_run_id() -> str:
@@ -301,20 +286,24 @@ def _add_nested_metrics(
             _add_metrics(target[str(name)], metrics)
 
 
-def _summary_rates(totals: dict[str, int]) -> dict[str, float]:
-    mention_precision = _precision(totals["found_total"], totals["extra_total"])
-    mention_recall = _recall(totals["found_total"], totals["missing_total"])
-    link_precision = _precision(
-        totals["correct_link_total"], totals["extra_pred_link_total"]
+def _summary_rates(totals: dict[str, int]) -> dict[str, float | None]:
+    mention = ConfusionMetrics.from_counts(
+        true_positive=totals["found_total"],
+        false_positive=totals["extra_total"],
+        false_negative=totals["missing_total"],
     )
-    link_recall = _recall(totals["correct_link_total"], totals["missing_link_total"])
+    link = ConfusionMetrics.from_counts(
+        true_positive=totals["correct_link_total"],
+        false_positive=totals["extra_pred_link_total"],
+        false_negative=totals["missing_link_total"],
+    )
     return {
-        "mention_precision": mention_precision,
-        "mention_recall": mention_recall,
-        "mention_f1": _f1(mention_precision, mention_recall),
-        "link_precision": link_precision,
-        "link_recall": link_recall,
-        "link_f1": _f1(link_precision, link_recall),
+        "mention_precision": mention.precision,
+        "mention_recall": mention.recall,
+        "mention_f1": mention.f1,
+        "link_precision": link.precision,
+        "link_recall": link.recall,
+        "link_f1": link.f1,
     }
 
 

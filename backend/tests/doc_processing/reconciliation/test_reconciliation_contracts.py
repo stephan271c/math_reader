@@ -396,5 +396,3 @@ def test_result_rejects_statement_and_proof_owner_mutations() -> None:
                 replace(result.proof_decisions[0], owner_final_index=None),
             ),
         )
-
-

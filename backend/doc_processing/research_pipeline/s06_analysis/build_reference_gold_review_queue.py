@@ -275,18 +275,16 @@ def _gold_reference_details(gold_paper: Any, gold_statement: Any) -> dict[str, A
     unavailable: list[tuple[str, str, str]] = []
 
     for ref in gold_statement.references:
-        mention_signatures, link_entries, mention_unavailable, link_unavailable = (
-            _gold_reference_payload(gold_paper, ref)
-        )
+        payload = _gold_reference_payload(gold_paper, ref)
         raw = clip_text(ref.get("raw"), size=220)
         kind = _normalize_kind(ref.get("kind"))
-        for signature in mention_signatures:
+        for signature in payload.mention_signatures:
             mention_raw.setdefault(signature.signature_id(), []).append((raw, kind))
-        for link_signature, link_kind in link_entries:
+        for link_signature, link_kind in payload.link_entries:
             link_raw.setdefault(link_signature, []).append((raw, link_kind))
-        for _ in range(mention_unavailable):
+        for _ in range(payload.mention_unavailable):
             unavailable.append(("unavailable_gold_signature", raw, kind))
-        for _ in range(link_unavailable):
+        for _ in range(payload.link_unavailable):
             unavailable.append(("unavailable_gold_signature", raw, kind))
 
     return {
@@ -471,13 +469,25 @@ def build_queue_rows(
             continue
 
         resolved_path = report_path.parent / resolved_report_name
-        if resolved_path.exists():
+        try:
             (
                 candidate_global_to_statement,
                 resolved_index_to_candidate_global,
                 llm_candidate_to_gold_target,
-            ) = _resolved_statement_maps(resolved_path, matches)
-        else:
+            ) = (
+                _resolved_statement_maps(resolved_path, matches)
+                if resolved_path.exists()
+                else ({}, {}, {})
+            )
+        except (
+            OSError,
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+            AttributeError,
+            TypeError,
+        ):
+            # The resolved artifact is optional enrichment. A stale or malformed
+            # copy must not discard disagreements persisted by the verifier.
             candidate_global_to_statement = {}
             resolved_index_to_candidate_global = {}
             llm_candidate_to_gold_target = {}
@@ -492,8 +502,6 @@ def build_queue_rows(
                 continue
 
             gold_statement = gold_paper.statements[gold_index - 1]
-            if not gold_statement.references:
-                continue
 
             base = _base_row(
                 paper_id=paper_id,
@@ -510,17 +518,22 @@ def build_queue_rows(
             )
 
             if match.get("result") not in {"matched", "covered"}:
-                rows.append(
-                    _make_row(
-                        base=base,
-                        paper_id=paper_id,
-                        case_kind="statement_unmatched",
-                        diagnostic_reason=str(
-                            match.get("reason") or "source_statement_unmatched"
-                        ),
-                        occurrence=1,
+                # An unmatched source statement is actionable for this reference
+                # queue only when it carried a gold reference. Matched/covered
+                # statements continue below even with an empty gold list because
+                # any predicted references are reviewable extras.
+                if gold_statement.references:
+                    rows.append(
+                        _make_row(
+                            base=base,
+                            paper_id=paper_id,
+                            case_kind="statement_unmatched",
+                            diagnostic_reason=str(
+                                match.get("reason") or "source_statement_unmatched"
+                            ),
+                            occurrence=1,
+                        )
                     )
-                )
                 continue
 
             diff = match.get("reference_comparison") or {}
@@ -535,7 +548,31 @@ def build_queue_rows(
             )
 
             missing_counter = _count_signature_dicts(diff.get("missing_signatures"))
-            extra_counter = _count_signature_dicts(diff.get("extra_signatures"))
+            persisted_extra_signatures = diff.get("extra_signatures")
+            if isinstance(persisted_extra_signatures, list):
+                # The verifier report is the count authority, including when it
+                # deliberately persisted an empty diagnostic.
+                extra_counter = _count_signature_dicts(persisted_extra_signatures)
+            else:
+                # Compatibility for legacy reports that omitted the diagnostic
+                # and current reports that persisted null when diagnostics were
+                # disabled. Resolved details may reconstruct counts here, but
+                # never override a persisted list above.
+                predicted_counter = Counter(
+                    {
+                        signature: len(values)
+                        for signature, values in predicted_details[
+                            "mention_raw"
+                        ].items()
+                    }
+                )
+                gold_counter = Counter(
+                    {
+                        signature: len(values)
+                        for signature, values in gold_details["mention_raw"].items()
+                    }
+                )
+                extra_counter = predicted_counter - gold_counter
 
             rows.extend(
                 _rows_from_count(

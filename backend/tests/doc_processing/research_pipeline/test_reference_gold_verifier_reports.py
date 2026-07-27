@@ -16,7 +16,9 @@ from doc_processing.research_pipeline.s06_analysis.aggregate_reference_verifier_
 def _write_report(path: Path, reference_analysis: dict[str, object]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        json.dumps({"paper_id": path.parents[3].name, "reference_analysis": reference_analysis}),
+        json.dumps(
+            {"paper_id": path.parents[3].name, "reference_analysis": reference_analysis}
+        ),
         encoding="utf-8",
     )
 
@@ -95,7 +97,9 @@ class ReferenceGoldVerifierReportTests(unittest.TestCase):
                         "extra_pred_link_total": 1,
                     },
                     "by_kind": {"semantic": {"gold_total": 6, "found_total": 2}},
-                    "by_result_bucket": {"covered": {"gold_total": 6, "found_total": 2}},
+                    "by_result_bucket": {
+                        "covered": {"gold_total": 6, "found_total": 2}
+                    },
                 },
             )
 
@@ -116,8 +120,8 @@ class ReferenceGoldVerifierReportTests(unittest.TestCase):
             self.assertEqual(summary["totals"]["gold_total"], 10)
             self.assertEqual(summary["totals"]["found_total"], 5)
             self.assertEqual(summary["totals"]["missing_total"], 5)
-            self.assertEqual(summary["mention_recall"], 0.5)
-            self.assertEqual(summary["link_recall"], 0.6)
+            self.assertEqual(summary["mention_gold_coverage"], 0.5)
+            self.assertEqual(summary["link_gold_coverage"], 0.6)
             self.assertEqual(summary["by_kind"]["absolute"]["gold_total"], 4)
             self.assertEqual(summary["by_kind"]["semantic"]["gold_total"], 6)
             self.assertEqual(summary["by_result_bucket"]["matched"]["gold_total"], 4)
@@ -175,6 +179,7 @@ class ReferenceGoldVerifierReportTests(unittest.TestCase):
             self.assertEqual(summary["reports_included"], 1)
             self.assertEqual(summary["reports_skipped"], 1)
             self.assertEqual(summary["skipped_reasons"], {"missing_resolved_report": 1})
+            self.assertIsNone(summary["link_gold_coverage"])
 
             written_summary = json.loads(
                 (output_dir / "summary.json").read_text(encoding="utf-8")

@@ -38,8 +38,8 @@ SUMMARY_CSV_FIELDS = (
     "reports_included",
     "reports_skipped",
     *METRIC_KEYS,
-    "mention_recall",
-    "link_recall",
+    "mention_gold_coverage",
+    "link_gold_coverage",
 )
 
 
@@ -48,7 +48,9 @@ def default_run_id() -> str:
     return f"reference_gold_verifier_{timestamp}"
 
 
-def discover_reports(processed_root: Path, *, model: str, report_name: str) -> list[Path]:
+def discover_reports(
+    processed_root: Path, *, model: str, report_name: str
+) -> list[Path]:
     return sorted(
         path
         for path in processed_root.rglob(report_name)
@@ -76,8 +78,10 @@ def _add_nested_metrics(
         _add_metrics(target[str(name)], metrics)
 
 
-def _rate(numerator: int, denominator: int) -> float:
-    return round(numerator / denominator, 6) if denominator else 1.0
+def _gold_coverage(found: int, gold_total: int) -> float | None:
+    """Return gold-denominator coverage, distinct from confusion-matrix recall."""
+
+    return round(found / gold_total, 6) if gold_total else None
 
 
 def aggregate_reports(
@@ -135,16 +139,15 @@ def aggregate_reports(
         "reports_skipped": len(report_paths) - len(included),
         "skipped_reasons": dict(sorted(skipped_reasons.items())),
         "totals": totals_dict,
-        "mention_recall": _rate(totals["found_total"], totals["gold_total"]),
-        "link_recall": _rate(
+        "mention_gold_coverage": _gold_coverage(
+            totals["found_total"], totals["gold_total"]
+        ),
+        "link_gold_coverage": _gold_coverage(
             totals["correct_link_total"], totals["gold_link_total"]
         ),
-        "by_kind": {
-            name: dict(metrics) for name, metrics in sorted(by_kind.items())
-        },
+        "by_kind": {name: dict(metrics) for name, metrics in sorted(by_kind.items())},
         "by_result_bucket": {
-            name: dict(metrics)
-            for name, metrics in sorted(by_result_bucket.items())
+            name: dict(metrics) for name, metrics in sorted(by_result_bucket.items())
         },
         "included_reports": included,
     }
@@ -161,8 +164,8 @@ def summary_csv_row(summary: dict[str, Any]) -> dict[str, Any]:
         "reports_discovered": summary["reports_discovered"],
         "reports_included": summary["reports_included"],
         "reports_skipped": summary["reports_skipped"],
-        "mention_recall": summary["mention_recall"],
-        "link_recall": summary["link_recall"],
+        "mention_gold_coverage": summary["mention_gold_coverage"],
+        "link_gold_coverage": summary["link_gold_coverage"],
     }
     for key in METRIC_KEYS:
         row[key] = totals.get(key, 0)

@@ -8,6 +8,7 @@ from app.chat.agent.tool.read_file import (
     read_file_impl,
 )
 
+
 async def test_read_file_reads_default_window(
     app_factory,
     session_factory,
@@ -144,9 +145,7 @@ async def test_read_file_truncates_single_line_that_exceeds_total_char_limit(
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_ocr_document(
         title="paper.pdf",
-        ocr_markdown="\n".join(
-            ["x" * (MAX_READ_FILE_TOTAL_CHARS + 1000), "Beta"]
-        ),
+        ocr_markdown="\n".join(["x" * (MAX_READ_FILE_TOTAL_CHARS + 1000), "Beta"]),
     )
 
     result = await read_file_impl(
