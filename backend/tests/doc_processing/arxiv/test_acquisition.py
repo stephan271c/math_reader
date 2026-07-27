@@ -33,10 +33,36 @@ def _entry(entry_id: str, *links: str) -> str:
 
 
 @pytest.mark.parametrize(
+    "url",
+    [
+        "https://arxiv.org/pdf/2012.40013v2.pdf",
+        "https://arxiv.org/pdf/2012.40013v2",
+        "https://www.arxiv.org/pdf/2012.40013v2.pdf",
+        "https://www.arxiv.org/pdf/2012.40013v2",
+    ],
+)
+def test_pdf_artifact_url_accepts_same_exact_identity_with_optional_extension(
+    url: str,
+) -> None:
+    exact = normalize_arxiv_reference("2012.40013v2")
+
+    assert (
+        validate_artifact_url(
+            url,
+            reference=exact,
+            kind=ArtifactKind.pdf,
+        )
+        == exact
+    )
+
+
+@pytest.mark.parametrize(
     ("kind", "url"),
     [
         (ArtifactKind.pdf, "https://arxiv.org/pdf/2012.40013v1.pdf"),
+        (ArtifactKind.pdf, "https://arxiv.org/pdf/2012.40013v1"),
         (ArtifactKind.pdf, "https://arxiv.org/pdf/2012.40014v2.pdf"),
+        (ArtifactKind.pdf, "https://arxiv.org/pdf/2012.40014v2"),
         (ArtifactKind.pdf, "https://arxiv.org/pdf/2012.40013.pdf"),
         (ArtifactKind.pdf, "https://arxiv.org/abs/2012.40013v2"),
         (ArtifactKind.pdf, "https://www.arxiv.org/download/2012.40013v2"),

@@ -23,6 +23,7 @@ from doc_processing.arxiv import (
         ("arXiv:hep-th/9912999v3", "hep-th/9912999", 3),
         ("solv-int/9712999", "solv-int/9712999", None),
         ("https://arxiv.org/abs/2012.40013", "2012.40013", None),
+        ("https://arxiv.org/pdf/2012.40013", "2012.40013", None),
         ("http://www.arxiv.org/pdf/2012.40013v2.pdf", "2012.40013", 2),
         ("https://export.arxiv.org/src/math/0312999", "math/0312999", None),
         ("https://arxiv.org/e-print/hep-th/9912999v3/", "hep-th/9912999", 3),

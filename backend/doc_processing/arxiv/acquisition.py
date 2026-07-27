@@ -84,12 +84,12 @@ def validate_artifact_url(
             raise ArxivRedirectError("redirect_identity_mismatch")
         identity_text = identities[0]
     elif kind is ArtifactKind.pdf:
-        if (
-            parsed.query
-            or not parsed.path.startswith("/pdf/")
-            or not parsed.path.endswith(".pdf")
-        ):
+        if parsed.query or not parsed.path.startswith("/pdf/"):
             raise ArxivRedirectError("redirect_identity_mismatch")
+        # arXiv currently redirects the historical ``/pdf/{id}.pdf`` form to
+        # its extensionless canonical ``/pdf/{id}`` URL. Both paths identify
+        # the same PDF; the canonical identity checks below still require the
+        # exact requested paper and version.
         identity_text = parsed.path.removeprefix("/pdf/").removesuffix(".pdf")
     else:
         if parsed.query:

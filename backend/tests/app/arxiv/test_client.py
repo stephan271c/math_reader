@@ -260,6 +260,57 @@ async def test_acquire_pins_latest_and_requests_one_exact_sequence() -> None:
     ]
 
 
+async def test_acquire_follows_current_arxiv_pdf_and_source_redirects() -> None:
+    requested_urls: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requested_urls.append(str(request.url))
+        if request.url.host == "export.arxiv.org":
+            return httpx.Response(200, content=_atom(), request=request)
+        if request.url.path == "/pdf/2012.40013v2.pdf":
+            return httpx.Response(
+                301,
+                headers={"Location": "/pdf/2012.40013v2"},
+                request=request,
+            )
+        if request.url.path == "/pdf/2012.40013v2":
+            return httpx.Response(200, content=b"%PDF-1.7 exact", request=request)
+        if request.url.path == "/e-print/2012.40013v2":
+            return httpx.Response(
+                301,
+                headers={"Location": "/src/2012.40013v2"},
+                request=request,
+            )
+        if request.url.path == "/src/2012.40013v2":
+            return httpx.Response(
+                200,
+                content=b"\\documentclass{article}",
+                request=request,
+            )
+        raise AssertionError(f"unexpected URL {request.url}")
+
+    client, http_client = _client(handler)
+    try:
+        acquired = await client.acquire(
+            normalize_arxiv_reference("https://arxiv.org/pdf/2012.40013")
+        )
+    finally:
+        await http_client.aclose()
+
+    assert acquired.pdf_bytes == b"%PDF-1.7 exact"
+    assert acquired.source.status is ArxivSourceStatus.downloaded
+    assert acquired.source.payload == b"\\documentclass{article}"
+    assert requested_urls[0] == (
+        "https://export.arxiv.org/api/query?id_list=2012.40013"
+    )
+    assert set(requested_urls[1:]) == {
+        "https://arxiv.org/pdf/2012.40013v2.pdf",
+        "https://arxiv.org/e-print/2012.40013v2",
+        "https://arxiv.org/pdf/2012.40013v2",
+        "https://arxiv.org/src/2012.40013v2",
+    }
+
+
 async def test_acquire_reports_safe_terminal_stage_order() -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "export.arxiv.org":
