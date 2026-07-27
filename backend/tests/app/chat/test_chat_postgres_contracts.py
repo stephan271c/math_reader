@@ -261,10 +261,11 @@ async def test_postgres_thread_idempotency_race_converges_without_orphan(
                 idempotency_key=key,
                 title="One thread",
             )
+            created_thread_id = UUID(str(result.thread.id))
             owner_staged.set()
             await release_owner.wait()
             await session.commit()
-            return UUID(str(result.thread.id))
+            return created_thread_id
 
     async def contender() -> UUID:
         await owner_staged.wait()
@@ -294,8 +295,9 @@ async def test_postgres_thread_idempotency_race_converges_without_orphan(
                     idempotency_key=key,
                     title="One thread",
                 )
+                created_thread_id = UUID(str(result.thread.id))
                 await session.commit()
-                return UUID(str(result.thread.id))
+                return created_thread_id
         finally:
             event.remove(
                 connection.sync_connection,

@@ -86,16 +86,17 @@ def test_postgres_alembic_base_to_head_builds_types_and_concurrent_indexes(
                     )
                 )
             )
-            valid_indexes = dict(
-                connection.execute(
+            valid_indexes = {
+                index_name: is_valid
+                for index_name, is_valid in connection.execute(
                     text(
                         "SELECT c.relname, i.indisvalid AND i.indisready "
                         "FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
                         "JOIN pg_namespace n ON n.oid = c.relnamespace "
                         "WHERE n.nspname = current_schema()"
                     )
-                )
-            )
+                ).tuples()
+            }
 
         assert revision == "0050_remove_context_sidecars"
         assert artifact_columns["ocr_blocks_json"] == "JSONB"
