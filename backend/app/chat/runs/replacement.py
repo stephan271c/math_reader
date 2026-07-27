@@ -7,6 +7,7 @@ from typing import TypeAlias
 from uuid import UUID
 
 from app.chat.context.generated_types import PersistableGeneratedContextMessageDraft
+from app.chat.context.turn_context_snapshot import TurnContextSnapshotV1
 from app.chat.runs.message_metadata import ResolvedEditSelections
 from app.chat.repository import ChatRepository
 from app.documents.chat_anchors.service import DocumentChatAnchorService
@@ -20,6 +21,7 @@ class ChatMessageUpdatePlan:
 
     content: str
     resolved_selections: ResolvedEditSelections
+    turn_context: TurnContextSnapshotV1
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +111,7 @@ async def apply_replacement_plan(
             message,
             content=replacement_plan.human_message_update.content,
             selections=resolved_selections.selections,
+            turn_context=replacement_plan.human_message_update.turn_context,
             turn_id=replacement_plan.turn_id,
         )
         if resolved_selections.selection_was_explicit:

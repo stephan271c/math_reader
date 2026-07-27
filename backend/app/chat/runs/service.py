@@ -292,6 +292,7 @@ class ChatRunService:
             content=payload.message,
             message_id=human_message_id,
             metadata_json=_message_metadata_from_selections(selections),
+            turn_context=resolved_context.turn_context,
             turn_id=turn_id,
         )
         await DocumentChatAnchorService(
@@ -495,6 +496,7 @@ class ChatRunService:
                 human_message_update=ChatMessageUpdatePlan(
                     content=payload.message,
                     resolved_selections=resolved_selections,
+                    turn_context=replay.resolved_context.turn_context,
                 ),
                 generated_context_drafts=replay.resolved_context.generated_context_drafts,
             ),

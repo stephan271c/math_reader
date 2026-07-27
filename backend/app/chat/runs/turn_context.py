@@ -24,6 +24,10 @@ from app.chat.context.project_documents import (
     project_documents_from_turn,
 )
 from app.chat.context.selection_types import ChatSelectionSnapshot
+from app.chat.context.turn_context_snapshot import (
+    TurnContextSnapshotV1,
+    snapshot_from_generated_context,
+)
 from app.chat.context.types import (
     ChatContextBaselineInvalidError,
     PdfChatContextBaseline,
@@ -70,6 +74,7 @@ class ResolvedTurnContext:
 
     generated_context_drafts: tuple[PersistableGeneratedContextMessageDraft, ...]
     chat_context: PreparedPdfChatContext
+    turn_context: TurnContextSnapshotV1
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +174,11 @@ async def resolve_new_turn_context(
             baseline=baseline,
             payload=payload,
         ),
+        turn_context=snapshot_from_generated_context(
+            selections=selections,
+            generated_context_drafts=generated_context_drafts,
+            prior_last_announced_reading_position=latest_reading_position,
+        ),
     )
 
 
@@ -237,6 +247,12 @@ async def resolve_replay_turn_context(
             mentioned_statements=mentioned_statements,
         )
     )
+    prior_reading_position = (
+        await repository.get_latest_reading_position_context_before_human(
+            thread_id=thread.id,
+            human_message_id=human_message_id,
+        )
+    )
     return ResolvedTurnContext(
         generated_context_drafts=generated_context_drafts,
         chat_context=chat_context(
@@ -244,6 +260,11 @@ async def resolve_replay_turn_context(
             current_pdf=resolved_current_pdf.context,
             baseline=baseline,
             payload=payload,
+        ),
+        turn_context=snapshot_from_generated_context(
+            selections=selections,
+            generated_context_drafts=generated_context_drafts,
+            prior_last_announced_reading_position=prior_reading_position,
         ),
     )
 

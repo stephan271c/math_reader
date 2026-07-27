@@ -13,6 +13,7 @@ from app.chat.context.selection_types import (
     ChatSelectionSnapshot,
     hydrate_chat_selection_snapshots,
 )
+from app.chat.context.turn_context_snapshot import snapshot_from_generated_context
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
@@ -136,6 +137,11 @@ def _edit_replacement_plan(
         human_message_update=ChatMessageUpdatePlan(
             content="edited prompt",
             resolved_selections=resolved_selections,
+            turn_context=snapshot_from_generated_context(
+                selections=resolved_selections.selections,
+                generated_context_drafts=(),
+                prior_last_announced_reading_position=None,
+            ),
         ),
     )
 
@@ -178,6 +184,11 @@ def test_prepared_replacement_plan_retains_one_immutable_selection_owner() -> No
         human_message_update=ChatMessageUpdatePlan(
             content="edited",
             resolved_selections=resolved_selections,
+            turn_context=snapshot_from_generated_context(
+                selections=expected_selections,
+                generated_context_drafts=(draft,),
+                prior_last_announced_reading_position=None,
+            ),
         ),
         generated_context_drafts=(draft,),
     )
@@ -383,6 +394,11 @@ def test_prepared_run_rejects_each_replacement_identity_mismatch(
             resolved_selections=ResolvedEditSelections(
                 selections=(),
                 selection_was_explicit=False,
+            ),
+            turn_context=snapshot_from_generated_context(
+                selections=(),
+                generated_context_drafts=(),
+                prior_last_announced_reading_position=None,
             ),
         ),
     )
@@ -751,6 +767,15 @@ async def test_edit_replacement_rolls_back_message_and_anchor_collection_togethe
             document_b_id,
             document_id,
         ]
+        staged_turn_context = await session.scalar(
+            select(ChatMessage.turn_context_json).where(
+                ChatMessage.id == human_message_id
+            )
+        )
+        assert staged_turn_context is not None
+        assert [
+            selection["text"] for selection in staged_turn_context["selections"]
+        ] == ["replacement zero", "replacement one"]
         await session.rollback()
 
     async with session_factory() as session:
@@ -761,6 +786,14 @@ async def test_edit_replacement_rolls_back_message_and_anchor_collection_togethe
         assert message.content == "original prompt"
         assert message.metadata_json == _selection_metadata(
             _selection(document_id, text="original selection")
+        )
+        assert (
+            await session.scalar(
+                select(ChatMessage.turn_context_json).where(
+                    ChatMessage.id == human_message_id
+                )
+            )
+            is None
         )
         assert anchor is not None
         assert anchor.source == DocumentChatAnchorSource.submitted_selection

@@ -1010,6 +1010,11 @@ async def test_prepare_new_run_preserves_full_cross_document_and_repeated_order(
 
     async with session_factory() as session:
         messages = await ChatRepository(session).list_messages(thread_id)
+        turn_context_json = await session.scalar(
+            select(ChatMessage.turn_context_json).where(
+                ChatMessage.id == prepared.human_message_id
+            )
+        )
         anchors = list(
             (
                 await session.scalars(
@@ -1033,6 +1038,9 @@ async def test_prepare_new_run_preserves_full_cross_document_and_repeated_order(
     assert human_messages[0].metadata_json is not None
     persisted_selections = human_messages[0].metadata_json["selections"]
     assert [item["text"] for item in persisted_selections] == expected_texts
+    assert turn_context_json is not None
+    assert turn_context_json["frozen_model_context"] == context_messages[0].content
+    assert [item["text"] for item in turn_context_json["selections"]] == expected_texts
     assert [item["document_title"] for item in persisted_selections] == [
         "Document B" if document_id == document_b_id else "Document A"
         for document_id in document_ids

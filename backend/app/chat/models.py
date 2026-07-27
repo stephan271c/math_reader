@@ -108,6 +108,13 @@ class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         NulStrippingJSON(),
         nullable=True,
     )
+    # Private human-owned replay state. Public history never serializes this
+    # field, and ordinary ORM reads do not load it until the snapshot cutover.
+    turn_context_json: Mapped[dict[str, Any] | None] = mapped_column(
+        NulStrippingJSON(),
+        nullable=True,
+        deferred=True,
+    )
     # turn_id groups the human prompt, generated context, and assistant answer
     # that belong to one replayable chat turn.
     turn_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)

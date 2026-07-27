@@ -22,7 +22,7 @@ from uuid import uuid4
 
 from sqlalchemy import delete, func, or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import selectinload, undefer
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.chat.models import (
@@ -57,6 +57,7 @@ from app.chat.context.selection_types import (
     ChatSelectionSnapshot,
     chat_selection_snapshots_to_metadata,
 )
+from app.chat.context.turn_context_snapshot import TurnContextSnapshotV1
 from app.chat.context.generated_records import (
     GeneratedContextInvariantError,
     required_generated_context_record_from_message,
@@ -325,7 +326,10 @@ class ChatRepository:
         """Clone persisted conversation state through one assistant message."""
 
         source_thread_id = source_thread.id
-        source_messages = await self.list_messages(source_thread_id)
+        source_messages = await self.list_messages(
+            source_thread_id,
+            include_turn_context=True,
+        )
         visible_prefix: list[ChatMessage] = []
         for message in source_messages:
             if message.role not in VISIBLE_CHAT_ROLES:
@@ -739,13 +743,19 @@ class ChatRepository:
         await self.session.delete(thread)
         await self.session.flush()
 
-    async def list_messages(self, thread_id: UUID) -> list[ChatMessage]:
+    async def list_messages(
+        self,
+        thread_id: UUID,
+        *,
+        include_turn_context: bool = False,
+    ) -> list[ChatMessage]:
         """Return persisted messages in display order, including generated context."""
 
+        statement = select(ChatMessage).where(ChatMessage.thread_id == thread_id)
+        if include_turn_context:
+            statement = statement.options(undefer(ChatMessage.turn_context_json))
         result = await self.session.scalars(
-            select(ChatMessage)
-            .where(ChatMessage.thread_id == thread_id)
-            .order_by(ChatMessage.created_at.asc())
+            statement.order_by(ChatMessage.created_at.asc())
         )
         return sort_persisted_chat_messages_with_generated_context(list(result.all()))
 
@@ -1044,6 +1054,52 @@ class ChatRepository:
             )
         return record.snapshot.current_pdf
 
+    async def get_latest_reading_position_context_before_human(
+        self,
+        *,
+        thread_id: UUID,
+        human_message_id: UUID,
+    ) -> CurrentPdfContext | None:
+        """Return the sparse reading carry strictly before one human turn."""
+
+        target_created_at = await self.session.scalar(
+            select(ChatMessage.created_at).where(
+                ChatMessage.thread_id == thread_id,
+                ChatMessage.id == human_message_id,
+                ChatMessage.role == ChatMessageRole.human,
+            )
+        )
+        if target_created_at is None:
+            raise ChatMessagesMissingError(
+                thread_id=thread_id,
+                missing_message_ids=(human_message_id,),
+            )
+        preceding_human_ids = select(ChatMessage.id).where(
+            ChatMessage.thread_id == thread_id,
+            ChatMessage.role == ChatMessageRole.human,
+            or_(
+                ChatMessage.created_at < target_created_at,
+                (ChatMessage.created_at == target_created_at)
+                & (ChatMessage.id < human_message_id),
+            ),
+        )
+        result = await self.session.scalars(
+            _generated_context_messages_select(thread_id)
+            .where(ChatMessage.context_event == "reading_position")
+            .where(ChatMessage.context_human_message_id.in_(preceding_human_ids))
+            .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+            .limit(1)
+        )
+        message = result.first()
+        if message is None:
+            return None
+        record = required_generated_context_record_from_message(message)
+        if not isinstance(record.snapshot, ReadingPositionContextSnapshot):
+            raise GeneratedContextInvariantError(
+                "Reading-position SQL query hydrated a different event snapshot."
+            )
+        return record.snapshot.current_pdf
+
     async def get_latest_reading_position_context(
         self,
         thread_id: UUID,
@@ -1072,8 +1128,11 @@ class ChatRepository:
         content: str,
         message_id: UUID | None = None,
         metadata_json: ChatMetadataJson | None = None,
+        turn_context: TurnContextSnapshotV1 | None = None,
         turn_id: UUID | None = None,
     ) -> ChatMessage:
+        if turn_context is not None and role != ChatMessageRole.human:
+            raise ValueError("Turn context snapshots belong only to human messages.")
         now = datetime.now(UTC)
         message = _new_chat_message(
             message_id=message_id or uuid4(),
@@ -1081,6 +1140,9 @@ class ChatRepository:
             role=role,
             content=content,
             metadata_json=metadata_json,
+            turn_context_json=(
+                None if turn_context is None else dict(turn_context.to_metadata())
+            ),
             turn_id=turn_id,
             created_at=now,
             updated_at=now,
@@ -1111,6 +1173,7 @@ class ChatRepository:
         *,
         content: str,
         selections: Sequence[ChatSelectionSnapshot],
+        turn_context: TurnContextSnapshotV1,
         turn_id: UUID,
     ) -> ChatMessage:
         """Serialize the admitted Edit selection tuple once at its SQL owner."""
@@ -1131,6 +1194,7 @@ class ChatRepository:
             )
         message.content = content
         message.metadata_json = metadata or None
+        message.turn_context_json = dict(turn_context.to_metadata())
         message.turn_id = turn_id
         message.is_generated_context = False
         message.context_event = None
@@ -1306,6 +1370,7 @@ def _forked_message(
             message,
             message_id_map=message_id_map,
         ),
+        turn_context_json=deepcopy(message.turn_context_json),
         turn_id=message.turn_id,
         is_generated_context=message.is_generated_context,
         context_event=message.context_event,
@@ -1423,6 +1488,7 @@ def _new_chat_message(
     content: str,
     message_id: UUID | None = None,
     metadata_json: ChatMetadataJson | None = None,
+    turn_context_json: dict[str, Any] | None = None,
     turn_id: UUID | None = None,
     created_at: datetime | None = None,
     updated_at: datetime | None = None,
@@ -1434,6 +1500,7 @@ def _new_chat_message(
         "role": role,
         "content": content,
         "metadata_json": _metadata_json_to_dict(metadata_json),
+        "turn_context_json": deepcopy(turn_context_json),
         "turn_id": turn_id,
         "created_at": created_at,
         "updated_at": updated_at,
