@@ -5,6 +5,7 @@ import { chatAnchorHandlers } from "./sidebar-workflow/chat-anchors";
 import { chatHandlers } from "./sidebar-workflow/chat";
 import { documentHandlers } from "./sidebar-workflow/documents";
 import { projectHandlers } from "./sidebar-workflow/projects";
+import { settingsHandlers } from "./sidebar-workflow/settings";
 import { statementHandlers } from "./sidebar-workflow/statements";
 import {
   createSidebarWorkflowState,
@@ -65,6 +66,7 @@ export async function setupSidebarWorkflowMocks(
       }),
       ...chatAnchorHandlers(state),
       ...statementHandlers(state),
+      ...settingsHandlers(),
     ],
     undefined,
     options.apiOrigin,

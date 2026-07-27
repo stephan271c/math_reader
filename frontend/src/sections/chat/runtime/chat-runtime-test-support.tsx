@@ -27,15 +27,10 @@ import type {
   ChatStreamRequest,
   ChatThreadCreate,
   DocumentChatAnchorRead,
-  PublicChatSelection,
 } from "@/lib/api-client/types.gen";
 import { createPendingSelection } from "@/lib/chat/scope";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
-import type {
-  ChatThread,
-  ChatThreadSummary,
-  PdfChatMessage,
-} from "@/lib/chat/types";
+import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
 import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
@@ -65,6 +60,39 @@ import {
   type MathReaderRunContext,
 } from "./chat-runtime-provider";
 import {
+  createControlledStream,
+  type ControlledStream,
+} from "./chat-runtime-controlled-stream-test-support";
+import {
+  apiUrl,
+  boundedWait,
+  defaultThreads,
+  historyMessage,
+  newSettings,
+  oldSettings,
+  projectA,
+  projectB,
+  runConfig,
+  threadC,
+  threadFixture,
+  threadSummaryFixture,
+} from "./chat-runtime-http-test-support";
+
+export {
+  apiUrl,
+  boundedWait,
+  historyMessage,
+  newSettings,
+  oldSettings,
+  projectA,
+  projectB,
+  runConfig,
+  threadA,
+  threadB,
+  threadC,
+  threadFixture,
+} from "./chat-runtime-http-test-support";
+import {
   createChatRuntimeTestController,
   type ChatRuntimeTestController,
 } from "./chat-runtime-test-controller";
@@ -92,205 +120,6 @@ type NuqsAdapterProps = Omit<
 
 const OptionalChildrenNuqsTestingAdapter =
   NuqsTestingAdapter as ComponentType<NuqsAdapterProps>;
-
-export const apiUrl = "http://api.test";
-const now = "2026-07-19T12:00:00.000Z";
-export const projectA = "project-a";
-export const projectB = "project-b";
-export const threadA = canonicalThreadId(
-  "11111111-1111-4111-8111-111111111111",
-);
-export const threadB = canonicalThreadId(
-  "22222222-2222-4222-8222-222222222222",
-);
-export const threadC = canonicalThreadId(
-  "33333333-3333-4333-8333-333333333333",
-);
-export const boundedWait = { interval: 10, timeout: 1_000 } as const;
-export const runConfig = {
-  custom: {
-    mathReader: {
-      selections: [],
-      settings: {},
-      workspaceState: {
-        activeDocumentId: null,
-        openDocumentIds: [],
-        pageByDocumentId: {},
-      },
-    },
-  },
-} satisfies { custom: { mathReader: MathReaderRunContext } };
-
-export const oldSettings = {
-  agentApiKey: "old-key",
-  agentBaseUrl: "https://old.example/v1",
-  agentModel: "old-model",
-  agentProvider: "openai",
-  agentReasoningEffort: "low",
-} as const;
-export const newSettings = {
-  agentApiKey: "new-key",
-  agentBaseUrl: "https://new.example/v1",
-  agentModel: "new-model",
-  agentProvider: "anthropic",
-  agentReasoningEffort: "high",
-} as const;
-const historicalSelection = {
-  document_id: "document-old",
-  document_title: "Historical selection",
-  pages: [
-    {
-      page_index: 2,
-      rects: [{ x0: 1, x1: 4, y0: 2, y1: 5 }],
-    },
-  ],
-  text: "Context from the original question",
-} satisfies PublicChatSelection;
-
-export function historyMessage(
-  threadId: string,
-  id: string,
-  role: ChatMessageRead["role"],
-  content: string,
-  selections = false,
-): ChatMessageRead {
-  return {
-    content,
-    created_at: now,
-    id,
-    metadata_json: selections
-      ? {
-          selections: [
-            { ...historicalSelection, pages: [...historicalSelection.pages] },
-          ],
-        }
-      : null,
-    role,
-    thread_id: threadId,
-    updated_at: now,
-  };
-}
-
-export function threadFixture(id: string, projectId: string): ChatThread {
-  return {
-    created_at: now,
-    id: canonicalThreadId(id),
-    preview: id,
-    project_id: projectId,
-    title: id,
-    updated_at: now,
-    workspaceState: {
-      activeDocumentId: null,
-      openDocumentIds: [],
-      pageByDocumentId: {},
-      schemaVersion: 1,
-    },
-  };
-}
-
-function threadSummaryFixture(thread: ChatThread): ChatThreadSummary {
-  return {
-    created_at: thread.created_at,
-    id: thread.id,
-    project_id: thread.project_id,
-    title: thread.title,
-    updated_at: thread.updated_at,
-  };
-}
-
-const threads = [
-  threadFixture(threadA, projectA),
-  threadFixture(threadB, projectA),
-  threadFixture(threadC, projectB),
-];
-
-type ControlledStream = Readonly<{
-  abort: () => void;
-  finish: () => void;
-  pushText: (text: string) => void;
-}>;
-
-function createControlledStream(
-  streamKey: string,
-  messageId: string,
-  signal: AbortSignal,
-  streams: Map<string, ControlledStream>,
-  activeStreams: Set<ControlledStream>,
-  onAbort: () => void,
-  onFinish: (text: string) => void,
-): Readonly<{ response: Response; stream: ControlledStream }> {
-  const encoder = new TextEncoder();
-  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
-  let settled = false;
-  let accumulatedText = "";
-  const enqueue = (chunk: unknown) => {
-    if (settled || !controller) return;
-    controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
-  };
-  const release = () => {
-    signal.removeEventListener("abort", abort);
-    activeStreams.delete(controlledStream);
-    if (streams.get(streamKey) === controlledStream) streams.delete(streamKey);
-  };
-  const abort = () => {
-    if (settled) return;
-    settled = true;
-    release();
-    onAbort();
-    controller?.error(
-      new DOMException("The operation was aborted.", "AbortError"),
-    );
-  };
-  const stream = new ReadableStream<Uint8Array>({
-    start(nextController) {
-      controller = nextController;
-      enqueue({
-        type: "start",
-        messageId,
-        messageMetadata: { backend_message_id: messageId },
-      });
-      enqueue({ type: "text-start", id: "text-1" });
-    },
-    cancel() {
-      if (settled) return;
-      settled = true;
-      release();
-      onAbort();
-    },
-  });
-  const controlledStream: ControlledStream = {
-    abort,
-    finish: () => {
-      if (settled) return;
-      enqueue({ type: "text-end", id: "text-1" });
-      enqueue({ type: "finish", finishReason: "stop" });
-      controller?.enqueue(encoder.encode("data: [DONE]\n\n"));
-      settled = true;
-      onFinish(accumulatedText);
-      release();
-      controller?.close();
-    },
-    pushText: (text) => {
-      accumulatedText += text;
-      enqueue({ type: "text-delta", id: "text-1", delta: text });
-    },
-  };
-  streams.set(streamKey, controlledStream);
-  activeStreams.add(controlledStream);
-  if (signal.aborted) abort();
-  else signal.addEventListener("abort", abort, { once: true });
-  return {
-    response: new Response(stream, {
-      headers: {
-        "content-type": "text/event-stream",
-        "x-resumable-stream-id": `stream-${messageId}`,
-        "x-vercel-ai-ui-message-stream": "v1",
-      },
-      status: 200,
-    }),
-    stream: controlledStream,
-  };
-}
 
 export function selectedMessageText(
   controller: ChatRuntimeTestController,
@@ -369,8 +198,14 @@ function SelectedProjectThreadQueryObserver() {
 
 function WorkspaceCaptureRegistration({
   onCapture,
+  scopeOverride,
 }: {
   onCapture: (projectId: string) => MathReaderRunContext["workspaceState"];
+  scopeOverride?: Readonly<{
+    apiUrl: string;
+    projectId: string;
+    threadId: string | null;
+  }>;
 }) {
   const captureWorkspaceRef = useWorkspaceCaptureRef();
   const {
@@ -381,13 +216,13 @@ function WorkspaceCaptureRegistration({
   const capture = useCallback(() => {
     return {
       payload: onCapture(projectId),
-      scope: {
+      scope: scopeOverride ?? {
         apiUrl: scopeApiUrl,
         projectId,
         threadId: threadId ?? null,
       },
     };
-  }, [onCapture, projectId, scopeApiUrl, threadId]);
+  }, [onCapture, projectId, scopeApiUrl, scopeOverride, threadId]);
 
   useLayoutEffect(() => {
     captureWorkspaceRef.current = capture;
@@ -491,16 +326,25 @@ function ProjectKeyedChatPanel({
   onCapture,
   onSelectionControls,
   pendingSelectionText,
+  workspaceCaptureScope,
 }: {
   onCapture: (projectId: string) => MathReaderRunContext["workspaceState"];
   onSelectionControls: (controls: SelectionFixtureControls | null) => void;
   pendingSelectionText?: string;
+  workspaceCaptureScope?: Readonly<{
+    apiUrl: string;
+    projectId: string;
+    threadId: string | null;
+  }>;
 }) {
   const { activeProjectId, apiUrl: scopeApiUrl } = useWorkspaceScope();
   return (
     <WorkspaceSelectionScope apiUrl={scopeApiUrl} projectId={activeProjectId}>
       <PdfViewerHighlightContext.Provider value={emptyPdfViewerHighlights}>
-        <WorkspaceCaptureRegistration onCapture={onCapture} />
+        <WorkspaceCaptureRegistration
+          onCapture={onCapture}
+          scopeOverride={workspaceCaptureScope}
+        />
         <ChatPanelSelectionFixture
           onControls={onSelectionControls}
           pendingSelectionText={pendingSelectionText}
@@ -641,13 +485,18 @@ export function renderRuntimeHarness(
       captureNumber: number,
       projectId: string,
     ) => MathReaderRunContext["workspaceState"];
+    workspaceCaptureScope?: Readonly<{
+      apiUrl: string;
+      projectId: string;
+      threadId: string | null;
+    }>;
   }>,
 ): RuntimeHarness {
   const streams = new Map<string, ControlledStream>();
   const activeStreams = new Set<ControlledStream>();
   const aborted = new Set<string>();
   const deletedThreads = new Set<string>();
-  const availableThreads = options.projectThreads ?? threads;
+  const availableThreads = options.projectThreads ?? defaultThreads;
   const ensuredThreads: ChatThread[] = [];
   const events: string[] = [];
   const forkRequests: string[] = [];
@@ -1247,6 +1096,7 @@ export function renderRuntimeHarness(
                         onCapture: handleWorkspaceCapture,
                         onSelectionControls: handleSelectionControls,
                         pendingSelectionText: options.pendingSelectionText,
+                        workspaceCaptureScope: options.workspaceCaptureScope,
                       })
                     : null,
                   options.renderMessages

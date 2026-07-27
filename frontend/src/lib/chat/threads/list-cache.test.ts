@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  CancelledError,
   dehydrate,
   hydrate,
   QueryClient,
@@ -369,6 +370,56 @@ test("project thread directory publishes a page loaded by the shared cache exact
   assert.equal(bridgeFetches, 0);
 });
 
+test("project thread directory retries a failed continuation with the same cursor", async () => {
+  const pagination = {
+    appendLimit: 2,
+    appendVisibleCount: 1,
+    initialLimit: 2,
+    initialVisibleCount: 1,
+  };
+  const first = threadFixture("thread-1");
+  const second = threadFixture("thread-2");
+  const pages: ChatThreadSummary[][] = [[first, second]];
+  let continuationAttempts = 0;
+  const directory = new ProjectThreadDirectory({
+    ensure: async () => undefined,
+    loadMore: async () => {
+      continuationAttempts += 1;
+      if (continuationAttempts === 1) {
+        throw new Error("Continuation temporarily failed.");
+      }
+      pages.push([second]);
+    },
+    readPage: (pageIndex) => {
+      const page = pages[pageIndex];
+      return page
+        ? {
+            hasMore: pageIndex + 1 < pages.length || pageIndex === 0,
+            pageIndex,
+            threads: page,
+            visibleCount:
+              pageIndex === 0
+                ? pagination.initialVisibleCount
+                : pagination.appendVisibleCount,
+          }
+        : undefined;
+    },
+  });
+
+  const initial = await directory.list();
+  assert.deepEqual(initial.threads, [first]);
+  assert.ok(initial.nextCursor);
+  await assert.rejects(
+    directory.list(initial.nextCursor),
+    /Continuation temporarily failed/,
+  );
+
+  const retried = await directory.list(initial.nextCursor);
+  assert.deepEqual(retried.threads, [second]);
+  assert.equal(retried.nextCursor, undefined);
+  assert.equal(continuationAttempts, 2);
+});
+
 test("query-backed directory reuses hydrated data and requests only bounded continuation pages", async (t) => {
   const profile = {
     key: "bounded-directory-test",
@@ -487,6 +538,36 @@ test("query-backed directory advances offsets from page parameters across duplic
     { limit: 3, offset: 2 },
     { limit: 3, offset: 4 },
   ]);
+});
+
+test("query-backed directory retries one Strict Mode cancellation at its cache boundary", async (t) => {
+  const profile = {
+    key: "cancelled-initial-load-test",
+    pagination: {
+      appendLimit: 2,
+      appendVisibleCount: 1,
+      initialLimit: 2,
+      initialVisibleCount: 1,
+    },
+  };
+  const first = threadFixture("strict-retry");
+  const queryClient = new QueryClient();
+  const originalFetch = globalThis.fetch;
+  let requests = 0;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async () => {
+    requests += 1;
+    if (requests === 1) throw new CancelledError();
+    return Response.json([first]);
+  };
+
+  const directory = projectThreadDirectoryForQuery(queryClient, scope, profile);
+  assert.deepEqual(await directory.list(), {
+    threads: [first],
+  });
+  assert.equal(requests, 2);
 });
 
 test("project thread directory keeps moved duplicates and replacement sentinels in canonical order", async () => {

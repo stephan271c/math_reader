@@ -4,6 +4,16 @@ import { LockModeType } from "@embedpdf/plugin-annotation";
 const LINK_NAVIGATION_CATEGORY = "link-navigation";
 
 export const embedPdfViewerConfig: PDFViewerConfig = {
+  wasmUrl: "/embedpdf/pdfium.wasm",
+  fontFallback: null,
+  fonts: {
+    ui: null,
+    signature: null,
+  },
+  stamp: {
+    manifests: [],
+    defaultLibrary: false,
+  },
   tabBar: "multiple",
   disabledCategories: ["annotation-link"],
   theme: {
@@ -48,3 +58,13 @@ export const embedPdfViewerConfig: PDFViewerConfig = {
     defaultFileName: "annotated-document.pdf",
   },
 };
+
+export function embedPdfViewerConfigForOrigin(
+  origin: string | undefined,
+): PDFViewerConfig {
+  if (!origin || !embedPdfViewerConfig.wasmUrl) return embedPdfViewerConfig;
+  return {
+    ...embedPdfViewerConfig,
+    wasmUrl: new URL(embedPdfViewerConfig.wasmUrl, origin).href,
+  };
+}

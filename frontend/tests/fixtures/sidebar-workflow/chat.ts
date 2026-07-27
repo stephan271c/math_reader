@@ -9,6 +9,7 @@ import {
   corsHeaders,
   errorResponse,
   fulfillJson,
+  fulfillNoContent,
   type MockApiHandler,
 } from "../api-core";
 import { apiRoutes, matchApiRoute } from "../api-routes";
@@ -132,12 +133,35 @@ export function chatHandlers(
 
   return [
     async (context) => {
+      const stopMatch = matchApiRoute(
+        context,
+        apiRoutes.stopActiveChatResponseStream,
+      );
+      if (stopMatch) {
+        if (!findThread(state, stopMatch.threadId)) {
+          await fulfillJson(
+            context.route,
+            errorResponse("thread_not_found", "Thread not found."),
+            404,
+          );
+          return true;
+        }
+        state.log.stopRequests.push(stopMatch.threadId);
+        state.runningThreadIds.delete(stopMatch.threadId);
+        state.stoppedThreadIds.add(stopMatch.threadId);
+        await fulfillNoContent(context.route);
+        return true;
+      }
+
       const messagesMatch = matchApiRoute(
         context,
         apiRoutes.listChatThreadMessages,
       );
       if (messagesMatch) {
-        if (!findThread(state, messagesMatch.threadId)) {
+        if (
+          !findThread(state, messagesMatch.threadId) &&
+          !state.messagesByThread[messagesMatch.threadId]
+        ) {
           await fulfillJson(
             context.route,
             errorResponse("thread_not_found", "Thread not found."),
@@ -258,11 +282,21 @@ export function chatHandlers(
         ) {
           failedConfiguredSubmit = true;
           state.messagesByThread[streamMatch.threadId] = canonicalBase;
-          await fulfillJson(
-            context.route,
-            errorResponse("generation_failed", "Generation failed."),
-            500,
-          );
+          await context.route.fulfill({
+            body: `${[
+              { type: "start", messageId: `failed-${body.message.id}` },
+              { type: "error", errorText: "Generation failed." },
+            ]
+              .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`)
+              .join("")}data: [DONE]\n\n`,
+            headers: {
+              ...corsHeaders,
+              "content-type": "text/event-stream",
+              "x-resumable-stream-id": `failed-stream-${body.message.id}`,
+              "x-vercel-ai-ui-message-stream": "v1",
+            },
+            status: 200,
+          });
           return true;
         }
       } else {

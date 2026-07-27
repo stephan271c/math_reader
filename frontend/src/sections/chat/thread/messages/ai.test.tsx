@@ -5,6 +5,8 @@ import test from "node:test";
 import type { ComponentProps } from "react";
 import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Chat } from "@ai-sdk/react";
+import { DefaultChatTransport } from "ai";
 
 import {
   chunkCitationTarget,
@@ -12,15 +14,7 @@ import {
   statementCitationTarget,
 } from "@/sections/chat/citations/test-fixtures";
 import type { CitationTarget } from "@/sections/chat/citations/targets";
-import {
-  buildAssistantCitationProjection,
-  buildStreamingAssistantCitationProjection,
-} from "@/sections/chat/citations/projection";
-import {
-  useAssistantCitations,
-  type AssistantCitationProjectors,
-} from "@/sections/chat/citations/use-assistant-citations";
-import type { AssistantChatMessage } from "@/lib/chat/types";
+import type { AssistantChatMessage, PdfChatMessage } from "@/lib/chat/types";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { ensureCssModuleHooks } from "@/test/module-hooks";
 import { AssistantMessageContent } from "./ai";
@@ -99,6 +93,51 @@ test("narrowed persisted tool parts remain renderable", async () => {
   assert.match(view.container.textContent ?? "", /fully_indexed/);
 });
 
+test("valid-JSON malformed source parts survive the wire parser and render safe text", async () => {
+  const stream = [
+    'data: {"type":"start","messageId":"assistant-malformed"}',
+    'data: {"type":"text-start","id":"text-malformed"}',
+    'data: {"type":"text-delta","id":"text-malformed","delta":"Safe answer"}',
+    'data: {"type":"text-end","id":"text-malformed"}',
+    'data: {"type":"data-rag-sources","id":"sources-malformed","data":{"toolCallId":7,"sources":[{"sourceId":false,"documentId":3}]}}',
+    'data: {"type":"finish","finishReason":"stop"}',
+    "data: [DONE]",
+    "",
+  ].join("\n\n");
+  const chat = new Chat<PdfChatMessage>({
+    id: "thread-malformed",
+    transport: new DefaultChatTransport<PdfChatMessage>({
+      api: "/unused",
+      fetch: async () =>
+        new Response(stream, {
+          headers: {
+            "content-type": "text/event-stream",
+            "x-vercel-ai-ui-message-stream": "v1",
+          },
+        }),
+    }),
+  });
+
+  await chat.sendMessage({
+    id: "human-malformed",
+    parts: [{ type: "text", text: "Question" }],
+    role: "user",
+  });
+  const parsedAssistant = chat.messages.at(-1);
+  assert.ok(parsedAssistant?.role === "assistant");
+  const view = renderAssistantMessages(
+    {
+      clearTransientHighlightOwner: () => true,
+      highlightBackendDocumentRegions: async () => true,
+      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+    },
+    [{ message: parsedAssistant }],
+  );
+
+  assert.ok(await view.findByText("Safe answer"));
+  assert.equal(view.queryByRole("button", { name: /source/i }), null);
+});
+
 test("running prefixes keep explicit sources live and defer full citation annotation until settlement", async () => {
   const chunkTarget = chunkCitationTarget({
     documentId: "doc-1",
@@ -172,74 +211,6 @@ test("running prefixes keep explicit sources live and defer full citation annota
       /\[source:chunk_001\]/,
     );
   });
-});
-
-test("active streamed prefixes do not rebuild an older settled projection", () => {
-  const olderMessage: AssistantChatMessage = {
-    id: "assistant-settled",
-    parts: [{ type: "text", text: "Stable answer", state: "done" }],
-    role: "assistant",
-  };
-  const settledCalls: string[] = [];
-  const projectors: AssistantCitationProjectors = {
-    settled: (message, targets) => {
-      settledCalls.push(message.id);
-      return buildAssistantCitationProjection(message, targets);
-    },
-    streaming: buildStreamingAssistantCitationProjection,
-  };
-  const statementTargets = {};
-
-  function ProjectionHarness({
-    activeMessage,
-    activeIsRunning,
-  }: {
-    activeMessage: AssistantChatMessage;
-    activeIsRunning: boolean;
-  }) {
-    useAssistantCitations(olderMessage, statementTargets, false, projectors);
-    useAssistantCitations(
-      activeMessage,
-      statementTargets,
-      activeIsRunning,
-      projectors,
-    );
-    return null;
-  }
-
-  const activeMessage = (text: string): AssistantChatMessage => ({
-    id: "assistant-active",
-    parts: [{ type: "text", text, state: "streaming" }],
-    role: "assistant",
-  });
-  const view = render(
-    <ProjectionHarness
-      activeIsRunning
-      activeMessage={activeMessage("First")}
-    />,
-  );
-  assert.deepEqual(settledCalls, ["assistant-settled"]);
-
-  for (const prefix of ["First prefix", "First prefix and more"]) {
-    view.rerender(
-      <ProjectionHarness
-        activeIsRunning
-        activeMessage={activeMessage(prefix)}
-      />,
-    );
-  }
-  assert.deepEqual(settledCalls, ["assistant-settled"]);
-
-  view.rerender(
-    <ProjectionHarness
-      activeIsRunning={false}
-      activeMessage={{
-        ...activeMessage("First prefix and more"),
-        parts: [{ type: "text", text: "First prefix and more", state: "done" }],
-      }}
-    />,
-  );
-  assert.deepEqual(settledCalls, ["assistant-settled", "assistant-active"]);
 });
 
 test("older citation hydration cannot focus after a newer click", async () => {
@@ -374,4 +345,49 @@ test("citation intent is shared across distinct assistant messages", async () =>
   });
 
   assert.deepEqual(highlightCalls, ["document-b"]);
+});
+
+test("a citation hydration failure can be retried by clicking the same consumer", async () => {
+  const target = chunkCitationTarget({
+    documentId: "document-retry",
+    documentTitle: "Retry Document",
+    chunkId: "chunk-retry",
+    pageIndices: [2],
+    snippet: "Retry citation",
+  });
+  let hydrationAttempts = 0;
+  const highlightedDocuments: string[] = [];
+  const view = renderAssistantMessages(
+    {
+      clearTransientHighlightOwner: () => true,
+      highlightBackendDocumentRegions: async (documentId) => {
+        highlightedDocuments.push(documentId);
+        return true;
+      },
+      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+    },
+    [
+      {
+        hydrateCitationTarget: async (candidate) => {
+          hydrationAttempts += 1;
+          if (hydrationAttempts === 1) {
+            throw new Error("Citation detail is temporarily unavailable.");
+          }
+          return candidate;
+        },
+        message: messageWithRagSources("Use [source:chunk-retry].", [target]),
+      },
+    ],
+  );
+  const user = userEvent.setup();
+
+  await user.click(await view.findByTitle("Retry citation"));
+  await waitFor(() => assert.equal(hydrationAttempts, 1));
+  assert.deepEqual(highlightedDocuments, []);
+
+  await user.click(await view.findByTitle("Retry citation"));
+  await waitFor(() => assert.equal(hydrationAttempts, 2));
+  await waitFor(() =>
+    assert.deepEqual(highlightedDocuments, ["document-retry"]),
+  );
 });

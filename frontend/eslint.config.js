@@ -43,4 +43,26 @@ export default defineConfig([
       ],
     },
   },
+  {
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: [
+      "src/**/*.test.{ts,tsx}",
+      "src/lib/chat/threads/history-cache.ts",
+    ],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              importNames: ["SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY"],
+              message:
+                "Selected-history cache keys are owned by history-cache helpers.",
+              name: "@/lib/chat/threads/history-cache",
+            },
+          ],
+        },
+      ],
+    },
+  },
 ]);

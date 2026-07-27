@@ -1,4 +1,8 @@
-import { InfiniteQueryObserver, type QueryClient } from "@tanstack/react-query";
+import {
+  CancelledError,
+  InfiniteQueryObserver,
+  type QueryClient,
+} from "@tanstack/react-query";
 
 import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
@@ -146,7 +150,6 @@ export class ProjectThreadDirectory {
       if (after !== this.#nextCursor) {
         throw new Error("The project thread directory cursor is stale.");
       }
-      this.#nextCursor = undefined;
     }
 
     this.#rewindReplacedPages();
@@ -178,7 +181,12 @@ export function projectThreadDirectoryForQuery(
   );
   return new ProjectThreadDirectory({
     ensure: async () => {
-      await queryClient.ensureInfiniteQueryData(options);
+      try {
+        await queryClient.ensureInfiniteQueryData(options);
+      } catch (error) {
+        if (!(error instanceof CancelledError)) throw error;
+        await queryClient.ensureInfiniteQueryData(options);
+      }
     },
     loadMore: async () => {
       const observer = new InfiniteQueryObserver(queryClient, options);

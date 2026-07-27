@@ -66,8 +66,20 @@ export type ResumableChatSessionPorts = Readonly<{
 
 type ResumableChatSessionOptions = Readonly<{
   fetch?: typeof globalThis.fetch;
+  stopScheduler?: ChatStopScheduler;
   stopTimeoutMs?: number;
 }>;
+
+export type ChatStopScheduler = Readonly<{
+  schedule: (callback: () => void, delayMs: number) => () => void;
+}>;
+
+const browserStopScheduler: ChatStopScheduler = {
+  schedule(callback, delayMs) {
+    const timeout = globalThis.setTimeout(callback, delayMs);
+    return () => globalThis.clearTimeout(timeout);
+  },
+};
 
 type ActiveTerminalObservation = Readonly<{
   controller: AbortController;
@@ -94,6 +106,7 @@ export class ResumableChatSession {
 
   readonly #fetch: typeof globalThis.fetch;
   readonly #hydration = createCanonicalHydrationBarrier();
+  readonly #stopScheduler: ChatStopScheduler;
   readonly #stopTimeoutMs: number;
   #ports: ResumableChatSessionPorts;
   #scope: ResumableChatScope | null = null;
@@ -110,6 +123,7 @@ export class ResumableChatSession {
     this.#ports = ports;
     this.#fetch =
       options.fetch ?? ((input, init) => globalThis.fetch(input, init));
+    this.#stopScheduler = options.stopScheduler ?? browserStopScheduler;
     this.#stopTimeoutMs = options.stopTimeoutMs ?? 10_000;
     this.transport = new AssistantChatTransport<PdfChatMessage>({
       fetch: (input, init) => this.#transportFetch(input, init),
@@ -246,7 +260,7 @@ export class ResumableChatSession {
     let outcome: ChatStopOutcome = "unconfirmed";
     if (scope) {
       const timeoutController = new AbortController();
-      const timeout = globalThis.setTimeout(
+      const cancelTimeout = this.#stopScheduler.schedule(
         () => timeoutController.abort(),
         this.#stopTimeoutMs,
       );
@@ -267,7 +281,7 @@ export class ResumableChatSession {
       } catch (error) {
         logApiError("Failed to stop chat response", error);
       } finally {
-        globalThis.clearTimeout(timeout);
+        cancelTimeout();
       }
     }
 

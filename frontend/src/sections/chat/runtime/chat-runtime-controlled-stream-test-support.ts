@@ -1,0 +1,88 @@
+export type ControlledStream = Readonly<{
+  abort: () => void;
+  finish: () => void;
+  pushText: (text: string) => void;
+}>;
+
+export function createControlledStream(
+  streamKey: string,
+  messageId: string,
+  signal: AbortSignal,
+  streams: Map<string, ControlledStream>,
+  activeStreams: Set<ControlledStream>,
+  onAbort: () => void,
+  onFinish: (text: string) => void,
+): Readonly<{ response: Response; stream: ControlledStream }> {
+  const encoder = new TextEncoder();
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let settled = false;
+  let accumulatedText = "";
+  const textPartId = `text-${messageId}`;
+  const enqueue = (chunk: unknown) => {
+    if (settled || !controller) return;
+    controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
+  };
+  const release = () => {
+    signal.removeEventListener("abort", abort);
+    activeStreams.delete(controlledStream);
+    if (streams.get(streamKey) === controlledStream) streams.delete(streamKey);
+  };
+  const abort = () => {
+    if (settled) return;
+    settled = true;
+    release();
+    onAbort();
+    controller?.error(
+      new DOMException("The operation was aborted.", "AbortError"),
+    );
+  };
+  const stream = new ReadableStream<Uint8Array>({
+    start(nextController) {
+      controller = nextController;
+      enqueue({
+        type: "start",
+        messageId,
+        messageMetadata: { backend_message_id: messageId },
+      });
+      enqueue({ type: "text-start", id: textPartId });
+    },
+    cancel() {
+      if (settled) return;
+      settled = true;
+      release();
+      onAbort();
+    },
+  });
+  const controlledStream: ControlledStream = {
+    abort,
+    finish: () => {
+      if (settled) return;
+      enqueue({ type: "text-end", id: textPartId });
+      enqueue({ type: "finish", finishReason: "stop" });
+      controller?.enqueue(encoder.encode("data: [DONE]\n\n"));
+      settled = true;
+      onFinish(accumulatedText);
+      release();
+      controller?.close();
+    },
+    pushText: (text) => {
+      accumulatedText += text;
+      enqueue({ type: "text-delta", id: textPartId, delta: text });
+    },
+  };
+  streams.set(streamKey, controlledStream);
+  activeStreams.add(controlledStream);
+  if (signal.aborted) abort();
+  else signal.addEventListener("abort", abort, { once: true });
+  return {
+    response: new Response(stream, {
+      headers: {
+        "content-type": "text/event-stream",
+        "x-resumable-stream-id": `stream-${messageId}`,
+        "x-vercel-ai-ui-message-stream": "v1",
+      },
+      status: 200,
+    }),
+    stream: controlledStream,
+  };
+}

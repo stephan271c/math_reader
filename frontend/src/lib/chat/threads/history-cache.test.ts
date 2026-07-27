@@ -2,8 +2,6 @@ import "@/test/dom-test-setup";
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, sep } from "node:path";
 import { createElement, useEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
@@ -28,11 +26,6 @@ import {
 
 const apiUrl = "http://api.test";
 const now = "2026-06-27T12:00:00.000Z";
-
-const RAW_SELECTED_HISTORY_KEY_PATTERN =
-  /queryKeys\.projectThreadsInfinite\([\s\S]{0,400}(?:\bSELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY\b|["']selectedHistory["'])/g;
-
-const RAW_SELECTED_HISTORY_KEY_OWNER = "lib/chat/threads/history-cache.ts";
 
 function threadFixture(id: string, projectId: string): ChatThreadSummary {
   return {
@@ -138,27 +131,6 @@ async function renderSelectedHistoryFromCache(
   return snapshot;
 }
 
-function sourceFiles(root: string): string[] {
-  return readdirSync(root).flatMap((entry) => {
-    const path = join(root, entry);
-    const stat = statSync(path);
-    if (stat.isDirectory()) {
-      return sourceFiles(path);
-    }
-    if (!/\.(ts|tsx)$/.test(entry)) {
-      return [];
-    }
-    if (
-      entry.includes(".test.") ||
-      entry.endsWith("test-utils.ts") ||
-      entry.endsWith("test-utils.tsx")
-    ) {
-      return [];
-    }
-    return [path];
-  });
-}
-
 test("an initial workspace fixture is read by the selected-history query path", async () => {
   const queryClient = createTestQueryClient();
   const threads = [threadFixture("thread-selected", "project-1")];
@@ -232,25 +204,6 @@ test("selected-shaped data under another profile is ignored by the selected-hist
     ["thread-selected"],
   );
   assert.deepEqual(queryClient.getQueryData(otherProfileKey), otherProfileData);
-});
-
-test("selected history raw query-key construction stays behind the helper boundary", () => {
-  // This is a secondary leak detector. Behavior coverage above proves the
-  // helper-owned cache contract; this only catches production call sites that
-  // bypass the named selected-history helper with the raw profile key.
-  const srcRoot = join(process.cwd(), "src");
-  const violations = sourceFiles(srcRoot).flatMap((file) => {
-    const relativePath = relative(srcRoot, file).split(sep).join("/");
-    if (relativePath === RAW_SELECTED_HISTORY_KEY_OWNER) {
-      return [];
-    }
-
-    const source = readFileSync(file, "utf8");
-    const matches = source.match(RAW_SELECTED_HISTORY_KEY_PATTERN) ?? [];
-    return matches.map(() => relativePath);
-  });
-
-  assert.deepEqual(violations, []);
 });
 
 test("clean settlement appends only the bounded canonical tail", async () => {

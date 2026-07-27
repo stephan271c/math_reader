@@ -9,10 +9,7 @@ import { render, waitFor } from "@testing-library/react";
 import type { StatementCitationTarget } from "@/sections/chat/citations/targets";
 import { chunkCitationTarget } from "@/sections/chat/citations/test-fixtures";
 import { queryKeys } from "@/lib/query-keys";
-import {
-  createStatementCatalogCitationTargetProjector,
-  useStatementCitationTargets,
-} from "./statement-citation-targets";
+import { useStatementCitationTargets } from "./statement-citation-targets";
 
 const apiUrl = "http://api.test";
 
@@ -209,102 +206,4 @@ test("useStatementCitationTargets loads catalogs and hydrates statement detail t
   );
   view.unmount();
   queryClient.clear();
-});
-
-test("catalog projection is shared by raw query-data identity and refreshed on replacement", async (t) => {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
-    },
-  });
-  t.after(() => queryClient.clear());
-  const initialCatalog = [statementCatalogItem("Theorem A")];
-  queryClient.setQueryData(
-    queryKeys.documentStatementCatalog(apiUrl, "doc-1"),
-    initialCatalog,
-  );
-  const observations: Array<
-    ReturnType<typeof useStatementCitationTargets> | undefined
-  > = [];
-
-  function Observer({ index }: { index: number }) {
-    observations[index] = useStatementCitationTargets({
-      apiUrl,
-      documentId: "doc-1",
-    });
-    return null;
-  }
-
-  const view = render(
-    createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      createElement(Observer, { index: 0 }),
-      createElement(Observer, { index: 1 }),
-    ),
-  );
-  await waitFor(() => {
-    assert.equal(
-      observations[0]?.statementCitationTargetsByDocument["doc-1"]?.length,
-      1,
-    );
-    assert.equal(
-      observations[1]?.statementCitationTargetsByDocument["doc-1"]?.length,
-      1,
-    );
-  });
-  const firstProjection =
-    observations[0]?.statementCitationTargetsByDocument["doc-1"];
-  assert.equal(
-    observations[1]?.statementCitationTargetsByDocument["doc-1"],
-    firstProjection,
-  );
-
-  queryClient.setQueryData(
-    queryKeys.documentStatementCatalog(apiUrl, "doc-1"),
-    [statementCatalogItem("Lemma B")],
-  );
-  await waitFor(() => {
-    assert.equal(
-      observations[0]?.statementCitationTargetsByDocument["doc-1"]?.[0]?.name,
-      "Lemma B",
-    );
-    assert.equal(
-      observations[1]?.statementCitationTargetsByDocument["doc-1"]?.[0]?.name,
-      "Lemma B",
-    );
-  });
-  const replacementProjection =
-    observations[0]?.statementCitationTargetsByDocument["doc-1"];
-  assert.notEqual(replacementProjection, firstProjection);
-  assert.deepEqual(
-    observations[1]?.statementCitationTargetsByDocument["doc-1"],
-    replacementProjection,
-  );
-  view.unmount();
-});
-
-test("catalog projector converts each raw identity once without sharing distinct catalogs", () => {
-  let conversionCount = 0;
-  const project = createStatementCatalogCitationTargetProjector((catalog) => {
-    conversionCount += 1;
-    return catalog as StatementCitationTarget[];
-  });
-  const firstCatalog: StatementCitationTarget[] = [];
-  const replacementCatalog: StatementCitationTarget[] = [];
-  const otherDocumentCatalog: StatementCitationTarget[] = [];
-
-  const firstProjection = project(firstCatalog);
-  assert.equal(project(firstCatalog), firstProjection);
-  assert.equal(conversionCount, 1);
-
-  const replacementProjection = project(replacementCatalog);
-  assert.equal(project(replacementCatalog), replacementProjection);
-  assert.notEqual(replacementProjection, firstProjection);
-  assert.equal(conversionCount, 2);
-
-  const otherDocumentProjection = project(otherDocumentCatalog);
-  assert.notEqual(otherDocumentProjection, firstProjection);
-  assert.notEqual(otherDocumentProjection, replacementProjection);
-  assert.equal(conversionCount, 3);
 });

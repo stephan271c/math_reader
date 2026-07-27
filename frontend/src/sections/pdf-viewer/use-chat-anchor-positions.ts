@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import type { DocumentChatAnchorRead } from "@/lib/api/backend";
 import {
@@ -54,7 +54,6 @@ export function useChatAnchorPositions({
   getViewerLayoutMutationTarget,
   subscribeToPdfViewportChanges,
 }: UseChatAnchorPositionsOptions) {
-  const missingViewportWarnedRef = useRef(false);
   const [scopedPositions, setScopedPositions] =
     useState<ScopedChatAnchorPositions>(() => ({
       documentId: activeBackendDocumentId,
@@ -103,19 +102,9 @@ export function useChatAnchorPositions({
 
       if (!layoutElements) {
         publishPositions(EMPTY_CHAT_ANCHOR_POSITIONS);
-        if (
-          process.env.NODE_ENV !== "production" &&
-          !missingViewportWarnedRef.current
-        ) {
-          missingViewportWarnedRef.current = true;
-          console.warn(
-            "PDF chat anchors are hidden because the PDF viewer viewport or scroller element is unavailable.",
-          );
-        }
         return;
       }
 
-      missingViewportWarnedRef.current = false;
       const { viewportElement, scrollerElement } = layoutElements;
       const overlayRect = overlayElement.getBoundingClientRect();
       const viewportRect = viewportElement.getBoundingClientRect();

@@ -815,7 +815,7 @@ test("project mutations deduplicate identical same-tick create commands", async 
   }
 });
 
-test("project mutations admit same-tick renames with different names for one target", async () => {
+test("project rename is latest-wins when an older response arrives last", async () => {
   const apiUrl = "http://api.test";
   const firstRename = createDeferred<ProjectRead>();
   const secondRename = createDeferred<ProjectRead>();
@@ -823,6 +823,10 @@ test("project mutations admit same-tick renames with different names for one tar
     activeProjectId: "project-1",
     apiUrl,
   });
+  const projectsKey = queryKeys.projects(apiUrl);
+  harness.queryClient.setQueryData(projectsKey, [
+    projectFixture("project-1", "Original Name"),
+  ]);
   const submittedNames: string[] = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
@@ -857,13 +861,22 @@ test("project mutations admit same-tick renames with different names for one tar
     const firstProject = projectFixture("project-1", "First Name");
     const secondProject = projectFixture("project-1", "Second Name");
     await act(async () => {
-      firstRename.resolve(firstProject);
       secondRename.resolve(secondProject);
-      assert.ok(firstRequest);
       assert.ok(secondRequest);
-      assert.deepEqual(await firstRequest, firstProject);
       assert.deepEqual(await secondRequest, secondProject);
     });
+    assert.deepEqual(harness.queryClient.getQueryData(projectsKey), [
+      secondProject,
+    ]);
+
+    await act(async () => {
+      firstRename.resolve(firstProject);
+      assert.ok(firstRequest);
+      assert.deepEqual(await firstRequest, firstProject);
+    });
+    assert.deepEqual(harness.queryClient.getQueryData(projectsKey), [
+      secondProject,
+    ]);
   } finally {
     globalThis.fetch = originalFetch;
     harness.unmount();

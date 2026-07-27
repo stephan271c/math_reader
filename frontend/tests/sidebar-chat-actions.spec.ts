@@ -1,0 +1,247 @@
+import { expect, test } from "./fixtures/test";
+
+import { seedExtractionSettings } from "./fixtures/browser-support";
+
+import {
+  DOC_INDEXED_ID,
+  PROJECT_ALPHA_ID,
+  PROJECT_BETA_ID,
+  setupSidebarWorkflowMocks,
+  THREAD_FIRST_ID,
+} from "./fixtures/sidebar-workflow";
+
+test("chat composition workflows preserve commands, edit, regeneration, toggles, and citation clicks", async ({
+  page,
+}) => {
+  let releaseSlowResponse!: () => void;
+  const slowResponseGate = new Promise<void>((resolve) => {
+    releaseSlowResponse = resolve;
+  });
+  const log = await setupSidebarWorkflowMocks(page, {
+    includeThreadRead: true,
+    delayedSubmit: { text: "Slow question", until: slowResponseGate },
+  });
+
+  await page.goto(
+    `/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}`,
+  );
+
+  await expect(page.getByText("What does Lemma 1 say?")).toBeVisible();
+  await expect(page.getByText("Existing answer cites")).toBeVisible();
+
+  await page.getByLabel("Hide Steps").click();
+  await expect(page).toHaveURL(/hideToolCalls=true/);
+  await page.getByLabel("Show Reasoning").click();
+  await expect(page).toHaveURL(/showReasoning=true/);
+
+  await page
+    .getByRole("button", { name: "Alpha Project", exact: true })
+    .click();
+  await page.getByText("First thread").click();
+  await page.getByRole("button", { name: "Documents" }).click();
+  const openSelectionDocumentCard = page
+    .getByText("Indexed Paper", { exact: true })
+    .locator("xpath=ancestor::div[contains(@class, 'rounded-2xl')][1]");
+  await openSelectionDocumentCard.getByRole("button", { name: "Open" }).click();
+  await expect(
+    openSelectionDocumentCard.getByRole("button", { name: "Active" }),
+  ).toBeVisible({ timeout: 15000 });
+
+  const statementCitationButton = page
+    .getByRole("button", { name: "Indexed Paper: Lemma 1" })
+    .last();
+  await statementCitationButton.click();
+  await expect(statementCitationButton).toHaveClass(/bg-amber-500/);
+  await page.waitForFunction(
+    (documentId) =>
+      window.__mathReaderLastHighlight?.documentId === documentId &&
+      window.__mathReaderLastHighlight.refCount > 0,
+    DOC_INDEXED_ID,
+  );
+
+  await page.getByText("What does Lemma 1 say?").hover();
+  await page.getByRole("button", { name: "Edit" }).click();
+  const unchangedEditForm = page
+    .getByRole("button", { name: "Submit edit" })
+    .locator("xpath=ancestor::form");
+  await unchangedEditForm.getByRole("button", { name: "Submit edit" }).click();
+  await expect(unchangedEditForm).toHaveCount(0);
+  expect(log.editBodies).toHaveLength(0);
+
+  await page.getByText("What does Lemma 1 say?").hover();
+  await page.getByRole("button", { name: "Edit" }).click();
+  const editForm = page
+    .getByRole("button", { name: "Submit edit" })
+    .locator("xpath=ancestor::form");
+  await editForm.getByRole("textbox").fill("Edited browser question");
+  await page.getByRole("button", { name: "Submit edit" }).click();
+  await expect(page.getByText("Edited browser question")).toBeVisible();
+  await expect.poll(() => log.editBodies.length).toBe(1);
+  expect(log.editBodies[0]).not.toHaveProperty("selections");
+
+  await page.getByText("Edited answer").hover();
+  await page.getByRole("button", { name: "Regenerate response" }).click();
+  await expect(page.getByText("Regenerated answer")).toBeVisible();
+  await expect.poll(() => log.regenerateBodies.length).toBe(1);
+  expect(log.regenerateBodies[0]).toMatchObject({
+    messageId: expect.any(String),
+  });
+
+  await page
+    .getByPlaceholder("Ask about the open PDFs...")
+    .fill("Browser question");
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByText("Browser question", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Streamed answer for Browser question"),
+  ).toBeVisible();
+  await expect.poll(() => log.startBodies.length).toBe(1);
+
+  await page
+    .getByPlaceholder("Ask about the open PDFs...")
+    .fill("Slow question");
+  await page.keyboard.press("Enter");
+  try {
+    await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
+    await page.getByText("Browser question", { exact: true }).hover();
+    for (const edit of await page.getByRole("button", { name: "Edit" }).all()) {
+      await expect(edit).toBeDisabled();
+    }
+    await expect(
+      page.getByRole("button", { name: "Regenerate response" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Retry response" }),
+    ).toHaveCount(0);
+    await page.getByRole("button", { name: "Stop" }).click();
+  } finally {
+    releaseSlowResponse();
+  }
+  await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+});
+
+test("a failed first response hydrates its canonical human tail and Retry regenerates it", async ({
+  page,
+}) => {
+  const failedQuestion = "Retry this unanswered question";
+  const log = await setupSidebarWorkflowMocks(page, {
+    failFirstSubmitText: failedQuestion,
+  });
+  await seedExtractionSettings(page);
+
+  await page.goto(`/?projectId=${PROJECT_ALPHA_ID}`);
+  const composer = page.getByPlaceholder("Ask about the open PDFs...");
+  await composer.fill(failedQuestion);
+  await page.getByRole("button", { name: "Send" }).click();
+
+  await expect.poll(() => log.startBodies.length).toBe(1);
+  const createdThreadId = log.threadCreateBodies[0]!.threadId;
+  await expect(page).toHaveURL(new RegExp(`threadId=${createdThreadId}`));
+  const humanTail = page
+    .locator("aside")
+    .last()
+    .getByText(failedQuestion, { exact: true });
+  await expect(humanTail).toBeVisible();
+  await expect(
+    page.getByText(`Streamed answer for ${failedQuestion}`),
+  ).toHaveCount(0);
+
+  await expect(
+    page.getByText("Generation failed.", { exact: true }),
+  ).toBeVisible();
+  await page.getByLabel("Back to projects").click();
+  await page.getByTitle("Settings").click();
+  await page.locator("#agentModel").fill("model-selected-before-retry");
+  await page.keyboard.press("Escape");
+  await page
+    .getByRole("button", { name: "Alpha Project", exact: true })
+    .click();
+  await page
+    .locator("aside")
+    .first()
+    .getByText(failedQuestion, { exact: true })
+    .click();
+  await expect(page).toHaveURL(new RegExp(`threadId=${createdThreadId}`));
+  await page.getByRole("button", { name: /^Retry(?: response)?$/ }).click();
+
+  await expect.poll(() => log.regenerateBodies.length).toBe(1);
+  const failedMessageId = (log.startBodies[0] as { message: { id: string } })
+    .message.id;
+  expect(log.regenerateBodies[0]).toMatchObject({
+    agentModel: "model-selected-before-retry",
+    id: createdThreadId,
+    trigger: "regenerate-message",
+    messageId: failedMessageId,
+  });
+  await expect(
+    page.getByText("Regenerated answer", { exact: true }),
+  ).toBeVisible();
+});
+
+test("only the canonical latest assistant exposes Reload in a multi-turn transcript", async ({
+  page,
+}) => {
+  const log = await setupSidebarWorkflowMocks(page);
+  await page.goto(
+    `/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}`,
+  );
+  const composer = page.getByPlaceholder("Ask about the open PDFs...");
+  await expect(page.getByText("What does Lemma 1 say?")).toBeVisible();
+
+  await composer.fill("First later turn");
+  await composer.press("Enter");
+  await expect(
+    page.getByText("Streamed answer for First later turn"),
+  ).toBeVisible();
+  await composer.fill("Second later turn");
+  await composer.press("Enter");
+  const latestAnswer = page.getByText("Streamed answer for Second later turn");
+  await expect(latestAnswer).toBeVisible();
+
+  await expect(
+    page.getByRole("button", { name: "Regenerate response" }),
+  ).toHaveCount(1);
+  await latestAnswer.hover();
+  await page.getByRole("button", { name: "Regenerate response" }).click();
+
+  await expect.poll(() => log.regenerateBodies.length).toBe(1);
+  expect(log.regenerateBodies[0]).toMatchObject({
+    id: THREAD_FIRST_ID,
+    trigger: "regenerate-message",
+    messageId: expect.any(String),
+  });
+  await expect(
+    page.getByText("Regenerated answer", { exact: true }),
+  ).toBeVisible();
+});
+
+test("a lost create response retries the same idempotency operation", async ({
+  page,
+}) => {
+  const log = await setupSidebarWorkflowMocks(page, {
+    loseFirstCreateResponse: true,
+  });
+  await page.goto(`/?projectId=${PROJECT_BETA_ID}`);
+  const composer = page.getByPlaceholder("Ask about the open PDFs...");
+
+  await composer.fill("Initialize once");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect.poll(() => log.threadCreateBodies.length).toBe(1);
+  await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+
+  await composer.fill("Retry initialization");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect.poll(() => log.threadCreateBodies.length).toBe(2);
+
+  const createdIds = log.threadCreateBodies.map(({ threadId }) => threadId);
+  const creationKeys = log.threadCreateBodies.map(
+    ({ idempotencyKey }) => idempotencyKey,
+  );
+  expect(new Set(createdIds).size).toBe(1);
+  expect(createdIds[1]).toBe(createdIds[0]);
+  expect(new Set(creationKeys).size).toBe(1);
+  await expect(page).toHaveURL(new RegExp(`threadId=${createdIds[0]}`));
+  await expect.poll(() => log.startBodies.length).toBe(1);
+});

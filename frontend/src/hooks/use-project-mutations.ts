@@ -123,6 +123,7 @@ export function useProjectMutations({
 }: UseProjectMutationsOptions): ProjectMutations {
   const queryClient = useQueryClient();
   const admittedRequestsRef = useRef(new Map<string, Promise<unknown>>());
+  const renameRevisionRef = useRef(new Map<string, number>());
 
   const { mutateAsync: mutateCreateProject } = useMutation<
     ProjectRead,
@@ -191,22 +192,6 @@ export function useProjectMutations({
     mutationKey: projectMutationKeys.rename,
     mutationFn: (variables) =>
       updateProjectName(variables.apiUrl, variables.projectId, variables.name),
-    onSuccess: (project, variables) => {
-      const projectsKey = queryKeys.projects(variables.apiUrl);
-      const currentProjects =
-        queryClient.getQueryData<ProjectRead[]>(projectsKey);
-      if (currentProjects === undefined) {
-        void queryClient.invalidateQueries({
-          exact: true,
-          queryKey: projectsKey,
-        });
-      } else {
-        queryClient.setQueryData<ProjectRead[]>(
-          projectsKey,
-          replaceProjectInList(currentProjects, project),
-        );
-      }
-    },
   });
 
   const { mutateAsync: mutateDeleteProject } = useMutation<
@@ -314,12 +299,32 @@ export function useProjectMutations({
         name: normalizeProjectName(name),
         projectId,
       };
-      return await admitRequest(
+      const ownerKey = `${variables.apiUrl}\u0000${variables.projectId}`;
+      const revision = (renameRevisionRef.current.get(ownerKey) ?? 0) + 1;
+      renameRevisionRef.current.set(ownerKey, revision);
+      const project = await admitRequest(
         `rename\u0000${variables.apiUrl}\u0000${variables.projectId}\u0000${variables.name}`,
         () => mutateRenameProject(variables),
       );
+      if (renameRevisionRef.current.get(ownerKey) === revision) {
+        const projectsKey = queryKeys.projects(variables.apiUrl);
+        const currentProjects =
+          queryClient.getQueryData<ProjectRead[]>(projectsKey);
+        if (currentProjects === undefined) {
+          void queryClient.invalidateQueries({
+            exact: true,
+            queryKey: projectsKey,
+          });
+        } else {
+          queryClient.setQueryData<ProjectRead[]>(
+            projectsKey,
+            replaceProjectInList(currentProjects, project),
+          );
+        }
+      }
+      return project;
     },
-    [admitRequest, apiUrl, mutateRenameProject],
+    [admitRequest, apiUrl, mutateRenameProject, queryClient],
   );
 
   const deleteProject = useCallback(

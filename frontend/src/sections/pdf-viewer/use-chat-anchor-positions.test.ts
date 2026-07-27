@@ -224,47 +224,32 @@ async function waitForAnimationFrame() {
   });
 }
 
-test("hides anchors and warns once when viewer layout elements are missing", async () => {
+test("hides anchors quietly while viewer layout elements are not ready", async () => {
   const layout = createLayoutFixture({ available: false });
   const positionPublications: PositionedChatAnchor[][] = [];
-  const warnMessages: unknown[][] = [];
-  const originalWarn = console.warn;
-  console.warn = (...message: unknown[]) => {
-    warnMessages.push(message);
-  };
+  const view = render(
+    createElement(HookHarness, {
+      onPositions: (positions) => {
+        positionPublications.push(positions);
+      },
+      options: createHookOptions({ layout }),
+    }),
+  );
+  installElementBox(view.getByTestId("overlay"), {
+    left: 0,
+    top: 0,
+    width: 300,
+    height: 200,
+  });
 
-  try {
-    const view = render(
-      createElement(HookHarness, {
-        onPositions: (positions) => {
-          positionPublications.push(positions);
-        },
-        options: createHookOptions({ layout }),
-      }),
-    );
-    installElementBox(view.getByTestId("overlay"), {
-      left: 0,
-      top: 0,
-      width: 300,
-      height: 200,
-    });
+  assert.equal(view.queryAllByTestId("position").length, 0);
+  act(() => {
+    window.dispatchEvent(new Event("resize"));
+  });
+  await waitForAnimationFrame();
 
-    await waitFor(() => {
-      assert.equal(warnMessages.length, 1);
-    });
-    assert.equal(view.queryAllByTestId("position").length, 0);
-
-    act(() => {
-      window.dispatchEvent(new Event("resize"));
-    });
-    await waitForAnimationFrame();
-
-    assert.equal(warnMessages.length, 1);
-    assert.equal(view.queryAllByTestId("position").length, 0);
-    assert.equal(positionPublications.length, 1);
-  } finally {
-    console.warn = originalWarn;
-  }
+  assert.equal(view.queryAllByTestId("position").length, 0);
+  assert.equal(positionPublications.length, 1);
 });
 
 test("hides positions when backend scope changes under the same viewer document", async () => {

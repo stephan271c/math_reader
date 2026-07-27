@@ -19,12 +19,14 @@ import {
 } from "@/sections/chat/messages/assistant-action-admission";
 import {
   applyAgentSettings,
+  apiUrl,
   assertRequestSettings,
   boundedWait,
   historyMessage,
   newSettings,
   oldSettings,
   projectA,
+  projectB,
   renderRuntimeHarness,
   threadA,
   threadC,
@@ -733,6 +735,42 @@ test(
     assert.ok(
       panel.getByRole("group", {
         name: "Selection: Whitespace selection",
+      }),
+    );
+  },
+);
+
+test(
+  "wrong-scope workspace capture is rejected before transport admission",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      pendingSelectionText: "Wrong-scope selection",
+      renderChatPanel: true,
+      workspaceCaptureScope: {
+        apiUrl,
+        projectId: projectB,
+        threadId: threadA,
+      },
+    });
+    await waitForRemoteThread(harness, threadA);
+    const panel = within(harness.container);
+    const input = await panel.findByPlaceholderText(
+      "Ask about the open PDFs...",
+    );
+    const user = userEvent.setup();
+    await user.type(input, "Reject mismatched workspace");
+    await user.click(panel.getByRole("button", { name: "Send" }));
+    await act(async () => Promise.resolve());
+
+    assert.equal(harness.workspaceCaptureCount(), 1);
+    assert.deepEqual(harness.streamBodies, []);
+    assert.deepEqual(harness.postThreadIds, []);
+    assert.ok(
+      panel.getByRole("group", {
+        name: "Selection: Wrong-scope selection",
       }),
     );
   },

@@ -1,4 +1,5 @@
 import {
+  corsHeaders,
   errorResponse,
   fulfillJson,
   fulfillNoContent,
@@ -141,7 +142,14 @@ export function threadHandlers(
         });
         if (loseFirstCreateResponse && !lostCreateResponse) {
           lostCreateResponse = true;
-          await route.abort("connectionreset");
+          await route.fulfill({
+            body: "{",
+            headers: {
+              ...corsHeaders,
+              "content-type": "application/json",
+            },
+            status: 200,
+          });
           return true;
         }
         await fulfillJson(route, thread);

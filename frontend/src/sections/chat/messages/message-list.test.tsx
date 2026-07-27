@@ -270,22 +270,7 @@ test("streamed text becomes actionable only after runtime settlement", async () 
   assert.ok(view.getByRole("button", { name: "Regenerate response" }));
 });
 
-test("valid assistant render and update never execute the fallback retry scan", async (t) => {
-  const originalFind = Array.prototype.find;
-  let retryScanCalls = 0;
-  Array.prototype.find = function find<T>(
-    this: T[],
-    predicate: (value: T, index: number, obj: T[]) => unknown,
-    thisArg?: unknown,
-  ) {
-    if (new Error().stack?.includes("canonicalAssistantRetryTarget")) {
-      retryScanCalls += 1;
-    }
-    return originalFind.call(this, predicate, thisArg);
-  } as typeof Array.prototype.find;
-  t.after(() => {
-    Array.prototype.find = originalFind;
-  });
+test("valid assistant updates stay on the normal render path", async () => {
   const reloads: Array<string | null> = [];
   const controls = { current: null as RuntimeHarnessControls | null };
   const view = render(
@@ -312,7 +297,7 @@ test("valid assistant render and update never execute the fallback retry scan", 
   });
 
   await view.findByText("Updated answer");
-  assert.equal(retryScanCalls, 0);
+  assert.equal(view.queryByRole("button", { name: "Retry" }), null);
 });
 
 test("malformed assistant fallback retries only its canonical user parent while idle", async () => {

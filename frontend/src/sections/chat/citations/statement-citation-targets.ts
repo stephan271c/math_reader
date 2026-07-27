@@ -20,30 +20,22 @@ interface UseStatementCitationTargetsOptions {
   documentId: string | null;
 }
 
-type ProjectStatementCatalog = (catalog: unknown) => StatementCitationTarget[];
-
 const emptyStatementCatalog: unknown[] = [];
+const statementCatalogProjections = new WeakMap<
+  object,
+  StatementCitationTarget[]
+>();
 
-export function createStatementCatalogCitationTargetProjector(
-  projectCatalog: ProjectStatementCatalog = citationTargetsFromStatementCatalog,
-): ProjectStatementCatalog {
-  const projections = new WeakMap<object, StatementCitationTarget[]>();
-
-  return (catalog) => {
-    if (typeof catalog !== "object" || catalog === null) {
-      return projectCatalog(catalog);
-    }
-
-    const existing = projections.get(catalog);
-    if (existing) return existing;
-
-    const projected = projectCatalog(catalog);
-    projections.set(catalog, projected);
-    return projected;
-  };
+function projectStatementCatalog(catalog: unknown): StatementCitationTarget[] {
+  if (typeof catalog !== "object" || catalog === null) {
+    return citationTargetsFromStatementCatalog(catalog);
+  }
+  const existing = statementCatalogProjections.get(catalog);
+  if (existing) return existing;
+  const projected = citationTargetsFromStatementCatalog(catalog);
+  statementCatalogProjections.set(catalog, projected);
+  return projected;
 }
-
-const projectStatementCatalog = createStatementCatalogCitationTargetProjector();
 
 export function useStatementCitationTargets(
   options: UseStatementCitationTargetsOptions,
