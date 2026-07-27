@@ -1,0 +1,511 @@
+from __future__ import annotations
+
+import hashlib
+from dataclasses import replace
+from pathlib import Path
+from threading import Event
+
+import pytest
+from sqlalchemy import select
+
+import app.ingestion.tex_source as tex_source_module
+from app.arxiv.models import ArxivDocumentSource
+from app.arxiv.repository import ArxivDocumentSourceRepository
+from app.core.config import Settings
+from app.ingestion.statements import StatementExtractionService
+from app.ingestion.tex_source import load_document_tex_result
+from app.observability.models import ObservabilityEvent
+from doc_processing.arxiv import ArxivSourceFetch, ArxivSourceMagicType
+from doc_processing.extraction.contracts import StatementPipelineConfig
+from doc_processing.extraction.parts import FlattenedStatement
+from doc_processing.extraction.statement_pipeline import StatementPipelineResult
+from doc_processing.reconciliation import reconcile_statements
+from doc_processing.tex_source import (
+    TRUSTED_ARXIV_LOCAL_PROFILE,
+    AuxCompilationResult,
+    TexExtractionResult,
+    extract_tex_directory,
+)
+from tests.app.ingestion.tex_source.scenarios import (
+    _reconciliation_summary,
+    _seed_arxiv_source,
+    _tex_result,
+)
+from tests.app.statement_pipeline_fakes import build_statement_pipeline_result
+from tests.ocr_fixtures import canonical_ocr_payload
+
+
+@pytest.mark.parametrize(
+    ("source", "pdf_only"),
+    [
+        (
+            ArxivSourceFetch.downloaded(
+                b"archive-bytes",
+                magic_type=ArxivSourceMagicType.tex,
+            ),
+            False,
+        ),
+        (ArxivSourceFetch.unavailable("source_http_404"), True),
+        (ArxivSourceFetch.transient("source_http_503"), True),
+    ],
+    ids=("downloaded", "unavailable", "transient_failure"),
+)
+async def test_persisted_source_outcomes_round_trip_through_repository(
+    session_factory,
+    app_factory,
+    source: ArxivSourceFetch,
+    pdf_only: bool,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="Statement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+    await _seed_arxiv_source(session_factory, document_id, source=source)
+
+    async with session_factory() as session:
+        persisted = await ArxivDocumentSourceRepository(session).get(document_id)
+
+    assert persisted is not None
+    assert persisted.source_fetch_status == source.status.value
+    assert persisted.source_fetch_diagnostic == source.diagnostic
+    if pdf_only:
+        assert persisted.source_archive is None
+        assert (
+            await load_document_tex_result(session_factory, document_id=document_id)
+            is None
+        )
+    else:
+        assert persisted.source_archive == source.payload
+        assert persisted.source_size == source.size_bytes
+        assert persisted.source_sha256 == source.sha256
+        assert source.magic_type is not None
+        assert persisted.source_magic_type == source.magic_type.value
+
+
+async def test_noncanonical_downloaded_source_urls_are_mechanically_hydrated(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="Statement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+    await _seed_arxiv_source(session_factory, document_id)
+    async with session_factory() as session:
+        source = await session.get(ArxivDocumentSource, document_id)
+        assert source is not None
+        source.source_url = "https://arxiv.org/e-print/2012.40012v2"
+        await session.commit()
+
+    expected = _tex_result()
+
+    monkeypatch.setattr(
+        "app.ingestion.tex_source._extract_source_archive",
+        lambda *args, **kwargs: expected,
+    )
+
+    assert (
+        await load_document_tex_result(session_factory, document_id=document_id)
+        == expected
+    )
+
+
+async def test_supported_persisted_source_hydration_uses_archive_without_rehashing(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="Statement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+    await _seed_arxiv_source(session_factory, document_id, payload=b"archive-bytes")
+    expected = _tex_result()
+    received: list[bytes] = []
+    aux_modes: list[bool] = []
+    aux_timeouts: list[float] = []
+
+    def fake_extract(
+        payload: bytes,
+        *,
+        aux_compilation_enabled: bool,
+        aux_timeout_seconds: float,
+        cancellation_event: Event | None,
+        **kwargs,
+    ) -> TexExtractionResult:
+        received.append(payload)
+        aux_modes.append(aux_compilation_enabled)
+        aux_timeouts.append(aux_timeout_seconds)
+        return expected
+
+    monkeypatch.setattr(
+        "app.ingestion.tex_source._extract_source_archive",
+        fake_extract,
+    )
+
+    def forbidden_hash(*args, **kwargs):
+        raise AssertionError("persisted source hydration rehashed canonical bytes")
+
+    hash_functions = (
+        hashlib.new,
+        hashlib.sha256,
+    )
+    for name, value in vars(tex_source_module).items():
+        if any(value is hash_function for hash_function in hash_functions):
+            monkeypatch.setattr(tex_source_module, name, forbidden_hash)
+    monkeypatch.setattr(hashlib, "new", forbidden_hash)
+    monkeypatch.setattr(hashlib, "sha256", forbidden_hash)
+
+    assert (
+        await load_document_tex_result(session_factory, document_id=document_id)
+        == expected
+    )
+    assert (
+        await load_document_tex_result(
+            session_factory,
+            document_id=document_id,
+            aux_timeout_seconds=8.0,
+        )
+        == expected
+    )
+    assert (
+        await load_document_tex_result(
+            session_factory,
+            document_id=document_id,
+            aux_timeout_seconds=8.0,
+        )
+        == expected
+    )
+    assert (
+        await load_document_tex_result(
+            session_factory,
+            document_id=document_id,
+            aux_compilation_enabled=False,
+            aux_timeout_seconds=8.0,
+        )
+        == expected
+    )
+    assert (
+        await load_document_tex_result(
+            session_factory,
+            document_id=document_id,
+            aux_compilation_enabled=False,
+            aux_timeout_seconds=99.0,
+        )
+        == expected
+    )
+    assert received == [b"archive-bytes", b"archive-bytes", b"archive-bytes"]
+    assert aux_modes == [True, True, False]
+    assert aux_timeouts == [45.0, 8.0, 8.0]
+
+
+@pytest.mark.parametrize("tex_status", ["available", "partial"])
+async def test_statement_service_keeps_tex_intermediates_transient(
+    session_factory,
+    app_factory,
+    monkeypatch,
+    tex_status: str,
+) -> None:
+    markdown = "Statement text."
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown=markdown,
+        ocr_blocks_json=canonical_ocr_payload(markdown, index=1),
+    )
+    await _seed_arxiv_source(session_factory, document_id, payload=b"raw-tex-secret")
+    tex_result = replace(_tex_result(), status=tex_status)
+    reconciliation = _reconciliation_summary()
+    pipeline_results: list[StatementPipelineResult] = []
+
+    async def fake_load(*args, **kwargs):
+        assert kwargs["aux_compilation_enabled"] is False
+        assert kwargs["aux_timeout_seconds"] == 45.0
+        return tex_result
+
+    async def fake_pipeline(**kwargs):
+        assert kwargs["tex_result"] == tex_result
+        assert kwargs["reconciliation_policy"].automatic_recovery_enabled
+        result = build_statement_pipeline_result(
+            {
+                "chunking": {"chunk_count": 1},
+                "extraction": {"processed": 1},
+                "enrichment": {"statements_total": 1},
+                "resolved_statements": {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Theorem",
+                            "author_label": "1",
+                            "system_number": "1",
+                            "statement": markdown,
+                        }
+                    ],
+                    "summary": {"statements_total": 1},
+                },
+            },
+            reconciliation_summary=reconciliation,
+        )
+        pipeline_results.append(result)
+        return result
+
+    monkeypatch.setattr("app.ingestion.statements.load_document_tex_result", fake_load)
+    monkeypatch.setattr(
+        "app.ingestion.statements.run_statement_pipeline_async",
+        fake_pipeline,
+    )
+
+    statement_count = await StatementExtractionService(
+        session_factory,
+        settings=Settings(_env_file=None, tex_aux_compilation_enabled=False),
+    ).run_statement_extraction(
+        document_id=document_id,
+        config=StatementPipelineConfig(),
+    )
+
+    async with session_factory() as session:
+        stored = await session.get(ArxivDocumentSource, document_id)
+        assert stored is not None
+        assert statement_count == 1
+
+        events = list(
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.document_id == document_id,
+                    ObservabilityEvent.event_type.in_(
+                        [
+                            "document_pipeline.statement_extraction.tex_extract.completed",
+                            "document_pipeline.statement_extraction.tex_aux.available",
+                            "document_pipeline.statement_extraction.tex_reconcile.completed",
+                            "document_pipeline.statement_extraction.tex_reference_projection.completed",
+                        ]
+                    ),
+                )
+            )
+        )
+        assert {(event.event_type, event.status) for event in events} == {
+            (
+                "document_pipeline.statement_extraction.tex_extract.completed",
+                "completed",
+            ),
+            (
+                "document_pipeline.statement_extraction.tex_aux.available",
+                "available",
+            ),
+            (
+                "document_pipeline.statement_extraction.tex_reconcile.completed",
+                "completed",
+            ),
+            (
+                "document_pipeline.statement_extraction.tex_reference_projection.completed",
+                "completed",
+            ),
+        }
+        persisted_payloads = " ".join(str(event.payload_json) for event in events)
+        assert "raw-tex-secret" not in persisted_payloads
+        assert TRUSTED_ARXIV_LOCAL_PROFILE in persisted_payloads
+        assert "pdflatex" in persisted_payloads
+        events_by_type = {event.event_type: event for event in events}
+        assert events_by_type[
+            "document_pipeline.statement_extraction.tex_reconcile.completed"
+        ].payload_json == {
+            "stage": "tex_reconcile",
+            "status": "completed",
+            **reconciliation.reconciliation_event_payload(),
+        }
+        assert events_by_type[
+            "document_pipeline.statement_extraction.tex_reference_projection.completed"
+        ].payload_json == {
+            "stage": "tex_reference_projection",
+            "status": "completed",
+            **reconciliation.reference_projection_event_payload(),
+        }
+
+    assert len(pipeline_results) == 1
+    pipeline_result = pipeline_results[0]
+    assert pipeline_result.reconciliation_summary == reconciliation
+    assert (
+        pipeline_result.to_payload()["resolved_statements"]["summary"]["reconciliation"]
+        == reconciliation.to_payload()
+    )
+
+
+async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
+    session_factory,
+    app_factory,
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    rendered = "Result 4.2."
+    proof = "Proof. The result is immediate."
+    markdown = f"{rendered}\n\n{proof}"
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown=markdown,
+        ocr_blocks_json=canonical_ocr_payload(markdown, index=1),
+    )
+    (tmp_path / "paper.tex").write_text(
+        r"""
+\documentclass{article}
+\newtheorem{lemma}{Lemma}
+\newtheorem{theorem}{Theorem}
+\begin{document}
+\begin{lemma}\label{[lemma]}The auxiliary lemma.\end{lemma}
+\begin{theorem}\label{owner}Result~\ref{[lemma]}.\end{theorem}
+\end{document}
+""",
+        encoding="utf-8",
+    )
+
+    def compile_aux(_source_root: Path) -> AuxCompilationResult:
+        return AuxCompilationResult(
+            status="available",
+            attempt_count=1,
+            engine="fixture",
+            label_to_display_number={"[lemma]": "4.2", "owner": "4.3"},
+        )
+
+    fallback = extract_tex_directory(tmp_path)
+    fallback_reconciliation = reconcile_statements(
+        [
+            FlattenedStatement.from_payload(
+                {
+                    "type": "Theorem",
+                    "author_label": "4.3",
+                    "system_number": "1",
+                    "inferred": False,
+                    "statement": rendered,
+                    "proof": proof,
+                    "references": [],
+                    "equations": [],
+                    "index": 0,
+                    "part_file": "chunk_001.md",
+                    "part_statement_index": 0,
+                }
+            )
+        ],
+        markdown_text=markdown,
+        tex_result=fallback,
+        llm_spans={0: (0, len(rendered))},
+    )
+    fallback_theorem = next(
+        decision
+        for decision in fallback_reconciliation.statement_decisions
+        if fallback.statements[decision.tex_index].canonical_type == "theorem"
+    )
+    assert fallback_theorem.decision == "unmatched"
+
+    tex_result = extract_tex_directory(tmp_path, aux_compiler=compile_aux)
+    raw_statements = tuple(statement.raw_tex for statement in tex_result.statements)
+
+    async def fake_load(*args, **kwargs):
+        return tex_result
+
+    monkeypatch.setattr("app.ingestion.statements.load_document_tex_result", fake_load)
+    extraction_payloads = [
+        {
+            "source_file": "chunk_001.md",
+            "model": "fixture-model",
+            "usage": {},
+            "finish_reason": None,
+            "reasoning": [],
+            "raw_response_chars": 0,
+            "response": [
+                {
+                    "type": "Theorem",
+                    "author_label": "4.3",
+                    "system_number": "1",
+                    "inferred": False,
+                    "statement": rendered,
+                    "proof": proof,
+                    "references": [],
+                    "equations": [],
+                }
+            ],
+        }
+    ]
+
+    statement_count = await StatementExtractionService(
+        session_factory,
+        settings=Settings(_env_file=None),
+    ).run_statement_extraction(
+        document_id=document_id,
+        config=StatementPipelineConfig(),
+        extraction_payloads=extraction_payloads,
+    )
+
+    assert statement_count == 1
+    assert (
+        tuple(statement.raw_tex for statement in tex_result.statements)
+        == raw_statements
+    )
+    async with session_factory() as session:
+        reconciliation_event = await session.scalar(
+            select(ObservabilityEvent).where(
+                ObservabilityEvent.document_id == document_id,
+                ObservabilityEvent.event_type
+                == "document_pipeline.statement_extraction.tex_reconcile.completed",
+            )
+        )
+    assert reconciliation_event is not None
+    assert reconciliation_event.payload_json["matched_statement_count"] == 1
+
+
+@pytest.mark.parametrize("tex_status", ["available", "partial"])
+async def test_missing_projection_summary_records_no_completed_resolution_event(
+    session_factory,
+    app_factory,
+    monkeypatch,
+    tex_status: str,
+) -> None:
+    markdown = "Statement text."
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown=markdown,
+        ocr_blocks_json=canonical_ocr_payload(markdown, index=1),
+    )
+    tex_result = replace(_tex_result(), status=tex_status)
+    summary = _reconciliation_summary(projection=False)
+
+    async def fake_load(*args, **kwargs):
+        return tex_result
+
+    async def fake_pipeline(**kwargs):
+        return build_statement_pipeline_result(
+            {
+                "chunking": {"chunk_count": 1},
+                "extraction": {"processed": 1},
+                "enrichment": {"statements_total": 0},
+                "resolved_statements": {
+                    "statements": [],
+                    "summary": {},
+                },
+            },
+            reconciliation_summary=summary,
+        )
+
+    monkeypatch.setattr("app.ingestion.statements.load_document_tex_result", fake_load)
+    monkeypatch.setattr(
+        "app.ingestion.statements.run_statement_pipeline_async", fake_pipeline
+    )
+
+    with pytest.raises(ValueError, match="no reference projection totals"):
+        await StatementExtractionService(session_factory).run_statement_extraction(
+            document_id=document_id,
+            config=StatementPipelineConfig(),
+        )
+
+    async with session_factory() as session:
+        completed = list(
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.document_id == document_id,
+                    ObservabilityEvent.event_type.in_(
+                        [
+                            "document_pipeline.statement_extraction.tex_reconcile.completed",
+                            "document_pipeline.statement_extraction.tex_reference_projection.completed",
+                            "document_pipeline.statement_extraction.tex_reconcile.failed",
+                            "document_pipeline.statement_extraction.tex_reference_projection.failed",
+                        ]
+                    ),
+                )
+            )
+        )
+    assert completed == []

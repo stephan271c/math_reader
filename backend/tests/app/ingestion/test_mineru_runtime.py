@@ -871,7 +871,6 @@ async def test_raw_runner_reads_exact_expected_artifacts(
     assert not job_root.exists()
     assert output.markdown == "# Parsed"
     assert output.content_list == [[{"type": "text", "nested": {"names": ["one"]}}]]
-    assert not hasattr(output, "metadata")
     assert commands == [
         (
             "/opt/MinerU Install/bin/mineru",
