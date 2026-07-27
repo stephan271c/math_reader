@@ -1,0 +1,705 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import replace
+
+import pytest
+
+import doc_processing.extraction.statement_spans as statement_spans_module
+from doc_processing.extraction.chunks import MarkdownChunk
+from doc_processing.extraction.contracts import (
+    ExtractionConfig,
+    StatementPipelineConfig,
+)
+from doc_processing.extraction.extraction_runner import (
+    _run_extraction_async,
+    _run_llm_extraction,
+    build_extraction_run_key,
+)
+from doc_processing.extraction.parts import (
+    ExtractionPartPayloadError,
+    FlattenedStatement,
+)
+from doc_processing.extraction.region_enrichment import _pre_reconciliation_locations
+from doc_processing.extraction.statement_pipeline import (
+    StatementPipelineResult,
+    run_statement_pipeline_async,
+)
+from doc_processing.extraction.statement_spans import (
+    LocatedSpan,
+    build_next_statement_boundary_index,
+)
+from doc_processing.reconciliation import ReconciliationPolicy
+from doc_processing.reconciliation.contracts import RECONCILIATION_POLICY_VERSION
+from doc_processing.reconciliation.observability import (
+    ProofDecisionCounts,
+    ReconciliationObservabilitySummary,
+    StatementDecisionCounts,
+)
+from doc_processing.references.tex_overlay import TexReferenceProjectionTotals
+from tests.doc_processing.extraction.statement_pipeline_scenarios import (
+    _empty_reconciliation_summary,
+    _normalized_payload,
+    _ocr_block,
+    _pdf_backed_layout_context,
+    _statement_payload,
+)
+
+
+def test_pipeline_result_serializes_one_typed_reconciliation_authority() -> None:
+    summary = ReconciliationObservabilitySummary(
+        policy_version=RECONCILIATION_POLICY_VERSION,
+        statement_counts=StatementDecisionCounts(1, 2, 3, 4, 5),
+        proof_counts=ProofDecisionCounts(6, 7, 8, 9, 10, 11, 12, 13),
+        reference_projection_totals=TexReferenceProjectionTotals(
+            14, 15, 16, 17, 18, 19, 20, 21
+        ),
+    )
+    result = StatementPipelineResult.from_pipeline_data(
+        chunking={"chunk_count": 1},
+        extraction={"processed": 1},
+        enrichment={
+            "statements_total": 1,
+            "reconciliation_totals": {"matched": 999},
+            "reference_projection_totals": {"mentions_considered": 999},
+        },
+        resolved_statements={
+            "statements": [],
+            "summary": {"reconciliation": {"policy_version": "divergent"}},
+        },
+        reconciliation_summary=summary,
+    )
+
+    payload = result.to_payload()
+    summary_payload = summary.to_payload()
+    assert not isinstance(result, Mapping)
+    with pytest.raises(TypeError):
+        result["resolved_statements"]  # type: ignore[index]
+    assert result.reconciliation_summary is summary
+    assert result.resolved_statements["statements"] == []
+    assert payload["resolved_statements"]["summary"]["reconciliation"] == (
+        summary_payload
+    )
+    assert (
+        payload["enrichment"]["reconciliation_totals"]
+        == summary_payload["statement_counts"]
+    )
+    assert (
+        payload["enrichment"]["reference_projection_totals"]
+        == summary_payload["reference_projection_totals"]
+    )
+    assert json.loads(json.dumps(payload)) == payload
+
+    payload["resolved_statements"]["summary"]["reconciliation"]["policy_version"] = (
+        "mutated"
+    )
+    assert (
+        result.to_payload()["resolved_statements"]["summary"]["reconciliation"]
+        == summary_payload
+    )
+    assert result.reconciliation_summary.to_payload() == summary_payload
+
+    with pytest.raises(TypeError, match="from_pipeline_data"):
+        StatementPipelineResult(
+            _payload=payload,
+            reconciliation_summary=summary,
+        )
+
+
+def test_pre_reconciliation_rejects_bounded_location_as_canonical(
+    monkeypatch,
+) -> None:
+    statement_text = (
+        "Every bounded sequence in this complete metric space has a convergent "
+        "subsequence with the stated limiting property."
+    )
+    prefix_span = (0, len(statement_text) - 1)
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.region_enrichment.locate_statement_spans_joint",
+        lambda *_args, **_kwargs: [
+            LocatedSpan(
+                source_span=prefix_span,
+                document_span=prefix_span,
+                location_method="bounded_one_sided",
+                start_evidence="prefix_anchor",
+                end_evidence="part_boundary",
+            )
+        ],
+    )
+    statement = FlattenedStatement.from_payload(
+        {
+            **_statement_payload(statement=statement_text),
+            "index": 0,
+            "part_file": "part.json",
+            "part_statement_index": 0,
+        }
+    )
+
+    locations = _pre_reconciliation_locations(
+        [statement],
+        statement_part_contexts={},
+        document_markdown=statement_text,
+    )
+
+    assert locations == {0: None}
+
+
+def test_indexed_next_statement_boundary_skips_unlocated_later_statement() -> None:
+    statements: list[Mapping[str, object]] = [
+        {"statement": "First statement"},
+        {"statement": "Later statement"},
+    ]
+    spans = [
+        LocatedSpan(
+            source_span=None,
+            document_span=(0, 15),
+            location_method="exact_raw",
+            start_evidence="raw_exact",
+            end_evidence="raw_exact",
+        ),
+        LocatedSpan(source_span=None, document_span=None),
+    ]
+    boundary_index = build_next_statement_boundary_index(
+        statements=statements,
+        statement_spans=spans,
+    )
+
+    boundary = boundary_index.after(
+        0,
+        start_at=15,
+    )
+
+    assert boundary.has_later_statement is False
+    assert boundary.start is None
+
+
+async def test_live_pipeline_classifies_admitted_statement_location_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    statement_text = "Theorem 1. Every compact metric space is complete."
+    calls = 0
+    original = statement_spans_module.classify_statement_span_offsets
+
+    def counting_classification(**kwargs):  # type: ignore[no-untyped-def]
+        nonlocal calls
+        calls += 1
+        return original(**kwargs)
+
+    monkeypatch.setattr(
+        statement_spans_module,
+        "classify_statement_span_offsets",
+        counting_classification,
+    )
+
+    await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=statement_text,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=statement_text,
+            ocr_blocks=[[_ocr_block(0, statement_text)]],
+        ),
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[_statement_payload(statement=statement_text)],
+            )
+        ],
+    )
+
+    assert calls == 1
+
+
+async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    class _FakeClient:
+        async def close(self) -> None:
+            captured["closed"] = True
+
+    def fake_get_client(**kwargs):
+        captured["client_kwargs"] = kwargs
+        return _FakeClient()
+
+    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
+        captured["request_model"] = model
+        return {"raw": "completion"}
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client", fake_get_client
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        fake_send_llm_request,
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
+        lambda path, completion: _normalized_payload(
+            source_file=str(path), response=[]
+        ),
+    )
+
+    parts = await _run_llm_extraction(
+        [
+            MarkdownChunk(
+                chunk_id="chunk_001",
+                source_text="Theorem 1. Test.",
+                start=0,
+                end=16,
+                metadata={},
+            )
+        ],
+        ExtractionConfig(
+            api_key="frontend-key",
+            base_url="https://api.z.ai/api/paas/v4/",
+            custom_llm_provider="zai",
+            model="glm-5.1",
+            reasoning_effort="none",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        ),
+        markdown_text="Theorem 1. Test.",
+        chunk_limit=30_000,
+    )
+
+    assert captured["client_kwargs"] == {
+        "api_key": "frontend-key",
+        "base_url": "https://api.z.ai/api/paas/v4/",
+        "custom_llm_provider": "zai",
+        "reasoning_effort": "none",
+    }
+    assert captured["request_model"] == "glm-5.1"
+    assert captured["closed"] is True
+    assert len(parts) == 1
+
+
+async def test_malformed_provider_payload_fails_before_cache_insertion(
+    monkeypatch,
+) -> None:
+    cache_writes: list[str] = []
+    malformed_statement = _statement_payload(statement="Theorem 1. Invalid.")
+    del malformed_statement["inferred"]
+
+    class _FakeCache:
+        async def load_parts(self, *, run_key, chunks):
+            return {}
+
+        async def clear_parts(self, *, run_key, chunks):
+            return None
+
+        async def store_part(self, *, run_key, chunk, payload):
+            cache_writes.append(chunk.chunk_id)
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
+        return {
+            "model": "provider-model",
+            "usage": {"prompt_tokens": 1, "completion_tokens": 2},
+            "choices": [
+                {
+                    "message": {"content": json.dumps([malformed_statement])},
+                    "finish_reason": "stop",
+                }
+            ],
+        }
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        fake_send_llm_request,
+    )
+
+    with pytest.raises(ValueError, match=r"Statement 0 keys mismatch"):
+        await _run_llm_extraction(
+            [MarkdownChunk("chunk_001", "Theorem 1. Invalid.", 0, 19, {})],
+            ExtractionConfig(
+                api_key="key",
+                base_url="https://example.test",
+                concurrency=1,
+                delay_seconds=0,
+                delay_after_request=0,
+            ),
+            markdown_text="Theorem 1. Invalid.",
+            chunk_limit=30_000,
+            extraction_cache=_FakeCache(),
+        )
+
+    assert cache_writes == []
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        (
+            _normalized_payload(source_file="chunk_001.md", response={}),
+            r"payload\['response'\] must be a list; got dict",
+        ),
+        (
+            _normalized_payload(source_file="chunk_001.md", response=["bad"]),
+            r"response\[0\] must be an object; got str",
+        ),
+        (
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[{"type": "Theorem", "statement": "Missing fields."}],
+            ),
+            r"violates normalized extraction contract.*Statement 0 keys mismatch",
+        ),
+    ],
+)
+async def test_malformed_fixture_payload_fails_before_cache_use(
+    payload,
+    message: str,
+) -> None:
+    class _FailIfUsedCache:
+        async def load_parts(self, *, run_key, chunks):
+            raise AssertionError("fixture validation must happen before cache use")
+
+        async def clear_parts(self, *, run_key, chunks):
+            raise AssertionError("fixture validation must happen before cache use")
+
+        async def store_part(self, *, run_key, chunk, payload):
+            raise AssertionError("fixture validation must happen before cache use")
+
+    with pytest.raises(ExtractionPartPayloadError, match=message):
+        await _run_extraction_async(
+            [MarkdownChunk("chunk_001", "Statement text.", 0, 15, {})],
+            ExtractionConfig(),
+            markdown_text="Statement text.",
+            chunk_limit=30_000,
+            extraction_payloads=[payload],
+            extraction_cache=_FailIfUsedCache(),
+        )
+
+
+async def test_llm_extraction_resume_calls_provider_only_for_missing_parts(
+    monkeypatch,
+) -> None:
+    stored: dict[str, dict] = {}
+    provider_calls: list[str] = []
+    second_chunk_attempts = 0
+
+    class _FakeCache:
+        async def load_parts(self, *, run_key, chunks):
+            return dict(stored)
+
+        async def clear_parts(self, *, run_key, chunks):
+            return None
+
+        async def store_part(self, *, run_key, chunk, payload):
+            stored[chunk.chunk_id] = payload
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
+        nonlocal second_chunk_attempts
+        provider_calls.append(content)
+        if "Second" in content:
+            second_chunk_attempts += 1
+        if second_chunk_attempts == 1 and "Second" in content:
+            raise RuntimeError("provider failed")
+        return {"raw": content}
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        fake_send_llm_request,
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
+        lambda path, completion: _normalized_payload(
+            source_file=str(path),
+            response=[_statement_payload(statement=completion["raw"])],
+        ),
+    )
+
+    chunks = [
+        MarkdownChunk("chunk_001", "First chunk.", 0, 12, {}),
+        MarkdownChunk("chunk_002", "Second chunk.", 13, 26, {}),
+    ]
+
+    try:
+        await _run_llm_extraction(
+            chunks,
+            ExtractionConfig(
+                api_key="key",
+                base_url="https://example.test",
+                concurrency=1,
+                delay_seconds=0,
+                delay_after_request=0,
+            ),
+            markdown_text="First chunk.\nSecond chunk.",
+            chunk_limit=30_000,
+            extraction_cache=_FakeCache(),
+        )
+    except RuntimeError as exc:
+        assert str(exc) == "provider failed"
+    else:
+        raise AssertionError("Expected provider failure to be re-raised.")
+
+    assert list(stored) == ["chunk_001"]
+    assert stored["chunk_001"]["source_file"] == "chunk_001.md"
+
+    parts = await _run_llm_extraction(
+        chunks,
+        ExtractionConfig(
+            api_key="key",
+            base_url="https://example.test",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        ),
+        markdown_text="First chunk.\nSecond chunk.",
+        chunk_limit=30_000,
+        extraction_cache=_FakeCache(),
+    )
+
+    assert provider_calls == ["First chunk.", "Second chunk.", "Second chunk."]
+    assert [part.source_chunk_id for part in parts] == ["chunk_001", "chunk_002"]
+    assert list(stored) == ["chunk_001", "chunk_002"]
+
+
+async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:
+    calls: list[str] = []
+
+    class _FakeCache:
+        async def load_parts(self, *, run_key, chunks):
+            return {
+                "chunk_001": _normalized_payload(
+                    source_file="chunk_001.md",
+                    response=[_statement_payload(statement="cached")],
+                )
+            }
+
+        async def clear_parts(self, *, run_key, chunks):
+            return None
+
+        async def store_part(self, *, run_key, chunk, payload):
+            return None
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
+        calls.append(content)
+        return {"raw": content}
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        fake_send_llm_request,
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
+        lambda path, completion: _normalized_payload(
+            source_file=str(path),
+            response=[_statement_payload(statement=completion["raw"])],
+        ),
+    )
+
+    chunks = [
+        MarkdownChunk("chunk_001", "First chunk.", 0, 12, {}),
+        MarkdownChunk("chunk_002", "Second chunk.", 13, 26, {}),
+    ]
+
+    parts = await _run_llm_extraction(
+        chunks,
+        ExtractionConfig(
+            api_key="key",
+            base_url="https://example.test",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        ),
+        markdown_text="First chunk.\nSecond chunk.",
+        chunk_limit=30_000,
+        extraction_cache=_FakeCache(),
+    )
+
+    assert calls == ["Second chunk."]
+    assert [part.payload["response"][0]["statement"] for part in parts] == [
+        "cached",
+        "Second chunk.",
+    ]
+
+
+async def test_changed_matcher_policy_reuses_llm_cache_and_reruns_enrichment(
+    monkeypatch,
+) -> None:
+    markdown = "A cached theorem is reconciled under each matcher policy."
+    cache_run_keys: list[object] = []
+    enrichment_recovery_settings: list[bool] = []
+
+    class _FakeCache:
+        async def load_parts(self, *, run_key, chunks):
+            cache_run_keys.append(run_key)
+            return {
+                chunks[0].chunk_id: _normalized_payload(
+                    source_file=f"{chunks[0].chunk_id}.md",
+                    response=[_statement_payload(statement=markdown)],
+                )
+            }
+
+        async def clear_parts(self, *, run_key, chunks):
+            raise AssertionError("cache must not be cleared")
+
+        async def store_part(self, *, run_key, chunk, payload):
+            raise AssertionError("cache hit must not be rewritten")
+
+    def fake_run_enrichment(**kwargs):
+        policy = kwargs["reconciliation_policy"]
+        enrichment_recovery_settings.append(policy.automatic_recovery_enabled)
+        return (
+            {"statements": [], "summary": {}},
+            {"automatic_recovery_enabled": policy.automatic_recovery_enabled},
+            _empty_reconciliation_summary(),
+        )
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.statement_pipeline.run_enrichment",
+        fake_run_enrichment,
+    )
+    layout = _pdf_backed_layout_context(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=[[_ocr_block(1, markdown)]],
+    )
+    for recovery_enabled in (False, True):
+        await run_statement_pipeline_async(
+            document_id="doc",
+            markdown_text=markdown,
+            layout_context=layout,
+            config=StatementPipelineConfig(
+                extraction=ExtractionConfig(api_key="test-api-key")
+            ),
+            extraction_cache=_FakeCache(),
+            reconciliation_policy=ReconciliationPolicy(
+                automatic_recovery_enabled=recovery_enabled
+            ),
+        )
+
+    assert len(cache_run_keys) == 2
+    assert cache_run_keys[0] == cache_run_keys[1]
+    assert enrichment_recovery_settings == [False, True]
+
+
+async def test_llm_extraction_force_refresh_clears_cached_parts(monkeypatch) -> None:
+    calls: list[str] = []
+    cleared: list[list[str]] = []
+
+    class _FakeCache:
+        async def load_parts(self, *, run_key, chunks):
+            raise AssertionError("force refresh should not load cached payloads")
+
+        async def clear_parts(self, *, run_key, chunks):
+            cleared.append([chunk.chunk_id for chunk in chunks])
+
+        async def store_part(self, *, run_key, chunk, payload):
+            return None
+
+    class _FakeClient:
+        async def close(self) -> None:
+            return None
+
+    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
+        calls.append(content)
+        return {"raw": content}
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.get_client",
+        lambda **kwargs: _FakeClient(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.send_llm_request",
+        fake_send_llm_request,
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
+        lambda path, completion: _normalized_payload(
+            source_file=str(path),
+            response=[_statement_payload(statement=completion["raw"])],
+        ),
+    )
+
+    chunks = [
+        MarkdownChunk("chunk_001", "First chunk.", 0, 12, {}),
+        MarkdownChunk("chunk_002", "Second chunk.", 13, 26, {}),
+    ]
+
+    parts = await _run_llm_extraction(
+        chunks,
+        ExtractionConfig(
+            api_key="key",
+            base_url="https://example.test",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        ),
+        markdown_text="First chunk.\nSecond chunk.",
+        chunk_limit=30_000,
+        extraction_cache=_FakeCache(),
+        force_refresh=True,
+    )
+
+    assert cleared == [["chunk_001", "chunk_002"]]
+    assert calls == ["First chunk.", "Second chunk."]
+    assert [part.payload["response"][0]["statement"] for part in parts] == [
+        "First chunk.",
+        "Second chunk.",
+    ]
+
+
+def test_extraction_run_key_changes_when_cache_inputs_change() -> None:
+    base_config = ExtractionConfig(
+        provider="llm",
+        custom_llm_provider="openrouter",
+        model="model-a",
+        base_url="https://provider.test/v1",
+        reasoning_effort="low",
+    )
+    base_key = build_extraction_run_key(
+        markdown_text="OCR text",
+        chunk_limit=30_000,
+        system_prompt="prompt",
+        config=base_config,
+    )
+
+    variants = [
+        {"markdown_text": "OCR text changed"},
+        {"chunk_limit": 20_000},
+        {"system_prompt": "prompt changed"},
+        {"config": replace(base_config, model="model-b")},
+        {"config": replace(base_config, custom_llm_provider="openai")},
+        {"config": replace(base_config, base_url="https://other.test/v1")},
+        {"config": replace(base_config, reasoning_effort="high")},
+    ]
+
+    for variant in variants:
+        assert (
+            build_extraction_run_key(
+                markdown_text=variant.get("markdown_text", "OCR text"),
+                chunk_limit=variant.get("chunk_limit", 30_000),
+                system_prompt=variant.get("system_prompt", "prompt"),
+                config=variant.get("config", base_config),
+            )
+            != base_key
+        )
