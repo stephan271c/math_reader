@@ -55,8 +55,9 @@ from app.chat.runs.regeneration import (
 from app.chat.repository import ChatRepository
 from app.chat.schemas import ActiveSelectionRequest
 from app.chat.context.selection_types import (
-    ChatSelectionSnapshot,
+    ChatSelection,
 )
+from app.chat.context.turn_context_snapshot import TurnContextSnapshotV1
 from app.chat.runs.document_loader import CachedProjectDocumentLoader
 from app.chat.runs.selection_admission import admit_chat_selections
 from app.chat.runs.turn_context import (
@@ -284,9 +285,8 @@ class ChatRunService:
                 document_loader=document_loader,
                 workspace_state=workspace_state,
             )
-        human_message = await self.repository.create_message(
+        human_message = await self.repository.create_human_message(
             thread_id=thread_id,
-            role=ChatMessageRole.human,
             content=payload.message,
             message_id=human_message_id,
             metadata_json=_message_metadata_from_selections(selections),
@@ -300,6 +300,7 @@ class ChatRunService:
             human_message=human_message,
             selections=selections,
         )
+        await self.repository.advance_canonical_revision(thread_id)
         return PreparedChatRun(
             thread_id=thread_id,
             human_message_id=human_message_id,
@@ -336,23 +337,6 @@ class ChatRunService:
             raise InvalidChatRegenerationError(
                 "The regeneration message target is stale."
             )
-        return await self._prepare_resolved_regeneration(
-            thread=thread,
-            thread_id=thread_id,
-            payload=payload,
-            eligibility=eligibility,
-        )
-
-    async def _prepare_resolved_regeneration(
-        self,
-        *,
-        thread: ChatThread,
-        thread_id: UUID,
-        payload: ChatRegenerateCommand,
-        eligibility: RegenerationEligibility,
-    ) -> PreparedChatRun:
-        """Prepare one already-resolved canonical regeneration target."""
-
         human_message = eligibility.human_message
         canonical_base = await self._regeneration_base(
             thread_id=thread_id,
@@ -430,12 +414,13 @@ class ChatRunService:
             turn_id = human_message.turn_id
             if turn_id is None:
                 raise ChatTurnReplayUnavailableError()
+            source_turn_context = await self.repository.get_human_turn_context_snapshot(
+                thread_id=thread_id,
+                human_message_id=human_message_id,
+                turn_id=turn_id,
+            )
             stored_selections = (
-                await self.repository.get_human_turn_context_selections(
-                    thread_id=thread_id,
-                    human_message_id=human_message_id,
-                    turn_id=turn_id,
-                )
+                source_turn_context.selections
                 if isinstance(selection_intent, OmittedEditSelections)
                 else ()
             )
@@ -464,6 +449,7 @@ class ChatRunService:
                 selections=resolved_selections.selections,
                 document_loader=document_loader,
                 workspace_state=workspace_state,
+                source_turn_context=source_turn_context,
                 missing_checkpoint_detail="Cannot edit this message because its checkpoint history is unavailable.",
                 canonical_assistant=next(
                     (
@@ -510,9 +496,10 @@ class ChatRunService:
         thread_id: UUID,
         human_message: ChatMessage,
         payload: ChatEditCommand,
-        selections: Sequence[ChatSelectionSnapshot],
+        selections: Sequence[ChatSelection],
         document_loader: CachedProjectDocumentLoader,
         workspace_state: ThreadWorkspaceState,
+        source_turn_context: TurnContextSnapshotV1,
         missing_checkpoint_detail: str,
         canonical_assistant: ChatMessage | None = None,
     ) -> _ReplayPreparation:
@@ -562,7 +549,7 @@ class ChatRunService:
             project_id=thread.project_id,
             payload=payload,
             human_message_id=human_message_id,
-            source_turn_id=turn_id,
+            source_turn_context=source_turn_context,
             human_content=payload.message,
             selections=selections,
             document_loader=document_loader,
@@ -670,7 +657,7 @@ async def _admit_edit_selection_intent(
     selection_intent: EditSelectionIntent[ActiveSelectionRequest],
     *,
     document_loader: CachedProjectDocumentLoader,
-) -> EditSelectionIntent[ChatSelectionSnapshot]:
+) -> EditSelectionIntent[ChatSelection]:
     """Admit explicit selections while preserving omission as domain state."""
 
     if isinstance(selection_intent, OmittedEditSelections):

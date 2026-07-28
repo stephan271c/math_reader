@@ -1,10 +1,15 @@
 from __future__ import annotations
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.chat.context.assistant_metadata import (
+    AssistantCheckpointRef,
+    AssistantMessageMetadataV2,
+    assistant_metadata_to_storage,
+)
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.turn_context_snapshot import (
     TurnContextSnapshotDecodeError,
@@ -13,6 +18,10 @@ from app.chat.context.turn_context_snapshot import (
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatMessagesMissingError, ChatRepository
+from tests.app.chat_message_test_support import (
+    list_persisted_chat_messages,
+    stage_synthetic_chat_message,
+)
 from tests.app.factories import AppTestFactory
 
 
@@ -28,33 +37,60 @@ def _empty_snapshot() -> TurnContextSnapshotV1:
     )
 
 
+def _assistant_metadata(
+    *,
+    assistant_message_id: UUID,
+    turn_id: UUID,
+) -> AssistantMessageMetadataV2:
+    return AssistantMessageMetadataV2(
+        message_schema_version=2,
+        canonical_checkpoint=AssistantCheckpointRef(
+            checkpoint_id=str(uuid4()),
+            turn_id=turn_id,
+            producer_assistant_run_id=assistant_message_id,
+        ),
+    )
+
+
 async def test_repository_persists_only_visible_messages_with_human_snapshot(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
     _, thread_id = await app_factory.create_thread()
     human_id = uuid4()
+    assistant_id = uuid4()
     turn_id = uuid4()
+    assistant_metadata = _assistant_metadata(
+        assistant_message_id=assistant_id,
+        turn_id=turn_id,
+    )
     async with session_factory() as session:
         repository = ChatRepository(session)
-        await repository.create_message(
+        await repository.create_human_message(
             thread_id=thread_id,
-            role=ChatMessageRole.human,
             content="question",
             message_id=human_id,
             turn_context=_empty_snapshot(),
             turn_id=turn_id,
         )
-        await repository.create_message(
+        await repository.create_assistant_message(
             thread_id=thread_id,
-            role=ChatMessageRole.ai,
             content="answer",
+            message_id=assistant_id,
             turn_id=turn_id,
+            metadata_json=assistant_metadata,
         )
         await session.commit()
 
     async with session_factory() as session:
-        messages = await ChatRepository(session).list_messages(
+        history = await ChatRepository(session).read_canonical_history(thread_id)
+
+    assert history is not None
+    assert "turn_context_json" not in history.messages[0].__dict__
+
+    async with session_factory() as session:
+        messages = await list_persisted_chat_messages(
+            session,
             thread_id,
             include_turn_context=True,
         )
@@ -63,6 +99,13 @@ async def test_repository_persists_only_visible_messages_with_human_snapshot(
         (ChatMessageRole.human, "question"),
         (ChatMessageRole.ai, "answer"),
     ]
+    assert [message.id for message in messages] == [human_id, assistant_id]
+    assert [message.turn_id for message in messages] == [turn_id, turn_id]
+    assert all(message.created_at == message.updated_at for message in messages)
+    assert messages[0].metadata_json is None
+    assert messages[1].metadata_json == assistant_metadata_to_storage(
+        assistant_metadata
+    )
     assert messages[0].turn_context_json == _empty_snapshot().to_metadata()
     assert not hasattr(ChatMessage, "is_generated_context")
     assert not hasattr(ChatMessage, "context_event")
@@ -77,22 +120,160 @@ async def test_repository_snapshot_projection_fails_clearly_when_missing(
     human_id = uuid4()
     turn_id = uuid4()
     async with session_factory() as session:
-        await ChatRepository(session).create_message(
+        stage_synthetic_chat_message(
+            session,
+            message_id=human_id,
             thread_id=thread_id,
             role=ChatMessageRole.human,
             content="legacy invariant violation",
-            message_id=human_id,
             turn_id=turn_id,
         )
         await session.commit()
 
     async with session_factory() as session:
         with pytest.raises(TurnContextSnapshotDecodeError, match="no turn context"):
-            await ChatRepository(session).get_human_turn_context_for_regeneration(
+            await ChatRepository(session).get_human_turn_context_snapshot(
                 thread_id=thread_id,
                 human_message_id=human_id,
                 turn_id=turn_id,
             )
+
+
+async def test_repository_hydrates_exact_human_turn_context_snapshot(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    _, foreign_thread_id = await app_factory.create_thread()
+    human_id = uuid4()
+    assistant_id = uuid4()
+    turn_id = uuid4()
+    snapshot = _empty_snapshot()
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.create_human_message(
+            thread_id=thread_id,
+            content="question",
+            message_id=human_id,
+            turn_context=snapshot,
+            turn_id=turn_id,
+        )
+        await repository.create_assistant_message(
+            thread_id=thread_id,
+            content="answer",
+            message_id=assistant_id,
+            turn_id=turn_id,
+            metadata_json=_assistant_metadata(
+                assistant_message_id=assistant_id,
+                turn_id=turn_id,
+            ),
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        assert (
+            await repository.get_human_turn_context_snapshot(
+                thread_id=thread_id,
+                human_message_id=human_id,
+                turn_id=turn_id,
+            )
+            == snapshot
+        )
+        for requested_thread_id, message_id, requested_turn_id in (
+            (thread_id, uuid4(), turn_id),
+            (thread_id, assistant_id, turn_id),
+            (thread_id, human_id, uuid4()),
+            (foreign_thread_id, human_id, turn_id),
+        ):
+            with pytest.raises(ChatMessagesMissingError):
+                await repository.get_human_turn_context_snapshot(
+                    thread_id=requested_thread_id,
+                    human_message_id=message_id,
+                    turn_id=requested_turn_id,
+                )
+
+
+async def test_repository_snapshot_decode_failure_includes_human_identity(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    human_id = uuid4()
+    turn_id = uuid4()
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        message = await repository.create_human_message(
+            thread_id=thread_id,
+            content="question",
+            message_id=human_id,
+            turn_context=_empty_snapshot(),
+            turn_id=turn_id,
+        )
+        message.turn_context_json = {"version": 1}
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(TurnContextSnapshotDecodeError) as exc_info:
+            await ChatRepository(session).get_human_turn_context_snapshot(
+                thread_id=thread_id,
+                human_message_id=human_id,
+                turn_id=turn_id,
+            )
+
+    assert str(human_id) in str(exc_info.value)
+    assert "exact V1 fields" in str(exc_info.value)
+
+
+async def test_canonical_revision_advances_and_rolls_back_with_transcript(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        assert await repository.get_canonical_revision(thread_id) == 0
+        await repository.create_human_message(
+            thread_id=thread_id,
+            message_id=uuid4(),
+            content="rolled back",
+            turn_context=_empty_snapshot(),
+            turn_id=uuid4(),
+        )
+        await repository.advance_canonical_revision(thread_id)
+        assert await repository.get_canonical_revision(thread_id) == 1
+        await session.rollback()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        history = await repository.read_canonical_history(thread_id)
+        assert history is not None
+        assert history.canonical_revision == 0
+        assert history.messages == ()
+        thread = await repository.update_thread(thread_id, title="Revision neutral")
+        await repository.touch_thread(thread_id)
+        await session.commit()
+        assert thread.title == "Revision neutral"
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        assert await repository.get_canonical_revision(thread_id) == 0
+        await repository.create_human_message(
+            thread_id=thread_id,
+            message_id=uuid4(),
+            content="committed",
+            turn_context=_empty_snapshot(),
+            turn_id=uuid4(),
+        )
+        await repository.advance_canonical_revision(thread_id)
+        await session.commit()
+
+    async with session_factory() as session:
+        history = await ChatRepository(session).read_canonical_history(thread_id)
+    assert history is not None
+    assert history.canonical_revision == 1
+    assert [message.content for message in history.messages] == ["committed"]
 
 
 async def test_list_messages_by_ids_preserves_requested_order_and_scope(

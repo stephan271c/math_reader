@@ -6,15 +6,15 @@ from collections.abc import Sequence
 from uuid import UUID
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
-from app.chat.context.message_metadata_types import (
-    CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
-    ChatMessageMetadata,
-    CitationContextMetadata,
-    PersistedUiPart,
-    StreamMessageMetadata,
+from app.chat.context.assistant_metadata import (
+    AssistantCheckpointRef,
+    AssistantCitationContext,
+    AssistantMessageMetadataV2,
+    AssistantUiPartV2,
+    assistant_metadata_v2,
 )
+from app.chat.context.message_metadata_types import StreamMessageMetadata
 from app.chat.context.types import PreparedPdfChatContext
-from app.chat.enums import ChatMessageRole
 from app.chat.runs.replacement import ChatReplacementPlan, apply_replacement_plan
 from app.chat.repository import ChatRepository
 from app.db.session import get_session_factory
@@ -32,8 +32,8 @@ async def persist_assistant_message(
     assistant_message_id: UUID,
     turn_id: UUID,
     emitted_text: str,
-    persisted_ui_parts: Sequence[PersistedUiPart],
-    citation_context: CitationContextMetadata | None = None,
+    persisted_ui_parts: Sequence[AssistantUiPartV2],
+    citation_context: AssistantCitationContext | None = None,
     replacement_plan: ChatReplacementPlan | None = None,
     canonical_checkpoint: CanonicalCheckpointRef,
 ) -> None:
@@ -54,9 +54,8 @@ async def persist_assistant_message(
             thread_id=thread_id,
             replacement_plan=replacement_plan,
         )
-        await repository.create_message(
+        await repository.create_assistant_message(
             thread_id=thread_id,
-            role=ChatMessageRole.ai,
             content=emitted_text,
             message_id=assistant_message_id,
             metadata_json=_assistant_metadata(
@@ -67,6 +66,7 @@ async def persist_assistant_message(
             ),
             turn_id=turn_id,
         )
+        await repository.advance_canonical_revision(thread_id)
         await repository.touch_thread(thread_id)
         await session.commit()
 
@@ -74,43 +74,45 @@ async def persist_assistant_message(
 def _assistant_metadata(
     *,
     emitted_text: str,
-    persisted_ui_parts: Sequence[PersistedUiPart],
-    citation_context: CitationContextMetadata | None = None,
+    persisted_ui_parts: Sequence[AssistantUiPartV2],
+    citation_context: AssistantCitationContext | None = None,
     canonical_checkpoint: CanonicalCheckpointRef,
-) -> ChatMessageMetadata | None:
+) -> AssistantMessageMetadataV2:
     """Build canonical metadata before the repository detaches it for the ORM."""
 
-    metadata: ChatMessageMetadata = {}
-    metadata["message_schema_version"] = CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION
-    if persisted_ui_parts:
-        metadata["ui_parts"] = list(persisted_ui_parts)
-    if citation_context is not None:
-        metadata["citation_context"] = citation_context
-    metadata["canonical_checkpoint"] = canonical_checkpoint.to_metadata()
-    if not emitted_text:
-        metadata["empty_response"] = True
-    return metadata or None
+    return assistant_metadata_v2(
+        ui_parts=persisted_ui_parts,
+        citation_context=citation_context,
+        empty_response=not emitted_text,
+        canonical_checkpoint=AssistantCheckpointRef(
+            checkpoint_id=canonical_checkpoint.checkpoint_id,
+            turn_id=canonical_checkpoint.turn_id,
+            producer_assistant_run_id=(canonical_checkpoint.producer_assistant_run_id),
+        ),
+    )
 
 
 def citation_context_from_chat_context(
     context: PreparedPdfChatContext,
-) -> CitationContextMetadata | None:
+) -> AssistantCitationContext | None:
     """Capture the active PDF context as stable message metadata."""
 
     document_id = context.current_pdf.document_id
-    if not isinstance(document_id, str) or not document_id.strip():
+    if document_id is None:
         return None
-    return {"current_pdf_document_id": document_id.strip()}
+    return AssistantCitationContext(current_pdf_document_id=document_id)
 
 
 def stream_message_metadata(
     *,
     assistant_message_id: UUID,
-    citation_context: CitationContextMetadata | None,
+    citation_context: AssistantCitationContext | None,
 ) -> StreamMessageMetadata:
     """Build metadata sent during streaming for client-side message correlation."""
 
     metadata: StreamMessageMetadata = {"backend_message_id": str(assistant_message_id)}
     if citation_context is not None:
-        metadata["citation_context"] = citation_context
+        metadata["citation_context"] = {
+            "current_pdf_document_id": citation_context.current_pdf_document_id
+        }
     return metadata

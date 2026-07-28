@@ -234,8 +234,13 @@ async def test_public_history_queries_only_visible_rows_and_supports_a_tail(
         str(assistant_id),
         str(later_human_id),
     ]
+    assert history_response.headers["x-chat-canonical-revision"] == "0"
+    assert tail_response.headers["x-chat-canonical-revision"] == "0"
     assert len(statements) == 2
-    assert all("chat_threads" not in statement for statement in statements)
+    assert all(
+        "chat_threads" in statement and "chat_messages" in statement
+        for statement in statements
+    )
 
 
 async def test_create_chat_thread_rejects_unknown_fields(client) -> None:

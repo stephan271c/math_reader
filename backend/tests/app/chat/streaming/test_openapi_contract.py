@@ -40,6 +40,39 @@ def test_openapi_chat_stream_response(openapi_schema: dict) -> None:
     assert "content" not in stop_responses["204"]
 
 
+def test_openapi_chat_observation_and_history_revision(openapi_schema: dict) -> None:
+    history_response = get_operation(
+        openapi_schema,
+        "/api/v1/chat/threads/{thread_id}/messages",
+        "get",
+    )["responses"]["200"]
+    assert history_response["headers"]["x-chat-canonical-revision"] == {
+        "description": "Monotonic revision of the returned canonical history.",
+        "schema": {"type": "integer", "minimum": 0},
+    }
+
+    observation_response = get_operation(
+        openapi_schema,
+        "/api/v1/chat/threads/{thread_id}/observation",
+        "get",
+    )["responses"]["200"]
+    assert observation_response["content"]["text/event-stream"]["schema"] == {
+        "$ref": "#/components/schemas/ChatThreadObservation"
+    }
+    observation = openapi_schema["components"]["schemas"]["ChatThreadObservation"]
+    assert observation["additionalProperties"] is False
+    assert set(observation["required"]) == {
+        "thread_id",
+        "canonical_revision",
+        "activity",
+    }
+    assert observation["properties"]["activity"] == {
+        "enum": ["idle", "running"],
+        "title": "Activity",
+        "type": "string",
+    }
+
+
 def test_openapi_chat_command_requests_are_strict_and_operation_specific(
     openapi_schema: dict,
 ) -> None:
@@ -212,7 +245,7 @@ def test_openapi_chat_message_metadata_is_typed_and_allowlisted(
         "PersistedUiPart",
         "PersistedToolPart",
         "PersistedDataPart",
-        "ChatSelectionSnapshotMetadata",
+        "ChatSelectionMetadataV1",
     }.isdisjoint(components)
     for schema_name in public_part_schema_names:
         assert components[schema_name]["additionalProperties"] is False
@@ -225,6 +258,24 @@ def test_openapi_chat_message_metadata_is_typed_and_allowlisted(
             "anyOf"
         ]
     } == {"string", "null"}
+
+    retrieval_result = components["PublicRetrievalResult"]
+    statement_items = retrieval_result["properties"]["statements"]["items"]
+    assert statement_items == {
+        "$ref": "#/components/schemas/PublicRetrievalStatementResult"
+    }
+    retrieval_statement = components["PublicRetrievalStatementResult"]
+    assert retrieval_statement["additionalProperties"] is False
+    assert set(retrieval_statement["properties"]) == {
+        "name",
+        "references",
+        "used_by",
+    }
+    assert set(retrieval_statement["required"]) == {
+        "name",
+        "references",
+        "used_by",
+    }
 
     statement_result = components["PublicStatementSearchResult"]
     assert statement_result["properties"]["equations"]["items"] == {"type": "string"}

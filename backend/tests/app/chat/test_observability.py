@@ -138,10 +138,7 @@ async def test_chat_stream_timing_records_event_shape() -> None:
         async def record_event_record(
             self,
             record: ObservabilityEventRecord,
-            *,
-            raise_on_error: bool = False,
         ) -> None:
-            del raise_on_error
             self.records.append(record)
 
     service = _FakeStreamTimingRecorder()
@@ -153,6 +150,7 @@ async def test_chat_stream_timing_records_event_shape() -> None:
         status="failed",
         duration_ms=3,
         error_type="ChatStreamError",
+        error_message=("diagnostic sentinel api_key=private-key " + "x" * 2_000),
     )
 
     assert len(service.records) == 1
@@ -164,7 +162,9 @@ async def test_chat_stream_timing_records_event_shape() -> None:
     assert record.level == "error"
     assert record.duration_ms == 3
     assert record.error_type == "ChatStreamError"
-    assert record.error_message is None
+    assert record.error_message is not None
+    assert record.error_message.startswith("diagnostic sentinel api_key=private-key")
+    assert len(record.error_message) == 1_000
     assert record.payload_json == {"status": "failed"}
 
 

@@ -12,9 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 import app.chat.runs.service as chat_run_service_module
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.agent.runtime_config import PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
-from app.chat.context.turn_context_snapshot import (
-    project_documents_from_turn_context_metadata,
-)
+from app.chat.context.turn_context_snapshot import TurnContextSnapshotV1
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
     ChatSelectionContextInvalidError,
@@ -38,6 +36,10 @@ from app.chat.schemas import (
     ChatStreamSubmitRequest,
 )
 from app.documents.models import Document, DocumentChatAnchor
+from tests.app.chat_message_test_support import (
+    list_persisted_chat_messages,
+    stage_synthetic_chat_message,
+)
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
     chat_edit_command,
@@ -221,7 +223,7 @@ async def test_runtime_api_key_is_process_local_not_conversation_data(
     assert secret not in repr(prepared)
     async with session_factory() as session:
         thread = await ChatRepository(session).get_thread(thread_id)
-        messages = await ChatRepository(session).list_messages(thread_id)
+        messages = await list_persisted_chat_messages(session, thread_id)
     assert thread is not None
     assert secret not in repr(thread.metadata_json)
     assert all(secret not in message.content for message in messages)
@@ -419,7 +421,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     async with session_factory() as session:
         repository = ChatRepository(session)
         thread = await repository.get_thread(thread_id)
-        messages = await repository.list_messages(thread_id)
+        messages = await list_persisted_chat_messages(session, thread_id)
         workspace_state = (
             await repository.read_thread_workspace_state(thread)
             if thread is not None
@@ -430,6 +432,9 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
                 DocumentChatAnchor.message_id == message_id
             )
         )
+
+    assert thread is not None
+    assert thread.canonical_revision == 1
 
     assert thread is not None
     assert thread.title == "New chat"
@@ -451,7 +456,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
         (message_id, ChatMessageRole.human, "Explain the proof")
     ]
     assert messages[0].metadata_json == {
-        "message_schema_version": 1,
+        "message_schema_version": 2,
         "selections": [enriched_selection],
     }
     assert messages[0].turn_id == prepared.turn_id
@@ -492,7 +497,7 @@ async def test_prepare_new_run_rolls_back_staged_workspace_on_context_resolution
     async with session_factory() as session:
         repository = ChatRepository(session)
         thread = await repository.get_thread_basic(thread_id)
-        messages = await repository.list_messages(thread_id)
+        messages = await list_persisted_chat_messages(session, thread_id)
 
     assert thread is not None
     assert thread.metadata_json is None
@@ -556,7 +561,7 @@ async def test_prepare_new_run_preserves_full_cross_document_and_repeated_order(
     assert prompt.index("selection 00") < prompt.index("selection 31")
 
     async with session_factory() as session:
-        messages = await ChatRepository(session).list_messages(thread_id)
+        messages = await list_persisted_chat_messages(session, thread_id)
         turn_context_json = await session.scalar(
             select(ChatMessage.turn_context_json).where(
                 ChatMessage.id == prepared.human_message_id
@@ -613,7 +618,9 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
                 ),
             ),
         )
-        await ChatRepository(session).create_message(
+        stage_synthetic_chat_message(
+            session,
+            message_id=uuid4(),
             thread_id=thread_id,
             role=ChatMessageRole.ai,
             content="Baseline answer",
@@ -650,7 +657,7 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
             thread_id=thread_id,
             message_id=prepared.human_message_id,
         )
-        messages = await ChatRepository(session).list_messages(thread_id)
+        messages = await list_persisted_chat_messages(session, thread_id)
         anchors = list(
             (
                 await session.scalars(
@@ -672,7 +679,7 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
     assert human is not None
     admitted_selection = {**later_selection, "document_title": "Later Document"}
     assert human.metadata_json == {
-        "message_schema_version": 1,
+        "message_schema_version": 2,
         "selections": [admitted_selection],
     }
     assert messages[-1] is human
@@ -713,7 +720,9 @@ async def test_new_turn_document_diff_has_history_independent_sql_work(
                 thread_id=thread_id,
                 payload=chat_submit_command(message="Create document ledger"),
             )
-            await ChatRepository(session).create_message(
+            stage_synthetic_chat_message(
+                session,
+                message_id=uuid4(),
                 thread_id=thread_id,
                 role=ChatMessageRole.ai,
                 content="Initial answer",
@@ -784,10 +793,9 @@ async def test_new_turn_document_diff_has_history_independent_sql_work(
             )
         changed_titles = [
             record.snapshot.title
-            for record in project_documents_from_turn_context_metadata(
-                turn_context,
-                changed=True,
-            )
+            for record in TurnContextSnapshotV1.from_metadata(
+                turn_context
+            ).project_documents_changed
         ]
         return select_count, loaded_messages, changed_titles
 
@@ -808,7 +816,7 @@ async def test_new_turn_document_diff_has_history_independent_sql_work(
         thread_id: UUID,
         payload: ChatSubmitCommand,
     ) -> PreparedChatRun:
-        await ChatRepository(service.repository.session).list_messages(thread_id)
+        await list_persisted_chat_messages(service.repository.session, thread_id)
         return await original_prepare(
             service,
             thread_id=thread_id,
@@ -862,7 +870,7 @@ async def test_foreign_later_selection_rejects_complete_run_without_side_effects
         record.message == "selection_debug_metrics" for record in caplog.records
     )
     async with session_factory() as session:
-        messages = await ChatRepository(session).list_messages(thread_id)
+        messages = await list_persisted_chat_messages(session, thread_id)
         anchors = list(
             (
                 await session.scalars(
@@ -914,7 +922,7 @@ async def test_invalid_run_workspace_admits_neither_workspace_nor_human_turn(
         thread = await repository.get_thread_basic(thread_id)
         assert thread is not None
         workspace_state = await repository.read_thread_workspace_state(thread)
-        messages = await repository.list_messages(thread_id)
+        messages = await list_persisted_chat_messages(session, thread_id)
 
     assert workspace_state.open_document_ids == (document_id,)
     assert workspace_state.active_document_id == document_id
@@ -987,10 +995,10 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
     assert "debug_metrics" not in prepared.agent_input["messages"][0].content
 
     async with session_factory() as session:
-        messages = await ChatRepository(session).list_messages(thread_id)
+        messages = await list_persisted_chat_messages(session, thread_id)
 
     assert messages[0].metadata_json == {
-        "message_schema_version": 1,
+        "message_schema_version": 2,
         "selections": [expected_selection, expected_second_selection],
     }
 

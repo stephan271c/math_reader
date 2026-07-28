@@ -318,6 +318,20 @@ class _ProviderFailedCloseCancelledStream(_CloseCancelledAgentStream):
         raise RuntimeError("private provider response failure")
 
 
+class _ProviderFailedBlockedCloseStream(_CompletedAgentStream):
+    def __init__(self) -> None:
+        super().__init__()
+        self.close_started = asyncio.Event()
+
+    async def __anext__(self) -> dict:
+        raise RuntimeError("diagnostic sentinel")
+
+    async def aclose(self) -> None:
+        self.close_calls += 1
+        self.close_started.set()
+        await asyncio.Event().wait()
+
+
 class _BlockingAgentStream(_CompletedAgentStream):
     def __init__(self) -> None:
         super().__init__()
@@ -380,10 +394,7 @@ class _TimingRecorder:
     async def record_event_record(
         self,
         record: ObservabilityEventRecord,
-        *,
-        raise_on_error: bool = False,
     ) -> None:
-        del raise_on_error
         self.attempts += 1
         self.records.append(record)
 
@@ -392,10 +403,8 @@ class _FailingTimingRecorder(_TimingRecorder):
     async def record_event_record(
         self,
         record: ObservabilityEventRecord,
-        *,
-        raise_on_error: bool = False,
     ) -> None:
-        del record, raise_on_error
+        del record
         self.attempts += 1
         raise RuntimeError("observability unavailable")
 
@@ -404,10 +413,8 @@ class _BlockedTimingRecorder(_TimingRecorder):
     async def record_event_record(
         self,
         record: ObservabilityEventRecord,
-        *,
-        raise_on_error: bool = False,
     ) -> None:
-        del record, raise_on_error
+        del record
         self.attempts += 1
         await asyncio.Event().wait()
 
@@ -499,6 +506,7 @@ def response_caplog(
     app_logger = logging.getLogger("app")
     app_logger.addHandler(caplog.handler)
     caplog.set_level(logging.WARNING, logger="app.chat.streaming.response")
+    caplog.set_level(logging.WARNING, logger="app.chat.runs.retained")
     try:
         yield caplog
     finally:
@@ -523,6 +531,7 @@ async def _run_managed_timing_case(
     monkeypatch: pytest.MonkeyPatch,
     limits: RetainedChatRunLimits | None = None,
     stop_before_completion: bool = False,
+    stop_during_close: bool = False,
 ) -> tuple[bytes, RetainedChatRunOutcome | None]:
     prepared = _managed_prepared()
 
@@ -535,7 +544,11 @@ async def _run_managed_timing_case(
         return None
 
     monkeypatch.setattr(response_module, "persist_assistant_message", persist_assistant)
-    monkeypatch.setattr(response_module, "AGENT_STREAM_CLOSE_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(
+        response_module,
+        "AGENT_STREAM_CLOSE_TIMEOUT_SECONDS",
+        10 if stop_during_close else 0.01,
+    )
     monkeypatch.setattr(
         response_module,
         "OBSERVABILITY_SETTLEMENT_TIMEOUT_SECONDS",
@@ -568,13 +581,17 @@ async def _run_managed_timing_case(
     )
     drain_task: asyncio.Task[bytes] | None = None
     try:
-        if stop_before_completion:
-            assert isinstance(stream, _BlockingAgentStream)
+        if stop_before_completion or stop_during_close:
             drain_task = asyncio.create_task(
                 _drain_reader(admitted.reader),
                 name="managed-timing-reader",
             )
-            await stream.iteration_started.wait()
+            if stop_before_completion:
+                assert isinstance(stream, _BlockingAgentStream)
+                await stream.iteration_started.wait()
+            else:
+                assert isinstance(stream, _ProviderFailedBlockedCloseStream)
+                await stream.close_started.wait()
             outcome = await manager.cancel_active(
                 thread_id=prepared.thread_id,
             )
@@ -614,6 +631,7 @@ def _assert_one_timing(
     *,
     status: str,
     error_type: str | None,
+    error_message: str | None = None,
 ) -> None:
     assert recorder.attempts == 1
     assert len(recorder.records) == 1
@@ -621,7 +639,7 @@ def _assert_one_timing(
     assert timing.correlation.request_id == "req-managed-timing"
     assert timing.status == status
     assert timing.error_type == error_type
-    assert timing.error_message is None
+    assert timing.error_message == error_message
 
 
 async def test_retained_buffer_failure_survives_nested_close_cancellation(
@@ -666,7 +684,46 @@ async def test_provider_failure_survives_nested_close_cancellation(
 
     _assert_failed_terminal_delivery(streamed_bytes)
     assert stream.close_calls == 1
-    _assert_one_timing(recorder, status="failed", error_type="RuntimeError")
+    _assert_one_timing(
+        recorder,
+        status="failed",
+        error_type="RuntimeError",
+        error_message="private provider response failure",
+    )
+
+
+async def test_stop_during_cleanup_preserves_provider_failure_traceback(
+    monkeypatch: pytest.MonkeyPatch,
+    response_caplog: pytest.LogCaptureFixture,
+) -> None:
+    recorder = _TimingRecorder()
+    stream = _ProviderFailedBlockedCloseStream()
+
+    streamed_bytes, outcome = await _run_managed_timing_case(
+        stream=stream,
+        recorder=recorder,
+        monkeypatch=monkeypatch,
+        stop_during_close=True,
+    )
+
+    assert outcome is RetainedChatRunOutcome.FAILED
+    _assert_failed_terminal_delivery(streamed_bytes)
+    assert stream.close_calls == 1
+    _assert_one_timing(
+        recorder,
+        status="failed",
+        error_type="RuntimeError",
+        error_message="diagnostic sentinel",
+    )
+    retained_failure = next(
+        record
+        for record in response_caplog.records
+        if record.getMessage().startswith("Retained chat producer failed.")
+    )
+    assert retained_failure.exc_info is not None
+    assert retained_failure.exc_info[0] is RuntimeError
+    assert "diagnostic sentinel" in response_caplog.text
+    assert "producer_request_id=req-managed-timing" in response_caplog.text
 
 
 async def test_explicit_stop_before_commit_stays_cancelled(
@@ -754,7 +811,7 @@ async def test_observability_failure_or_timeout_cannot_block_settlement(
     assert recorder.records == []
 
 
-async def test_agent_close_logging_is_content_safe(
+async def test_agent_close_logging_includes_traceback_context(
     response_caplog: pytest.LogCaptureFixture,
 ) -> None:
     sentinels = (
@@ -771,9 +828,9 @@ async def test_agent_close_logging_is_content_safe(
     await response_module._close_agent_stream_best_effort(_SensitiveCloseFailure())
 
     assert "Agent stream close failed." in response_caplog.text
-    assert "Traceback" not in response_caplog.text
+    assert "Traceback" in response_caplog.text
     for sentinel in sentinels:
-        assert sentinel not in response_caplog.text
+        assert sentinel in response_caplog.text
 
 
 async def test_external_cancellation_during_agent_close_is_not_suppressed() -> None:

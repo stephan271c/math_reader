@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable
 from contextlib import asynccontextmanager, suppress
+from datetime import UTC, datetime
 import logging
 from typing import Any
 
@@ -40,25 +41,28 @@ from app.observability.maintenance import (
 )
 from app.observability.middleware import request_timing_middleware
 from app.observability.service import ObservabilityService
+from app.rag.embeddings import EmbeddingModelCache
 from app.settings.ocr import (
     get_process_boot_ocr_preference,
     OcrConfigRepository,
     OcrSettingsService,
+    resolve_process_ocr_config_path,
 )
 
 logger = logging.getLogger(__name__)
 
 
-async def _run_startup_maintenance(app: FastAPI) -> None:
+async def _run_startup_maintenance(app: FastAPI, *, run_at: datetime) -> None:
     """Group best-effort cleanup jobs behind one cancellable lifespan task."""
 
-    session_factory = get_session_factory()
+    session_factory = app.state.session_factory
     await _run_startup_maintenance_step(
         "observability log retention",
         best_effort_prune_observability_logs_once_per_day(
             session_factory,
             app.state.settings,
             gate=app.state.observability_prune_gate,
+            run_at=run_at,
         ),
     )
     await _run_startup_maintenance_step(
@@ -66,6 +70,7 @@ async def _run_startup_maintenance(app: FastAPI) -> None:
         best_effort_prune_extraction_pipeline_configs_once_per_day(
             session_factory,
             gate=app.state.extraction_config_prune_gate,
+            run_at=run_at,
         ),
     )
     logger.info("Startup maintenance completed.")
@@ -87,7 +92,7 @@ async def _run_startup_maintenance_step(
 async def _lifespan(app: FastAPI):
     """Start process-scoped services and tear them down with the ASGI lifespan."""
 
-    ocr_config_repository = OcrConfigRepository()
+    ocr_config_repository = OcrConfigRepository(resolve_process_ocr_config_path())
     active_ocr_preference = get_process_boot_ocr_preference()
     app.state.ocr_settings_service = OcrSettingsService(
         ocr_config_repository,
@@ -100,7 +105,9 @@ async def _lifespan(app: FastAPI):
     )
     # Retention cleanup is best effort; serving should not wait on daily
     # maintenance once required chat startup checks have completed.
-    startup_maintenance_task = asyncio.create_task(_run_startup_maintenance(app))
+    startup_maintenance_task = asyncio.create_task(
+        _run_startup_maintenance(app, run_at=datetime.now(UTC))
+    )
     try:
         await start_pdf_chat_agent(app)
         yield
@@ -123,6 +130,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings)
     app = FastAPI(title=settings.app_name, lifespan=_lifespan)
+    session_factory = get_session_factory()
 
     app.add_middleware(
         CORSMiddleware,
@@ -130,22 +138,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["x-resumable-stream-id"],
+        expose_headers=["x-resumable-stream-id", "x-chat-canonical-revision"],
     )
 
     app.state.settings = settings
+    app.state.session_factory = session_factory
+    app.state.embedding_runtime = EmbeddingModelCache(settings)
     app.state.observability_prune_gate = DailyRunGate()
     app.state.extraction_config_prune_gate = DailyRunGate()
     # Chat mutation correctness deliberately assumes one trusted local user and
     # exactly one chat-serving API process. Celery workers do not mutate
     # ChatThread.metadata_json. Supporting shared users or multiple chat writers
     # requires a new approved authorization/fencing design.
-    app.state.chat_mutation_authority = ChatMutationAuthority(get_session_factory())
+    app.state.chat_mutation_authority = ChatMutationAuthority(session_factory)
     app.state.retained_chat_run_manager = RetainedChatRunManager(
         app.state.chat_mutation_authority
     )
     app.state.observability_service = ObservabilityService(
-        get_session_factory(),
+        session_factory,
         settings,
     )
     app.middleware("http")(request_timing_middleware)

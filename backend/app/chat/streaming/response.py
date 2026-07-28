@@ -44,7 +44,7 @@ from app.chat.streaming.protocol import (
     StreamChunk,
 )
 from app.observability.contracts import CorrelationSnapshot
-from app.observability.timing import duration_ms_since
+from app.observability.timing import duration_ms
 from starlette.background import BackgroundTask
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
@@ -174,11 +174,11 @@ async def _close_agent_stream_best_effort(agent_stream: object) -> None:
     except asyncio.CancelledError:
         if task is not None and task.cancelling() > cancelling_before:
             raise
-        logger.warning("Agent stream close failed.")
+        logger.warning("Agent stream close failed.", exc_info=True)
     except TimeoutError:
-        logger.warning("Agent stream close timed out.")
+        logger.warning("Agent stream close timed out.", exc_info=True)
     except Exception:
-        logger.warning("Agent stream close failed.")
+        logger.warning("Agent stream close failed.", exc_info=True)
 
 
 async def stream_chat_run(
@@ -196,6 +196,7 @@ async def stream_chat_run(
     correlation: CorrelationSnapshot | None = None
     started_at = perf_counter()
     agent_stream: AsyncIterator[object] | None = None
+    primary_failure_pending = False
     try:
         thread_id = prepared.thread_id
         correlation = _stream_correlation(
@@ -252,8 +253,8 @@ async def stream_chat_run(
         for event_chunk in mapper.finish_uncompleted_tool_steps():
             yield event_chunk
 
-        # Reasoning is live-only: do not persist private thinking text in message
-        # content or metadata_json.ui_parts for historical rehydration.
+        # Close live content lifecycles before transferring the ordered transcript
+        # to the canonical assistant value.
         for event_chunk in state.finish_active_content_parts():
             yield event_chunk
 
@@ -320,35 +321,46 @@ async def stream_chat_run(
             return
         raise
     except Exception as exc:
+        primary_failure_pending = True
         execution.select_delivery_terminal(
             RetainedChatRunOutcome.FAILED,
             error_type=type(exc).__name__,
+            error_message=str(exc) or None,
         )
         raise
     finally:
         try:
-            if agent_stream is not None:
-                await _close_agent_stream_best_effort(agent_stream)
-        finally:
-            # Timing is a separate run-owned boundary from best-effort provider
-            # cleanup and must still be attempted if close propagates cancellation.
-            if correlation is not None:
-                terminal = (
-                    execution.delivery_terminal
-                    or execution.select_delivery_terminal(
-                        RetainedChatRunOutcome.FAILED,
-                        error_type="RuntimeError",
+            try:
+                if agent_stream is not None:
+                    await _close_agent_stream_best_effort(agent_stream)
+            finally:
+                # Timing is a separate run-owned boundary from best-effort provider
+                # cleanup and must still be attempted if close propagates cancellation.
+                if correlation is not None:
+                    terminal = (
+                        execution.delivery_terminal
+                        or execution.select_delivery_terminal(
+                            RetainedChatRunOutcome.FAILED,
+                            error_type="RuntimeError",
+                        )
                     )
-                )
-                await _record_timing_bounded(
-                    record_chat_stream_timing(
-                        service=observability_service,
-                        correlation=correlation,
-                        status=_timing_status(terminal.outcome),
-                        duration_ms=duration_ms_since(started_at),
-                        error_type=terminal.error_type,
+                    await _record_timing_bounded(
+                        record_chat_stream_timing(
+                            service=observability_service,
+                            correlation=correlation,
+                            status=_timing_status(terminal.outcome),
+                            duration_ms=duration_ms(started_at, perf_counter()),
+                            error_type=terminal.error_type,
+                            error_message=terminal.error_message,
+                        )
                     )
-                )
+        except asyncio.CancelledError:
+            if not primary_failure_pending:
+                raise
+            logger.warning(
+                "Chat run cleanup was cancelled while preserving the primary failure.",
+                exc_info=True,
+            )
 
 
 def _timing_status(outcome: RetainedChatRunOutcome) -> ChatStreamDeliveryStatus:

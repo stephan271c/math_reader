@@ -33,6 +33,7 @@ from doc_processing.llm_io.usage import (
 
 CHAT_LLM_OPERATION = "pdf_chat"
 CHAT_STREAM_EVENT_TYPE = "chat.stream"
+CHAT_STREAM_ERROR_MESSAGE_MAX_CHARS = 1_000
 type ChatStreamDeliveryStatus = Literal["completed", "failed", "cancelled"]
 
 
@@ -42,8 +43,6 @@ class ChatStreamTimingRecorder(Protocol):
     async def record_event_record(
         self,
         record: ObservabilityEventRecord,
-        *,
-        raise_on_error: bool = False,
     ) -> None: ...
 
 
@@ -130,6 +129,7 @@ async def record_chat_stream_timing(
     status: ChatStreamDeliveryStatus,
     duration_ms: int,
     error_type: str | None = None,
+    error_message: str | None = None,
 ) -> None:
     """Record one minimal retained-delivery event, not canonical commit state."""
 
@@ -144,7 +144,11 @@ async def record_chat_stream_timing(
             status=status,
             duration_ms=duration_ms,
             error_type=error_type,
-            error_message=None,
+            error_message=(
+                error_message[:CHAT_STREAM_ERROR_MESSAGE_MAX_CHARS]
+                if error_message
+                else None
+            ),
             payload_json={"status": status},
         )
     )

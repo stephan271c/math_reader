@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import cast
+from typing import Any, cast
 from uuid import uuid4
 
 import pytest
@@ -8,7 +8,14 @@ from langchain_core.messages import AIMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
-from app.chat.context.message_metadata_types import PersistedToolPart
+from app.chat.assistant_payloads import AssistantProjectDocumentSummary
+from app.chat.context.assistant_metadata import (
+    AssistantCitationContext,
+    AssistantListProjectDocumentsOutputPart,
+    AssistantReasoningPart,
+    AssistantStatementSearchOutputPart,
+    AssistantTextPart,
+)
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.enums import ChatMessageRole
 from app.chat.public_metadata import project_public_chat_message_metadata
@@ -25,6 +32,7 @@ from app.chat.streaming.persistence import (
 from app.chat.streaming.protocol import ToolInputAvailableChunk
 from app.chat.streaming.tool_parts import ToolOutputResult
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
+from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.factories import AppTestFactory
 
 
@@ -81,6 +89,14 @@ async def test_persist_assistant_message_rejects_cross_identity_checkpoint_befor
         assert previous is not None
         turn_id = previous.turn_id
         assert turn_id is not None
+        previous.metadata_json = {
+            "message_schema_version": 2,
+            "ui_parts": [
+                {"type": "reasoning", "text": "previous trace", "state": "done"},
+                {"type": "text", "text": "canonical answer", "state": "done"},
+            ],
+        }
+        await session.commit()
 
     replacement_id = uuid4()
     checkpoint = CanonicalCheckpointRef(
@@ -96,7 +112,12 @@ async def test_persist_assistant_message_rejects_cross_identity_checkpoint_befor
             assistant_message_id=replacement_id,
             turn_id=turn_id,
             emitted_text="replacement",
-            persisted_ui_parts=[],
+            persisted_ui_parts=[
+                AssistantReasoningPart(
+                    type="reasoning", text="replacement trace", state="done"
+                ),
+                AssistantTextPart(type="text", text="replacement", state="done"),
+            ],
             replacement_plan=AnsweredRegenerationReplacementPlan(
                 human_message_id=human_id,
                 turn_id=turn_id,
@@ -107,29 +128,71 @@ async def test_persist_assistant_message_rejects_cross_identity_checkpoint_befor
     assert str(exc_info.value) == expected_error
 
     async with session_factory() as session:
-        messages = await ChatRepository(session).list_messages(thread_id)
+        messages = await list_persisted_chat_messages(session, thread_id)
     assert [(message.id, message.content) for message in messages] == [
         (human_id, "question"),
         (previous_assistant_id, "canonical answer"),
     ]
 
 
-def test_citation_context_from_chat_context_uses_current_pdf_document_id() -> None:
-    assert citation_context_from_chat_context(
+async def test_assistant_replacement_advances_canonical_revision_once(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    human_id, previous_assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+    )
+    async with session_factory() as session:
+        previous = await ChatRepository(session).get_message(
+            thread_id, previous_assistant_id
+        )
+        assert previous is not None and previous.turn_id is not None
+        turn_id = previous.turn_id
+
+    replacement_id = uuid4()
+    await persist_assistant_message(
+        thread_id=thread_id,
+        assistant_message_id=replacement_id,
+        turn_id=turn_id,
+        emitted_text="new answer",
+        persisted_ui_parts=[],
+        replacement_plan=AnsweredRegenerationReplacementPlan(
+            human_message_id=human_id,
+            turn_id=turn_id,
+            expected_assistant_message_id=previous_assistant_id,
+        ),
+        canonical_checkpoint=CanonicalCheckpointRef(
+            checkpoint_id="replacement-checkpoint",
+            turn_id=turn_id,
+            producer_assistant_run_id=replacement_id,
+        ),
+    )
+
+    async with session_factory() as session:
+        history = await ChatRepository(session).read_canonical_history(thread_id)
+    assert history is not None
+    assert history.canonical_revision == 1
+    assert [(message.id, message.content) for message in history.messages] == [
+        (human_id, "question"),
+        (replacement_id, "new answer"),
+    ]
+
+
+def test_citation_context_preserves_admitted_current_pdf_document_id() -> None:
+    document_id = str(uuid4())
+    citation = citation_context_from_chat_context(
         _prepared_pdf_chat_context(
             project_id=uuid4(),
-            current_pdf=CurrentPdfContext(document_id="  doc-active  "),
+            current_pdf=CurrentPdfContext(document_id=document_id),
         )
-    ) == {"current_pdf_document_id": "doc-active"}
-    assert (
-        citation_context_from_chat_context(
-            _prepared_pdf_chat_context(
-                project_id=uuid4(),
-                current_pdf=CurrentPdfContext(document_id="   "),
-            )
-        )
-        is None
     )
+    assert citation is not None
+    assert citation.model_dump() == {"current_pdf_document_id": document_id}
     assert (
         citation_context_from_chat_context(
             _prepared_pdf_chat_context(project_id=uuid4())
@@ -147,7 +210,7 @@ def test_stream_message_metadata_includes_backend_id_and_optional_citation() -> 
     ) == {"backend_message_id": str(assistant_message_id)}
     assert stream_message_metadata(
         assistant_message_id=assistant_message_id,
-        citation_context={"current_pdf_document_id": "doc-active"},
+        citation_context=AssistantCitationContext(current_pdf_document_id="doc-active"),
     ) == {
         "backend_message_id": str(assistant_message_id),
         "citation_context": {"current_pdf_document_id": "doc-active"},
@@ -214,7 +277,13 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         tool_call_id="call-1",
         output_result=ToolOutputResult(
             status="success",
-            output=[{"id": "doc-1", "title": "Notes", "status": "fully_indexed"}],
+            output=(
+                AssistantProjectDocumentSummary(
+                    id="doc-1",
+                    title="Notes",
+                    status="fully_indexed",
+                ),
+            ),
             tool_name="list_project_documents",
         ),
         data_chunks=(),
@@ -243,10 +312,17 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         ),
     )
 
-    completed_tool = cast(PersistedToolPart, completed.persisted_ui_parts[1])
-    completed_statement = cast(PersistedToolPart, completed.persisted_ui_parts[3])
-    assert completed_statement["input"] == statement_input_event.input
-    completed_tool["output"][0]["title"] = "Completed-state mutation"
+    completed_tool = cast(
+        AssistantListProjectDocumentsOutputPart,
+        completed.persisted_ui_parts[1],
+    )
+    completed_statement = cast(
+        AssistantStatementSearchOutputPart,
+        completed.persisted_ui_parts[3],
+    )
+    assert completed_statement.input.model_dump(exclude_unset=True) == (
+        statement_input_event.input
+    )
 
     async with session_factory() as session:
         stored = await ChatRepository(session).get_message(
@@ -255,15 +331,16 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         )
         assert stored is not None
         assert stored.metadata_json is not None
-        stored_tool = cast(PersistedToolPart, stored.metadata_json["ui_parts"][1])
+        stored_tool = cast(dict[str, Any], stored.metadata_json["ui_parts"][1])
         stored_statement = cast(
-            PersistedToolPart,
+            dict[str, Any],
             stored.metadata_json["ui_parts"][3],
         )
         assert stored_tool["input"] == tool_input_event.input
         assert stored_tool["output"][0]["title"] == "Notes"
         assert stored_statement["input"] == statement_input_event.input
         projected = project_public_chat_message_metadata(
+            message_id=stored.id,
             role=stored.role,
             metadata=stored.metadata_json,
         )
@@ -275,7 +352,7 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         assert projected_statement["input"] == statement_input_event.input
         stored_tool["output"][0]["title"] = "ORM mutation"
 
-    assert completed_tool["output"][0]["title"] == "Completed-state mutation"
+    assert completed_tool.output[0].title == "Notes"
 
 
 async def test_assistant_database_failure_preserves_previous_canonical_assistant(
@@ -298,12 +375,24 @@ async def test_assistant_database_failure_preserves_previous_canonical_assistant
         assert previous is not None
         turn_id = previous.turn_id
         assert turn_id is not None
+        previous.metadata_json = {
+            "message_schema_version": 2,
+            "ui_parts": [
+                {"type": "reasoning", "text": "previous trace", "state": "done"},
+                {"type": "text", "text": "canonical answer", "state": "done"},
+            ],
+        }
+        await session.commit()
 
-    async def fail_create_message(self, **kwargs):
+    async def fail_create_assistant_message(self, **kwargs):
         del self, kwargs
         raise RuntimeError("assistant insert failed")
 
-    monkeypatch.setattr(ChatRepository, "create_message", fail_create_message)
+    monkeypatch.setattr(
+        ChatRepository,
+        "create_assistant_message",
+        fail_create_assistant_message,
+    )
     replacement_id = uuid4()
     with pytest.raises(RuntimeError, match="assistant insert failed"):
         await persist_assistant_message(
@@ -311,7 +400,12 @@ async def test_assistant_database_failure_preserves_previous_canonical_assistant
             assistant_message_id=replacement_id,
             turn_id=turn_id,
             emitted_text="replacement",
-            persisted_ui_parts=[],
+            persisted_ui_parts=[
+                AssistantReasoningPart(
+                    type="reasoning", text="replacement trace", state="done"
+                ),
+                AssistantTextPart(type="text", text="replacement", state="done"),
+            ],
             replacement_plan=AnsweredRegenerationReplacementPlan(
                 human_message_id=human_id,
                 turn_id=turn_id,
@@ -325,8 +419,18 @@ async def test_assistant_database_failure_preserves_previous_canonical_assistant
         )
 
     async with session_factory() as session:
-        messages = await ChatRepository(session).list_messages(thread_id)
+        repository = ChatRepository(session)
+        messages = await list_persisted_chat_messages(session, thread_id)
+        revision = await repository.get_canonical_revision(thread_id)
     assert [(message.id, message.content) for message in messages] == [
         (human_id, "question"),
         (previous_assistant_id, "canonical answer"),
     ]
+    assert messages[-1].metadata_json == {
+        "message_schema_version": 2,
+        "ui_parts": [
+            {"type": "reasoning", "text": "previous trace", "state": "done"},
+            {"type": "text", "text": "canonical answer", "state": "done"},
+        ],
+    }
+    assert revision == 0

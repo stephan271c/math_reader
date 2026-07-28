@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator
 from http import HTTPStatus
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.responses import StreamingResponse
 
 from app.api.dependencies import get_session
 from app.chat.exceptions import ChatStreamRequestInvalidError, ThreadNotFoundError
@@ -20,7 +22,6 @@ from app.chat.runs.service import (
     ChatCheckpointHistory,
     ChatRunService,
     PreparedChatRun,
-    require_thread,
 )
 from app.chat.runs.commands import (
     ChatEditCommand,
@@ -32,6 +33,7 @@ from app.chat.runs.commands import (
 from app.chat.runs.mutation import get_chat_mutation_authority
 from app.chat.runs.retained import (
     RetainedChatRunExecution,
+    RetainedChatRunManager,
     get_retained_chat_run_manager,
 )
 from app.chat.agent.runtime import (
@@ -45,6 +47,7 @@ from app.chat.schemas import (
     ChatStreamRequest,
     ChatStreamSubmitRequest,
     ChatThreadCreate,
+    ChatThreadObservation,
     ChatThreadRead,
     ChatThreadSummaryRead,
     ChatThreadUpdate,
@@ -54,8 +57,10 @@ from app.chat.streaming.response import (
     ReaderStreamingResponse,
     stream_chat_run,
     ui_message_stream_headers,
+    stream_headers,
 )
 from app.core.request_id import require_request_id
+from app.db.session import get_session_factory
 from app.observability.app_state import require_observability_service
 from app.chat.thread_workspace_state import (
     ThreadWorkspaceState,
@@ -67,6 +72,7 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 RESUMABLE_STREAM_ID_HEADER = "x-resumable-stream-id"
+CANONICAL_REVISION_HEADER = "x-chat-canonical-revision"
 
 UI_MESSAGE_STREAM_RESPONSE: dict[int | str, dict[str, Any]] = {
     status.HTTP_200_OK: {
@@ -111,6 +117,29 @@ UI_MESSAGE_STREAM_RESUME_RESPONSE: dict[int | str, dict[str, Any]] = {
         }
         for code in (422, 500, 503)
     },
+}
+
+CHAT_HISTORY_RESPONSE: dict[int | str, dict[str, Any]] = {
+    status.HTTP_200_OK: {
+        "description": "Canonical visible chat history.",
+        "headers": {
+            CANONICAL_REVISION_HEADER: {
+                "description": "Monotonic revision of the returned canonical history.",
+                "schema": {"type": "integer", "minimum": 0},
+            }
+        },
+    }
+}
+
+CHAT_OBSERVATION_RESPONSE: dict[int | str, dict[str, Any]] = {
+    status.HTTP_200_OK: {
+        "description": "Complete replacement observations for the chat thread.",
+        "content": {
+            "text/event-stream": {
+                "schema": {"$ref": "#/components/schemas/ChatThreadObservation"}
+            }
+        },
+    }
 }
 
 
@@ -275,20 +304,92 @@ async def get_chat_thread(
     "/chat/threads/{thread_id}/messages",
     response_model=list[ChatMessageRead],
     operation_id="listChatThreadMessages",
+    responses=CHAT_HISTORY_RESPONSE,
 )
 async def list_chat_thread_messages(
     thread_id: UUID,
+    response: Response,
     from_message_id: UUID | None = Query(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> list[ChatMessageRead]:
     repository = ChatRepository(session)
-    messages = await repository.list_visible_messages(
+    history = await repository.read_canonical_history(
         thread_id,
         from_message_id=from_message_id,
     )
-    if not messages:
-        await require_thread(repository, thread_id)
-    return [_serialize_public_message(message) for message in messages]
+    if history is None:
+        raise ThreadNotFoundError()
+    response.headers[CANONICAL_REVISION_HEADER] = str(history.canonical_revision)
+    return [_serialize_public_message(message) for message in history.messages]
+
+
+@router.get(
+    "/chat/threads/{thread_id}/observation",
+    operation_id="observeChatThread",
+    response_model=ChatThreadObservation,
+    response_class=StreamingResponse,
+    responses=CHAT_OBSERVATION_RESPONSE,
+)
+async def observe_chat_thread(
+    thread_id: UUID,
+    request: Request,
+) -> StreamingResponse:
+    """Stream complete current-state observations without a replay cursor."""
+
+    manager = get_retained_chat_run_manager(request)
+    subscription = await manager.subscribe_observations(thread_id)
+    try:
+        initial = await _sample_chat_thread_observation(
+            manager=manager,
+            thread_id=thread_id,
+        )
+    except BaseException:
+        await subscription.aclose()
+        raise
+
+    async def observations() -> AsyncIterator[str]:
+        observation = initial
+        try:
+            while True:
+                yield f"data: {observation.model_dump_json()}\n\n"
+                if not await subscription.wait_for_change():
+                    return
+                observation = await _sample_chat_thread_observation(
+                    manager=manager,
+                    thread_id=thread_id,
+                )
+        finally:
+            await subscription.aclose()
+
+    return StreamingResponse(
+        observations(),
+        media_type="text/event-stream",
+        headers=stream_headers(),
+    )
+
+
+async def _sample_chat_thread_observation(
+    *,
+    manager: RetainedChatRunManager,
+    thread_id: UUID,
+) -> ChatThreadObservation:
+    """Read manager and SQL authority without emitting a torn idle snapshot."""
+
+    while True:
+        generation_before, running_before = await manager.observation_sample(thread_id)
+        async with get_session_factory()() as session:
+            canonical_revision = await ChatRepository(session).get_canonical_revision(
+                thread_id
+            )
+        if canonical_revision is None:
+            raise ThreadNotFoundError()
+        generation_after, running_after = await manager.observation_sample(thread_id)
+        if generation_before == generation_after and running_before == running_after:
+            return ChatThreadObservation(
+                thread_id=thread_id,
+                canonical_revision=canonical_revision,
+                activity="running" if running_after else "idle",
+            )
 
 
 @router.patch(
@@ -582,6 +683,7 @@ def _serialize_public_message(message: Any) -> ChatMessageRead:
         role=message.role,
         content=message.content,
         metadata_json=project_public_chat_message_metadata(
+            message_id=message.id,
             role=message.role,
             metadata=message.metadata_json,
         ),

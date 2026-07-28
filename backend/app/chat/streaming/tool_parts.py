@@ -13,18 +13,26 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, NoReturn, cast
 
 from langchain_core.messages import ToolMessage
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
+from app.chat.assistant_payloads import (
+    AssistantDocumentMarkdownRead,
+    AssistantHistoricalRetrievalStatementContext,
+    AssistantProjectDocumentSummary,
+    AssistantRagSourcesPayload,
+    AssistantRagSourcesData,
+    AssistantRetrievalResult,
+    AssistantStatementSearchSourceData,
+    AssistantStatementSearchSourcePayload,
+    AssistantStatementSearchResult,
+    AssistantToolInput,
+    AssistantToolOutput,
+)
 from app.chat.agent.tool.types import ToolArtifact
 from app.chat.streaming.langchain_adapter import content_to_text
 from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
     DataStatementSearchSourceChunk,
-    RagCitationSource,
-    RagSourcesData,
-    StatementSearchSourceData,
-    StatementSearchSourceIdentifier,
-    StatementSearchSourceTarget,
     ToolInputAvailableChunk,
     ToolOutputAvailableChunk,
     ToolOutputErrorChunk,
@@ -64,6 +72,26 @@ _STATEMENT_SEARCH_REQUIRED_ARTIFACT_KEYS = frozenset(
     )
 )
 _RAG_SOURCES_ARTIFACT_KEYS = frozenset(("toolCallId", "sources"))
+_KNOWN_TOOL_NAMES = frozenset(
+    {
+        "list_project_documents",
+        "retrieve_project_context",
+        "read_file",
+        "statement_search",
+    }
+)
+_PROJECT_DOCUMENT_OUTPUT: TypeAdapter[tuple[AssistantProjectDocumentSummary, ...]] = (
+    TypeAdapter(tuple[AssistantProjectDocumentSummary, ...])
+)
+_RETRIEVAL_OUTPUT: TypeAdapter[tuple[AssistantRetrievalResult, ...]] = TypeAdapter(
+    tuple[AssistantRetrievalResult, ...]
+)
+_READ_FILE_OUTPUT: TypeAdapter[AssistantDocumentMarkdownRead] = TypeAdapter(
+    AssistantDocumentMarkdownRead
+)
+_STATEMENT_OUTPUT: TypeAdapter[AssistantStatementSearchResult | None] = TypeAdapter(
+    AssistantStatementSearchResult | None
+)
 __all__ = [
     "ChatStreamArtifactContractError",
     "RagSourcesArtifact",
@@ -85,19 +113,10 @@ class ChatStreamArtifactContractError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class StatementSearchSourcesArtifact:
-    """Validated statement-search source artifact used for stream data parts."""
+    """One admitted source value whose artifact ID may still be null."""
 
     tool_call_id: str | None
-    document_id: str
-    document_title: str
-    statement_index: int
-    name: str
-    targets: tuple[StatementSearchSourceTarget, ...]
-    statement_type: str | None = None
-    author_label: str | None = None
-    system_number: str | None = None
-    identifiers: tuple[StatementSearchSourceIdentifier, ...] = ()
-    aliases: tuple[str, ...] = ()
+    data: AssistantStatementSearchSourcePayload
 
     @classmethod
     def from_artifact(cls, artifact: Any) -> StatementSearchSourcesArtifact:
@@ -121,28 +140,15 @@ class StatementSearchSourcesArtifact:
                 "statement_search artifact.targets must be a list."
             )
 
+        normalized = {
+            key: value for key, value in artifact_mapping.items() if key != "toolCallId"
+        }
+        for name in ("statement_type", "author_label", "system_number"):
+            normalized.setdefault(name, None)
+        normalized.setdefault("identifiers", [])
+        normalized.setdefault("aliases", [])
         try:
-            targets = tuple(
-                StatementSearchSourceTarget.model_validate(target)
-                for target in artifact_mapping["targets"]
-            )
-            identifiers = tuple(
-                StatementSearchSourceIdentifier.model_validate(identifier)
-                for identifier in artifact_mapping.get("identifiers", [])
-            )
-            data = StatementSearchSourceData(
-                toolCallId="statement_search",
-                document_id=artifact_mapping["document_id"],
-                document_title=artifact_mapping["document_title"],
-                statement_index=artifact_mapping["statement_index"],
-                name=artifact_mapping["name"],
-                statement_type=artifact_mapping.get("statement_type"),
-                author_label=artifact_mapping.get("author_label"),
-                system_number=artifact_mapping.get("system_number"),
-                identifiers=list(identifiers),
-                aliases=artifact_mapping.get("aliases", []),
-                targets=list(targets),
-            )
+            data = AssistantStatementSearchSourcePayload.model_validate(normalized)
         except (
             KeyError,
             TypeError,
@@ -153,72 +159,53 @@ class StatementSearchSourcesArtifact:
                 f"statement_search artifact is malformed: {exc}"
             ) from exc
 
-        return cls(
-            tool_call_id=artifact_tool_call_id,
-            document_id=data.document_id,
-            document_title=data.document_title,
-            statement_index=data.statement_index,
-            name=data.name,
-            statement_type=data.statement_type,
-            author_label=data.author_label,
-            system_number=data.system_number,
-            identifiers=tuple(data.identifiers),
-            aliases=tuple(data.aliases),
-            targets=targets,
-        )
+        return cls(tool_call_id=artifact_tool_call_id, data=data)
 
     def data_chunk(self, tool_call_id: str) -> DataStatementSearchSourceChunk:
+        values = {**self.data.__dict__, "tool_call_id": tool_call_id}
+        data = AssistantStatementSearchSourceData.model_construct(
+            _fields_set=set(self.data.model_fields_set) | {"tool_call_id"},
+            **values,
+        )
         return DataStatementSearchSourceChunk(
             id=tool_call_id,
-            data=StatementSearchSourceData(
-                toolCallId=tool_call_id,
-                document_id=self.document_id,
-                document_title=self.document_title,
-                statement_index=self.statement_index,
-                name=self.name,
-                statement_type=self.statement_type,
-                author_label=self.author_label,
-                system_number=self.system_number,
-                identifiers=list(self.identifiers),
-                aliases=list(self.aliases),
-                targets=list(self.targets),
-            ),
+            data=data,
         )
 
 
 @dataclass(frozen=True, slots=True)
 class RagSourcesArtifact:
-    """Validated RAG source artifact emitted alongside retrieval tool output."""
+    """One admitted RAG source value whose artifact ID may still be null."""
 
     tool_call_id: str | None
-    sources: tuple[RagCitationSource, ...]
+    data: AssistantRagSourcesPayload
 
     @classmethod
-    def from_artifact(cls, artifact: Any) -> RagSourcesArtifact:
+    def from_artifact(
+        cls,
+        artifact: Any,
+        *,
+        tool_name: str,
+    ) -> RagSourcesArtifact:
         if not isinstance(artifact, dict):
-            _raise_artifact_contract(
-                "retrieve_project_context artifact must be a mapping."
-            )
+            _raise_artifact_contract(f"{tool_name} artifact must be a mapping.")
         artifact_mapping = cast(dict[str, Any], artifact)
         _validate_artifact_keys(
-            tool_name="retrieve_project_context",
+            tool_name=tool_name,
             artifact=artifact_mapping,
             allowed_keys=_RAG_SOURCES_ARTIFACT_KEYS,
             required_keys=_RAG_SOURCES_ARTIFACT_KEYS,
         )
         artifact_tool_call_id = _validate_artifact_tool_call_id(
-            tool_name="retrieve_project_context",
+            tool_name=tool_name,
             artifact=artifact_mapping,
         )
         if not isinstance(artifact_mapping["sources"], list):
-            _raise_artifact_contract(
-                "retrieve_project_context artifact.sources must be a list."
-            )
+            _raise_artifact_contract(f"{tool_name} artifact.sources must be a list.")
 
         try:
-            sources = tuple(
-                RagCitationSource.model_validate(source)
-                for source in artifact_mapping["sources"]
+            data = AssistantRagSourcesPayload.model_validate(
+                {"sources": artifact_mapping["sources"]}
             )
         except (
             KeyError,
@@ -227,17 +214,19 @@ class RagSourcesArtifact:
             RegionGeometryContractError,
         ) as exc:
             raise ChatStreamArtifactContractError(
-                f"retrieve_project_context artifact is malformed: {exc}"
+                f"{tool_name} artifact is malformed: {exc}"
             ) from exc
-        return cls(tool_call_id=artifact_tool_call_id, sources=sources)
+        return cls(tool_call_id=artifact_tool_call_id, data=data)
 
     def data_chunk(self, tool_call_id: str) -> DataRagSourcesChunk:
+        values = {**self.data.__dict__, "tool_call_id": tool_call_id}
+        data = AssistantRagSourcesData.model_construct(
+            _fields_set=set(self.data.model_fields_set) | {"tool_call_id"},
+            **values,
+        )
         return DataRagSourcesChunk(
             id=tool_call_id,
-            data=RagSourcesData(
-                toolCallId=tool_call_id,
-                sources=list(self.sources),
-            ),
+            data=data,
         )
 
 
@@ -253,6 +242,31 @@ class ToolOutputResult:
     tool_name: str
     error_text: str | None = None
     artifact: ParsedToolArtifact | None = None
+
+    def require_known_tool_pairing(self, expected_tool_name: str) -> None:
+        """Prove a known result can enter canonical assistant persistence."""
+
+        if self.tool_name != expected_tool_name:
+            raise ChatStreamArtifactContractError(
+                f"Tool output expected tool {expected_tool_name!r}, but observed "
+                f"{self.tool_name!r}."
+            )
+        if self.status == "error":
+            if self.error_text is None:
+                raise ChatStreamArtifactContractError(
+                    f"Error output for {self.tool_name!r} requires error text."
+                )
+            return
+        if self.status != "success":
+            raise ChatStreamArtifactContractError(
+                f"Tool output for {self.tool_name!r} has unsupported status "
+                f"{self.status!r}."
+            )
+        if not _known_success_output_matches(self.tool_name, self.output):
+            raise ChatStreamArtifactContractError(
+                f"Successful {self.tool_name!r} output does not match its admitted "
+                "application payload."
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -307,6 +321,7 @@ class ToolStepLedger:
                 f"Tool output for {tool_call_id!r} expected tool "
                 f"{step.tool_name!r}, but observed {output_result.tool_name!r}."
             )
+        output_result.require_known_tool_pairing(step.tool_name)
         self._completed_call_ids.add(tool_call_id)
         return True
 
@@ -334,13 +349,13 @@ def stream_tool_input_chunk(
     *,
     tool_call_id: str,
     tool_name: str,
-    tool_input: dict[str, Any],
+    tool_input: AssistantToolInput,
     title: str,
 ) -> ToolInputAvailableChunk:
     return ToolInputAvailableChunk(
         toolCallId=tool_call_id,
         toolName=tool_name,
-        input=tool_input,
+        input=tool_input.model_dump(mode="json", exclude_unset=True),
         title=title,
     )
 
@@ -358,7 +373,7 @@ def stream_tool_output_chunk(
         )
     return ToolOutputAvailableChunk(
         toolCallId=tool_call_id,
-        output=output_result.output,
+        output=_tool_output_to_stream_payload(output_result),
     )
 
 
@@ -372,7 +387,7 @@ def tool_data_chunks(
         return ()
     if output_result.tool_name == "statement_search":
         return _statement_search_source_chunks(tool_call_id, output_result)
-    if output_result.tool_name == "retrieve_project_context":
+    if output_result.tool_name in {"read_file", "retrieve_project_context"}:
         return (_required_rag_sources_artifact(output_result).data_chunk(tool_call_id),)
     return ()
 
@@ -410,7 +425,7 @@ def _required_rag_sources_artifact(
     if isinstance(artifact, RagSourcesArtifact):
         return artifact
     _raise_artifact_contract(
-        "Successful retrieve_project_context output requires a parsed RAG "
+        f"Successful {output_result.tool_name} output requires a parsed RAG "
         "sources artifact."
     )
 
@@ -423,7 +438,7 @@ def tool_output_result(message: ToolMessage) -> ToolOutputResult:
         getattr(message, "name", None),
         context=f"Tool message for {str(message.tool_call_id)!r}",
     )
-    artifact = _tool_artifact_from_message(message)
+    raw_artifact = _tool_artifact_from_message(message)
     tool_status = getattr(message, "status", "success")
     if tool_status == "error":
         error_text = (
@@ -434,19 +449,102 @@ def tool_output_result(message: ToolMessage) -> ToolOutputResult:
             output=output,
             tool_name=tool_name,
             error_text=error_text,
-            artifact=artifact,
+            artifact=raw_artifact,
         )
-    artifact = _validated_success_tool_artifact(
+    parsed_artifact = _validated_success_tool_artifact(
         tool_name=tool_name,
         output=output,
         artifact=getattr(message, "artifact", None),
     )
+    output = _validated_success_tool_output(tool_name=tool_name, output=output)
     return ToolOutputResult(
         status="success",
         output=output,
         tool_name=tool_name,
-        artifact=artifact,
+        artifact=parsed_artifact,
     )
+
+
+def _validated_success_tool_output(*, tool_name: str, output: Any) -> Any:
+    """Admit a known LangChain result once into its immutable app contract."""
+
+    adapters: dict[str, TypeAdapter[Any]] = {
+        "list_project_documents": _PROJECT_DOCUMENT_OUTPUT,
+        "retrieve_project_context": _RETRIEVAL_OUTPUT,
+        "read_file": _READ_FILE_OUTPUT,
+        "statement_search": _STATEMENT_OUTPUT,
+    }
+    adapter = adapters.get(tool_name)
+    if adapter is None:
+        return output
+    try:
+        admitted = adapter.validate_python(output)
+    except ValidationError as exc:
+        raise ChatStreamArtifactContractError(
+            f"{tool_name} output is malformed: {exc}"
+        ) from exc
+    if _known_success_output_matches(tool_name, admitted):
+        return admitted
+    if tool_name == "statement_search":
+        raise ChatStreamArtifactContractError(
+            "statement_search output.name_resolution is required for current "
+            "successful tool results."
+        )
+    if tool_name == "retrieve_project_context":
+        raise ChatStreamArtifactContractError(
+            "retrieve_project_context output statements must use the current "
+            "compact name, references, and used_by shape."
+        )
+    raise ChatStreamArtifactContractError(
+        f"{tool_name} output does not match its admitted application payload."
+    )
+
+
+def _known_success_output_matches(tool_name: str, output: object) -> bool:
+    if tool_name == "list_project_documents":
+        return isinstance(output, tuple) and all(
+            isinstance(item, AssistantProjectDocumentSummary) for item in output
+        )
+    if tool_name == "retrieve_project_context":
+        return isinstance(output, tuple) and all(
+            isinstance(item, AssistantRetrievalResult)
+            and all(
+                not isinstance(
+                    statement,
+                    AssistantHistoricalRetrievalStatementContext,
+                )
+                for statement in item.statements
+            )
+            for item in output
+        )
+    if tool_name == "read_file":
+        return isinstance(output, AssistantDocumentMarkdownRead)
+    if tool_name == "statement_search":
+        return output is None or (
+            isinstance(output, AssistantStatementSearchResult)
+            and output.name_resolution is not None
+        )
+    return True
+
+
+def _tool_output_to_stream_payload(output_result: ToolOutputResult) -> object:
+    """Project typed app output to the pre-existing JSON/null stream spelling."""
+
+    output_result.require_known_tool_pairing(output_result.tool_name)
+    if output_result.tool_name not in _KNOWN_TOOL_NAMES:
+        return output_result.output
+    output = cast(AssistantToolOutput, output_result.output)
+    if isinstance(output, tuple):
+        return [
+            item.model_dump(mode="json", by_alias=True, exclude_unset=True)
+            for item in output
+        ]
+    if isinstance(
+        output,
+        (AssistantDocumentMarkdownRead, AssistantStatementSearchResult),
+    ):
+        return output.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    return output
 
 
 def _tool_artifact_from_message(message: ToolMessage) -> ToolArtifact | None:
@@ -464,8 +562,8 @@ def _validated_success_tool_artifact(
 ) -> ParsedToolArtifact | None:
     if tool_name == "statement_search":
         return _validated_statement_search_artifact(output=output, artifact=artifact)
-    if tool_name == "retrieve_project_context":
-        return _validated_rag_sources_artifact(artifact)
+    if tool_name in {"read_file", "retrieve_project_context"}:
+        return RagSourcesArtifact.from_artifact(artifact, tool_name=tool_name)
     if not isinstance(artifact, dict):
         return None
     return cast(ToolArtifact, artifact)
@@ -483,10 +581,6 @@ def _validated_statement_search_artifact(
             "statement_search artifact must be null when output is null."
         )
     return StatementSearchSourcesArtifact.from_artifact(artifact)
-
-
-def _validated_rag_sources_artifact(artifact: Any) -> RagSourcesArtifact:
-    return RagSourcesArtifact.from_artifact(artifact)
 
 
 def _validate_artifact_keys(

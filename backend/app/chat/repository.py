@@ -8,22 +8,26 @@ fence.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 import json
 from types import MappingProxyType
-from typing import Any, TypeVar, cast
+from typing import Any, cast
 from uuid import UUID
 from uuid import uuid4
 
-from sqlalchemy import func, or_, select, true, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload, undefer
+from sqlalchemy.orm import aliased, selectinload, undefer
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.chat.agent.checkpoint_history import (
+    CanonicalCheckpointError,
+    canonical_assistant_metadata,
+)
 from app.chat.models import (
     ChatMessage,
     ChatThread,
@@ -43,26 +47,27 @@ from app.chat.context.types import (
 )
 from app.chat.context.message_metadata_types import (
     CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
-    ChatMessageMetadata,
+    HumanChatMessageMetadataV2,
+    human_metadata_to_storage,
+)
+from app.chat.context.assistant_metadata import (
+    AssistantCheckpointRef,
+    AssistantMessageMetadata,
+    assistant_metadata_to_storage,
 )
 from app.chat.context.selection_types import (
-    ChatSelectionSnapshot,
-    chat_selection_snapshots_to_metadata,
+    ChatSelection,
+    chat_selections_to_storage_v1,
 )
-from app.chat.context.turn_context_snapshot import TurnContextSnapshotV1
 from app.chat.context.turn_context_snapshot import (
     TurnContextSnapshotDecodeError,
-    frozen_model_context_from_metadata,
-    project_documents_from_turn_context_metadata,
-    reading_position_from_metadata,
-    selections_from_turn_context_metadata,
+    TurnContextSnapshotV1,
 )
 from app.chat.context.project_documents import (
     PROJECT_DOCUMENT_SNAPSHOT_LEDGER_METADATA_KEY,
     project_document_snapshot_ledger_from_metadata,
     project_document_snapshot_ledger_to_metadata,
 )
-from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.thread_workspace_state import (
     THREAD_WORKSPACE_STATE_METADATA_KEY,
     ThreadWorkspaceState,
@@ -89,10 +94,6 @@ FORK_SOURCE_THREAD_ID_METADATA_KEY = "chat_fork_source_thread_id"
 # Chat ordering is intentionally timestamp-based for this local single-user app.
 # Random UUIDs are not causal tie-breakers; a per-thread message_index would be
 # the stricter model if multi-writer ordering matters.
-
-
-type ChatMetadataJson = ChatMessageMetadata
-_TurnContextProjection = TypeVar("_TurnContextProjection")
 
 
 class ChatMessagesMissingError(RuntimeError):
@@ -128,21 +129,12 @@ class ChatThreadForkClone:
     message_id_map: Mapping[UUID, UUID]
 
 
-_CHAT_METADATA_KEYS = frozenset(
-    (
-        "message_schema_version",
-        "selections",
-        "ui_parts",
-        "empty_response",
-        "citation_context",
-        "current_pdf",
-        "project_document_events",
-        "document_id",
-        "document_title",
-        "mentioned_statements",
-        "canonical_checkpoint",
-    )
-)
+@dataclass(frozen=True, slots=True)
+class CanonicalChatHistory:
+    """Visible messages and the revision read in the same SQL snapshot."""
+
+    canonical_revision: int
+    messages: tuple[ChatMessage, ...]
 
 
 class ChatRepository:
@@ -290,14 +282,7 @@ class ChatRepository:
         thread = await self.get_thread_basic(request.thread_id)
         if thread is None:
             raise ChatThreadCreationReplayUnavailableError()
-        return await self._project_thread_workspace_read(thread, request.project_id)
-
-    async def _project_thread_workspace_read(
-        self,
-        thread: ChatThread,
-        project_id: UUID,
-    ) -> ChatThreadWorkspaceRead:
-        if thread.project_id != project_id:
+        if thread.project_id != request.project_id:
             raise ThreadNotFoundError()
         return await self.thread_workspace_read(thread)
 
@@ -336,14 +321,11 @@ class ChatRepository:
 
         fork_base_title, fork_index = await self._next_fork_identity(source_thread)
         fork_title = _fork_title(fork_base_title, fork_index)
-        source_metadata = thread_metadata_mapping(source_thread.metadata_json)
-        if "context_baseline" not in source_metadata:
+        baseline = self.get_thread_context_baseline(source_thread)
+        if baseline is None:
             raise ChatContextBaselineInvalidError(
                 "Persisted chat context baseline metadata is missing for fork."
             )
-        baseline = PdfChatContextBaseline.from_metadata(
-            source_metadata["context_baseline"]
-        )
         fork_document_snapshots = _project_document_snapshots_for_fork_prefix(
             baseline=baseline,
             human_messages=tuple(
@@ -367,6 +349,7 @@ class ChatRepository:
             project_id=source_thread.project_id,
             title=fork_title,
             metadata_json=metadata,
+            canonical_revision=1,
         )
         self.session.add(forked_thread)
         await self.session.flush()
@@ -680,6 +663,28 @@ class ChatRepository:
             values={"context_baseline": baseline.to_metadata()},
         )
 
+    def get_thread_context_baseline(
+        self,
+        thread: ChatThread,
+    ) -> PdfChatContextBaseline | None:
+        """Hydrate the optional canonical baseline without repairing stored state."""
+
+        try:
+            metadata = thread_metadata_mapping(thread.metadata_json)
+        except ThreadWorkspaceStateInvariantError as exc:
+            raise ChatContextBaselineInvalidError(
+                f"Chat thread {thread.id} has invalid metadata while loading its "
+                "context baseline."
+            ) from exc
+        if "context_baseline" not in metadata:
+            return None
+        try:
+            return PdfChatContextBaseline.from_metadata(metadata["context_baseline"])
+        except ChatContextBaselineInvalidError as exc:
+            raise ChatContextBaselineInvalidError(
+                f"Chat thread {thread.id} has invalid context baseline metadata: {exc}"
+            ) from exc
+
     def get_thread_project_document_snapshot_ledger(
         self,
         thread: ChatThread,
@@ -716,56 +721,65 @@ class ChatRepository:
         await self.session.delete(thread)
         await self.session.flush()
 
-    async def list_messages(
-        self,
-        thread_id: UUID,
-        *,
-        include_turn_context: bool = False,
-    ) -> list[ChatMessage]:
-        """Return persisted visible messages in display order."""
-
-        statement = select(ChatMessage).where(ChatMessage.thread_id == thread_id)
-        if include_turn_context:
-            statement = statement.options(undefer(ChatMessage.turn_context_json))
-        result = await self.session.scalars(
-            statement.order_by(ChatMessage.created_at.asc())
-        )
-        return list(result.all())
-
-    async def list_visible_messages(
+    async def read_canonical_history(
         self,
         thread_id: UUID,
         *,
         from_message_id: UUID | None = None,
-    ) -> list[ChatMessage]:
-        """Return public conversation rows without hydrating generated context."""
+    ) -> CanonicalChatHistory | None:
+        """Read visible history and its thread revision in one SQL statement."""
 
-        statement = _visible_messages_select(thread_id)
-        if from_message_id is not None:
-            tail_anchor = (
-                select(
-                    ChatMessage.id.label("message_id"),
-                    ChatMessage.created_at.label("created_at"),
-                    ChatMessage.turn_id.label("turn_id"),
-                )
-                .where(ChatMessage.thread_id == thread_id)
-                .where(ChatMessage.id == from_message_id)
-                .where(ChatMessage.role.in_(VISIBLE_CHAT_ROLES))
-                .cte("visible_tail_anchor")
-            )
-            statement = statement.join(tail_anchor, true()).where(
-                or_(
-                    ChatMessage.id == tail_anchor.c.message_id,
-                    ChatMessage.created_at > tail_anchor.c.created_at,
-                    (tail_anchor.c.turn_id.is_not(None))
-                    & (ChatMessage.turn_id == tail_anchor.c.turn_id)
-                    & (ChatMessage.id != tail_anchor.c.message_id),
-                )
-            )
-        result = await self.session.scalars(
-            statement.order_by(ChatMessage.created_at.asc())
+        message = aliased(ChatMessage)
+        join_condition = and_(
+            message.thread_id == ChatThread.id,
+            message.role.in_(VISIBLE_CHAT_ROLES),
         )
-        return list(result.all())
+        if from_message_id is not None:
+            anchor = aliased(ChatMessage)
+            anchor_created_at = (
+                select(anchor.created_at)
+                .where(anchor.thread_id == thread_id)
+                .where(anchor.id == from_message_id)
+                .where(anchor.role.in_(VISIBLE_CHAT_ROLES))
+                .scalar_subquery()
+            )
+            anchor_turn_id = (
+                select(anchor.turn_id)
+                .where(anchor.thread_id == thread_id)
+                .where(anchor.id == from_message_id)
+                .where(anchor.role.in_(VISIBLE_CHAT_ROLES))
+                .scalar_subquery()
+            )
+            join_condition = and_(
+                join_condition,
+                or_(
+                    message.id == from_message_id,
+                    message.created_at > anchor_created_at,
+                    (anchor_turn_id.is_not(None))
+                    & (message.turn_id == anchor_turn_id)
+                    & (message.id != from_message_id),
+                ),
+            )
+        rows = (
+            await self.session.execute(
+                select(ChatThread.canonical_revision, message)
+                .select_from(ChatThread)
+                .outerjoin(message, join_condition)
+                .where(ChatThread.id == thread_id)
+                .order_by(message.created_at.asc())
+            )
+        ).all()
+        if not rows:
+            return None
+        return CanonicalChatHistory(
+            canonical_revision=rows[0].canonical_revision,
+            messages=tuple(row[1] for row in rows if row[1] is not None),
+        )
+
+    async def get_canonical_revision(self, thread_id: UUID) -> int | None:
+        return await self.session.scalar(
+            select(ChatThread.canonical_revision).where(ChatThread.id == thread_id)
+        )
 
     async def get_message(
         self, thread_id: UUID, message_id: UUID
@@ -899,76 +913,34 @@ class ChatRepository:
             )
         return [messages_by_id[message_id] for message_id in message_ids]
 
-    async def get_human_turn_context_selections(
+    async def get_human_turn_context_snapshot(
         self,
         *,
         thread_id: UUID,
         human_message_id: UUID,
         turn_id: UUID,
-    ) -> tuple[ChatSelectionSnapshot, ...]:
-        raw = await self._require_human_turn_context_json(
-            thread_id=thread_id,
-            human_message_id=human_message_id,
-            turn_id=turn_id,
-        )
-        return _project_turn_context_field(
-            human_message_id,
-            "selections",
-            lambda: selections_from_turn_context_metadata(raw),
-        )
+    ) -> TurnContextSnapshotV1:
+        """Hydrate the one canonical snapshot for an exact human turn."""
 
-    async def get_human_turn_context_project_documents(
-        self,
-        *,
-        thread_id: UUID,
-        human_message_id: UUID,
-        turn_id: UUID,
-    ) -> tuple[
-        tuple[ProjectDocumentContextEvent, ...],
-        tuple[ProjectDocumentContextEvent, ...],
-    ]:
-        raw = await self._require_human_turn_context_json(
-            thread_id=thread_id,
-            human_message_id=human_message_id,
-            turn_id=turn_id,
-        )
-        added = _project_turn_context_field(
+        row = (
+            await self.session.execute(
+                select(ChatMessage.turn_context_json).where(
+                    ChatMessage.thread_id == thread_id,
+                    ChatMessage.id == human_message_id,
+                    ChatMessage.role == ChatMessageRole.human,
+                    ChatMessage.turn_id == turn_id,
+                )
+            )
+        ).one_or_none()
+        if row is None:
+            raise ChatMessagesMissingError(
+                thread_id=thread_id,
+                missing_message_ids=(human_message_id,),
+            )
+        return _hydrate_human_turn_context_snapshot(
             human_message_id,
-            "project_documents_added",
-            lambda: project_documents_from_turn_context_metadata(raw, changed=False),
+            row.turn_context_json,
         )
-        changed = _project_turn_context_field(
-            human_message_id,
-            "project_documents_changed",
-            lambda: project_documents_from_turn_context_metadata(raw, changed=True),
-        )
-        return added, changed
-
-    async def get_human_turn_context_for_regeneration(
-        self,
-        *,
-        thread_id: UUID,
-        human_message_id: UUID,
-        turn_id: UUID,
-    ) -> tuple[str, CurrentPdfContext | None]:
-        raw = await self._require_human_turn_context_json(
-            thread_id=thread_id,
-            human_message_id=human_message_id,
-            turn_id=turn_id,
-        )
-        frozen = _project_turn_context_field(
-            human_message_id,
-            "frozen_model_context",
-            lambda: frozen_model_context_from_metadata(raw),
-        )
-        reading = _project_turn_context_field(
-            human_message_id,
-            "last_announced_reading_position",
-            lambda: reading_position_from_metadata(
-                raw, "last_announced_reading_position"
-            ),
-        )
-        return frozen, reading
 
     async def get_latest_human_turn_context_reading_position(
         self,
@@ -987,14 +959,9 @@ class ChatRepository:
         ).one_or_none()
         if row is None:
             return None
-        return _project_turn_context_field(
-            row.id,
-            "last_announced_reading_position",
-            lambda: reading_position_from_metadata(
-                row.turn_context_json,
-                "last_announced_reading_position",
-            ),
-        )
+        return _hydrate_human_turn_context_snapshot(
+            row.id, row.turn_context_json
+        ).last_announced_reading_position
 
     async def get_prior_human_turn_context_reading_position(
         self,
@@ -1034,66 +1001,39 @@ class ChatRepository:
         ).one_or_none()
         if row is None:
             return None
-        return _project_turn_context_field(
-            row.id,
-            "last_announced_reading_position",
-            lambda: reading_position_from_metadata(
-                row.turn_context_json,
-                "last_announced_reading_position",
-            ),
-        )
+        return _hydrate_human_turn_context_snapshot(
+            row.id, row.turn_context_json
+        ).last_announced_reading_position
 
-    async def _require_human_turn_context_json(
+    async def create_human_message(
         self,
         *,
         thread_id: UUID,
-        human_message_id: UUID,
+        message_id: UUID,
         turn_id: UUID,
-    ) -> object:
-        row = (
-            await self.session.execute(
-                select(ChatMessage.turn_context_json).where(
-                    ChatMessage.thread_id == thread_id,
-                    ChatMessage.id == human_message_id,
-                    ChatMessage.role == ChatMessageRole.human,
-                    ChatMessage.turn_id == turn_id,
-                )
-            )
-        ).one_or_none()
-        if row is None:
-            raise ChatMessagesMissingError(
-                thread_id=thread_id,
-                missing_message_ids=(human_message_id,),
-            )
-        if row.turn_context_json is None:
-            raise TurnContextSnapshotDecodeError(
-                f"Human message {human_message_id} has no turn context snapshot."
-            )
-        return row.turn_context_json
-
-    async def create_message(
-        self,
-        *,
-        thread_id: UUID,
-        role: ChatMessageRole,
         content: str,
-        message_id: UUID | None = None,
-        metadata_json: ChatMetadataJson | None = None,
-        turn_context: TurnContextSnapshotV1 | None = None,
-        turn_id: UUID | None = None,
+        turn_context: TurnContextSnapshotV1,
+        metadata_json: HumanChatMessageMetadataV2 | None = None,
     ) -> ChatMessage:
-        if turn_context is not None and role != ChatMessageRole.human:
-            raise ValueError("Turn context snapshots belong only to human messages.")
+        """Stage a current human write with caller-owned message and turn IDs.
+
+        The repository owns equal creation/update timestamps and serialization of
+        the admitted human metadata and replay snapshot. Legacy nullable rows remain
+        readable but are not a current write protocol.
+        """
+
         now = datetime.now(UTC)
-        message = _new_chat_message(
-            message_id=message_id or uuid4(),
+        message = ChatMessage(
+            id=message_id,
             thread_id=thread_id,
-            role=role,
+            role=ChatMessageRole.human,
             content=content,
-            metadata_json=metadata_json,
-            turn_context_json=(
-                None if turn_context is None else dict(turn_context.to_metadata())
+            metadata_json=(
+                None
+                if metadata_json is None
+                else deepcopy(human_metadata_to_storage(metadata_json))
             ),
+            turn_context_json=dict(turn_context.to_metadata()),
             turn_id=turn_id,
             created_at=now,
             updated_at=now,
@@ -1101,18 +1041,35 @@ class ChatRepository:
         self.session.add(message)
         return message
 
-    async def update_message(
+    async def create_assistant_message(
         self,
-        message: ChatMessage,
         *,
+        thread_id: UUID,
+        message_id: UUID,
+        turn_id: UUID,
         content: str,
-        metadata_json: ChatMetadataJson | None,
-        turn_id: UUID | None = None,
+        metadata_json: AssistantMessageMetadata,
     ) -> ChatMessage:
-        message.content = content
-        message.metadata_json = _metadata_json_to_dict(metadata_json)
-        if turn_id is not None:
-            message.turn_id = turn_id
+        """Stage a current assistant write with caller-owned correlation IDs.
+
+        The repository owns equal creation/update timestamps and serialization of
+        the already admitted assistant metadata. Assistant writes never own a human
+        turn-context snapshot.
+        """
+
+        now = datetime.now(UTC)
+        message = ChatMessage(
+            id=message_id,
+            thread_id=thread_id,
+            role=ChatMessageRole.ai,
+            content=content,
+            metadata_json=deepcopy(assistant_metadata_to_storage(metadata_json)),
+            turn_context_json=None,
+            turn_id=turn_id,
+            created_at=now,
+            updated_at=now,
+        )
+        self.session.add(message)
         return message
 
     async def update_human_message_for_edit(
@@ -1120,7 +1077,7 @@ class ChatRepository:
         message: ChatMessage,
         *,
         content: str,
-        selections: Sequence[ChatSelectionSnapshot],
+        selections: Sequence[ChatSelection],
         turn_context: TurnContextSnapshotV1,
         turn_id: UUID,
     ) -> ChatMessage:
@@ -1136,7 +1093,7 @@ class ChatRepository:
         metadata.pop("selections", None)
         metadata.pop("message_schema_version", None)
         if selections:
-            metadata["selections"] = chat_selection_snapshots_to_metadata(selections)
+            metadata["selections"] = chat_selections_to_storage_v1(selections)
             metadata["message_schema_version"] = (
                 CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION
             )
@@ -1146,18 +1103,21 @@ class ChatRepository:
         message.turn_id = turn_id
         return message
 
-    async def assign_message_turn_id(
-        self,
-        message: ChatMessage,
-        *,
-        turn_id: UUID,
-    ) -> ChatMessage:
-        message.turn_id = turn_id
-        return message
-
     async def delete_messages(self, messages: Sequence[ChatMessage]) -> None:
         for message in messages:
             await self.session.delete(message)
+
+    async def advance_canonical_revision(self, thread_id: UUID) -> None:
+        """Advance visible transcript authority inside the caller transaction."""
+
+        revision = await self.session.scalar(
+            update(ChatThread)
+            .where(ChatThread.id == thread_id)
+            .values(canonical_revision=ChatThread.canonical_revision + 1)
+            .returning(ChatThread.canonical_revision)
+        )
+        if revision is None:
+            raise ThreadNotFoundError()
 
     def stage_turn_context_replacement_document_ledger(
         self,
@@ -1203,17 +1163,20 @@ def _visible_messages_select(thread_id: UUID):
     )
 
 
-def _project_turn_context_field(
+def _hydrate_human_turn_context_snapshot(
     human_message_id: UUID,
-    field: str,
-    projection: Callable[[], _TurnContextProjection],
-) -> _TurnContextProjection:
+    raw: object,
+) -> TurnContextSnapshotV1:
+    if raw is None:
+        raise TurnContextSnapshotDecodeError(
+            f"Human message {human_message_id} has no turn context snapshot."
+        )
     try:
-        return projection()
+        return TurnContextSnapshotV1.from_metadata(raw)
     except TurnContextSnapshotDecodeError as exc:
         raise TurnContextSnapshotDecodeError(
-            f"Human message {human_message_id} has invalid turn context field "
-            f"{field!r}: {exc}"
+            f"Human message {human_message_id} has an invalid turn context snapshot: "
+            f"{exc}"
         ) from exc
 
 
@@ -1254,23 +1217,42 @@ def _forked_message_metadata(
 ) -> dict[str, Any] | None:
     """Copy metadata while rebinding canonical assistant ownership."""
 
-    metadata = deepcopy(message.metadata_json)
-    if message.role != ChatMessageRole.ai or not isinstance(metadata, dict):
-        return metadata
-    canonical_ref = metadata.get("canonical_checkpoint")
-    if not isinstance(canonical_ref, dict):
-        return metadata
-    producer_value = canonical_ref.get("producer_assistant_run_id")
-    if not isinstance(producer_value, str):
-        return metadata
+    if message.role == ChatMessageRole.human:
+        return deepcopy(message.metadata_json)
+    if message.role != ChatMessageRole.ai:
+        raise CanonicalCheckpointError(
+            f"Cannot fork message {message.id} with unsupported role {message.role!r}."
+        )
     try:
-        source_producer_id = UUID(producer_value)
-    except ValueError:
-        return metadata
-    target_producer_id = message_id_map.get(source_producer_id)
-    if target_producer_id is not None:
-        canonical_ref["producer_assistant_run_id"] = str(target_producer_id)
-    return metadata
+        assistant_metadata = canonical_assistant_metadata(
+            message,
+            thread_id=message.thread_id,
+        )
+    except CanonicalCheckpointError as exc:
+        raise CanonicalCheckpointError(
+            f"Cannot fork canonical assistant {message.id}: {exc}"
+        ) from exc
+    source_ref = assistant_metadata.canonical_checkpoint
+    if source_ref is None:
+        raise CanonicalCheckpointError(
+            f"Cannot fork canonical assistant {message.id}: checkpoint reference is missing."
+        )
+    target_producer_id = message_id_map.get(source_ref.producer_assistant_run_id)
+    if target_producer_id is None:
+        raise CanonicalCheckpointError(
+            f"Cannot fork canonical assistant {message.id}: checkpoint producer "
+            f"{source_ref.producer_assistant_run_id} is not in the copied prefix."
+        )
+    rebound = assistant_metadata.model_copy(
+        update={
+            "canonical_checkpoint": AssistantCheckpointRef.model_construct(
+                checkpoint_id=source_ref.checkpoint_id,
+                turn_id=source_ref.turn_id,
+                producer_assistant_run_id=target_producer_id,
+            )
+        }
+    )
+    return assistant_metadata_to_storage(rebound)
 
 
 def _project_document_snapshots_for_fork_prefix(
@@ -1285,21 +1267,14 @@ def _project_document_snapshots_for_fork_prefix(
     }
     ordered_ids = list(snapshots_by_id)
     for message in human_messages:
-        added = _project_turn_context_field(
+        snapshot = _hydrate_human_turn_context_snapshot(
             message.id,
-            "project_documents_added",
-            lambda: project_documents_from_turn_context_metadata(
-                message.turn_context_json, changed=False
-            ),
+            message.turn_context_json,
         )
-        changed = _project_turn_context_field(
-            message.id,
-            "project_documents_changed",
-            lambda: project_documents_from_turn_context_metadata(
-                message.turn_context_json, changed=True
-            ),
-        )
-        for project_document_event in (*added, *changed):
+        for project_document_event in (
+            *snapshot.project_documents_added,
+            *snapshot.project_documents_changed,
+        ):
             document = project_document_event.snapshot
             if document.id not in snapshots_by_id:
                 ordered_ids.append(document.id)
@@ -1327,35 +1302,6 @@ def _visible_after_message_filter(message: ChatMessage) -> ColumnElement[bool]:
             (ChatMessage.turn_id == turn_id) & (ChatMessage.id != message.id),
         )
     )
-
-
-def _new_chat_message(
-    *,
-    thread_id: UUID,
-    role: ChatMessageRole,
-    content: str,
-    message_id: UUID | None = None,
-    metadata_json: ChatMetadataJson | None = None,
-    turn_context_json: dict[str, Any] | None = None,
-    turn_id: UUID | None = None,
-    created_at: datetime | None = None,
-    updated_at: datetime | None = None,
-) -> ChatMessage:
-    created_at = created_at or datetime.now(UTC)
-    updated_at = updated_at or created_at
-    values: dict[str, object] = {
-        "thread_id": thread_id,
-        "role": role,
-        "content": content,
-        "metadata_json": _metadata_json_to_dict(metadata_json),
-        "turn_context_json": deepcopy(turn_context_json),
-        "turn_id": turn_id,
-        "created_at": created_at,
-        "updated_at": updated_at,
-    }
-    if message_id is not None:
-        values["id"] = message_id
-    return ChatMessage(**values)
 
 
 def _normalize_thread_title(text: str) -> str:
@@ -1386,25 +1332,6 @@ def _thread_creation_payload_fingerprint(
         sort_keys=True,
     ).encode("utf-8")
     return sha256(encoded).hexdigest()
-
-
-def _metadata_json_to_dict(
-    metadata_json: ChatMetadataJson | None,
-) -> dict[str, Any] | None:
-    """Check allowed metadata keys and detach canonical values for ORM ownership.
-
-    Nested semantic contracts are established by their application writers and
-    trusted after SQL hydration; this boundary does not recursively revalidate
-    them.
-    """
-
-    if metadata_json is None:
-        return None
-    unknown_keys = frozenset(metadata_json) - _CHAT_METADATA_KEYS
-    if unknown_keys:
-        formatted_keys = ", ".join(sorted(unknown_keys))
-        raise ValueError(f"Unknown chat message metadata keys: {formatted_keys}.")
-    return deepcopy({key: value for key, value in metadata_json.items()})
 
 
 def _sql_bool(expression: object) -> ColumnElement[bool]:

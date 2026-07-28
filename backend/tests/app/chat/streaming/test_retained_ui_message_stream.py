@@ -15,7 +15,6 @@ from app.chat.context.message_metadata_types import (
     CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
 )
 from app.chat.enums import ChatMessageRole
-from app.chat.repository import ChatRepository
 from app.chat.routes import (
     RESUMABLE_STREAM_ID_HEADER,
     _project_edit_stream_command,
@@ -37,10 +36,12 @@ from app.chat.streaming.protocol import (
 from app.chat.streaming.response import (
     ReaderStreamingResponse,
 )
+from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.chat_streaming_helpers import (
     _CountingStreamingChatModel,
     _FailingAgent,
     _GatedStreamingChatModel,
+    _ReasoningStreamingChatModel,
     _cancel_unsettled_task,
     _chat_stream_timing_events,
     _chunk_types,
@@ -77,9 +78,10 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
     assert response.status_code == 200, response.text
     assert response.headers["content-type"].startswith("text/event-stream")
     assert response.headers["x-vercel-ai-ui-message-stream"] == "v1"
-    assert (
-        response.headers["access-control-expose-headers"] == RESUMABLE_STREAM_ID_HEADER
-    )
+    assert {
+        header.strip()
+        for header in response.headers["access-control-expose-headers"].split(",")
+    } == {RESUMABLE_STREAM_ID_HEADER, "x-chat-canonical-revision"}
     UUID(response.headers[RESUMABLE_STREAM_ID_HEADER])
     assert _chunk_types(response.text) == [
         "start",
@@ -97,12 +99,15 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
         (ChatMessageRole.human, "Direct"),
         (ChatMessageRole.ai, "Answer 1: Direct"),
     ]
-    assert [message["metadata_json"] for message in messages] == [None, None]
+    assert [message["metadata_json"] for message in messages] == [
+        None,
+        {"ui_parts": [{"type": "text", "text": "Answer 1: Direct", "state": "done"}]},
+    ]
     assert messages[0]["id"] == str(human_id)
 
     thread_id = UUID(thread["id"])
     async with session_factory() as session:
-        persisted = await ChatRepository(session).list_messages(thread_id)
+        persisted = await list_persisted_chat_messages(session, thread_id)
         human, assistant = persisted
         assert assistant.metadata_json is not None
         checkpoint = dict(assistant.metadata_json["canonical_checkpoint"])
@@ -142,24 +147,20 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
         assistant.metadata_json = {
             **assistant.metadata_json,
             "ui_parts": [
-                {"type": "step-start", "prepared_run": {"internal": True}},
+                {"type": "step-start"},
                 {
                     "type": "tool-list_project_documents",
                     "toolCallId": "list-private",
                     "state": "output-available",
-                    "input": {"prompt": "private prompt", "provider": "secret"},
+                    "input": {},
                     "output": [
                         {
                             "id": "private-document",
                             "title": "Private document",
                             "status": "fully_indexed",
-                            "stack": "private stack",
                         }
                     ],
                     "title": "Listing documents",
-                    "checkpoint_id": "nested-checkpoint",
-                    "turn_id": "nested-turn",
-                    "producer_assistant_run_id": "nested-producer",
                 },
                 {
                     "type": "data-rag-sources",
@@ -182,15 +183,12 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
                                 "line_regions": [],
                                 "pdf_regions": [],
                                 "snippet": None,
-                                "source_offsets": {"start": 1, "end": 20},
                             }
                         ],
-                        "provider_payload": "private provider payload",
                     },
                 },
             ],
             "citation_context": {"current_pdf_document_id": None},
-            "prepared_run": {"internal": True},
         }
         await session.commit()
 
@@ -275,6 +273,48 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
         "private provider payload",
     ):
         assert internal_field not in public_payload
+
+
+async def test_retained_reasoning_lifecycle_matches_canonical_history(
+    client,
+    app,
+) -> None:
+    _install_test_pdf_chat_agent(app, model=_ReasoningStreamingChatModel())
+    thread = await _new_thread(client, "Reasoning stream")
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/stream",
+        json=_submit_body(thread["id"], "Trace this"),
+        headers={"Origin": "http://localhost:3000"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert _chunk_types(response.text) == [
+        "start",
+        "reasoning-start",
+        "reasoning-delta",
+        "text-start",
+        "text-delta",
+        "reasoning-end",
+        "text-end",
+        "message-metadata",
+        "finish",
+        "[DONE]",
+    ]
+    chunks = [chunk for chunk in _ui_chunks(response.text) if isinstance(chunk, dict)]
+    assert (
+        next(chunk for chunk in chunks if chunk["type"] == "reasoning-delta")["delta"]
+        == "Plan exactly."
+    )
+
+    messages = await _messages(client, thread["id"])
+    assert messages[-1]["content"] == "Answer with trace"
+    assert messages[-1]["metadata_json"] == {
+        "ui_parts": [
+            {"type": "reasoning", "text": "Plan exactly.", "state": "done"},
+            {"type": "text", "text": "Answer with trace", "state": "done"},
+        ]
+    }
 
 
 async def test_edit_uses_original_target_and_reload_sends_stable_assistant_id(
@@ -366,11 +406,9 @@ async def test_post_header_failure_emits_error_then_done_and_retry_uses_sql(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     thread = await _new_thread(client, "Direct retry")
-    sensitive_failure = (
-        "private prompt sentinel | provider response sentinel | tool payload sentinel"
-    )
+    diagnostic_failure = "diagnostic sentinel api_key=private-observability-key"
     original_agent = app.state.pdf_chat_agent
-    app.state.pdf_chat_agent = _FailingAgent(sensitive_failure)
+    app.state.pdf_chat_agent = _FailingAgent(diagnostic_failure)
     try:
         failed = await client.post(
             f"/api/v1/chat/threads/{thread['id']}/stream",
@@ -394,9 +432,9 @@ async def test_post_header_failure_emits_error_then_done_and_retry_uses_sql(
     assert timing.status == "failed"
     assert timing.message == "PDF chat stream delivery failed."
     assert timing.error_type == "RuntimeError"
-    assert timing.error_message is None
+    assert timing.error_message == "diagnostic sentinel api_key=[redacted]"
     assert timing.payload_json == {"status": "failed"}
-    assert sensitive_failure not in repr(vars(timing))
+    assert diagnostic_failure not in repr(vars(timing))
     failed_resume = await client.get(
         f"/api/v1/chat/threads/{thread['id']}/streams/"
         f"{failed.headers[RESUMABLE_STREAM_ID_HEADER]}"
@@ -554,8 +592,8 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
         )
         await asyncio.wait_for(stop_started.wait(), timeout=1)
         assert not stop_task.done()
-        assert run.task is not None
-        assert run.task.cancelling() == 0
+        assert run.lifecycle_task is not None
+        assert run.lifecycle_task.cancelling() == 0
 
         release_append.set()
         stopped = await asyncio.wait_for(stop_task, timeout=1)
@@ -563,7 +601,7 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
         assert run.execution.durable_commit_won
         assert run.execution.delivery_terminal is not None
         assert run.execution.delivery_terminal.outcome is RetainedChatRunOutcome.FAILED
-        assert run.delivery_outcome is RetainedChatRunOutcome.FAILED
+        assert run.terminal_outcome is RetainedChatRunOutcome.FAILED
 
         retained_body = b"".join(
             [chunk async for chunk in response.body_iterator]
@@ -595,7 +633,7 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
         ]
         assistant_id = UUID(canonical_messages[1]["id"])
         async with session_factory() as session:
-            persisted = await ChatRepository(session).list_messages(thread_id)
+            persisted = await list_persisted_chat_messages(session, thread_id)
             assert len(persisted) == 2
             human, assistant = persisted
             assert human.id == human_id

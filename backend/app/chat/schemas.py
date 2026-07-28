@@ -6,7 +6,6 @@ into app-owned context contracts used by chat runs.
 
 from __future__ import annotations
 
-import math
 from datetime import datetime
 from typing import Annotated, Any, Literal, Self
 from uuid import UUID
@@ -24,23 +23,28 @@ from pydantic import (
 
 from app.chat.context.selection_types import (
     MAX_SELECTION_TEXT_CHARS,
+    ChatSelectionExpansion,
+    ChatSelectionMarkdownLocation,
+    ChatSelectionPage,
+    ChatSelectionRect,
+    ChatSelectionStatement,
     validate_selection_collection_limits,
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.public_metadata import PublicChatMessageMetadata
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.core.schemas import ORMModel
-from app.documents.schemas import SelectionOffsetRange, SelectionStatementLabelInput
+from app.selection.contracts import (
+    SelectionOffsetRange,
+    SelectionStatementLabelInput,
+)
 from app.selection.debug_metrics import (
     SelectionDebugMetrics,
     sanitize_selection_debug_metrics,
 )
-from app.selection.geometry import StrictSelectionRect
 from app.selection.sentence_indices import SentenceIndex
 
 ThreadTitle = Annotated[str, Field(min_length=1, max_length=255)]
-StrictString = Annotated[str, Field(strict=True)]
-StrictStatementIndex = Annotated[int, Field(strict=True)]
 PositivePageNumber = Annotated[int, Field(strict=True, ge=1)]
 
 
@@ -105,6 +109,16 @@ class ChatMessageRead(ORMModel):
     updated_at: datetime
 
 
+class ChatThreadObservation(BaseModel):
+    """Complete current canonical and process-local state for one thread."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    thread_id: UUID
+    canonical_revision: int = Field(ge=0)
+    activity: Literal["idle", "running"]
+
+
 def _selection_with_sanitized_debug_metrics(value: object) -> object:
     if not isinstance(value, dict):
         return value
@@ -124,26 +138,18 @@ def _selections_with_sanitized_debug_metrics(value: object) -> object:
     return [_selection_with_sanitized_debug_metrics(item) for item in value]
 
 
-class ActiveSelectionRectRequest(StrictSelectionRect):
+class ActiveSelectionRectRequest(ChatSelectionRect):
     pass
 
 
-class ActiveSelectionPageRequest(BaseModel):
+class ActiveSelectionPageRequest(ChatSelectionPage):
     """Selection rectangles grouped by zero-based PDF page index."""
 
-    page_index: int = Field(strict=True, ge=0)
-    rects: list[ActiveSelectionRectRequest] = Field(min_length=1)
+    rects: tuple[ActiveSelectionRectRequest, ...] = Field(min_length=1)
 
 
-class SelectionMarkdownLocationInput(BaseModel):
+class SelectionMarkdownLocationInput(ChatSelectionMarkdownLocation):
     """One-indexed markdown lines plus zero-based source offsets."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    start_line: int | None
-    end_line: int | None
-    start_offset: int | None
-    end_offset: int | None
 
 
 def _empty_selection_markdown_location_input() -> SelectionMarkdownLocationInput:
@@ -155,23 +161,10 @@ def _empty_selection_markdown_location_input() -> SelectionMarkdownLocationInput
     )
 
 
-class SelectionStatementInput(BaseModel):
+class SelectionStatementInput(ChatSelectionStatement):
     """Transport-owned selected-statement context echoed by the client."""
 
-    model_config = ConfigDict(extra="forbid")
-
-    statement_index: StrictStatementIndex
-    name: str
-    statement_type: str | None = None
-    author_label: str | None = None
-    system_number: str | None = None
-    labels: list[SelectionStatementLabelInput] = Field(default_factory=list)
-    references: list[StrictStatementIndex] = Field(default_factory=list)
-    used_by: list[StrictStatementIndex] = Field(default_factory=list)
-    reference_names: list[StrictString] = Field(default_factory=list)
-    used_by_names: list[StrictString] = Field(default_factory=list)
-    matched_parts: list[StrictString] = Field(default_factory=list)
-    coverage: float | None = None
+    labels: tuple[SelectionStatementLabelInput, ...] = Field(default_factory=tuple)
     markdown_location: SelectionMarkdownLocationInput = Field(
         default_factory=_empty_selection_markdown_location_input
     )
@@ -180,25 +173,8 @@ class SelectionStatementInput(BaseModel):
     )
 
 
-class ActiveSelectionExpansionRequest(BaseModel):
+class ActiveSelectionExpansionRequest(ChatSelectionExpansion):
     """Statement-expansion metadata attached to a user text selection."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    original_offsets: SelectionOffsetRange
-    expanded_offsets: SelectionOffsetRange
-    threshold: float = Field(allow_inf_nan=False)
-    expanded_statement_indices: list[SentenceIndex]
-    expanded_statement_names: list[StrictString] = Field(default_factory=list)
-
-    @field_validator("threshold", mode="before")
-    @classmethod
-    def reject_invalid_threshold(cls, value: object) -> object:
-        if isinstance(value, bool) or not isinstance(value, int | float):
-            raise ValueError("selection expansion threshold must be a finite number")
-        if not math.isfinite(float(value)):
-            raise ValueError("selection expansion threshold must be finite")
-        return value
 
 
 class ActiveSelectionRequest(BaseModel):
