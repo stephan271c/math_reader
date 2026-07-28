@@ -1,5 +1,6 @@
 export type ControlledStream = Readonly<{
   abort: () => void;
+  disconnect: () => void;
   finish: () => void;
   pushText: (text: string) => void;
 }>;
@@ -23,7 +24,7 @@ export function createControlledStream(
     controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
   };
   const release = () => {
-    signal.removeEventListener("abort", abort);
+    signal.removeEventListener("abort", disconnect);
     activeStreams.delete(controlledStream);
     if (streams.get(streamKey) === controlledStream) streams.delete(streamKey);
   };
@@ -36,6 +37,12 @@ export function createControlledStream(
       new DOMException("The operation was aborted.", "AbortError"),
     );
   };
+  const disconnect = () => {
+    if (settled || !controller) return;
+    const disposableReader = controller;
+    controller = undefined;
+    disposableReader.error(new TypeError("Synthetic response disconnect."));
+  };
   const stream = new ReadableStream<Uint8Array>({
     start(nextController) {
       controller = nextController;
@@ -47,14 +54,14 @@ export function createControlledStream(
       enqueue({ type: "text-start", id: textPartId });
     },
     cancel() {
-      if (settled) return;
-      settled = true;
-      release();
-      onAbort();
+      // Response readers are disposable. Cancelling one never selects the
+      // modeled backend producer outcome.
+      controller = undefined;
     },
   });
   const controlledStream: ControlledStream = {
     abort,
+    disconnect,
     finish: () => {
       if (settled) return;
       enqueue({ type: "text-end", id: textPartId });
@@ -72,8 +79,8 @@ export function createControlledStream(
   };
   streams.set(streamKey, controlledStream);
   activeStreams.add(controlledStream);
-  if (signal.aborted) abort();
-  else signal.addEventListener("abort", abort, { once: true });
+  if (signal.aborted) disconnect();
+  else signal.addEventListener("abort", disconnect, { once: true });
   return {
     response: new Response(stream, {
       headers: {

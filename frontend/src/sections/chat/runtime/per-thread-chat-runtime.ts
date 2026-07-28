@@ -13,22 +13,20 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type RefObject,
 } from "react";
+import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 
 import { useThreadMessages } from "@/hooks/use-server-state";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { invalidateChatAnchorMutationScope } from "@/lib/chat/threads/anchor-cache";
-import { reconcileCleanChatHistory } from "@/lib/chat/threads/history-cache";
 import type { PdfChatMessage } from "@/lib/chat/types";
-import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
 import {
   buildMathReaderStreamAction,
-  canonicalHistoryTailCursor,
-  chatAnchorMutationScope,
   canonicalMessageRepository,
   mathReaderRunContext,
   prepareMathReaderStreamRequest,
@@ -37,9 +35,10 @@ import {
 import type { ResumableChatScope } from "./resumable-chat";
 import {
   useResumableChatSession,
-  type CanonicalHistorySettlement,
   type ChatStopOutcome,
 } from "./resumable-chat-session";
+import { ChatThreadObservationState } from "./chat-thread-observation";
+import type { ChatThreadPresentationStore } from "./chat-thread-presentation";
 import type { SessionChatRuntimeCleanupIndex } from "./session-chat-runtime";
 import type {
   ThreadOwnership,
@@ -47,7 +46,14 @@ import type {
   ThreadRouteOwner,
 } from "./thread-ownership";
 
-const CHAT_UI_THROTTLE_MS = 50;
+const INCOMPLETE_RESPONSE_NOTICE =
+  "The assistant did not complete a response. You can retry this message.";
+
+type HistoryConvergenceAttempt = {
+  phase: "primary" | "recovery" | "exhausted";
+  revision: number;
+  scopeKey: string;
+};
 
 export type RegisterStopHandler = (
   localThreadId: string,
@@ -65,17 +71,17 @@ export type PerThreadChatRuntimePorts = Readonly<{
     owner: ThreadRouteOwner,
     canonicalThreadId: CanonicalThreadId,
   ) => ThreadOwnership | null;
-  onStreamReaderSettled?: (threadId: CanonicalThreadId) => void;
   projectId: string;
   registerStopHandler: RegisterStopHandler;
   sessionRuntimeCleanupIndex: SessionChatRuntimeCleanupIndex;
   settingsRef: RefObject<AgentSettingsInput>;
+  presentationStore: ChatThreadPresentationStore;
   threadOwnerships: ThreadOwnershipDirectory;
 }>;
 
 /**
- * Owns one mounted thread's immutable scope, hydration, stream lifecycle, and
- * canonical settlement. Its captured API/project defaults never follow the
+ * Owns one mounted thread's immutable scope, canonical projection, and
+ * disposable stream readers. Its captured API/project defaults never follow the
  * currently visible route after this assistant-ui thread has mounted.
  */
 export function usePerThreadChatRuntime({
@@ -83,11 +89,11 @@ export function usePerThreadChatRuntime({
   chatUiThrottleMs,
   consumePendingCreatedThreadNavigation,
   ownershipForCanonical,
-  onStreamReaderSettled,
   projectId,
   registerStopHandler,
   sessionRuntimeCleanupIndex,
   settingsRef,
+  presentationStore,
   threadOwnerships,
 }: PerThreadChatRuntimePorts) {
   const queryClient = useQueryClient();
@@ -127,17 +133,12 @@ export function usePerThreadChatRuntime({
     threadOwnerships,
   ]);
   const ownership = readOwnership();
+  const ownsPromotedCanonicalRuntime =
+    ownership?.lifecycle.state === "ready" &&
+    ownership.localThreadId !== ownership.lifecycle.canonicalThreadId;
   const ownedApiUrl = ownership?.apiUrl ?? initialApiUrl;
   const ownedProjectId =
     ownership?.projectId ?? metadataProjectId ?? initialProjectId;
-  const messagesQuery = useThreadMessages(ownedApiUrl, remoteCanonicalId, {
-    enabled: remoteCanonicalId !== null,
-    staleTime: Infinity,
-  });
-  const hydratedAtRef = useRef(0);
-  const initialHydrationImportedRef = useRef(false);
-  const settlementAttemptRef = useRef(0);
-  const pendingCleanSettlementRef = useRef<number | null>(null);
   const resumableScope = (
     remoteCanonicalId
       ? { apiUrl: ownedApiUrl, threadId: remoteCanonicalId }
@@ -148,6 +149,36 @@ export function usePerThreadChatRuntime({
           }
         : null
   ) satisfies ResumableChatScope | null;
+  const observedCanonicalId = resumableScope?.threadId ?? null;
+  const observedApiUrl = resumableScope?.apiUrl ?? ownedApiUrl;
+  const [observationState] = useState(() => new ChatThreadObservationState());
+  const messagesQuery = useThreadMessages(observedApiUrl, observedCanonicalId, {
+    enabled: observedCanonicalId !== null,
+    requiredCanonicalRevision: () =>
+      observedCanonicalId
+        ? observationState.newestCanonicalRevision(observedCanonicalId)
+        : -1,
+    retry: 1,
+    retryDelay: 0,
+    staleTime: Infinity,
+  });
+  const observationSnapshot = useSyncExternalStore(
+    observationState.subscribe,
+    observationState.getSnapshot,
+    observationState.getSnapshot,
+  );
+  const importedHistoryRef = useRef<
+    Readonly<{ revision: number; sequence: number }> | undefined
+  >(undefined);
+  const initialHydrationImportedRef = useRef(false);
+  const historyConvergenceAttemptRef = useRef<
+    HistoryConvergenceAttempt | undefined
+  >(undefined);
+  const ownedSubmissionRef = useRef(false);
+  const sawRunningObservationRef = useRef(false);
+  const incompleteCheckRef = useRef<
+    Readonly<{ revision: number; sequence: number }> | undefined
+  >(undefined);
 
   const resolveCanonicalThreadId = useCallback((): CanonicalThreadId => {
     if (remoteCanonicalId) return remoteCanonicalId;
@@ -158,125 +189,62 @@ export function usePerThreadChatRuntime({
     return lifecycle.canonicalThreadId;
   }, [readOwnership, remoteCanonicalId]);
 
-  const settleCanonicalHistory = useCallback(
-    (threadId: CanonicalThreadId, settlement: CanonicalHistorySettlement) => {
-      const settlementAttempt = ++settlementAttemptRef.current;
-      const owner = ownershipForCanonical(
-        { apiUrl: ownedApiUrl, projectId: ownedProjectId },
-        threadId,
-      );
-      const targetApiUrl = owner?.apiUrl ?? ownedApiUrl;
-      const targetProjectId = owner?.projectId ?? ownedProjectId;
-      void invalidateChatAnchorMutationScope(
-        queryClient,
-        targetApiUrl,
-        settlement.anchorMutationScope,
-      );
-      if (targetProjectId) {
-        void queryClient.invalidateQueries({
-          queryKey: queryKeys.projectThreadsRoot(targetApiUrl, targetProjectId),
-        });
-      }
-      const messagesKey = queryKeys.threadMessages(targetApiUrl, threadId);
-      if (settlement.kind === "reconcile") {
-        void queryClient.invalidateQueries({
-          queryKey: messagesKey,
-          exact: true,
-        });
-        return;
-      }
-      if (pendingCleanSettlementRef.current !== null) {
-        void queryClient.invalidateQueries({
-          queryKey: messagesKey,
-          exact: true,
-        });
-        return;
-      }
-      pendingCleanSettlementRef.current = settlementAttempt;
-      void reconcileCleanChatHistory(
-        queryClient,
-        targetApiUrl,
-        threadId,
-        settlement,
-        {
-          isCurrent: () => settlementAttemptRef.current === settlementAttempt,
-        },
-      )
-        .then(() => {
-          if (settlementAttemptRef.current !== settlementAttempt) return;
-          if (!settlement.requireExistingMessage) {
-            hydratedAtRef.current =
-              queryClient.getQueryState(messagesKey)?.dataUpdatedAt ?? 0;
-          }
-        })
-        .catch((error: unknown) => {
-          logApiError("Failed to reconcile completed chat history", error);
-          void queryClient.invalidateQueries({
-            queryKey: messagesKey,
-            exact: true,
-          });
-        })
-        .finally(() => {
-          if (pendingCleanSettlementRef.current === settlementAttempt) {
-            pendingCleanSettlementRef.current = null;
-          }
-        });
+  const resumableSession = useResumableChatSession(resumableScope, {
+    observation: observationState,
+    resolveSubmissionScope() {
+      const canonicalId = resolveCanonicalThreadId();
+      const owner = readOwnership();
+      return {
+        apiUrl: owner?.apiUrl ?? ownedApiUrl,
+        threadId: canonicalId,
+      };
     },
-    [ownedApiUrl, ownedProjectId, ownershipForCanonical, queryClient],
-  );
+    prepareSendMessagesRequest(options, scope) {
+      const action = buildMathReaderStreamAction({
+        fallbackSettings: settingsRef.current,
+        messages: options.messages,
+        requestMetadata: options.requestMetadata,
+        trigger: options.trigger,
+      });
+      return prepareMathReaderStreamRequest({
+        action,
+        apiUrl: scope.apiUrl,
+        canonicalThreadId: scope.threadId,
+      });
+    },
+    onSubmissionStarted(scope) {
+      ownedSubmissionRef.current = true;
+      consumePendingCreatedThreadNavigation(localThreadId, scope.threadId);
+    },
+  });
 
-  const resumableSession = useResumableChatSession(
-    resumableScope,
-    {
-      resolveSubmissionScope() {
-        const canonicalId = resolveCanonicalThreadId();
-        const owner = readOwnership();
-        return {
-          apiUrl: owner?.apiUrl ?? ownedApiUrl,
-          threadId: canonicalId,
-        };
-      },
-      prepareSendMessagesRequest(options, scope) {
-        const action = buildMathReaderStreamAction({
-          fallbackSettings: settingsRef.current,
-          messages: options.messages,
-          requestMetadata: options.requestMetadata,
-          trigger: options.trigger,
-        });
-        return {
-          anchorMutationScope: chatAnchorMutationScope(action),
-          request: prepareMathReaderStreamRequest({
-            action,
-            apiUrl: scope.apiUrl,
-            canonicalThreadId: scope.threadId,
-          }),
-          tailCursor: canonicalHistoryTailCursor(action, options.messages),
-        };
-      },
-      onSubmissionStarted(scope) {
-        consumePendingCreatedThreadNavigation(localThreadId, scope.threadId);
-      },
-      settleCanonicalHistory,
-    },
-    {
-      onTerminalObservationEnd: ({ scope }) =>
-        onStreamReaderSettled?.(scope.threadId),
-    },
-  );
-
-  // The pinned adapter forwards unclaimed options to useChat, but its public
-  // option alias has not yet included useChat's stable throttle field.
+  // Leave production unthrottled so every streamed UI-message chunk can paint.
+  // The optional value exists only for focused scheduling tests. The pinned
+  // adapter forwards unclaimed options to useChat, but its public option alias
+  // has not yet included useChat's stable throttle field.
   const chatRuntimeOptions = {
     transport: resumableSession.transport,
     generateId: uuidv4,
     toCreateMessage: createPdfChatMessage,
-    onFinish: resumableSession.handleSettlement,
-    ...(chatUiThrottleMs === null
-      ? {}
-      : { throttle: chatUiThrottleMs ?? CHAT_UI_THROTTLE_MS }),
+    ...(typeof chatUiThrottleMs === "number"
+      ? { throttle: chatUiThrottleMs }
+      : {}),
   } satisfies UseChatRuntimeOptions<PdfChatMessage> &
     Partial<Pick<UseChatOptions<PdfChatMessage>, "throttle">>;
   const runtime = useChatRuntime<PdfChatMessage>(chatRuntimeOptions);
+  const streamConnection = useSyncExternalStore(
+    resumableSession.subscribeConnection,
+    resumableSession.getConnection,
+    resumableSession.getConnection,
+  );
+  const mustAwaitRunningOrParserSettlement = useCallback(
+    () =>
+      ownedSubmissionRef.current &&
+      !sawRunningObservationRef.current &&
+      isRunning &&
+      resumableSession.hasPendingOrActiveStreamCapability(),
+    [isRunning, resumableSession],
+  );
 
   const stopActiveRun = useCallback(
     () => resumableSession.stop(() => runtime.thread.cancelRun()),
@@ -286,6 +254,37 @@ export function usePerThreadChatRuntime({
   useEffect(
     () => registerStopHandler(localThreadId, stopActiveRun),
     [localThreadId, registerStopHandler, stopActiveRun],
+  );
+
+  useEffect(() => {
+    if (!observedCanonicalId) {
+      observationState.disconnect();
+      return;
+    }
+    observationState.connect({
+      apiUrl: observedApiUrl,
+      threadId: observedCanonicalId,
+    });
+    return () => observationState.disconnect();
+  }, [observationState, observedApiUrl, observedCanonicalId]);
+
+  useEffect(() => {
+    presentationStore.set(localThreadId, {
+      activity: observationSnapshot.observation?.activity ?? "idle",
+      observationConnection: observationSnapshot.connection,
+      streamConnection,
+    });
+  }, [
+    localThreadId,
+    observationSnapshot.connection,
+    observationSnapshot.observation?.activity,
+    presentationStore,
+    streamConnection,
+  ]);
+
+  useEffect(
+    () => () => presentationStore.delete(localThreadId),
+    [localThreadId, presentationStore],
   );
 
   useEffect(() => {
@@ -309,32 +308,201 @@ export function usePerThreadChatRuntime({
   ]);
 
   useEffect(() => {
-    if (!remoteCanonicalId) return;
-    if (
-      messagesQuery.data &&
-      messagesQuery.dataUpdatedAt &&
-      messagesQuery.dataUpdatedAt !== hydratedAtRef.current &&
-      (!isRunning ||
-        (!initialHydrationImportedRef.current &&
-          resumableSession.hasRefreshRecoveryCandidate()))
-    ) {
-      hydratedAtRef.current = messagesQuery.dataUpdatedAt;
-      runtime.thread.importExternalState(
-        canonicalMessageRepository(messagesQuery.data),
-      );
-      initialHydrationImportedRef.current = true;
-      resumableSession.releaseHydration("ready");
+    const observation = observationSnapshot.observation;
+    if (!observation) return;
+    if (observation.activity === "running") {
+      if (ownedSubmissionRef.current) {
+        sawRunningObservationRef.current = true;
+      }
+      if (isRunning && !resumableSession.hasPendingOrActiveStreamCapability()) {
+        runtime.thread.cancelRun();
+      }
       return;
     }
-    if (messagesQuery.isError && !messagesQuery.data) {
-      resumableSession.releaseHydration("failed");
+    if (observationState.getSnapshot().observation !== observation) return;
+    if (mustAwaitRunningOrParserSettlement()) return;
+
+    resumableSession.acceptIdleObservation(observation.threadId);
+    if (isRunning) runtime.thread.cancelRun();
+    const ownedSubmissionWasRunning = sawRunningObservationRef.current;
+    ownedSubmissionRef.current = false;
+    if (!ownedSubmissionWasRunning) return;
+    sawRunningObservationRef.current = false;
+    incompleteCheckRef.current = {
+      revision: observation.canonicalRevision,
+      sequence: observationSnapshot.sequence,
+    };
+    void invalidateChatAnchorMutationScope(queryClient, ownedApiUrl, {
+      kind: "unknown",
+    });
+    if (ownedProjectId) {
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.projectThreadsRoot(ownedApiUrl, ownedProjectId),
+      });
     }
   }, [
     isRunning,
+    observationSnapshot.observation,
+    observationSnapshot.sequence,
+    observationState,
+    mustAwaitRunningOrParserSettlement,
+    ownedApiUrl,
+    ownedProjectId,
+    queryClient,
+    resumableSession,
+    runtime,
+  ]);
+
+  useEffect(() => {
+    const history = messagesQuery.data;
+    const pending = incompleteCheckRef.current;
+    const observation = observationSnapshot.observation;
+    if (!history || !observation || observation.activity !== "idle") return;
+    const noticeId = `chat-incomplete:${observedApiUrl}:${observation.threadId}`;
+    const lastCanonicalMessage = history.messages.at(-1);
+    if (lastCanonicalMessage?.role === "assistant") {
+      toast.dismiss(noticeId);
+    }
+    if (
+      !pending ||
+      pending.sequence !== observationSnapshot.sequence ||
+      history.canonicalRevision < pending.revision
+    ) {
+      return;
+    }
+    incompleteCheckRef.current = undefined;
+    if (lastCanonicalMessage?.role !== "user") return;
+    toast.warning(INCOMPLETE_RESPONSE_NOTICE, { id: noticeId });
+  }, [
     messagesQuery.data,
-    messagesQuery.dataUpdatedAt,
+    observationSnapshot.observation,
+    observationSnapshot.sequence,
+    observedApiUrl,
+  ]);
+
+  useEffect(() => {
+    const observation = observationSnapshot.observation;
+    const loadedRevision = messagesQuery.data?.canonicalRevision ?? -1;
+    const scopeKey = observedCanonicalId
+      ? `${observedApiUrl}\u0000${observedCanonicalId}`
+      : null;
+    const historyConvergenceAttempt = historyConvergenceAttemptRef.current;
+    if (
+      !observedCanonicalId ||
+      !scopeKey ||
+      !observation ||
+      (observation.activity === "running" &&
+        resumableSession.hasActiveStreamCapability()) ||
+      loadedRevision >= observation.canonicalRevision
+    ) {
+      historyConvergenceAttemptRef.current = undefined;
+      return;
+    }
+    const isCurrentTarget =
+      historyConvergenceAttempt?.scopeKey === scopeKey &&
+      historyConvergenceAttempt.revision === observation.canonicalRevision;
+    if (!isCurrentTarget) {
+      historyConvergenceAttemptRef.current = {
+        phase: "primary",
+        revision: observation.canonicalRevision,
+        scopeKey,
+      };
+      void queryClient.invalidateQueries(
+        {
+          exact: true,
+          queryKey: queryKeys.threadMessages(
+            observedApiUrl,
+            observedCanonicalId,
+          ),
+        },
+        { cancelRefetch: false },
+      );
+      return;
+    }
+    if (
+      historyConvergenceAttempt.phase !== "primary" ||
+      messagesQuery.isFetching ||
+      !messagesQuery.isError
+    ) {
+      return;
+    }
+    const recovery: HistoryConvergenceAttempt = {
+      ...historyConvergenceAttempt,
+      phase: "recovery",
+    };
+    historyConvergenceAttemptRef.current = recovery;
+    void messagesQuery.refetch({ cancelRefetch: false }).then((result) => {
+      if (result.isError && historyConvergenceAttemptRef.current === recovery) {
+        recovery.phase = "exhausted";
+      }
+    });
+  }, [
+    messagesQuery,
+    observationSnapshot.observation,
+    observedCanonicalId,
+    observedApiUrl,
+    queryClient,
+    resumableSession,
+  ]);
+
+  useEffect(() => {
+    const history = messagesQuery.data;
+    const observation = observationSnapshot.observation;
+    if (!history) {
+      if (messagesQuery.isError) resumableSession.releaseHydration("failed");
+      return;
+    }
+    const observationCanHandoff =
+      !(
+        observation?.activity === "idle" && mustAwaitRunningOrParserSettlement()
+      ) &&
+      (observation?.activity === "idle" ||
+        (observation?.activity === "running" &&
+          !resumableSession.hasPendingOrActiveStreamCapability())) &&
+      history.canonicalRevision >= observation.canonicalRevision;
+    // A promoted draft still owns the parser repository under its original
+    // local ID. Its first canonical history read may be empty or human-only,
+    // so only the authoritative idle handoff may import that history.
+    const initialHydrationCanImport =
+      !initialHydrationImportedRef.current &&
+      !ownsPromotedCanonicalRuntime &&
+      (!isRunning || resumableSession.hasActiveStreamCapability());
+    const observationAlreadyImported =
+      importedHistoryRef.current?.revision === history.canonicalRevision &&
+      importedHistoryRef.current.sequence === observationSnapshot.sequence;
+    if (
+      !initialHydrationCanImport &&
+      (!observationCanHandoff || observationAlreadyImported)
+    ) {
+      return;
+    }
+    const importCanonicalHistory = () => {
+      runtime.thread.importExternalState(
+        canonicalMessageRepository(history.messages),
+      );
+      importedHistoryRef.current = {
+        revision: history.canonicalRevision,
+        sequence: observationSnapshot.sequence,
+      };
+      initialHydrationImportedRef.current = true;
+      resumableSession.releaseHydration("ready");
+    };
+    if (initialHydrationCanImport) {
+      importCanonicalHistory();
+      return;
+    }
+    // Let assistant-ui publish its final cancellation/parser snapshot before
+    // replacing that ephemeral repository with the canonical SQL transcript.
+    const timeout = globalThis.setTimeout(importCanonicalHistory, 0);
+    return () => globalThis.clearTimeout(timeout);
+  }, [
+    isRunning,
+    messagesQuery.data,
     messagesQuery.isError,
-    remoteCanonicalId,
+    mustAwaitRunningOrParserSettlement,
+    observationSnapshot.observation,
+    observationSnapshot.sequence,
+    ownsPromotedCanonicalRuntime,
     resumableSession,
     runtime,
   ]);

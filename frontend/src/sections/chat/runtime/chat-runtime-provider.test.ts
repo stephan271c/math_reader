@@ -4,8 +4,6 @@ import test from "node:test";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import {
   buildMathReaderStreamAction,
-  canonicalHistoryTailCursor,
-  chatAnchorMutationScope,
   canonicalMessageRepository,
   sanitizeChatTransportResponse,
   type MathReaderRunContext,
@@ -66,105 +64,6 @@ test("submit and edit action admission require one stable user and run context",
       }),
     /submission context is missing/,
   );
-});
-
-test("clean settlement cursors address the canonical replacement boundary", () => {
-  const historicalHuman = userMessage("local-history-id", "Question");
-  historicalHuman.metadata = {
-    backend_message_id: "canonical-human-id",
-  };
-  const submitted = buildMathReaderStreamAction({
-    fallbackSettings: {},
-    messages: [userMessage("new-human-id", "Follow-up")],
-    requestMetadata: { custom: { mathReader: runContext } },
-    trigger: "submit-message",
-  });
-  const edited = buildMathReaderStreamAction({
-    fallbackSettings: {},
-    messages: [userMessage("local-edit-id", "Edited", "canonical-human-id")],
-    requestMetadata: { custom: { mathReader: runContext } },
-    trigger: "submit-message",
-  });
-  const regenerated = buildMathReaderStreamAction({
-    fallbackSettings: {},
-    messages: [historicalHuman],
-    requestMetadata: {
-      custom: {
-        mathReaderRegeneration: { targetMessageId: "old-assistant-id" },
-      },
-    },
-    trigger: "regenerate-message",
-  });
-
-  assert.deepEqual(canonicalHistoryTailCursor(submitted, []), {
-    fromMessageId: "new-human-id",
-    requireExistingMessage: false,
-  });
-  assert.deepEqual(canonicalHistoryTailCursor(edited, []), {
-    fromMessageId: "canonical-human-id",
-    requireExistingMessage: true,
-  });
-  assert.deepEqual(canonicalHistoryTailCursor(regenerated, [historicalHuman]), {
-    fromMessageId: "canonical-human-id",
-    requireExistingMessage: true,
-  });
-});
-
-test("actions expose their exact chat-anchor mutation scope", () => {
-  const selectionFreeSubmit = buildMathReaderStreamAction({
-    fallbackSettings: {},
-    messages: [userMessage("selection-free-human-id", "Question")],
-    requestMetadata: { custom: { mathReader: runContext } },
-    trigger: "submit-message",
-  });
-  const selectedSubmit = buildMathReaderStreamAction({
-    fallbackSettings: {},
-    messages: [userMessage("new-human-id", "Question")],
-    requestMetadata: {
-      custom: {
-        mathReader: {
-          ...runContext,
-          selections: [
-            { document_id: "doc-1", pages: [], text: "First" },
-            { document_id: "doc-2", pages: [], text: "Second" },
-            { document_id: "doc-1", pages: [], text: "Duplicate document" },
-          ],
-        },
-      },
-    },
-    trigger: "submit-message",
-  });
-  const edited = buildMathReaderStreamAction({
-    fallbackSettings: {},
-    messages: [userMessage("local-edit-id", "Edited", "human-1")],
-    requestMetadata: { custom: { mathReader: runContext } },
-    trigger: "submit-message",
-  });
-  const regenerated = buildMathReaderStreamAction({
-    fallbackSettings: {},
-    messages: [userMessage("human-1", "Question")],
-    requestMetadata: {
-      custom: { mathReaderRegeneration: { targetMessageId: "assistant-1" } },
-    },
-    trigger: "regenerate-message",
-  });
-
-  assert.deepEqual(chatAnchorMutationScope(selectedSubmit), {
-    documentIds: ["doc-1", "doc-2"],
-    kind: "exact",
-  });
-  assert.deepEqual(chatAnchorMutationScope(selectionFreeSubmit), {
-    documentIds: [],
-    kind: "exact",
-  });
-  assert.deepEqual(chatAnchorMutationScope(edited), {
-    documentIds: [],
-    kind: "exact",
-  });
-  assert.deepEqual(chatAnchorMutationScope(regenerated), {
-    documentIds: [],
-    kind: "exact",
-  });
 });
 
 test("canonical hydration keeps stable message ancestry", () => {

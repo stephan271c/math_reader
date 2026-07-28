@@ -28,6 +28,7 @@ import type {
   ChatThreadCreate,
   DocumentChatAnchorRead,
 } from "@/lib/api-client/types.gen";
+import type { CanonicalChatHistory } from "@/lib/api/chat";
 import { createPendingSelection } from "@/lib/chat/scope";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
@@ -50,7 +51,10 @@ import {
 import { ProjectActionsProvider } from "@/hooks/use-project-actions";
 import { MessageList } from "@/sections/chat/messages/message-list";
 import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
-import { useWorkspaceCaptureRef } from "@/sections/chat/run/chat-surface-context";
+import {
+  useRegisterWorkspaceCapture,
+  type WorkspaceCaptureReadiness,
+} from "@/sections/chat/run/chat-surface-context";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { PdfViewerSelectionContext } from "@/sections/pdf-viewer/selection/pdf-viewer-selection-context";
 import { useThreadDelete } from "@/sections/navigation/hooks/use-thread-delete";
@@ -204,16 +208,18 @@ function SelectedProjectThreadQueryObserver() {
 
 function WorkspaceCaptureRegistration({
   onCapture,
+  readiness,
   scopeOverride,
 }: {
   onCapture: (projectId: string) => MathReaderRunContext["workspaceState"];
+  readiness: WorkspaceCaptureReadiness;
   scopeOverride?: Readonly<{
     apiUrl: string;
     projectId: string;
     threadId: string | null;
   }>;
 }) {
-  const captureWorkspaceRef = useWorkspaceCaptureRef();
+  const registerWorkspaceCapture = useRegisterWorkspaceCapture();
   const {
     activeProjectId: projectId,
     apiUrl: scopeApiUrl,
@@ -231,13 +237,11 @@ function WorkspaceCaptureRegistration({
   }, [onCapture, projectId, scopeApiUrl, scopeOverride, threadId]);
 
   useLayoutEffect(() => {
-    captureWorkspaceRef.current = capture;
-    return () => {
-      if (captureWorkspaceRef.current === capture) {
-        captureWorkspaceRef.current = null;
-      }
-    };
-  }, [capture, captureWorkspaceRef]);
+    return registerWorkspaceCapture({
+      captureWorkspace: readiness === "ready" ? capture : null,
+      readiness,
+    });
+  }, [capture, readiness, registerWorkspaceCapture]);
   return null;
 }
 
@@ -332,11 +336,13 @@ function ProjectKeyedChatPanel({
   onCapture,
   onSelectionControls,
   pendingSelectionText,
+  workspaceCaptureReadiness,
   workspaceCaptureScope,
 }: {
   onCapture: (projectId: string) => MathReaderRunContext["workspaceState"];
   onSelectionControls: (controls: SelectionFixtureControls | null) => void;
   pendingSelectionText?: string;
+  workspaceCaptureReadiness: WorkspaceCaptureReadiness;
   workspaceCaptureScope?: Readonly<{
     apiUrl: string;
     projectId: string;
@@ -349,6 +355,7 @@ function ProjectKeyedChatPanel({
       <PdfViewerHighlightContext.Provider value={emptyPdfViewerHighlights}>
         <WorkspaceCaptureRegistration
           onCapture={onCapture}
+          readiness={workspaceCaptureReadiness}
           scopeOverride={workspaceCaptureScope}
         />
         <ChatPanelSelectionFixture
@@ -378,6 +385,7 @@ export type RuntimeHarness = Readonly<{
   aborted: Set<string>;
   completePendingSelection: (id: string) => void;
   container: HTMLElement;
+  disconnectThreadObservation: (threadId: string) => void;
   forkRequests: string[];
   getCachedThread: (threadId: string) => ChatThread | undefined;
   getCachedMessages: (threadId: string) => PdfChatMessage[] | undefined;
@@ -386,6 +394,7 @@ export type RuntimeHarness = Readonly<{
   ) => DocumentChatAnchorRead[] | undefined;
   events: string[];
   invalidatedQueryKeys: readonly unknown[][];
+  invalidateThreadMessages: (threadId: string) => Promise<void>;
   messageRequests: Array<
     Readonly<{ fromMessageId: string | null; threadId: string }>
   >;
@@ -413,10 +422,12 @@ export type RuntimeHarness = Readonly<{
   >;
   renameRequests: Array<Readonly<{ threadId: string; title: string }>>;
   navigationAttempts: string[];
+  observationRequestCount: (threadId: string) => number;
   rejectNavigation: () => void;
   replaceWorkspaceCapture: () => void;
   releaseInitialization: () => void;
   releaseMessages: () => void;
+  releaseProjectThreads: () => void;
   releaseStreamResponse: () => void;
   resolveNavigation: () => void;
   routeUpdates: URLSearchParams[];
@@ -424,9 +435,17 @@ export type RuntimeHarness = Readonly<{
   snapshot: () => RuntimeSnapshot;
   stream: (threadId: string) => ControlledStream;
   streamBodies: ChatStreamRequest[];
-  streamReaderSettlementCount: (threadId: string) => number;
   streams: Map<string, ControlledStream>;
   stopRequests: Array<Readonly<{ threadId: string }>>;
+  setThreadObservation: (
+    threadId: string,
+    observation: Readonly<{
+      activity: "idle" | "running";
+      canonicalRevision?: number;
+      messages?: ChatMessageRead[];
+    }>,
+  ) => void;
+  setWorkspaceCaptureReadiness: (readiness: WorkspaceCaptureReadiness) => void;
   workspaceCaptureCount: () => number;
 }>;
 
@@ -436,6 +455,7 @@ export function renderRuntimeHarness(
     assistantMessageIds?: readonly string[];
     delayInitialization?: boolean;
     delayMessages?: boolean;
+    delayProjectThreads?: boolean;
     delayStreamResponse?: boolean;
     failInitialization?: boolean;
     forkResponseStatus?: number;
@@ -443,6 +463,7 @@ export function renderRuntimeHarness(
     initialProjectId: string;
     initialThreadId?: string;
     initialMessages?: ChatMessageRead[];
+    initialRunningThreadIds?: readonly string[];
     initialDocumentAnchors?: readonly Readonly<{
       anchors: DocumentChatAnchorRead[];
       documentId: string;
@@ -458,6 +479,25 @@ export function renderRuntimeHarness(
         threadId: string;
       }>,
     ) => ChatMessageRead[] | Promise<ChatMessageRead[]>;
+    messagesResponseForRequest?: (
+      request: Readonly<{
+        fromMessageId: string | null;
+        requestNumber: number;
+        threadId: string;
+      }>,
+    ) =>
+      | Readonly<{
+          body?: BodyInit | null;
+          headers?: HeadersInit;
+          status: number;
+        }>
+      | undefined;
+    onStreamRequest?: (
+      input: Readonly<{
+        body: ChatStreamRequest;
+        threadId: string;
+      }>,
+    ) => void;
     onResumeRequest?: (threadId: string, streamId: string) => void;
     observeSelectedProjectThreads?: boolean;
     pendingSelectionText?: string;
@@ -483,6 +523,9 @@ export function renderRuntimeHarness(
       details: Record<string, unknown>;
       message: string;
     }>;
+    streamResponseLossByRequest?: readonly (
+      "before-admission" | "after-admission" | null
+    )[];
     workspaceStateForCapture?: (
       captureNumber: number,
       projectId: string,
@@ -492,6 +535,7 @@ export function renderRuntimeHarness(
       captureNumber: number,
       projectId: string,
     ) => MathReaderRunContext["workspaceState"];
+    workspaceCaptureReadiness?: WorkspaceCaptureReadiness;
     workspaceCaptureScope?: Readonly<{
       apiUrl: string;
       projectId: string;
@@ -500,7 +544,6 @@ export function renderRuntimeHarness(
   }>,
 ): RuntimeHarness {
   const streams = new Map<string, ControlledStream>();
-  const streamReaderSettlements = new Map<string, number>();
   const activeStreams = new Set<ControlledStream>();
   const aborted = new Set<string>();
   const deletedThreads = new Set<string>();
@@ -533,6 +576,47 @@ export function renderRuntimeHarness(
     string,
     Map<string, readonly [ChatMessageRead, ChatMessageRead]>
   >();
+  const canonicalMessagesByThread = new Map<string, ChatMessageRead[]>();
+  const canonicalRevisionByThread = new Map<string, number>();
+  const observationControllers = new Map<
+    string,
+    Set<ReadableStreamDefaultController<Uint8Array>>
+  >();
+  const observationRequestsByThread = new Map<string, number>();
+  const runningThreads = new Set<string>();
+  for (const threadId of options.initialRunningThreadIds ?? []) {
+    runningThreads.add(threadId);
+  }
+  const observationEncoder = new TextEncoder();
+  const canonicalMessages = (threadId: string): ChatMessageRead[] => {
+    let messages = canonicalMessagesByThread.get(threadId);
+    if (!messages) {
+      messages = [...(options.initialMessages ?? [])];
+      canonicalMessagesByThread.set(threadId, messages);
+      canonicalRevisionByThread.set(threadId, messages.length);
+    }
+    return messages;
+  };
+  const canonicalRevision = (threadId: string): number => {
+    canonicalMessages(threadId);
+    return canonicalRevisionByThread.get(threadId) ?? 0;
+  };
+  const emitObservation = (threadId: string) => {
+    const encoded = observationEncoder.encode(
+      `data: ${JSON.stringify({
+        activity: runningThreads.has(threadId) ? "running" : "idle",
+        canonical_revision: canonicalRevision(threadId),
+        thread_id: threadId,
+      })}\n\n`,
+    );
+    for (const controller of observationControllers.get(threadId) ?? []) {
+      try {
+        controller.enqueue(encoded);
+      } catch {
+        observationControllers.get(threadId)?.delete(controller);
+      }
+    }
+  };
   const createRequests: Array<
     Readonly<{
       body: ChatThreadCreate;
@@ -568,6 +652,8 @@ export function renderRuntimeHarness(
   let testController: ChatRuntimeTestController | null = null;
   let selectRoute: ((projectId: string, threadId?: string) => void) | undefined;
   let replaceWorkspaceCapture: (() => void) | undefined;
+  let updateWorkspaceCaptureReadiness:
+    ((readiness: WorkspaceCaptureReadiness) => void) | undefined;
   let selectionControls: SelectionFixtureControls | null = null;
   let cleanupStarted = false;
   let rejectPendingNavigation: (() => void) | undefined;
@@ -580,6 +666,7 @@ export function renderRuntimeHarness(
     options.projectThreadRefetchFailuresAfterDelete ?? 0;
   let resolveInitializationGate: (() => void) | undefined;
   let resolveMessagesGate: (() => void) | undefined;
+  let resolveProjectThreadsGate: (() => void) | undefined;
   let resolveStreamResponseGate: (() => void) | undefined;
   let workspaceCaptureCount = 0;
   let createdThreadSequence = 1;
@@ -602,6 +689,15 @@ export function renderRuntimeHarness(
   const releaseMessages = () => {
     resolveMessagesGate?.();
     resolveMessagesGate = undefined;
+  };
+  const projectThreadsGate = options.delayProjectThreads
+    ? new Promise<void>((resolve) => {
+        resolveProjectThreadsGate = resolve;
+      })
+    : Promise.resolve();
+  const releaseProjectThreads = () => {
+    resolveProjectThreadsGate?.();
+    resolveProjectThreadsGate = undefined;
   };
   const streamResponseGate = options.delayStreamResponse
     ? new Promise<void>((resolve) => {
@@ -688,6 +784,9 @@ export function renderRuntimeHarness(
     const activeStreamMatch = url.pathname.match(
       /^\/api\/v1\/chat\/threads\/([^/]+)\/active-stream$/,
     );
+    const observationMatch = url.pathname.match(
+      /^\/api\/v1\/chat\/threads\/([^/]+)\/observation$/,
+    );
     const threadMatch = url.pathname.match(
       /^\/api\/v1\/chat\/threads\/([^/]+)$/,
     );
@@ -739,6 +838,7 @@ export function renderRuntimeHarness(
       const limit = Number(
         url.searchParams.get("limit") ?? String(matchingThreads.length),
       );
+      await projectThreadsGate;
       return Response.json(
         matchingThreads.slice(offset, offset + limit).map(threadSummaryFixture),
       );
@@ -832,6 +932,7 @@ export function renderRuntimeHarness(
     if (request.method === "DELETE" && projectThreadMatch) {
       const threadId = projectThreadMatch[2];
       events.push(`delete:${threadId}`);
+      streams.get(threadId)?.abort();
       deletedThreads.add(threadId);
       return new Response(null, { status: 204 });
     }
@@ -847,19 +948,70 @@ export function renderRuntimeHarness(
       assert.ok(thread);
       return Response.json({ ...thread, title: body.title });
     }
+    if (request.method === "GET" && observationMatch) {
+      const threadId = observationMatch[1];
+      observationRequestsByThread.set(
+        threadId,
+        (observationRequestsByThread.get(threadId) ?? 0) + 1,
+      );
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            let controllers = observationControllers.get(threadId);
+            if (!controllers) {
+              controllers = new Set();
+              observationControllers.set(threadId, controllers);
+            }
+            controllers.add(controller);
+            emitObservation(threadId);
+            request.signal.addEventListener(
+              "abort",
+              () => controllers?.delete(controller),
+              { once: true },
+            );
+          },
+          cancel() {
+            // The request abort listener removes this disposable reader.
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" }, status: 200 },
+      );
+    }
     if (request.method === "GET" && url.pathname.endsWith("/messages")) {
       const threadId = url.pathname.split("/")[5];
       const fromMessageId = url.searchParams.get("from_message_id");
       events.push(`messages:${threadId}`);
       const messageRequest = { fromMessageId, threadId };
       messageRequests.push(messageRequest);
+      const requestNumber = messageRequests.length;
       await messagesGate;
+      const requestResponse = options.messagesResponseForRequest?.({
+        ...messageRequest,
+        requestNumber,
+      });
+      if (requestResponse) {
+        return new Response(requestResponse.body ?? null, {
+          headers: requestResponse.headers,
+          status: requestResponse.status,
+        });
+      }
       if (options.messagesForRequest) {
-        return Response.json(await options.messagesForRequest(messageRequest));
+        return Response.json(await options.messagesForRequest(messageRequest), {
+          headers: {
+            "x-chat-canonical-revision": String(canonicalRevision(threadId)),
+          },
+        });
       }
       if (options.messagesResponse) {
+        const headers = new Headers(options.messagesResponse.headers);
+        if (!headers.has("x-chat-canonical-revision")) {
+          headers.set(
+            "x-chat-canonical-revision",
+            String(canonicalRevision(threadId)),
+          );
+        }
         return new Response(options.messagesResponse.body ?? null, {
-          headers: options.messagesResponse.headers,
+          headers,
           status: options.messagesResponse.status,
         });
       }
@@ -878,7 +1030,11 @@ export function renderRuntimeHarness(
         }
         return Response.json(tail);
       }
-      return Response.json(options.initialMessages ?? []);
+      return Response.json(canonicalMessages(threadId), {
+        headers: {
+          "x-chat-canonical-revision": String(canonicalRevision(threadId)),
+        },
+      });
     }
     if (request.method === "GET" && retainedStreamMatch) {
       const [, threadId, streamId] = retainedStreamMatch;
@@ -923,6 +1079,7 @@ export function renderRuntimeHarness(
       const [, threadId] = activeStreamMatch;
       stopRequests.push({ threadId });
       events.push(`stop:${threadId}`);
+      streams.get(threadId)?.abort();
       const configured = options.stopResponse ?? { status: 204 };
       return new Response(configured.body ?? null, {
         headers: configured.headers,
@@ -974,8 +1131,14 @@ export function renderRuntimeHarness(
       });
       const streamBody = body as ChatStreamRequest;
       streamBodies.push(streamBody);
+      options.onStreamRequest?.({ body: streamBody, threadId });
       events.push(`post:${threadId}`);
       await streamResponseGate;
+      const responseLoss =
+        options.streamResponseLossByRequest?.[streamBodies.length - 1];
+      if (responseLoss === "before-admission") {
+        throw new TypeError("Synthetic POST response loss before admission.");
+      }
       if (options.streamError) {
         return Response.json(
           {
@@ -1028,6 +1191,18 @@ export function renderRuntimeHarness(
           historyMessage(threadId, cursorMessageId, "human", "")
         );
       })();
+      const currentCanonical = canonicalMessages(threadId);
+      const humanIndex = currentCanonical.findIndex(
+        (message) => message.id === cursorMessageId,
+      );
+      currentCanonical.splice(
+        humanIndex < 0 ? currentCanonical.length : humanIndex,
+        humanIndex < 0 ? 0 : currentCanonical.length - humanIndex,
+        humanMessage,
+      );
+      canonicalRevisionByThread.set(threadId, canonicalRevision(threadId) + 1);
+      runningThreads.add(threadId);
+      emitObservation(threadId);
       const controlled = createControlledStream(
         threadId,
         assistantMessageId,
@@ -1037,20 +1212,44 @@ export function renderRuntimeHarness(
         () => {
           aborted.add(threadId);
           events.push(`abort:${threadId}`);
+          runningThreads.delete(threadId);
+          emitObservation(threadId);
         },
         (assistantText) => {
+          const assistantMessage = historyMessage(
+            threadId,
+            assistantMessageId,
+            "ai",
+            assistantText,
+          );
           let tails = completedTailByThread.get(threadId);
           if (!tails) {
             tails = new Map();
             completedTailByThread.set(threadId, tails);
           }
-          tails.set(cursorMessageId, [
+          tails.set(cursorMessageId, [humanMessage, assistantMessage]);
+          const messages = canonicalMessages(threadId);
+          const canonicalHumanIndex = messages.findIndex(
+            (message) => message.id === cursorMessageId,
+          );
+          messages.splice(
+            canonicalHumanIndex < 0 ? messages.length : canonicalHumanIndex,
+            canonicalHumanIndex < 0 ? 0 : messages.length - canonicalHumanIndex,
             humanMessage,
-            historyMessage(threadId, assistantMessageId, "ai", assistantText),
-          ]);
+            assistantMessage,
+          );
+          canonicalRevisionByThread.set(
+            threadId,
+            canonicalRevision(threadId) + 1,
+          );
+          runningThreads.delete(threadId);
+          emitObservation(threadId);
         },
       );
       if (cleanupStarted) controlled.stream.abort();
+      if (responseLoss === "after-admission") {
+        throw new TypeError("Synthetic POST response loss after admission.");
+      }
       return controlled.response;
     }
     return new Response(`Unexpected ${request.method} ${url.pathname}`, {
@@ -1061,6 +1260,9 @@ export function renderRuntimeHarness(
   function TestTree() {
     const [searchParams, setSearchParams] = useState(initialSearchParams);
     const [workspaceRegistration, setWorkspaceRegistration] = useState(0);
+    const [workspaceCaptureReadiness, setWorkspaceCaptureReadiness] = useState(
+      options.workspaceCaptureReadiness ?? "ready",
+    );
     const handleWorkspaceCapture = useCallback(
       (projectId: string) => {
         workspaceCaptureCount += 1;
@@ -1101,6 +1303,12 @@ export function renderRuntimeHarness(
         replaceWorkspaceCapture = undefined;
       };
     }, []);
+    useEffect(() => {
+      updateWorkspaceCaptureReadiness = setWorkspaceCaptureReadiness;
+      return () => {
+        updateWorkspaceCaptureReadiness = undefined;
+      };
+    }, []);
     const onUrlUpdate = useCallback((event: UrlUpdateEvent) => {
       const nextSearchParams = new URLSearchParams(event.searchParams);
       routeUpdates.push(nextSearchParams);
@@ -1125,15 +1333,8 @@ export function renderRuntimeHarness(
               createElement(
                 TestChatRuntimeProvider,
                 {
-                  chatUiThrottleMs: null,
                   createController: createChatRuntimeTestController,
                   onController: handleTestController,
-                  onStreamReaderSettled: (threadId) => {
-                    streamReaderSettlements.set(
-                      threadId,
-                      (streamReaderSettlements.get(threadId) ?? 0) + 1,
-                    );
-                  },
                 },
                 createElement(
                   Fragment,
@@ -1153,6 +1354,7 @@ export function renderRuntimeHarness(
                         onCapture: handleWorkspaceCapture,
                         onSelectionControls: handleSelectionControls,
                         pendingSelectionText: options.pendingSelectionText,
+                        workspaceCaptureReadiness,
                         workspaceCaptureScope: options.workspaceCaptureScope,
                       })
                     : null,
@@ -1208,6 +1410,7 @@ export function renderRuntimeHarness(
       await act(async () => {
         releaseInitialization();
         releaseMessages();
+        releaseProjectThreads();
         releaseStreamResponse();
         resolvePendingNavigation?.();
         abortControlledStreams();
@@ -1258,6 +1461,11 @@ export function renderRuntimeHarness(
       selectionControls.completePendingSelection(id);
     },
     container: view.container,
+    disconnectThreadObservation: (threadId) => {
+      const controllers = observationControllers.get(threadId);
+      observationControllers.delete(threadId);
+      for (const controller of controllers ?? []) controller.close();
+    },
     events,
     forkRequests,
     getCachedThread: (threadId) =>
@@ -1269,10 +1477,15 @@ export function renderRuntimeHarness(
         queryKeys.documentChatAnchors(apiUrl, documentId),
       ),
     getCachedMessages: (threadId) =>
-      queryClient.getQueryData<PdfChatMessage[]>(
+      queryClient.getQueryData<CanonicalChatHistory>(
         queryKeys.threadMessages(apiUrl, canonicalThreadId(threadId)),
-      ),
+      )?.messages,
     invalidatedQueryKeys,
+    invalidateThreadMessages: (threadId) =>
+      queryClient.invalidateQueries({
+        exact: true,
+        queryKey: queryKeys.threadMessages(apiUrl, canonicalThreadId(threadId)),
+      }),
     messageCacheUpdateCount: (threadId) =>
       queryClient.getQueryState(
         queryKeys.threadMessages(apiUrl, canonicalThreadId(threadId)),
@@ -1280,6 +1493,8 @@ export function renderRuntimeHarness(
     messageRequests,
     pendingQueryCount: () => queryClient.isFetching(),
     navigationAttempts,
+    observationRequestCount: (threadId) =>
+      observationRequestsByThread.get(threadId) ?? 0,
     postThreadIds,
     resumeRequests,
     resumeSnapshots,
@@ -1297,6 +1512,7 @@ export function renderRuntimeHarness(
     },
     releaseInitialization,
     releaseMessages,
+    releaseProjectThreads,
     releaseStreamResponse,
     resolveNavigation: () => {
       assert.ok(resolvePendingNavigation);
@@ -1317,10 +1533,23 @@ export function renderRuntimeHarness(
       return stream;
     },
     streamBodies,
-    streamReaderSettlementCount: (threadId) =>
-      streamReaderSettlements.get(threadId) ?? 0,
     streams,
     stopRequests,
+    setThreadObservation: (threadId, observation) => {
+      if (observation.messages) {
+        canonicalMessagesByThread.set(threadId, [...observation.messages]);
+      }
+      if (observation.canonicalRevision !== undefined) {
+        canonicalRevisionByThread.set(threadId, observation.canonicalRevision);
+      }
+      if (observation.activity === "running") runningThreads.add(threadId);
+      else runningThreads.delete(threadId);
+      emitObservation(threadId);
+    },
+    setWorkspaceCaptureReadiness: (readiness) => {
+      assert.ok(updateWorkspaceCaptureReadiness);
+      updateWorkspaceCaptureReadiness(readiness);
+    },
     workspaceCaptureCount: () => workspaceCaptureCount,
   };
 }

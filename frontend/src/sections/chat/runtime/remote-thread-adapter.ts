@@ -11,11 +11,12 @@ import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { removeDeletedThreadFromCache } from "@/lib/chat/threads/destructive-cache";
 import {
   invalidateProjectThreads,
+  publishProjectThread,
   type ProjectThreadDirectory,
-  upsertProjectThread,
 } from "@/lib/chat/threads/list-cache";
 import { logApiError } from "@/lib/frontend-logger";
 import type { ThreadWorkspaceCapture } from "@/lib/workspace/thread-state";
+import { sameVisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import {
   fetchChatThreadDetail,
   setChatThreadDetailCache,
@@ -76,24 +77,29 @@ export function createRemoteThreadAdapter({
   readNavigationIntent,
   scope,
 }: RemoteThreadAdapterPorts): RemoteThreadListAdapter {
-  const publishThread = (owner: ThreadRouteOwner, thread: ChatThread) => {
+  const publishThread = async (owner: ThreadRouteOwner, thread: ChatThread) => {
+    await publishProjectThread(queryClient, owner, thread);
     setChatThreadDetailCache(queryClient, owner.apiUrl, thread);
-    upsertProjectThread(queryClient, owner, thread);
   };
 
   return {
     async list({ after } = {}) {
       if (!scope.projectId) return { threads: [] };
       const page = await directory.list(after);
-      for (const thread of page.threads) {
-        claimOwnership(
-          thread.id,
-          { apiUrl: scope.apiUrl, projectId: thread.project_id },
-          thread.id,
-        );
-      }
+      const threads = page.threads.filter((thread) => {
+        const owner = {
+          apiUrl: scope.apiUrl,
+          projectId: thread.project_id,
+        };
+        const canonicalOwner = ownerships.getCanonical(owner, thread.id);
+        if (canonicalOwner && canonicalOwner.localThreadId !== thread.id) {
+          return false;
+        }
+        claimOwnership(thread.id, owner, thread.id);
+        return true;
+      });
       return {
-        threads: page.threads.map((thread) => ({
+        threads: threads.map((thread) => ({
           status: "regular" as const,
           remoteId: thread.id,
           title: thread.title,
@@ -123,11 +129,24 @@ export function createRemoteThreadAdapter({
               },
               "New chat",
             );
-      const capturedWorkspace =
+      const retainedWorkspace =
         initializingOwnership.lifecycle.state === "initializing" &&
         initializingOwnership.lifecycle.workspaceState !== null
           ? initializingOwnership.lifecycle.workspaceState
-          : captureWorkspace()?.payload;
+          : null;
+      const liveWorkspaceCapture = retainedWorkspace
+        ? null
+        : captureWorkspace();
+      const capturedWorkspace = retainedWorkspace
+        ? retainedWorkspace
+        : liveWorkspaceCapture &&
+            sameVisibleWorkspaceScope(liveWorkspaceCapture.scope, {
+              apiUrl: ownership.apiUrl,
+              projectId: ownership.projectId,
+              threadId: null,
+            })
+          ? liveWorkspaceCapture.payload
+          : null;
       if (!capturedWorkspace) {
         throw new Error("The reader workspace is not ready for chat.");
       }
@@ -159,7 +178,7 @@ export function createRemoteThreadAdapter({
         const settledThreadId = thread.id;
         ownerships.set(completeThreadInitialization(current, settledThreadId));
         try {
-          publishThread(ownership, thread);
+          await publishThread(ownership, thread);
         } catch (error) {
           logApiError("Failed to publish the initialized chat thread", error);
         }
@@ -206,7 +225,7 @@ export function createRemoteThreadAdapter({
         targetThreadId,
         title,
       );
-      publishThread(owner, renamed);
+      await publishThread(owner, renamed);
     },
 
     async delete(remoteId) {

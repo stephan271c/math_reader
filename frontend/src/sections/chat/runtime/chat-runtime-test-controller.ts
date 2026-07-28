@@ -27,6 +27,7 @@ export type ChatRuntimeTestController = Readonly<{
       context: MathReaderRunContext,
     ) => Promise<void>;
     reloadSelectedMessageIfIdle: (messageId: string) => boolean;
+    reloadThreadItems: () => Promise<void>;
     loadMoreThreadItems: () => Promise<void>;
     renameThreadItem: (threadId: string, title: string) => Promise<void>;
     sendComposer: (threadId: string) => void;
@@ -45,6 +46,7 @@ export type ChatRuntimeTestController = Readonly<{
       isLoadingMore: boolean;
       mainThreadId: string;
       newThreadId: string | undefined;
+      remoteThreadIds: Readonly<Record<string, string | undefined>>;
       threadIds: readonly string[];
     }>;
   }>;
@@ -82,6 +84,9 @@ export function createChatRuntimeTestController(
           .getMessageById(messageId)
           .reload({ runConfig: regenerationRunConfig(messageId) });
         return true;
+      },
+      reloadThreadItems() {
+        return runtime.threads.reload();
       },
       loadMoreThreadItems() {
         return runtime.threads.loadMore();
@@ -129,6 +134,12 @@ export function createChatRuntimeTestController(
           isLoadingMore: state.isLoadingMore,
           mainThreadId: state.mainThreadId,
           newThreadId: state.newThreadId,
+          remoteThreadIds: Object.fromEntries(
+            Object.entries(state.threadItems).map(([threadId, item]) => [
+              threadId,
+              item.remoteId,
+            ]),
+          ),
           threadIds: state.threadIds,
         };
       },

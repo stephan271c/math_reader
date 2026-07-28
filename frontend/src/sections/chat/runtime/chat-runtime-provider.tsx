@@ -7,6 +7,7 @@ import {
   type AssistantRuntime,
   useRemoteThreadListRuntime,
 } from "@assistant-ui/react";
+import { flushTapSync } from "@assistant-ui/tap";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
@@ -17,8 +18,10 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import { v4 as uuidv4 } from "uuid";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
@@ -48,6 +51,10 @@ import {
   usePerThreadChatRuntime,
   type RegisterStopHandler,
 } from "./per-thread-chat-runtime";
+import {
+  ChatThreadPresentationStore,
+  type ChatThreadPresentation,
+} from "./chat-thread-presentation";
 import { createRemoteThreadAdapter } from "./remote-thread-adapter";
 import {
   createChatRuntimeCoordinator,
@@ -72,6 +79,7 @@ type PendingThreadNavigation = ThreadRouteOwner &
   }>;
 
 type ChatRuntimeContextValue = Readonly<{
+  presentationStore: ChatThreadPresentationStore;
   startNewDraft: () => Promise<DraftTransitionOutcome>;
   stopRun: (localThreadId: string) => Promise<ChatStopOutcome>;
   submitToLocalThread: (
@@ -85,7 +93,6 @@ type ChatRuntimeProviderImplementationProps<TController> = Readonly<{
     chatUiThrottleMs?: number | null;
     createController: (runtime: AssistantRuntime) => TController;
     onController: (controller: TController | null) => void;
-    onStreamReaderSettled?: (threadId: CanonicalThreadId) => void;
   }>;
 }>;
 
@@ -96,10 +103,10 @@ type ChatRuntimeProviderTestBoundaryProps<TController> = Readonly<{
   children?: ReactNode;
   createController: (runtime: AssistantRuntime) => TController;
   onController: (controller: TController | null) => void;
-  onStreamReaderSettled?: (threadId: CanonicalThreadId) => void;
 }>;
 
 const ChatRuntimeContext = createContext<ChatRuntimeContextValue | null>(null);
+const fallbackPresentationStore = new ChatThreadPresentationStore();
 
 function coordinatorRuntimePort(
   runtime: AssistantRuntime,
@@ -130,6 +137,18 @@ export function useMathReaderChatRuntime(): ChatRuntimeContextValue {
   return value;
 }
 
+export function useMathReaderChatThreadPresentation(
+  localThreadId: string,
+): ChatThreadPresentation {
+  const presentationStore =
+    use(ChatRuntimeContext)?.presentationStore ?? fallbackPresentationStore;
+  return useSyncExternalStore(
+    presentationStore.subscribe,
+    () => presentationStore.get(localThreadId),
+    () => presentationStore.get(localThreadId),
+  );
+}
+
 export function ChatRuntimeProvider({ children }: ChatRuntimeProviderProps) {
   return (
     <ChatRuntimeProviderImplementation>
@@ -143,16 +162,14 @@ export function ChatRuntimeProviderTestBoundary<TController>({
   children,
   createController,
   onController,
-  onStreamReaderSettled,
 }: ChatRuntimeProviderTestBoundaryProps<TController>) {
   const inspection = useMemo(
     () => ({
       chatUiThrottleMs,
       createController,
       onController,
-      onStreamReaderSettled,
     }),
-    [chatUiThrottleMs, createController, onController, onStreamReaderSettled],
+    [chatUiThrottleMs, createController, onController],
   );
   return (
     <ChatRuntimeProviderImplementation inspection={inspection}>
@@ -199,6 +216,7 @@ function ChatRuntimeProviderImplementation<TController>({
   const [sessionRuntimeCleanupIndex] = useState(
     () => new SessionChatRuntimeCleanupIndex(),
   );
+  const [presentationStore] = useState(() => new ChatThreadPresentationStore());
   const stopHandlersRef = useRef(
     new Map<string, () => Promise<ChatStopOutcome>>(),
   );
@@ -385,12 +403,12 @@ function ChatRuntimeProviderImplementation<TController>({
         apiUrl,
         chatUiThrottleMs: inspection?.chatUiThrottleMs,
         consumePendingCreatedThreadNavigation,
-        onStreamReaderSettled: inspection?.onStreamReaderSettled,
         ownershipForCanonical,
         projectId,
         registerStopHandler,
         sessionRuntimeCleanupIndex,
         settingsRef: agentSettingsRef,
+        presentationStore,
         threadOwnerships,
       });
     },
@@ -422,6 +440,9 @@ function ChatRuntimeProviderImplementation<TController>({
     // eslint-disable-next-line react-hooks/refs
     return createChatRuntimeCoordinator({
       claimOwnership,
+      commitComposerText: (composer, text) => {
+        flushSync(() => flushTapSync(() => composer.setText(text)));
+      },
       createCreationToken: uuidv4,
       getRuntime: getCoordinatorRuntime,
       logError: logApiError,
@@ -516,7 +537,12 @@ function ChatRuntimeProviderImplementation<TController>({
 
   return (
     <ChatRuntimeContext.Provider
-      value={{ startNewDraft, stopRun, submitToLocalThread }}
+      value={{
+        presentationStore,
+        startNewDraft,
+        stopRun,
+        submitToLocalThread,
+      }}
     >
       <SessionChatRuntimeDestructiveActionsProvider
         actions={sessionRuntimeCleanupIndex}

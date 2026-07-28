@@ -70,19 +70,6 @@ function expectedSettlementInvalidations(
   ];
 }
 
-function expectedCleanSettlementInvalidations(
-  targetApiUrl: string,
-  projectId: string,
-  affectedDocumentIds: readonly string[] = [],
-): unknown[][] {
-  return [
-    ...affectedDocumentIds.map((documentId) => [
-      ...queryKeys.documentChatAnchors(targetApiUrl, documentId),
-    ]),
-    [...queryKeys.projectThreadsRoot(targetApiUrl, projectId)],
-  ];
-}
-
 function assertCanonicalHistoryEventuallyRefreshed(
   actual: unknown[][],
   expected: unknown[][],
@@ -94,11 +81,283 @@ function assertCanonicalHistoryEventuallyRefreshed(
   }
 }
 
+function lifecycleStreamBody(): Readonly<{
+  body: ReadableStream<Uint8Array>;
+  finish: () => void;
+}> {
+  const chunks = [
+    {
+      type: "start",
+      messageId: "assistant-lifecycle",
+      messageMetadata: { backend_message_id: "assistant-lifecycle" },
+    },
+    { type: "reasoning-start", id: "reasoning-assistant-lifecycle" },
+    {
+      type: "reasoning-delta",
+      id: "reasoning-assistant-lifecycle",
+      delta: "Before tool",
+    },
+    { type: "start-step" },
+    {
+      type: "tool-input-available",
+      toolCallId: "tool-lifecycle",
+      toolName: "retrieve_project_context",
+      input: { query: "lemma" },
+      title: "Retrieve context",
+    },
+    {
+      type: "tool-output-available",
+      toolCallId: "tool-lifecycle",
+      output: [],
+    },
+    {
+      type: "data-rag-sources",
+      id: "sources-lifecycle",
+      data: {
+        toolCallId: "tool-lifecycle",
+        sources: [
+          {
+            sourceId: "doc-1:chunk:chunk-1",
+            sourceRef: "chunk-1",
+            documentId: "doc-1",
+            documentRef: "D1",
+            documentTitle: "Notes",
+            chunkId: "chunk-1",
+            citationId: "doc-1:chunk:chunk-1",
+            title: "Notes",
+            pageIndices: [0],
+            markdownStartLine: 10,
+            markdownEndLine: 12,
+            line_regions: [],
+            pdf_regions: [],
+            snippet: "Lifecycle source",
+          },
+        ],
+      },
+    },
+    { type: "reasoning-end", id: "reasoning-assistant-lifecycle" },
+    { type: "finish-step" },
+    { type: "reasoning-start", id: "reasoning-assistant-lifecycle-2" },
+    {
+      type: "reasoning-delta",
+      id: "reasoning-assistant-lifecycle-2",
+      delta: "After tool",
+    },
+    { type: "text-start", id: "text-assistant-lifecycle" },
+    {
+      type: "text-delta",
+      id: "text-assistant-lifecycle",
+      delta: "Final answer",
+    },
+    { type: "reasoning-end", id: "reasoning-assistant-lifecycle-2" },
+    { type: "text-end", id: "text-assistant-lifecycle" },
+    {
+      type: "message-metadata",
+      messageMetadata: { backend_message_id: "assistant-lifecycle" },
+    },
+    { type: "finish", finishReason: "stop" },
+  ];
+  const encoder = new TextEncoder();
+  const contentBytes = encoder.encode(
+    chunks
+      .slice(0, -2)
+      .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`)
+      .join(""),
+  );
+  const terminalBytes = encoder.encode(
+    `${chunks
+      .slice(-2)
+      .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`)
+      .join("")}data: [DONE]\n\n`,
+  );
+  let streamController!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      streamController = controller;
+      controller.enqueue(contentBytes);
+    },
+  });
+  return {
+    body,
+    finish() {
+      streamController.enqueue(terminalBytes);
+      streamController.close();
+    },
+  };
+}
+
+function assistantPartMarkers(
+  runtime: RuntimeHarness["snapshot"] extends () => infer S
+    ? S extends { controller: infer C }
+      ? C
+      : never
+    : never,
+): string[] {
+  const assistant = runtime.observation
+    .getThread(threadA)
+    .messages.find((message) => message.role === "assistant");
+  assert.ok(assistant);
+  return (
+    assistant.content as readonly Readonly<{
+      id?: string;
+      text?: string;
+      toolCallId?: string;
+      type: string;
+    }>[]
+  ).map((part) => {
+    if (part.type === "text" || part.type === "reasoning") {
+      return `${part.type}:${part.text}`;
+    }
+    if (part.type === "tool-call" || part.type.startsWith("tool-")) {
+      return `${part.type}:${part.toolCallId}`;
+    }
+    if (part.type.startsWith("data-")) {
+      return `${part.type}:${part.id}`;
+    }
+    return part.type;
+  });
+}
+
+function assertTextMarkersInOrder(
+  text: string,
+  markers: readonly string[],
+): void {
+  let previousIndex = -1;
+  for (const marker of markers) {
+    const index = text.indexOf(marker);
+    assert.ok(index > previousIndex, `Expected ${marker} after prior marker`);
+    previousIndex = index;
+  }
+}
+
 // Settlement cannot precede canonical initialization through the public
 // runtime: request preparation resolves the canonical ID before transport
 // starts. The provider's unresolved-local return therefore remains a bounded
 // defensive guard; manufacturing private assistant-ui state to execute it
 // would misrepresent the supported lifecycle.
+
+test(
+  "idle canonical handoff preserves mounted live reasoning and tool part order",
+  { timeout: 5_000 },
+  async (t) => {
+    const canonicalMessages = [
+      historyMessage(threadA, "human-lifecycle", "human", "Question"),
+    ];
+    window.sessionStorage.setItem(resumableKey(threadA), "resume-lifecycle");
+    const canonicalAssistant = {
+      ...historyMessage(threadA, "assistant-lifecycle", "ai", "Final answer"),
+      metadata_json: {
+        ui_parts: [
+          {
+            type: "reasoning" as const,
+            text: "Before tool",
+            state: "done" as const,
+          },
+          { type: "step-start" as const },
+          {
+            type: "tool-retrieve_project_context" as const,
+            toolCallId: "tool-lifecycle",
+            state: "output-available" as const,
+            input: { query: "lemma" },
+            output: [],
+            title: "Retrieve context",
+          },
+          {
+            type: "data-rag-sources" as const,
+            id: "sources-lifecycle",
+            data: {
+              toolCallId: "tool-lifecycle",
+              sources: [
+                {
+                  sourceId: "doc-1:chunk:chunk-1",
+                  sourceRef: "chunk-1",
+                  documentId: "doc-1",
+                  documentRef: "D1",
+                  documentTitle: "Notes",
+                  chunkId: "chunk-1",
+                  citationId: "doc-1:chunk:chunk-1",
+                  title: "Notes",
+                  pageIndices: [0],
+                  markdownStartLine: 10,
+                  markdownEndLine: 12,
+                  line_regions: [],
+                  pdf_regions: [],
+                  snippet: "Lifecycle source",
+                },
+              ],
+            },
+          },
+          {
+            type: "reasoning" as const,
+            text: "After tool",
+            state: "done" as const,
+          },
+          {
+            type: "text" as const,
+            text: "Final answer",
+            state: "done" as const,
+          },
+        ],
+      },
+    };
+    const liveStream = lifecycleStreamBody();
+    const harness = renderRuntimeHarness(t, {
+      initialMessages: canonicalMessages,
+      initialProjectId: projectA,
+      initialRunningThreadIds: [threadA],
+      initialThreadId: threadA,
+      onResumeRequest: () => canonicalMessages.push(canonicalAssistant),
+      renderChatPanel: true,
+      resumeResponse: { body: liveStream.body, status: 200 },
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+    await userEvent.setup().click(
+      await within(harness.container).findByRole("switch", {
+        name: "Show Reasoning",
+      }),
+    );
+    const expectedPartMarkers = [
+      "reasoning:Before tool",
+      "tool-call:tool-lifecycle",
+      "data",
+      "reasoning:After tool",
+      "text:Final answer",
+    ];
+
+    await waitFor(() => {
+      assert.deepEqual(assistantPartMarkers(runtime), expectedPartMarkers);
+      assertTextMarkersInOrder(harness.container.textContent ?? "", [
+        "Before tool",
+        "Retrieve context",
+        "After tool",
+        "Final answer",
+      ]);
+    }, boundedWait);
+
+    await act(async () => liveStream.finish());
+    await waitForStopped(runtime, [threadA]);
+    await act(async () => {
+      harness.setThreadObservation(threadA, {
+        activity: "idle",
+        canonicalRevision: canonicalMessages.length,
+        messages: canonicalMessages,
+      });
+    });
+    await waitFor(() => {
+      assert.deepEqual(assistantPartMarkers(runtime), expectedPartMarkers);
+      assertTextMarkersInOrder(harness.container.textContent ?? "", [
+        "Before tool",
+        "Retrieve context",
+        "After tool",
+        "Final answer",
+      ]);
+    }, boundedWait);
+    assert.deepEqual(
+      harness.getCachedMessages(threadA)?.[1]?.parts,
+      canonicalAssistant.metadata_json.ui_parts,
+    );
+  },
+);
 
 async function submitComposer(
   harness: RuntimeHarness,
@@ -135,7 +394,7 @@ async function submitComposer(
 }
 
 test(
-  "resumed typed sources use the full citation projector after settlement",
+  "resumed typed sources use the full citation projector after canonical handoff",
   { timeout: 5_000 },
   async (t) => {
     const answer = "Use [source:chunk-1].";
@@ -164,12 +423,16 @@ test(
     const harness = renderRuntimeHarness(t, {
       initialMessages: canonicalMessages,
       initialProjectId: projectA,
+      initialRunningThreadIds: [threadA],
       initialThreadId: threadA,
       onResumeRequest: () => {
         canonicalMessages.push({
           ...historyMessage(threadA, "assistant-stable", "ai", answer),
           metadata_json: {
             ui_parts: [
+              { type: "text", text: answer, state: "done" },
+              { type: "reasoning", text: "Checking", state: "done" },
+              { type: "step-start" },
               {
                 type: "data-rag-sources",
                 id: "sources-1",
@@ -203,23 +466,44 @@ test(
       resumeResponse: { body: replayBody, status: 200 },
     });
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+    await waitFor(() => assert.equal(canonicalMessages.length, 2), boundedWait);
+    const canonicalSnapshot = structuredClone(canonicalMessages);
+    await userEvent.setup().click(
+      await within(harness.container).findByRole("switch", {
+        name: "Show Reasoning",
+      }),
+    );
 
     await waitFor(() => {
       assert.equal(runtime.observation.getThread(threadA).isRunning, true);
       assert.match(harness.container.textContent ?? "", /\[source:chunk-1\]/);
+      assert.match(harness.container.textContent ?? "", /Checking/);
       assert.ok(within(harness.container).getByTitle("Lemma source"));
     }, boundedWait);
 
-    await act(async () => finishReplay());
+    await act(async () => {
+      finishReplay();
+      harness.setThreadObservation(threadA, {
+        activity: "idle",
+        canonicalRevision: canonicalMessages.length,
+        messages: canonicalMessages,
+      });
+    });
     await waitForStopped(runtime, [threadA]);
     await waitFor(() => {
       assert.doesNotMatch(
         harness.container.textContent ?? "",
         /\[source:chunk-1\]/,
       );
+      assert.match(harness.container.textContent ?? "", /Checking/);
       assert.match(harness.container.textContent ?? "", /Notes \(chunk-1\)/);
       assert.ok(within(harness.container).getByTitle("Lemma source"));
     }, boundedWait);
+    assert.deepEqual(canonicalMessages, canonicalSnapshot);
+    assert.deepEqual(
+      harness.getCachedMessages(threadA)?.[1]?.parts,
+      canonicalSnapshot[1]?.metadata_json?.ui_parts,
+    );
   },
 );
 
@@ -301,7 +585,7 @@ test(
     await waitFor(() => {
       assert.deepEqual(harness.messageRequests, [
         { fromMessageId: null, threadId: threadA },
-        { fromMessageId: humanId, threadId: threadA },
+        { fromMessageId: null, threadId: threadA },
       ]);
       assert.deepEqual(
         harness
@@ -321,9 +605,9 @@ test(
           [threadA, "assistant"],
         ],
       );
-      assert.deepEqual(
+      assertCanonicalHistoryEventuallyRefreshed(
         harness.invalidatedQueryKeys.slice(invalidationsBeforeEditFinish),
-        expectedCleanSettlementInvalidations(apiUrl, projectA),
+        expectedSettlementInvalidations(apiUrl, projectA, threadA),
       );
     }, boundedWait);
 
@@ -345,8 +629,8 @@ test(
     await waitFor(() => {
       assert.deepEqual(harness.messageRequests, [
         { fromMessageId: null, threadId: threadA },
-        { fromMessageId: humanId, threadId: threadA },
-        { fromMessageId: humanId, threadId: threadA },
+        { fromMessageId: null, threadId: threadA },
+        { fromMessageId: null, threadId: threadA },
       ]);
       const cached = harness.getCachedMessages(threadA);
       assert.ok(cached);
@@ -370,11 +654,11 @@ test(
         new Set(runtimeMessages.map((message) => message.id)).size,
         2,
       );
-      assert.deepEqual(
+      assertCanonicalHistoryEventuallyRefreshed(
         harness.invalidatedQueryKeys.slice(
           invalidationsBeforeRegenerationFinish,
         ),
-        expectedCleanSettlementInvalidations(apiUrl, projectA),
+        expectedSettlementInvalidations(apiUrl, projectA, threadA),
       );
     }, boundedWait);
   },
@@ -391,6 +675,7 @@ test(
     const harness = renderRuntimeHarness(t, {
       initialMessages: canonicalMessages,
       initialProjectId: projectA,
+      initialRunningThreadIds: [threadA],
       initialThreadId: threadA,
       onResumeRequest: () => {
         canonicalMessages.push(
@@ -404,8 +689,18 @@ test(
     });
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
 
+    await waitFor(
+      () => assert.equal(harness.resumeRequests.length, 1),
+      boundedWait,
+    );
+    await act(async () => {
+      harness.setThreadObservation(threadA, {
+        activity: "idle",
+        canonicalRevision: canonicalMessages.length,
+        messages: canonicalMessages,
+      });
+    });
     await waitFor(() => {
-      assert.equal(harness.resumeRequests.length, 1);
       assert.deepEqual(
         runtime.observation
           .getThread(threadA)
@@ -424,7 +719,7 @@ test(
 );
 
 test(
-  "expired resume clears only its thread and leaves the admitted human retryable",
+  "expired resume clears only its capability while backend activity stays visible",
   { timeout: 5_000 },
   async (t) => {
     window.sessionStorage.setItem(resumableKey(threadA), "expired-stream");
@@ -434,7 +729,9 @@ test(
         historyMessage(threadA, "human-unanswered", "human", "Retry me"),
       ],
       initialProjectId: projectA,
+      initialRunningThreadIds: [threadA],
       initialThreadId: threadA,
+      renderChatPanel: true,
       resumeResponse: { status: 204 },
     });
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
@@ -449,6 +746,11 @@ test(
         .messages.map((message) => ({ id: message.id, role: message.role })),
       [{ id: "human-unanswered", role: "user" }],
     );
+    assert.ok(
+      within(harness.container).getByRole("status", {
+        name: "Assistant is responding",
+      }),
+    );
     assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
     assert.equal(
       window.sessionStorage.getItem(resumableKey(threadB)),
@@ -458,7 +760,7 @@ test(
 );
 
 test(
-  "resume failure is sanitized, clears its ID, and does not reconnect-loop",
+  "resume failure stays transport-local while backend activity remains visible",
   { timeout: 5_000 },
   async (t) => {
     window.sessionStorage.setItem(resumableKey(threadA), "failed-stream");
@@ -468,7 +770,9 @@ test(
         historyMessage(threadA, "human-unanswered", "human", "Retry me"),
       ],
       initialProjectId: projectA,
+      initialRunningThreadIds: [threadA],
       initialThreadId: threadA,
+      renderChatPanel: true,
       renderToaster: true,
       resumeResponse: {
         body: JSON.stringify({
@@ -487,27 +791,16 @@ test(
       () => assert.equal(harness.resumeRequests.length, 1),
       boundedWait,
     );
-    await waitFor(() => {
-      const notifications = document.querySelectorAll("[data-sonner-toast]");
-      assert.equal(notifications.length, 1);
-      assert.equal(
-        notifications[0]?.querySelector("[data-title]")?.textContent,
-        "Unable to resume the assistant response.",
-      );
-      assert.equal(
-        notifications[0]?.querySelector("[data-description]")?.textContent,
-        "Resume is temporarily unavailable.",
-      );
-    }, boundedWait);
-    await waitFor(() => {
-      assertCanonicalHistoryEventuallyRefreshed(
-        [...harness.invalidatedQueryKeys],
-        expectedSettlementInvalidations(apiUrl, projectA, threadA),
-      );
-    }, boundedWait);
     assert.equal(harness.resumeRequests.length, 1);
-    assert.equal(document.querySelectorAll("[data-sonner-toast]").length, 1);
-    assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
+    assert.ok(
+      within(harness.container).getByRole("status", {
+        name: "Assistant is responding",
+      }),
+    );
+    assert.equal(
+      window.sessionStorage.getItem(resumableKey(threadA)),
+      "failed-stream",
+    );
     assert.equal(
       window.sessionStorage.getItem(resumableKey(threadB)),
       "unrelated-stream",
@@ -523,6 +816,7 @@ test(
     window.sessionStorage.setItem(resumableKey(threadA), "blocked-by-history");
     const harness = renderRuntimeHarness(t, {
       initialProjectId: projectA,
+      initialRunningThreadIds: [threadA],
       initialThreadId: threadA,
       messagesResponse: {
         body: JSON.stringify({ error: { message: "private SQL failure" } }),
@@ -694,23 +988,14 @@ test(
     assert.equal(harness.createRequests[0].projectId, projectB);
     await waitForStream(harness, canonicalThreadId);
     const invalidationsBeforeFinish = harness.invalidatedQueryKeys.length;
-    const readerSettlementsBeforeFinish =
-      harness.streamReaderSettlementCount(canonicalThreadId);
-
     await act(async () => {
       harness.stream(canonicalThreadId).finish();
     });
     await waitForStopped(draft.controller, [canonicalThreadId]);
     await waitFor(() => {
-      assert.ok(
-        harness.streamReaderSettlementCount(canonicalThreadId) >
-          readerSettlementsBeforeFinish,
-      );
-    }, boundedWait);
-    await waitFor(() => {
-      assert.deepEqual(
+      assertCanonicalHistoryEventuallyRefreshed(
         harness.invalidatedQueryKeys.slice(invalidationsBeforeFinish),
-        expectedCleanSettlementInvalidations(apiUrl, projectB),
+        expectedSettlementInvalidations(apiUrl, projectB, canonicalThreadId),
       );
     }, boundedWait);
     await waitFor(

@@ -9,7 +9,6 @@ import type {
 import type { AgentReasoningEffort } from "@/lib/chat/scope";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
-import type { ChatAnchorMutationScope } from "@/lib/chat/threads/anchor-cache";
 
 export interface AgentSettingsInput {
   agentModel?: string | null;
@@ -49,11 +48,6 @@ export type MathReaderStreamAction =
       settings: AgentSettingsInput;
       targetMessageId: string;
     }>;
-
-export type CanonicalHistoryTailCursor = Readonly<{
-  fromMessageId: string;
-  requireExistingMessage: boolean;
-}>;
 
 type StreamRequestPreparation = Readonly<{
   action: MathReaderStreamAction;
@@ -204,46 +198,6 @@ export function buildMathReaderStreamAction({
     selections: runContext.selections,
     settings: runContext.settings,
     workspaceState: runContext.workspaceState,
-  };
-}
-
-export function canonicalHistoryTailCursor(
-  action: MathReaderStreamAction,
-  messages: readonly PdfChatMessage[],
-): CanonicalHistoryTailCursor {
-  if (action.kind === "submit") {
-    return {
-      fromMessageId: action.message.id,
-      requireExistingMessage: false,
-    };
-  }
-  if (action.kind === "edit") {
-    return {
-      fromMessageId: action.targetMessageId,
-      requireExistingMessage: true,
-    };
-  }
-
-  const parent = messages.findLast((message) => message.role === "user");
-  const parentId =
-    parent?.metadata?.backend_message_id?.trim() || parent?.id.trim();
-  if (!parentId) {
-    throw new Error("Chat regeneration parent is missing.");
-  }
-  return { fromMessageId: parentId, requireExistingMessage: true };
-}
-
-export function chatAnchorMutationScope(
-  action: MathReaderStreamAction,
-): ChatAnchorMutationScope {
-  if (action.kind !== "submit") {
-    return { documentIds: [], kind: "exact" };
-  }
-  return {
-    documentIds: [
-      ...new Set(action.selections.map(({ document_id }) => document_id)),
-    ],
-    kind: "exact",
   };
 }
 

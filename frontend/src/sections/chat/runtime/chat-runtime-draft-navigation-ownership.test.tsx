@@ -13,9 +13,11 @@ import { queryKeys } from "@/lib/query-keys";
 import {
   apiUrl,
   boundedWait,
+  historyMessage,
   projectA,
   projectB,
   renderRuntimeHarness,
+  selectedMessageText,
   type RuntimeHarness,
   threadA,
   threadB,
@@ -25,16 +27,14 @@ import {
   waitForStream,
 } from "./chat-runtime-test-support";
 
-function expectedCleanSettlementInvalidations(
+function expectedObservationHandoffInvalidations(
   targetApiUrl: string,
   projectId: string,
-  affectedDocumentIds: readonly string[] = [],
 ): unknown[][] {
   return [
-    ...affectedDocumentIds.map((documentId) => [
-      ...queryKeys.documentChatAnchors(targetApiUrl, documentId),
-    ]),
+    [...queryKeys.documentChatAnchorsRoot(targetApiUrl)],
     [...queryKeys.projectThreadsRoot(targetApiUrl, projectId)],
+    [...queryKeys.threadMessages(targetApiUrl, threadA)],
   ];
 }
 
@@ -47,12 +47,15 @@ function expectedCleanSettlementInvalidations(
 async function submitComposer(
   harness: RuntimeHarness,
   text: string,
+  options: Readonly<{ waitForQueries?: boolean }> = {},
 ): Promise<void> {
   const { container } = harness;
-  await waitFor(
-    () => assert.equal(harness.pendingQueryCount(), 0),
-    boundedWait,
-  );
+  if (options.waitForQueries !== false) {
+    await waitFor(
+      () => assert.equal(harness.pendingQueryCount(), 0),
+      boundedWait,
+    );
+  }
   const panel = within(container);
   if (panel.queryByRole("heading", { name: "Projects" })) {
     await panel.findByRole("button", { name: "Project A" });
@@ -77,6 +80,680 @@ async function submitComposer(
   }, boundedWait);
   await user.click(send);
 }
+
+function canonicalThreadCards(
+  harness: RuntimeHarness,
+  canonicalTitle: string,
+): HTMLElement[] {
+  const history = within(harness.container).getByTestId(
+    "selected-project-thread-history",
+  );
+  return within(history).queryAllByRole("button", {
+    name: canonicalTitle,
+  });
+}
+
+async function requestThreadDelete(
+  harness: RuntimeHarness,
+  user: ReturnType<typeof userEvent.setup>,
+  title: string,
+): Promise<void> {
+  await user.click(
+    within(harness.container).getByRole("button", {
+      name: `Thread actions for ${title}`,
+    }),
+  );
+  const menu = await within(document.body).findByRole("menu");
+  await user.click(within(menu).getByRole("menuitem", { name: "Delete" }));
+}
+
+function canonicalRuntimeIds(
+  harness: RuntimeHarness,
+  canonicalThreadId: string,
+): string[] {
+  const observation = harness.snapshot().controller.observation;
+  const list = observation.getThreadList();
+  const runtimeIds = new Set(
+    [
+      list.mainThreadId,
+      list.newThreadId,
+      ...list.threadIds,
+      ...list.archivedThreadIds,
+    ].filter((threadId): threadId is string => typeof threadId === "string"),
+  );
+  return [...runtimeIds].filter(
+    (threadId) => list.remoteThreadIds[threadId] === canonicalThreadId,
+  );
+}
+
+function assertSingleRespondingStatus(container: HTMLElement): void {
+  const statuses = within(container).getAllByRole("status", {
+    name: "Assistant is responding",
+  });
+  assert.equal(statuses.length, 1);
+  assert.equal(
+    statuses[0]!.querySelectorAll(".assistant-thinking-dot").length,
+    3,
+  );
+}
+
+test(
+  "normal first turn keeps its local runtime and paints both deltas through canonical promotion",
+  { timeout: 8_000 },
+  async (t) => {
+    let textareaValueAtTransport: string | undefined;
+    const harness = renderRuntimeHarness(t, {
+      delayStreamResponse: true,
+      initialProjectId: projectA,
+      observeSelectedProjectThreads: true,
+      onStreamRequest: () => {
+        textareaValueAtTransport = (
+          within(harness.container).getByPlaceholderText(
+            "Ask about the open PDFs...",
+          ) as HTMLTextAreaElement
+        ).value;
+      },
+      renderChatPanel: true,
+    });
+    const draftLocalId = harness.snapshot().localThreadId;
+    const submittedText = "Stream the first answer";
+
+    await submitComposer(harness, submittedText);
+    await waitFor(
+      () => assert.equal(harness.createRequests.length, 1),
+      boundedWait,
+    );
+    const canonicalId = harness.createRequests[0]!.threadId;
+    await waitFor(() => {
+      const panel = within(harness.container);
+      const textarea = panel.getByPlaceholderText(
+        "Ask about the open PDFs...",
+      ) as HTMLTextAreaElement;
+      const selected = harness
+        .snapshot()
+        .controller.observation.getSelectedThread();
+      const selectedRuntime = harness
+        .snapshot()
+        .controller.observation.getThread(selected.localThreadId);
+      assert.equal(harness.postThreadIds.length, 1);
+      assert.equal(textareaValueAtTransport, "");
+      assert.ok(harness.observationRequestCount(canonicalId) > 0);
+      assert.equal(harness.routeUpdates.at(-1)?.get("threadId"), canonicalId);
+      assert.equal(selected.localThreadId, draftLocalId);
+      assert.equal(selected.remoteThreadId, canonicalId);
+      assert.deepEqual(canonicalRuntimeIds(harness, canonicalId), [
+        draftLocalId,
+      ]);
+      assert.equal(selectedRuntime.isRunning, true);
+      assert.equal(textarea.value, "");
+      assert.equal(selectedRuntime.composer.text, "");
+      assert.equal(harness.streams.has(canonicalId), false);
+      assert.ok(panel.getByRole("button", { name: "Stop" }));
+      assertSingleRespondingStatus(harness.container);
+      assert.deepEqual(harness.stopRequests, []);
+      assert.equal(harness.aborted.has(canonicalId), false);
+    }, boundedWait);
+
+    await act(async () => harness.releaseStreamResponse());
+    await waitForStream(harness, canonicalId);
+    await act(async () => harness.stream(canonicalId).pushText("First"));
+
+    await waitFor(() => {
+      const panel = within(harness.container);
+      const textarea = panel.getByPlaceholderText(
+        "Ask about the open PDFs...",
+      ) as HTMLTextAreaElement;
+      const selected = harness
+        .snapshot()
+        .controller.observation.getSelectedThread();
+      const selectedRuntime = harness
+        .snapshot()
+        .controller.observation.getThread(selected.localThreadId);
+      assert.equal(harness.routeUpdates.at(-1)?.get("threadId"), canonicalId);
+      assert.equal(selected.localThreadId, draftLocalId);
+      assert.equal(selected.remoteThreadId, canonicalId);
+      assert.deepEqual(canonicalRuntimeIds(harness, canonicalId), [
+        draftLocalId,
+      ]);
+      assert.equal(selectedRuntime.isRunning, true);
+      assert.equal(textarea.value, "");
+      assert.equal(selectedRuntime.composer.text, "");
+      assert.equal(
+        selectedRuntime.messages.filter((message) => message.role === "user")
+          .length,
+        1,
+      );
+      assert.equal(
+        selectedRuntime.messages.filter(
+          (message) => message.role === "assistant",
+        ).length,
+        1,
+      );
+      assert.equal(panel.queryAllByText("First", { exact: true }).length, 1);
+      assert.ok(
+        harness.container.querySelector(
+          ".assistant-message:not(:has(.assistant-message-actions)) > .assistant-message-body",
+        ),
+      );
+      assert.equal(
+        harness.container.querySelector(".assistant-message-actions"),
+        null,
+      );
+      assert.equal(harness.streamBodies.length, 1);
+      const request = harness.streamBodies[0];
+      assert.equal(request?.trigger, "submit-message");
+      if (request?.trigger !== "submit-message") {
+        assert.fail("Expected a submitted human message");
+      }
+      assert.equal(request.message.parts[0]?.text, submittedText);
+      assert.ok(panel.getByRole("button", { name: "Stop" }));
+      assertSingleRespondingStatus(harness.container);
+    }, boundedWait);
+
+    await act(async () => harness.stream(canonicalId).pushText(" answer"));
+    await waitFor(() => {
+      assert.equal(
+        within(harness.container).queryAllByText("First answer", {
+          exact: true,
+        }).length,
+        1,
+      );
+      assert.ok(
+        harness.container.querySelector(
+          ".assistant-message:not(:has(.assistant-message-actions)) > .assistant-message-body",
+        ),
+      );
+      assert.equal(
+        harness.container.querySelector(".assistant-message-actions"),
+        null,
+      );
+      assertSingleRespondingStatus(harness.container);
+    }, boundedWait);
+
+    const historyUpdatesBeforeRefresh =
+      harness.messageCacheUpdateCount(canonicalId);
+    await act(async () => {
+      await harness.invalidateThreadMessages(canonicalId);
+      await harness.snapshot().controller.actions.reloadThreadItems();
+    });
+    await waitFor(() => {
+      const selected = harness
+        .snapshot()
+        .controller.observation.getSelectedThread();
+      assert.ok(
+        harness.messageCacheUpdateCount(canonicalId) >
+          historyUpdatesBeforeRefresh,
+      );
+      assert.equal(selected.localThreadId, draftLocalId);
+      assert.equal(selected.remoteThreadId, canonicalId);
+      assert.deepEqual(canonicalRuntimeIds(harness, canonicalId), [
+        draftLocalId,
+      ]);
+      assert.match(
+        selectedMessageText(harness.snapshot().controller),
+        /First answer/,
+      );
+      assert.equal(harness.postThreadIds.length, 1);
+      assert.deepEqual(harness.stopRequests, []);
+      assert.equal(harness.aborted.has(canonicalId), false);
+    }, boundedWait);
+
+    await act(async () => harness.stream(canonicalId).finish());
+    await waitForStopped(harness.snapshot().controller, [canonicalId]);
+    await waitFor(() => {
+      const panel = within(harness.container);
+      const selected = harness
+        .snapshot()
+        .controller.observation.getSelectedThread();
+      const selectedRuntime = harness
+        .snapshot()
+        .controller.observation.getThread(selected.localThreadId);
+      const canonicalMessages = harness.getCachedMessages(canonicalId) ?? [];
+      assert.equal(
+        selectedRuntime.messages.filter((message) => message.role === "user")
+          .length,
+        1,
+      );
+      assert.equal(
+        selectedRuntime.messages.filter(
+          (message) => message.role === "assistant",
+        ).length,
+        1,
+      );
+      assert.equal(
+        canonicalMessages.filter((message) => message.role === "user").length,
+        1,
+      );
+      assert.equal(
+        canonicalMessages.filter((message) => message.role === "assistant")
+          .length,
+        1,
+      );
+      assert.equal(
+        panel.queryAllByText("First answer", { exact: true }).length,
+        1,
+      );
+      assert.ok(harness.container.querySelector(".assistant-message-actions"));
+      assert.equal(
+        panel.queryByRole("status", { name: "Assistant is responding" }),
+        null,
+      );
+      assert.deepEqual(canonicalRuntimeIds(harness, canonicalId), [
+        draftLocalId,
+      ]);
+      assert.deepEqual(harness.stopRequests, []);
+      assert.equal(harness.postThreadIds.length, 1);
+    }, boundedWait);
+  },
+);
+
+for (const historyTiming of ["before", "during", "after"] as const) {
+  test(
+    `owned first-turn stream survives canonical history settling ${historyTiming} the first delta`,
+    { timeout: 5_000 },
+    async (t) => {
+      const harness = renderRuntimeHarness(t, {
+        delayMessages: true,
+        initialProjectId: projectA,
+        renderChatPanel: true,
+      });
+      const draftLocalId = harness.snapshot().localThreadId;
+
+      await submitComposer(harness, `History timing ${historyTiming}`);
+      await waitFor(
+        () => assert.equal(harness.createRequests.length, 1),
+        boundedWait,
+      );
+      const canonicalId = harness.createRequests[0]!.threadId;
+      await waitForStream(harness, canonicalId);
+
+      if (historyTiming === "before") {
+        await act(async () => harness.releaseMessages());
+        await waitFor(
+          () => assert.equal(harness.pendingQueryCount(), 0),
+          boundedWait,
+        );
+        await act(async () => harness.stream(canonicalId).pushText("First"));
+      } else if (historyTiming === "during") {
+        await act(async () => {
+          harness.releaseMessages();
+          harness.stream(canonicalId).pushText("First");
+          await Promise.resolve();
+        });
+      } else {
+        await act(async () => harness.stream(canonicalId).pushText("First"));
+        await within(harness.container).findByText("First", { exact: true });
+        await act(async () => harness.releaseMessages());
+      }
+
+      await waitFor(() => {
+        const selected = harness
+          .snapshot()
+          .controller.observation.getSelectedThread();
+        assert.equal(selected.localThreadId, draftLocalId);
+        assert.equal(selected.remoteThreadId, canonicalId);
+        assert.deepEqual(canonicalRuntimeIds(harness, canonicalId), [
+          draftLocalId,
+        ]);
+        assert.equal(
+          within(harness.container).queryAllByText("First", { exact: true })
+            .length,
+          1,
+        );
+        assert.ok(
+          harness.container.querySelector(
+            ".assistant-message:not(:has(.assistant-message-actions)) > .assistant-message-body",
+          ),
+        );
+      }, boundedWait);
+
+      await act(async () => harness.stream(canonicalId).pushText(" answer"));
+      await waitFor(() => {
+        assert.equal(
+          within(harness.container).queryAllByText("First answer", {
+            exact: true,
+          }).length,
+          1,
+        );
+      }, boundedWait);
+      await act(async () => harness.stream(canonicalId).finish());
+      await waitForStopped(harness.snapshot().controller, [canonicalId]);
+    },
+  );
+}
+
+test(
+  "stale pre-creation directory reads cannot replace a promoted streaming runtime",
+  { timeout: 8_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      delayProjectThreads: true,
+      initialProjectId: projectA,
+      observeSelectedProjectThreads: true,
+      renderChatPanel: true,
+      renderProjectNavigation: true,
+    });
+    const projectButton = await within(harness.container).findByRole("button", {
+      name: "Project A",
+    });
+    if (projectButton.getAttribute("aria-expanded") !== "true") {
+      fireEvent.click(projectButton);
+    }
+    await waitFor(() => {
+      assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
+      assert.ok(harness.pendingQueryCount() > 0);
+    }, boundedWait);
+
+    await submitComposer(harness, "Question during stale directory fetch", {
+      waitForQueries: false,
+    });
+    await waitFor(
+      () => assert.equal(harness.createRequests.length, 1),
+      boundedWait,
+    );
+    const canonicalId = harness.createRequests[0]!.threadId;
+    const canonicalTitle = harness.createRequests[0]!.body.title;
+    await waitForStream(harness, canonicalId);
+    await act(async () => {
+      harness.stream(canonicalId).pushText("Partial");
+    });
+    const promotedLocalThreadId = harness
+      .snapshot()
+      .controller.observation.getSelectedThread().localThreadId;
+    await waitFor(() => {
+      assert.equal(
+        within(harness.container).queryAllByText("Partial", {
+          exact: true,
+        }).length,
+        1,
+      );
+      assert.ok(harness.container.querySelector(".assistant-message-body"));
+      assert.equal(
+        harness.container.querySelector(".assistant-message-actions"),
+        null,
+      );
+    }, boundedWait);
+    await act(async () => {
+      harness.stream(canonicalId).pushText(" answer");
+    });
+    await waitFor(() => {
+      const selected = harness
+        .snapshot()
+        .controller.observation.getSelectedThread();
+      assert.equal(selected.remoteThreadId, canonicalId);
+      assert.equal(selected.localThreadId, promotedLocalThreadId);
+      assert.match(
+        selectedMessageText(harness.snapshot().controller),
+        /Partial answer/,
+      );
+      assert.equal(harness.routeUpdates.at(-1)?.get("threadId"), canonicalId);
+      assert.deepEqual(canonicalRuntimeIds(harness, canonicalId), [
+        promotedLocalThreadId,
+      ]);
+      assert.equal(canonicalThreadCards(harness, canonicalTitle).length, 1);
+      assert.equal(harness.getCachedThread(canonicalId)?.id, canonicalId);
+      assert.equal(harness.getCachedThread(canonicalId)?.title, canonicalTitle);
+      assert.equal(
+        within(harness.container).queryAllByText("Partial answer", {
+          exact: true,
+        }).length,
+        1,
+      );
+      assert.ok(
+        within(harness.container).getByRole("button", { name: "Stop" }),
+      );
+    }, boundedWait);
+
+    await act(async () => harness.releaseProjectThreads());
+    await waitFor(() => {
+      const selected = harness
+        .snapshot()
+        .controller.observation.getSelectedThread();
+      assert.equal(selected.remoteThreadId, canonicalId);
+      assert.deepEqual(canonicalRuntimeIds(harness, canonicalId), [
+        promotedLocalThreadId,
+      ]);
+      assert.equal(selected.localThreadId, promotedLocalThreadId);
+      assert.equal(harness.routeUpdates.at(-1)?.get("threadId"), canonicalId);
+      assert.equal(canonicalThreadCards(harness, canonicalTitle).length, 1);
+      assert.match(
+        selectedMessageText(harness.snapshot().controller),
+        /Partial answer/,
+      );
+      assert.equal(
+        within(harness.container).queryAllByText("Partial answer", {
+          exact: true,
+        }).length,
+        1,
+      );
+      assert.ok(
+        within(harness.container).getByRole("button", { name: "Stop" }),
+      );
+      assert.ok(
+        within(harness.container).getByRole("button", {
+          name: `Thread actions for ${canonicalTitle}`,
+        }),
+      );
+      assert.equal(harness.getCachedThread(canonicalId)?.id, canonicalId);
+    }, boundedWait);
+
+    await act(async () => harness.stream(canonicalId).disconnect());
+    await waitFor(() => {
+      assert.deepEqual(harness.stopRequests, []);
+      assert.equal(harness.aborted.has(canonicalId), false);
+      assert.equal(harness.streams.has(canonicalId), true);
+    }, boundedWait);
+    await act(async () => {
+      harness.stream(canonicalId).pushText(" after disconnect");
+      harness.stream(canonicalId).finish();
+    });
+    await waitForStopped(harness.snapshot().controller, [canonicalId]);
+    await waitFor(() => {
+      const selected = harness
+        .snapshot()
+        .controller.observation.getSelectedThread();
+      const text = selectedMessageText(harness.snapshot().controller);
+      assert.match(text, /Partial answer after disconnect/);
+      assert.equal(selected.remoteThreadId, canonicalId);
+      assert.equal(selected.localThreadId, promotedLocalThreadId);
+      const runtime = harness
+        .snapshot()
+        .controller.observation.getThread(promotedLocalThreadId);
+      const runtimeMessageTexts = runtime.messages.map((message) =>
+        message.content
+          .filter((part) => part.type === "text")
+          .map((part) => part.text)
+          .join(""),
+      );
+      assert.equal(
+        runtimeMessageTexts.filter(
+          (message) => message === "Partial answer after disconnect",
+        ).length,
+        1,
+      );
+      const canonicalAssistants =
+        harness
+          .getCachedMessages(canonicalId)
+          ?.filter((message) => message.role === "assistant") ?? [];
+      assert.deepEqual(
+        canonicalAssistants.map((message) =>
+          message.parts
+            .filter((part) => part.type === "text")
+            .map((part) => part.text)
+            .join(""),
+        ),
+        ["Partial answer after disconnect"],
+      );
+      assert.equal(
+        within(harness.container).queryAllByText(
+          "Partial answer after disconnect",
+          { exact: true },
+        ).length,
+        1,
+      );
+      assert.equal(canonicalThreadCards(harness, canonicalTitle).length, 1);
+      assert.equal(harness.routeUpdates.at(-1)?.get("threadId"), canonicalId);
+      assert.deepEqual(canonicalRuntimeIds(harness, canonicalId), [
+        promotedLocalThreadId,
+      ]);
+      assert.ok(harness.container.querySelector(".assistant-message-actions"));
+    }, boundedWait);
+  },
+);
+
+test(
+  "stale directory settlement keeps Stop and Delete targeted to the promoted canonical thread",
+  { timeout: 8_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      delayProjectThreads: true,
+      initialProjectId: projectA,
+      observeSelectedProjectThreads: true,
+      renderChatPanel: true,
+      renderProjectNavigation: true,
+    });
+    const projectButton = await within(harness.container).findByRole("button", {
+      name: "Project A",
+    });
+    if (projectButton.getAttribute("aria-expanded") !== "true") {
+      fireEvent.click(projectButton);
+    }
+    await waitFor(() => {
+      assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
+      assert.ok(harness.pendingQueryCount() > 0);
+    }, boundedWait);
+
+    await submitComposer(harness, "Canonical action targets after stale list", {
+      waitForQueries: false,
+    });
+    await waitFor(
+      () => assert.equal(harness.createRequests.length, 1),
+      boundedWait,
+    );
+    const canonicalId = harness.createRequests[0]!.threadId;
+    const canonicalTitle = harness.createRequests[0]!.body.title;
+    await waitForStream(harness, canonicalId);
+    await act(async () => {
+      harness.stream(canonicalId).pushText("Action target partial");
+      harness.releaseProjectThreads();
+    });
+    await waitFor(() => {
+      assert.equal(canonicalThreadCards(harness, canonicalTitle).length, 1);
+      assert.equal(
+        harness.snapshot().controller.observation.getSelectedThread()
+          .remoteThreadId,
+        canonicalId,
+      );
+      assert.ok(
+        within(harness.container).getByRole("button", { name: "Stop" }),
+      );
+      assert.ok(
+        within(harness.container).getByRole("button", {
+          name: `Thread actions for ${canonicalTitle}`,
+        }),
+      );
+    }, boundedWait);
+
+    const user = userEvent.setup();
+    await user.click(
+      within(harness.container).getByRole("button", { name: "Stop" }),
+    );
+    await waitFor(() => {
+      assert.deepEqual(harness.stopRequests, [{ threadId: canonicalId }]);
+    }, boundedWait);
+
+    await requestThreadDelete(harness, user, canonicalTitle);
+    const dialog = await within(document.body).findByRole("dialog", {
+      name: "Delete thread?",
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      assert.deepEqual(
+        harness.events.filter((event) => event.startsWith("delete:")),
+        [`delete:${canonicalId}`],
+      );
+    }, boundedWait);
+  },
+);
+
+test(
+  "detached first-turn failure keeps the promoted runtime and exposes retry",
+  { timeout: 8_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      initialProjectId: projectA,
+      renderChatPanel: true,
+      renderToaster: true,
+    });
+    const draftLocalId = harness.snapshot().localThreadId;
+
+    await submitComposer(harness, "First turn that does not complete");
+    await waitFor(
+      () => assert.equal(harness.createRequests.length, 1),
+      boundedWait,
+    );
+    const canonicalId = harness.createRequests[0]!.threadId;
+    const submitted = harness.streamBodies[0];
+    assert.ok(submitted && submitted.trigger === "submit-message");
+    await waitForStream(harness, canonicalId);
+    await act(async () => {
+      harness.stream(canonicalId).pushText("discarded first-turn partial");
+    });
+    await waitFor(() => {
+      const selected = harness
+        .snapshot()
+        .controller.observation.getSelectedThread();
+      assert.equal(selected.localThreadId, draftLocalId);
+      assert.equal(selected.remoteThreadId, canonicalId);
+      assert.match(
+        selectedMessageText(harness.snapshot().controller),
+        /discarded/,
+      );
+    }, boundedWait);
+
+    await act(async () => harness.stream(canonicalId).disconnect());
+    await act(async () => {
+      harness.setThreadObservation(canonicalId, {
+        activity: "idle",
+        canonicalRevision: 1,
+        messages: [
+          historyMessage(
+            canonicalId,
+            submitted.message.id,
+            "human",
+            "First turn that does not complete",
+          ),
+        ],
+      });
+    });
+    await within(document.body).findByText(
+      "The assistant did not complete a response. You can retry this message.",
+    );
+    await waitFor(() => {
+      const selected = harness
+        .snapshot()
+        .controller.observation.getSelectedThread();
+      assert.equal(selected.localThreadId, draftLocalId);
+      assert.equal(selected.remoteThreadId, canonicalId);
+      assert.match(
+        selectedMessageText(harness.snapshot().controller),
+        /First turn that does not complete/,
+      );
+      assert.doesNotMatch(
+        selectedMessageText(harness.snapshot().controller),
+        /discarded first-turn partial/,
+      );
+      assert.ok(
+        within(harness.container).getByRole("button", {
+          name: "Retry response",
+        }),
+      );
+      assert.deepEqual(harness.stopRequests, []);
+      assert.deepEqual(harness.postThreadIds, [canonicalId]);
+    }, boundedWait);
+    await act(async () => harness.stream(canonicalId).abort());
+  },
+);
 
 async function selectProjectThreadFromControls(
   container: HTMLElement,
@@ -137,7 +814,7 @@ test(
 );
 
 test(
-  "selected submit invalidates each affected document anchor query once",
+  "idle observation refreshes canonical history and the server-owned anchor scope",
   { timeout: 5_000 },
   async (t) => {
     const harness = renderRuntimeHarness(t, {
@@ -181,10 +858,7 @@ test(
     await waitFor(() => {
       assert.deepEqual(
         harness.invalidatedQueryKeys.slice(invalidationsBeforeFinish),
-        expectedCleanSettlementInvalidations(apiUrl, projectA, [
-          "doc-1",
-          "doc-2",
-        ]),
+        expectedObservationHandoffInvalidations(apiUrl, projectA),
       );
     }, boundedWait);
   },
@@ -496,18 +1170,10 @@ test(
     );
     assert.equal(harness.aborted.has(canonicalThreadId), false);
 
-    const readerSettlementsBeforeFinish =
-      harness.streamReaderSettlementCount(canonicalThreadId);
     await act(async () => {
       harness.stream(canonicalThreadId).finish();
     });
     await waitForStopped(initial.controller, [canonicalThreadId]);
-    await waitFor(() => {
-      assert.ok(
-        harness.streamReaderSettlementCount(canonicalThreadId) >
-          readerSettlementsBeforeFinish,
-      );
-    }, boundedWait);
     assert.equal(
       initial.controller.observation.getSelectedThread().remoteThreadId,
       threadB,

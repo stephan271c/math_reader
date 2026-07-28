@@ -5,6 +5,7 @@ import { QueryClient } from "@tanstack/react-query";
 import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
 import type { ThreadWorkspacePayload } from "@/lib/workspace/thread-state";
+import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import {
   apiUrl,
   projectA,
@@ -34,7 +35,8 @@ const thread: ChatThread = {
 
 function fixture(
   options: Readonly<{
-    captureWorkspace?: () => ThreadWorkspacePayload;
+    captureWorkspace?: () => ThreadWorkspacePayload | null;
+    captureScope?: VisibleWorkspaceScope;
     create?: RemoteThreadOperations["create"];
     delete?: RemoteThreadOperations["delete"];
     directory?: (after?: string) => Promise<{
@@ -60,14 +62,21 @@ function fixture(
     }>
   > = [];
   const adapter = createRemoteThreadAdapter({
-    captureWorkspace: () => ({
-      payload: options.captureWorkspace?.() ?? workspacePayload,
-      scope: {
-        apiUrl,
-        projectId: options.projectId ?? projectA,
-        threadId: null,
-      },
-    }),
+    captureWorkspace: () => {
+      const payload = options.captureWorkspace
+        ? options.captureWorkspace()
+        : workspacePayload;
+      return payload
+        ? {
+            payload,
+            scope: options.captureScope ?? {
+              apiUrl,
+              projectId: options.projectId ?? projectA,
+              threadId: null,
+            },
+          }
+        : null;
+    },
     claimOwnership: (localThreadId, owner, canonicalId) => {
       claims.push({
         canonicalId,
@@ -213,6 +222,72 @@ test("initialization promotes one immutable owner and publishes exact caches", a
       ?.map(({ id }) => id),
     [threadA],
   );
+});
+
+test("initialization still rejects a raced missing workspace capture", async () => {
+  const { adapter, events } = fixture({ captureWorkspace: () => null });
+
+  await assert.rejects(
+    () => adapter.initialize("local-draft"),
+    /The reader workspace is not ready for chat\./,
+  );
+  assert.deepEqual(events, []);
+});
+
+test("initialization rejects a capture from a different visible scope", async () => {
+  const { adapter, events } = fixture({
+    captureScope: { apiUrl, projectId: projectB, threadId: null },
+  });
+
+  await assert.rejects(
+    () => adapter.initialize("local-draft"),
+    /The reader workspace is not ready for chat\./,
+  );
+  assert.deepEqual(events, []);
+});
+
+test("initialization promotes identity before cancelling stale list reads", async (t) => {
+  const events: string[] = [];
+  const { adapter, ownerships, queryClient } = fixture({ events });
+  t.mock.method(queryClient, "cancelQueries", async (filters: unknown) => {
+    events.push("cancel-lists");
+    const ownership = ownerships.get("local-draft");
+    assert.equal(ownership?.lifecycle.state, "ready");
+    assert.deepEqual(filters, {
+      queryKey: queryKeys.projectThreadsRoot(apiUrl, projectA),
+    });
+  });
+
+  const initialized = await adapter.initialize("local-draft");
+
+  assert.equal(initialized.remoteId, threadA);
+  assert.deepEqual(events, ["create", "cancel-lists"]);
+});
+
+test("list does not register a second runtime for a promoted local draft", async () => {
+  const { adapter, claims, ownerships } = fixture({
+    directory: async () => ({
+      threads: [threadSummaryFixture(thread)],
+    }),
+  });
+  await adapter.initialize("local-draft");
+
+  const page = await adapter.list();
+
+  assert.deepEqual(page, { nextCursor: undefined, threads: [] });
+  assert.equal(ownerships.size, 1);
+  assert.equal(
+    ownerships.getCanonical({ apiUrl, projectId: projectA }, threadA)
+      ?.localThreadId,
+    "local-draft",
+  );
+  assert.deepEqual(claims, [
+    {
+      canonicalId: null,
+      localThreadId: "local-draft",
+      projectId: projectA,
+    },
+  ]);
 });
 
 test("failed initialization keeps one token, intent, and workspace for retry", async () => {

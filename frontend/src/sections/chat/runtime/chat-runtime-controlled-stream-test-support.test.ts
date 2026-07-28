@@ -75,3 +75,33 @@ test("controlled runtime streams match the shared Python success wire contract",
   assert.equal(streams.size, 0);
   assert.equal(activeStreams.size, 0);
 });
+
+test("disposing a response reader does not settle the modeled producer", async () => {
+  const streams = new Map<string, ControlledStream>();
+  const activeStreams = new Set<ControlledStream>();
+  let aborts = 0;
+  const finishedText: string[] = [];
+  const controlled = createControlledStream(
+    "thread-1",
+    "assistant-stable",
+    new AbortController().signal,
+    streams,
+    activeStreams,
+    () => {
+      aborts += 1;
+    },
+    (text) => finishedText.push(text),
+  );
+  const reader = controlled.response.body?.getReader();
+  assert.ok(reader);
+  await reader.read();
+
+  await reader.cancel();
+  controlled.stream.pushText("committed after disconnect");
+  controlled.stream.finish();
+
+  assert.equal(aborts, 0);
+  assert.deepEqual(finishedText, ["committed after disconnect"]);
+  assert.equal(streams.size, 0);
+  assert.equal(activeStreams.size, 0);
+});

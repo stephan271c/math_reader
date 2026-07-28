@@ -751,27 +751,17 @@ for (const failure of [
         },
       });
       const runtime = (await waitForRemoteThread(harness, threadA)).controller;
-      const invalidationsBeforeError = harness.invalidatedQueryKeys.length;
 
       await appendRun(runtime, `Trigger ${failure.code}`);
       await waitFor(() => {
         const alerts = harness.container.querySelectorAll('[role="alert"]');
         assert.equal(alerts.length, 1);
-        assert.equal(alerts[0]?.textContent, failure.message);
+        assert.equal(
+          alerts[0]?.querySelector("span")?.textContent,
+          failure.message,
+        );
       }, boundedWait);
       await waitForStopped(runtime, [threadA]);
-      await waitFor(() => {
-        const expected = expectedSettlementInvalidations(
-          apiUrl,
-          projectA,
-          threadA,
-          [],
-        );
-        assertCanonicalHistoryEventuallyRefreshed(
-          harness.invalidatedQueryKeys.slice(invalidationsBeforeError),
-          expected,
-        );
-      }, boundedWait);
       await waitFor(() => {
         assert.equal(
           harness.container.querySelectorAll('[role="alert"]').length,
@@ -803,7 +793,10 @@ for (const failure of [
       await waitFor(() => {
         const alerts = harness.container.querySelectorAll('[role="alert"]');
         assert.equal(alerts.length, 1);
-        assert.equal(alerts[0]?.textContent, failure.message);
+        assert.equal(
+          alerts[0]?.querySelector("span")?.textContent,
+          failure.message,
+        );
       }, boundedWait);
     },
   );
