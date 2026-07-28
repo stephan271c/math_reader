@@ -10,12 +10,14 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.db.session import get_session_factory
-from app.document_pipeline.dispatch import async_enqueue_document_rag
+from app.document_pipeline.tasks import process_document_rag
 from app.documents.models import Document, DocumentArtifact
-from app.rag.config import app_rag_chunking_config
-from app.rag.indexing import RAGIndexingService
+from app.ingestion.composition import build_admitted_rag_phase_dispatcher
+from app.ingestion.ingest import DocumentIngestService
+from app.rag.ownership import RAGLeasePolicy
+from app.rag.embeddings import EmbeddingModelCache, EmbeddingRuntime
 from app.statement_index.models import DocumentStatement
 
 
@@ -70,33 +72,44 @@ async def list_indexable_document_ids(
 async def run(
     args: argparse.Namespace,
     *,
-    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+    embedding_runtime: EmbeddingRuntime,
 ) -> int:
     """Regenerate RAG data inline or enqueue the same document-scoped work."""
 
-    resolved_session_factory = session_factory or get_session_factory()
+    lease_policy = RAGLeasePolicy.from_settings(settings)
+    rag_dispatcher = build_admitted_rag_phase_dispatcher(
+        session_factory,
+        settings=settings,
+    )
     if args.document_id is not None:
         document_ids = [args.document_id]
     else:
-        document_ids = await list_indexable_document_ids(resolved_session_factory)
+        document_ids = await list_indexable_document_ids(session_factory)
 
-    if args.enqueue:
-        for document_id in document_ids:
-            await async_enqueue_document_rag(
+    for document_id in document_ids:
+        async with session_factory() as session:
+            ingest = DocumentIngestService(session)
+            admission = await ingest.mark_rag_pending_for_retry(
                 document_id,
-                parent_request_id=None,
-                session_factory=resolved_session_factory,
+                allow_prepared_handoff=True,
+                force_reindex=True,
+                lease_policy=lease_policy,
             )
-        count = len(document_ids)
-    else:
-        service = RAGIndexingService(resolved_session_factory)
-        config = app_rag_chunking_config(get_settings())
-        for document_id in document_ids:
-            await service.run_rag_chunking(
-                document_id=document_id,
-                config=config,
+            await session.commit()
+        if args.enqueue:
+            await rag_dispatcher.dispatch(document_id)
+        else:
+            await process_document_rag(
+                document_id,
+                settings=settings,
+                lease_policy=lease_policy,
+                session_factory=session_factory,
+                embedding_runtime=embedding_runtime,
+                run_token=admission.run_token,
             )
-        count = len(document_ids)
+    count = len(document_ids)
 
     message = (
         f"Queued {count} document(s)."
@@ -110,7 +123,15 @@ async def run(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return asyncio.run(run(args))
+    settings = get_settings()
+    return asyncio.run(
+        run(
+            args,
+            settings=settings,
+            session_factory=get_session_factory(),
+            embedding_runtime=EmbeddingModelCache(settings),
+        )
+    )
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from uuid import UUID
 
 from sqlalchemy import JSON, and_, delete, func, select, update
@@ -11,16 +12,172 @@ from app.db.results import dml_rowcount
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.models import Document, DocumentArtifact
 from app.rag.drafts import (
+    RagChunkDraft,
     RagEmbeddedIndexingResult,
+    RagIndexingResult,
     rag_line_regions_to_payload,
     rag_pdf_regions_to_payload,
     rag_source_offsets_to_payload,
 )
 from app.rag.models import DocumentChunk
+from app.rag.ownership import RAGExecutionFence, RAGLeasePolicy, RAGWorkRepository
 
 
 class RAGIndexingSourceStaleError(ValueError):
     """Raised when completed indexing output no longer matches current OCR."""
+
+
+class RAGIndexingCheckpointMismatchError(RuntimeError):
+    """Raised when stored chunks cannot be resumed as one deterministic plan."""
+
+
+@dataclass(frozen=True, slots=True)
+class RAGCheckpointProgress:
+    """Authoritative embedded/total counts for one persisted chunk plan."""
+
+    completed: int
+    total: int
+
+
+class RAGCheckpointProgressReader:
+    """Read checkpoint progress without acquiring mutation policy."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def progress_by_document_ids(
+        self,
+        document_ids: list[UUID],
+    ) -> dict[UUID, RAGCheckpointProgress]:
+        """Count completed vectors directly from resumable checkpoint rows."""
+
+        if not document_ids:
+            return {}
+        rows = (
+            await self.session.execute(
+                select(
+                    DocumentChunk.document_id,
+                    func.count(DocumentChunk.id),
+                    func.count(DocumentChunk.embedding),
+                )
+                .where(DocumentChunk.document_id.in_(document_ids))
+                .group_by(DocumentChunk.document_id)
+            )
+        ).all()
+        progress = {
+            document_id: RAGCheckpointProgress(completed=0, total=0)
+            for document_id in document_ids
+        }
+        progress.update(
+            {
+                document_id: RAGCheckpointProgress(
+                    completed=int(completed),
+                    total=int(total),
+                )
+                for document_id, total, completed in rows
+            }
+        )
+        return progress
+
+
+class RAGCheckpointRepository:
+    """Persist checkpoint vectors under fenced RAG ownership."""
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        lease_policy: RAGLeasePolicy,
+    ) -> None:
+        self.session = session
+        self.lease_policy = lease_policy
+
+    async def load_or_create_chunk_embeddings(
+        self,
+        *,
+        result: RagIndexingResult,
+        fence: RAGExecutionFence,
+    ) -> dict[str, list[float] | None]:
+        """Return resumable embeddings, creating null checkpoint rows if needed."""
+
+        await RAGWorkRepository(
+            self.session,
+            self.lease_policy,
+        ).heartbeat(fence=fence)
+        rows = (
+            await self.session.execute(
+                select(DocumentChunk.chunk_id, DocumentChunk.embedding).where(
+                    DocumentChunk.document_id == fence.document_id
+                )
+            )
+        ).all()
+        if not rows:
+            for chunk in result.chunks:
+                self.session.add(
+                    _document_chunk_from_draft(
+                        document_id=fence.document_id,
+                        chunk=chunk,
+                        embedding=None,
+                    )
+                )
+            await self.session.flush()
+            return {chunk.chunk_id: None for chunk in result.chunks}
+
+        embeddings = {
+            chunk_id: _checkpoint_embedding_to_list(embedding)
+            for chunk_id, embedding in rows
+        }
+        planned_chunk_ids = {chunk.chunk_id for chunk in result.chunks}
+        if embeddings.keys() != planned_chunk_ids:
+            raise RAGIndexingCheckpointMismatchError(
+                f"Stored chunk IDs for document {fence.document_id} do not match "
+                "the current indexing plan."
+            )
+        return embeddings
+
+    async def store_chunk_embeddings(
+        self,
+        *,
+        embeddings: dict[str, list[float]],
+        fence: RAGExecutionFence,
+    ) -> None:
+        """Commit-ready update of one completed embedding batch."""
+
+        await RAGWorkRepository(
+            self.session,
+            self.lease_policy,
+        ).heartbeat(fence=fence)
+        updated = 0
+        for chunk_id, embedding in embeddings.items():
+            result = await self.session.execute(
+                update(DocumentChunk)
+                .where(
+                    DocumentChunk.document_id == fence.document_id,
+                    DocumentChunk.chunk_id == chunk_id,
+                )
+                .values(embedding=embedding)
+            )
+            updated += dml_rowcount(result)
+        if updated != len(embeddings):
+            raise RAGIndexingCheckpointMismatchError(
+                f"Embedding checkpoint rows for document {fence.document_id} changed "
+                "during indexing."
+            )
+
+
+def _checkpoint_embedding_to_list(value: object | None) -> list[float] | None:
+    """Hydrate a driver-owned vector representation as an ordinary list."""
+
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return list(value)
+    to_list = getattr(value, "tolist", None)
+    if not callable(to_list):
+        raise TypeError("Unsupported persisted embedding representation.")
+    hydrated = to_list()
+    if not isinstance(hydrated, list):
+        raise TypeError("Unsupported persisted embedding representation.")
+    return hydrated  # type: ignore[no-any-return]
 
 
 class RAGRepository:
@@ -43,38 +200,9 @@ class RAGRepository:
         )
         for chunk in result.chunks:
             self.session.add(
-                DocumentChunk(
+                _document_chunk_from_draft(
                     document_id=result.document_id,
-                    chunk_id=chunk.chunk_id,
-                    text=chunk.text,
-                    search_text=chunk.search_text,
-                    source_offsets=(
-                        rag_source_offsets_to_payload(chunk.source_offsets)
-                        if chunk.source_offsets is not None
-                        else None
-                    ),
-                    markdown_start_offset=chunk.markdown_start_offset,
-                    markdown_end_offset=chunk.markdown_end_offset,
-                    markdown_start_line=chunk.markdown_start_line,
-                    markdown_end_line=chunk.markdown_end_line,
-                    page_start_index=chunk.page_start_index,
-                    page_end_index=chunk.page_end_index,
-                    page_indices_json=(
-                        list(chunk.page_indices)
-                        if chunk.page_indices is not None
-                        else None
-                    ),
-                    pdf_regions_json=rag_pdf_regions_to_payload(chunk.pdf_regions),
-                    line_regions_json=rag_line_regions_to_payload(chunk.line_regions),
-                    statement_indices_json=(
-                        list(chunk.statement_indices)
-                        if chunk.statement_indices is not None
-                        else None
-                    ),
-                    math_spans_json=(
-                        list(chunk.math_spans) if chunk.math_spans is not None else None
-                    ),
-                    is_oversized=chunk.oversized,
+                    chunk=chunk,
                     embedding=list(chunk.embedding),
                 )
             )
@@ -191,4 +319,44 @@ def _source_stale_error(document_id: UUID) -> RAGIndexingSourceStaleError:
     return RAGIndexingSourceStaleError(
         f"RAG indexing output for document {document_id} does not match "
         "the current OCR source hashes."
+    )
+
+
+def _document_chunk_from_draft(
+    *,
+    document_id: UUID,
+    chunk: RagChunkDraft,
+    embedding: list[float] | None,
+) -> DocumentChunk:
+    return DocumentChunk(
+        document_id=document_id,
+        chunk_id=chunk.chunk_id,
+        text=chunk.text,
+        search_text=chunk.search_text,
+        source_offsets=(
+            rag_source_offsets_to_payload(chunk.source_offsets)
+            if chunk.source_offsets is not None
+            else None
+        ),
+        markdown_start_offset=chunk.markdown_start_offset,
+        markdown_end_offset=chunk.markdown_end_offset,
+        markdown_start_line=chunk.markdown_start_line,
+        markdown_end_line=chunk.markdown_end_line,
+        page_start_index=chunk.page_start_index,
+        page_end_index=chunk.page_end_index,
+        page_indices_json=(
+            list(chunk.page_indices) if chunk.page_indices is not None else None
+        ),
+        pdf_regions_json=rag_pdf_regions_to_payload(chunk.pdf_regions),
+        line_regions_json=rag_line_regions_to_payload(chunk.line_regions),
+        statement_indices_json=(
+            list(chunk.statement_indices)
+            if chunk.statement_indices is not None
+            else None
+        ),
+        math_spans_json=(
+            list(chunk.math_spans) if chunk.math_spans is not None else None
+        ),
+        is_oversized=chunk.oversized,
+        embedding=embedding,
     )

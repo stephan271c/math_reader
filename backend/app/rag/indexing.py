@@ -12,19 +12,19 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import Settings, get_settings
+from app.core.config import EmbeddingBackend, Settings
 from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
+    indexing_progress,
 )
-from app.documents.enums import DocumentStatus
 from app.documents.ocr_source import (
     PdfBackedOcrLayoutSource,
     alignment_observability_payload,
     load_pdf_backed_ocr_layout_source,
 )
 from app.observability.contracts import CorrelationSnapshot
-from app.rag.embeddings import embed_texts
+from app.rag.embeddings import EmbeddingRuntime
 from app.rag.drafts import (
     RagChunkDraft,
     RagEmbeddedIndexingResult,
@@ -37,7 +37,19 @@ from app.observability.stage_recorder import (
     run_observed_stage,
 )
 from app.rag.observability import rag_stage_recorder
-from app.rag.repository import RAGIndexingSourceStaleError, RAGRepository
+from app.rag.repository import (
+    RAGCheckpointRepository,
+    RAGIndexingSourceStaleError,
+    RAGRepository,
+)
+from app.rag.ownership import (
+    RAGAuthorityInvariantError,
+    RAGExecutionFence,
+    RAGLeasePolicy,
+    RAGOwnershipLostError,
+    RAGWorkRepository,
+    rag_plan_sha256,
+)
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.schemas import RAGStatementSourceRecord
 from doc_processing.retrieval.contracts import RAGChunkingConfig
@@ -53,30 +65,36 @@ class RAGIndexingService:
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],
-        settings: Settings | None = None,
+        *,
+        settings: Settings,
+        lease_policy: RAGLeasePolicy,
+        embedding_runtime: EmbeddingRuntime,
     ) -> None:
         self.session_factory = session_factory
-        self.settings = settings or get_settings()
+        self.settings = settings
+        self.lease_policy = lease_policy
+        self.embedding_runtime = embedding_runtime
 
     async def run_rag_chunking(
         self,
         *,
-        document_id: UUID,
         config: RAGChunkingConfig,
+        fence: RAGExecutionFence,
         correlation: CorrelationSnapshot | None = None,
     ) -> RagIndexingResult:
         """Build and persist RAG chunks, returning the pre-embedding result."""
 
+        await self._heartbeat(fence=fence)
         recorder = rag_stage_recorder(
             self.session_factory,
             self.settings,
-            document_id=document_id,
+            document_id=fence.document_id,
             correlation=correlation,
             logger=logger,
             logger_name=__name__,
         )
         ocr_layout_source, statement_records = await self._load_indexing_input_observed(
-            document_id=document_id,
+            document_id=fence.document_id,
             recorder=recorder,
         )
         result = await self._build_rag_result_observed(
@@ -85,13 +103,26 @@ class RAGIndexingService:
             config=config,
             recorder=recorder,
         )
+        if result.document_id != fence.document_id:
+            raise RAGAuthorityInvariantError(
+                f"RAG result document {result.document_id} does not match execution "
+                f"fence document {fence.document_id}."
+            )
+        async with self.session_factory() as session:
+            await RAGWorkRepository(session, self.lease_policy).claim_plan(
+                fence=fence,
+                plan_sha256=rag_plan_sha256(result),
+            )
+            await session.commit()
         embedded_result = await self._embed_chunks_observed(
             result=result,
             recorder=recorder,
+            fence=fence,
         )
         await self._persist_chunks_mark_indexed_and_commit_observed(
             result=embedded_result,
             recorder=recorder,
+            fence=fence,
         )
         return result
 
@@ -186,15 +217,24 @@ class RAGIndexingService:
         *,
         result: RagIndexingResult,
         recorder: PipelineStageRecorder,
+        fence: RAGExecutionFence,
     ) -> RagEmbeddedIndexingResult:
         """Embed every draft chunk with the configured embedding model."""
 
         stage = "embedding"
         chunk_count = len(result.chunks)
         embedding_model = self.settings.embedding_model_name
+        embedding_device = self.settings.embedding_device
+        embedding_backend = self.settings.embedding_backend
+        embedding_batch_size = self.settings.embedding_batch_size
+        embedding_verbose_diagnostics = self.settings.embedding_verbose_diagnostics
         started_payload = {
             "chunk_count": chunk_count,
             "embedding_model": embedding_model,
+            "embedding_device": embedding_device,
+            "embedding_backend": embedding_backend,
+            "embedding_batch_size": embedding_batch_size,
+            "embedding_verbose_diagnostics": embedding_verbose_diagnostics,
         }
         return await run_observed_stage(
             recorder=recorder,
@@ -204,12 +244,16 @@ class RAGIndexingService:
             operation=lambda: self._embed_chunks(
                 result,
                 embedding_model=embedding_model,
+                embedding_device=embedding_device,
+                embedding_backend=embedding_backend,
+                embedding_batch_size=embedding_batch_size,
+                embedding_verbose_diagnostics=embedding_verbose_diagnostics,
+                fence=fence,
             ),
             started_payload=started_payload,
             completed_payload=lambda embedded_result: {
-                "chunk_count": chunk_count,
+                **started_payload,
                 "embedding_count": len(embedded_result.chunks),
-                "embedding_model": embedding_model,
             },
             failed_message="RAG embedding failed.",
             failed_payload=started_payload,
@@ -220,6 +264,7 @@ class RAGIndexingService:
         *,
         result: RagEmbeddedIndexingResult,
         recorder: PipelineStageRecorder,
+        fence: RAGExecutionFence,
     ) -> None:
         """Write vectors and mark the document indexed in one observed commit."""
 
@@ -237,6 +282,7 @@ class RAGIndexingService:
             completed_message="RAG vector write completed.",
             operation=lambda: self._persist_chunks_mark_indexed_and_commit(
                 result=result,
+                fence=fence,
             ),
             started_payload=payload,
             completed_payload=payload,
@@ -265,35 +311,150 @@ class RAGIndexingService:
         result: RagIndexingResult,
         *,
         embedding_model: str,
+        embedding_device: str,
+        embedding_backend: EmbeddingBackend,
+        embedding_batch_size: int,
+        embedding_verbose_diagnostics: bool,
+        fence: RAGExecutionFence,
     ) -> RagEmbeddedIndexingResult:
         """Attach embeddings without changing chunk ordering or metadata."""
 
         texts = [chunk.text for chunk in result.chunks]
-        embeddings = (
-            await asyncio.to_thread(embed_texts, texts, model_name=embedding_model)
-            if texts
-            else []
+        total = len(texts)
+        async with self.session_factory() as checkpoint_session:
+            stored_embeddings = await RAGCheckpointRepository(
+                checkpoint_session,
+                self.lease_policy,
+            ).load_or_create_chunk_embeddings(result=result, fence=fence)
+            await checkpoint_session.commit()
+
+        embeddings: list[list[float] | None] = [
+            stored_embeddings[chunk.chunk_id] for chunk in result.chunks
+        ]
+        completed = sum(embedding is not None for embedding in embeddings)
+        await self._report_indexing_progress(
+            completed=completed,
+            total=total,
+            fence=fence,
         )
+        pending_indices = [
+            index for index, embedding in enumerate(embeddings) if embedding is None
+        ]
+        for batch_start in range(0, len(pending_indices), embedding_batch_size):
+            batch_indices = pending_indices[
+                batch_start : batch_start + embedding_batch_size
+            ]
+            batch_texts = [texts[index] for index in batch_indices]
+            batch_embeddings = await asyncio.to_thread(
+                self.embedding_runtime.embed_texts,
+                batch_texts,
+                model_name=embedding_model,
+                device=embedding_device,
+                backend=embedding_backend,
+                batch_size=embedding_batch_size,
+                verbose_diagnostics=embedding_verbose_diagnostics,
+            )
+            checkpoint = {
+                result.chunks[index].chunk_id: embedding
+                for index, embedding in zip(
+                    batch_indices,
+                    batch_embeddings,
+                    strict=True,
+                )
+            }
+            async with self.session_factory() as checkpoint_session:
+                await RAGCheckpointRepository(
+                    checkpoint_session,
+                    self.lease_policy,
+                ).store_chunk_embeddings(
+                    embeddings=checkpoint,
+                    fence=fence,
+                )
+                await checkpoint_session.commit()
+            for index, embedding in zip(
+                batch_indices,
+                batch_embeddings,
+                strict=True,
+            ):
+                embeddings[index] = embedding
+            completed += len(batch_embeddings)
+            await self._report_indexing_progress(
+                completed=completed,
+                total=total,
+                fence=fence,
+            )
+        if any(embedding is None for embedding in embeddings):
+            raise RuntimeError("RAG embedding completed with missing chunk embeddings.")
+        completed_embeddings = [
+            embedding for embedding in embeddings if embedding is not None
+        ]
         return result.with_embeddings(
-            embeddings,
+            completed_embeddings,
             expected_dimensions=self.settings.pgvector_dimensions,
         )
+
+    async def _report_indexing_progress(
+        self,
+        *,
+        completed: int,
+        total: int,
+        fence: RAGExecutionFence,
+    ) -> None:
+        """Commit one user-visible embedding milestone independently."""
+
+        progress = indexing_progress(completed=completed, total=total)
+        try:
+            async with self.session_factory() as progress_session:
+                await RAGWorkRepository(
+                    progress_session,
+                    self.lease_policy,
+                ).heartbeat(fence=fence)
+                await DocumentPipelineStateService(
+                    progress_session
+                ).update_processing_progress(
+                    document_id=fence.document_id,
+                    progress=progress,
+                )
+                await progress_session.commit()
+        except DocumentPipelineDocumentMissing:
+            raise
+        except RAGOwnershipLostError:
+            raise
+        except Exception:
+            logger.warning(
+                "Failed to persist RAG indexing progress milestone.",
+                exc_info=True,
+                extra={
+                    "document_id": str(fence.document_id),
+                    "completed": completed,
+                    "total": total,
+                },
+            )
 
     async def _persist_chunks_mark_indexed_and_commit(
         self,
         *,
         result: RagEmbeddedIndexingResult,
+        fence: RAGExecutionFence,
     ) -> None:
         """Commit the chunk replacement and indexed status atomically."""
 
         async with self.session_factory() as session:
+            ownership = RAGWorkRepository(session, self.lease_policy)
+            await ownership.heartbeat(fence=fence)
             await RAGRepository(session).store_rag_result(
                 result=result,
             )
-            await DocumentPipelineStateService(session).update_status(
-                result.document_id,
-                DocumentStatus.indexed,
-            )
+            await ownership.complete(fence=fence)
+            await session.commit()
+
+    async def _heartbeat(
+        self,
+        *,
+        fence: RAGExecutionFence,
+    ) -> None:
+        async with self.session_factory() as session:
+            await RAGWorkRepository(session, self.lease_policy).heartbeat(fence=fence)
             await session.commit()
 
 

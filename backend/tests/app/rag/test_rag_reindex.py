@@ -4,12 +4,13 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from app.core.config import Settings
+from app.core.config import get_settings
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.rag import reindex
-from app.statement_index.repository import StatementIndexRepository
-from app.statement_index.sanitization import AppResolvedStatements
+from app.rag.dispatch import DurableAdmittedRAGPhaseDispatcher
+from tests.app.factories import AppTestFactory
+from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 
 
 def test_reindex_parser_requires_target(capsys) -> None:
@@ -22,42 +23,65 @@ def test_reindex_parser_requires_target(capsys) -> None:
     )
 
 
-async def test_reindex_document_id_runs_inline_indexing(monkeypatch) -> None:
-    document_id = uuid4()
+async def test_reindex_document_id_runs_inline_under_generation_fence(
+    session_factory,
+    app_factory: AppTestFactory,
+    pdf_bytes: bytes,
+    monkeypatch,
+) -> None:
+    _, document_id = await app_factory.create_project_with_ocr_document(
+        source_pdf=pdf_bytes
+    )
     calls = []
 
-    class _FakeService:
-        def __init__(self, session_factory) -> None:
-            self.session_factory = session_factory
+    async def fake_process(
+        document_id,
+        *,
+        settings,
+        lease_policy,
+        session_factory,
+        embedding_runtime,
+        run_token,
+    ):
+        assert settings is not None
+        assert lease_policy is not None
+        assert isinstance(embedding_runtime, StubEmbeddingRuntime)
+        calls.append((document_id, session_factory, run_token))
 
-        async def run_rag_chunking(self, *, document_id: UUID, config):
-            calls.append((document_id, config))
-
-    monkeypatch.setattr(reindex, "RAGIndexingService", _FakeService)
-    monkeypatch.setattr(
-        reindex,
-        "get_settings",
-        lambda: Settings(
-            _env_file=None,
-            app_rag_chunk_max_chars=5_000,
-            app_rag_min_chunk_chars=1_250,
-        ),
-    )
+    monkeypatch.setattr(reindex, "process_document_rag", fake_process)
     args = reindex.build_parser().parse_args(["--document-id", str(document_id)])
 
-    exit_code = await reindex.run(args, session_factory=object())
+    exit_code = await reindex.run(
+        args,
+        settings=get_settings(),
+        session_factory=session_factory,
+        embedding_runtime=StubEmbeddingRuntime(),
+    )
 
     assert exit_code == 0
     assert [call[0] for call in calls] == [document_id]
-    assert calls[0][1].max_chars == 5_000
-    assert calls[0][1].min_chunk_chars == 1_250
+    assert calls[0][1] is session_factory
+    assert isinstance(calls[0][2], UUID)
 
 
 async def test_reindex_all_indexable_enqueue_filters_documents(
     session_factory,
+    app_factory: AppTestFactory,
     monkeypatch,
 ) -> None:
-    indexable_id = uuid4()
+    indexable_id = await app_factory.create_statement_ready_document(
+        resolved_statements={
+            "statements": [
+                {
+                    "index": 0,
+                    "type": "Theorem",
+                    "author_label": "1",
+                    "system_number": "1",
+                    "statement": "Current row.",
+                }
+            ]
+        }
+    )
     stale_artifact_only_id = uuid4()
     no_artifact_id = uuid4()
     enqueued = []
@@ -65,14 +89,6 @@ async def test_reindex_all_indexable_enqueue_filters_documents(
     async with session_factory() as session:
         session.add_all(
             [
-                Document(
-                    id=indexable_id,
-                    title="Indexable",
-                    original_filename="indexable.pdf",
-                    file_size=10,
-                    checksum_sha256="a" * 64,
-                    status=DocumentStatus.indexed,
-                ),
                 Document(
                     id=stale_artifact_only_id,
                     title="Stale artifact only",
@@ -90,53 +106,30 @@ async def test_reindex_all_indexable_enqueue_filters_documents(
                     status=DocumentStatus.ocr_ready,
                 ),
                 DocumentArtifact(
-                    document_id=indexable_id,
-                    ocr_markdown="markdown",
-                    ocr_blocks_json=[],
-                ),
-                DocumentArtifact(
                     document_id=stale_artifact_only_id,
                     ocr_markdown="markdown",
                     ocr_blocks_json=[],
                 ),
             ]
         )
-        await session.flush()
-        await StatementIndexRepository(session).replace_for_document(
-            document_id=indexable_id,
-            app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
-                {
-                    "statements": [
-                        {
-                            "index": 0,
-                            "type": "Theorem",
-                            "author_label": "1",
-                            "system_number": "1",
-                            "statement": "Current row.",
-                        }
-                    ]
-                }
-            ),
-            ocr_markdown="markdown",
-        )
         await session.commit()
 
-    async def fake_enqueue_document_rag(
-        document_id,
-        *,
-        parent_request_id,
-        session_factory: object,
-    ) -> None:
-        assert parent_request_id is None
-        assert session_factory is not None
+    async def fake_enqueue_document_rag(self, document_id):
         enqueued.append(document_id)
 
     monkeypatch.setattr(
-        reindex, "async_enqueue_document_rag", fake_enqueue_document_rag
+        DurableAdmittedRAGPhaseDispatcher,
+        "dispatch",
+        fake_enqueue_document_rag,
     )
     args = reindex.build_parser().parse_args(["--all-indexable", "--enqueue"])
 
-    exit_code = await reindex.run(args, session_factory=session_factory)
+    exit_code = await reindex.run(
+        args,
+        settings=get_settings(),
+        session_factory=session_factory,
+        embedding_runtime=StubEmbeddingRuntime(),
+    )
 
     assert exit_code == 0
     assert enqueued == [indexable_id]

@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from typing import cast
 from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
@@ -16,6 +17,12 @@ from app.observability.models import ObservabilityEvent
 from app.rag.drafts import RagSourceSnapshot
 from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
+from app.rag.observability import rag_stage_recorder
+from app.rag.ownership import (
+    RAGExecutionFence,
+    RAGLeasePolicy,
+    RAGWorkRepository,
+)
 from app.rag.repository import RAGIndexingSourceStaleError
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
@@ -32,10 +39,36 @@ from doc_processing.retrieval.contracts import (
 )
 from doc_processing.retrieval.rag_chunking import RAGChunkBuildResult
 from tests.app.factories import default_ocr_source_pdf
+from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 from tests.ocr_fixtures import canonical_ocr_block, canonical_ocr_payload
 
 
 _DEFAULT_BLOCKS = object()
+
+
+def _rag_service(
+    session_factory,
+    *,
+    embedding_model_name: str,
+    embed_texts=None,
+) -> RAGIndexingService:
+    settings = Settings(
+        _env_file=None,
+        embedding_model_name=embedding_model_name,
+    )
+    return RAGIndexingService(
+        session_factory,
+        settings=settings,
+        lease_policy=RAGLeasePolicy.from_settings(settings),
+        embedding_runtime=StubEmbeddingRuntime(embed_texts=embed_texts),
+    )
+
+
+def _work_repository(session) -> RAGWorkRepository:
+    return RAGWorkRepository(
+        session,
+        RAGLeasePolicy.from_settings(get_settings()),
+    )
 
 
 async def test_rag_indexing_records_stage_events_with_counts_and_model(
@@ -43,7 +76,7 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
     monkeypatch,
 ) -> None:
     document_id = uuid4()
-    await _seed_document(
+    fence = await _seed_document(
         session_factory,
         document_id=document_id,
         ocr_markdown_sha256="a" * 64,
@@ -60,21 +93,32 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
         assert statement_records[0].statement_text == "Theorem 1. A compact statement."
         return _rag_chunking_result(config=kwargs["config"])
 
-    def fake_embed_texts(texts, *, model_name):
+    def fake_embed_texts(
+        texts,
+        *,
+        model_name,
+        device,
+        backend,
+        batch_size,
+        verbose_diagnostics,
+    ):
         assert texts == ["First persisted chunk.", "Second persisted chunk."]
         assert model_name == "test-embedding-model"
+        assert device == "cpu"
+        assert backend == "torch"
+        assert batch_size == 32
+        assert verbose_diagnostics is False
         return [[0.1] * 1024, [0.0] * 1024]
 
     monkeypatch.setattr("app.rag.indexing.run_rag_chunking", fake_run_rag_chunking)
-    monkeypatch.setattr("app.rag.indexing.embed_texts", fake_embed_texts)
-
-    service = RAGIndexingService(
+    service = _rag_service(
         session_factory,
-        Settings(_env_file=None, embedding_model_name="test-embedding-model"),
+        embedding_model_name="test-embedding-model",
+        embed_texts=fake_embed_texts,
     )
     result = await service.run_rag_chunking(
-        document_id=document_id,
         config=config,
+        fence=fence,
     )
 
     assert result.chunk_count == 2
@@ -115,8 +159,15 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
     embedding_completed = event_by_type["document_pipeline.rag.embedding.completed"]
     assert embedding_started.payload_json["chunk_count"] == 2
     assert embedding_started.payload_json["embedding_model"] == "test-embedding-model"
+    assert embedding_started.payload_json["embedding_device"] == "cpu"
+    assert embedding_started.payload_json["embedding_backend"] == "torch"
+    assert embedding_started.payload_json["embedding_batch_size"] == 32
+    assert embedding_started.payload_json["embedding_verbose_diagnostics"] is False
     assert embedding_completed.payload_json["embedding_count"] == 2
     assert embedding_completed.payload_json["embedding_model"] == "test-embedding-model"
+    assert embedding_completed.payload_json["embedding_device"] == "cpu"
+    assert embedding_completed.payload_json["embedding_backend"] == "torch"
+    assert embedding_completed.payload_json["embedding_batch_size"] == 32
 
     vector_completed = event_by_type["document_pipeline.rag.vector_write.completed"]
     assert vector_completed.payload_json["chunk_count"] == 2
@@ -134,43 +185,53 @@ async def test_rag_embedding_observability_reports_executed_model(
     monkeypatch,
 ) -> None:
     document_id = uuid4()
-    await _seed_document(session_factory, document_id=document_id)
+    fence = await _seed_document(session_factory, document_id=document_id)
     monkeypatch.setattr(
         "app.rag.indexing.run_rag_chunking",
         lambda **kwargs: _rag_chunking_result(config=kwargs["config"]),
     )
-    executed_models: list[str] = []
+    executed_configs: list[tuple[str, str, str, int, bool]] = []
 
-    def fake_embed_texts(texts, *, model_name="global-model"):
+    def fake_embed_texts(
+        texts,
+        *,
+        model_name="global-model",
+        device,
+        backend,
+        batch_size,
+        verbose_diagnostics,
+    ):
         assert texts == ["First persisted chunk.", "Second persisted chunk."]
-        executed_models.append(model_name)
+        executed_configs.append(
+            (model_name, device, backend, batch_size, verbose_diagnostics)
+        )
         return [[0.1] * 1024, [0.0] * 1024]
 
-    monkeypatch.setattr("app.rag.indexing.embed_texts", fake_embed_texts)
-    service = RAGIndexingService(
+    service = _rag_service(
         session_factory,
-        Settings(_env_file=None, embedding_model_name="injected-model"),
+        embedding_model_name="injected-model",
+        embed_texts=fake_embed_texts,
     )
 
     await service.run_rag_chunking(
-        document_id=document_id,
         config=RAGChunkingConfig(max_chars=120),
+        fence=fence,
     )
 
     events = await _events_for_document(session_factory, document_id)
     event_by_type = {event.event_type: event for event in events}
-    assert executed_models == ["injected-model"]
+    assert executed_configs == [("injected-model", "cpu", "torch", 32, False)]
     assert (
         event_by_type["document_pipeline.rag.embedding.started"].payload_json[
             "embedding_model"
         ]
-        == executed_models[0]
+        == executed_configs[0][0]
     )
     assert (
         event_by_type["document_pipeline.rag.embedding.completed"].payload_json[
             "embedding_model"
         ]
-        == executed_models[0]
+        == executed_configs[0][0]
     )
 
 
@@ -190,7 +251,7 @@ async def test_rag_input_load_precondition_failures_record_stage_failure(
     expected_message,
 ) -> None:
     document_id = uuid4()
-    await _seed_document(
+    fence = await _seed_document(
         session_factory,
         document_id=document_id,
         markdown=markdown,
@@ -198,15 +259,15 @@ async def test_rag_input_load_precondition_failures_record_stage_failure(
         index_statements=index_statements,
     )
 
-    service = RAGIndexingService(
+    service = _rag_service(
         session_factory,
-        Settings(_env_file=None, embedding_model_name="test-embedding-model"),
+        embedding_model_name="test-embedding-model",
     )
 
     with pytest.raises(ValueError, match=expected_message):
         await service.run_rag_chunking(
-            document_id=document_id,
             config=RAGChunkingConfig(max_chars=120),
+            fence=fence,
         )
 
     events = await _events_for_document(session_factory, document_id)
@@ -237,7 +298,7 @@ async def test_rag_input_load_trusts_persisted_ocr_blocks_without_provider_repar
 ) -> None:
     document_id = uuid4()
     source_text = "Theorem 1. A compact statement."
-    await _seed_document(
+    fence = await _seed_document(
         session_factory,
         document_id=document_id,
         markdown=source_text,
@@ -256,19 +317,14 @@ async def test_rag_input_load_trusts_persisted_ocr_blocks_without_provider_repar
         "app.rag.indexing.run_rag_chunking",
         lambda **kwargs: _rag_chunking_result(config=kwargs["config"]),
     )
-    monkeypatch.setattr(
-        "app.rag.indexing.embed_texts",
-        lambda texts, *, model_name: [[0.1] * 1024, [0.0] * 1024],
-    )
-
-    service = RAGIndexingService(
+    service = _rag_service(
         session_factory,
-        Settings(_env_file=None, embedding_model_name="test-embedding-model"),
+        embedding_model_name="test-embedding-model",
     )
 
     result = await service.run_rag_chunking(
-        document_id=document_id,
         config=RAGChunkingConfig(max_chars=120),
+        fence=fence,
     )
 
     assert result.chunk_count == 2
@@ -292,22 +348,22 @@ async def test_rag_input_load_rejects_unopenable_source_pdf_before_chunking(
     session_factory,
 ) -> None:
     document_id = uuid4()
-    await _seed_document(
+    fence = await _seed_document(
         session_factory,
         document_id=document_id,
         source_pdf=b"not a readable PDF",
         include_pdf_line_index=False,
     )
 
-    service = RAGIndexingService(
+    service = _rag_service(
         session_factory,
-        Settings(_env_file=None, embedding_model_name="test-embedding-model"),
+        embedding_model_name="test-embedding-model",
     )
 
     with pytest.raises(DocumentPdfLineIndexUnavailableError, match="retry OCR"):
         await service.run_rag_chunking(
-            document_id=document_id,
             config=RAGChunkingConfig(max_chars=120),
+            fence=fence,
         )
 
     events = await _events_for_document(session_factory, document_id)
@@ -330,15 +386,23 @@ async def test_rag_input_load_missing_document_records_skipped_not_failed(
     session_factory,
 ) -> None:
     document_id = uuid4()
-    service = RAGIndexingService(
+    service = _rag_service(
         session_factory,
-        Settings(_env_file=None, embedding_model_name="test-embedding-model"),
+        embedding_model_name="test-embedding-model",
     )
 
+    recorder = rag_stage_recorder(
+        session_factory,
+        service.settings,
+        document_id=document_id,
+        correlation=None,
+        logger=logging.getLogger(__name__),
+        logger_name=__name__,
+    )
     with pytest.raises(DocumentPipelineDocumentMissing):
-        await service.run_rag_chunking(
+        await service._load_indexing_input_observed(
             document_id=document_id,
-            config=RAGChunkingConfig(max_chars=120),
+            recorder=recorder,
         )
 
     events = await _events_for_document(session_factory, document_id)
@@ -358,14 +422,10 @@ async def test_rag_vector_write_missing_document_records_skipped_not_failed(
     monkeypatch,
 ) -> None:
     document_id = uuid4()
-    await _seed_document(session_factory, document_id=document_id)
+    fence = await _seed_document(session_factory, document_id=document_id)
     monkeypatch.setattr(
         "app.rag.indexing.run_rag_chunking",
         lambda **kwargs: _rag_chunking_result(config=kwargs["config"]),
-    )
-    monkeypatch.setattr(
-        "app.rag.indexing.embed_texts",
-        lambda texts, *, model_name: [[0.1] * 1024, [0.0] * 1024],
     )
 
     class _MissingDocumentRepository:
@@ -382,15 +442,15 @@ async def test_rag_vector_write_missing_document_records_skipped_not_failed(
             )
 
     monkeypatch.setattr("app.rag.indexing.RAGRepository", _MissingDocumentRepository)
-    service = RAGIndexingService(
+    service = _rag_service(
         session_factory,
-        Settings(_env_file=None, embedding_model_name="test-embedding-model"),
+        embedding_model_name="test-embedding-model",
     )
 
     with pytest.raises(DocumentPipelineDocumentMissing):
         await service.run_rag_chunking(
-            document_id=document_id,
             config=RAGChunkingConfig(max_chars=120),
+            fence=fence,
         )
 
     events = await _events_for_document(session_factory, document_id)
@@ -415,14 +475,10 @@ async def test_rag_vector_write_stale_source_records_skipped_not_failed(
     monkeypatch,
 ) -> None:
     document_id = uuid4()
-    await _seed_document(session_factory, document_id=document_id)
+    fence = await _seed_document(session_factory, document_id=document_id)
     monkeypatch.setattr(
         "app.rag.indexing.run_rag_chunking",
         lambda **kwargs: _rag_chunking_result(config=kwargs["config"]),
-    )
-    monkeypatch.setattr(
-        "app.rag.indexing.embed_texts",
-        lambda texts, *, model_name: [[0.1] * 1024, [0.0] * 1024],
     )
 
     class _StaleSourceRepository:
@@ -437,15 +493,15 @@ async def test_rag_vector_write_stale_source_records_skipped_not_failed(
             raise RAGIndexingSourceStaleError("older source snapshot")
 
     monkeypatch.setattr("app.rag.indexing.RAGRepository", _StaleSourceRepository)
-    service = RAGIndexingService(
+    service = _rag_service(
         session_factory,
-        Settings(_env_file=None, embedding_model_name="test-embedding-model"),
+        embedding_model_name="test-embedding-model",
     )
 
     with pytest.raises(RAGIndexingSourceStaleError, match="older source snapshot"):
         await service.run_rag_chunking(
-            document_id=document_id,
             config=RAGChunkingConfig(max_chars=120),
+            fence=fence,
         )
 
     events = await _events_for_document(session_factory, document_id)
@@ -470,14 +526,10 @@ async def test_rag_vector_write_failure_records_stage_error(
     monkeypatch,
 ) -> None:
     document_id = uuid4()
-    await _seed_document(session_factory, document_id=document_id)
+    fence = await _seed_document(session_factory, document_id=document_id)
     monkeypatch.setattr(
         "app.rag.indexing.run_rag_chunking",
         lambda **kwargs: _rag_chunking_result(config=kwargs["config"]),
-    )
-    monkeypatch.setattr(
-        "app.rag.indexing.embed_texts",
-        lambda texts, *, model_name: [[0.1] * 1024, [0.0] * 1024],
     )
 
     class _FailingRepository:
@@ -492,15 +544,15 @@ async def test_rag_vector_write_failure_records_stage_error(
             raise RuntimeError("vector write failed")
 
     monkeypatch.setattr("app.rag.indexing.RAGRepository", _FailingRepository)
-    service = RAGIndexingService(
+    service = _rag_service(
         session_factory,
-        Settings(_env_file=None, embedding_model_name="test-embedding-model"),
+        embedding_model_name="test-embedding-model",
     )
 
     with pytest.raises(RuntimeError, match="vector write failed"):
         await service.run_rag_chunking(
-            document_id=document_id,
             config=RAGChunkingConfig(max_chars=120),
+            fence=fence,
         )
 
     events = await _events_for_document(session_factory, document_id)
@@ -522,14 +574,10 @@ async def test_rag_observability_db_failure_does_not_break_indexing(
     monkeypatch,
 ) -> None:
     document_id = uuid4()
-    await _seed_document(session_factory, document_id=document_id)
+    fence = await _seed_document(session_factory, document_id=document_id)
     monkeypatch.setattr(
         "app.rag.indexing.run_rag_chunking",
         lambda **kwargs: _rag_chunking_result(config=kwargs["config"]),
-    )
-    monkeypatch.setattr(
-        "app.rag.indexing.embed_texts",
-        lambda texts, *, model_name: [[0.1] * 1024, [0.0] * 1024],
     )
 
     async def fail_record_event(self, **kwargs):
@@ -539,14 +587,14 @@ async def test_rag_observability_db_failure_does_not_break_indexing(
         "app.observability.repository.ObservabilityRepository.record_event",
         fail_record_event,
     )
-    service = RAGIndexingService(
+    service = _rag_service(
         session_factory,
-        Settings(_env_file=None, embedding_model_name="test-embedding-model"),
+        embedding_model_name="test-embedding-model",
     )
 
     await service.run_rag_chunking(
-        document_id=document_id,
         config=RAGChunkingConfig(max_chars=120),
+        fence=fence,
     )
 
     async with session_factory() as session:
@@ -576,7 +624,7 @@ async def _seed_document(
     ocr_blocks_sha256: str | None = None,
     source_pdf_sha256: str | None = None,
     include_pdf_line_index: bool = True,
-) -> None:
+) -> RAGExecutionFence:
     if blocks is _DEFAULT_BLOCKS:
         blocks = canonical_ocr_payload(markdown or "Theorem 1.")
     source_pdf = source_pdf if source_pdf is not None else default_ocr_source_pdf()
@@ -631,7 +679,25 @@ async def _seed_document(
                 ),
                 ocr_markdown=markdown or "Theorem 1.",
             )
+        repository = _work_repository(session)
+        admission = await repository.admit(
+            document_id,
+            request_id=None,
+            allow_prepared_handoff=True,
+            require_ready_artifact=False,
+        )
+        assert admission is not None
+        assert await repository.claim(
+            document_id,
+            run_token=admission.run_token,
+            owner_task_id="observability-test-owner",
+        )
         await session.commit()
+    return RAGExecutionFence(
+        document_id=document_id,
+        run_token=admission.run_token,
+        owner_task_id="observability-test-owner",
+    )
 
 
 def _rag_chunking_result(
