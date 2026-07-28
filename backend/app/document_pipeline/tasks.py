@@ -7,14 +7,15 @@ document-status transitions and failure marking around service boundaries.
 from __future__ import annotations
 
 import asyncio
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.celery_app import celery_app
-from app.core.config import get_settings
-from app.db.session import get_session_factory, task_session_factory_context
+from app.celery_app import celery_app, embedding_runtime, mineru_process_state
+from app.core.config import Settings, get_settings
+from app.db.session import task_session_factory_context
 from app.document_pipeline.flow import DocumentPipelineFlow, PipelinePhase
+from app.document_pipeline.dispatch import CeleryDocumentPipelinePublisher
 from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
@@ -25,7 +26,8 @@ from app.document_pipeline.task_names import (
     DOCUMENT_RAG_TASK_NAME,
     DOCUMENT_STATEMENTS_TASK_NAME,
 )
-from app.documents.enums import DocumentStatus
+from app.documents.enums import DocumentStatus, RAGIndexingState
+from app.documents.models import Document
 from app.ingestion.extraction_config_handoff import (
     ExtractionConfigReferencePayload,
     ExtractionConfigResolver,
@@ -37,11 +39,25 @@ from app.ingestion.statements import StatementExtractionService
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import (
     PipelineTaskOutcome,
+    RAG_RUN_TOKEN_HEADER,
     run_pipeline_task_lifecycle,
 )
 from app.rag.config import app_rag_chunking_config
+from app.rag.dispatch import DurableAdmittedRAGPhaseDispatcher
+from app.rag.embeddings import EmbeddingRuntime
 from app.rag.indexing import RAGIndexingService
-from app.rag.repository import RAGIndexingSourceStaleError
+from app.rag.ownership import (
+    RAGExecutionFence,
+    RAGLeasePolicy,
+    RAGOwnershipLostError,
+    RAGPlanMismatchError,
+    RAGWorkRepository,
+    require_live_rag_authority,
+)
+from app.rag.repository import (
+    RAGIndexingCheckpointMismatchError,
+    RAGIndexingSourceStaleError,
+)
 from doc_processing.extraction.contracts import (
     ExtractionConfig,
     StatementPipelineConfig as StatementPipelineContractConfig,
@@ -49,6 +65,41 @@ from doc_processing.extraction.contracts import (
 
 
 settings = get_settings()
+rag_lease_policy = RAGLeasePolicy.from_settings(settings)
+
+
+def _build_document_pipeline_flow(
+    session_factory: async_sessionmaker[AsyncSession],
+    flow_settings: Settings,
+) -> DocumentPipelineFlow:
+    """Compose task-owned transition publication after task symbols exist."""
+
+    publisher = build_celery_document_pipeline_publisher(session_factory, flow_settings)
+    lease_policy = RAGLeasePolicy.from_settings(flow_settings)
+    return DocumentPipelineFlow(
+        session_factory,
+        publisher,
+        DurableAdmittedRAGPhaseDispatcher(
+            session_factory,
+            lease_policy=lease_policy,
+            publisher=publisher,
+        ),
+    )
+
+
+def build_celery_document_pipeline_publisher(
+    session_factory: async_sessionmaker[AsyncSession],
+    publisher_settings: Settings,
+) -> CeleryDocumentPipelinePublisher:
+    """Bind the registered Celery task objects to the concrete queue publisher."""
+
+    return CeleryDocumentPipelinePublisher(
+        session_factory,
+        publisher_settings,
+        ocr_task=process_document_ocr_task,
+        statement_task=process_document_statements_task,
+        rag_task=process_document_rag_task,
+    )
 
 
 async def _mark_current_statement_phase_failed(
@@ -90,7 +141,10 @@ async def _run_document_ocr_task(
         service = DocumentOcrService(
             session_factory,
             settings=settings,
-            provider=build_boot_ocr_provider(settings),
+            provider=build_boot_ocr_provider(
+                settings,
+                mineru_process_state=mineru_process_state,
+            ),
         )
         outcome = await service.process_document(
             document_uuid,
@@ -98,7 +152,10 @@ async def _run_document_ocr_task(
         )
         if outcome == PipelineTaskOutcome.SKIPPED:
             return PipelineTaskOutcome.SKIPPED
-        return await DocumentPipelineFlow(session_factory).continue_after(
+        return await _build_document_pipeline_flow(
+            session_factory,
+            settings,
+        ).continue_after(
             PipelinePhase.OCR,
             document_id=document_id,
             extraction_config_reference=extraction_config_reference,
@@ -135,6 +192,8 @@ def process_document_ocr_task(
 
 def _build_statement_pipeline_config(
     config: ResolvedExtractionPipelineConfig,
+    *,
+    settings: Settings,
 ) -> StatementPipelineContractConfig:
     """Translate resolved app config into the doc_processing pipeline contract."""
 
@@ -161,7 +220,9 @@ async def process_document_statements(
     force_refresh: bool = False,
     parent_request_id: str | None = None,
     correlation: CorrelationSnapshot | None = None,
-    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    *,
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> PipelineTaskOutcome:
     """Run statement extraction from app code or Celery task runners.
 
@@ -171,7 +232,6 @@ async def process_document_statements(
     """
 
     # Public service helper: direct callers may provide correlation or a parent ID.
-    resolved_session_factory = session_factory or get_session_factory()
     document_uuid = UUID(str(document_id))
     task_correlation = _task_correlation(
         correlation,
@@ -180,7 +240,7 @@ async def process_document_statements(
         parent_request_id=parent_request_id,
     )
     try:
-        async with resolved_session_factory() as session:
+        async with session_factory() as session:
             # Pending is committed before config resolution so the UI reflects
             # task handoff even if worker-local setup fails.
             await DocumentPipelineStateService(session).update_status(
@@ -189,16 +249,19 @@ async def process_document_statements(
             )
             await session.commit()
         parsed_config = await ExtractionConfigResolver(
-            resolved_session_factory,
+            session_factory,
             settings=settings,
         ).resolve_task_reference(
             extraction_config_reference,
             document_id=document_uuid,
         )
-        statement_service = StatementExtractionService(resolved_session_factory)
+        statement_service = StatementExtractionService(
+            session_factory,
+            settings=settings,
+        )
         await statement_service.run_statement_extraction(
             document_id=document_uuid,
-            config=_build_statement_pipeline_config(parsed_config),
+            config=_build_statement_pipeline_config(parsed_config, settings=settings),
             force_refresh=force_refresh,
             correlation=task_correlation,
         )
@@ -210,12 +273,15 @@ async def process_document_statements(
         # Preserve lifecycle failure observability by re-raising after the
         # document status records the user-visible statement failure.
         if not await _mark_current_statement_phase_failed(
-            resolved_session_factory,
+            session_factory,
             document_uuid,
         ):
             return PipelineTaskOutcome.SKIPPED
         raise
-    return await DocumentPipelineFlow(resolved_session_factory).continue_after(
+    return await _build_document_pipeline_flow(
+        session_factory,
+        settings,
+    ).continue_after(
         PipelinePhase.STATEMENT_EXTRACTION,
         document_id=document_uuid,
         correlation=task_correlation,
@@ -235,6 +301,7 @@ async def _run_document_statements_task(
             extraction_config_reference,
             force_refresh=force_refresh,
             correlation=correlation,
+            settings=settings,
             session_factory=session_factory,
         )
 
@@ -270,8 +337,13 @@ def process_document_statements_task(
 
 async def process_document_rag(
     document_id: UUID | str,
-    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    *,
+    settings: Settings,
+    lease_policy: RAGLeasePolicy,
+    session_factory: async_sessionmaker[AsyncSession],
+    embedding_runtime: EmbeddingRuntime,
     correlation: CorrelationSnapshot | None = None,
+    run_token: UUID | str | None = None,
 ) -> PipelineTaskOutcome:
     """Run RAG indexing and mark authoritative failures before surfacing them.
 
@@ -281,42 +353,91 @@ async def process_document_rag(
     """
 
     # Public service helper: direct callers may omit lifecycle correlation.
-    resolved_session_factory = session_factory or get_session_factory()
     document_uuid = UUID(str(document_id))
     task_correlation = (correlation or CorrelationSnapshot()).merge(
         document_id=document_uuid,
         pipeline_phase=PipelinePhase.RAG,
     )
-    try:
-        async with resolved_session_factory() as session:
-            # Pending status is the handoff boundary; chunk replacement happens
-            # inside RAGIndexingService after it validates statement artifacts.
-            await DocumentPipelineStateService(session).update_status(
+    owner_task_id = task_correlation.celery_task_id or f"direct:{uuid4()}"
+    resolved_run_token = UUID(str(run_token)) if run_token is not None else None
+    if resolved_run_token is None:
+        # Header-less legacy/direct work may create an authority only when none
+        # exists. A delayed old delivery must never attach to a newer run.
+        async with session_factory() as session:
+            document = await session.get(Document, document_uuid)
+            if document is None:
+                return PipelineTaskOutcome.SKIPPED
+            if document.rag_indexing_state in {
+                RAGIndexingState.queued,
+                RAGIndexingState.active,
+            }:
+                require_live_rag_authority(document)
+            if document.rag_indexing_state is not None:
+                return PipelineTaskOutcome.SKIPPED
+            admission = await RAGWorkRepository(session, lease_policy).admit(
                 document_uuid,
-                DocumentStatus.indexing_pending,
+                request_id=task_correlation.parent_request_id,
+                allow_prepared_handoff=True,
+                require_ready_artifact=(task_correlation.celery_task_id is not None),
             )
+            if admission is None:
+                return PipelineTaskOutcome.SKIPPED
+            resolved_run_token = admission.run_token
             await session.commit()
-        await RAGIndexingService(resolved_session_factory).run_rag_chunking(
-            document_id=document_uuid,
+
+    async with session_factory() as session:
+        claimed = await RAGWorkRepository(session, lease_policy).claim(
+            document_uuid,
+            run_token=resolved_run_token,
+            owner_task_id=owner_task_id,
+            celery_task_id=task_correlation.celery_task_id,
+        )
+        await session.commit()
+    if not claimed:
+        return PipelineTaskOutcome.SKIPPED
+    fence = RAGExecutionFence(
+        document_id=document_uuid,
+        run_token=resolved_run_token,
+        owner_task_id=owner_task_id,
+    )
+    try:
+        rag_service = RAGIndexingService(
+            session_factory,
+            settings=settings,
+            lease_policy=lease_policy,
+            embedding_runtime=embedding_runtime,
+        )
+        await rag_service.run_rag_chunking(
             config=app_rag_chunking_config(settings),
+            fence=fence,
             correlation=task_correlation,
         )
     except DocumentPipelineDocumentMissing:
         return PipelineTaskOutcome.SKIPPED
     except RAGIndexingSourceStaleError:
         return PipelineTaskOutcome.SKIPPED
-    except Exception:
+    except RAGOwnershipLostError:
+        return PipelineTaskOutcome.SKIPPED
+    except Exception as exc:
         # Re-raise after status marking so lifecycle logs keep the root cause.
-        async with resolved_session_factory() as session:
+        async with session_factory() as session:
             try:
-                await DocumentPipelineStateService(session).update_status(
-                    document_uuid,
-                    DocumentStatus.indexing_failed,
+                owns_failure = await RAGWorkRepository(
+                    session,
+                    lease_policy,
+                ).fail_if_owned(
+                    fence=fence,
+                    discard_checkpoint=isinstance(
+                        exc,
+                        (RAGPlanMismatchError, RAGIndexingCheckpointMismatchError),
+                    ),
                 )
             except DocumentPipelineDocumentMissing:
                 return PipelineTaskOutcome.SKIPPED
             else:
                 await session.commit()
+                if not owns_failure:
+                    return PipelineTaskOutcome.SKIPPED
         raise
     return PipelineTaskOutcome.COMPLETED
 
@@ -325,12 +446,17 @@ async def _run_document_rag_task(
     document_id: str,
     *,
     correlation: CorrelationSnapshot,
+    run_token: UUID | None = None,
 ) -> PipelineTaskOutcome:
     async with task_session_factory_context() as session_factory:
         return await process_document_rag(
             document_id,
-            session_factory=session_factory,
             correlation=correlation,
+            run_token=run_token,
+            settings=settings,
+            lease_policy=rag_lease_policy,
+            session_factory=session_factory,
+            embedding_runtime=embedding_runtime,
         )
 
 
@@ -342,15 +468,31 @@ async def _run_document_rag_task(
     lazy=False,
 )
 def process_document_rag_task(self, document_id: str) -> None:
+    headers = getattr(self.request, "headers", None) or {}
+    raw_run_token = headers.get(RAG_RUN_TOKEN_HEADER)
+    run_token = UUID(str(raw_run_token)) if raw_run_token is not None else None
+    operation = (
+        (
+            lambda correlation: _run_document_rag_task(
+                document_id,
+                correlation=correlation,
+            )
+        )
+        if run_token is None
+        else (
+            lambda correlation: _run_document_rag_task(
+                document_id,
+                correlation=correlation,
+                run_token=run_token,
+            )
+        )
+    )
     asyncio.run(
         run_pipeline_task_lifecycle(
             document_id=document_id,
             pipeline_phase=PipelinePhase.RAG,
             celery_request=self.request,
-            operation=lambda correlation: _run_document_rag_task(
-                document_id,
-                correlation=correlation,
-            ),
+            operation=operation,
             settings=settings,
         )
     )

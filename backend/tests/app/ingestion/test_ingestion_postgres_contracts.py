@@ -10,8 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import get_settings
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.alignment.service import AlignmentIndexService
-from app.documents.enums import DocumentStatus
-from app.documents.exceptions import DocumentRagRetryNotAllowedError
+from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.ingestion.ingest import DocumentIngestService
@@ -23,7 +22,18 @@ from app.ingestion.ocr_providers.contracts import (
 from app.observability.pipeline import PipelineTaskOutcome
 from app.rag.drafts import RagChunkDraft, RagIndexingResult, RagSourceSnapshot
 from app.rag.models import DocumentChunk
-from app.rag.repository import RAGIndexingSourceStaleError, RAGRepository
+from app.rag.ownership import (
+    RAGAdmissionOutcome,
+    RAGExecutionFence,
+    RAGLeasePolicy,
+    RAGWorkRepository,
+    rag_plan_sha256,
+)
+from app.rag.repository import (
+    RAGCheckpointRepository,
+    RAGIndexingSourceStaleError,
+    RAGRepository,
+)
 from app.statement_index.models import DocumentStatement
 from doc_processing.layout.ocr_content import CanonicalOcrContent
 from doc_processing.retrieval.contracts import (
@@ -190,37 +200,134 @@ async def test_postgres_rag_retry_admits_exactly_one_transition(
         await session.commit()
 
     barrier = _TwoPartyBarrier()
-    original = DocumentPipelineStateService.mark_rag_pending_if_retryable
+    original = RAGWorkRepository.admit
 
-    async def synchronized_update(self, claimed_document_id):
+    async def synchronized_admit(self, claimed_document_id, **kwargs):
         await barrier.wait()
-        return await original(self, claimed_document_id)
+        return await original(self, claimed_document_id, **kwargs)
 
     monkeypatch.setattr(
-        DocumentPipelineStateService,
-        "mark_rag_pending_if_retryable",
-        synchronized_update,
+        RAGWorkRepository,
+        "admit",
+        synchronized_admit,
     )
 
     async def retry():
         async with factory() as session:
-            try:
-                document = await DocumentIngestService(
-                    session
-                ).mark_rag_pending_for_retry(document_id)
-                await session.commit()
-                return document
-            except DocumentRagRetryNotAllowedError as exc:
-                await session.rollback()
-                return exc
+            admission = await DocumentIngestService(session).mark_rag_pending_for_retry(
+                document_id,
+                lease_policy=RAGLeasePolicy.from_settings(get_settings()),
+            )
+            await session.commit()
+            return admission
 
-    results = await asyncio.gather(retry(), retry())
+    first, second = await asyncio.gather(retry(), retry())
 
-    assert sum(isinstance(result, Document) for result in results) == 1
-    assert (
-        sum(isinstance(result, DocumentRagRetryNotAllowedError) for result in results)
-        == 1
+    assert {first.outcome, second.outcome} == {
+        RAGAdmissionOutcome.resumed,
+        RAGAdmissionOutcome.joined,
+    }
+    assert first.run_token == second.run_token
+
+    async with factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.rag_indexing_state == RAGIndexingState.queued
+        assert document.rag_indexing_run_token == first.run_token
+
+
+async def test_postgres_checkpoint_hydrates_pgvector_as_builtin_floats(
+    postgres_database,
+) -> None:
+    factory = _factory(postgres_database)
+    app_factory = AppTestFactory(factory)
+    document_id = await app_factory.create_statement_ready_document()
+    result = RagIndexingResult(
+        document_id=document_id,
+        source=RagSourceSnapshot(
+            ocr_markdown_sha256=None,
+            ocr_blocks_sha256=None,
+            source_pdf_sha256=None,
+        ),
+        chunker=RagChunkerSnapshot(
+            version="postgres-checkpoint",
+            config=RAGChunkingConfig(max_chars=120, min_chunk_chars=0),
+        ),
+        statement_span_validation=RagStatementSpanValidationSnapshot(
+            match_kind_counts=RagStatementSpanMatchCounts(
+                exact=0,
+                compact_whitespace=0,
+                fuzzy=0,
+                partial=0,
+                mismatch=0,
+                invalid_offsets=0,
+            ),
+            skipped_examples=(),
+        ),
+        chunks=(
+            RagChunkDraft(
+                chunk_id="checkpoint",
+                text="Checkpoint vector.",
+                search_text="checkpoint vector",
+                pdf_regions=(),
+                line_regions=(),
+            ),
+        ),
     )
+    dimensions = get_settings().pgvector_dimensions
+    lease_policy = RAGLeasePolicy.from_settings(get_settings())
+    expected_embedding = [0.25] * dimensions
+
+    async with factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.indexing_failed
+        ownership = RAGWorkRepository(session, lease_policy)
+        admission = await ownership.admit(document_id, request_id=None)
+        assert admission is not None
+        assert await ownership.claim(
+            document_id,
+            run_token=admission.run_token,
+            owner_task_id="postgres-checkpoint-owner",
+        )
+        fence = RAGExecutionFence(
+            document_id=document_id,
+            run_token=admission.run_token,
+            owner_task_id="postgres-checkpoint-owner",
+        )
+        await ownership.claim_plan(
+            fence=fence,
+            plan_sha256=rag_plan_sha256(result),
+        )
+        checkpoint = RAGCheckpointRepository(session, lease_policy)
+        assert await checkpoint.load_or_create_chunk_embeddings(
+            result=result,
+            fence=fence,
+        ) == {"checkpoint": None}
+        await checkpoint.store_chunk_embeddings(
+            embeddings={"checkpoint": expected_embedding},
+            fence=fence,
+        )
+        await session.commit()
+
+    async with factory() as session:
+        hydrated = await RAGCheckpointRepository(
+            session,
+            lease_policy,
+        ).load_or_create_chunk_embeddings(
+            result=result,
+            fence=fence,
+        )
+
+    embedding = hydrated["checkpoint"]
+    assert embedding == expected_embedding
+    assert embedding is not None
+    assert all(type(component) is float for component in embedding)
+    embedded = result.with_embeddings(
+        [embedding],
+        expected_dimensions=dimensions,
+    )
+    assert embedded.chunks[0].embedding == tuple(expected_embedding)
 
 
 async def test_postgres_stale_ocr_publication_preserves_newer_source(
@@ -235,7 +342,11 @@ async def test_postgres_stale_ocr_publication_preserves_newer_source(
     )
     provider = _PausedCanonicalProvider()
     processing = asyncio.create_task(
-        DocumentOcrService(factory, provider=provider).process_document(document_id)
+        DocumentOcrService(
+            factory,
+            provider=provider,
+            settings=get_settings(),
+        ).process_document(document_id)
     )
     await provider.started.wait()
 
@@ -419,6 +530,7 @@ async def test_postgres_ocr_alignment_failure_rolls_back_old_graph(
         await DocumentOcrService(
             factory,
             provider=_FixtureProvider(),
+            settings=get_settings(),
         ).process_document(document_id)
 
     async with factory() as session:

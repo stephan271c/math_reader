@@ -7,9 +7,12 @@ from uuid import UUID
 from fastapi import APIRouter, Body, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_session
+from app.api.dependencies import (
+    get_admitted_rag_phase_dispatcher,
+    get_extraction_handoff_dispatcher,
+    get_session,
+)
 from app.api.extraction_config import resolve_request_extraction_config
-from app.core.config import get_settings
 from app.core.request_id import get_request_id
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 from app.documents.exceptions import DocumentNotFoundError
@@ -18,7 +21,11 @@ from app.documents.schemas import DocumentRead
 from app.documents.serialization.documents import serialize_document
 from app.ingestion.exceptions import DocumentOcrEnqueueError, DocumentRagEnqueueError
 from app.ingestion.ingest import DocumentIngestService
+from app.ingestion.ingest import record_rag_admission
+from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDispatcher
 from app.ingestion.schemas import ExtractionPipelineConfig
+from app.rag.dispatch import AdmittedRAGPhasePublisher
+from app.rag.ownership import RAGLeasePolicy
 
 router = APIRouter()
 
@@ -61,6 +68,9 @@ async def retry_document_ocr(
     request: Request,
     extraction_config: ExtractionPipelineConfig | None = Body(default=None),
     session: AsyncSession = Depends(get_session),
+    handoff_dispatcher: ExtractionConfigHandoffDispatcher = Depends(
+        get_extraction_handoff_dispatcher
+    ),
 ) -> DocumentRead:
     """Atomically admit one failed OCR retry or legacy repair and dispatch it.
 
@@ -71,16 +81,15 @@ async def retry_document_ocr(
     """
     resolved_extraction_config = resolve_request_extraction_config(
         extraction_config,
-        settings=get_settings(),
+        settings=request.app.state.settings,
     )
-
     ingest = DocumentIngestService(session)
     admission = await ingest.mark_ocr_pending_for_retry(document_id)
     document = admission.document
     if admission.should_enqueue:
         await session.commit()
         try:
-            await ingest.enqueue_ocr_task(
+            await handoff_dispatcher.dispatch_ocr(
                 document_id,
                 extraction_config=resolved_extraction_config,
                 parent_request_id=get_request_id(request),
@@ -103,26 +112,45 @@ async def retry_document_rag(
     document_id: UUID,
     request: Request,
     session: AsyncSession = Depends(get_session),
+    rag_dispatcher: AdmittedRAGPhasePublisher = Depends(
+        get_admitted_rag_phase_dispatcher
+    ),
 ) -> DocumentRead:
-    """Reopen failed indexing exactly once and publish the committed retry.
+    """Reopen failed or interrupted indexing and publish the committed work.
 
-    Only a fully prepared ``indexing_failed`` document can transition to
-    ``chunks_pending``. Pending phases are deliberately rejected rather than
-    ambiguously publishing another task.
+    A fully prepared ``ocr_ready``, ``indexing_failed``, or manually resumed
+    ``indexing_pending`` document can transition to ``chunks_pending``. The
+    conditional transition prevents duplicate requests before the worker starts.
     """
 
     ingest = DocumentIngestService(session)
-    document = await ingest.mark_rag_pending_for_retry(document_id)
+    request_id = get_request_id(request)
+    admission = await ingest.mark_rag_pending_for_retry(
+        document_id,
+        request_id=request_id,
+        lease_policy=RAGLeasePolicy.from_settings(request.app.state.settings),
+    )
+    document = admission.document
     await session.commit()
     try:
-        await ingest.enqueue_rag_task(
-            document_id,
-            parent_request_id=get_request_id(request),
-        )
+        dispatch = await rag_dispatcher.dispatch(document_id)
     except DocumentPipelineDispatchError as exc:
         document = await ingest.record_rag_enqueue_failure(document_id)
         await session.commit()
         raise DocumentRagEnqueueError(document_id) from exc
+
+    await record_rag_admission(
+        request.app.state.session_factory,
+        request.app.state.settings,
+        document_id=document_id,
+        request_id=request_id,
+        admission=admission,
+        celery_task_id=(
+            dispatch.celery_task_id
+            if dispatch is not None
+            else admission.document.rag_indexing_celery_task_id
+        ),
+    )
 
     project_ids = await DocumentsRepository(session).list_project_ids(document_id)
     return serialize_document(document, project_ids)

@@ -7,6 +7,7 @@ import pytest
 import pytest_asyncio
 
 if TYPE_CHECKING:
+    from datetime import datetime
     from pathlib import Path
 
     from fastapi import FastAPI
@@ -28,7 +29,6 @@ def openapi_schema() -> dict:
             _env_file=None,
             ocr_enabled=False,
             ocr_manage_container=False,
-            pdf_chat_test_mode="echo",
         )
     )
     return app.openapi()
@@ -41,9 +41,6 @@ def isolate_user_configuration(
 ) -> Iterator[None]:
     """Keep every app test away from the developer's real user configuration."""
 
-    from app.ingestion.ocr_providers.mineru_runtime import (
-        clear_process_mineru_readiness_cache,
-    )
     from app.settings.ocr import get_process_boot_ocr_preference
 
     monkeypatch.setenv(
@@ -55,12 +52,10 @@ def isolate_user_configuration(
         '{"provider":"glmocr"}',
     )
     get_process_boot_ocr_preference.cache_clear()
-    clear_process_mineru_readiness_cache()
     try:
         yield
     finally:
         get_process_boot_ocr_preference.cache_clear()
-        clear_process_mineru_readiness_cache()
 
 
 @pytest_asyncio.fixture
@@ -112,35 +107,44 @@ def captured_document_tasks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> CapturedDocumentTasks:
     import threading
+    from uuid import UUID
 
     from tests.app.task_captures import CapturedDocumentTasks
 
     captures = CapturedDocumentTasks()
 
     async def enqueue_ocr(
+        self,
         document_id,
         extraction_config_reference=None,
         *,
         parent_request_id,
-        session_factory=None,
-    ) -> None:
-        del session_factory
+    ):
+        from app.observability.pipeline import EnqueuedPipelineTask
+
         captures.record_ocr(
             document_id,
             extraction_config_reference,
             parent_request_id=parent_request_id,
             thread_id=threading.get_ident(),
         )
+        return EnqueuedPipelineTask(
+            pipeline_phase="ocr",
+            document_id=UUID(str(document_id)),
+            celery_task_id=f"ocr-{len(captures.ocr_calls)}",
+            parent_request_id=parent_request_id,
+        )
 
     async def enqueue_statements(
+        self,
         document_id,
         extraction_config_reference=None,
         force_refresh=False,
         *,
         parent_request_id,
-        session_factory=None,
-    ) -> None:
-        del session_factory
+    ):
+        from app.observability.pipeline import EnqueuedPipelineTask
+
         captures.record_statements(
             document_id,
             extraction_config_reference,
@@ -148,31 +152,46 @@ def captured_document_tasks(
             parent_request_id=parent_request_id,
             thread_id=threading.get_ident(),
         )
+        return EnqueuedPipelineTask(
+            pipeline_phase="statement_extraction",
+            document_id=UUID(str(document_id)),
+            celery_task_id=f"statements-{len(captures.statement_calls)}",
+            parent_request_id=parent_request_id,
+        )
 
     monkeypatch.setattr(
-        "app.document_pipeline.dispatch.async_enqueue_document_ocr",
+        "app.document_pipeline.dispatch.CeleryDocumentPipelinePublisher.dispatch_ocr",
         enqueue_ocr,
     )
     monkeypatch.setattr(
-        "app.document_pipeline.dispatch.async_enqueue_document_statements",
+        "app.document_pipeline.dispatch.CeleryDocumentPipelinePublisher.dispatch_statements",
         enqueue_statements,
     )
 
     async def enqueue_rag(
+        self,
         document_id,
         *,
         parent_request_id,
-        session_factory=None,
-    ) -> None:
-        del session_factory
+        run_token,
+    ):
+        from app.observability.pipeline import EnqueuedPipelineTask
+
+        del run_token
         captures.record_rag(
             document_id,
             parent_request_id=parent_request_id,
             thread_id=threading.get_ident(),
         )
+        return EnqueuedPipelineTask(
+            pipeline_phase="rag",
+            document_id=UUID(str(document_id)),
+            celery_task_id=f"rag-{len(captures.rag_calls)}",
+            parent_request_id=parent_request_id,
+        )
 
     monkeypatch.setattr(
-        "app.document_pipeline.dispatch.async_enqueue_document_rag",
+        "app.document_pipeline.dispatch.CeleryDocumentPipelinePublisher.dispatch_rag",
         enqueue_rag,
     )
     return captures
@@ -187,13 +206,38 @@ async def app(
     from app.api.dependencies import get_session
     from app.core.config import get_settings
     from app.main import create_app
+    from tests.app.chat_agent_helpers import EchoChatModel, create_test_pdf_chat_agent
 
     monkeypatch.setenv("OCR_ENABLED", "false")
     monkeypatch.setenv("OCR_MANAGE_CONTAINER", "false")
-    monkeypatch.setenv("PDF_CHAT_TEST_MODE", "echo")
     get_settings.cache_clear()
+    test_session_factory = session_factory
 
-    async def no_startup_maintenance(_app: FastAPI) -> None:
+    def create_app_test_pdf_chat_agent(
+        *,
+        checkpointer,
+        session_factory: async_sessionmaker[AsyncSession],
+        settings,
+        embedding_runtime,
+    ):
+        del session_factory, settings, embedding_runtime
+        return create_test_pdf_chat_agent(
+            model=EchoChatModel(),
+            checkpointer=checkpointer,
+            session_factory=test_session_factory,
+        )
+
+    monkeypatch.setattr(
+        "app.chat.agent.runtime.create_pdf_chat_agent",
+        create_app_test_pdf_chat_agent,
+    )
+
+    async def no_startup_maintenance(
+        _app: FastAPI,
+        *,
+        run_at: datetime,
+    ) -> None:
+        del run_at
         return None
 
     # Ordinary request tests do not own daily-maintenance behavior. Keeping that
@@ -202,6 +246,7 @@ async def app(
     # failure isolation are exercised directly in test_startup_maintenance.py.
     monkeypatch.setattr("app.main._run_startup_maintenance", no_startup_maintenance)
     test_app = create_app()
+    test_app.state.session_factory = test_session_factory
 
     async def override_get_session() -> AsyncIterator[AsyncSession]:
         async with session_factory() as session:

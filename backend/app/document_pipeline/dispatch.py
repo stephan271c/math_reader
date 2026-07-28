@@ -6,12 +6,13 @@ serializable task arguments before a payload leaves the application process.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import DOCUMENT_PIPELINE_QUEUE_NAME, get_settings
+from app.core.config import DOCUMENT_PIPELINE_QUEUE_NAME, Settings
 from app.document_pipeline.flow import PipelinePhase
 from app.ingestion.extraction_config_handoff import (
     DatabaseExtractionConfigReference,
@@ -23,152 +24,133 @@ from app.observability.pipeline import (
     EnqueuedPipelineTask,
     PipelineTaskDispatcher,
     PipelineTaskDispatchSpec,
+    RAG_RUN_TOKEN_HEADER,
 )
-
-from .tasks import (
-    process_document_ocr_task,
-    process_document_rag_task,
-    process_document_statements_task,
-)
+import app.observability.pipeline as pipeline_observability
 
 
-settings = get_settings()
+logger = logging.getLogger(__name__)
 pipeline_task_dispatcher = PipelineTaskDispatcher()
 
 
-# Dispatch specs are the single map from pipeline phase to Celery task, queue,
-# and user-visible dispatch error. Phase-specific args stay in the helpers below.
-OCR_PIPELINE_DISPATCH = PipelineTaskDispatchSpec(
-    pipeline_phase=PipelinePhase.OCR.value,
-    task=process_document_ocr_task,
-    queue=DOCUMENT_PIPELINE_QUEUE_NAME,
-    dispatch_error_message="Document OCR task could not be dispatched.",
-)
+class CeleryDocumentPipelinePublisher:
+    """Publish pipeline work and record enqueue telemetry with app-owned state."""
 
-STATEMENT_PIPELINE_DISPATCH = PipelineTaskDispatchSpec(
-    pipeline_phase=PipelinePhase.STATEMENT_EXTRACTION.value,
-    task=process_document_statements_task,
-    queue=DOCUMENT_PIPELINE_QUEUE_NAME,
-    dispatch_error_message=(
-        "Document statement extraction task could not be dispatched."
-    ),
-)
-
-RAG_PIPELINE_DISPATCH = PipelineTaskDispatchSpec(
-    pipeline_phase=PipelinePhase.RAG.value,
-    task=process_document_rag_task,
-    queue=DOCUMENT_PIPELINE_QUEUE_NAME,
-    dispatch_error_message="Document RAG task could not be dispatched.",
-)
-
-
-async def async_enqueue_document_ocr(
-    document_id: UUID | str,
-    extraction_config_reference: (
-        ExtractionConfigReferencePayload
-        | DatabaseExtractionConfigReference
-        | EnvironmentExtractionConfigReference
-        | None
-    ) = None,
-    *,
-    parent_request_id: str | None = None,
-    session_factory: async_sessionmaker[AsyncSession] | None = None,
-) -> EnqueuedPipelineTask:
-    task_arg = _extraction_config_reference_arg(extraction_config_reference)
-    return await pipeline_task_dispatcher.dispatch_and_record(
-        spec=OCR_PIPELINE_DISPATCH,
-        document_id=document_id,
-        args=[str(document_id), task_arg],
-        parent_request_id=parent_request_id,
-        settings=settings,
-        session_factory=session_factory,
-    )
-
-
-async def async_enqueue_document_statements(
-    document_id: UUID | str,
-    extraction_config_reference: (
-        ExtractionConfigReferencePayload
-        | DatabaseExtractionConfigReference
-        | EnvironmentExtractionConfigReference
-    ),
-    force_refresh: bool = False,
-    *,
-    parent_request_id: str | None = None,
-    session_factory: async_sessionmaker[AsyncSession] | None = None,
-) -> EnqueuedPipelineTask:
-    task_arg = _extraction_config_reference_arg(extraction_config_reference)
-    if task_arg is None:
-        raise ValueError(
-            "Statement extraction requires an extraction config reference."
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        settings: Settings,
+        *,
+        ocr_task: Any,
+        statement_task: Any,
+        rag_task: Any,
+    ) -> None:
+        self.session_factory = session_factory
+        self.settings = settings
+        self.ocr_dispatch = PipelineTaskDispatchSpec(
+            pipeline_phase=PipelinePhase.OCR.value,
+            task=ocr_task,
+            queue=DOCUMENT_PIPELINE_QUEUE_NAME,
+            dispatch_error_message="Document OCR task could not be dispatched.",
         )
-    return await pipeline_task_dispatcher.dispatch_and_record(
-        spec=STATEMENT_PIPELINE_DISPATCH,
-        document_id=document_id,
-        args=_document_statements_args(document_id, task_arg, force_refresh),
-        parent_request_id=parent_request_id,
-        settings=settings,
-        session_factory=session_factory,
-    )
+        self.statement_dispatch = PipelineTaskDispatchSpec(
+            pipeline_phase=PipelinePhase.STATEMENT_EXTRACTION.value,
+            task=statement_task,
+            queue=DOCUMENT_PIPELINE_QUEUE_NAME,
+            dispatch_error_message=(
+                "Document statement extraction task could not be dispatched."
+            ),
+        )
+        self.rag_dispatch = PipelineTaskDispatchSpec(
+            pipeline_phase=PipelinePhase.RAG.value,
+            task=rag_task,
+            queue=DOCUMENT_PIPELINE_QUEUE_NAME,
+            dispatch_error_message="Document RAG task could not be dispatched.",
+        )
 
-
-async def async_enqueue_document_rag(
-    document_id: UUID | str,
-    *,
-    parent_request_id: str | None = None,
-    session_factory: async_sessionmaker[AsyncSession] | None = None,
-) -> EnqueuedPipelineTask:
-    return await pipeline_task_dispatcher.dispatch_and_record(
-        spec=RAG_PIPELINE_DISPATCH,
-        document_id=document_id,
-        args=[str(document_id)],
-        parent_request_id=parent_request_id,
-        settings=settings,
-        session_factory=session_factory,
-    )
-
-
-async def async_enqueue_pipeline_phase(
-    phase: PipelinePhase | str,
-    *,
-    document_id: UUID | str,
-    extraction_config_reference: (
-        ExtractionConfigReferencePayload
-        | DatabaseExtractionConfigReference
-        | EnvironmentExtractionConfigReference
-        | None
-    ) = None,
-    parent_request_id: str | None = None,
-    session_factory: async_sessionmaker[AsyncSession] | None = None,
-) -> EnqueuedPipelineTask:
-    """Dispatch a transition-selected phase with phase-specific validation."""
-
-    resolved_phase = PipelinePhase(phase)
-    if resolved_phase == PipelinePhase.OCR:
-        return await async_enqueue_document_ocr(
-            document_id,
-            extraction_config_reference,
+    async def dispatch_ocr(
+        self,
+        document_id: UUID,
+        extraction_config_reference: (
+            DatabaseExtractionConfigReference
+            | EnvironmentExtractionConfigReference
+            | None
+        ),
+        *,
+        parent_request_id: str | None,
+    ) -> EnqueuedPipelineTask:
+        dispatch = pipeline_task_dispatcher.dispatch(
+            spec=self.ocr_dispatch,
+            document_id=document_id,
+            args=[
+                str(document_id),
+                _extraction_config_reference_arg(extraction_config_reference),
+            ],
             parent_request_id=parent_request_id,
-            session_factory=session_factory,
         )
-    if resolved_phase == PipelinePhase.STATEMENT_EXTRACTION:
-        if extraction_config_reference is None:
+        await self.observe_enqueue_best_effort(dispatch)
+        return dispatch
+
+    async def dispatch_statements(
+        self,
+        document_id: UUID,
+        extraction_config_reference: (
+            ExtractionConfigReferencePayload
+            | DatabaseExtractionConfigReference
+            | EnvironmentExtractionConfigReference
+        ),
+        *,
+        force_refresh: bool,
+        parent_request_id: str | None,
+    ) -> EnqueuedPipelineTask:
+        task_arg = _extraction_config_reference_arg(extraction_config_reference)
+        if task_arg is None:
             raise ValueError(
                 "Statement extraction requires an extraction config reference."
             )
-        return await async_enqueue_document_statements(
-            document_id,
-            extraction_config_reference,
+        dispatch = pipeline_task_dispatcher.dispatch(
+            spec=self.statement_dispatch,
+            document_id=document_id,
+            args=_document_statements_args(document_id, task_arg, force_refresh),
             parent_request_id=parent_request_id,
-            session_factory=session_factory,
         )
-    if resolved_phase == PipelinePhase.RAG:
-        return await async_enqueue_document_rag(
-            document_id,
+        await self.observe_enqueue_best_effort(dispatch)
+        return dispatch
+
+    async def dispatch_rag(
+        self,
+        document_id: UUID,
+        *,
+        run_token: UUID,
+        parent_request_id: str | None,
+    ) -> EnqueuedPipelineTask:
+        return pipeline_task_dispatcher.dispatch(
+            spec=self.rag_dispatch,
+            document_id=document_id,
+            args=[str(document_id)],
             parent_request_id=parent_request_id,
-            session_factory=session_factory,
+            extra_headers={RAG_RUN_TOKEN_HEADER: str(run_token)},
         )
-    raise ValueError(f"Unsupported document pipeline phase: {phase!r}")
+
+    async def observe_enqueue_best_effort(
+        self,
+        dispatch: EnqueuedPipelineTask,
+    ) -> None:
+        """Observe an already-published task without changing publication truth."""
+
+        try:
+            await pipeline_observability.async_record_pipeline_enqueue_event(
+                enqueued_task=dispatch,
+                settings=self.settings,
+                session_factory=self.session_factory,
+            )
+        except Exception:
+            logger.warning(
+                "Failed to observe published %s task %s enqueue.",
+                dispatch.pipeline_phase,
+                dispatch.celery_task_id,
+                exc_info=True,
+            )
 
 
 def _document_statements_args(

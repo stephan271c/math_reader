@@ -6,6 +6,7 @@ chat. JSON columns stay close to the serialized boundary shapes they cache.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -18,6 +19,8 @@ from sqlalchemy import (
     JSON,
     LargeBinary,
     Text,
+    DateTime,
+    Uuid,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -29,7 +32,11 @@ from app.db.types import (
     NulStrippingString,
     NulStrippingText,
 )
-from app.documents.enums import DocumentChatAnchorSource, DocumentStatus
+from app.documents.enums import (
+    DocumentChatAnchorSource,
+    DocumentStatus,
+    RAGIndexingState,
+)
 from app.documents.progress import DocumentProcessingProgress
 from doc_processing.extraction.contracts import NormalizedExtractionPayload
 from doc_processing.layout.bbox_index import OcrBlocksPayload
@@ -71,6 +78,40 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     processing_progress_json: Mapped[dict[str, Any] | None] = mapped_column(
         NulStrippingJSON(),
         nullable=True,
+    )
+    # RAG execution is fenced independently from the overloaded public status.
+    # The token identifies one admission for one OCR source generation; only its
+    # active owner may checkpoint or publish a terminal result.
+    rag_indexing_state: Mapped[RAGIndexingState | None] = mapped_column(
+        Enum(RAGIndexingState, native_enum=False), nullable=True
+    )
+    rag_indexing_run_token: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    rag_indexing_owner_task_id: Mapped[str | None] = mapped_column(
+        NulStrippingString(255), nullable=True
+    )
+    rag_indexing_celery_task_id: Mapped[str | None] = mapped_column(
+        NulStrippingString(255), nullable=True
+    )
+    rag_indexing_dispatch_token: Mapped[UUID | None] = mapped_column(
+        Uuid, nullable=True
+    )
+    rag_indexing_request_id: Mapped[str | None] = mapped_column(
+        NulStrippingString(255), nullable=True
+    )
+    rag_indexing_source_ocr_markdown_sha256: Mapped[str | None] = mapped_column(
+        NulStrippingString(64), nullable=True
+    )
+    rag_indexing_source_ocr_blocks_sha256: Mapped[str | None] = mapped_column(
+        NulStrippingString(64), nullable=True
+    )
+    rag_indexing_source_pdf_sha256: Mapped[str | None] = mapped_column(
+        NulStrippingString(64), nullable=True
+    )
+    rag_indexing_plan_sha256: Mapped[str | None] = mapped_column(
+        NulStrippingString(64), nullable=True
+    )
+    rag_indexing_lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
 
     @property

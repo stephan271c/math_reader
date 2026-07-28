@@ -21,6 +21,15 @@ class DocumentStatus(StrEnum):
     indexing_failed = "indexing_failed"
 
 
+class RAGIndexingState(StrEnum):
+    """Durable lifecycle of the current source-fenced RAG generation."""
+
+    queued = "queued"
+    active = "active"
+    completed = "completed"
+    interrupted = "interrupted"
+
+
 class DocumentChatAnchorSource(StrEnum):
     """Persisted origin for a document/chat selection anchor."""
 

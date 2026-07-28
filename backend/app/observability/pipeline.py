@@ -13,23 +13,24 @@ from enum import StrEnum
 import logging
 from time import perf_counter
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from kombu.exceptions import OperationalError as KombuOperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import Settings, get_settings
+from app.core.config import Settings
 from app.db.session import task_session_factory_context
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 from app.observability.contracts import CorrelationSnapshot, ObservabilityEventRecord
 from app.observability.event_factories import PipelineEventFactory
 from app.observability.service import ObservabilityService
-from app.observability.timing import duration_ms_since
+from app.observability.timing import duration_ms
 
 
 logger = logging.getLogger(__name__)
 
 PARENT_REQUEST_ID_HEADER = "parent_request_id"
+RAG_RUN_TOKEN_HEADER = "rag_run_token"
 _MISSING = object()
 
 
@@ -100,14 +101,6 @@ def _require_celery_id(
     return value
 
 
-def require_celery_task_id(celery_result: object) -> str:
-    return _require_celery_id(
-        getattr(celery_result, "id", None),
-        field_label="Celery dispatch result id",
-        empty_message="Celery dispatch result id must be a non-empty string.",
-    )
-
-
 def require_celery_request_id(celery_request: object | None) -> str:
     return _require_celery_id(
         getattr(celery_request, "id", None),
@@ -126,53 +119,35 @@ class PipelineTaskDispatcher:
         document_id: UUID | str,
         args: list[Any],
         parent_request_id: str | None,
+        extra_headers: Mapping[str, str] | None = None,
     ) -> EnqueuedPipelineTask:
         parsed_document_id = parse_document_uuid(document_id)
         validated_parent_request_id = validate_optional_parent_request_id(
             parent_request_id
         )
-        headers = (
+        headers: dict[str, str] = (
             {}
             if validated_parent_request_id is None
             else {PARENT_REQUEST_ID_HEADER: validated_parent_request_id}
         )
+        if extra_headers is not None:
+            headers.update(extra_headers)
+        task_id = str(uuid4())
         try:
-            result = spec.task.apply_async(
+            spec.task.apply_async(
                 args=args,
                 queue=spec.queue,
                 headers=headers,
+                task_id=task_id,
             )
         except KombuOperationalError as exc:
             raise DocumentPipelineDispatchError(spec.dispatch_error_message) from exc
         return EnqueuedPipelineTask(
             pipeline_phase=spec.pipeline_phase,
             document_id=parsed_document_id,
-            celery_task_id=require_celery_task_id(result),
+            celery_task_id=task_id,
             parent_request_id=validated_parent_request_id,
         )
-
-    async def dispatch_and_record(
-        self,
-        *,
-        spec: PipelineTaskDispatchSpec,
-        document_id: UUID | str,
-        args: list[Any],
-        parent_request_id: str | None,
-        settings: Settings | None = None,
-        session_factory: async_sessionmaker[AsyncSession] | None = None,
-    ) -> EnqueuedPipelineTask:
-        dispatch = self.dispatch(
-            spec=spec,
-            document_id=document_id,
-            args=args,
-            parent_request_id=parent_request_id,
-        )
-        await async_record_pipeline_enqueue_event(
-            enqueued_task=dispatch,
-            settings=settings,
-            session_factory=session_factory,
-        )
-        return dispatch
 
 
 def celery_retry_attempt(celery_request: object | None) -> int | None:
@@ -202,11 +177,10 @@ async def run_pipeline_task_lifecycle(
     pipeline_phase: str,
     celery_request: object | None,
     operation: Callable[[CorrelationSnapshot], Awaitable[PipelineTaskOutcome]],
-    settings: Settings | None = None,
+    settings: Settings,
 ) -> PipelineTaskOutcome:
     """Record task started/final lifecycle events around a Celery operation."""
 
-    resolved_settings = settings or get_settings()
     correlation = CorrelationSnapshot(
         document_id=parse_document_uuid(document_id),
         celery_task_id=require_celery_request_id(celery_request),
@@ -221,7 +195,7 @@ async def run_pipeline_task_lifecycle(
         message=f"{pipeline_phase} task started.",
         correlation=correlation,
         retry_attempt=retry_attempt,
-        settings=resolved_settings,
+        settings=settings,
     )
     try:
         outcome = await operation(correlation)
@@ -233,11 +207,11 @@ async def run_pipeline_task_lifecycle(
             message=f"{pipeline_phase} task failed.",
             level="error",
             correlation=correlation,
-            duration_ms=duration_ms_since(start),
+            duration_ms=duration_ms(start, perf_counter()),
             error_type=type(exc).__name__,
             error_message=str(exc),
             retry_attempt=retry_attempt,
-            settings=resolved_settings,
+            settings=settings,
         )
         raise
 
@@ -246,9 +220,9 @@ async def run_pipeline_task_lifecycle(
         status=status.value,
         message=f"{pipeline_phase} task {status.value}.",
         correlation=correlation,
-        duration_ms=duration_ms_since(start),
+        duration_ms=duration_ms(start, perf_counter()),
         retry_attempt=retry_attempt,
-        settings=resolved_settings,
+        settings=settings,
     )
     return status
 
@@ -264,7 +238,7 @@ async def record_pipeline_lifecycle_event(
     error_message: str | None = None,
     correlation: CorrelationSnapshot,
     retry_attempt: int | None = None,
-    settings: Settings | None = None,
+    settings: Settings,
 ) -> None:
     factory = PipelineEventFactory(logger_name=__name__)
     record = factory.lifecycle_record(
@@ -295,15 +269,15 @@ async def record_pipeline_lifecycle_event(
         ),
         extra=log_extra,
     )
-    await _record_pipeline_event_record(record, settings=settings)
+    await _record_task_pipeline_event_record(record, settings=settings)
 
 
 async def async_record_pipeline_enqueue_event(
     enqueued_task: EnqueuedPipelineTask,
     *,
     retry_attempt: int | None = None,
-    settings: Settings | None = None,
-    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     correlation = CorrelationSnapshot(
         document_id=enqueued_task.document_id,
@@ -326,7 +300,7 @@ async def async_record_pipeline_enqueue_event(
         correlation=correlation,
         retry_attempt=retry_attempt,
     )
-    await _record_pipeline_event_record(
+    await _record_pipeline_event_record_with_factory(
         record,
         settings=settings,
         session_factory=session_factory,
@@ -342,23 +316,28 @@ def parse_document_uuid(document_id: UUID | str) -> UUID:
         raise ValueError(f"Invalid document_id UUID: {document_id!r}.") from None
 
 
-async def _record_pipeline_event_record(
+async def _record_pipeline_event_record_with_factory(
     record: ObservabilityEventRecord,
     *,
-    settings: Settings | None,
-    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    if session_factory is not None:
-        await ObservabilityService(
-            session_factory,
-            settings or get_settings(),
-        ).record_event_record(record)
-        return
+    """Persist through a caller-owned application session factory."""
+
+    await ObservabilityService(session_factory, settings).record_event_record(record)
+
+
+async def _record_task_pipeline_event_record(
+    record: ObservabilityEventRecord,
+    *,
+    settings: Settings,
+) -> None:
+    """Persist through a disposable worker-owned engine and session factory."""
+
     async with task_session_factory_context() as session_factory:
-        await ObservabilityService(
-            session_factory,
-            settings or get_settings(),
-        ).record_event_record(record)
+        await ObservabilityService(session_factory, settings).record_event_record(
+            record
+        )
 
 
 def _log_correlation(correlation: CorrelationSnapshot) -> dict[str, Any]:

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import delete, event, select
 
+from app.core.config import Settings, get_settings
 from app.document_pipeline.state import DocumentPipelineStateService
-from app.documents.enums import DocumentStatus
+from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document, DocumentArtifact
 from app.rag.drafts import (
     RagChunkDraft,
@@ -16,7 +18,18 @@ from app.rag.drafts import (
 )
 from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
-from app.rag.repository import RAGIndexingSourceStaleError
+from app.rag.ownership import (
+    RAGAuthorityInvariantError,
+    RAGExecutionFence,
+    RAGLeasePolicy,
+    RAGOwnershipLostError,
+    RAGWorkRepository,
+    rag_plan_sha256,
+)
+from app.rag.repository import (
+    RAGCheckpointRepository,
+    RAGIndexingCheckpointMismatchError,
+)
 from app.observability.models import ObservabilityEvent
 from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
@@ -32,6 +45,7 @@ from doc_processing.retrieval.contracts import (
 from doc_processing.retrieval.rag_chunking import RAGChunkBuildResult
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
 from tests.app.factories import default_ocr_source_pdf
+from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 from tests.ocr_fixtures import canonical_ocr_payload
 from tests.rag_fixtures import rag_chunking_source_fixture
 
@@ -49,6 +63,28 @@ _EMPTY_STATEMENT_SPAN_VALIDATION = RagStatementSpanValidationSnapshot(
 )
 
 
+def _lease_policy() -> RAGLeasePolicy:
+    return RAGLeasePolicy.from_settings(get_settings())
+
+
+def _work_repository(session) -> RAGWorkRepository:
+    return RAGWorkRepository(session, _lease_policy())
+
+
+def _checkpoint_repository(session) -> RAGCheckpointRepository:
+    return RAGCheckpointRepository(session, _lease_policy())
+
+
+def _rag_service(session_factory, *, embed_texts=None) -> RAGIndexingService:
+    settings = get_settings()
+    return RAGIndexingService(
+        session_factory,
+        settings=settings,
+        lease_policy=RAGLeasePolicy.from_settings(settings),
+        embedding_runtime=StubEmbeddingRuntime(embed_texts=embed_texts),
+    )
+
+
 def _chunking_result(
     *,
     config: RAGChunkingConfig,
@@ -62,6 +98,78 @@ def _chunking_result(
         statement_span_validation=_EMPTY_STATEMENT_SPAN_VALIDATION,
         chunks=tuple(chunks),
     )
+
+
+def _checkpoint_result(document_id, *, chunk_count: int = 5) -> RagIndexingResult:
+    return RagIndexingResult(
+        document_id=document_id,
+        source=RagSourceSnapshot(
+            ocr_markdown_sha256=None,
+            ocr_blocks_sha256=None,
+            source_pdf_sha256=None,
+        ),
+        chunker=RagChunkerSnapshot(
+            version="test",
+            config=RAGChunkingConfig(max_chars=120, min_chunk_chars=0),
+        ),
+        statement_span_validation=_EMPTY_STATEMENT_SPAN_VALIDATION,
+        chunks=tuple(
+            RagChunkDraft(
+                chunk_id=f"chunk_{index:03d}",
+                text=f"Chunk {index}",
+                search_text=f"chunk {index}",
+                pdf_regions=(),
+                line_regions=(),
+            )
+            for index in range(chunk_count)
+        ),
+    )
+
+
+async def _claim_fence(
+    session_factory,
+    document_id,
+    *,
+    owner_task_id: str = "test-owner",
+) -> RAGExecutionFence:
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.indexing_failed
+        artifact = await session.get(DocumentArtifact, document_id)
+        if artifact is None:
+            session.add(DocumentArtifact(document_id=document_id))
+            await session.flush()
+        admission = await _work_repository(session).admit(
+            document_id,
+            request_id=None,
+            require_ready_artifact=False,
+        )
+        assert admission is not None
+        assert await _work_repository(session).claim(
+            document_id,
+            run_token=admission.run_token,
+            owner_task_id=owner_task_id,
+        )
+        await session.commit()
+    return RAGExecutionFence(
+        document_id=document_id,
+        run_token=admission.run_token,
+        owner_task_id=owner_task_id,
+    )
+
+
+async def _claim_plan(
+    session_factory,
+    fence: RAGExecutionFence,
+    result: RagIndexingResult,
+) -> None:
+    async with session_factory() as session:
+        await _work_repository(session).claim_plan(
+            fence=fence,
+            plan_sha256=rag_plan_sha256(result),
+        )
+        await session.commit()
 
 
 async def test_document_pipeline_service_stores_rag_chunks(
@@ -78,16 +186,12 @@ async def test_document_pipeline_service_stores_rag_chunks(
         source_pdf=source_fixture.source_pdf,
     )
 
-    monkeypatch.setattr(
-        "app.rag.indexing.embed_texts",
-        lambda texts, *, model_name: [[0.1] * 1024 for _ in texts],
-    )
-
-    service = RAGIndexingService(session_factory)
+    service = _rag_service(session_factory)
     config = RAGChunkingConfig(max_chars=120, min_chunk_chars=20)
+    fence = await _claim_fence(session_factory, document_id)
     result = await service.run_rag_chunking(
-        document_id=document_id,
         config=config,
+        fence=fence,
     )
 
     assert result.chunk_count == 2
@@ -217,15 +321,11 @@ async def test_rag_chunking_allows_empty_statement_rows(
         )
 
     monkeypatch.setattr("app.rag.indexing.run_rag_chunking", fake_run_rag_chunking)
-    monkeypatch.setattr(
-        "app.rag.indexing.embed_texts",
-        lambda texts, *, model_name: [[0.1] * 1024 for _ in texts],
-    )
-
-    service = RAGIndexingService(session_factory)
+    service = _rag_service(session_factory)
+    fence = await _claim_fence(session_factory, document_id)
     result = await service.run_rag_chunking(
-        document_id=document_id,
         config=RAGChunkingConfig(max_chars=120),
+        fence=fence,
     )
 
     assert result.chunk_count == 1
@@ -260,6 +360,48 @@ async def test_rag_chunking_allows_empty_statement_rows(
     assert chunk_rows[0].text == "Chunk without statement attachments."
     assert chunk_rows[0].statement_indices_json == []
     assert statement_rows == []
+
+
+async def test_result_document_mismatch_fails_before_checkpoint_or_final_write(
+    session_factory,
+    app_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="A retained OCR block.",
+        ocr_blocks_json=canonical_ocr_payload("A retained OCR block."),
+    )
+    other_document_id = uuid4()
+    fence = await _claim_fence(session_factory, document_id)
+    service = _rag_service(session_factory)
+
+    async def mismatched_result(**_kwargs):
+        return _checkpoint_result(other_document_id, chunk_count=1)
+
+    monkeypatch.setattr(service, "_build_rag_result_observed", mismatched_result)
+
+    with pytest.raises(
+        RAGAuthorityInvariantError,
+        match=rf"{other_document_id}.*{document_id}",
+    ):
+        await service.run_rag_chunking(
+            config=RAGChunkingConfig(max_chars=120),
+            fence=fence,
+        )
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        chunks = list(
+            await session.scalars(
+                select(DocumentChunk).where(
+                    DocumentChunk.document_id.in_([document_id, other_document_id])
+                )
+            )
+        )
+    assert document is not None
+    assert document.rag_indexing_state == RAGIndexingState.active
+    assert document.rag_indexing_plan_sha256 is None
+    assert chunks == []
 
 
 async def test_rag_indexing_releases_session_during_chunking_and_embedding(
@@ -343,18 +485,20 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
             ],
         )
 
-    def fake_embed_texts(texts, *, model_name):
+    def fake_embed_texts(texts, **kwargs):
         observed_active_counts.append(tracked_session_factory.active_count)
         assert texts == ["Persisted chunk text."]
         return [[0.2] * 1024]
 
     monkeypatch.setattr("app.rag.indexing.run_rag_chunking", fake_run_rag_chunking)
-    monkeypatch.setattr("app.rag.indexing.embed_texts", fake_embed_texts)
-
-    service = RAGIndexingService(tracked_session_factory)
+    service = _rag_service(
+        tracked_session_factory,
+        embed_texts=fake_embed_texts,
+    )
+    fence = await _claim_fence(session_factory, document_id)
     result = await service.run_rag_chunking(
-        document_id=document_id,
         config=RAGChunkingConfig(max_chars=120),
+        fence=fence,
     )
 
     assert result.chunk_count == 1
@@ -374,6 +518,437 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
     assert document.status == DocumentStatus.indexed
     assert artifact.rag_manifest_json == result.to_manifest_metadata()
     assert chunk.text == "Persisted chunk text."
+
+
+async def test_rag_embedding_persists_progress_after_each_batch(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_document(
+        status=DocumentStatus.indexing_pending
+    )
+    fence = await _claim_fence(session_factory, document_id)
+    result = _checkpoint_result(document_id)
+    await _claim_plan(session_factory, fence, result)
+    embedded_batches: list[list[str]] = []
+
+    def fake_embed_texts(texts, **kwargs):
+        assert kwargs["batch_size"] == 2
+        embedded_batches.append(texts)
+        return [[float(index), 1.0] for index, _text in enumerate(texts)]
+
+    settings = Settings(
+        _env_file=None,
+        embedding_batch_size=2,
+        pgvector_dimensions=2,
+    )
+    service = RAGIndexingService(
+        session_factory,
+        settings=settings,
+        lease_policy=RAGLeasePolicy.from_settings(settings),
+        embedding_runtime=StubEmbeddingRuntime(embed_texts=fake_embed_texts),
+    )
+    milestones: list[tuple[int, int]] = []
+    persist_progress = service._report_indexing_progress
+
+    async def capture_progress(*, completed, total, fence):
+        milestones.append((completed, total))
+        await persist_progress(
+            completed=completed,
+            total=total,
+            fence=fence,
+        )
+
+    monkeypatch.setattr(service, "_report_indexing_progress", capture_progress)
+
+    embedded_result = await service._embed_chunks(
+        result,
+        embedding_model="test-model",
+        embedding_device="cpu",
+        embedding_backend="torch",
+        embedding_batch_size=2,
+        embedding_verbose_diagnostics=False,
+        fence=fence,
+    )
+
+    assert embedded_batches == [
+        ["Chunk 0", "Chunk 1"],
+        ["Chunk 2", "Chunk 3"],
+        ["Chunk 4"],
+    ]
+    assert milestones == [(0, 5), (2, 5), (4, 5), (5, 5)]
+    assert len(embedded_result.chunks) == 5
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+    assert document is not None
+    assert document.processing_progress_json == {
+        "phase": "indexing",
+        "completed": 5,
+        "total": 5,
+        "unit": "chunks",
+        "message": None,
+    }
+
+
+async def test_explicit_service_fence_rejects_progress_after_ownership_is_lost(
+    session_factory,
+    app_factory,
+    pdf_bytes: bytes,
+    monkeypatch,
+) -> None:
+    _, document_id = await app_factory.create_project_with_ocr_document(
+        source_pdf=pdf_bytes
+    )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.indexing_failed
+        await session.commit()
+    async with session_factory() as session:
+        admission = await _work_repository(session).admit(document_id, request_id=None)
+        assert admission is not None
+        assert await _work_repository(session).claim(
+            document_id,
+            run_token=admission.run_token,
+            owner_task_id="original-owner",
+        )
+        await session.commit()
+
+    fence = RAGExecutionFence(
+        document_id=document_id,
+        run_token=admission.run_token,
+        owner_task_id="original-owner",
+    )
+    settings = Settings(
+        _env_file=None,
+        embedding_batch_size=2,
+        pgvector_dimensions=2,
+    )
+    service = RAGIndexingService(
+        session_factory,
+        settings=settings,
+        lease_policy=RAGLeasePolicy.from_settings(settings),
+        embedding_runtime=StubEmbeddingRuntime(
+            embed_texts=lambda *_args, **_kwargs: pytest.fail(
+                "stale work must not embed"
+            )
+        ),
+    )
+    report_progress = service._report_indexing_progress
+    replacement_token = None
+
+    async def rotate_then_report_progress(*, completed, total, fence) -> None:
+        nonlocal replacement_token
+        async with session_factory() as session:
+            document = await session.get(Document, fence.document_id)
+            assert document is not None
+            document.rag_indexing_lease_expires_at = datetime.now(UTC) - timedelta(
+                seconds=1
+            )
+            await session.commit()
+        async with session_factory() as session:
+            replacement = await _work_repository(session).admit(
+                fence.document_id,
+                request_id="replacement-request",
+            )
+            assert replacement is not None
+            replacement_token = replacement.run_token
+            assert await _work_repository(session).claim(
+                fence.document_id,
+                run_token=replacement.run_token,
+                owner_task_id="replacement-owner",
+            )
+            await session.commit()
+        await report_progress(
+            completed=completed,
+            total=total,
+            fence=fence,
+        )
+
+    monkeypatch.setattr(
+        service,
+        "_report_indexing_progress",
+        rotate_then_report_progress,
+    )
+    stale_result = _checkpoint_result(document_id, chunk_count=1)
+    await _claim_plan(session_factory, fence, stale_result)
+    with pytest.raises(RAGOwnershipLostError):
+        await service._embed_chunks(
+            stale_result,
+            embedding_model="test-model",
+            embedding_device="cpu",
+            embedding_backend="torch",
+            embedding_batch_size=2,
+            embedding_verbose_diagnostics=False,
+            fence=fence,
+        )
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+    assert replacement_token is not None
+    assert document is not None
+    assert document.rag_indexing_state == RAGIndexingState.active
+    assert document.rag_indexing_run_token == replacement_token
+    assert document.rag_indexing_owner_task_id == "replacement-owner"
+    assert document.processing_progress_json is None
+
+
+async def test_rag_embedding_resumes_from_persisted_chunk_vectors(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_document(
+        status=DocumentStatus.indexing_pending
+    )
+    fence = await _claim_fence(session_factory, document_id)
+    result = _checkpoint_result(document_id)
+    await _claim_plan(session_factory, fence, result)
+    settings = Settings(
+        _env_file=None,
+        embedding_batch_size=2,
+        pgvector_dimensions=2,
+    )
+    first_run_batches: list[list[str]] = []
+
+    def interrupted_embed_texts(texts, **_kwargs):
+        first_run_batches.append(texts)
+        if len(first_run_batches) == 2:
+            raise RuntimeError("worker interrupted")
+        return [[1.0, 0.0] for _text in texts]
+
+    with pytest.raises(RuntimeError, match="worker interrupted"):
+        await RAGIndexingService(
+            session_factory,
+            settings=settings,
+            lease_policy=RAGLeasePolicy.from_settings(settings),
+            embedding_runtime=StubEmbeddingRuntime(embed_texts=interrupted_embed_texts),
+        )._embed_chunks(
+            result,
+            embedding_model="test-model",
+            embedding_device="cpu",
+            embedding_backend="torch",
+            embedding_batch_size=2,
+            embedding_verbose_diagnostics=False,
+            fence=fence,
+        )
+
+    async with session_factory() as session:
+        checkpoint_rows = list(
+            (
+                await session.scalars(
+                    select(DocumentChunk)
+                    .where(DocumentChunk.document_id == document_id)
+                    .order_by(DocumentChunk.chunk_id)
+                )
+            ).all()
+        )
+        document = await session.get(Document, document_id)
+    assert first_run_batches == [["Chunk 0", "Chunk 1"], ["Chunk 2", "Chunk 3"]]
+    assert [row.embedding is not None for row in checkpoint_rows] == [
+        True,
+        True,
+        False,
+        False,
+        False,
+    ]
+    assert document is not None
+    assert document.processing_progress_json == {
+        "phase": "indexing",
+        "completed": 2,
+        "total": 5,
+        "unit": "chunks",
+        "message": None,
+    }
+
+    resumed_batches: list[list[str]] = []
+
+    def resumed_embed_texts(texts, **_kwargs):
+        resumed_batches.append(texts)
+        return [[0.0, 1.0] for _text in texts]
+
+    await _claim_plan(session_factory, fence, result)
+    embedded_result = await RAGIndexingService(
+        session_factory,
+        settings=settings,
+        lease_policy=RAGLeasePolicy.from_settings(settings),
+        embedding_runtime=StubEmbeddingRuntime(embed_texts=resumed_embed_texts),
+    )._embed_chunks(
+        result,
+        embedding_model="test-model",
+        embedding_device="cpu",
+        embedding_backend="torch",
+        embedding_batch_size=2,
+        embedding_verbose_diagnostics=False,
+        fence=fence,
+    )
+
+    assert resumed_batches == [["Chunk 2", "Chunk 3"], ["Chunk 4"]]
+    assert len(embedded_result.chunks) == 5
+    async with session_factory() as session:
+        remaining = list(
+            (
+                await session.scalars(
+                    select(DocumentChunk).where(
+                        DocumentChunk.document_id == document_id,
+                        DocumentChunk.embedding.is_(None),
+                    )
+                )
+            ).all()
+        )
+    assert remaining == []
+
+    await _claim_plan(session_factory, fence, result)
+    complete_result = await RAGIndexingService(
+        session_factory,
+        settings=settings,
+        lease_policy=RAGLeasePolicy.from_settings(settings),
+        embedding_runtime=StubEmbeddingRuntime(
+            embed_texts=lambda *_args, **_kwargs: pytest.fail(
+                "a complete matching checkpoint must not be embedded again"
+            )
+        ),
+    )._embed_chunks(
+        result,
+        embedding_model="test-model",
+        embedding_device="cpu",
+        embedding_backend="torch",
+        embedding_batch_size=2,
+        embedding_verbose_diagnostics=False,
+        fence=fence,
+    )
+    assert len(complete_result.chunks) == 5
+
+
+@pytest.mark.parametrize("mismatch", ["missing", "unexpected"])
+async def test_checkpoint_chunk_identity_mismatch_is_rejected(
+    session_factory,
+    app_factory,
+    mismatch: str,
+) -> None:
+    document_id = await app_factory.create_document(
+        status=DocumentStatus.indexing_pending
+    )
+    fence = await _claim_fence(session_factory, document_id)
+    result = _checkpoint_result(document_id, chunk_count=2)
+    await _claim_plan(session_factory, fence, result)
+    async with session_factory() as session:
+        await _checkpoint_repository(session).load_or_create_chunk_embeddings(
+            result=result,
+            fence=fence,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        if mismatch == "missing":
+            await session.execute(
+                delete(DocumentChunk).where(
+                    DocumentChunk.document_id == document_id,
+                    DocumentChunk.chunk_id == "chunk_001",
+                )
+            )
+        else:
+            session.add(
+                DocumentChunk(
+                    document_id=document_id,
+                    chunk_id="unexpected",
+                    text="Unexpected checkpoint",
+                    search_text="unexpected checkpoint",
+                )
+            )
+        await session.commit()
+
+    async with session_factory() as session:
+        await _work_repository(session).claim_plan(
+            fence=fence,
+            plan_sha256=rag_plan_sha256(result),
+        )
+        with pytest.raises(
+            RAGIndexingCheckpointMismatchError,
+            match=rf"{document_id}.*current indexing plan",
+        ):
+            await _checkpoint_repository(session).load_or_create_chunk_embeddings(
+                result=result,
+                fence=fence,
+            )
+
+
+async def test_checkpoint_resume_selects_only_identity_and_embedding(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id = await app_factory.create_document(
+        status=DocumentStatus.indexing_pending
+    )
+    fence = await _claim_fence(session_factory, document_id)
+    result = _checkpoint_result(document_id, chunk_count=2)
+    await _claim_plan(session_factory, fence, result)
+    async with session_factory() as session:
+        await _checkpoint_repository(session).load_or_create_chunk_embeddings(
+            result=result,
+            fence=fence,
+        )
+        await session.commit()
+
+    selected_statements: list[str] = []
+
+    def capture_statement(
+        connection, cursor, statement, parameters, context, executemany
+    ) -> None:
+        del connection, cursor, parameters, context, executemany
+        if statement.lstrip().upper().startswith("SELECT") and (
+            "FROM document_chunks" in statement
+        ):
+            selected_statements.append(statement)
+
+    async with session_factory() as session:
+        assert session.bind is not None
+        event.listen(
+            session.bind.sync_engine, "before_cursor_execute", capture_statement
+        )
+        try:
+            await _work_repository(session).claim_plan(
+                fence=fence,
+                plan_sha256=rag_plan_sha256(result),
+            )
+            embeddings = await RAGCheckpointRepository(
+                session,
+                _lease_policy(),
+            ).load_or_create_chunk_embeddings(
+                result=result,
+                fence=fence,
+            )
+        finally:
+            event.remove(
+                session.bind.sync_engine,
+                "before_cursor_execute",
+                capture_statement,
+            )
+
+    assert embeddings == {"chunk_000": None, "chunk_001": None}
+    assert len(selected_statements) == 1
+    selected_sql = selected_statements[0]
+    assert "document_chunks.chunk_id" in selected_sql
+    assert "document_chunks.embedding" in selected_sql
+    for unneeded_column in (
+        "document_chunks.text",
+        "document_chunks.search_text",
+        "document_chunks.source_offsets",
+        "document_chunks.markdown_start_offset",
+        "document_chunks.markdown_end_offset",
+        "document_chunks.markdown_start_line",
+        "document_chunks.markdown_end_line",
+        "document_chunks.page_start_index",
+        "document_chunks.page_end_index",
+        "document_chunks.page_indices_json",
+        "document_chunks.pdf_regions_json",
+        "document_chunks.line_regions_json",
+        "document_chunks.statement_indices_json",
+        "document_chunks.math_spans_json",
+        "document_chunks.is_oversized",
+    ):
+        assert unneeded_column not in selected_sql
 
 
 async def test_rag_statement_source_query_selects_only_consumed_columns(
@@ -491,7 +1066,7 @@ async def test_rag_statement_source_query_selects_only_consumed_columns(
         assert unused_column not in selected_sql
 
 
-async def test_source_replacement_serializes_with_rag_write_and_rejects_stale_result(
+async def test_source_replacement_rejects_stale_fence_before_rag_write(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -507,11 +1082,7 @@ async def test_source_replacement_serializes_with_rag_write_and_rejects_stale_re
         blocks=canonical_ocr_payload("Old OCR source."),
         source_pdf=default_ocr_source_pdf(),
     )
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-        assert document is not None
-        document.status = DocumentStatus.indexing_pending
-        await session.commit()
+    fence = await _claim_fence(session_factory, document_id)
 
     result = RagIndexingResult(
         document_id=document_id,
@@ -542,7 +1113,7 @@ async def test_source_replacement_serializes_with_rag_write_and_rejects_stale_re
         ),
         source_pdf=default_ocr_source_pdf(),
     )
-    service = RAGIndexingService(session_factory)
+    service = _rag_service(session_factory)
 
     async with session_factory() as replacement_session:
         await DocumentPipelineStateService(replacement_session).store_ocr_success(
@@ -554,6 +1125,7 @@ async def test_source_replacement_serializes_with_rag_write_and_rejects_stale_re
         stale_persistence = asyncio.create_task(
             service._persist_chunks_mark_indexed_and_commit(
                 result=stale_result,
+                fence=fence,
             )
         )
         with pytest.raises(TimeoutError):
@@ -561,7 +1133,7 @@ async def test_source_replacement_serializes_with_rag_write_and_rejects_stale_re
 
         await replacement_session.commit()
 
-    with pytest.raises(RAGIndexingSourceStaleError, match="current OCR source hashes"):
+    with pytest.raises(RAGOwnershipLostError):
         await asyncio.wait_for(stale_persistence, timeout=5)
 
     async with session_factory() as session:

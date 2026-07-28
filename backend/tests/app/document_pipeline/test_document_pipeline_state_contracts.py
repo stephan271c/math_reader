@@ -9,6 +9,7 @@ import app.document_pipeline.state as pipeline_state
 from app.document_pipeline.state import (
     DocumentPipelineStateInvariantError,
     DocumentPipelineStateService,
+    indexing_progress,
     statement_extraction_progress,
 )
 from app.documents.enums import DocumentStatus
@@ -50,6 +51,18 @@ def test_statement_extraction_progress_preserves_valid_counters() -> None:
         "total": 3,
         "unit": "parts",
         "message": "Processing statement parts.",
+    }
+
+
+def test_indexing_progress_uses_chunk_counters() -> None:
+    progress = indexing_progress(completed=100, total=2_000)
+
+    assert progress.model_dump(mode="json") == {
+        "phase": "indexing",
+        "completed": 100,
+        "total": 2_000,
+        "unit": "chunks",
+        "message": None,
     }
 
 
@@ -125,3 +138,53 @@ async def test_mark_statement_pending_if_resumable_updates_document(
     assert stored is not None
     assert stored.status == DocumentStatus.statements_pending
     assert stored.processing_progress_json is None
+
+
+async def test_indexing_failure_preserves_last_progress(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id: UUID = await app_factory.create_document(
+        status=DocumentStatus.indexing_pending
+    )
+    progress = indexing_progress(completed=100, total=2_000)
+
+    async with session_factory() as session:
+        state = DocumentPipelineStateService(session)
+        await state.update_processing_progress(
+            document_id=document_id,
+            progress=progress,
+        )
+        await state.update_status(document_id, DocumentStatus.indexing_failed)
+        await session.commit()
+
+    async with session_factory() as session:
+        stored = await session.get(Document, document_id)
+    assert stored is not None
+    assert stored.status == DocumentStatus.indexing_failed
+    assert stored.processing_progress_json == progress.model_dump(mode="json")
+
+
+async def test_resumed_indexing_start_preserves_last_progress(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id: UUID = await app_factory.create_document(
+        status=DocumentStatus.chunks_pending
+    )
+    progress = indexing_progress(completed=100, total=2_000)
+
+    async with session_factory() as session:
+        state = DocumentPipelineStateService(session)
+        await state.update_processing_progress(
+            document_id=document_id,
+            progress=progress,
+        )
+        await state.update_status(document_id, DocumentStatus.indexing_pending)
+        await session.commit()
+
+    async with session_factory() as session:
+        stored = await session.get(Document, document_id)
+    assert stored is not None
+    assert stored.status == DocumentStatus.indexing_pending
+    assert stored.processing_progress_json == progress.model_dump(mode="json")

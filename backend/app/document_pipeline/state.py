@@ -19,7 +19,7 @@ from app.documents.progress import DocumentProcessingProgress
 from app.rag.models import DocumentChunk
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
-from doc_processing.layout.pdf_line_index import PDF_LINE_INDEX_VERSION, PdfLineIndex
+from doc_processing.layout.pdf_line_index import PdfLineIndex
 from doc_processing.selection.source_hashes import (
     AlignmentSourceSnapshot,
     ArtifactSourceDigests,
@@ -85,6 +85,23 @@ def statement_extraction_progress(
     )
 
 
+def indexing_progress(
+    *,
+    completed: int,
+    total: int,
+    message: str | None = None,
+) -> DocumentProcessingProgress:
+    """Build persisted progress for RAG chunk embedding."""
+
+    return DocumentProcessingProgress(
+        phase="indexing",
+        completed=completed,
+        total=total,
+        unit="chunks",
+        message=message,
+    )
+
+
 class DocumentPipelineStateService:
     """Owns document status and artifact mutations for pipeline phases.
 
@@ -108,13 +125,25 @@ class DocumentPipelineStateService:
     ) -> Document:
         """Set visible document status and clear stale progress except on failure.
 
-        ``statement_failed`` preserves the last progress payload so users can
-        see where extraction stopped.
+        Phase-specific failure statuses preserve the last progress payload so
+        users can see where processing stopped.
         """
 
         document = await self._get_document_or_raise(document_id)
         document.status = status
-        if status != DocumentStatus.statement_failed:
+        preserves_active_indexing_progress = (
+            status == DocumentStatus.indexing_pending
+            and isinstance(document.processing_progress_json, dict)
+            and document.processing_progress_json.get("phase") == "indexing"
+        )
+        if (
+            status
+            not in {
+                DocumentStatus.statement_failed,
+                DocumentStatus.indexing_failed,
+            }
+            and not preserves_active_indexing_progress
+        ):
             document.processing_progress_json = None
         await self.session.flush()
         await self.session.refresh(document)
@@ -197,58 +226,13 @@ class DocumentPipelineStateService:
         await self.session.refresh(document)
         return document
 
-    async def mark_rag_pending_if_retryable(self, document_id: UUID) -> Document | None:
-        """Atomically reopen fully prepared failed RAG indexing.
-
-        The status and prerequisite checks share one conditional update, so
-        concurrent callers cannot publish duplicate retry work and incomplete
-        documents cannot enter the RAG queue.
-        """
-
-        artifact_is_ready = exists().where(
-            DocumentArtifact.document_id == document_id,
-            DocumentArtifact.source_pdf.is_not(None),
-            DocumentArtifact.source_pdf_sha256.is_not(None),
-            DocumentArtifact.ocr_markdown.is_not(None),
-            DocumentArtifact.ocr_blocks_json.is_not(None),
-            DocumentArtifact.ocr_blocks_json != JSON.NULL,
-            DocumentArtifact.pdf_line_index_json.is_not(None),
-            DocumentArtifact.pdf_line_index_json != JSON.NULL,
-            DocumentArtifact.pdf_line_index_version == PDF_LINE_INDEX_VERSION,
-            DocumentArtifact.pdf_line_index_source_pdf_sha256.is_not(None),
-            DocumentArtifact.pdf_line_index_source_pdf_sha256
-            == DocumentArtifact.source_pdf_sha256,
-        )
-        result = await self.session.execute(
-            update(Document)
-            .where(
-                Document.id == document_id,
-                Document.status == DocumentStatus.indexing_failed,
-                artifact_is_ready,
-            )
-            .values(
-                status=DocumentStatus.chunks_pending,
-                processing_progress_json=None,
-            )
-        )
-        if dml_rowcount(result) == 0:
-            return None
-        document = await self.session.get(Document, document_id)
-        if document is None:
-            raise DocumentPipelineStateInvariantError(
-                f"Document {document_id} was updated from indexing_failed to "
-                "chunks_pending but could not be reloaded."
-            )
-        await self.session.refresh(document)
-        return document
-
-    async def update_statement_progress(
+    async def update_processing_progress(
         self,
         *,
         document_id: UUID,
         progress: DocumentProcessingProgress | None,
     ) -> None:
-        """Update progress without hydrating a document the caller does not use."""
+        """Update pipeline progress without hydrating an unused document."""
 
         result = await self.session.execute(
             update(Document)
@@ -304,6 +288,7 @@ class DocumentPipelineStateService:
             )
         document.status = status
         document.processing_progress_json = None
+        _clear_rag_generation(document)
         # OCR replacement invalidates every downstream artifact keyed by OCR text
         # or geometry.
         await StatementIndexRepository(self.session).delete_for_document(
@@ -353,6 +338,7 @@ class DocumentPipelineStateService:
         )
         document.status = status
         document.processing_progress_json = None
+        _clear_rag_generation(document)
         await self.session.flush()
         await self.session.refresh(document)
         return document
@@ -443,3 +429,19 @@ class DocumentPipelineStateService:
             f"Statement output for document {document_id} does not match the "
             "current OCR source hashes."
         )
+
+
+def _clear_rag_generation(document: Document) -> None:
+    """Invalidate every RAG fence when an upstream source is replaced."""
+
+    document.rag_indexing_state = None
+    document.rag_indexing_run_token = None
+    document.rag_indexing_owner_task_id = None
+    document.rag_indexing_celery_task_id = None
+    document.rag_indexing_dispatch_token = None
+    document.rag_indexing_request_id = None
+    document.rag_indexing_source_ocr_markdown_sha256 = None
+    document.rag_indexing_source_ocr_blocks_sha256 = None
+    document.rag_indexing_source_pdf_sha256 = None
+    document.rag_indexing_plan_sha256 = None
+    document.rag_indexing_lease_expires_at = None

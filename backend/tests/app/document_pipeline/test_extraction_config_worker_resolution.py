@@ -18,6 +18,7 @@ from app.documents.models import Document, DocumentArtifact
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import PipelineTaskOutcome
 from app.rag.models import DocumentChunk
+from app.rag.dispatch import DurableAdmittedRAGPhaseDispatcher
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.selection.source_hashes import ArtifactSourceDigests
 
@@ -39,7 +40,8 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
             captured["exits"] += 1
 
     class _FakeService:
-        def __init__(self, session_factory_arg) -> None:
+        def __init__(self, session_factory_arg, *, settings) -> None:
+            assert settings is pipeline_tasks.settings
             captured["service_factory"] = session_factory_arg
             self.session_factory = session_factory_arg
 
@@ -48,7 +50,6 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
             *,
             document_id: UUID,
             config,
-            extraction_payloads=None,
             force_refresh=False,
             correlation=None,
         ):
@@ -61,21 +62,21 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
                 captured["status_when_service_called"] = document.status
             return {"resolved_statements": {"statements": [], "summary": {}}}
 
-    def fail_get_session_factory():
-        raise AssertionError("global factory was reused")
-
     monkeypatch.setattr(
         "app.document_pipeline.tasks.task_session_factory_context", fake_context
-    )
-    monkeypatch.setattr(
-        "app.document_pipeline.tasks.get_session_factory", fail_get_session_factory
     )
     monkeypatch.setattr(
         "app.document_pipeline.tasks.StatementExtractionService", _FakeService
     )
 
     class _FakeFlow:
-        def __init__(self, session_factory_arg) -> None:
+        def __init__(
+            self,
+            session_factory_arg,
+            statement_publisher,
+            prepared_rag_dispatcher,
+        ) -> None:
+            del statement_publisher, prepared_rag_dispatcher
             captured["flow_session_factory"] = session_factory_arg
 
         async def continue_after(
@@ -150,7 +151,8 @@ async def test_process_document_statements_task_delegates_config_and_continues_f
     captured: dict[str, object] = {}
 
     class _FakeService:
-        def __init__(self, session_factory_arg) -> None:
+        def __init__(self, session_factory_arg, *, settings) -> None:
+            assert settings is pipeline_tasks.settings
             self.session_factory = session_factory_arg
 
         async def run_statement_extraction(
@@ -158,7 +160,6 @@ async def test_process_document_statements_task_delegates_config_and_continues_f
             *,
             document_id: UUID,
             config,
-            extraction_payloads=None,
             force_refresh=False,
             correlation=None,
         ):
@@ -178,14 +179,17 @@ async def test_process_document_statements_task_delegates_config_and_continues_f
             return {"resolved_statements": {"statements": [], "summary": {}}}
 
     monkeypatch.setattr(
-        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
-    )
-    monkeypatch.setattr(
         "app.document_pipeline.tasks.StatementExtractionService", _FakeService
     )
 
     class _FakeFlow:
-        def __init__(self, session_factory_arg) -> None:
+        def __init__(
+            self,
+            session_factory_arg,
+            statement_publisher,
+            prepared_rag_dispatcher,
+        ) -> None:
+            del statement_publisher, prepared_rag_dispatcher
             captured["flow_session_factory"] = session_factory_arg
 
         async def continue_after(
@@ -215,6 +219,8 @@ async def test_process_document_statements_task_delegates_config_and_continues_f
     outcome = await process_document_statements(
         str(document_id),
         app_factory.database_extraction_config_reference(extraction_config_id),
+        settings=pipeline_tasks.settings,
+        session_factory=session_factory,
     )
 
     assert captured["document_id"] == document_id
@@ -247,23 +253,20 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
     captured: dict[str, object] = {}
 
     class _FailingService:
-        def __init__(self, session_factory_arg) -> None:
-            pass
+        def __init__(self, session_factory_arg, *, settings) -> None:
+            del session_factory_arg
+            assert settings is pipeline_tasks.settings
 
         async def run_statement_extraction(
             self,
             *,
             document_id: UUID,
             config,
-            extraction_payloads=None,
             force_refresh=False,
             correlation=None,
         ):
             raise RuntimeError("statement extraction failed")
 
-    monkeypatch.setattr(
-        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
-    )
     monkeypatch.setattr(
         "app.document_pipeline.tasks.StatementExtractionService", _FailingService
     )
@@ -289,6 +292,8 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
         await process_document_statements(
             str(document_id),
             app_factory.database_extraction_config_reference(extraction_config_id),
+            settings=pipeline_tasks.settings,
+            session_factory=session_factory,
         )
 
     assert "flow_called" not in captured
@@ -306,7 +311,8 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
     document_id = await app_factory.create_ocr_ready_document()
 
     class _FailingService:
-        def __init__(self, session_factory_arg) -> None:
+        def __init__(self, session_factory_arg, *, settings) -> None:
+            assert settings is pipeline_tasks.settings
             self.session_factory = session_factory_arg
 
         async def run_statement_extraction(
@@ -314,21 +320,17 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
             *,
             document_id: UUID,
             config,
-            extraction_payloads=None,
             force_refresh=False,
             correlation=None,
         ):
             async with self.session_factory() as session:
-                await DocumentPipelineStateService(session).update_statement_progress(
+                await DocumentPipelineStateService(session).update_processing_progress(
                     document_id=document_id,
                     progress=statement_extraction_progress(completed=5, total=15),
                 )
                 await session.commit()
             raise RuntimeError("statement extraction failed")
 
-    monkeypatch.setattr(
-        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
-    )
     monkeypatch.setattr(
         "app.document_pipeline.tasks.StatementExtractionService", _FailingService
     )
@@ -345,6 +347,8 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
         await process_document_statements(
             str(document_id),
             app_factory.database_extraction_config_reference(extraction_config_id),
+            settings=pipeline_tasks.settings,
+            session_factory=session_factory,
         )
 
     async with session_factory() as session:
@@ -366,12 +370,13 @@ async def test_process_document_statements_task_marks_failed_on_config_resolutio
     monkeypatch,
 ) -> None:
     document_id = await app_factory.create_ocr_ready_document()
-    monkeypatch.setattr(
-        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
-    )
-
     with pytest.raises(ValueError, match="requires an extraction config reference"):
-        await process_document_statements(str(document_id), None)
+        await process_document_statements(
+            str(document_id),
+            None,
+            settings=pipeline_tasks.settings,
+            session_factory=session_factory,
+        )
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -401,7 +406,8 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
         await session.commit()
 
     class _FakeService:
-        def __init__(self, session_factory_arg) -> None:
+        def __init__(self, session_factory_arg, *, settings) -> None:
+            assert settings is pipeline_tasks.settings
             self.session_factory = session_factory_arg
 
         async def run_statement_extraction(
@@ -409,7 +415,6 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
             *,
             document_id: UUID,
             config,
-            extraction_payloads=None,
             force_refresh=False,
             correlation=None,
         ):
@@ -434,30 +439,24 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
 
     captured: dict[str, object] = {}
 
-    async def fail_enqueue_pipeline_phase(
-        phase,
-        *,
+    async def fail_rag_handoff(
+        _dispatcher,
         document_id,
-        extraction_config_reference,
+        *,
         parent_request_id,
-        session_factory: object,
     ) -> None:
-        captured["flow_phase"] = phase
+        captured["flow_phase"] = PipelinePhase.RAG
         captured["flow_document_id"] = document_id
-        captured["flow_extraction_config_reference"] = extraction_config_reference
         captured["flow_parent_request_id"] = parent_request_id
-        captured["flow_session_factory"] = session_factory
         raise ConnectionError("Redis is unavailable.")
 
-    monkeypatch.setattr(
-        "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
-    )
     monkeypatch.setattr(
         "app.document_pipeline.tasks.StatementExtractionService", _FakeService
     )
     monkeypatch.setattr(
-        "app.document_pipeline.dispatch.async_enqueue_pipeline_phase",
-        fail_enqueue_pipeline_phase,
+        DurableAdmittedRAGPhaseDispatcher,
+        "admit_prepared_handoff_and_dispatch",
+        fail_rag_handoff,
     )
 
     extraction_config_id = await app_factory.request_extraction_config_record(
@@ -472,6 +471,8 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
         await process_document_statements(
             str(document_id),
             app_factory.database_extraction_config_reference(extraction_config_id),
+            settings=pipeline_tasks.settings,
+            session_factory=session_factory,
         )
     except ConnectionError as exc:
         assert str(exc) == "Redis is unavailable."
@@ -480,7 +481,6 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
 
     assert captured["flow_phase"] == PipelinePhase.RAG
     assert captured["flow_document_id"] == document_id
-    assert captured["flow_extraction_config_reference"] is None
     assert captured["flow_parent_request_id"] is None
 
     async with session_factory() as session:

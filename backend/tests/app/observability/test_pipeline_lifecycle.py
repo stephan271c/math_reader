@@ -8,7 +8,6 @@ import pytest
 from kombu.exceptions import OperationalError as KombuOperationalError
 from sqlalchemy import select
 
-import app.document_pipeline.dispatch as pipeline_dispatch
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 import app.document_pipeline.tasks as pipeline_tasks
 from app.observability.contracts import CorrelationSnapshot
@@ -18,10 +17,18 @@ from app.observability.pipeline import (
     EnqueuedPipelineTask,
     PARENT_REQUEST_ID_HEADER,
     PipelineTaskOutcome,
+    RAG_RUN_TOKEN_HEADER,
     run_pipeline_task_lifecycle,
 )
 from tests.app.apply_async_capture import ApplyAsyncCapture
 from tests.app.observability.pipeline_helpers import _request
+
+
+def _publisher(session_factory):
+    return pipeline_tasks.build_celery_document_pipeline_publisher(
+        session_factory,
+        pipeline_tasks.settings,
+    )
 
 
 @pytest.mark.parametrize(
@@ -141,6 +148,7 @@ async def test_lifecycle_rejects_malformed_parent_header_before_operation(
                 headers={PARENT_REQUEST_ID_HEADER: parent_request_id},
             ),
             operation=operation,
+            settings=pipeline_tasks.settings,
         )
 
     assert operation_called is False
@@ -158,6 +166,7 @@ async def _events_for_document(session_factory, document_id: UUID):
 
 
 async def test_enqueue_records_after_success_with_parent_request_header(
+    session_factory,
     monkeypatch,
 ) -> None:
     document_id = uuid4()
@@ -188,7 +197,7 @@ async def test_enqueue_records_after_success_with_parent_request_header(
     )
 
     extraction_config_reference = {"kind": "database", "config_id": str(uuid4())}
-    result = await pipeline_dispatch.async_enqueue_document_ocr(
+    result = await _publisher(session_factory).dispatch_ocr(
         document_id,
         extraction_config_reference,
         parent_request_id="req_current",
@@ -198,13 +207,16 @@ async def test_enqueue_records_after_success_with_parent_request_header(
     assert apply_async.headers == {PARENT_REQUEST_ID_HEADER: "req_current"}
     assert isinstance(result, EnqueuedPipelineTask)
     assert result.document_id == document_id
-    assert result.celery_task_id == "celery-result-id"
+    assert result.celery_task_id == apply_async.task_id
     assert result.parent_request_id == "req_current"
     assert result.pipeline_phase == "ocr"
     assert captured["enqueued_task"] is result
 
 
-async def test_enqueue_failure_does_not_record_enqueued_event(monkeypatch) -> None:
+async def test_enqueue_failure_does_not_record_enqueued_event(
+    session_factory,
+    monkeypatch,
+) -> None:
     calls: list[str] = []
     apply_async = ApplyAsyncCapture(error=KombuOperationalError("redis unavailable"))
 
@@ -222,7 +234,7 @@ async def test_enqueue_failure_does_not_record_enqueued_event(monkeypatch) -> No
         DocumentPipelineDispatchError,
         match="Document OCR task could not be dispatched.",
     ) as exc_info:
-        await pipeline_dispatch.async_enqueue_document_ocr(
+        await _publisher(session_factory).dispatch_ocr(
             uuid4(),
             None,
             parent_request_id=None,
@@ -250,6 +262,7 @@ async def test_enqueue_failure_does_not_record_enqueued_event(monkeypatch) -> No
     ],
 )
 async def test_malformed_document_id_fails_before_enqueue_dispatch(
+    session_factory,
     monkeypatch,
     phase,
     task_path,
@@ -267,14 +280,24 @@ async def test_malformed_document_id_fails_before_enqueue_dispatch(
 
     with pytest.raises(ValueError, match="Invalid document_id UUID"):
         if phase == "ocr":
-            await pipeline_dispatch.async_enqueue_document_ocr("not-a-uuid")
+            await _publisher(session_factory).dispatch_ocr(
+                "not-a-uuid",
+                None,
+                parent_request_id=None,
+            )
         elif phase == "statement_extraction":
-            await pipeline_dispatch.async_enqueue_document_statements(
+            await _publisher(session_factory).dispatch_statements(
                 "not-a-uuid",
                 {"kind": "database", "config_id": str(uuid4())},
+                force_refresh=False,
+                parent_request_id=None,
             )
         else:
-            await pipeline_dispatch.async_enqueue_document_rag("not-a-uuid")
+            await _publisher(session_factory).dispatch_rag(
+                "not-a-uuid",
+                run_token=uuid4(),
+                parent_request_id=None,
+            )
 
     assert apply_async.calls + calls == []
 
@@ -341,7 +364,9 @@ async def test_async_enqueue_event_records_inside_running_loop(
             document_id=document_id,
             celery_task_id="celery-result-id",
             parent_request_id="req_original",
-        )
+        ),
+        settings=pipeline_tasks.settings,
+        session_factory=session_factory,
     )
 
     events = await _events_for_document(session_factory, document_id)
@@ -355,8 +380,12 @@ async def test_async_enqueue_event_records_inside_running_loop(
     assert event.payload_json["parent_request_id"] == "req_original"
 
 
-async def test_async_enqueue_helper_uses_async_recording_path(monkeypatch) -> None:
+async def test_rag_publication_returns_before_enqueue_observation(
+    session_factory,
+    monkeypatch,
+) -> None:
     document_id = uuid4()
+    run_token = uuid4()
     apply_async = ApplyAsyncCapture()
     captured: dict[str, object] = {}
 
@@ -382,23 +411,28 @@ async def test_async_enqueue_helper_uses_async_recording_path(monkeypatch) -> No
         fake_async_recording,
     )
 
-    result = await pipeline_dispatch.async_enqueue_document_rag(
+    result = await _publisher(session_factory).dispatch_rag(
         document_id,
+        run_token=run_token,
         parent_request_id="req_current",
     )
 
     assert apply_async.args == [str(document_id)]
     assert apply_async.queue == "math_reader.ocr"
-    assert apply_async.headers == {PARENT_REQUEST_ID_HEADER: "req_current"}
+    assert apply_async.headers == {
+        PARENT_REQUEST_ID_HEADER: "req_current",
+        RAG_RUN_TOKEN_HEADER: str(run_token),
+    }
     assert isinstance(result, EnqueuedPipelineTask)
     assert result.document_id == document_id
-    assert result.celery_task_id == "celery-result-id"
+    assert result.celery_task_id == apply_async.task_id
     assert result.parent_request_id == "req_current"
     assert result.pipeline_phase == "rag"
-    assert captured["enqueued_task"] is result
+    assert captured == {}
 
 
 async def test_async_ocr_enqueue_helper_uses_async_recording_path(
+    session_factory,
     monkeypatch,
 ) -> None:
     document_id = uuid4()
@@ -432,7 +466,7 @@ async def test_async_ocr_enqueue_helper_uses_async_recording_path(
         fake_async_recording,
     )
 
-    result = await pipeline_dispatch.async_enqueue_document_ocr(
+    result = await _publisher(session_factory).dispatch_ocr(
         document_id,
         extraction_config_reference,
         parent_request_id="req_current",
@@ -444,13 +478,14 @@ async def test_async_ocr_enqueue_helper_uses_async_recording_path(
     assert apply_async.headers == {PARENT_REQUEST_ID_HEADER: "req_current"}
     assert isinstance(result, EnqueuedPipelineTask)
     assert result.document_id == document_id
-    assert result.celery_task_id == "celery-result-id"
+    assert result.celery_task_id == apply_async.task_id
     assert result.parent_request_id == "req_current"
     assert result.pipeline_phase == "ocr"
     assert captured["enqueued_task"] is result
 
 
 async def test_async_statement_enqueue_helper_preserves_force_refresh(
+    session_factory,
     monkeypatch,
 ) -> None:
     document_id = uuid4()
@@ -484,7 +519,7 @@ async def test_async_statement_enqueue_helper_preserves_force_refresh(
         fake_async_recording,
     )
 
-    result = await pipeline_dispatch.async_enqueue_document_statements(
+    result = await _publisher(session_factory).dispatch_statements(
         document_id,
         extraction_config_reference,
         force_refresh=True,
@@ -497,7 +532,7 @@ async def test_async_statement_enqueue_helper_preserves_force_refresh(
     assert apply_async.headers == {PARENT_REQUEST_ID_HEADER: "req_current"}
     assert isinstance(result, EnqueuedPipelineTask)
     assert result.document_id == document_id
-    assert result.celery_task_id == "celery-result-id"
+    assert result.celery_task_id == apply_async.task_id
     assert result.parent_request_id == "req_current"
     assert result.pipeline_phase == "statement_extraction"
     assert captured["enqueued_task"] is result
@@ -521,6 +556,7 @@ async def test_lifecycle_records_started_and_completed_events(session_factory) -
         pipeline_phase="ocr",
         celery_request=request,
         operation=operation,
+        settings=pipeline_tasks.settings,
     )
 
     assert outcome == PipelineTaskOutcome.COMPLETED
@@ -584,6 +620,7 @@ async def test_lifecycle_requires_celery_request_id_before_operation(
             pipeline_phase="ocr",
             celery_request=celery_request,
             operation=operation,
+            settings=pipeline_tasks.settings,
         )
 
     assert operation_called is False
@@ -606,6 +643,7 @@ async def test_lifecycle_records_started_and_skipped_events(session_factory) -> 
         pipeline_phase="rag",
         celery_request=request,
         operation=operation,
+        settings=pipeline_tasks.settings,
     )
 
     assert outcome == PipelineTaskOutcome.SKIPPED
@@ -641,6 +679,7 @@ async def test_lifecycle_invalid_outcome_records_failed_and_propagates(
             pipeline_phase="ocr",
             celery_request=request,
             operation=operation,
+            settings=pipeline_tasks.settings,
         )
 
     events = await _events_for_document(session_factory, document_id)
@@ -662,7 +701,7 @@ async def test_lifecycle_completed_duration_contract_failure_propagates(
     async def operation(_correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
         return PipelineTaskOutcome.COMPLETED
 
-    def reject_duration(_started_at: float) -> int:
+    def reject_duration(_started_at: float, _finished_at: float) -> int:
         raise ValueError("Impossible negative duration_ms from perf_counter().")
 
     monkeypatch.setattr(
@@ -670,7 +709,7 @@ async def test_lifecycle_completed_duration_contract_failure_propagates(
         "record_pipeline_lifecycle_event",
         capture_lifecycle_event,
     )
-    monkeypatch.setattr(pipeline, "duration_ms_since", reject_duration)
+    monkeypatch.setattr(pipeline, "duration_ms", reject_duration)
 
     with pytest.raises(ValueError, match="Impossible negative duration_ms"):
         await run_pipeline_task_lifecycle(
@@ -682,6 +721,7 @@ async def test_lifecycle_completed_duration_contract_failure_propagates(
                 parent_request_id="req_parent",
             ),
             operation=operation,
+            settings=pipeline_tasks.settings,
         )
 
     assert recorded_statuses == ["started"]
@@ -733,6 +773,7 @@ async def test_lifecycle_records_skipped_for_missing_documents(
         pipeline_phase=pipeline_phase,
         celery_request=request,
         operation=lambda correlation: operation(document_id, correlation),
+        settings=pipeline_tasks.settings,
     )
 
     assert outcome == PipelineTaskOutcome.SKIPPED
@@ -762,6 +803,7 @@ async def test_lifecycle_records_failure_and_propagates(session_factory) -> None
             pipeline_phase="rag",
             celery_request=request,
             operation=operation,
+            settings=pipeline_tasks.settings,
         )
 
     events = await _events_for_document(session_factory, document_id)

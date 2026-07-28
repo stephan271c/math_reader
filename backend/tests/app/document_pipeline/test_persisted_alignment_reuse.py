@@ -6,18 +6,29 @@ import pytest
 from sqlalchemy import select
 
 import doc_processing.layout.layout_regions as layout_regions_module
+from app.core.config import get_settings
 from app.documents.alignment.service import AlignmentIndexService
 from app.documents.models import DocumentAlignmentPage
 from app.ingestion.statements import StatementExtractionService
 from app.observability.models import ObservabilityEvent
 from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
+from app.rag.ownership import (
+    RAGExecutionFence,
+    RAGLeasePolicy,
+    RAGWorkRepository,
+)
 from app.statement_index.models import DocumentStatement
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
 from doc_processing.retrieval.contracts import RAGChunkingConfig
 from tests.alignment_fixtures import alignment_source_fixture
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
+from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
+from tests.app.statement_pipeline_fakes import (
+    deterministic_extraction_config,
+    install_statement_litellm_transport,
+)
 
 
 async def test_persisted_alignment_is_reused_by_statements_and_rag(
@@ -67,42 +78,56 @@ async def test_persisted_alignment_is_reused_by_statements_and_rag(
         "_build_layout_document_fragment_spans",
         fail_dynamic_builder,
     )
-    monkeypatch.setattr(
-        "app.rag.indexing.embed_texts",
-        lambda texts, *, model_name: [[0.1] * 1024 for _ in texts],
-    )
-
-    statement_count = await StatementExtractionService(
-        session_factory
-    ).run_statement_extraction(
-        document_id=document_id,
-        config=StatementPipelineConfig(),
-        extraction_payloads=[
+    transport_calls = install_statement_litellm_transport(
+        monkeypatch,
+        statements=[
             {
-                "source_file": "chunk_001.md",
-                "model": "test-model",
-                "usage": {},
-                "finish_reason": "stop",
-                "reasoning": [],
-                "raw_response_chars": len(statement) + len(proof),
-                "response": [
-                    {
-                        "type": "Theorem",
-                        "author_label": "1",
-                        "system_number": "1",
-                        "inferred": False,
-                        "statement": statement,
-                        "proof": proof,
-                        "references": [],
-                        "equations": [],
-                    }
-                ],
+                "type": "Theorem",
+                "author_label": "1",
+                "system_number": "1",
+                "inferred": False,
+                "statement": statement,
+                "proof": proof,
+                "references": [],
+                "equations": [],
             }
         ],
     )
-    rag_result = await RAGIndexingService(session_factory).run_rag_chunking(
+    statement_count = await StatementExtractionService(
+        session_factory,
+        settings=get_settings(),
+    ).run_statement_extraction(
         document_id=document_id,
+        config=StatementPipelineConfig(extraction=deterministic_extraction_config()),
+    )
+    async with session_factory() as session:
+        lease_policy = RAGLeasePolicy.from_settings(get_settings())
+        repository = RAGWorkRepository(session, lease_policy)
+        admission = await repository.admit(
+            document_id,
+            request_id=None,
+            allow_prepared_handoff=True,
+        )
+        assert admission is not None
+        assert await repository.claim(
+            document_id,
+            run_token=admission.run_token,
+            owner_task_id="alignment-test-owner",
+        )
+        await session.commit()
+    fence = RAGExecutionFence(
+        document_id=document_id,
+        run_token=admission.run_token,
+        owner_task_id="alignment-test-owner",
+    )
+    rag_result = await RAGIndexingService(
+        session_factory,
+        settings=get_settings(),
+        lease_policy=lease_policy,
+        embedding_runtime=StubEmbeddingRuntime(),
+    ).run_rag_chunking(
         config=RAGChunkingConfig(max_chars=500, min_chunk_chars=0),
+        fence=fence,
     )
 
     async with session_factory() as session:
@@ -127,6 +152,7 @@ async def test_persisted_alignment_is_reused_by_statements_and_rag(
         )
 
     assert statement_count == 1
+    assert len(transport_calls) == 1
     assert statement_row is not None
     assert statement_row.line_regions_json
     assert statement_row.proof_line_regions_json

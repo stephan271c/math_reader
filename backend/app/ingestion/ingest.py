@@ -7,8 +7,7 @@ from uuid import UUID
 from fastapi import UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import get_settings
-from app.db.session import get_session_factory
+from app.core.config import Settings
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.enums import DocumentStatus
 from app.documents.exceptions import (
@@ -27,13 +26,10 @@ from app.documents.repositories.artifacts import (
     require_ocr_source_artifact,
 )
 from app.documents.repositories.documents import DocumentsRepository
-from app.ingestion.extraction_config_dispatcher import (
-    ExtractionConfigHandoffDispatcher,
-)
-from app.ingestion.schemas import (
-    ResolvedExtractionPipelineConfig,
-)
+from app.observability.contracts import CorrelationSnapshot, ObservabilityEventRecord
+from app.observability.service import ObservabilityService
 from app.projects.repository import ProjectsRepository
+from app.rag.ownership import RAGLeasePolicy, RAGWorkAdmission, RAGWorkRepository
 
 
 logger = logging.getLogger(__name__)
@@ -51,24 +47,12 @@ class DocumentIngestService:
     def __init__(
         self,
         session: AsyncSession,
-        *,
-        session_factory: async_sessionmaker[AsyncSession] | None = None,
-        handoff_dispatcher: ExtractionConfigHandoffDispatcher | None = None,
     ) -> None:
         self.session = session
-        self.session_factory = session_factory or get_session_factory()
         self.documents = DocumentsRepository(session)
         self.artifacts = DocumentArtifactRepository(session)
         self.document_state = DocumentPipelineStateService(session)
         self.projects = ProjectsRepository(session)
-        self.settings = get_settings()
-        self.handoff_dispatcher = (
-            handoff_dispatcher
-            or ExtractionConfigHandoffDispatcher(
-                self.session_factory,
-                settings=self.settings,
-            )
-        )
 
     async def create_upload_record(
         self,
@@ -76,15 +60,18 @@ class DocumentIngestService:
         project_id: UUID,
         upload: UploadFile,
         title: str,
+        max_size_bytes: int,
+        ocr_auto_process_on_upload: bool,
     ) -> Document:
         validated_upload = await ValidatedSourcePdfUpload.from_upload(
             upload,
             title=title,
-            max_size_bytes=self.settings.pdf_upload_max_bytes,
+            max_size_bytes=max_size_bytes,
         )
         return await self.create_validated_document_record(
             project_id=project_id,
             source_pdf=validated_upload,
+            ocr_auto_process_on_upload=ocr_auto_process_on_upload,
         )
 
     async def create_validated_document_record(
@@ -92,6 +79,7 @@ class DocumentIngestService:
         *,
         project_id: UUID,
         source_pdf: ValidatedSourcePdf,
+        ocr_auto_process_on_upload: bool,
         document_id: UUID | None = None,
     ) -> Document:
         """Create the upload-equivalent core graph from validated PDF bytes."""
@@ -99,7 +87,7 @@ class DocumentIngestService:
         payload = source_pdf.payload
         initial_status = (
             DocumentStatus.ocr_pending
-            if self.settings.ocr_auto_process_on_upload
+            if ocr_auto_process_on_upload
             else DocumentStatus.uploaded
         )
         document = await self.documents.create_document(
@@ -118,19 +106,6 @@ class DocumentIngestService:
         )
         await self.projects.add_new_document(project_id, document_id)
         return document
-
-    async def enqueue_ocr_task(
-        self,
-        document_id: UUID,
-        *,
-        extraction_config: ResolvedExtractionPipelineConfig | None = None,
-        parent_request_id: str | None,
-    ) -> None:
-        await self.handoff_dispatcher.dispatch_ocr(
-            document_id,
-            extraction_config=extraction_config,
-            parent_request_id=parent_request_id,
-        )
 
     async def mark_ocr_pending_for_retry(
         self,
@@ -237,10 +212,28 @@ class DocumentIngestService:
             should_enqueue=True,
         )
 
-    async def mark_rag_pending_for_retry(self, document_id: UUID) -> Document:
-        document = await self.document_state.mark_rag_pending_if_retryable(document_id)
-        if document is not None:
-            return document
+    async def mark_rag_pending_for_retry(
+        self,
+        document_id: UUID,
+        *,
+        request_id: str | None = None,
+        allow_prepared_handoff: bool = False,
+        force_reindex: bool = False,
+        lease_policy: RAGLeasePolicy,
+    ) -> RAGWorkAdmission:
+        """Admit a manual start, retry, or resume of indexing."""
+
+        admission = await RAGWorkRepository(
+            self.session,
+            lease_policy,
+        ).admit(
+            document_id,
+            request_id=request_id,
+            allow_prepared_handoff=allow_prepared_handoff,
+            force_reindex=force_reindex,
+        )
+        if admission is not None:
+            return admission
 
         current = await self.documents.get(document_id)
         if current is None:
@@ -252,45 +245,15 @@ class DocumentIngestService:
             }
         )
 
-    async def enqueue_rag_task(
-        self,
-        document_id: UUID,
-        *,
-        parent_request_id: str | None,
-    ) -> None:
-        from app.document_pipeline.dispatch import async_enqueue_document_rag
-
-        await async_enqueue_document_rag(
-            document_id,
-            parent_request_id=parent_request_id,
-            session_factory=self.session_factory,
-        )
-
     async def record_rag_enqueue_failure(self, document_id: UUID) -> Document:
-        document = await self.document_state.update_status(
-            document_id,
-            DocumentStatus.indexing_failed,
-        )
+        document = await self.documents.get(document_id)
+        if document is None:
+            raise DocumentNotFoundError()
         logger.exception(
             "RAG indexing for document %s could not be queued.",
             document_id,
         )
         return document
-
-    async def enqueue_statement_extraction_task(
-        self,
-        document_id: UUID,
-        *,
-        extraction_config: ResolvedExtractionPipelineConfig,
-        force_refresh: bool = False,
-        parent_request_id: str | None,
-    ) -> None:
-        await self.handoff_dispatcher.dispatch_statements(
-            document_id,
-            extraction_config=extraction_config,
-            force_refresh=force_refresh,
-            parent_request_id=parent_request_id,
-        )
 
     async def record_statement_extraction_enqueue_failure(
         self, document_id: UUID
@@ -322,3 +285,36 @@ class DocumentIngestService:
 
         await self.projects.add_documents(project_id, document_ids)
         return documents
+
+
+async def record_rag_admission(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    *,
+    document_id: UUID,
+    request_id: str | None,
+    admission: RAGWorkAdmission,
+    celery_task_id: str | None,
+) -> None:
+    """Persist bounded, RAG-specific retry admission diagnostics."""
+
+    outcome = admission.outcome.value
+    await ObservabilityService(session_factory, settings).record_event_record(
+        ObservabilityEventRecord(
+            event_type=f"document_pipeline.rag.admission.{outcome}",
+            message=f"RAG retry admission {outcome}.",
+            logger_name=__name__,
+            status=outcome,
+            correlation=CorrelationSnapshot(
+                request_id=request_id,
+                document_id=document_id,
+                celery_task_id=celery_task_id,
+                pipeline_phase="rag",
+            ),
+            payload_json={
+                "admission_outcome": outcome,
+                "run_token": str(admission.run_token),
+                "celery_task_id": celery_task_id,
+            },
+        )
+    )

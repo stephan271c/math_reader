@@ -6,6 +6,7 @@ those payloads before exposing them as app-owned response models.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from math import isfinite
 from typing import Self
 from uuid import UUID
@@ -20,13 +21,15 @@ from pydantic import model_validator
 from pydantic_core import ErrorDetails
 
 from app.documents.exceptions import DocumentSelectionInvariantError
+from app.documents.enums import RAGIndexingState
 from app.documents.schemas import (
     DocumentChatAnchorRead,
     DocumentRead,
-    SelectionOffsetRange,
     SelectionPageRead,
     SelectionRectRead,
 )
+from app.rag.ownership import RAGAuthorityInvariantError
+from app.selection.contracts import SelectionOffsetRange
 from app.selection.sentence_indices import validate_optional_sentence_index_list
 
 
@@ -87,8 +90,26 @@ def serialize_document(
 
     if project_ids is None:
         project_ids = [link.project_id for link in document.project_links]
+    rag_state = document.rag_indexing_state
+    lease = document.rag_indexing_lease_expires_at
+    if rag_state in {RAGIndexingState.queued, RAGIndexingState.active}:
+        if document.rag_indexing_run_token is None:
+            raise RAGAuthorityInvariantError(
+                f"Document {document.id} canonical {rag_state} RAG state is missing "
+                "rag_indexing_run_token."
+            )
+        if lease is None:
+            raise RAGAuthorityInvariantError(
+                f"Document {document.id} canonical {rag_state} RAG state is missing "
+                "rag_indexing_lease_expires_at."
+            )
+        lease_utc = (
+            lease.replace(tzinfo=UTC) if lease.tzinfo is None else lease.astimezone(UTC)
+        )
+        if lease_utc <= datetime.now(UTC):
+            rag_state = RAGIndexingState.interrupted
     return DocumentRead.model_validate(document).model_copy(
-        update={"project_ids": project_ids}
+        update={"project_ids": project_ids, "rag_indexing_state": rag_state}
     )
 
 

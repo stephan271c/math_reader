@@ -11,7 +11,7 @@ from pydantic import StringConstraints
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_session
+from app.api.dependencies import get_extraction_handoff_dispatcher, get_session
 from app.api.extraction_config import (
     resolve_request_extraction_config,
     resolve_upload_extraction_config,
@@ -25,14 +25,16 @@ from app.arxiv.service import ArxivImportService
 from app.chat.agent.runtime import get_pdf_chat_checkpoint_history
 from app.chat.runs.mutation import get_chat_mutation_authority
 from app.chat.runs.retained import get_retained_chat_run_manager
-from app.core.config import get_settings
 from app.core.error_responses import error_response_metadata
 from app.core.request_id import get_request_id
+from app.document_pipeline.state import indexing_progress
+from app.documents.enums import DocumentStatus
 from app.documents.exceptions import DocumentNotFoundError
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.schemas import DocumentRead
 from app.documents.serialization.documents import serialize_document
 from app.ingestion.ingest import DocumentIngestService
+from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDispatcher
 from app.observability.app_state import require_observability_service
 from app.projects.exceptions import ProjectNameConflictError, ProjectNotFoundError
 from app.projects.repository import ProjectsRepository
@@ -42,6 +44,7 @@ from app.projects.schemas import (
     ProjectRead,
     ProjectUpdate,
 )
+from app.rag.repository import RAGCheckpointProgressReader
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -197,9 +200,28 @@ async def list_project_documents(
     repository = ProjectsRepository(session)
     await _require_project(repository, project_id)
     documents = await repository.list_documents(project_id)
+    checkpoint_progress = await RAGCheckpointProgressReader(
+        session
+    ).progress_by_document_ids([document.id for document in documents])
     result: list[DocumentRead] = []
     for document in documents:
-        result.append(serialize_document(document))
+        serialized = serialize_document(document)
+        if document.status in {
+            DocumentStatus.ocr_ready,
+            DocumentStatus.indexing_pending,
+            DocumentStatus.chunks_pending,
+            DocumentStatus.indexing_failed,
+        }:
+            progress = checkpoint_progress[document.id]
+            serialized = serialized.model_copy(
+                update={
+                    "processing_progress": indexing_progress(
+                        completed=progress.completed,
+                        total=progress.total,
+                    )
+                }
+            )
+        result.append(serialized)
     return result
 
 
@@ -225,6 +247,9 @@ async def upload_project_document(
     extraction_chunk_limit: int | None = Form(default=None),
     extraction_reasoning_effort: str | None = Form(default=None),
     session: AsyncSession = Depends(get_session),
+    handoff_dispatcher: ExtractionConfigHandoffDispatcher = Depends(
+        get_extraction_handoff_dispatcher
+    ),
 ) -> DocumentRead:
     """Persist a project-linked upload and auto-enqueue OCR when configured."""
     repository = ProjectsRepository(session)
@@ -237,21 +262,24 @@ async def upload_project_document(
         base_url=extraction_base_url,
         chunk_limit=extraction_chunk_limit,
         reasoning_effort=extraction_reasoning_effort,
-        settings=get_settings(),
+        settings=request.app.state.settings,
     )
     ingest = DocumentIngestService(session)
+    settings = request.app.state.settings
     document = await ingest.create_upload_record(
         project_id=project_id,
         upload=file,
         title=title,
+        max_size_bytes=settings.pdf_upload_max_bytes,
+        ocr_auto_process_on_upload=settings.ocr_auto_process_on_upload,
     )
     document_id = document.id
     # OCR workers use a separate session, so source bytes and the project link
     # must be committed before dispatch.
     await session.commit()
-    if ingest.settings.ocr_auto_process_on_upload:
+    if settings.ocr_auto_process_on_upload:
         try:
-            await ingest.enqueue_ocr_task(
+            await handoff_dispatcher.dispatch_ocr(
                 document_id,
                 extraction_config=extraction_config,
                 parent_request_id=get_request_id(request),
@@ -276,6 +304,9 @@ async def import_arxiv_project_document(
     payload: ArxivDocumentImportRequest,
     request: Request,
     session: AsyncSession = Depends(get_session),
+    handoff_dispatcher: ExtractionConfigHandoffDispatcher = Depends(
+        get_extraction_handoff_dispatcher
+    ),
 ) -> DocumentRead:
     """Resolve one exact arXiv version, persist it, and optionally enqueue OCR."""
 
@@ -296,7 +327,15 @@ async def import_arxiv_project_document(
             request_id=get_request_id(request),
         )
     )
-    service = ArxivImportService(session, request.app.state.arxiv_client)
+    ingest = DocumentIngestService(session)
+    settings = request.app.state.settings
+    service = ArxivImportService(
+        session,
+        request.app.state.arxiv_client,
+        ingest,
+        pdf_upload_max_bytes=settings.pdf_upload_max_bytes,
+        ocr_auto_process_on_upload=settings.ocr_auto_process_on_upload,
+    )
     document = await service.create_record(
         project_id=project_id,
         document_id=document_id,
@@ -308,15 +347,15 @@ async def import_arxiv_project_document(
         raise RuntimeError("arXiv import created an unexpected document identity")
     # As with uploads, workers need committed source bytes and provenance.
     await session.commit()
-    if service.ingest.settings.ocr_auto_process_on_upload:
+    if settings.ocr_auto_process_on_upload:
         try:
-            await service.ingest.enqueue_ocr_task(
+            await handoff_dispatcher.dispatch_ocr(
                 document_id,
                 extraction_config=extraction_config,
                 parent_request_id=get_request_id(request),
             )
         except Exception:
-            document = await service.ingest.record_ocr_enqueue_failure(document_id)
+            document = await ingest.record_ocr_enqueue_failure(document_id)
             await session.commit()
     return serialize_document(document, project_ids=[project_id])
 
