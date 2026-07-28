@@ -7,14 +7,23 @@ import {
 import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
+  prependProjectThreadToInfiniteData,
+  projectThreadInfiniteData,
   projectThreadPageHasContinuation,
   projectThreadPageVisibleCount,
   type ProjectThreadInfiniteData,
   type ProjectThreadPaginationConfig,
   type ProjectThreadPaginationProfile,
 } from "@/lib/chat/threads/pagination";
+import {
+  SELECTED_PROJECT_THREAD_HISTORY_PAGINATION,
+} from "@/lib/chat/threads/history-cache";
 import { queryKeys } from "@/lib/query-keys";
 import { projectThreadsInfiniteQueryOptions } from "@/lib/workspace/query-options";
+import {
+  PROJECT_FOLDER_THREAD_PREVIEW_PAGINATION,
+  PROJECT_FOLDER_THREAD_PREVIEW_PROFILE_KEY,
+} from "@/sections/navigation/thread-pagination-profile";
 
 export type ProjectThreadScope = {
   apiUrl: string;
@@ -227,18 +236,16 @@ function upsertThreadInList(
   return [thread, ...threads.filter((item) => item.id !== thread.id)];
 }
 
-function upsertThreadInInfiniteData(
-  data: ProjectThreadInfiniteData,
-  thread: ChatThreadSummary,
-): ProjectThreadInfiniteData {
-  const pages = data.pages.map((page) =>
-    page.filter((item) => item.id !== thread.id),
-  );
-  const [firstPage = []] = pages;
-  return {
-    ...data,
-    pages: [upsertThreadInList(firstPage, thread), ...pages.slice(1)],
-  };
+function paginationForProfileKey(
+  profileKey: unknown,
+): ProjectThreadPaginationConfig | null {
+  if (profileKey === "selectedHistory") {
+    return SELECTED_PROJECT_THREAD_HISTORY_PAGINATION;
+  }
+  if (profileKey === PROJECT_FOLDER_THREAD_PREVIEW_PROFILE_KEY) {
+    return PROJECT_FOLDER_THREAD_PREVIEW_PAGINATION;
+  }
+  return null;
 }
 
 export function projectThreadsFromCachedQueryData(
@@ -346,6 +353,20 @@ export function upsertProjectThread(
   for (const [queryKey, cachedData] of queryClient.getQueriesData<unknown>({
     queryKey: rootKey,
   })) {
+    if (cachedData === undefined) {
+      if (isProjectThreadsListQuery(queryKey, rootKey)) {
+        queryClient.setQueryData<ChatThreadSummary[]>(queryKey, [summary]);
+        continue;
+      }
+      const pagination = paginationForProfileKey(queryKey.at(-1));
+      if (pagination) {
+        queryClient.setQueryData<ProjectThreadInfiniteData>(
+          queryKey,
+          projectThreadInfiniteData(pagination, [summary]),
+        );
+      }
+      continue;
+    }
     if (Array.isArray(cachedData)) {
       if (!isProjectThreadsListQuery(queryKey, rootKey)) {
         continue;
@@ -359,11 +380,28 @@ export function upsertProjectThread(
     if (!isProjectThreadInfiniteData(cachedData)) {
       continue;
     }
+    const pagination = paginationForProfileKey(queryKey.at(-1));
+    if (!pagination) continue;
     queryClient.setQueryData<ProjectThreadInfiniteData>(
       queryKey,
-      upsertThreadInInfiniteData(cachedData, summary),
+      prependProjectThreadToInfiniteData(pagination, cachedData, summary),
     );
   }
+}
+
+export async function publishProjectThread(
+  queryClient: QueryClient,
+  scope: ProjectThreadScope,
+  thread: ChatThread,
+): Promise<void> {
+  if (!hasProjectThreadScope(scope)) {
+    return;
+  }
+
+  await queryClient.cancelQueries({
+    queryKey: queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId),
+  });
+  upsertProjectThread(queryClient, scope, thread);
 }
 
 export function invalidateProjectThreads(

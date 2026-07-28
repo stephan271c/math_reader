@@ -27,6 +27,7 @@ import {
 import { HumanMessage } from "@/sections/chat/thread/messages/human";
 import { TooltipIconButton } from "@/sections/chat/thread/tooltip-icon-button";
 import type { MathReaderRunContext } from "@/sections/chat/runtime/chat-runtime-provider";
+import { useMathReaderChatThreadPresentation } from "@/sections/chat/runtime/chat-runtime-provider";
 import { regenerationRunConfig } from "@/sections/chat/runtime/stream-request";
 import {
   appendRuntimeUserEdit,
@@ -45,6 +46,11 @@ type MessageListContextValue = Readonly<{
 }>;
 
 const MessageListContext = createContext<MessageListContextValue | null>(null);
+
+type ThreadRunPresentation = Readonly<{
+  isRunning: boolean;
+  reconnecting: boolean;
+}>;
 
 interface MessageListProps extends MessageListContextValue {
   chatStarted: boolean;
@@ -70,42 +76,74 @@ export function MessageList(props: MessageListProps) {
   return (
     <MessageListContext.Provider value={value}>
       <ThreadPrimitive.Root className="relative min-w-0 flex-1 overflow-hidden">
-        <ThreadPrimitive.Viewport
-          autoScroll
-          className="absolute inset-0 min-w-0 overflow-x-hidden overflow-y-auto px-4 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-300 [&::-webkit-scrollbar]:w-1.5"
-        >
-          <div
-            className={`mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4 pt-6 pb-20 ${!props.chatStarted ? "pt-24" : ""}`}
-          >
-            <ThreadPrimitive.Messages>
-              {({ message }) => {
-                if (message.role === "user") {
-                  return message.composer.isEditing ? (
-                    <RuntimeUserEditComposer />
-                  ) : (
-                    <RuntimeHumanMessage />
-                  );
-                }
-                if (message.role === "assistant") {
-                  return <RuntimeAssistantMessage />;
-                }
-                return null;
-              }}
-            </ThreadPrimitive.Messages>
-            <RuntimeStatus />
-          </div>
-          {props.footer}
-        </ThreadPrimitive.Viewport>
+        <RuntimeMessageList
+          chatStarted={props.chatStarted}
+          footer={props.footer}
+        />
       </ThreadPrimitive.Root>
     </MessageListContext.Provider>
   );
 }
 
-function RuntimeHumanMessage() {
+function RuntimeMessageList({
+  chatStarted,
+  footer,
+}: Pick<MessageListProps, "chatStarted" | "footer">) {
+  const runPresentation = useThreadRunPresentation();
+  return (
+    <ThreadPrimitive.Viewport
+      autoScroll
+      className="absolute inset-0 min-w-0 overflow-x-hidden overflow-y-auto px-4 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-300 [&::-webkit-scrollbar]:w-1.5"
+    >
+      <div
+        className={`mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4 pt-6 pb-20 ${!chatStarted ? "pt-24" : ""}`}
+      >
+        <ThreadPrimitive.Messages>
+          {({ message }) => {
+            if (message.role === "user") {
+              return message.composer.isEditing ? (
+                <RuntimeUserEditComposer
+                  isRunning={runPresentation.isRunning}
+                />
+              ) : (
+                <RuntimeHumanMessage isRunning={runPresentation.isRunning} />
+              );
+            }
+            if (message.role === "assistant") {
+              return (
+                <RuntimeAssistantMessage
+                  isRunning={runPresentation.isRunning}
+                />
+              );
+            }
+            return null;
+          }}
+        </ThreadPrimitive.Messages>
+        <RuntimeStatus presentation={runPresentation} />
+      </div>
+      {footer}
+    </ThreadPrimitive.Viewport>
+  );
+}
+
+function useThreadRunPresentation(): ThreadRunPresentation {
+  const parserIsRunning = useAuiState((state) => state.thread.isRunning);
+  const localThreadId = useAuiState((state) => state.threadListItem.id);
+  const presentation = useMathReaderChatThreadPresentation(localThreadId);
+  return useMemo<ThreadRunPresentation>(
+    () => ({
+      isRunning: parserIsRunning || presentation.activity === "running",
+      reconnecting:
+        parserIsRunning && presentation.streamConnection === "reconnecting",
+    }),
+    [parserIsRunning, presentation.activity, presentation.streamConnection],
+  );
+}
+
+function RuntimeHumanMessage({ isRunning }: { isRunning: boolean }) {
   const context = useMessageListContext();
   const aui = useAui();
   const message = usePdfChatMessage();
-  const isRunning = useAuiState((state) => state.thread.isRunning);
   const isLast = useAuiState((state) => state.message.isLast);
   if (!message || message.role !== "user") return null;
   return (
@@ -130,11 +168,10 @@ function RuntimeHumanMessage() {
   );
 }
 
-function RuntimeAssistantMessage() {
+function RuntimeAssistantMessage({ isRunning }: { isRunning: boolean }) {
   const context = useMessageListContext();
   const aui = useAui();
   const message = usePdfChatMessage();
-  const isRunning = useAuiState((state) => state.thread.isRunning);
   const isLast = useAuiState((state) => state.message.isLast);
   const statementDocumentId =
     message?.role === "assistant"
@@ -146,7 +183,7 @@ function RuntimeAssistantMessage() {
       documentId: statementDocumentId,
     });
   if (!message || message.role !== "assistant") {
-    return <RuntimeAssistantMessageErrorFallback />;
+    return <RuntimeAssistantMessageErrorFallback isRunning={isRunning} />;
   }
   return (
     <AssistantMessage
@@ -170,7 +207,11 @@ function RuntimeAssistantMessage() {
   );
 }
 
-function RuntimeAssistantMessageErrorFallback() {
+function RuntimeAssistantMessageErrorFallback({
+  isRunning,
+}: {
+  isRunning: boolean;
+}) {
   const aui = useAui();
   const retryTargetId = useAuiState((state) =>
     canonicalAssistantRetryTarget(
@@ -178,6 +219,9 @@ function RuntimeAssistantMessageErrorFallback() {
       state.thread.messages,
     ),
   );
+  if (isRunning) {
+    return null;
+  }
   return (
     <AssistantMessageErrorFallback
       onRetry={
@@ -208,15 +252,14 @@ export function runThreadActionIfIdle(
   action();
 }
 
-function RuntimeUserEditComposer() {
+function RuntimeUserEditComposer({ isRunning }: { isRunning: boolean }) {
   const context = useMessageListContext();
   const aui = useAui();
-  const isRunning = useAuiState((state) => state.thread.isRunning);
   const prepareEditRunContext = (
     event: Pick<SubmitEvent<HTMLFormElement>, "preventDefault">,
   ) => {
     event.preventDefault();
-    if (aui.thread().getState().isRunning) {
+    if (isRunning) {
       return;
     }
     const composer = aui.composer();
@@ -289,11 +332,15 @@ function RuntimeUserEditComposer() {
   );
 }
 
-function RuntimeStatus() {
-  const isRunning = useAuiState((state) => state.thread.isRunning);
-  const messages = useAuiState((state) => state.thread.messages);
-  const last = messages.at(-1);
-  if (!isRunning || last?.role === "assistant") return null;
+function RuntimeStatus({
+  presentation,
+}: {
+  presentation: ThreadRunPresentation;
+}) {
+  if (!presentation.isRunning) return null;
+  if (presentation.reconnecting) {
+    return <AssistantMessageLoading label="Reconnecting to the assistant" />;
+  }
   return <AssistantMessageLoading />;
 }
 

@@ -1,8 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query";
-
-import { listChatThreadMessageTailForApi } from "@/lib/api/chat";
-import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
-import type { ChatThreadSummary, PdfChatMessage } from "@/lib/chat/types";
+import type { ChatThreadSummary } from "@/lib/chat/types";
 import {
   projectThreadInfiniteData,
   type ProjectThreadInfiniteData,
@@ -46,66 +42,4 @@ export function selectedProjectThreadHistoryInfiniteData(
     SELECTED_PROJECT_THREAD_HISTORY_PAGINATION,
     threads,
   );
-}
-
-export type CleanChatHistorySettlement = Readonly<{
-  completedAssistantMessageId: string;
-  fromMessageId: string;
-  requireExistingMessage: boolean;
-}>;
-
-type ChatMessageTailFetcher = (
-  apiUrl: string,
-  threadId: CanonicalThreadId,
-  fromMessageId: string,
-) => Promise<PdfChatMessage[]>;
-
-type CleanChatHistoryReconciliationOptions = Readonly<{
-  fetchTail?: ChatMessageTailFetcher;
-  isCurrent?: () => boolean;
-}>;
-
-export async function reconcileCleanChatHistory(
-  queryClient: QueryClient,
-  apiUrl: string,
-  threadId: CanonicalThreadId,
-  settlement: CleanChatHistorySettlement,
-  options: CleanChatHistoryReconciliationOptions = {},
-): Promise<PdfChatMessage[]> {
-  const key = queryKeys.threadMessages(apiUrl, threadId);
-  const expected = queryClient.getQueryData<PdfChatMessage[]>(key);
-  const fetchTail = options.fetchTail ?? listChatThreadMessageTailForApi;
-  const tail = await fetchTail(apiUrl, threadId, settlement.fromMessageId);
-  if (
-    tail.at(0)?.id !== settlement.fromMessageId ||
-    !tail.some(
-      (message) =>
-        message.role === "assistant" &&
-        message.id === settlement.completedAssistantMessageId,
-    ) ||
-    new Set(tail.map((message) => message.id)).size !== tail.length
-  ) {
-    throw new Error("Canonical chat tail did not match the completed stream.");
-  }
-
-  if (
-    options.isCurrent?.() === false ||
-    queryClient.getQueryData<PdfChatMessage[]>(key) !== expected
-  ) {
-    throw new Error("Canonical chat tail settlement is no longer current.");
-  }
-
-  const current = expected ?? [];
-  const startIndex = current.findIndex(
-    (message) => message.id === settlement.fromMessageId,
-  );
-  if (startIndex < 0 && settlement.requireExistingMessage) {
-    throw new Error("Canonical chat tail start is missing from the cache.");
-  }
-  const reconciled = [
-    ...current.slice(0, startIndex < 0 ? current.length : startIndex),
-    ...tail,
-  ];
-  queryClient.setQueryData(key, reconciled);
-  return reconciled;
 }

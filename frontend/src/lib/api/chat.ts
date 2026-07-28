@@ -3,7 +3,6 @@ import {
   deleteProjectChatThread,
   forkChatThreadAtMessage,
   getChatThread,
-  listChatThreadMessages,
   listProjectChatThreads,
   updateChatThread,
 } from "@/lib/api-client/sdk.gen";
@@ -40,7 +39,13 @@ import {
 
 export type ChatThreadWorkspaceStateForApi = ChatThreadWorkspaceStateRead;
 
+export type CanonicalChatHistory = Readonly<{
+  canonicalRevision: number;
+  messages: PdfChatMessage[];
+}>;
+
 const CHAT_THREAD_TITLE_MAX_LENGTH = 255;
+const CANONICAL_REVISION_HEADER = "x-chat-canonical-revision";
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -84,6 +89,8 @@ function toMessage(message: ChatMessageRead): PdfChatMessage {
     };
   }
   const assistantCitationContext = citationContext(message);
+  const persistedParts = persistedUiParts(message);
+  const hasPersistedText = persistedParts.some((part) => part.type === "text");
   return {
     id: message.id,
     role: "assistant",
@@ -94,8 +101,8 @@ function toMessage(message: ChatMessageRead): PdfChatMessage {
         : {}),
     },
     parts: [
-      ...persistedUiParts(message),
-      ...(message.content
+      ...persistedParts,
+      ...(message.content && !hasPersistedText
         ? ([{ type: "text", text: message.content, state: "done" }] as const)
         : []),
     ],
@@ -275,37 +282,38 @@ export async function listChatThreadMessagesForApi(
   apiUrl: string,
   threadId: CanonicalThreadId,
   requestOptions: Pick<RequestInit, "cache" | "signal"> = {},
-): Promise<PdfChatMessage[]> {
+): Promise<CanonicalChatHistory> {
   try {
-    const messages = await listChatThreadMessages({
-      baseUrl: apiUrl,
-      path: { thread_id: threadId },
-      throwOnError: true,
-      ...requestOptions,
-    });
-    return messages.map(toMessage);
+    const response = await globalThis.fetch(
+      `${apiUrl}/api/v1/chat/threads/${threadId}/messages`,
+      {
+        ...requestOptions,
+        headers: { Accept: "application/json" },
+      },
+    );
+    if (!response.ok) {
+      throw new ApiError("Failed to load messages", {
+        status: response.status,
+      });
+    }
+    const revisionValue = response.headers.get(CANONICAL_REVISION_HEADER);
+    const canonicalRevision = Number(revisionValue);
+    if (
+      revisionValue === null ||
+      !Number.isSafeInteger(canonicalRevision) ||
+      canonicalRevision < 0
+    ) {
+      throw new ApiError(
+        "Failed to load messages: missing canonical revision.",
+      );
+    }
+    const messages = (await response.json()) as ChatMessageRead[];
+    return {
+      canonicalRevision,
+      messages: messages.map(toMessage),
+    };
   } catch (error) {
     throw toApiError(error, "Failed to load messages");
-  }
-}
-
-export async function listChatThreadMessageTailForApi(
-  apiUrl: string,
-  threadId: CanonicalThreadId,
-  fromMessageId: string,
-  requestOptions: Pick<RequestInit, "cache" | "signal"> = {},
-): Promise<PdfChatMessage[]> {
-  try {
-    const messages = await listChatThreadMessages({
-      baseUrl: apiUrl,
-      path: { thread_id: threadId },
-      query: { from_message_id: fromMessageId },
-      throwOnError: true,
-      ...requestOptions,
-    });
-    return messages.map(toMessage);
-  } catch (error) {
-    throw toApiError(error, "Failed to load the canonical message tail");
   }
 }
 

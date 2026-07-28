@@ -11,17 +11,22 @@ import {
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
 import {
+  prependProjectThreadToInfiniteData,
   projectThreadPageHasContinuation,
   projectThreadPageVisibleCount,
+  renderedProjectThreadsFromInfiniteData,
   type ProjectThreadInfiniteData,
   type ProjectThreadPaginationConfig,
 } from "@/lib/chat/threads/pagination";
+import { SELECTED_PROJECT_THREAD_HISTORY_PAGINATION } from "@/lib/chat/threads/history-cache";
+import { PROJECT_FOLDER_THREAD_PREVIEW_PAGINATION } from "@/sections/navigation/thread-pagination-profile";
 import { queryKeys } from "@/lib/query-keys";
 import {
   invalidateProjectThreads,
   findCachedChatThread,
   findCachedProjectThreadSummary,
   ProjectThreadDirectory,
+  publishProjectThread,
   projectThreadDirectoryForQuery,
   projectThreadsFromCachedQueryData,
   removeProjectThread,
@@ -889,31 +894,262 @@ test("project thread directory continues after a page with no unseen threads", a
   assert.deepEqual(await emptyDirectory.list(), { threads: [] });
 });
 
-test("upsertProjectThread publishes create, rename, and fork results to paginated owners", () => {
+test("pagination-aware publication preserves the canonical prefix across sentinel pages", () => {
+  const pagination = {
+    appendLimit: 3,
+    appendVisibleCount: 2,
+    initialLimit: 3,
+    initialVisibleCount: 2,
+  };
+  const [a, b, c, d, e, x] = ["a", "b", "c", "d", "e", "x"].map((id) =>
+    threadFixture(id),
+  );
+  const data: ProjectThreadInfiniteData = {
+    pageParams: [
+      { limit: 3, offset: 0 },
+      { limit: 3, offset: 2 },
+    ],
+    pages: [
+      [a!, b!, c!],
+      [c!, d!, e!],
+    ],
+  };
+
+  const published = prependProjectThreadToInfiniteData(pagination, data, x!);
+
+  assert.deepEqual(
+    renderedProjectThreadsFromInfiniteData(pagination, published).map(
+      ({ id }) => id,
+    ),
+    ["x", "a", "b", "c"],
+  );
+  assert.deepEqual(
+    published.pages.map((page) => page.map(({ id }) => id)),
+    [
+      ["x", "a", "b"],
+      ["b", "c", "d"],
+    ],
+  );
+});
+
+test("pagination-aware publication retains a terminal directory exactly once", () => {
+  const pagination = {
+    appendLimit: 3,
+    appendVisibleCount: 2,
+    initialLimit: 3,
+    initialVisibleCount: 2,
+  };
+  const [a, b, c, d, x] = ["a", "b", "c", "d", "x"].map((id) =>
+    threadFixture(id),
+  );
+  const data: ProjectThreadInfiniteData = {
+    pageParams: [
+      { limit: 3, offset: 0 },
+      { limit: 3, offset: 2 },
+    ],
+    pages: [
+      [a!, b!, c!],
+      [c!, d!],
+    ],
+  };
+
+  const published = prependProjectThreadToInfiniteData(pagination, data, x!);
+
+  assert.deepEqual(
+    renderedProjectThreadsFromInfiniteData(pagination, published).map(
+      ({ id }) => id,
+    ),
+    ["x", "a", "b", "c", "d"],
+  );
+  assert.deepEqual(published.pageParams, [
+    { limit: 3, offset: 0 },
+    { limit: 3, offset: 2 },
+    { limit: 3, offset: 4 },
+  ]);
+});
+
+test("upsertProjectThread reflows production profiles and boundary duplicates", () => {
   const queryClient = new QueryClient();
-  const key = queryKeys.projectThreadsInfinite(
+  const selectedKey = queryKeys.projectThreadsInfinite(
     scope.apiUrl,
     scope.projectId,
     "selectedHistory",
   );
-  const first = threadFixture("thread-1");
-  queryClient.setQueryData<ProjectThreadInfiniteData>(key, {
-    pageParams: [{ limit: 2, offset: 0 }],
-    pages: [[first]],
+  const previewKey = queryKeys.projectThreadsInfinite(
+    scope.apiUrl,
+    scope.projectId,
+    "folderPreview",
+  );
+  const threads = Array.from({ length: 62 }, (_, index) =>
+    threadFixture(`thread-${index.toString().padStart(2, "0")}`),
+  );
+  queryClient.setQueryData<ProjectThreadInfiniteData>(selectedKey, {
+    pageParams: [
+      { limit: 51, offset: 0 },
+      { limit: 11, offset: 50 },
+    ],
+    pages: [threads.slice(0, 51), threads.slice(50, 61)],
   });
-  const renamed = { ...fullThreadFixture("thread-1"), title: "Renamed" };
+  queryClient.setQueryData<ProjectThreadInfiniteData>(previewKey, {
+    pageParams: [
+      { limit: 6, offset: 0 },
+      { limit: 11, offset: 5 },
+    ],
+    pages: [threads.slice(0, 6), threads.slice(5, 16)],
+  });
+  const renamed = { ...fullThreadFixture("thread-05"), title: "Renamed" };
   const forked = fullThreadFixture("thread-fork");
 
   upsertProjectThread(queryClient, scope, renamed);
   upsertProjectThread(queryClient, scope, forked);
 
-  assert.deepEqual(queryClient.getQueryData<ProjectThreadInfiniteData>(key), {
-    pageParams: [{ limit: 2, offset: 0 }],
-    pages: [
-      [
-        threadFixture("thread-fork"),
-        { ...threadFixture("thread-1"), title: "Renamed" },
-      ],
+  const selected =
+    queryClient.getQueryData<ProjectThreadInfiniteData>(selectedKey);
+  const preview =
+    queryClient.getQueryData<ProjectThreadInfiniteData>(previewKey);
+  assert.deepEqual(
+    renderedProjectThreadsFromInfiniteData(
+      SELECTED_PROJECT_THREAD_HISTORY_PAGINATION,
+      selected,
+    ).map(({ id }) => id),
+    [
+      "thread-fork",
+      "thread-05",
+      ...threads
+        .slice(0, 59)
+        .filter(({ id }) => id !== "thread-05")
+        .map(({ id }) => id),
     ],
+  );
+  assert.deepEqual(
+    renderedProjectThreadsFromInfiniteData(
+      PROJECT_FOLDER_THREAD_PREVIEW_PAGINATION,
+      preview,
+    ).map(({ id }) => id),
+    [
+      "thread-fork",
+      "thread-05",
+      ...threads
+        .slice(0, 14)
+        .filter(({ id }) => id !== "thread-05")
+        .map(({ id }) => id),
+    ],
+  );
+  assert.equal(
+    selected?.pages.flat().filter(({ id }) => id === "thread-49").length,
+    2,
+    "the canonical boundary overlap is preserved",
+  );
+});
+
+test("publishProjectThread fences stale list reads before publishing every loaded page", async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 0 } },
   });
+  const selectedKey = queryKeys.projectThreadsInfinite(
+    scope.apiUrl,
+    scope.projectId,
+    "selectedHistory",
+  );
+  const previewKey = queryKeys.projectThreadsInfinite(
+    scope.apiUrl,
+    scope.projectId,
+    "folderPreview",
+  );
+  const unrelatedKey = queryKeys.projectThreadsInfinite(
+    scope.apiUrl,
+    "project-2",
+    "selectedHistory",
+  );
+  const old = threadFixture("old-thread");
+  const created = fullThreadFixture("created-thread");
+  const unrelated = threadFixture("unrelated-thread", "project-2");
+  const selectedBefore: ProjectThreadInfiniteData = {
+    pageParams: [{ limit: 51, offset: 0 }],
+    pages: [[old, threadFixture("created-thread")]],
+  };
+  const previewBefore: ProjectThreadInfiniteData = {
+    pageParams: [{ limit: 6, offset: 0 }],
+    pages: [[old, threadFixture("created-thread")]],
+  };
+  queryClient.setQueryData(selectedKey, selectedBefore);
+  queryClient.setQueryData(previewKey, previewBefore);
+  queryClient.setQueryData<ProjectThreadInfiniteData>(unrelatedKey, {
+    pageParams: [{ limit: 2, offset: 0 }],
+    pages: [[unrelated]],
+  });
+
+  let resolveStale!: (threads: ChatThreadSummary[]) => void;
+  let staleSignal: AbortSignal | undefined;
+  const staleResponse = new Promise<ChatThreadSummary[]>((resolve) => {
+    resolveStale = resolve;
+  });
+  const staleFetch = queryClient.fetchInfiniteQuery({
+    getNextPageParam: () => undefined,
+    initialPageParam: { limit: 2, offset: 0 },
+    queryFn: ({ signal }) => {
+      staleSignal = signal;
+      return staleResponse;
+    },
+    queryKey: selectedKey,
+  });
+  const staleOutcome = staleFetch.then(
+    () => "resolved",
+    (error) => (error instanceof CancelledError ? "cancelled" : "failed"),
+  );
+  assert.equal(queryClient.getQueryState(selectedKey)?.fetchStatus, "fetching");
+
+  await publishProjectThread(queryClient, scope, created);
+  assert.equal(staleSignal?.aborted, true);
+  const renamed = { ...created, title: "Renamed while stale" };
+  await publishProjectThread(queryClient, scope, renamed);
+  resolveStale([old]);
+
+  assert.ok(["cancelled", "resolved"].includes(await staleOutcome));
+  assert.deepEqual(
+    queryClient.getQueryData<ProjectThreadInfiniteData>(selectedKey),
+    {
+      pageParams: selectedBefore.pageParams,
+      pages: [
+        [
+          { ...threadFixture("created-thread"), title: "Renamed while stale" },
+          old,
+        ],
+      ],
+    },
+  );
+  assert.deepEqual(
+    queryClient.getQueryData<ProjectThreadInfiniteData>(previewKey),
+    {
+      pageParams: previewBefore.pageParams,
+      pages: [
+        [
+          { ...threadFixture("created-thread"), title: "Renamed while stale" },
+          old,
+        ],
+      ],
+    },
+  );
+  assert.deepEqual(
+    queryClient.getQueryData<ProjectThreadInfiniteData>(unrelatedKey),
+    {
+      pageParams: [{ limit: 2, offset: 0 }],
+      pages: [[unrelated]],
+    },
+  );
+
+  const current = threadFixture("server-current");
+  await queryClient.fetchInfiniteQuery({
+    getNextPageParam: () => undefined,
+    initialPageParam: { limit: 2, offset: 0 },
+    queryFn: async () => [current],
+    queryKey: selectedKey,
+  });
+  assert.deepEqual(
+    queryClient.getQueryData<ProjectThreadInfiniteData>(selectedKey),
+    {
+      pageParams: [{ limit: 51, offset: 0 }],
+      pages: [[current]],
+    },
+  );
 });

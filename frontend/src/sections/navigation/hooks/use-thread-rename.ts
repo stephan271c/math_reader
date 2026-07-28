@@ -10,7 +10,7 @@ import type { ChatThread } from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
-import { upsertProjectThread } from "@/lib/chat/threads/list-cache";
+import { publishProjectThread } from "@/lib/chat/threads/list-cache";
 
 type ThreadRenameTarget = Pick<ChatThread, "id" | "title">;
 
@@ -53,14 +53,14 @@ export function useThreadRename({
         request.threadId,
         request.title,
       ),
-    onSuccess: (thread, request) => {
-      queryClient.setQueryData<ChatThread>(
-        queryKeys.chatThread(request.apiUrl, thread.id),
-        thread,
-      );
-      upsertProjectThread(
+    onSuccess: async (thread, request) => {
+      await publishProjectThread(
         queryClient,
         { apiUrl: request.apiUrl, projectId: request.projectId },
+        thread,
+      );
+      queryClient.setQueryData<ChatThread>(
+        queryKeys.chatThread(request.apiUrl, thread.id),
         thread,
       );
       const requestScopeKey = `${request.apiUrl}\u0000${request.projectId}`;

@@ -19,6 +19,7 @@ import { PROJECT_FOLDER_THREAD_PREVIEW_PROFILE } from "@/sections/navigation/thr
 import {
   fetchChatThreadDetail,
   isSelectedThreadQueryAuthoritative,
+  newestCanonicalHistory,
   useChatThread,
   useProjectDocuments,
   useProjects,
@@ -49,6 +50,13 @@ function QueryHarness({
 }) {
   return createElement(QueryClientProvider, { client: queryClient }, children);
 }
+
+test("a late lower-revision history cannot replace a newer snapshot", () => {
+  const newer = { canonicalRevision: 4, messages: [] };
+  const stale = { canonicalRevision: 3, messages: [] };
+  assert.equal(newestCanonicalHistory(newer, stale), newer);
+  assert.equal(newestCanonicalHistory(stale, newer), newer);
+});
 
 function ProjectsProbe({ apiUrl }: { apiUrl: string }) {
   useProjects(apiUrl);
@@ -640,8 +648,20 @@ test("shared workspace factories and hooks use browser defaults and cancellation
 test("shared workspace factories apply server cache mode and document polling", async (t) => {
   const originalFetch = globalThis.fetch;
   const requests: Request[] = [];
-  const processingDocument = {
+  const statementProcessingDocument = {
     status: "statements_pending",
+  } as DocumentRead;
+  const queuedIndexingDocument = {
+    status: "indexing_pending",
+    rag_indexing_state: "queued",
+  } as DocumentRead;
+  const activeIndexingDocument = {
+    status: "chunks_pending",
+    rag_indexing_state: "active",
+  } as DocumentRead;
+  const interruptedIndexingDocument = {
+    status: "indexing_pending",
+    rag_indexing_state: "interrupted",
   } as DocumentRead;
   const indexedDocument = { status: "indexed" } as DocumentRead;
 
@@ -686,12 +706,36 @@ test("shared workspace factories apply server cache mode and document polling", 
     throw new Error("Expected document refetch interval callback");
   }
   assert.equal(
-    refetchInterval({ state: { data: [processingDocument] } } as never),
+    refetchInterval({
+      state: { data: [statementProcessingDocument] },
+    } as never),
+    5000,
+  );
+  assert.equal(
+    refetchInterval({ state: { data: [queuedIndexingDocument] } } as never),
+    5000,
+  );
+  assert.equal(
+    refetchInterval({ state: { data: [activeIndexingDocument] } } as never),
     5000,
   );
   assert.equal(
     refetchInterval({ state: { data: [indexedDocument] } } as never),
     false,
+  );
+  assert.equal(
+    refetchInterval({
+      state: { data: [interruptedIndexingDocument] },
+    } as never),
+    false,
+  );
+  assert.equal(
+    refetchInterval({
+      state: {
+        data: [interruptedIndexingDocument, activeIndexingDocument],
+      },
+    } as never),
+    5000,
   );
   queryClient.clear();
 });

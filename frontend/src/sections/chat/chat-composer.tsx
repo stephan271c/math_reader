@@ -8,11 +8,16 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { useMathReaderChatRuntime } from "@/sections/chat/runtime/chat-runtime-provider";
+import {
+  useMathReaderChatRuntime,
+  useMathReaderChatThreadPresentation,
+} from "@/sections/chat/runtime/chat-runtime-provider";
+import type { WorkspaceCaptureReadiness } from "@/sections/chat/run/chat-surface-context";
 
 interface ChatComposerProps {
   hideToolCalls: boolean;
   isSubmissionBlocked?: boolean;
+  workspaceCaptureReadiness: WorkspaceCaptureReadiness;
   showReasoning: boolean;
   textareaRef?: Ref<HTMLTextAreaElement>;
   onBeforeSubmit: (event: { preventDefault: () => void }) => void;
@@ -23,6 +28,7 @@ interface ChatComposerProps {
 export function ChatComposer({
   hideToolCalls,
   isSubmissionBlocked = false,
+  workspaceCaptureReadiness,
   showReasoning,
   textareaRef,
   onBeforeSubmit,
@@ -32,10 +38,24 @@ export function ChatComposer({
   const composerId = useId();
   const hideToolCallsId = `${composerId}-render-tool-calls`;
   const showReasoningId = `${composerId}-render-reasoning`;
-  const isRunning = useAuiState((state) => state.thread.isRunning);
+  const parserIsRunning = useAuiState((state) => state.thread.isRunning);
   const localThreadId = useAuiState((state) => state.threadListItem.id);
+  const presentation = useMathReaderChatThreadPresentation(localThreadId);
+  const isRunning = parserIsRunning || presentation.activity === "running";
   const { stopRun } = useMathReaderChatRuntime();
   const [isStopping, setIsStopping] = useState(false);
+  const submissionIsBlocked =
+    isSubmissionBlocked || workspaceCaptureReadiness !== "ready";
+  const handleSubmitCapture = (
+    event: React.SyntheticEvent<HTMLFormElement>,
+  ) => {
+    if (submissionIsBlocked) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    onBeforeSubmit(event);
+  };
 
   const handleStop = async () => {
     if (isStopping) return;
@@ -59,14 +79,14 @@ export function ChatComposer({
 
   return (
     <ComposerPrimitive.Root
-      onSubmitCapture={onBeforeSubmit}
+      onSubmit={handleSubmitCapture}
       className="w-full min-w-0 max-w-full rounded-3xl border border-slate-200 bg-slate-50 shadow-sm"
     >
       <div className="grid min-w-0 grid-rows-[1fr_auto] gap-2">
         <ComposerPrimitive.Input
           ref={textareaRef}
           placeholder="Ask about the open PDFs..."
-          submitMode="enter"
+          submitMode={submissionIsBlocked ? "none" : "enter"}
           className="field-sizing-content w-full min-w-0 max-w-full resize-none border-none bg-transparent px-4 pt-4 pb-0 shadow-none outline-none"
         />
 
@@ -105,12 +125,25 @@ export function ChatComposer({
               Stop
             </Button>
           ) : (
-            <Button type="submit" disabled={isSubmissionBlocked}>
-              {isSubmissionBlocked ? (
-                <LoaderCircle className="h-4 w-4 animate-spin" />
+            <div className="flex items-center gap-2">
+              {workspaceCaptureReadiness === "pending" ? (
+                <span
+                  aria-label="Preparing reader..."
+                  aria-live="polite"
+                  className="flex items-center gap-1.5 text-xs text-slate-500"
+                  role="status"
+                >
+                  <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                  Preparing reader...
+                </span>
               ) : null}
-              Send
-            </Button>
+              <Button type="submit" disabled={submissionIsBlocked}>
+                {isSubmissionBlocked ? (
+                  <LoaderCircle className="h-4 w-4 animate-spin" />
+                ) : null}
+                Send
+              </Button>
+            </div>
           )}
         </div>
       </div>

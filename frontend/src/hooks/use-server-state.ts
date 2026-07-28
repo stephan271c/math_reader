@@ -23,12 +23,9 @@ import {
 import {
   getChatThreadForApi,
   listChatThreadMessagesForApi,
+  type CanonicalChatHistory,
 } from "@/lib/api/chat";
-import type {
-  ChatThread,
-  ChatThreadSummary,
-  PdfChatMessage,
-} from "@/lib/chat/types";
+import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   type ProjectThreadPaginationProfile,
@@ -55,6 +52,38 @@ type ProjectThreadInfiniteOptions = Pick<
   ServerQueryOptions<ChatThreadSummary[]>,
   "enabled"
 >;
+
+type ThreadMessagesOptions = ServerQueryOptions<CanonicalChatHistory> &
+  Readonly<{
+    requiredCanonicalRevision?: () => number;
+  }>;
+
+class CanonicalHistoryBelowRequiredRevisionError extends Error {
+  constructor(actual: number, required: number) {
+    super(
+      `Canonical chat history revision ${actual} is below required revision ${required}.`,
+    );
+    this.name = "CanonicalHistoryBelowRequiredRevisionError";
+  }
+}
+
+export function newestCanonicalHistory(
+  current: CanonicalChatHistory | undefined,
+  incoming: CanonicalChatHistory,
+  requiredCanonicalRevision = -1,
+): CanonicalChatHistory {
+  const newest =
+    current && current.canonicalRevision > incoming.canonicalRevision
+      ? current
+      : incoming;
+  if (newest.canonicalRevision < requiredCanonicalRevision) {
+    throw new CanonicalHistoryBelowRequiredRevisionError(
+      newest.canonicalRevision,
+      requiredCanonicalRevision,
+    );
+  }
+  return newest;
+}
 
 function queryEnabled(
   requiredValues: string[],
@@ -194,21 +223,32 @@ export function setChatThreadDetailCache(
 export function useThreadMessages(
   apiUrl: string,
   threadId: CanonicalThreadId | null,
-  options?: ServerQueryOptions<PdfChatMessage[]>,
+  options?: ThreadMessagesOptions,
 ) {
-  return useQuery<PdfChatMessage[], Error>({
-    ...options,
-    queryKey:
-      threadId === null
-        ? (["backend", apiUrl, "threads", null, "messages"] as const)
-        : queryKeys.threadMessages(apiUrl, threadId),
-    queryFn: ({ signal }) => {
+  const queryClient = useQueryClient();
+  const { requiredCanonicalRevision, ...queryOptions } = options ?? {};
+  const queryKey =
+    threadId === null
+      ? (["backend", apiUrl, "threads", null, "messages"] as const)
+      : queryKeys.threadMessages(apiUrl, threadId);
+  return useQuery<CanonicalChatHistory, Error>({
+    ...queryOptions,
+    queryKey,
+    queryFn: async ({ signal }) => {
       if (threadId === null) {
         throw new Error("No canonical chat thread is selected.");
       }
-      return listChatThreadMessagesForApi(apiUrl, threadId, { signal });
+      const history = await listChatThreadMessagesForApi(apiUrl, threadId, {
+        signal,
+      });
+      const current = queryClient.getQueryData<CanonicalChatHistory>(queryKey);
+      return newestCanonicalHistory(
+        current,
+        history,
+        requiredCanonicalRevision?.() ?? -1,
+      );
     },
-    enabled: threadId !== null && queryEnabled([apiUrl], options?.enabled),
+    enabled: threadId !== null && queryEnabled([apiUrl], queryOptions.enabled),
   });
 }
 
