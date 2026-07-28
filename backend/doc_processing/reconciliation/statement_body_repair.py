@@ -23,7 +23,7 @@ from .scoring import classify_command_evidence
 from .statement_linker import STATEMENT_LINKER_VERSION, StatementLinkDecision
 
 
-STATEMENT_BODY_REPAIR_VERSION = "statement-body-ocr-repair-v1"
+STATEMENT_BODY_REPAIR_VERSION = "statement-body-ocr-repair-v2"
 StatementBodyRepairAction = Literal["keep", "replace_from_ocr", "replace_from_tex"]
 
 # Body repair is deliberately recall-oriented once the authoritative linker and
