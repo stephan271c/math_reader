@@ -250,6 +250,25 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         )
 
 
+def test_observability_cost_clean_migration_uses_canonical_physical_schema(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migration_database(
+        tmp_path, monkeypatch, "observability-cost-clean-history.sqlite3"
+    ) as (_, config, engine):
+        command.upgrade(config, "head")
+
+        columns = {
+            str(column["name"]): column
+            for column in inspect(engine).get_columns("llm_usage_events")
+        }
+        assert set(columns).intersection({"cost", "cost_usd", "currency"}) == {"cost"}
+        assert columns["cost"]["nullable"] is True
+        assert columns["cost"]["type"].precision == 18
+        assert columns["cost"]["type"].scale == 8
+
+
 def test_submitted_anchor_index_migration_backfills_and_downgrades_deterministically(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1621,6 +1640,50 @@ def test_document_chunks_search_text_migration_replaces_raw_text_gin_index() -> 
         "batch_drop_column",
         "document_chunks",
         "search_text",
+    )
+
+
+def test_rag_fts_english_migration_replaces_simple_search_index() -> None:
+    migration = _load_migration_module("0055_use_english_rag_fts.py")
+    recorder = _AlembicOpRecorder()
+    migration.op = recorder
+
+    migration.upgrade()
+
+    assert [operation[0] for operation in recorder.operations] == [
+        "execute",
+        "execute",
+    ]
+    _assert_concurrent_index_sql(
+        recorder.operations[0][1],
+        recorder.operations[1][1],
+        index_name="ix_document_chunks_search_text_english_gin",
+        table_name="document_chunks",
+        expression_fragment="USING gin (to_tsvector('english', search_text))",
+        expected_drop_sql=(
+            "DROP INDEX CONCURRENTLY IF EXISTS ix_document_chunks_search_text_gin"
+        ),
+    )
+
+    downgrade_recorder = _AlembicOpRecorder()
+    migration.op = downgrade_recorder
+
+    migration.downgrade()
+
+    assert [operation[0] for operation in downgrade_recorder.operations] == [
+        "execute",
+        "execute",
+    ]
+    _assert_concurrent_index_sql(
+        downgrade_recorder.operations[0][1],
+        downgrade_recorder.operations[1][1],
+        index_name="ix_document_chunks_search_text_gin",
+        table_name="document_chunks",
+        expression_fragment="USING gin (to_tsvector('simple', search_text))",
+        expected_drop_sql=(
+            "DROP INDEX CONCURRENTLY IF EXISTS "
+            "ix_document_chunks_search_text_english_gin"
+        ),
     )
 
 

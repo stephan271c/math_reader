@@ -39,8 +39,8 @@ class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             postgresql_where=text("embedding IS NOT NULL"),
         ).ddl_if(dialect="postgresql"),
         Index(
-            "ix_document_chunks_search_text_gin",
-            text("to_tsvector('simple', search_text)"),
+            "ix_document_chunks_search_text_english_gin",
+            text("to_tsvector('english', search_text)"),
             postgresql_using="gin",
         ).ddl_if(dialect="postgresql"),
     )

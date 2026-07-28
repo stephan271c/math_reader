@@ -12,12 +12,15 @@ import re
 import unicodedata
 
 from doc_processing.latex_utils.syntax.text import (
-    LATEX_COMMAND_TOKEN_MAP,
     RE as LATEX_TEXT_RE,
+    SEMANTIC_LATEX_COMMAND_TOKEN_MAP,
     join_spaced_letters,
+    strip_latex_delimiters,
     strip_latex_comments,
     unwrap_format_commands,
 )
+
+SEARCH_NORMALIZATION_PROFILE = "math_english_v1"
 
 _RENDERED_CHAR_TRANSLATIONS = str.maketrans(
     {
@@ -33,8 +36,22 @@ _RENDERED_CHAR_TRANSLATIONS = str.maketrans(
         "\u2019": "'",
         "\u201c": '"',
         "\u201d": '"',
-        "\u00d7": " x ",
-        "\u00f7": " / ",
+        "\u00b7": " math_dot ",
+        "\u00d7": " math_times ",
+        "\u00f7": " math_divide ",
+        "\u00ac": " logic_not ",
+        "\u2192": " math_to ",
+        "\u2190": " math_from ",
+        "\u2194": " math_iff ",
+        "\u21a6": " math_mapsto ",
+        "\u21d2": " math_implies ",
+        "\u21d4": " math_iff ",
+        "\u2208": " math_in ",
+        "\u2209": " math_notin ",
+        "\u221d": " math_propto ",
+        "\u2227": " logic_and ",
+        "\u2228": " logic_or ",
+        "\u22c5": " math_dot ",
         "\u2264": " le ",
         "\u2265": " ge ",
         "\u2260": " ne ",
@@ -44,14 +61,6 @@ _RENDERED_CHAR_TRANSLATIONS = str.maketrans(
         "\u222b": " int ",
         "\u221a": " sqrt ",
         "\u2248": " approx ",
-        "\u221d": " prop ",
-        "\u2192": " to ",
-        "\u2190": " from ",
-        "\u2194": " iff ",
-        "\u21d2": " implies ",
-        "\u21d4": " iff ",
-        "\u2208": " in ",
-        "\u2209": " notin ",
         "\u2282": " subset ",
         "\u2286": " subseteq ",
         "\u2283": " supset ",
@@ -61,11 +70,11 @@ _RENDERED_CHAR_TRANSLATIONS = str.maketrans(
         "\u2200": " forall ",
         "\u2203": " exists ",
         "\u2205": " emptyset ",
-        "\u2115": " n natural naturals natural_numbers ",
-        "\u211a": " q rational rationals rational_numbers ",
-        "\u211d": " r real reals real_numbers ",
-        "\u2124": " z integer integers integer_numbers ",
-        "\u2102": " c complex complexes complex_numbers ",
+        "\u2115": " n natural set_natural ",
+        "\u211a": " q rational set_rational ",
+        "\u211d": " r real set_real ",
+        "\u2124": " z integer set_integer ",
+        "\u2102": " c complex set_complex ",
         "\u03b1": " alpha ",
         "\u03b2": " beta ",
         "\u03b3": " gamma ",
@@ -118,24 +127,24 @@ _QUERY_RENDERED_CHAR_TRANSLATIONS = str.maketrans(
             for key, value in _RENDERED_CHAR_TRANSLATIONS.items()
             if key not in _SET_SYMBOL_CODEPOINTS
         },
-        "\u2115": " natural ",
-        "\u211a": " rational ",
-        "\u211d": " real ",
-        "\u2124": " integer ",
-        "\u2102": " complex ",
+        "\u2115": " set_natural ",
+        "\u211a": " set_rational ",
+        "\u211d": " set_real ",
+        "\u2124": " set_integer ",
+        "\u2102": " set_complex ",
     }
 )
 
 _COMMAND_TOKEN_MAP = {
-    **LATEX_COMMAND_TOKEN_MAP,
+    **SEMANTIC_LATEX_COMMAND_TOKEN_MAP,
     "neq": "ne",
     "ne": "ne",
     "le": "le",
     "ge": "ge",
     "lt": "lt",
     "gt": "gt",
-    "in": "in",
-    "notin": "notin",
+    "in": "math_in",
+    "notin": "math_notin",
     "subset": "subset",
     "subseteq": "subseteq",
     "supset": "supset",
@@ -150,47 +159,52 @@ _COMMAND_TOKEN_MAP = {
     "int": "int",
     "sqrt": "sqrt",
     "approx": "approx",
-    "times": "x",
-    "cdot": "dot",
+    "times": "math_times",
+    "div": "math_divide",
+    "cdot": "math_dot",
     "pm": "plusminus",
-    "to": "to",
-    "mapsto": "to",
-    "rightarrow": "to",
-    "longrightarrow": "to",
-    "leftarrow": "from",
-    "longleftarrow": "from",
-    "leftrightarrow": "iff",
-    "longleftrightarrow": "iff",
-    "Rightarrow": "implies",
-    "Longrightarrow": "implies",
-    "Leftarrow": "impliedby",
-    "Longleftarrow": "impliedby",
-    "Leftrightarrow": "iff",
-    "Longleftrightarrow": "iff",
-    "implies": "implies",
-    "iff": "iff",
-    "land": "and",
-    "lor": "or",
-    "neg": "not",
+    "propto": "math_propto",
+    "to": "math_to",
+    "mapsto": "math_mapsto",
+    "rightarrow": "math_to",
+    "longrightarrow": "math_to",
+    "leftarrow": "math_from",
+    "longleftarrow": "math_from",
+    "leftrightarrow": "math_iff",
+    "longleftrightarrow": "math_iff",
+    "Rightarrow": "math_implies",
+    "Longrightarrow": "math_implies",
+    "Leftarrow": "math_impliedby",
+    "Longleftarrow": "math_impliedby",
+    "Leftrightarrow": "math_iff",
+    "Longleftrightarrow": "math_iff",
+    "implies": "math_implies",
+    "iff": "math_iff",
+    "land": "logic_and",
+    "wedge": "logic_and",
+    "lor": "logic_or",
+    "vee": "logic_or",
+    "neg": "logic_not",
+    "lnot": "logic_not",
 }
 
 _MATHBB_EXPANSIONS = {
-    "n": "n natural naturals natural_numbers",
-    "q": "q rational rationals rational_numbers",
-    "r": "r real reals real_numbers",
-    "z": "z integer integers integer_numbers",
-    "c": "c complex complexes complex_numbers",
+    "n": "n natural set_natural",
+    "q": "q rational set_rational",
+    "r": "r real set_real",
+    "z": "z integer set_integer",
+    "c": "c complex set_complex",
 }
 
 _QUERY_MATHBB_EXPANSIONS = {
-    "n": "natural",
-    "q": "rational",
-    "r": "real",
-    "z": "integer",
-    "c": "complex",
+    "n": "set_natural",
+    "q": "set_rational",
+    "r": "set_real",
+    "z": "set_integer",
+    "c": "set_complex",
 }
 
-_SET_CANONICAL_REPLACEMENTS = [
+_SET_TERM_PATTERNS = [
     (re.compile(r"\bnatural(?:\s+numbers?|\s+number|_numbers?|s)\b"), "natural"),
     (re.compile(r"\brational(?:\s+numbers?|\s+number|_numbers?|s)\b"), "rational"),
     (re.compile(r"\breal(?:\s+numbers?|\s+number|_numbers?|s)\b"), "real"),
@@ -206,7 +220,6 @@ _REFERENCE_COMMAND_RE = re.compile(
 _GENERIC_COMMAND_RE = re.compile(r"\\([a-zA-Z]+)\*?")
 _MARKDOWN_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)]+\)")
 _MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
-_BEGIN_END_RE = re.compile(r"\\(?:begin|end)\{[^}]+\}")
 _STRUCTURAL_QUOTE_TRANSLATIONS = str.maketrans(
     {
         "\u201c": '"',
@@ -223,7 +236,7 @@ def normalize_search_text(text: object) -> str:
         rendered_char_translations=_RENDERED_CHAR_TRANSLATIONS,
         mathbb_expansions=_MATHBB_EXPANSIONS,
     )
-    return _canonicalize_set_terms(normalized)
+    return _canonicalize_set_terms(normalized, include_plain_alias=True)
 
 
 def normalize_search_query(query: object) -> str:
@@ -234,7 +247,7 @@ def normalize_search_query(query: object) -> str:
         rendered_char_translations=_QUERY_RENDERED_CHAR_TRANSLATIONS,
         mathbb_expansions=_QUERY_MATHBB_EXPANSIONS,
     )
-    return _canonicalize_set_terms(normalized)
+    return _canonicalize_set_terms(normalized, include_plain_alias=False)
 
 
 def normalize_websearch_query(query: object) -> str:
@@ -303,7 +316,7 @@ def _normalize_search_value(
         normalized,
     )
     normalized = _normalize_literal_operators(normalized)
-    normalized = _strip_latex_delimiters(normalized)
+    normalized = strip_latex_delimiters(normalized)
     normalized = unwrap_format_commands(normalized)
     normalized = _GENERIC_COMMAND_RE.sub(_replace_latex_command, normalized)
     normalized = re.sub(r"\\[,;:!]", " ", normalized)
@@ -316,9 +329,14 @@ def _normalize_search_value(
     return normalized
 
 
-def _canonicalize_set_terms(text: str) -> str:
+def _canonicalize_set_terms(text: str, *, include_plain_alias: bool) -> str:
     normalized = text
-    for pattern, replacement in _SET_CANONICAL_REPLACEMENTS:
+    for pattern, plain_term in _SET_TERM_PATTERNS:
+        replacement = (
+            f"{plain_term} set_{plain_term}"
+            if include_plain_alias
+            else f"set_{plain_term}"
+        )
         normalized = pattern.sub(replacement, normalized)
     return re.sub(r"\s+", " ", normalized).strip()
 
@@ -392,33 +410,21 @@ def _replace_latex_command(match: re.Match[str]) -> str:
 
 def _normalize_literal_operators(text: str) -> str:
     return (
-        text.replace("<=>", " iff ")
-        .replace("<->", " iff ")
-        .replace("=>", " implies ")
-        .replace("->", " to ")
+        text.replace("<=>", " math_iff ")
+        .replace("<->", " math_iff ")
+        .replace("=>", " math_implies ")
+        .replace("->", " math_to ")
         .replace(">=", " ge ")
         .replace("<=", " le ")
         .replace("=<", " le ")
         .replace("!=", " ne ")
+        .replace(">", " gt ")
+        .replace("<", " lt ")
     )
 
 
-def _strip_latex_delimiters(text: str) -> str:
-    for old, new in [
-        ("$$", " "),
-        ("$", " "),
-        ("\\(", " "),
-        ("\\)", " "),
-        ("\\[", " "),
-        ("\\]", " "),
-        ("\\left", " "),
-        ("\\right", " "),
-    ]:
-        text = text.replace(old, new)
-    return _BEGIN_END_RE.sub(" ", text)
-
-
 __all__ = [
+    "SEARCH_NORMALIZATION_PROFILE",
     "normalize_search_query",
     "normalize_search_text",
     "normalize_websearch_query",

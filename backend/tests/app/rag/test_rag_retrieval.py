@@ -8,10 +8,24 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import Settings
 from app.rag import repository as rag_repository
 from app.rag import retrieval_results as retrieval_results_module
-from app.rag.retrieval import RetrievalDatabaseBoundaryError, RetrievalService
+from app.rag.retrieval import (
+    TEXT_SEARCH_CONFIG,
+    RetrievalDatabaseBoundaryError,
+    RetrievalService,
+)
 from tests.app.rag.chunk_helpers import persisted_chunk
+from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
+
+
+def _retrieval_service(session, *, embed_query=None) -> RetrievalService:
+    return RetrievalService(
+        session,
+        settings=Settings(_env_file=None),
+        embedding_runtime=StubEmbeddingRuntime(embed_query=embed_query),
+    )
 
 
 async def test_retrieval_returns_no_results_for_blank_query(
@@ -24,10 +38,9 @@ async def test_retrieval_returns_no_results_for_blank_query(
         embed_calls += 1
         return [1.0, 0.0]
 
-    monkeypatch.setattr("app.rag.retrieval.embed_query", track_embed)
     session = _CapturedPostgresSession()
 
-    results = await RetrievalService(session).retrieve(
+    results = await _retrieval_service(session, embed_query=track_embed).retrieve(
         query="   ",
         project_id=uuid4(),
         limit=3,
@@ -50,11 +63,10 @@ async def test_retrieval_rejects_invalid_limit_before_embedding_or_sql(
         embed_calls += 1
         return [1.0, 0.0]
 
-    monkeypatch.setattr("app.rag.retrieval.embed_query", track_embed)
     session = _CapturedPostgresSession()
 
     with pytest.raises(ValueError, match="positive integer"):
-        await RetrievalService(session).retrieve(
+        await _retrieval_service(session, embed_query=track_embed).retrieve(
             query="query",
             project_id=uuid4(),
             limit=limit,  # type: ignore[arg-type]
@@ -75,14 +87,15 @@ async def test_retrieval_rejects_non_postgres_before_blank_query_or_embedding(
         embed_calls += 1
         raise AssertionError(f"embed_query should not be called for {query!r}")
 
-    monkeypatch.setattr("app.rag.retrieval.embed_query", embed_query_forbidden)
-
     async with session_factory() as session:
         with pytest.raises(
             RetrievalDatabaseBoundaryError,
             match="requires PostgreSQL/pgvector",
         ):
-            await RetrievalService(session).retrieve(
+            await _retrieval_service(
+                session,
+                embed_query=embed_query_forbidden,
+            ).retrieve(
                 query="   ",
                 project_id=uuid4(),
                 limit=3,
@@ -93,12 +106,12 @@ async def test_retrieval_rejects_non_postgres_before_blank_query_or_embedding(
 
 def test_retrieval_service_rejects_non_async_session() -> None:
     with pytest.raises(TypeError, match="AsyncSession"):
-        RetrievalService(object())  # type: ignore[arg-type]
+        _retrieval_service(object())  # type: ignore[arg-type]
 
 
 def test_retrieval_service_rejects_unbound_async_session() -> None:
     with pytest.raises(RetrievalDatabaseBoundaryError, match="bound Engine"):
-        RetrievalService(AsyncSession())
+        _retrieval_service(AsyncSession())
 
 
 def test_retrieval_service_rejects_unsupported_bind_shape() -> None:
@@ -108,16 +121,15 @@ def test_retrieval_service_rejects_unsupported_bind_shape() -> None:
             return object()
 
     with pytest.raises(RetrievalDatabaseBoundaryError, match="Engine or Connection"):
-        RetrievalService(_UnsupportedBindSession())
+        _retrieval_service(_UnsupportedBindSession())
 
 
 async def test_retrieval_pg_query_uses_project_join_inner_product_and_hnsw_settings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [0.1, 0.2])
     session = _CapturedPostgresSession()
 
-    await RetrievalService(session).retrieve(
+    await _retrieval_service(session).retrieve(
         query=r'"\alpha \leq beta" OR \mathbb{R} -\gamma',
         project_id=uuid4(),
         document_id=uuid4(),
@@ -138,9 +150,11 @@ async def test_retrieval_pg_query_uses_project_join_inner_product_and_hnsw_setti
     assert "<#>" in compiled
     assert "<=>" not in compiled
     assert "websearch_to_tsquery" in compiled
-    assert '"alpha le beta" OR real -gamma' in string_params
+    assert TEXT_SEARCH_CONFIG == "english"
+    assert "'english'" in compiled
+    assert '"alpha le beta" OR set_real -gamma' in string_params
     assert "real numbers" not in string_params
-    assert "r real reals real_numbers" not in string_params
+    assert "r real set_real" not in string_params
     assert "document_chunks.search_text" in compiled
     assert "coalesce(document_chunks.search_text, document_chunks.text)" not in compiled
     assert "ts_rank_cd" in compiled
@@ -155,10 +169,9 @@ async def test_retrieval_pg_query_uses_project_join_inner_product_and_hnsw_setti
 async def test_retrieval_pg_empty_normalized_keyword_query_uses_typed_null_rank(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [0.1, 0.2])
     session = _CapturedPostgresSession()
 
-    await RetrievalService(session).retrieve(
+    await _retrieval_service(session).retrieve(
         query="!!!",
         project_id=uuid4(),
         limit=3,
@@ -181,10 +194,9 @@ async def test_retrieval_pg_hydrates_selected_canonical_row(
         [0.1, 0.2],
         page_indices_json=[2, 1, 2],
     )
-    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [0.1, 0.2])
     session = _CapturedPostgresSession(rows=[(chunk, 0.25)])
 
-    results = await RetrievalService(session).retrieve(
+    results = await _retrieval_service(session).retrieve(
         query="semantic query",
         project_id=uuid4(),
         limit=3,

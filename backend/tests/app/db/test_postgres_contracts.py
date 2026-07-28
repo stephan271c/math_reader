@@ -54,7 +54,7 @@ async def test_postgres_contract_proves_dialect_extension_and_declared_indexes(
     assert dialect == "postgresql"
     assert vector_version
     assert "ix_document_chunks_embedding_hnsw_ip" in indexes
-    assert "ix_document_chunks_search_text_gin" in indexes
+    assert "ix_document_chunks_search_text_english_gin" in indexes
 
 
 async def test_postgres_types_round_trip_nul_jsonb_arrays_uuid_and_vector(

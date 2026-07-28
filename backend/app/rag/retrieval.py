@@ -14,10 +14,10 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import UnboundExecutionError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
+from app.core.config import Settings
 from app.projects.models import ProjectDocument
 from app.rag import retrieval_results
-from app.rag.embeddings import embed_query
+from app.rag.embeddings import EmbeddingRuntime
 from app.rag.models import DocumentChunk
 from app.rag.retrieval_config import normalize_hnsw_iterative_scan
 from app.rag.retrieval_results import (
@@ -28,7 +28,7 @@ from doc_processing.retrieval.search_normalization import normalize_websearch_qu
 RRF_K = 60
 RRF_CANDIDATE_MULTIPLIER = 10
 RRF_MIN_CANDIDATES = 50
-TEXT_SEARCH_CONFIG = "simple"
+TEXT_SEARCH_CONFIG = "english"
 
 
 class RetrievalDatabaseBoundaryError(RuntimeError):
@@ -38,13 +38,21 @@ class RetrievalDatabaseBoundaryError(RuntimeError):
 class RetrievalService:
     """Hybrid retrieval service backed by PostgreSQL and pgvector."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        settings: Settings,
+        embedding_runtime: EmbeddingRuntime,
+    ) -> None:
         if not isinstance(session, AsyncSession):
             raise TypeError(
                 "RetrievalService requires sqlalchemy.ext.asyncio.AsyncSession; "
                 f"got {type(session).__name__}."
             )
         self.session = session
+        self.settings = settings
+        self.embedding_runtime = embedding_runtime
         self._is_pg = _is_postgresql_session(session)
 
     async def retrieve(
@@ -68,7 +76,7 @@ class RetrievalService:
         if not query.strip():
             return []
 
-        query_vec = await asyncio.to_thread(embed_query, query)
+        query_vec = await asyncio.to_thread(self.embedding_runtime.embed_query, query)
 
         return await self._retrieve_pg(query, query_vec, project_id, document_id, limit)
 
@@ -199,13 +207,14 @@ class RetrievalService:
     async def _configure_hnsw_search(self) -> None:
         """Apply pgvector HNSW settings for the current transaction only."""
 
-        settings = get_settings()
-        ef_search = settings.rag_hnsw_ef_search
+        ef_search = self.settings.rag_hnsw_ef_search
         if ef_search <= 0:
             raise ValueError("rag_hnsw_ef_search must be greater than zero.")
         await self.session.execute(text(f"SET LOCAL hnsw.ef_search = {ef_search}"))
 
-        iterative_scan = normalize_hnsw_iterative_scan(settings.rag_hnsw_iterative_scan)
+        iterative_scan = normalize_hnsw_iterative_scan(
+            self.settings.rag_hnsw_iterative_scan
+        )
         if iterative_scan is not None:
             await self.session.execute(
                 text(f"SET LOCAL hnsw.iterative_scan = {iterative_scan}")
