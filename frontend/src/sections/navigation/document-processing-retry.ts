@@ -9,9 +9,9 @@ import {
 import { toast } from "sonner";
 
 import {
+  requestDocumentRagIndexing,
   resumeDocumentStatements,
   retryDocumentOcr,
-  retryDocumentRag,
   type DocumentRead,
   type ExtractionPipelineSettings,
 } from "@/lib/api/backend";
@@ -23,7 +23,8 @@ export type DocumentProcessingRetryIntent =
   | { type: "resume-statements"; documentId: string }
   | { type: "restart-statements"; documentId: string }
   | { type: "retry-ocr"; documentId: string }
-  | { type: "retry-indexing"; documentId: string };
+  | { type: "start-indexing"; documentId: string }
+  | { type: "resume-indexing"; documentId: string };
 
 interface UseDocumentProcessingRetryOptions {
   apiUrl: string;
@@ -39,8 +40,31 @@ interface DocumentProcessingRetryMutationVariables {
 }
 
 export function documentProcessingRetryIntentsForDocument(
-  document: Pick<DocumentRead, "id" | "status">,
+  document: Pick<DocumentRead, "id" | "status" | "processing_progress"> &
+    Pick<DocumentRead, "rag_indexing_state">,
 ): DocumentProcessingRetryIntent[] {
+  if (document.rag_indexing_state === "interrupted") {
+    return [{ type: "resume-indexing", documentId: document.id }];
+  }
+  if (
+    document.status === "ocr_ready" &&
+    document.processing_progress?.phase === "indexing"
+  ) {
+    return [{ type: "start-indexing", documentId: document.id }];
+  }
+  if (
+    document.status === "indexing_pending" &&
+    document.processing_progress?.phase === "indexing"
+  ) {
+    return [];
+  }
+  if (document.status === "ocr_ready") {
+    return [
+      { type: "resume-statements", documentId: document.id },
+      { type: "restart-statements", documentId: document.id },
+    ];
+  }
+
   switch (documentStatusRetryCategory(document.status)) {
     case "statements":
       return [
@@ -50,7 +74,7 @@ export function documentProcessingRetryIntentsForDocument(
     case "ocr":
       return [{ type: "retry-ocr", documentId: document.id }];
     case "indexing":
-      return [{ type: "retry-indexing", documentId: document.id }];
+      return [];
     case null:
       return [];
   }
@@ -191,8 +215,9 @@ async function dispatchRetryIntent(
     case "retry-ocr":
       await retryDocumentOcr(apiUrl, intent.documentId, extractionSettings);
       return;
-    case "retry-indexing":
-      await retryDocumentRag(apiUrl, intent.documentId);
+    case "start-indexing":
+    case "resume-indexing":
+      await requestDocumentRagIndexing(apiUrl, intent.documentId);
       return;
     default: {
       const exhaustiveIntent: never = intent;
@@ -223,10 +248,15 @@ function retrySuccessToast(intent: DocumentProcessingRetryIntent): {
         title: "OCR queued",
         description: "The document has been queued for OCR processing.",
       };
-    case "retry-indexing":
+    case "start-indexing":
       return {
-        title: "Indexing queued",
+        title: "Indexing started",
         description: "The document has been queued for indexing.",
+      };
+    case "resume-indexing":
+      return {
+        title: "Indexing resumed",
+        description: "The document has been queued to resume indexing.",
       };
     default: {
       const exhaustiveIntent: never = intent;
@@ -243,8 +273,10 @@ function retryFallbackError(intent: DocumentProcessingRetryIntent): string {
       return "Statement extraction restart failed.";
     case "retry-ocr":
       return "OCR retry failed.";
-    case "retry-indexing":
-      return "Indexing retry failed.";
+    case "start-indexing":
+      return "Indexing start failed.";
+    case "resume-indexing":
+      return "Indexing resume failed.";
     default: {
       const exhaustiveIntent: never = intent;
       return exhaustiveIntent;
@@ -260,8 +292,10 @@ function retryErrorTitle(intent: DocumentProcessingRetryIntent): string {
       return "Restart extraction failed";
     case "retry-ocr":
       return "OCR retry failed";
-    case "retry-indexing":
-      return "Indexing retry failed";
+    case "start-indexing":
+      return "Indexing start failed";
+    case "resume-indexing":
+      return "Indexing resume failed";
     default: {
       const exhaustiveIntent: never = intent;
       return exhaustiveIntent;

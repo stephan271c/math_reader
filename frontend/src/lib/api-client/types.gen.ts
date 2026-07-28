@@ -376,6 +376,26 @@ export type ChatThreadCreate = {
 };
 
 /**
+ * ChatThreadObservation
+ *
+ * Complete current canonical and process-local state for one thread.
+ */
+export type ChatThreadObservation = {
+    /**
+     * Activity
+     */
+    activity: 'idle' | 'running';
+    /**
+     * Canonical Revision
+     */
+    canonical_revision: number;
+    /**
+     * Thread Id
+     */
+    thread_id: string;
+};
+
+/**
  * ChatThreadRead
  */
 export type ChatThreadRead = {
@@ -666,6 +686,7 @@ export type DocumentRead = {
      * Project Ids
      */
     project_ids?: Array<string>;
+    rag_indexing_state?: RagIndexingState | null;
     status: DocumentStatus;
     /**
      * Title
@@ -734,6 +755,12 @@ export type DocumentStatementDetailRead = {
      */
     author_label?: string | null;
     /**
+     * Body Repair
+     */
+    body_repair?: {
+        [key: string]: unknown;
+    } | null;
+    /**
      * Document Id
      */
     document_id: string;
@@ -741,12 +768,6 @@ export type DocumentStatementDetailRead = {
      * Document Title
      */
     document_title: string;
-    /**
-     * Fidelity
-     */
-    fidelity?: {
-        [key: string]: unknown;
-    } | null;
     /**
      * Identifiers
      */
@@ -814,7 +835,7 @@ export type DocumentStatementDetailRead = {
     /**
      * Statement Text Origin
      */
-    statement_text_origin?: 'llm' | 'ocr' | 'tex';
+    statement_text_origin?: 'llm' | 'ocr';
     /**
      * Statement Type
      */
@@ -1880,65 +1901,21 @@ export type PublicRetrievalResult = {
 };
 
 /**
- * PublicRetrievalStatementMarkdownLocation
- */
-export type PublicRetrievalStatementMarkdownLocation = {
-    /**
-     * End Line
-     */
-    end_line: number | null;
-    /**
-     * End Offset
-     */
-    end_offset?: number | null;
-    /**
-     * Start Line
-     */
-    start_line: number | null;
-    /**
-     * Start Offset
-     */
-    start_offset?: number | null;
-};
-
-/**
  * PublicRetrievalStatementResult
  */
 export type PublicRetrievalStatementResult = {
-    /**
-     * Author Label
-     */
-    author_label: string | null;
-    markdown_location: PublicRetrievalStatementMarkdownLocation;
     /**
      * Name
      */
     name: string;
     /**
-     * Proof
+     * References
      */
-    proof: string | null;
-    proof_markdown_location: PublicRetrievalStatementMarkdownLocation;
+    references: Array<string>;
     /**
-     * Reference Names
+     * Used By
      */
-    reference_names: Array<string>;
-    /**
-     * Statement
-     */
-    statement: string;
-    /**
-     * Statement Type
-     */
-    statement_type: string | null;
-    /**
-     * System Number
-     */
-    system_number: string | null;
-    /**
-     * Used By Names
-     */
-    used_by_names: Array<string>;
+    used_by: Array<string>;
 };
 
 /**
@@ -2324,6 +2301,13 @@ export type PublicTextPart = {
      */
     type: 'text';
 };
+
+/**
+ * RAGIndexingState
+ *
+ * Durable lifecycle of the current source-fenced RAG generation.
+ */
+export type RagIndexingState = 'queued' | 'active' | 'completed' | 'interrupted';
 
 /**
  * ResolvedSelectionResponse
@@ -3809,7 +3793,7 @@ export type ListChatThreadMessagesResponses = {
     /**
      * Response Listchatthreadmessages
      *
-     * Successful Response
+     * Canonical visible chat history.
      */
     200: Array<ChatMessageRead>;
 };
@@ -3873,6 +3857,60 @@ export type ForkChatThreadAtMessageResponses = {
 };
 
 export type ForkChatThreadAtMessageResponse = ForkChatThreadAtMessageResponses[keyof ForkChatThreadAtMessageResponses];
+
+export type ObserveChatThreadData = {
+    body?: never;
+    path: {
+        /**
+         * Thread Id
+         */
+        thread_id: string;
+    };
+    query?: never;
+    url: '/api/v1/chat/threads/{thread_id}/observation';
+};
+
+export type ObserveChatThreadErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type ObserveChatThreadError = ObserveChatThreadErrors[keyof ObserveChatThreadErrors];
+
+export type ObserveChatThreadResponses = {
+    /**
+     * Complete replacement observations for the chat thread.
+     */
+    200: ChatThreadObservation;
+};
+
+export type ObserveChatThreadResponse = ObserveChatThreadResponses[keyof ObserveChatThreadResponses];
 
 export type StreamChatResponseData = {
     body: ChatStreamRequest;

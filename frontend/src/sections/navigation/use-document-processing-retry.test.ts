@@ -145,14 +145,22 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
       })}`,
     },
     {
-      intent: { type: "retry-indexing", documentId: "doc-1" },
+      intent: { type: "start-indexing", documentId: "doc-1" },
       expectedStatus: "chunks_pending",
       expectedBody: undefined,
-      expectedToast: "Indexing queued",
-      expectedUrl: `http://api.test${buildApiPath(
-        apiRoutes.retryDocumentRag,
-        { document_id: "doc-1" },
-      )}`,
+      expectedToast: "Indexing started",
+      expectedUrl: `http://api.test${buildApiPath(apiRoutes.retryDocumentRag, {
+        document_id: "doc-1",
+      })}`,
+    },
+    {
+      intent: { type: "resume-indexing", documentId: "doc-1" },
+      expectedStatus: "chunks_pending",
+      expectedBody: undefined,
+      expectedToast: "Indexing resumed",
+      expectedUrl: `http://api.test${buildApiPath(apiRoutes.retryDocumentRag, {
+        document_id: "doc-1",
+      })}`,
     },
   ];
 
@@ -293,11 +301,11 @@ test("useDocumentProcessingRetry suppresses duplicate concurrent retries for one
     async () => {
       act(() => {
         firstRetry = controls.current.retryProcessing({
-          type: "retry-indexing",
+          type: "resume-indexing",
           documentId: "doc-1",
         });
         duplicateRetry = controls.current.retryProcessing({
-          type: "retry-indexing",
+          type: "resume-indexing",
           documentId: "doc-1",
         });
       });
@@ -354,7 +362,7 @@ test("useDocumentProcessingRetry shows a failure toast and clears the pending do
     async () => {
       await act(async () => {
         await controls.current.retryProcessing({
-          type: "retry-indexing",
+          type: "resume-indexing",
           documentId: "doc-1",
         });
       });
@@ -367,6 +375,6 @@ test("useDocumentProcessingRetry shows a failure toast and clears the pending do
   assert.equal(calls.length, 1);
   assert.equal(toast.getToasts().length, toastCount + 1);
   const toastEntry = lastToast();
-  assert.equal(toastEntry.title, "Indexing retry failed");
+  assert.equal(toastEntry.title, "Indexing resume failed");
   assert.equal(toastEntry.description, "Indexing queue rejected by backend");
 });

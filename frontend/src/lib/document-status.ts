@@ -83,8 +83,15 @@ export function isDocumentRetryableFailure(
 }
 
 export function isDocumentProcessing(
-  document: Pick<DocumentRead, "status">,
+  document: Pick<DocumentRead, "status" | "rag_indexing_state">,
 ): boolean {
+  if (
+    (document.status === "indexing_pending" ||
+      document.status === "chunks_pending") &&
+    document.rag_indexing_state === "interrupted"
+  ) {
+    return false;
+  }
   return documentStatusMetadata(document.status).processing;
 }
 
@@ -104,12 +111,35 @@ function isStatementExtractionProgress(
   return progress?.phase === "statement_extraction";
 }
 
+function isIndexingProgress(
+  progress: DocumentProcessingProgress | null | undefined,
+): progress is DocumentProcessingProgress {
+  return progress?.phase === "indexing";
+}
+
 function formatCompletedTotal(progress: DocumentProcessingProgress): string {
   return `${progress.completed}/${progress.total} ${progress.unit}`;
 }
 
+function formatProgressPercentage(
+  progress: DocumentProcessingProgress,
+): string {
+  if (
+    progress.total === null ||
+    progress.total === undefined ||
+    progress.total <= 0
+  ) {
+    return "0%";
+  }
+  const percentage = Math.floor((progress.completed / progress.total) * 100);
+  return `${Math.min(100, percentage)}%`;
+}
+
 export function documentStatusLabelForDocument(
-  document: Pick<DocumentRead, "status" | "processing_progress">,
+  document: Pick<
+    DocumentRead,
+    "status" | "processing_progress" | "rag_indexing_state"
+  >,
 ): string {
   if (document.status === "statements_pending") {
     const progress = document.processing_progress;
@@ -129,6 +159,48 @@ export function documentStatusLabelForDocument(
       typeof progress.total === "number"
     ) {
       return `Statement extraction failed after ${formatCompletedTotal(progress)}`;
+    }
+  }
+
+  if (document.rag_indexing_state === "interrupted") {
+    const progress = document.processing_progress;
+    if (
+      isIndexingProgress(progress) &&
+      typeof progress.total === "number" &&
+      progress.total > 0
+    ) {
+      return `Indexing interrupted at ${formatProgressPercentage(progress)}`;
+    }
+    return "Indexing interrupted";
+  }
+
+  if (
+    document.status === "ocr_ready" &&
+    isIndexingProgress(document.processing_progress)
+  ) {
+    return "Ready to index";
+  }
+
+  if (
+    document.status === "indexing_pending" ||
+    document.status === "chunks_pending"
+  ) {
+    if (
+      document.rag_indexing_state !== "queued" &&
+      document.rag_indexing_state !== "active"
+    ) {
+      return "Indexing status unknown";
+    }
+    const progress = document.processing_progress;
+    if (isIndexingProgress(progress) && typeof progress.total === "number") {
+      return `Indexing ${formatProgressPercentage(progress)}`;
+    }
+  }
+
+  if (document.status === "indexing_failed") {
+    const progress = document.processing_progress;
+    if (isIndexingProgress(progress) && typeof progress.total === "number") {
+      return `Indexing failed after ${formatProgressPercentage(progress)}`;
     }
   }
 

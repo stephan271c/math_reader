@@ -17,6 +17,7 @@
             "type": "array"
           },
           "expanded_statement_names": {
+            "default": [],
             "items": {
               "type": "string"
             },
@@ -41,6 +42,7 @@
         "type": "object"
       },
       "ActiveSelectionPageRequest": {
+        "additionalProperties": false,
         "description": "Selection rectangles grouped by zero-based PDF page index.",
         "properties": {
           "page_index": {
@@ -65,6 +67,7 @@
         "type": "object"
       },
       "ActiveSelectionRectRequest": {
+        "additionalProperties": false,
         "properties": {
           "x0": {
             "title": "X0",
@@ -727,6 +730,37 @@
         "title": "ChatThreadCreate",
         "type": "object"
       },
+      "ChatThreadObservation": {
+        "additionalProperties": false,
+        "description": "Complete current canonical and process-local state for one thread.",
+        "properties": {
+          "activity": {
+            "enum": [
+              "idle",
+              "running"
+            ],
+            "title": "Activity",
+            "type": "string"
+          },
+          "canonical_revision": {
+            "minimum": 0.0,
+            "title": "Canonical Revision",
+            "type": "integer"
+          },
+          "thread_id": {
+            "format": "uuid",
+            "title": "Thread Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "thread_id",
+          "canonical_revision",
+          "activity"
+        ],
+        "title": "ChatThreadObservation",
+        "type": "object"
+      },
       "ChatThreadRead": {
         "properties": {
           "created_at": {
@@ -1266,6 +1300,16 @@
             "title": "Project Ids",
             "type": "array"
           },
+          "rag_indexing_state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RAGIndexingState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "status": {
             "$ref": "#/components/schemas/DocumentStatus"
           },
@@ -1377,16 +1421,7 @@
             ],
             "title": "Author Label"
           },
-          "document_id": {
-            "format": "uuid",
-            "title": "Document Id",
-            "type": "string"
-          },
-          "document_title": {
-            "title": "Document Title",
-            "type": "string"
-          },
-          "fidelity": {
+          "body_repair": {
             "anyOf": [
               {
                 "additionalProperties": true,
@@ -1396,7 +1431,16 @@
                 "type": "null"
               }
             ],
-            "title": "Fidelity"
+            "title": "Body Repair"
+          },
+          "document_id": {
+            "format": "uuid",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "document_title": {
+            "title": "Document Title",
+            "type": "string"
           },
           "identifiers": {
             "items": {
@@ -1525,8 +1569,7 @@
             "default": "llm",
             "enum": [
               "llm",
-              "ocr",
-              "tex"
+              "ocr"
             ],
             "title": "Statement Text Origin",
             "type": "string"
@@ -3478,152 +3521,32 @@
         "title": "PublicRetrievalResult",
         "type": "object"
       },
-      "PublicRetrievalStatementMarkdownLocation": {
-        "additionalProperties": false,
-        "properties": {
-          "end_line": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "End Line"
-          },
-          "end_offset": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "End Offset"
-          },
-          "start_line": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Start Line"
-          },
-          "start_offset": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Start Offset"
-          }
-        },
-        "required": [
-          "start_line",
-          "end_line"
-        ],
-        "title": "PublicRetrievalStatementMarkdownLocation",
-        "type": "object"
-      },
       "PublicRetrievalStatementResult": {
         "additionalProperties": false,
         "properties": {
-          "author_label": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Author Label"
-          },
-          "markdown_location": {
-            "$ref": "#/components/schemas/PublicRetrievalStatementMarkdownLocation"
-          },
           "name": {
             "title": "Name",
             "type": "string"
           },
-          "proof": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Proof"
-          },
-          "proof_markdown_location": {
-            "$ref": "#/components/schemas/PublicRetrievalStatementMarkdownLocation"
-          },
-          "reference_names": {
+          "references": {
             "items": {
               "type": "string"
             },
-            "title": "Reference Names",
+            "title": "References",
             "type": "array"
           },
-          "statement": {
-            "title": "Statement",
-            "type": "string"
-          },
-          "statement_type": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Statement Type"
-          },
-          "system_number": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "System Number"
-          },
-          "used_by_names": {
+          "used_by": {
             "items": {
               "type": "string"
             },
-            "title": "Used By Names",
+            "title": "Used By",
             "type": "array"
           }
         },
         "required": [
           "name",
-          "statement_type",
-          "author_label",
-          "system_number",
-          "statement",
-          "proof",
-          "reference_names",
-          "used_by_names",
-          "markdown_location",
-          "proof_markdown_location"
+          "references",
+          "used_by"
         ],
         "title": "PublicRetrievalStatementResult",
         "type": "object"
@@ -4326,6 +4249,17 @@
         ],
         "title": "PublicTextPart",
         "type": "object"
+      },
+      "RAGIndexingState": {
+        "description": "Durable lifecycle of the current source-fenced RAG generation.",
+        "enum": [
+          "queued",
+          "active",
+          "completed",
+          "interrupted"
+        ],
+        "title": "RAGIndexingState",
+        "type": "string"
       },
       "ResolvedSelectionResponse": {
         "description": "Selection resolution result with text, geometry, provenance, and metrics.",
@@ -5259,6 +5193,7 @@
             "$ref": "#/components/schemas/SelectionMarkdownLocationInput"
           },
           "matched_parts": {
+            "default": [],
             "items": {
               "type": "string"
             },
@@ -5273,6 +5208,7 @@
             "$ref": "#/components/schemas/SelectionMarkdownLocationInput"
           },
           "reference_names": {
+            "default": [],
             "items": {
               "type": "string"
             },
@@ -5280,6 +5216,7 @@
             "type": "array"
           },
           "references": {
+            "default": [],
             "items": {
               "type": "integer"
             },
@@ -5313,6 +5250,7 @@
             "title": "System Number"
           },
           "used_by": {
+            "default": [],
             "items": {
               "type": "integer"
             },
@@ -5320,6 +5258,7 @@
             "type": "array"
           },
           "used_by_names": {
+            "default": [],
             "items": {
               "type": "string"
             },
@@ -6667,7 +6606,16 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Canonical visible chat history.",
+            "headers": {
+              "x-chat-canonical-revision": {
+                "description": "Monotonic revision of the returned canonical history.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              }
+            }
           },
           "400": {
             "content": {
@@ -6864,6 +6812,110 @@
           }
         },
         "summary": "Fork Chat Thread At Message",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
+    "/api/v1/chat/threads/{thread_id}/observation": {
+      "get": {
+        "description": "Stream complete current-state observations without a replay cursor.",
+        "operationId": "observeChatThread",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatThreadObservation"
+                }
+              }
+            },
+            "description": "Complete replacement observations for the chat thread."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Observe Chat Thread",
         "tags": [
           "chat"
         ]
@@ -8172,7 +8224,7 @@
     },
     "/api/v1/documents/{document_id}/rag/retry": {
       "post": {
-        "description": "Reopen failed indexing exactly once and publish the committed retry.\n\nOnly a fully prepared ``indexing_failed`` document can transition to\n``chunks_pending``. Pending phases are deliberately rejected rather than\nambiguously publishing another task.",
+        "description": "Reopen failed or interrupted indexing and publish the committed work.\n\nA fully prepared ``ocr_ready``, ``indexing_failed``, or manually resumed\n``indexing_pending`` document can transition to ``chunks_pending``. The\nconditional transition prevents duplicate requests before the worker starts.",
         "operationId": "retryDocumentRag",
         "parameters": [
           {

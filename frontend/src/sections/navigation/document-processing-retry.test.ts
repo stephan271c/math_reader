@@ -6,6 +6,31 @@ import { documentProcessingRetryIntentsForDocument } from "./document-processing
 test("documentProcessingRetryIntentsForDocument resolves retryable statuses", () => {
   assert.deepEqual(
     documentProcessingRetryIntentsForDocument({
+      id: "doc-ocr-ready",
+      status: "ocr_ready",
+    }),
+    [
+      { type: "resume-statements", documentId: "doc-ocr-ready" },
+      { type: "restart-statements", documentId: "doc-ocr-ready" },
+    ],
+  );
+  assert.deepEqual(
+    documentProcessingRetryIntentsForDocument({
+      id: "doc-ready-to-index",
+      status: "ocr_ready",
+      rag_indexing_state: null,
+      processing_progress: {
+        phase: "indexing",
+        completed: 0,
+        total: 0,
+        unit: "chunks",
+        message: null,
+      },
+    }),
+    [{ type: "start-indexing", documentId: "doc-ready-to-index" }],
+  );
+  assert.deepEqual(
+    documentProcessingRetryIntentsForDocument({
       id: "doc-statements",
       status: "statement_failed",
     }),
@@ -25,17 +50,38 @@ test("documentProcessingRetryIntentsForDocument resolves retryable statuses", ()
     documentProcessingRetryIntentsForDocument({
       id: "doc-indexing",
       status: "indexing_failed",
+      rag_indexing_state: "interrupted",
     }),
-    [{ type: "retry-indexing", documentId: "doc-indexing" }],
+    [{ type: "resume-indexing", documentId: "doc-indexing" }],
+  );
+  assert.deepEqual(
+    documentProcessingRetryIntentsForDocument({
+      id: "doc-indexing-interrupted",
+      status: "indexing_pending",
+      rag_indexing_state: "interrupted",
+      processing_progress: {
+        phase: "indexing",
+        completed: 100,
+        total: 2_000,
+        unit: "chunks",
+        message: null,
+      },
+    }),
+    [{ type: "resume-indexing", documentId: "doc-indexing-interrupted" }],
+  );
+  assert.deepEqual(
+    documentProcessingRetryIntentsForDocument({
+      id: "doc-queued-expired",
+      status: "chunks_pending",
+      rag_indexing_state: "interrupted",
+      processing_progress: null,
+    }),
+    [{ type: "resume-indexing", documentId: "doc-queued-expired" }],
   );
 });
 
 test("documentProcessingRetryIntentsForDocument ignores statuses without retry actions", () => {
-  for (const status of [
-    "chunks_pending",
-    "indexing_pending",
-    "indexed",
-  ] as const) {
+  for (const status of ["chunks_pending", "indexed"] as const) {
     assert.deepEqual(
       documentProcessingRetryIntentsForDocument({
         id: `doc-${status}`,
@@ -44,4 +90,13 @@ test("documentProcessingRetryIntentsForDocument ignores statuses without retry a
       [],
     );
   }
+  assert.deepEqual(
+    documentProcessingRetryIntentsForDocument({
+      id: "doc-indexing-without-checkpoint",
+      status: "indexing_pending",
+      rag_indexing_state: "active",
+      processing_progress: null,
+    }),
+    [],
+  );
 });

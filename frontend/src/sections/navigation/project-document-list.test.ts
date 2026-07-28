@@ -81,6 +81,7 @@ function projectDocumentListProps(
     closeDocument: async () => {},
     onRetryProcessing: async () => {},
     openDocument: async () => {},
+    pendingArxivImports: [],
     projectDocuments: [],
     retryingDocumentIds: new Set(),
     retryUpload: () => {},
@@ -230,6 +231,27 @@ test("ProjectDocumentList exposes project cards as named regions", () => {
 
   assert.match(html, /role="group"/);
   assert.match(html, /aria-label="Document: doc-1\.pdf"/);
+});
+
+test("ProjectDocumentList renders pending arXiv imports as processing cards", () => {
+  const html = renderToString(
+    createElement(
+      ProjectDocumentList,
+      projectDocumentListProps({
+        pendingArxivImports: [
+          {
+            arxivReference: "https://arxiv.org/pdf/2012.40088",
+            submittedAt: 1,
+          },
+        ],
+      }),
+    ),
+  );
+
+  assert.match(html, /Document: arXiv 2012\.40088/);
+  assert.match(html, /Processing/);
+  assert.match(html, /Fetching the paper from arXiv/);
+  assert.doesNotMatch(html, /No documents are linked/);
 });
 
 test("buildProjectDocumentListItems maps backend documents to open viewer ids", () => {
@@ -396,10 +418,18 @@ test("buildProjectDocumentListItems exposes OCR retry action", () => {
   assert.deepEqual(retryRequests, [{ type: "retry-ocr", documentId: "doc-1" }]);
 });
 
-test("buildProjectDocumentListItems exposes indexing retry action", () => {
+test("buildProjectDocumentListItems exposes interrupted indexing resume action", () => {
   const document: DocumentRead = {
     ...documentFixture("doc-1"),
-    status: "indexing_failed",
+    status: "indexing_pending",
+    rag_indexing_state: "interrupted",
+    processing_progress: {
+      phase: "indexing",
+      completed: 100,
+      total: 2_000,
+      unit: "chunks",
+      message: null,
+    },
   };
   const retryRequests: DocumentProcessingRetryIntent[] = [];
 
@@ -428,13 +458,107 @@ test("buildProjectDocumentListItems exposes indexing retry action", () => {
       label: action.label,
       loading: action.loading,
     })),
-    [{ disabled: false, label: "Retry indexing", loading: false }],
+    [{ disabled: false, label: "Resume indexing", loading: false }],
+  );
+  assert.equal(item.statusLabel, "Indexing interrupted at 5%");
+
+  item.retryActions[0]?.onClick?.();
+
+  assert.deepEqual(retryRequests, [
+    { type: "resume-indexing", documentId: "doc-1" },
+  ]);
+});
+
+test("buildProjectDocumentListItems exposes OCR-complete checkpoint progress", () => {
+  const document: DocumentRead = {
+    ...documentFixture("doc-1"),
+    status: "ocr_ready",
+    processing_progress: {
+      phase: "indexing",
+      completed: 1,
+      total: 4,
+      unit: "chunks",
+      message: null,
+    },
+  };
+  const retryRequests: DocumentProcessingRetryIntent[] = [];
+
+  const [item] = buildProjectDocumentListItems({
+    activateDocument: () => {},
+    closeDocument: () => {},
+    onRetryProcessing: (intent) => retryRequests.push(intent),
+    openDocument: () => {},
+    projectDocuments: [document],
+    retryingDocumentIds: new Set(),
+    viewerIdentity: navigationViewerIdentity({
+      activeDocumentId: null,
+      documents: {},
+      openDocumentIds: [],
+    }),
+    viewerState: {
+      activeDocumentId: null,
+      documents: {},
+      openDocumentIds: [],
+    },
+  });
+
+  assert.equal(item.statusLabel, "Ready to index");
+  assert.deepEqual(
+    item.retryActions.map((action) => action.label),
+    ["Start indexing"],
   );
 
   item.retryActions[0]?.onClick?.();
 
   assert.deepEqual(retryRequests, [
-    { type: "retry-indexing", documentId: "doc-1" },
+    { type: "start-indexing", documentId: "doc-1" },
+  ]);
+});
+
+test("buildProjectDocumentListItems exposes zero-progress documents as ready to index", () => {
+  const document: DocumentRead = {
+    ...documentFixture("doc-1"),
+    status: "ocr_ready",
+    rag_indexing_state: null,
+    processing_progress: {
+      phase: "indexing",
+      completed: 0,
+      total: 0,
+      unit: "chunks",
+      message: null,
+    },
+  };
+  const retryRequests: DocumentProcessingRetryIntent[] = [];
+
+  const [item] = buildProjectDocumentListItems({
+    activateDocument: () => {},
+    closeDocument: () => {},
+    onRetryProcessing: (intent) => retryRequests.push(intent),
+    openDocument: () => {},
+    projectDocuments: [document],
+    retryingDocumentIds: new Set(),
+    viewerIdentity: navigationViewerIdentity({
+      activeDocumentId: null,
+      documents: {},
+      openDocumentIds: [],
+    }),
+    viewerState: {
+      activeDocumentId: null,
+      documents: {},
+      openDocumentIds: [],
+    },
+  });
+
+  assert.equal(item.statusLabel, "Ready to index");
+  assert.deepEqual(
+    item.retryActions.map((action) => action.label),
+    ["Start indexing"],
+  );
+
+  item.retryActions[0]?.onClick?.();
+
+  assert.deepEqual(retryRequests, [
+    { type: "start-indexing", documentId: "doc-1" },
   ]);
 });
 

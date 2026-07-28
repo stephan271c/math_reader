@@ -260,11 +260,11 @@ export async function retryDocumentOcr(
   );
 }
 
-export async function retryDocumentRag(
+export async function requestDocumentRagIndexing(
   apiUrl: string,
   documentId: string,
 ): Promise<DocumentRead> {
-  return withRequestError("Indexing retry failed", () =>
+  return withRequestError("Indexing request failed", () =>
     retryDocumentRagRequest({
       baseUrl: apiUrl,
       path: { document_id: documentId },
@@ -294,6 +294,7 @@ export async function resumeDocumentStatements(
 export async function getDocumentPdfBuffer(
   documentId: string,
   apiUrl: string,
+  requestOptions: Pick<RequestInit, "signal"> = {},
 ): Promise<ArrayBuffer> {
   const data = await withRequestError("PDF request failed", () =>
     getDocumentPdf({
@@ -301,6 +302,7 @@ export async function getDocumentPdfBuffer(
       parseAs: "arrayBuffer",
       path: { document_id: documentId },
       throwOnError: true,
+      ...requestOptions,
     }),
   );
   // TODO: Remove this cast if Hey API exposes parseAs-specific binary response
