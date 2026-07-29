@@ -8,6 +8,7 @@ import { DocumentUpload } from "@/sections/navigation/document-upload";
 import { ImportArxivDocument } from "@/sections/navigation/import-arxiv-document";
 import { useDocumentProcessingRetry } from "@/sections/navigation/document-processing-retry";
 import { ProjectDocumentList } from "@/sections/navigation/project-document-list";
+import { usePendingArxivImports } from "@/sections/navigation/use-import-arxiv-document";
 
 export function ProjectDocumentsContent({
   apiUrl,
@@ -30,6 +31,7 @@ export function ProjectDocumentsContent({
   const { localUploadRowStateByViewerId, openLocalDocument, retryUpload } =
     usePdfViewerUpload();
   const extractionSettings = useExtractionSettings();
+  const pendingArxivImports = usePendingArxivImports(apiUrl, projectId);
   const { retryingDocumentIds, retryProcessing } = useDocumentProcessingRetry({
     apiUrl,
     extractionSettings,
@@ -54,6 +56,7 @@ export function ProjectDocumentsContent({
         closeDocument={closeDocument}
         localUploadRowStateByViewerId={localUploadRowStateByViewerId}
         openDocument={openDocument}
+        pendingArxivImports={pendingArxivImports}
         projectDocuments={projectDocuments}
         retryingDocumentIds={retryingDocumentIds}
         retryUpload={retryUpload}

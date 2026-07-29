@@ -6,6 +6,7 @@ import { createElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 
 import type {
   DocumentRead,
@@ -13,6 +14,8 @@ import type {
 } from "@/lib/api/backend";
 import { queryKeys } from "@/lib/query-keys";
 import { ImportArxivDocument } from "./import-arxiv-document";
+import { PendingArxivDocumentCard } from "./pending-arxiv-document-card";
+import { usePendingArxivImports } from "./use-import-arxiv-document";
 
 const API_URL = "http://arxiv-import.test";
 const EXTRACTION_SETTINGS: ExtractionPipelineSettings = {
@@ -47,16 +50,32 @@ function documentFixture(id = "doc-arxiv"): DocumentRead {
   };
 }
 
+function ImportHarness({ projectId }: { projectId: string }) {
+  const pendingImports = usePendingArxivImports(API_URL, projectId);
+
+  return (
+    <>
+      <ImportArxivDocument
+        apiUrl={API_URL}
+        extractionSettings={EXTRACTION_SETTINGS}
+        projectId={projectId}
+      />
+      {pendingImports.map((pendingImport) => (
+        <PendingArxivDocumentCard
+          key={`${pendingImport.submittedAt}:${pendingImport.arxivReference}`}
+          pendingImport={pendingImport}
+        />
+      ))}
+    </>
+  );
+}
+
 function renderImport(client: QueryClient, projectId = "project-original") {
   return render(
     createElement(
       QueryClientProvider,
       { client },
-      createElement(ImportArxivDocument, {
-        apiUrl: API_URL,
-        extractionSettings: EXTRACTION_SETTINGS,
-        projectId,
-      }),
+      createElement(ImportHarness, { projectId }),
     ),
   );
 }
@@ -155,7 +174,7 @@ test("keyboard submission accepts both documented URL examples", async (t) => {
   ]);
 });
 
-test("pending state prevents duplicate submissions", async (t) => {
+test("submission closes immediately, renders processing, and prevents duplicates", async (t) => {
   const originalFetch = globalThis.fetch;
   const pendingResponse = deferred<Response>();
   let requestCount = 0;
@@ -184,11 +203,9 @@ test("pending state prevents duplicate submissions", async (t) => {
   fireEvent.submit(form);
   fireEvent.submit(form);
   await waitFor(() => assert.equal(requestCount, 1));
-  assert.equal(
-    (view.getByRole("button", { name: "Importing…" }) as HTMLButtonElement)
-      .disabled,
-    true,
-  );
+  assert.equal(view.queryByRole("dialog"), null);
+  assert.ok(view.getByRole("group", { name: "Document: arXiv 2012.40013" }));
+  assert.ok(view.getByText("Processing"));
 
   await act(async () => {
     pendingResponse.resolve(Response.json(documentFixture()));
@@ -197,17 +214,14 @@ test("pending state prevents duplicate submissions", async (t) => {
   await waitFor(() => assert.equal(view.queryByRole("dialog"), null));
 });
 
-test("server and network failures stay associated with the retained input", async (t) => {
+test("server and network failures settle after releasing the dialog", async (t) => {
   const originalFetch = globalThis.fetch;
   const originalConsoleError = console.error;
   console.error = () => undefined;
   const cases: Array<{
-    expected: string;
     response: () => Promise<Response>;
   }> = [
     {
-      expected:
-        "Enter a supported arXiv ID or URL, such as /abs/2012.40013 or /pdf/2012.40013.",
       response: async () =>
         errorResponse(
           "invalid_arxiv_reference",
@@ -216,7 +230,6 @@ test("server and network failures stay associated with the retained input", asyn
         ),
     },
     {
-      expected: "No PDF was found for that exact arXiv document version.",
       response: async () =>
         errorResponse(
           "arxiv_document_not_found",
@@ -225,14 +238,11 @@ test("server and network failures stay associated with the retained input", asyn
         ),
     },
     {
-      expected:
-        "Could not reach the server. Check your connection and try again.",
       response: async () => {
         throw new TypeError("fetch failed");
       },
     },
     {
-      expected: "Internal server error.",
       response: async () =>
         errorResponse("internal_server_error", "Internal server error.", 500),
     },
@@ -248,16 +258,12 @@ test("server and network failures stay associated with the retained input", asyn
     const user = userEvent.setup();
     const view = renderImport(client);
     await user.click(view.getByRole("button", { name: "Add from arXiv" }));
-    const input = view.getByLabelText("arXiv ID or URL") as HTMLInputElement;
     const submittedReference = `bad-reference-${index}`;
-    await user.type(input, submittedReference);
+    await user.type(view.getByLabelText("arXiv ID or URL"), submittedReference);
     await user.click(view.getByRole("button", { name: "Import paper" }));
 
-    const alert = await view.findByRole("alert");
-    assert.equal(alert.textContent, testCase.expected);
-    assert.equal(input.value, submittedReference);
-    assert.equal(input.getAttribute("aria-invalid"), "true");
-    assert.ok(input.getAttribute("aria-describedby")?.includes(alert.id));
+    assert.equal(view.queryByRole("dialog"), null);
+    await waitFor(() => assert.equal(client.isMutating(), 0));
     view.unmount();
     client.clear();
   }
@@ -266,6 +272,7 @@ test("server and network failures stay associated with the retained input", asyn
 test("a successful PDF import tolerates source fallback and closes the dialog", async (t) => {
   const originalFetch = globalThis.fetch;
   const imported = documentFixture();
+  const toastCount = toast.getToasts().length;
   globalThis.fetch = async () => Response.json(imported);
   const client = createQueryClient();
   t.after(() => {
@@ -285,6 +292,7 @@ test("a successful PDF import tolerates source fallback and closes the dialog", 
     ),
     [imported],
   );
+  assert.equal(toast.getToasts().length, toastCount);
 });
 
 test("pending import settles the exact submitted project after project changes", async (t) => {
@@ -315,17 +323,13 @@ test("pending import settles the exact submitted project after project changes",
   await user.click(view.getByRole("button", { name: "Add from arXiv" }));
   await user.type(view.getByLabelText("arXiv ID or URL"), "2012.40013");
   await user.click(view.getByRole("button", { name: "Import paper" }));
-  await view.findByRole("button", { name: "Importing…" });
+  await view.findByText("Processing");
 
   view.rerender(
     createElement(
       QueryClientProvider,
       { client },
-      createElement(ImportArxivDocument, {
-        apiUrl: API_URL,
-        extractionSettings: EXTRACTION_SETTINGS,
-        projectId: "project-active",
-      }),
+      createElement(ImportHarness, { projectId: "project-active" }),
     ),
   );
   const imported = documentFixture("new-original");

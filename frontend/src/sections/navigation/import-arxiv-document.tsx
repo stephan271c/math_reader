@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useRef, useState } from "react";
-import { BookOpenText, Loader2 } from "lucide-react";
+import { BookOpenText } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -47,34 +47,28 @@ export function ImportArxivDocument({
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
     if (nextOpen) {
+      submissionInFlightRef.current = false;
       mutation.reset();
     }
   };
 
-  const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+  const handleSubmit = (event: React.SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (submissionInFlightRef.current || mutation.isPending) {
       return;
     }
     submissionInFlightRef.current = true;
+    const submittedReference = reference;
     mutation.mutate(
       {
         apiUrl,
-        arxivReference: reference,
+        arxivReference: submittedReference,
         extractionSettings,
         projectId,
       },
-      {
-        onError: () => {
-          submissionInFlightRef.current = false;
-        },
-        onSuccess: () => {
-          submissionInFlightRef.current = false;
-          setReference("");
-          setOpen(false);
-        },
-      },
     );
+    setReference("");
+    setOpen(false);
   };
 
   return (
@@ -127,12 +121,7 @@ export function ImportArxivDocument({
                 Cancel
               </Button>
             </DialogClose>
-            <Button type="submit" disabled={mutation.isPending}>
-              {mutation.isPending ? (
-                <Loader2 className="size-4 animate-spin" />
-              ) : null}
-              {mutation.isPending ? "Importing…" : "Import paper"}
-            </Button>
+            <Button type="submit">Import paper</Button>
           </DialogFooter>
         </form>
       </DialogContent>

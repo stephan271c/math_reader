@@ -1,6 +1,10 @@
 "use client";
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useMutationState,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import {
@@ -18,6 +22,11 @@ export interface ImportArxivDocumentMutationVariables {
   arxivReference: string;
   extractionSettings: ExtractionPipelineSettings;
   projectId: string;
+}
+
+export interface PendingArxivImport {
+  arxivReference: string;
+  submittedAt: number;
 }
 
 export function arxivImportErrorMessage(error: unknown): string {
@@ -63,6 +72,9 @@ export function useImportArxivDocument(apiUrl: string) {
         ),
       onError: (error) => {
         logApiError("Failed to import arXiv document", error);
+        toast.error("arXiv import failed", {
+          description: arxivImportErrorMessage(error),
+        });
       },
       onSuccess: (document, variables) => {
         const projectDocumentsKey = queryKeys.projectDocuments(
@@ -77,11 +89,37 @@ export function useImportArxivDocument(apiUrl: string) {
           exact: true,
           queryKey: projectDocumentsKey,
         });
-        toast.success("arXiv PDF imported", {
-          description:
-            "PDF processing has started. TeX source and AUX enrichment are best effort and may be unavailable.",
-        });
       },
     },
   );
+}
+
+export function usePendingArxivImports(
+  apiUrl: string,
+  projectId: string,
+): PendingArxivImport[] {
+  const pendingImports = useMutationState<
+    PendingArxivImport & { projectId: string }
+  >({
+    filters: {
+      mutationKey: mutationKeys.importArxivDocument(apiUrl),
+      status: "pending",
+    },
+    select: (mutation) => {
+      const variables =
+        mutation.state.variables as ImportArxivDocumentMutationVariables;
+      return {
+        arxivReference: variables.arxivReference,
+        projectId: variables.projectId,
+        submittedAt: mutation.state.submittedAt,
+      };
+    },
+  });
+
+  return pendingImports
+    .filter((pendingImport) => pendingImport.projectId === projectId)
+    .map(({ arxivReference, submittedAt }) => ({
+      arxivReference,
+      submittedAt,
+    }));
 }

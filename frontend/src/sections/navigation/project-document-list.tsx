@@ -4,6 +4,7 @@ import type { DocumentRead } from "@/lib/api/backend";
 import type { ViewerState } from "@/lib/pdf/viewer-state";
 import type { LocalDocumentUploadListStateByViewerId } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
 import type { DocumentProcessingRetryIntent } from "@/sections/navigation/document-processing-retry";
+import type { PendingArxivImport } from "@/sections/navigation/use-import-arxiv-document";
 
 import { LocalDocumentCard } from "./local-document-card";
 import {
@@ -11,10 +12,12 @@ import {
   buildProjectDocumentListItems,
   type NavigationViewerIdentity,
 } from "./project-document-list-contracts";
+import { PendingArxivDocumentCard } from "./pending-arxiv-document-card";
 import { ProjectDocumentCard } from "./project-document-card";
 
 interface ProjectDocumentListProps {
   localUploadRowStateByViewerId?: LocalDocumentUploadListStateByViewerId;
+  pendingArxivImports: PendingArxivImport[];
   projectDocuments: DocumentRead[];
   retryingDocumentIds: Set<string>;
   viewerIdentity: NavigationViewerIdentity;
@@ -62,11 +65,19 @@ export function ProjectDocumentList(props: ProjectDocumentListProps) {
   return (
     <div className="mt-4 flex flex-col gap-3">
       {props.projectDocuments.length === 0 &&
+        props.pendingArxivImports.length === 0 &&
         props.viewerState.openDocumentIds.length === 0 && (
           <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-5 text-sm text-slate-600">
             No documents are linked to this project yet.
           </div>
         )}
+
+      {props.pendingArxivImports.map((pendingImport) => (
+        <PendingArxivDocumentCard
+          key={`${pendingImport.submittedAt}:${pendingImport.arxivReference}`}
+          pendingImport={pendingImport}
+        />
+      ))}
 
       {projectItems.map((item) => (
         <ProjectDocumentCard key={item.id} item={item} />

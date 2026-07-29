@@ -1,0 +1,46 @@
+"use client";
+
+import { Loader2 } from "lucide-react";
+
+import type { PendingArxivImport } from "./use-import-arxiv-document";
+
+function pendingArxivTitle(reference: string): string {
+  const match = reference.trim().match(
+    /(?:^|\/)([a-z-]+\/\d{7}(?:v\d+)?|\d{4}\.\d{4,5}(?:v\d+)?)(?:\.pdf)?(?:[?#].*)?$/i,
+  );
+  return match?.[1] ? `arXiv ${match[1]}` : "arXiv paper";
+}
+
+interface PendingArxivDocumentCardProps {
+  pendingImport: PendingArxivImport;
+}
+
+export function PendingArxivDocumentCard({
+  pendingImport,
+}: PendingArxivDocumentCardProps) {
+  const title = pendingArxivTitle(pendingImport.arxivReference);
+
+  return (
+    <div
+      aria-label={`Document: ${title}`}
+      className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+      role="group"
+    >
+      <div className="flex items-start gap-3">
+        <Loader2
+          aria-hidden="true"
+          className="mt-0.5 size-4 shrink-0 animate-spin text-[#2F6868]"
+        />
+        <div className="min-w-0">
+          <p className="truncate text-sm font-semibold text-slate-900">{title}</p>
+          <p className="mt-1 text-xs uppercase tracking-[0.16em] text-slate-500">
+            Processing
+          </p>
+          <p className="mt-2 text-xs text-slate-500">
+            Fetching the paper from arXiv…
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
