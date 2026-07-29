@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from kombu.exceptions import OperationalError as KombuOperationalError
@@ -16,10 +16,13 @@ def _dispatch_result(
     *,
     parent_request_id: object = None,
     captured_headers: list[dict[str, str]] | None = None,
+    captured_task_ids: list[str] | None = None,
 ) -> EnqueuedPipelineTask:
-    def apply_async(*, args, queue, headers):
+    def apply_async(*, args, queue, headers, task_id):
         if captured_headers is not None:
             captured_headers.append(headers)
+        if captured_task_ids is not None:
+            captured_task_ids.append(task_id)
         return celery_result
 
     return pipeline.PipelineTaskDispatcher().dispatch(
@@ -82,32 +85,32 @@ def test_dispatch_preserves_parent_request_id_in_headers_and_result(
 
 
 @pytest.mark.parametrize(
-    ("celery_result", "error_type"),
+    "celery_result",
     [
-        (SimpleNamespace(), ValueError),
-        (SimpleNamespace(id=None), ValueError),
-        (SimpleNamespace(id=""), ValueError),
-        (SimpleNamespace(id="   "), ValueError),
-        (SimpleNamespace(id=123), TypeError),
+        SimpleNamespace(),
+        SimpleNamespace(id=None),
+        SimpleNamespace(id=""),
+        SimpleNamespace(id="   "),
+        SimpleNamespace(id=123),
     ],
 )
-def test_dispatch_rejects_malformed_apply_async_result_id(
+def test_dispatch_uses_preassigned_task_id_independently_of_result(
     celery_result,
-    error_type,
 ) -> None:
-    with pytest.raises(error_type, match="dispatch result id"):
-        _dispatch_result(celery_result)
+    captured_task_ids: list[str] = []
 
+    dispatch = _dispatch_result(
+        celery_result,
+        captured_task_ids=captured_task_ids,
+    )
 
-@pytest.mark.parametrize("task_id", ["celery-result-id", " celery-result-id "])
-def test_dispatch_returns_apply_async_result_id(task_id) -> None:
-    dispatch = _dispatch_result(SimpleNamespace(id=task_id))
-
-    assert dispatch.celery_task_id == task_id
+    assert captured_task_ids == [dispatch.celery_task_id]
+    assert str(UUID(dispatch.celery_task_id)) == dispatch.celery_task_id
 
 
 def test_dispatch_translates_apply_async_transport_errors() -> None:
-    def apply_async(*, args, queue, headers):
+    def apply_async(*, args, queue, headers, task_id):
+        del args, queue, headers, task_id
         raise KombuOperationalError("redis unavailable")
 
     with pytest.raises(
@@ -130,7 +133,8 @@ def test_dispatch_translates_apply_async_transport_errors() -> None:
 
 
 def test_dispatch_does_not_translate_non_transport_apply_async_errors() -> None:
-    def apply_async(*, args, queue, headers):
+    def apply_async(*, args, queue, headers, task_id):
+        del args, queue, headers, task_id
         raise TypeError("bad task payload")
 
     with pytest.raises(TypeError, match="bad task payload"):

@@ -13,15 +13,14 @@ class ApplyAsyncCapture:
     def __init__(
         self,
         *,
-        result_id: str = "celery-result-id",
         error: Exception | None = None,
     ) -> None:
-        self.result_id = result_id
         self.error = error
         self.calls: list[str] = []
         self.args: Any = None
         self.queue: str | None = None
         self.headers: dict[str, str] | None = None
+        self.task_id: str | None = None
 
     def __call__(
         self,
@@ -29,11 +28,13 @@ class ApplyAsyncCapture:
         args: Any,
         queue: str,
         headers: dict[str, str],
+        task_id: str,
     ) -> ApplyAsyncResult:
         self.calls.append("apply_async")
         self.args = args
         self.queue = queue
         self.headers = headers
+        self.task_id = task_id
         if self.error is not None:
             raise self.error
-        return ApplyAsyncResult(self.result_id)
+        return ApplyAsyncResult(task_id)
