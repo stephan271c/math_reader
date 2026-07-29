@@ -69,7 +69,7 @@ async def test_runner_returns_data_before_temporary_outputs_are_cleaned(
         del kwargs
         commands.append(argv)
         output_root = Path(argv[argv.index("-o") + 1])
-        nested = output_root / "source" / "auto"
+        nested = output_root / "source" / "hybrid_auto"
         nested.mkdir(parents=True)
         markdown_path = nested / "source.md"
         content_list_path = nested / "source_content_list_v2.json"

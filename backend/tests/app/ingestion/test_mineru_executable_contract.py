@@ -69,7 +69,7 @@ def _install_fake_mineru(tmp_path: Path, *, behavior: str = "success") -> Path:
                 )
                 time.sleep(60)
 
-            artifact_root = Path(args.o) / Path(args.p).stem / args.m
+            artifact_root = Path(args.o) / Path(args.p).stem / "hybrid_auto"
             artifact_root.mkdir(parents=True)
             (artifact_root / "source.md").write_text(
                 "# Executable fake\\n\\nCanonical output.", encoding="utf-8"

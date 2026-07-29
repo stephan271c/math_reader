@@ -196,6 +196,42 @@ def test_build_pdf_page_line_index_preserves_whitespace_spans() -> None:
     assert next_global_line_index == 1
 
 
+def test_build_pdf_page_line_index_strips_nul_from_extracted_text() -> None:
+    class PageStub:
+        rect = pymupdf.Rect(0, 0, 360, 400)
+
+        def get_text(self, *_args: object, **_kwargs: object) -> dict[str, object]:
+            return {
+                "blocks": [
+                    {
+                        "type": 0,
+                        "lines": [
+                            {
+                                "spans": [
+                                    {"text": "\x00", "bbox": [0, 0, 300, 300]},
+                                    {
+                                        "text": "left\x00right",
+                                        "bbox": [10, 20, 70, 30],
+                                    },
+                                ]
+                            }
+                        ],
+                    }
+                ]
+            }
+
+    line_index, next_global_line_index = build_pdf_page_line_index(
+        page_index=0,
+        page=PageStub(),  # type: ignore[arg-type]
+        global_line_start=0,
+    )
+
+    assert line_index.lines[0].text == "leftright"
+    assert line_index.lines[0].norm == "leftright"
+    assert line_index.lines[0].bbox_2d.to_list() == [10.0, 20.0, 70.0, 30.0]
+    assert next_global_line_index == 1
+
+
 def test_pdf_line_index_payload_boundary_parses_to_canonical_lines() -> None:
     document = _build_document([["Payload boundary line."]])
     try:

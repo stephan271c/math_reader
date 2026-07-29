@@ -324,11 +324,17 @@ def build_pdf_page_line_index(
             raw_spans = [
                 span for span in line.get("spans", []) if isinstance(span, dict)
             ]
-            spans = [span for span in raw_spans if str(span.get("text") or "").strip()]
+            spans = [
+                span
+                for span in raw_spans
+                if str(span.get("text") or "").replace("\x00", "").strip()
+            ]
             if not spans:
                 continue
 
-            line_text = "".join(str(span.get("text") or "") for span in raw_spans)
+            line_text = "".join(
+                str(span.get("text") or "") for span in raw_spans
+            ).replace("\x00", "")
             line_text = line_text.strip()
             if not line_text:
                 continue
