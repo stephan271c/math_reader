@@ -84,6 +84,11 @@ export async function loadInitialWorkspaceQueryState(
   searchParams: WorkspaceSearchParams,
 ): Promise<DehydratedState> {
   const queryClient = new QueryClient();
+  if (process.env.NEXT_PUBLIC_E2E === "1") {
+    // Playwright installs browser routes after server rendering. Keep E2E
+    // hydration empty so a live local backend cannot leak into mocked flows.
+    return dehydrate(queryClient);
+  }
   const request = resolveInitialWorkspaceRequest(searchParams);
   if (!canServerLoadInitialWorkspaceApi(request.apiUrl)) {
     return dehydrate(queryClient);

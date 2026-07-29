@@ -8,7 +8,8 @@ export const corsHeaders = {
   "access-control-allow-headers": "content-type",
   "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
   "access-control-allow-origin": "*",
-  "access-control-expose-headers": "x-resumable-stream-id",
+  "access-control-expose-headers":
+    "x-chat-canonical-revision, x-resumable-stream-id",
 };
 
 export type MockApiContext = {
@@ -20,6 +21,65 @@ export type MockApiContext = {
 };
 
 export type MockApiHandler = (context: MockApiContext) => Promise<boolean>;
+
+export async function installIdleChatObservationMock(
+  page: Page,
+  canonicalRevisions: Readonly<Record<string, number>> = {},
+) {
+  await page.addInitScript((revisions) => {
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      const url = new URL(request.url);
+      const match = /^\/api\/v1\/chat\/threads\/([^/]+)\/observation$/.exec(
+        url.pathname,
+      );
+      if (request.method !== "GET" || !match) {
+        return originalFetch(input, init);
+      }
+
+      const threadId = decodeURIComponent(match[1]!);
+      const canonicalRevision = revisions[threadId] ?? 0;
+      const encoder = new TextEncoder();
+      let closeStream = () => {};
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const event = encoder.encode(
+            `data: ${JSON.stringify({
+              activity: "idle",
+              canonical_revision: canonicalRevision,
+              thread_id: threadId,
+            })}\n\n`,
+          );
+          controller.enqueue(event);
+          closeStream = () => {
+            try {
+              controller.close();
+            } catch {
+              // The reader may already have closed after an abort.
+            }
+          };
+          request.signal.addEventListener("abort", closeStream, {
+            once: true,
+          });
+        },
+        cancel() {
+          closeStream();
+        },
+      });
+      return Promise.resolve(
+        new Response(body, {
+          headers: {
+            "cache-control": "no-cache",
+            "content-type": "text/event-stream",
+          },
+          status: 200,
+        }),
+      );
+    };
+  }, canonicalRevisions);
+}
 
 export async function installMockApi(
   page: Page,

@@ -3,8 +3,10 @@ import type { Page } from "@playwright/test";
 import type { DocumentRead, ProjectRead } from "../../src/lib/api/backend";
 import type { ChatThreadRead } from "../../src/lib/api-client/types.gen";
 import {
+  corsHeaders,
   errorResponse,
   fulfillJson,
+  installIdleChatObservationMock,
   installMockApi,
   type MockApiHandler,
 } from "./api-core";
@@ -163,7 +165,15 @@ function threadHandlers(state: FullscreenModalState): MockApiHandler[] {
         );
         return true;
       }
-      await fulfillJson(route, []);
+      await route.fulfill({
+        body: "[]",
+        headers: {
+          ...corsHeaders,
+          "content-type": "application/json",
+          "x-chat-canonical-revision": "0",
+        },
+        status: 200,
+      });
       return true;
     },
   ];
@@ -188,6 +198,7 @@ function settingsHandlers(): MockApiHandler[] {
 
 export async function setupFullscreenModalMocks(page: Page): Promise<void> {
   const state = createFullscreenModalState();
+  await installIdleChatObservationMock(page);
 
   await installMockApi(page, [
     ...projectHandlers(state),

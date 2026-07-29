@@ -31,6 +31,20 @@ async function effectiveOpacity(locator: ReturnType<Page["locator"]>) {
   });
 }
 
+async function chooseThreadAction(
+  page: Page,
+  title: string,
+  action: "Rename" | "Delete",
+) {
+  const history = page.getByTestId("selected-project-thread-history");
+  await history
+    .getByRole("button", { name: `Thread actions for ${title}` })
+    .click();
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  await menu.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
 test("sidebar composition workflows use the mocked backend correctly", async ({
   page,
 }) => {
@@ -47,17 +61,19 @@ test("sidebar composition workflows use the mocked backend correctly", async ({
 
   await page.getByText("First thread").click();
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
+  await expect
+    .poll(() => log.messageRequests)
+    .toContainEqual({ fromMessageId: null, threadId: THREAD_FIRST_ID });
   await expect(page.getByText("What does Lemma 1 say?")).toBeVisible();
 
-  await page
-    .getByRole("button", { name: "Delete thread First thread" })
-    .click();
-  await expect(page.getByRole("dialog")).toContainText(
+  await chooseThreadAction(page, "First thread", "Delete");
+  const deleteDialog = page.getByRole("dialog", { name: "Delete thread?" });
+  await expect(deleteDialog).toContainText(
     "This will permanently delete “First thread” and its messages.",
   );
-  await page.getByRole("button", { name: "Delete" }).click();
+  await deleteDialog.getByRole("button", { name: "Delete" }).click();
   await expect(
-    page.getByRole("button", { name: "Delete thread First thread" }),
+    page.getByRole("button", { name: "Thread actions for First thread" }),
   ).toBeHidden();
   await expect(page.getByRole("dialog")).toBeHidden();
   await expect(page).not.toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
@@ -245,6 +261,57 @@ test("selected project history loads fifty rows and appends ten on scroll", asyn
     .toContainEqual({ limit: 51, offset: 0, projectId: PROJECT_ALPHA_ID });
 
   const historyScroller = page.getByTestId("selected-project-thread-history");
+  const firstThread = historyScroller.getByRole("button", {
+    name: "First thread",
+    exact: true,
+  });
+  const secondThread = historyScroller.getByRole("button", {
+    name: "Second thread",
+    exact: true,
+  });
+  const secondThreadActions = historyScroller.getByRole("button", {
+    name: "Thread actions for Second thread",
+  });
+
+  await firstThread.click();
+  await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
+  await page.mouse.move(1240, 720);
+  await expect
+    .poll(() => effectiveOpacity(secondThreadActions))
+    .toBeLessThan(0.05);
+  await secondThread.hover();
+  await expect
+    .poll(() => effectiveOpacity(secondThreadActions))
+    .toBeGreaterThan(0.9);
+
+  await page.mouse.move(1240, 720);
+  await secondThreadActions.focus();
+  await expect(secondThreadActions).toBeFocused();
+  await expect
+    .poll(() => effectiveOpacity(secondThreadActions))
+    .toBeGreaterThan(0.9);
+  await page.keyboard.press("ArrowDown");
+  const threadMenu = page.getByRole("menu");
+  await expect(threadMenu).toBeVisible();
+  await expect
+    .poll(() => effectiveOpacity(secondThreadActions))
+    .toBeGreaterThan(0.9);
+  await expect
+    .poll(() =>
+      threadMenu.evaluate((element) =>
+        Boolean(element.closest('[data-testid="reader-workspace"]')),
+      ),
+    )
+    .toBe(true);
+  await threadMenu
+    .getByRole("menuitem", { name: "Rename", exact: true })
+    .click();
+  const renameInput = page.getByLabel("Rename thread Second thread");
+  await expect(renameInput).toBeFocused();
+  await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
+  await expect(firstThread).toHaveAttribute("aria-current", "page");
+  await renameInput.press("Escape");
+
   await historyScroller.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
@@ -434,7 +501,7 @@ test("selected project detail keeps chat active when project plus starts a new t
   const navigationPanel = page.locator("aside").first();
   await expect(
     navigationPanel.getByRole("button", {
-      name: "Delete thread Beta detail question",
+      name: "Thread actions for Beta detail question",
     }),
   ).toBeVisible();
   expect(log.threadCreateBodies[0]).toMatchObject({

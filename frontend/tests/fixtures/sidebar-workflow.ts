@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-import { installMockApi } from "./api-core";
+import { installIdleChatObservationMock, installMockApi } from "./api-core";
 import { chatAnchorHandlers } from "./sidebar-workflow/chat-anchors";
 import { chatHandlers } from "./sidebar-workflow/chat";
 import { documentHandlers } from "./sidebar-workflow/documents";
@@ -50,6 +50,14 @@ export async function setupSidebarWorkflowMocks(
     state.projects = [];
     state.threadsByProject = {};
   }
+  await installIdleChatObservationMock(
+    page,
+    Object.fromEntries(
+      Object.values(state.threadsByProject)
+        .flatMap((threads) => threads ?? [])
+        .map((thread) => [thread.id, 2]),
+    ),
+  );
 
   await installMockApi(
     page,

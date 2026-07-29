@@ -18,6 +18,7 @@ import type {
   ListProjectChatThreadsData,
   ListProjectDocumentsData,
   ListProjectsData,
+  ObserveChatThreadData,
   ResetAnnotatedDocumentPdfData,
   ResolveDocumentSelectionData,
   ResumeChatResponseStreamData,
@@ -192,6 +193,10 @@ export const apiRoutes = {
     "/api/v1/projects/{project_id}/documents",
   )({ project_id: "projectId" }),
   listProjects: route<ListProjectsData>("GET", projectsUrl)({}),
+  observeChatThread: route<ObserveChatThreadData>(
+    "GET",
+    "/api/v1/chat/threads/{thread_id}/observation",
+  )({ thread_id: "threadId" }),
   resetAnnotatedDocumentPdf: route<ResetAnnotatedDocumentPdfData>(
     "DELETE",
     documentPdfAnnotatedUrl,

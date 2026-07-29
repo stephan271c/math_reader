@@ -58,6 +58,7 @@ async function expectActiveMenuInsideFullscreen(page: Page) {
       }),
     )
     .toBe(true);
+  return menu;
 }
 
 test("fullscreen workspace keeps shared modal portals visible", async ({
@@ -79,7 +80,11 @@ test("fullscreen workspace keeps shared modal portals visible", async ({
   await enterWorkspaceFullscreen(page);
 
   await page
-    .getByRole("button", { name: "Delete thread First thread" })
+    .getByRole("button", { name: "Thread actions for First thread" })
+    .click();
+  const threadMenu = await expectActiveMenuInsideFullscreen(page);
+  await threadMenu
+    .getByRole("menuitem", { name: "Delete", exact: true })
     .click();
   await expectActiveDialogInsideFullscreen(page, "Delete thread?");
   await page.getByRole("button", { name: "Cancel" }).click();
@@ -96,8 +101,10 @@ test("fullscreen workspace keeps shared modal portals visible", async ({
 
   await page.getByRole("button", { name: "Beta Project", exact: true }).hover();
   await page.getByLabel("Project actions for Beta Project").click();
-  await expectActiveMenuInsideFullscreen(page);
-  await page.getByRole("menuitem", { name: "Delete" }).click();
+  const projectMenu = await expectActiveMenuInsideFullscreen(page);
+  await projectMenu
+    .getByRole("menuitem", { name: "Delete", exact: true })
+    .click();
   await expectActiveDialogInsideFullscreen(page, "Delete project?");
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByRole("dialog")).toBeHidden();

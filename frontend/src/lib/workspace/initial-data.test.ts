@@ -149,6 +149,31 @@ test("rejects untrusted custom API URLs without issuing a server request", async
   assert.deepEqual(state.queries, []);
 });
 
+test("keeps E2E server hydration empty for browser-owned API mocks", async (t) => {
+  const previousE2E = process.env.NEXT_PUBLIC_E2E;
+  let requests = 0;
+  process.env.NEXT_PUBLIC_E2E = "1";
+  t.after(() => {
+    if (previousE2E === undefined) {
+      delete process.env.NEXT_PUBLIC_E2E;
+    } else {
+      process.env.NEXT_PUBLIC_E2E = previousE2E;
+    }
+  });
+  installFetchMock(t, () => {
+    requests += 1;
+    return Response.json([projectFixture("live-project")]);
+  });
+
+  const state = await loadInitialWorkspaceQueryState({
+    apiUrl: DEFAULT_API_URL,
+    projectId: "live-project",
+  });
+
+  assert.equal(requests, 0);
+  assert.deepEqual(state.queries, []);
+});
+
 test("allows explicitly allowlisted API URL origins", async (t) => {
   const previousAllowlist = process.env.INITIAL_WORKSPACE_API_URL_ALLOWLIST;
   const apiUrl = "http://allowed-api.test";

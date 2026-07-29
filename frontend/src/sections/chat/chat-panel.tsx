@@ -22,7 +22,10 @@ import { ChatHeader } from "@/sections/chat/chat-header";
 import { MessageList } from "@/sections/chat/messages/message-list";
 import { PendingSelectionCard } from "@/sections/chat/pending-selection-card";
 import { useAgentSettingsSnapshot } from "@/sections/chat/run/agent-settings";
-import { useWorkspaceCaptureRef } from "@/sections/chat/run/chat-surface-context";
+import {
+  useWorkspaceCaptureReadiness,
+  useWorkspaceCaptureRef,
+} from "@/sections/chat/run/chat-surface-context";
 import {
   useMathReaderChatRuntime,
   type MathReaderRunContext,
@@ -56,6 +59,7 @@ export function ChatPanel() {
   const { pendingSelections } = useSelection();
   const { removePendingEntries } = usePdfViewerSelection();
   const captureWorkspaceRef = useWorkspaceCaptureRef();
+  const workspaceCaptureReadiness = useWorkspaceCaptureReadiness();
   const agentSettings = useAgentSettingsSnapshot();
   const agentSettingsRef = useLatestRef(agentSettings);
   const localThreadId = useAuiState((state) => state.threadListItem.id);
@@ -110,10 +114,17 @@ export function ChatPanel() {
   );
   const captureRunContextRef = useLatestRef(captureRunContext);
   const pendingSelectionsRef = useLatestRef(pendingSelections);
+  const workspaceCaptureReadinessRef = useLatestRef(workspaceCaptureReadiness);
 
   const handleSubmit = useCallback(
     (event: { preventDefault: () => void }) => {
       event.preventDefault();
+      if (
+        hasResolvingSelection ||
+        workspaceCaptureReadinessRef.current !== "ready"
+      ) {
+        return;
+      }
       void (async () => {
         const result = await submitToLocalThread({
           localThreadId,
@@ -128,7 +139,7 @@ export function ChatPanel() {
             toast.error("Wait for the selected chat to finish opening.");
           } else if (result.reason === "missing-project") {
             toast.error(MISSING_PROJECT_MESSAGE);
-          } else {
+          } else if (workspaceCaptureReadinessRef.current === "ready") {
             toast.error("The reader workspace is not ready for chat.");
           }
           return;
@@ -150,9 +161,11 @@ export function ChatPanel() {
     },
     [
       localThreadId,
+      hasResolvingSelection,
       pendingSelectionsRef,
       removePendingEntries,
       submitToLocalThread,
+      workspaceCaptureReadinessRef,
     ],
   );
 
@@ -252,13 +265,6 @@ export function ChatPanel() {
         projectDocuments={projectDocuments}
         footer={
           <div className="sticky bottom-0 mx-auto flex w-full min-w-0 max-w-3xl flex-col items-center gap-4 bg-white/96 pb-4 pt-3 backdrop-blur">
-            {!chatStarted ? (
-              <div className="flex w-full min-w-0 max-w-full items-center gap-3 rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-sm text-slate-600">
-                Ask questions about the open PDFs. Active viewer tabs define the
-                document scope for this thread.
-              </div>
-            ) : null}
-
             {pendingSelections.length > 0 ? (
               <div className="max-h-64 w-full space-y-2 overflow-y-auto pr-1">
                 {pendingSelections.map((entry) => (
@@ -278,6 +284,7 @@ export function ChatPanel() {
             <ChatComposer
               hideToolCalls={hideToolCalls ?? false}
               isSubmissionBlocked={hasResolvingSelection}
+              workspaceCaptureReadiness={workspaceCaptureReadiness}
               showReasoning={showReasoning ?? false}
               textareaRef={composerTextareaRef}
               onBeforeSubmit={handleSubmit}

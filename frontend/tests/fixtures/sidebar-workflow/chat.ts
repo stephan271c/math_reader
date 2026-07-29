@@ -189,7 +189,15 @@ export function chatHandlers(
           );
           return true;
         }
-        await fulfillJson(context.route, messages.slice(cursorIndex));
+        await context.route.fulfill({
+          body: JSON.stringify(messages.slice(cursorIndex)),
+          headers: {
+            ...corsHeaders,
+            "content-type": "application/json",
+            "x-chat-canonical-revision": String(messages.length),
+          },
+          status: 200,
+        });
         return true;
       }
 

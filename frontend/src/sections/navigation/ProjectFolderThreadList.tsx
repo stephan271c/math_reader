@@ -1,7 +1,6 @@
 "use client";
 
 import { useMemo } from "react";
-import { MessageSquareText } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -69,15 +68,14 @@ export function ProjectFolderThreadList({
             type="button"
             aria-current={selected ? "page" : undefined}
             className={cn(
-              "flex min-h-9 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2F6868]/35",
+              "flex min-h-9 items-center rounded-lg px-2 py-1.5 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2F6868]/35",
               selected
                 ? "bg-[#2F6868]/10 text-[#1F5151]"
                 : "text-slate-700 hover:bg-slate-100",
             )}
             onClick={() => onSelectThread(thread.id)}
           >
-            <MessageSquareText className="size-4 shrink-0 text-slate-500" />
-            <span className="line-clamp-1 min-w-0">{thread.title}</span>
+            <span className="min-w-0 truncate">{thread.title}</span>
           </button>
         );
       })}

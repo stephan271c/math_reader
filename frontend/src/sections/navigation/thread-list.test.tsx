@@ -2,9 +2,9 @@ import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createElement, useState } from "react";
+import { act, createElement, useState } from "react";
 
-import { fireEvent, render } from "@testing-library/react";
+import { fireEvent, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ThreadList, type ThreadListItem } from "./thread-list";
@@ -20,7 +20,66 @@ const threadB: ThreadListItem = {
   title: "Thread B (3)",
 };
 
-test("thread list supports rename start, editing, submission, and cancellation", async () => {
+test("thread cards keep the title primary and isolate the overflow menu from selection", async () => {
+  const events: string[] = [];
+  const user = userEvent.setup();
+  const view = render(
+    createElement(ThreadList, {
+      activeThreadId: threadA.id,
+      deletingThreadId: null,
+      loading: false,
+      rename: {
+        name: "",
+        pending: false,
+        renamingThreadId: null,
+        onCancel: () => {},
+        onNameChange: () => {},
+        onStart: (target) => events.push(`rename:${target.id}`),
+        onSubmit: () => {},
+      },
+      threads: [threadA],
+      onDeleteThread: (target) => events.push(`delete:${target.id}`),
+      onSelectThread: (threadId) => events.push(`select:${threadId}`),
+    }),
+  );
+
+  const titleButton = view.getByRole("button", {
+    name: threadA.title,
+  });
+  const actionsButton = view.getByRole("button", {
+    name: `Thread actions for ${threadA.title}`,
+  });
+  assert.equal(titleButton.getAttribute("aria-current"), "page");
+  assert.equal(titleButton.querySelector("svg"), null);
+  const title = titleButton.querySelector("p");
+  assert.ok(title);
+  assert.ok(title.classList.contains("truncate"));
+  assert.equal(title.classList.contains("line-clamp-2"), false);
+  assert.equal(
+    view.queryByRole("button", { name: `Rename thread ${threadA.title}` }),
+    null,
+  );
+  assert.equal(
+    view.queryByRole("button", { name: `Delete thread ${threadA.title}` }),
+    null,
+  );
+
+  await user.click(actionsButton);
+  const menu = view.getByRole("menu");
+  assert.deepEqual(
+    within(menu)
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent?.trim()),
+    ["Rename", "Delete"],
+  );
+  assert.deepEqual(events, []);
+
+  await user.keyboard("[Escape]");
+  await user.click(titleButton);
+  assert.deepEqual(events, ["select:thread-1"]);
+});
+
+test("thread list supports keyboard rename start, editing, submission, and cancellation", async () => {
   const events: string[] = [];
 
   function Harness() {
@@ -59,18 +118,25 @@ test("thread list supports rename start, editing, submission, and cancellation",
 
   const user = userEvent.setup();
   const view = render(createElement(Harness));
-  await user.click(
-    view.getByRole("button", { name: "Rename thread Thread A (2)" }),
-  );
+  const actionsButton = view.getByRole("button", {
+    name: "Thread actions for Thread A (2)",
+  });
+  act(() => actionsButton.focus());
+  await user.keyboard("[ArrowDown]");
+  await user.keyboard("[Enter]");
   let input = view.getByRole("textbox", {
     name: "Rename thread Thread A (2)",
   });
+  await waitFor(() => assert.equal(document.activeElement, input));
   await user.clear(input);
   await user.type(input, "My fork{Enter}");
 
   await user.click(
-    view.getByRole("button", { name: "Rename thread Thread A (2)" }),
+    view.getByRole("button", {
+      name: "Thread actions for Thread A (2)",
+    }),
   );
+  await user.click(view.getByRole("menuitem", { name: "Rename" }));
   input = view.getByRole("textbox", {
     name: "Rename thread Thread A (2)",
   });
@@ -91,7 +157,7 @@ test("thread list supports rename start, editing, submission, and cancellation",
   );
 });
 
-test("thread selection and deletion remain available beside a rename draft", async () => {
+test("thread actions target the opened row without retaining a stale target", async () => {
   const events: string[] = [];
   const user = userEvent.setup();
   const view = render(
@@ -100,12 +166,12 @@ test("thread selection and deletion remain available beside a rename draft", asy
       deletingThreadId: null,
       loading: false,
       rename: {
-        name: threadA.title,
+        name: "",
         pending: false,
-        renamingThreadId: threadA.id,
+        renamingThreadId: null,
         onCancel: () => {},
         onNameChange: () => {},
-        onStart: () => {},
+        onStart: (target) => events.push(`rename:${target.id}`),
         onSubmit: () => {},
       },
       threads: [threadA, threadB],
@@ -114,14 +180,163 @@ test("thread selection and deletion remain available beside a rename draft", asy
     }),
   );
 
-  const selectThreadButton = view.getByText(threadB.title).closest("button");
-  assert.ok(selectThreadButton);
-  await user.click(selectThreadButton);
   await user.click(
-    view.getByRole("button", { name: "Delete thread Thread B (3)" }),
+    view.getByRole("button", {
+      name: "Thread actions for Thread A (2)",
+    }),
+  );
+  await user.keyboard("[Escape]");
+  await user.click(
+    view.getByRole("button", {
+      name: "Thread actions for Thread B (3)",
+    }),
+  );
+  const menu = view.getByRole("menu");
+  await user.click(within(menu).getByRole("menuitem", { name: "Delete" }));
+
+  assert.deepEqual(events, ["delete:thread-2"]);
+  assert.equal(view.queryByRole("menu"), null);
+});
+
+test("thread overflow menu supports trigger keys, looping, and Escape focus restoration", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    createElement(ThreadList, {
+      activeThreadId: threadA.id,
+      deletingThreadId: null,
+      loading: false,
+      rename: {
+        name: "",
+        pending: false,
+        renamingThreadId: null,
+        onCancel: () => {},
+        onNameChange: () => {},
+        onStart: () => {},
+        onSubmit: () => {},
+      },
+      threads: [threadA],
+      onDeleteThread: () => {},
+      onSelectThread: () => {},
+    }),
+  );
+  const trigger = view.getByRole("button", {
+    name: "Thread actions for Thread A (2)",
+  });
+
+  for (const key of ["[ArrowDown]", "[Enter]", " "]) {
+    act(() => trigger.focus());
+    await user.keyboard(key);
+    const menu = await view.findByRole("menu");
+    assert.ok(menu);
+    await user.keyboard("[Escape]");
+    await waitFor(() => {
+      assert.equal(view.queryByRole("menu"), null);
+      assert.equal(document.activeElement, trigger);
+    });
+  }
+
+  await user.keyboard("[ArrowDown]");
+  const menu = await view.findByRole("menu");
+  const renameItem = within(menu).getByRole("menuitem", { name: "Rename" });
+  const deleteItem = within(menu).getByRole("menuitem", { name: "Delete" });
+  await waitFor(() => assert.equal(document.activeElement, renameItem));
+  await user.keyboard("[ArrowDown]");
+  assert.equal(document.activeElement, deleteItem);
+  await user.keyboard("[ArrowDown]");
+  assert.equal(document.activeElement, renameItem);
+  await user.keyboard("[Escape]");
+});
+
+test("pending rename and delete state disable duplicate thread actions", async () => {
+  const view = render(
+    createElement(ThreadList, {
+      activeThreadId: threadA.id,
+      deletingThreadId: null,
+      loading: false,
+      rename: {
+        name: "",
+        pending: true,
+        renamingThreadId: null,
+        onCancel: () => {},
+        onNameChange: () => {},
+        onStart: () => {},
+        onSubmit: () => {},
+      },
+      threads: [threadA, threadB],
+      onDeleteThread: () => {},
+      onSelectThread: () => {},
+    }),
   );
 
-  assert.deepEqual(events, ["select:thread-2", "delete:thread-2"]);
+  const actionButtons = view.getAllByRole("button", {
+    name: /Thread actions for/,
+  }) as HTMLButtonElement[];
+  assert.ok(actionButtons.every((button) => button.disabled));
+
+  view.rerender(
+    createElement(ThreadList, {
+      activeThreadId: threadA.id,
+      deletingThreadId: threadB.id,
+      loading: false,
+      rename: {
+        name: "",
+        pending: false,
+        renamingThreadId: null,
+        onCancel: () => {},
+        onNameChange: () => {},
+        onStart: () => {},
+        onSubmit: () => {},
+      },
+      threads: [threadA, threadB],
+      onDeleteThread: () => {},
+      onSelectThread: () => {},
+    }),
+  );
+
+  assert.equal(
+    (
+      view.getByRole("button", {
+        name: "Thread actions for Thread A (2)",
+      }) as HTMLButtonElement
+    ).disabled,
+    false,
+  );
+  assert.equal(
+    (
+      view.getByRole("button", {
+        name: "Thread actions for Thread B (3)",
+      }) as HTMLButtonElement
+    ).disabled,
+    true,
+  );
+});
+
+test("thread cards do not expose thread IDs in text or accessible names", () => {
+  const view = render(
+    createElement(ThreadList, {
+      activeThreadId: threadA.id,
+      deletingThreadId: null,
+      loading: false,
+      rename: {
+        name: "",
+        pending: false,
+        renamingThreadId: null,
+        onCancel: () => {},
+        onNameChange: () => {},
+        onStart: () => {},
+        onSubmit: () => {},
+      },
+      threads: [threadA],
+      onDeleteThread: () => {},
+      onSelectThread: () => {},
+    }),
+  );
+
+  assert.equal(view.queryByText(/thread-1/), null);
+  for (const button of view.getAllByRole("button")) {
+    assert.doesNotMatch(button.getAttribute("aria-label") ?? "", /thread-1/);
+    assert.doesNotMatch(button.textContent ?? "", /thread-1/);
+  }
 });
 
 test("pending thread rename shows a spinner and rejects duplicate submission", async () => {

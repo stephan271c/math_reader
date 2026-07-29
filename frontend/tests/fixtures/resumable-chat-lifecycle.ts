@@ -269,6 +269,8 @@ export async function setupResumableChatLifecycleMocks(
       );
     const activeStreamMatch =
       /^\/api\/v1\/chat\/threads\/([^/]+)\/active-stream$/.exec(url.pathname);
+    const observationMatch =
+      /^\/api\/v1\/chat\/threads\/([^/]+)\/observation$/.exec(url.pathname);
 
     try {
       if (request.method === "POST" && streamMatch) {
@@ -354,6 +356,34 @@ export async function setupResumableChatLifecycleMocks(
         }
         response.writeHead(204, { "access-control-allow-origin": "*" });
         response.end();
+        return;
+      }
+
+      if (request.method === "GET" && observationMatch) {
+        const threadId = decodeURIComponent(observationMatch[1]!);
+        if (!findThread(state, threadId)) {
+          response.writeHead(404, { "content-type": "text/plain" });
+          response.end("Thread not found");
+          return;
+        }
+        response.writeHead(200, {
+          "access-control-allow-origin": "*",
+          "cache-control": "no-cache",
+          "content-type": "text/event-stream",
+        });
+        const publishObservation = () => {
+          const latestRun = runsByThread.get(threadId);
+          response.write(
+            event({
+              activity: latestRun?.state === "active" ? "running" : "idle",
+              canonical_revision: state.messagesByThread[threadId]?.length ?? 0,
+              thread_id: threadId,
+            }),
+          );
+        };
+        const interval = setInterval(publishObservation, 100);
+        request.on("close", () => clearInterval(interval));
+        publishObservation();
         return;
       }
 
@@ -501,7 +531,8 @@ export async function setupResumableChatLifecycleMocks(
           if (
             matchApiRoute(context, apiRoutes.streamChatResponse) ||
             matchApiRoute(context, apiRoutes.resumeChatResponseStream) ||
-            matchApiRoute(context, apiRoutes.stopActiveChatResponseStream)
+            matchApiRoute(context, apiRoutes.stopActiveChatResponseStream) ||
+            matchApiRoute(context, apiRoutes.observeChatThread)
           ) {
             await context.route.continue();
             return true;
