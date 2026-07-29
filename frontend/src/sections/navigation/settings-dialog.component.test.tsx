@@ -81,6 +81,13 @@ test("settings dialog preserves LLM settings and uses stable vertical top-level 
   const view = renderDialog(client);
 
   await user.click(view.getByRole("button", { name: "Settings" }));
+  assert.ok(view.getByRole("heading", { name: "Configuration" }));
+  assert.equal(
+    view.queryByText(
+      /Manage language-model connections and the application-wide OCR service/,
+    ),
+    null,
+  );
   const languageTab = view.getByRole("tab", { name: "Language models" });
   const ocrTab = view.getByRole("tab", { name: "OCR service" });
   const languagePanelId = languageTab.getAttribute("aria-controls");
@@ -98,6 +105,38 @@ test("settings dialog preserves LLM settings and uses stable vertical top-level 
   const agentApiKey = within(languagePanel).getByLabelText("API Key", {
     selector: "#agentApiKey",
   }) as HTMLInputElement;
+  assert.ok(
+    within(languagePanel).getByRole("tab", {
+      name: "Chat Agent",
+    }),
+  );
+  assert.equal(
+    within(languagePanel).queryByRole("tab", {
+      name: "Agent Pipeline",
+    }),
+    null,
+  );
+  assert.ok(
+    within(languagePanel).getByRole("heading", {
+      name: "Chat Agent Provider",
+    }),
+  );
+  assert.equal(
+    within(languagePanel).queryByText(
+      "The LLM used for multi-step reasoning and deep answering.",
+    ),
+    null,
+  );
+  assert.equal(
+    within(languagePanel).queryByRole("heading", { name: "Reasoning" }),
+    null,
+  );
+  assert.equal(
+    within(languagePanel).queryByText(
+      /Optional controls for models and providers that expose reasoning parameters/,
+    ),
+    null,
+  );
   assert.equal(agentApiKey.value, "agent-key");
   await user.clear(agentApiKey);
   await user.type(agentApiKey, "a");
@@ -105,6 +144,16 @@ test("settings dialog preserves LLM settings and uses stable vertical top-level 
 
   await user.click(
     within(languagePanel).getByRole("tab", { name: "Extraction Pipeline" }),
+  );
+  assert.equal(
+    within(languagePanel).queryByRole("heading", { name: "Reasoning" }),
+    null,
+  );
+  assert.equal(
+    within(languagePanel).queryByText(
+      /Optional controls for models and providers that expose reasoning parameters/,
+    ),
+    null,
   );
   const extractionApiKey = within(languagePanel).getByLabelText("API Key", {
     selector: "#extractionApiKey",
@@ -128,6 +177,11 @@ test("settings dialog preserves LLM settings and uses stable vertical top-level 
     assert.equal(ocrTab.matches(":focus"), true);
     assert.equal(ocrTab.getAttribute("aria-selected"), "true");
   });
+  assert.equal(view.queryByRole("heading", { name: "OCR service" }), null);
+  assert.equal(
+    view.queryByText(/Choose the application-wide OCR provider/),
+    null,
+  );
 
   await user.click(view.getByRole("button", { name: "Close" }));
   await user.click(view.getByRole("button", { name: "Settings" }));
@@ -193,20 +247,20 @@ test("pending OCR save rejects every dialog dismissal and keeps a failure visibl
   await user.click(view.getByRole("button", { name: "Save OCR settings" }));
   await waitFor(() => assert.equal(putCount, 1));
 
-  const ocrHeading = view.getByRole("heading", { name: "OCR service" });
+  const ocrPanelControl = view.getByRole("radio", { name: /^MinerU/ });
   const closeButton = view.getByRole("button", { name: "Close" });
   await user.click(closeButton);
-  assert.equal(ocrHeading.isConnected, true);
+  assert.equal(ocrPanelControl.isConnected, true);
 
   await user.keyboard("{Escape}");
-  assert.equal(ocrHeading.isConnected, true);
+  assert.equal(ocrPanelControl.isConnected, true);
 
   fireEvent.pointerDown(document.body, {
     button: 0,
     pointerType: "mouse",
   });
   fireEvent.click(document.body);
-  assert.equal(ocrHeading.isConnected, true);
+  assert.equal(ocrPanelControl.isConnected, true);
 
   const settingsTrigger = view.getByRole("button", {
     hidden: true,
@@ -215,7 +269,7 @@ test("pending OCR save rejects every dialog dismissal and keeps a failure visibl
   fireEvent.click(settingsTrigger);
   fireEvent.click(view.getByRole("button", { name: "Saving…" }));
   assert.equal(putCount, 1);
-  assert.equal(ocrHeading.isConnected, true);
+  assert.equal(ocrPanelControl.isConnected, true);
 
   pendingPut.resolve(
     Response.json(
@@ -235,7 +289,7 @@ test("pending OCR save rejects every dialog dismissal and keeps a failure visibl
   );
 
   await user.click(closeButton);
-  await waitFor(() => assert.equal(ocrHeading.isConnected, false));
+  await waitFor(() => assert.equal(ocrPanelControl.isConnected, false));
 });
 
 test("successful pending OCR save remains visible and closing resumes after settlement", async (t) => {

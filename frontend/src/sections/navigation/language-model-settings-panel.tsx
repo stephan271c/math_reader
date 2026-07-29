@@ -86,40 +86,27 @@ function ReasoningSettingsSection({
   onChange: (value: AgentReasoningEffort) => void;
 }) {
   return (
-    <div className="grid gap-4 border-t pt-4">
-      <div>
-        <h4 className="mb-1 text-sm font-medium">Reasoning</h4>
-        <p className="text-sm text-muted-foreground">
-          Optional controls for models and providers that expose reasoning
-          parameters.
-        </p>
-      </div>
-
-      <div className="grid gap-2">
-        <Label htmlFor={id}>Reasoning Effort</Label>
-        <select
-          id={id}
-          className={SELECT_CLASS_NAME}
-          value={value}
-          onChange={(event) => {
-            const reasoningEffort = parseSettingsReasoningEffortValue(
-              event.currentTarget.value,
-            );
-            if (reasoningEffort !== null) {
-              onChange(reasoningEffort);
-            }
-          }}
-        >
-          {REASONING_OPTIONS.map((option) => (
-            <option
-              key={option.value || "backend-default"}
-              value={option.value}
-            >
-              {option.label}
-            </option>
-          ))}
-        </select>
-      </div>
+    <div className="grid gap-2 border-t pt-4">
+      <Label htmlFor={id}>Reasoning Effort</Label>
+      <select
+        id={id}
+        className={SELECT_CLASS_NAME}
+        value={value}
+        onChange={(event) => {
+          const reasoningEffort = parseSettingsReasoningEffortValue(
+            event.currentTarget.value,
+          );
+          if (reasoningEffort !== null) {
+            onChange(reasoningEffort);
+          }
+        }}
+      >
+        {REASONING_OPTIONS.map((option) => (
+          <option key={option.value || "backend-default"} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
     </div>
   );
 }
@@ -160,7 +147,7 @@ export function LanguageModelSettingsPanel() {
   return (
     <Tabs defaultValue="agent" className="flex h-full min-h-0 flex-col">
       <TabsList className="grid w-full grid-cols-2">
-        <TabsTrigger value="agent">Agent Pipeline</TabsTrigger>
+        <TabsTrigger value="agent">Chat Agent</TabsTrigger>
         <TabsTrigger value="extraction">Extraction Pipeline</TabsTrigger>
       </TabsList>
 
@@ -168,10 +155,7 @@ export function LanguageModelSettingsPanel() {
         <TabsContent value="agent" className="mt-0 space-y-6 px-1 pb-4 pr-3">
           <div className="space-y-4">
             <div>
-              <h4 className="mb-1 text-sm font-medium">Deep Agent Provider</h4>
-              <p className="mb-4 text-sm text-muted-foreground">
-                The LLM used for multi-step reasoning and deep answering.
-              </p>
+              <h4 className="mb-1 text-sm font-medium">Chat Agent Provider</h4>
             </div>
 
             <div className="grid gap-2">

@@ -13,6 +13,7 @@ function providerLabel(provider: OcrPreference["provider"]): string {
 export function OcrSettingsPanel({ apiUrl }: { apiUrl: string }) {
   const {
     draft,
+    hasUnsavedChanges,
     isLoading,
     isSaving,
     queryError,
@@ -25,13 +26,6 @@ export function OcrSettingsPanel({ apiUrl }: { apiUrl: string }) {
 
   return (
     <div className="space-y-6 pb-5 pr-3">
-      <div>
-        <h3 className="text-base font-semibold">OCR service</h3>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Choose the application-wide OCR provider used after the next full app
-          start.
-        </p>
-      </div>
       {isLoading ? (
         <p role="status" className="text-sm text-muted-foreground">
           Loading OCR settings…
@@ -143,11 +137,6 @@ export function OcrSettingsPanel({ apiUrl }: { apiUrl: string }) {
                   Install MinerU independently. Math Reader only invokes the
                   selected executable.
                 </p>
-                <p>
-                  The OCR worker checks the selected executable when Math Reader
-                  starts. Readiness is reported through OCR task success or
-                  failure.
-                </p>
               </div>
             </fieldset>
           ) : null}
@@ -156,9 +145,7 @@ export function OcrSettingsPanel({ apiUrl }: { apiUrl: string }) {
               role="status"
               className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
             >
-              Please restart the app for this change to take effect. OCR will
-              continue using {providerLabel(activeProvider)} until the full app
-              is restarted. Reloading the browser does not restart Math Reader.
+              Please restart the app for this change to take effect.
             </p>
           ) : null}
           {saveError ? (
@@ -169,7 +156,7 @@ export function OcrSettingsPanel({ apiUrl }: { apiUrl: string }) {
           <div className="flex justify-end">
             <Button
               type="button"
-              disabled={isSaving}
+              disabled={isSaving || !hasUnsavedChanges}
               onClick={() => void save()}
             >
               {isSaving ? "Saving…" : "Save OCR settings"}

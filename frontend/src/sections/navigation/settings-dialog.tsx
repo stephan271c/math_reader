@@ -8,7 +8,6 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
@@ -63,13 +62,12 @@ export function SettingsDialog({ apiUrl }: { apiUrl: string }) {
       </DialogTrigger>
 
       {open ? (
-        <DialogContent className="flex h-[720px] max-h-[85vh] w-[900px] max-w-[900px] flex-col overflow-hidden">
+        <DialogContent
+          aria-describedby={undefined}
+          className="flex h-[720px] max-h-[85vh] w-[900px] max-w-[900px] flex-col overflow-hidden"
+        >
           <DialogHeader>
             <DialogTitle>Configuration</DialogTitle>
-            <DialogDescription>
-              Manage language-model connections and the application-wide OCR
-              service.
-            </DialogDescription>
           </DialogHeader>
 
           <Tabs

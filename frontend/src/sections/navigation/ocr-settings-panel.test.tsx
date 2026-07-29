@@ -98,6 +98,47 @@ test("GET failures are visible in the OCR page", async (t) => {
   );
 });
 
+test("save is enabled only while OCR settings differ from the configured value", async (t) => {
+  let status = glmStatus();
+  let putCount = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (request.method === "GET") {
+      return Response.json(status);
+    }
+    putCount += 1;
+    status = {
+      ...status,
+      configured: { provider: "mineru", mineru_executable: null },
+      restart_required: true,
+    };
+    return Response.json(status);
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const user = userEvent.setup();
+  const { view } = renderPanel();
+  const glmRadio = await view.findByRole("radio", { name: /^GLM-OCR/ });
+  const saveButton = view.getByRole("button", { name: "Save OCR settings" });
+  assert.equal((saveButton as HTMLButtonElement).disabled, true);
+
+  await user.click(view.getByRole("radio", { name: /^MinerU/ }));
+  assert.equal((saveButton as HTMLButtonElement).disabled, false);
+
+  await user.click(glmRadio);
+  assert.equal((saveButton as HTMLButtonElement).disabled, true);
+
+  await user.click(view.getByRole("radio", { name: /^MinerU/ }));
+  await user.click(saveButton);
+  await view.findByText(/Please restart the app/);
+
+  assert.equal(putCount, 1);
+  assert.equal((saveButton as HTMLButtonElement).disabled, true);
+});
+
 test("an explicit MinerU path cannot be blank", async (t) => {
   let putCount = 0;
   const originalFetch = globalThis.fetch;
@@ -178,14 +219,15 @@ test("OCR settings come from the API and saves preserve typed payloads", async (
   assert.deepEqual(putBodies, [
     { provider: "mineru", mineru_executable: posixPath },
   ]);
-  assert.match(
-    view.getByRole("status").textContent ?? "",
-    /continue using GLM-OCR/,
+  assert.equal(
+    view.getByRole("status").textContent,
+    "Please restart the app for this change to take effect.",
   );
-  assert.ok(
-    view.getByText(
+  assert.equal(
+    view.queryByText(
       /OCR worker checks the selected executable when Math Reader starts/i,
     ),
+    null,
   );
 
   await user.click(view.getByRole("radio", { name: /^GLM-OCR/ }));
@@ -196,7 +238,7 @@ test("OCR settings come from the API and saves preserve typed payloads", async (
   assert.deepEqual(putBodies.at(-1), { provider: "glmocr" });
 });
 
-test("active MinerU shows worker-owned readiness guidance without an API status card", async (t) => {
+test("active MinerU shows executable guidance without an API status card", async (t) => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () =>
     Response.json({
@@ -216,8 +258,12 @@ test("active MinerU shows worker-owned readiness guidance without an API status 
 
   const { view } = renderPanel();
 
-  await view.findByText(
-    /OCR worker checks the selected executable when Math Reader starts/i,
+  await view.findByDisplayValue("/opt/MinerU env/bin/mineru");
+  assert.equal(
+    view.queryByText(
+      /OCR worker checks the selected executable when Math Reader starts/i,
+    ),
+    null,
   );
   assert.equal(view.queryByText("Active MinerU status"), null);
   assert.equal(view.queryByText("Availability:"), null);
@@ -259,9 +305,7 @@ test("active MinerU and failed PUT stay visible without selecting GLM", async (t
 
   const user = userEvent.setup();
   const { view } = renderPanel();
-  await view.findByText(
-    /OCR worker checks the selected executable when Math Reader starts/i,
-  );
+  await view.findByDisplayValue("/opt/mineru/bin/mineru");
   assert.equal(
     (view.getByRole("radio", { name: /^MinerU/ }) as HTMLInputElement).checked,
     true,

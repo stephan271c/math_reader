@@ -46,6 +46,19 @@ function preferenceFromDraft(draft: OcrSettingsDraft): OcrPreference {
   };
 }
 
+function preferencesEqual(left: OcrPreference, right: OcrPreference): boolean {
+  if (left.provider !== right.provider) {
+    return false;
+  }
+  if (left.provider === "glmocr") {
+    return true;
+  }
+  return (
+    right.provider === "mineru" &&
+    left.mineru_executable === right.mineru_executable
+  );
+}
+
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
@@ -92,6 +105,11 @@ export function useOcrSettings({ apiUrl }: { apiUrl: string }) {
     setDraft(draftFromPreference(ocrQuery.data.configured));
   }, [ocrQuery.data]);
 
+  const hasUnsavedChanges =
+    draft !== null &&
+    ocrQuery.data !== undefined &&
+    !preferencesEqual(preferenceFromDraft(draft), ocrQuery.data.configured);
+
   function updateDraft(update: Partial<OcrSettingsDraft>) {
     draftIsDirtyRef.current = true;
     setDraft((currentDraft) =>
@@ -103,7 +121,7 @@ export function useOcrSettings({ apiUrl }: { apiUrl: string }) {
   }
 
   function save() {
-    if (!draft || mutation.isPending) {
+    if (!draft || mutation.isPending || !hasUnsavedChanges) {
       return;
     }
     mutation.mutate(draft);
@@ -111,6 +129,7 @@ export function useOcrSettings({ apiUrl }: { apiUrl: string }) {
 
   return {
     draft,
+    hasUnsavedChanges,
     isLoading: ocrQuery.data === undefined && ocrQuery.isPending,
     isSaving: mutation.isPending,
     queryError:
