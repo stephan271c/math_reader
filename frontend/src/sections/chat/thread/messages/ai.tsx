@@ -219,8 +219,8 @@ export const AssistantMessage = memo(function AssistantMessage({
   }
 
   return (
-    <MessagePrimitive.Root className="mr-auto flex w-full min-w-0 max-w-full items-start gap-2 group">
-      <div className="flex min-w-0 max-w-full flex-col gap-2">
+    <MessagePrimitive.Root className="assistant-message mr-auto flex w-full min-w-0 max-w-full items-start gap-2 group">
+      <div className="assistant-message-body flex min-w-0 max-w-full flex-col gap-2">
         <AssistantMessageContent
           message={message}
           isLoading={isLoading}
@@ -233,7 +233,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         />
         <AssistantMessageError />
         {showActions ? (
-          <ActionBarPrimitive.Root className="flex items-center gap-2 opacity-0 transition-opacity group-hover:opacity-100">
+          <ActionBarPrimitive.Root className="assistant-message-actions flex items-center gap-2 opacity-0 transition-opacity group-hover:opacity-100">
             {hasCopyableText ? (
               <ActionBarPrimitive.Copy
                 render={
@@ -299,14 +299,25 @@ function AssistantMessageError({ onRetry }: { onRetry?: () => void }) {
   );
 }
 
-export function AssistantMessageLoading() {
+export function AssistantMessageLoading({
+  label = "Assistant is responding",
+}: {
+  label?: string;
+}) {
   return (
-    <div className="flex items-start mr-auto gap-2">
-      <div className="flex items-center gap-1 rounded-2xl bg-muted px-4 py-2 h-8">
-        <div className="w-1.5 h-1.5 rounded-full bg-foreground/50 animate-[pulse_1.5s_ease-in-out_infinite]"></div>
-        <div className="w-1.5 h-1.5 rounded-full bg-foreground/50 animate-[pulse_1.5s_ease-in-out_0.5s_infinite]"></div>
-        <div className="w-1.5 h-1.5 rounded-full bg-foreground/50 animate-[pulse_1.5s_ease-in-out_1s_infinite]"></div>
-      </div>
+    <div
+      role="status"
+      aria-label={label}
+      className="mr-auto flex h-10 items-center gap-1.5 px-1"
+    >
+      {[-240, -120, 0].map((delay) => (
+        <span
+          aria-hidden="true"
+          className="assistant-thinking-dot size-2 rounded-full bg-foreground/60"
+          key={delay}
+          style={{ animationDelay: `${delay}ms` }}
+        />
+      ))}
     </div>
   );
 }

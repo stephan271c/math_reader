@@ -5,6 +5,12 @@ import test from "node:test";
 import type { ComponentProps } from "react";
 import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import {
+  AssistantRuntimeProvider,
+  ThreadPrimitive,
+  useLocalRuntime,
+  type ChatModelAdapter,
+} from "@assistant-ui/react";
 import { Chat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
 
@@ -17,9 +23,93 @@ import type { CitationTarget } from "@/sections/chat/citations/targets";
 import type { AssistantChatMessage, PdfChatMessage } from "@/lib/chat/types";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { ensureCssModuleHooks } from "@/test/module-hooks";
-import { AssistantMessageContent } from "./ai";
+import {
+  AssistantMessage,
+  AssistantMessageContent,
+  AssistantMessageLoading,
+} from "./ai";
 
 ensureCssModuleHooks();
+
+const inertChatModel = {
+  async run() {
+    return { content: [] };
+  },
+} satisfies ChatModelAdapter;
+
+function RunningAssistantMessageHarness({
+  message,
+}: {
+  message: AssistantChatMessage;
+}) {
+  const runtime = useLocalRuntime(inertChatModel, {
+    initialMessages: [
+      {
+        content: "Partial answer",
+        id: message.id,
+        role: "assistant",
+      },
+    ],
+  });
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <PdfViewerHighlightContext.Provider
+        value={{
+          clearTransientHighlightOwner: () => true,
+          highlightBackendDocumentRegions: async () => true,
+          reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+        }}
+      >
+        <ThreadPrimitive.Root>
+          <ThreadPrimitive.Messages>
+            {({ message: runtimeMessage }) =>
+              runtimeMessage.role === "assistant" ? (
+                <AssistantMessage
+                  isLoading
+                  message={message}
+                  messageId={message.id}
+                />
+              ) : null
+            }
+          </ThreadPrimitive.Messages>
+        </ThreadPrimitive.Root>
+      </PdfViewerHighlightContext.Provider>
+    </AssistantRuntimeProvider>
+  );
+}
+
+test("assistant loading indicator renders a staggered, reduced-motion-safe wave", () => {
+  const view = render(<AssistantMessageLoading />);
+  const status = view.getByRole("status", {
+    name: "Assistant is responding",
+  });
+  const dots = [...status.querySelectorAll("span")];
+
+  assert.equal(status.textContent, "");
+  assert.equal(dots.length, 3);
+  assert.deepEqual(
+    dots.map((dot) => (dot as HTMLElement).style.animationDelay),
+    ["-240ms", "-120ms", "0ms"],
+  );
+  for (const dot of dots) {
+    assert.ok(dot.classList.contains("assistant-thinking-dot"));
+  }
+});
+
+test("running assistant messages leave the unfinished indicator to the thread renderer", async () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-running",
+    parts: [{ type: "text", text: "Partial answer" }],
+    role: "assistant",
+  };
+  const view = render(<RunningAssistantMessageHarness message={message} />);
+
+  assert.ok(await view.findByText("Partial answer"));
+  assert.equal(
+    view.queryByRole("status", { name: "Assistant is responding" }),
+    null,
+  );
+});
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;

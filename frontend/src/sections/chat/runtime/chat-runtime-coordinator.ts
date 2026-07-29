@@ -63,12 +63,14 @@ export type ChatRuntimeAppendMessage = Readonly<{
   }>;
 }>;
 
+export type ChatRuntimeComposerPort = Readonly<{
+  getState: () => Pick<ComposerState, "canSend" | "runConfig" | "text">;
+  setText: (text: string) => void;
+}>;
+
 export type ChatRuntimeThreadPort = Readonly<{
   append: (message: ChatRuntimeAppendMessage) => void;
-  composer: Readonly<{
-    getState: () => Pick<ComposerState, "canSend" | "runConfig" | "text">;
-    setText: (text: string) => void;
-  }>;
+  composer: ChatRuntimeComposerPort;
   getState: () => Readonly<{
     isRunning: boolean;
   }>;
@@ -102,6 +104,7 @@ type ChatRuntimeCoordinatorDependencies = Readonly<{
     canonicalId: CanonicalThreadId | null,
   ) => ThreadOwnership;
   createCreationToken: () => string;
+  commitComposerText: (composer: ChatRuntimeComposerPort, text: string) => void;
   getRuntime: () => ChatRuntimeCoordinatorRuntimePort | null;
   logError: (message: string, error: unknown) => void;
   ownershipForCanonical: (
@@ -215,7 +218,7 @@ export function createChatRuntimeCoordinator(
       let submittingThread = initialThread;
       let submittingComposer = initialThread.composer;
       let composerState = initialComposerState;
-      let submittedText = title;
+      let submittedText = initialComposerState.text.trim();
       let pending = initialPending;
       if (!remoteThreadId) {
         await runtime.getThreadItem(localThreadId).initialize();
@@ -232,7 +235,7 @@ export function createChatRuntimeCoordinator(
           submittingThread.getState().isRunning ||
           !composerState.canSend ||
           pending.some((entry) => entry.status === "resolving") ||
-          !submittedText
+          !submittedText.trim()
         ) {
           return { type: "ignored" };
         }
@@ -248,7 +251,9 @@ export function createChatRuntimeCoordinator(
         liveWorkspaceCapture &&
         sameVisibleWorkspaceScope(liveWorkspaceCapture.scope, actionScope)
           ? liveWorkspaceCapture.payload
-          : acknowledgedWorkspaceState;
+          : remoteThreadId
+            ? null
+            : acknowledgedWorkspaceState;
       if (!workspaceState) {
         return { type: "blocked", reason: "workspace-not-ready" };
       }
@@ -260,12 +265,19 @@ export function createChatRuntimeCoordinator(
         settings: dependencies.readAgentSettings(),
         workspaceState,
       };
-      submittingThread.append({
-        role: "user",
-        content: [{ type: "text", text: submittedText }],
-        runConfig: { custom: { mathReader: context } },
-      });
-      submittingComposer.setText("");
+      dependencies.commitComposerText(submittingComposer, "");
+      try {
+        submittingThread.append({
+          role: "user",
+          content: [{ type: "text", text: submittedText }],
+          runConfig: { custom: { mathReader: context } },
+        });
+      } catch (error) {
+        if (submittingComposer.getState().text === "") {
+          dependencies.commitComposerText(submittingComposer, submittedText);
+        }
+        throw error;
+      }
       return {
         type: "submitted",
         pendingEntryIds: pending.map((entry) => entry.id),

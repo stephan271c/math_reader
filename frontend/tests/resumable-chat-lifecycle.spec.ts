@@ -43,6 +43,20 @@ async function selectAlphaThread(page: Page, title: string) {
   await target.click();
 }
 
+async function chooseThreadAction(
+  page: Page,
+  title: string,
+  action: "Rename" | "Delete",
+) {
+  const navigation = page.locator("aside").first();
+  await navigation
+    .getByRole("button", { name: `Thread actions for ${title}` })
+    .click();
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  await menu.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
 async function expectProjectFolderTitle(page: Page, title: string) {
   const navigation = page.locator("aside").first();
   const back = navigation.getByLabel("Back to projects");
@@ -101,6 +115,19 @@ test("hard refresh resumes the exact active stream and publishes one canonical c
       THREAD_FIRST_ID,
       question,
     );
+    const streamingAssistantBody = page
+      .locator(".assistant-message-body")
+      .last();
+    await expect(
+      page.getByRole("status", { name: "Assistant is responding" }),
+    ).toHaveCount(1);
+    await expect
+      .poll(() =>
+        streamingAssistantBody.evaluate(
+          (element) => getComputedStyle(element, "::after").backgroundImage,
+        ),
+      )
+      .toBe("none");
 
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect
@@ -278,7 +305,6 @@ test.describe("stale post-Stop and post-delete settlement", () => {
   test.use({
     expectedBrowserErrors: {
       entries: [
-        "Canonical chat tail did not match the completed stream.",
         {
           message:
             "Failed to load resource: the server responded with a status of 404 (Not Found)",
@@ -289,7 +315,6 @@ test.describe("stale post-Stop and post-delete settlement", () => {
             "Failed to load resource: the server responded with a status of 404 (Not Found)",
           urlPath: `/api/v1/chat/threads/${THREAD_SECOND_ID}/messages`,
         },
-        "Thread not found.",
       ],
     },
   });
@@ -334,10 +359,9 @@ test.describe("stale post-Stop and post-delete settlement", () => {
         THREAD_SECOND_ID,
         "Delete ownership",
       );
-      await page
-        .getByRole("button", { name: "Delete thread Second thread" })
-        .click();
-      await page.getByRole("button", { name: "Delete" }).click();
+      await chooseThreadAction(page, "Second thread", "Delete");
+      const dialog = page.getByRole("dialog", { name: "Delete thread?" });
+      await dialog.getByRole("button", { name: "Delete" }).click();
       await expect
         .poll(() => fixture.log.deleteOrder)
         .toEqual([`settle:${THREAD_SECOND_ID}`, `delete:${THREAD_SECOND_ID}`]);
@@ -345,10 +369,6 @@ test.describe("stale post-Stop and post-delete settlement", () => {
         .poll(() => fixture.log.staleMessageRequests)
         .toEqual(
           expect.arrayContaining([
-            expect.objectContaining({
-              reason: "canonical-tail",
-              threadId: THREAD_FIRST_ID,
-            }),
             expect.objectContaining({
               reason: "thread-missing",
               threadId: THREAD_SECOND_ID,

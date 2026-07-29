@@ -75,6 +75,8 @@ function threadFixture(
     appendError?: Error;
     canSend?: boolean;
     isRunning?: boolean;
+    onAppend?: () => void;
+    onSetText?: (text: string) => void;
   }> = {},
 ): ThreadFixture {
   let text = initialText;
@@ -83,6 +85,7 @@ function threadFixture(
     appended,
     port: {
       append(message) {
+        options.onAppend?.();
         if (options.appendError) throw options.appendError;
         appended.push(message);
       },
@@ -94,6 +97,7 @@ function threadFixture(
         }),
         setText(nextText) {
           text = nextText;
+          options.onSetText?.(nextText);
         },
       },
       getState: () => ({ isRunning: options.isRunning ?? false }),
@@ -205,6 +209,7 @@ function coordinatorFixture(
     options.navigationIntent ?? navigationIntent;
   const coordinator = createChatRuntimeCoordinator({
     claimOwnership,
+    commitComposerText: (composer, text) => composer.setText(text),
     createCreationToken: () => "coordinator-creation-token",
     getRuntime: () => runtime,
     logError: (message, error) => errors.push({ message, error }),
@@ -233,8 +238,13 @@ function coordinatorFixture(
   };
 }
 
-test("existing-thread submission uses its admitted state and clears only after append", async () => {
-  const fixture = coordinatorFixture({ remoteThreadId });
+test("existing-thread submission clears before append and uses its admitted state", async () => {
+  const events: string[] = [];
+  const thread = threadFixture("  Question \n", {
+    onAppend: () => events.push("append"),
+    onSetText: (text) => events.push(`text:${text}`),
+  });
+  const fixture = coordinatorFixture({ remoteThreadId, thread });
   const initialPending = [pendingSelection("initial")];
   const finalPending = [pendingSelection("final")];
   let pendingReads = 0;
@@ -251,6 +261,7 @@ test("existing-thread submission uses its admitted state and clears only after a
   });
   assert.equal(pendingReads, 1);
   assert.equal(fixture.thread.readText(), "");
+  assert.deepEqual(events, ["text:", "append"]);
   assert.equal(fixture.thread.appended.length, 1);
   assert.equal(fixture.thread.appended[0]?.content[0].text, "Question");
   assert.equal(
@@ -273,6 +284,7 @@ test("submission preserves admission failures without appending", async (t) => {
       }),
       { type: "blocked", reason: "opening" },
     );
+    assert.equal(fixture.thread.readText(), "Question");
   });
   await t.test("missing project", async () => {
     const fixture = coordinatorFixture({ projectId: "" });
@@ -283,6 +295,7 @@ test("submission preserves admission failures without appending", async (t) => {
       }),
       { type: "blocked", reason: "missing-project" },
     );
+    assert.equal(fixture.thread.readText(), "Question");
   });
   await t.test("whitespace prompt", async () => {
     const fixture = coordinatorFixture({ thread: threadFixture("  \n ") });
@@ -293,6 +306,7 @@ test("submission preserves admission failures without appending", async (t) => {
       }),
       { type: "ignored" },
     );
+    assert.equal(fixture.thread.readText(), "  \n ");
   });
   await t.test("resolving selection", async () => {
     const fixture = coordinatorFixture();
@@ -303,6 +317,21 @@ test("submission preserves admission failures without appending", async (t) => {
       }),
       { type: "ignored" },
     );
+    assert.equal(fixture.thread.readText(), "Question");
+  });
+  await t.test("composer cannot send", async () => {
+    const fixture = coordinatorFixture({
+      remoteThreadId,
+      thread: threadFixture("Question", { canSend: false }),
+    });
+    assert.deepEqual(
+      await fixture.coordinator.submitToLocalThread({
+        localThreadId,
+        readPendingSelections: () => [],
+      }),
+      { type: "ignored" },
+    );
+    assert.equal(fixture.thread.readText(), "Question");
   });
   await t.test("workspace not ready", async () => {
     const fixture = coordinatorFixture({
@@ -316,6 +345,7 @@ test("submission preserves admission failures without appending", async (t) => {
       }),
       { type: "blocked", reason: "workspace-not-ready" },
     );
+    assert.equal(fixture.thread.readText(), "Question");
   });
 });
 
@@ -412,6 +442,7 @@ test("submission revalidates admission after initialization", async (t) => {
       switchToThread: async () => undefined,
     } satisfies ChatRuntimeCoordinatorRuntimePort;
     const fixture = coordinatorFixture({ runtime });
+    const expectedFinalText = finalThread.readText();
     const pendingResult = fixture.coordinator.submitToLocalThread({
       localThreadId,
       readPendingSelections,
@@ -422,7 +453,7 @@ test("submission revalidates admission after initialization", async (t) => {
     assert.deepEqual(result, { type: "ignored" });
     assert.equal(initialThread.appended.length, 0);
     assert.equal(finalThread.appended.length, 0);
-    assert.notEqual(finalThread.readText(), "");
+    assert.equal(finalThread.readText(), expectedFinalText);
   }
 
   await t.test("running thread", () =>
@@ -444,9 +475,14 @@ test("submission revalidates admission after initialization", async (t) => {
 
 test("append failure preserves the composer and reports the original thread kind", async () => {
   const appendError = new Error("Append failed");
+  const events: string[] = [];
   const fixture = coordinatorFixture({
     remoteThreadId,
-    thread: threadFixture("Question", { appendError }),
+    thread: threadFixture("Question", {
+      appendError,
+      onAppend: () => events.push("append"),
+      onSetText: (text) => events.push(`text:${text}`),
+    }),
   });
 
   const result = await fixture.coordinator.submitToLocalThread({
@@ -460,6 +496,29 @@ test("append failure preserves the composer and reports the original thread kind
     wasDraft: false,
   });
   assert.equal(fixture.thread.readText(), "Question");
+  assert.equal(fixture.thread.appended.length, 0);
+  assert.deepEqual(events, ["text:", "append", "text:Question"]);
+});
+
+test("append failure does not overwrite text entered after the clear", async () => {
+  const appendError = new Error("Append failed");
+  const thread = threadFixture("Question", {
+    appendError,
+    onAppend: () => thread.port.composer.setText("Newer draft"),
+  });
+  const fixture = coordinatorFixture({ remoteThreadId, thread });
+
+  const result = await fixture.coordinator.submitToLocalThread({
+    localThreadId,
+    readPendingSelections: () => [],
+  });
+
+  assert.deepEqual(result, {
+    type: "failed",
+    error: appendError,
+    wasDraft: false,
+  });
+  assert.equal(fixture.thread.readText(), "Newer draft");
   assert.equal(fixture.thread.appended.length, 0);
 });
 

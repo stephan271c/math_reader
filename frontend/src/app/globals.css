@@ -4,6 +4,29 @@
 
 @custom-variant dark (&:is(.dark *));
 
+@keyframes assistant-thinking-wave {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+
+  30% {
+    transform: translateY(-0.75rem) scale(1.25);
+  }
+}
+
+.assistant-thinking-dot {
+  animation: assistant-thinking-wave 800ms ease-in-out infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .assistant-thinking-dot {
+    animation: none;
+  }
+}
+
 :root {
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
