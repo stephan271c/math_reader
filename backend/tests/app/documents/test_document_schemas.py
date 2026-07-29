@@ -8,7 +8,11 @@ from pydantic import TypeAdapter, ValidationError
 from app.documents.schemas import (
     DocumentChatAnchorCreate,
     DocumentChatAnchorPageCreate,
+    SelectionStatementContext,
+)
+from app.selection.contracts import (
     SelectionOffsetRange,
+    SelectionStatementLabelInput,
 )
 from app.selection.geometry import StrictSelectionRect
 from app.selection.sentence_indices import SentenceIndex
@@ -44,7 +48,29 @@ def test_document_chat_anchor_create_schema_accepts_composed_payload() -> None:
     assert anchor.pages[0].page_index == 0
     assert anchor.pages[0].rects[0].x1 == 10
     assert anchor.source_offsets == SelectionOffsetRange(start=10, end=20)
+    assert type(anchor.source_offsets) is SelectionOffsetRange
     assert anchor.sentence_indices == [0, 2]
+
+
+def test_document_statement_uses_neutral_exact_label_contract() -> None:
+    statement = SelectionStatementContext.model_validate(
+        {
+            "statement_index": 1,
+            "name": "Theorem 1",
+            "statement_type": "Theorem",
+            "system_number": "theorem.1",
+            "labels": [{"kind": " Author ", "type": "Theorem", "label": " 1 "}],
+        }
+    )
+
+    assert type(statement.labels[0]) is SelectionStatementLabelInput
+    assert statement.labels[0].model_dump() == {
+        "kind": " Author ",
+        "type": "Theorem",
+        "label": " 1 ",
+    }
+    with pytest.raises(ValidationError, match="frozen"):
+        statement.labels[0].label = "changed"  # type: ignore[misc]
 
 
 def test_document_chat_anchor_create_rejects_empty_pages_wrapper_invariant() -> None:

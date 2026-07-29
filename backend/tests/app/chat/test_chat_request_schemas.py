@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from app.chat.schemas import (
     ActiveSelectionExpansionRequest,
+    ActiveSelectionPageRequest,
     ActiveSelectionRectRequest,
     ActiveSelectionRequest,
     ChatForkRequest,
@@ -16,20 +17,22 @@ from app.chat.schemas import (
     ChatThreadCreate,
     ChatThreadWorkspaceStateUpdate,
     SelectionMarkdownLocationInput,
-    SelectionStatementLabelInput,
     SelectionStatementInput,
 )
 from app.chat.context.selection_types import (
     MAX_SELECTION_COUNT,
     MAX_SELECTION_TEXT_CHARS,
-    ChatSelectionExpansionSnapshot,
-    ChatSelectionMarkdownLocationSnapshot,
-    ChatSelectionOffsetSnapshot,
-    ChatSelectionRectSnapshot,
-    ChatSelectionSnapshot,
-    ChatSelectionStatementSnapshot,
+    ChatSelection,
+    ChatSelectionExpansion,
+    ChatSelectionMarkdownLocation,
+    ChatSelectionPage,
+    ChatSelectionRect,
+    ChatSelectionStatement,
 )
-from app.documents.schemas import SelectionOffsetRange
+from app.selection.contracts import (
+    SelectionOffsetRange,
+    SelectionStatementLabelInput,
+)
 
 
 def _workspace_payload() -> dict[str, object]:
@@ -165,7 +168,7 @@ def test_active_selection_rejects_client_owned_document_title() -> None:
         )
 
 
-def test_active_selection_nested_requests_convert_once_to_detached_domain_models() -> (
+def test_active_selection_nested_requests_are_reused_as_immutable_domain_values() -> (
     None
 ):
     request = ActiveSelectionRequest.model_validate(
@@ -198,7 +201,7 @@ def test_active_selection_nested_requests_convert_once_to_detached_domain_models
         }
     )
 
-    snapshot = ChatSelectionSnapshot.from_admitted_selection_request(
+    selection = ChatSelection.from_admitted_request(
         request,
         document_title="Trusted document",
     )
@@ -214,23 +217,32 @@ def test_active_selection_nested_requests_convert_once_to_detached_domain_models
     assert type(request.selection_expansion) is ActiveSelectionExpansionRequest
     assert type(request.selection_expansion.original_offsets) is SelectionOffsetRange
 
-    assert type(snapshot.pages[0].rects[0]) is ChatSelectionRectSnapshot
-    assert type(snapshot.source_offsets) is ChatSelectionOffsetSnapshot
-    assert snapshot.source_offsets is not request.source_offsets
-    assert snapshot.statements is not None
-    assert type(snapshot.statements[0]) is ChatSelectionStatementSnapshot
-    assert snapshot.statements[0].labels is not None
-    assert snapshot.statements[0].labels[0] is not request.statements[0].labels[0]
+    assert selection.pages[0] is request.pages[0]
+    assert selection.pages[0].rects[0] is request.pages[0].rects[0]
+    assert selection.source_offsets is request.source_offsets
+    assert selection.statements is not None
+    assert selection.statements[0] is request.statements[0]
+    assert selection.statements[0].labels[0] is request.statements[0].labels[0]
     assert (
-        type(snapshot.statements[0].markdown_location)
-        is ChatSelectionMarkdownLocationSnapshot
+        selection.statements[0].markdown_location
+        is request.statements[0].markdown_location
     )
-    assert snapshot.selection_expansion is not None
-    assert type(snapshot.selection_expansion) is ChatSelectionExpansionSnapshot
-    assert (
-        snapshot.selection_expansion.original_offsets
-        is not request.selection_expansion.original_offsets
+    assert selection.selection_expansion is request.selection_expansion
+
+
+def test_selection_transport_subclasses_add_no_mutable_or_request_only_fields() -> None:
+    pairs = (
+        (ActiveSelectionRectRequest, ChatSelectionRect),
+        (ActiveSelectionPageRequest, ChatSelectionPage),
+        (SelectionMarkdownLocationInput, ChatSelectionMarkdownLocation),
+        (SelectionStatementInput, ChatSelectionStatement),
+        (ActiveSelectionExpansionRequest, ChatSelectionExpansion),
     )
+
+    for transport_type, canonical_type in pairs:
+        assert set(transport_type.model_fields) == set(canonical_type.model_fields)
+        assert transport_type.model_config.get("frozen") is True
+        assert "debug_metrics" not in transport_type.model_fields
 
 
 @pytest.mark.parametrize(
@@ -334,7 +346,7 @@ def test_active_selection_preserves_nullable_statement_and_location_scalars() ->
         }
     )
 
-    snapshot = ChatSelectionSnapshot.from_admitted_selection_request(
+    snapshot = ChatSelection.from_admitted_request(
         request,
         document_title="Trusted document",
     )

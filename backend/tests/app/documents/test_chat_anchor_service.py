@@ -7,16 +7,16 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.context.selection_types import ChatSelectionSnapshot
+from app.chat.context.selection_types import ChatSelection
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
-from app.chat.repository import ChatRepository
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.schemas import DocumentChatAnchorCreate, DocumentChatAnchorPageCreate
+from tests.app.chat_message_test_support import stage_synthetic_chat_message
 from tests.app.factories import AppTestFactory
 from tests.app.chat_selection_helpers import admitted_chat_selection
 
@@ -25,7 +25,7 @@ def _selection(
     document_id: UUID,
     *,
     text: str = "selected text",
-) -> ChatSelectionSnapshot:
+) -> ChatSelection:
     return admitted_chat_selection(
         {
             "document_id": str(document_id),
@@ -48,11 +48,13 @@ async def _create_human_message(
     thread_id: UUID,
     message_id: UUID,
 ) -> ChatMessage:
-    return await ChatRepository(session).create_message(
+    return stage_synthetic_chat_message(
+        session,
+        message_id=message_id,
         thread_id=thread_id,
         role=ChatMessageRole.human,
         content="Explain this selection",
-        message_id=message_id,
+        turn_id=None,
     )
 
 

@@ -445,8 +445,8 @@ async def test_stop_after_canonical_commit_waits_for_terminal_append(
         )
         await asyncio.wait_for(stop_started.wait(), timeout=1)
         assert not stop_task.done()
-        assert run.task is not None
-        assert run.task.cancelling() == 0
+        assert run.lifecycle_task is not None
+        assert run.lifecycle_task.cancelling() == 0
 
         before_settlement = await _messages(client, thread["id"])
         expected_messages = [
@@ -462,7 +462,7 @@ async def test_stop_after_canonical_commit_waits_for_terminal_append(
         release_append.set()
         stopped = await asyncio.wait_for(stop_task, timeout=1)
         assert stopped.status_code == 204
-        assert run.delivery_outcome is RetainedChatRunOutcome.COMPLETED
+        assert run.terminal_outcome is RetainedChatRunOutcome.COMPLETED
 
         retained_body = b"".join(
             [chunk async for chunk in response.body_iterator]

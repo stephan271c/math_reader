@@ -23,9 +23,9 @@ from app.chat.context.turn_context_snapshot import (
 )
 from app.chat.context.model_document_status import ModelDocumentStatus
 from app.chat.context.selection_types import (
-    ChatSelectionPageSnapshot,
-    ChatSelectionRectSnapshot,
-    ChatSelectionSnapshot,
+    ChatSelectionPage,
+    ChatSelectionRect,
+    ChatSelection,
     MAX_SELECTION_COUNT,
     MAX_SELECTION_PAGES_BODY_CHARS,
     MAX_SELECTION_STATEMENTS_BODY_CHARS,
@@ -69,7 +69,7 @@ def _rendered_auxiliary_body(content: str, label: str) -> str:
     return "\n".join(line.removeprefix("    ") for line in block.splitlines()[1:])
 
 
-def _selection_snapshot(**overrides: object) -> ChatSelectionSnapshot:
+def _selection_snapshot(**overrides: object) -> ChatSelection:
     payload: dict[str, object] = {
         "document_id": str(uuid4()),
         "pages": [
@@ -87,7 +87,7 @@ def _selection_snapshot(**overrides: object) -> ChatSelectionSnapshot:
 def _selection_with_statement_names(
     names: list[str],
     **overrides: object,
-) -> ChatSelectionSnapshot:
+) -> ChatSelection:
     indices = list(range(1, len(names) + 1))
     return _selection_snapshot(
         statements=[
@@ -629,9 +629,9 @@ def test_selection_statement_escaping_counts_escaped_atoms_in_body_budget() -> N
 
 
 def test_large_pages_collection_stops_after_body_exhaustion() -> None:
-    rect = ChatSelectionRectSnapshot(x0=0, y0=0, x1=1, y1=1)
+    rect = ChatSelectionRect(x0=0, y0=0, x1=1, y1=1)
 
-    class ManyPages(list[ChatSelectionPageSnapshot]):
+    class ManyPages(list[ChatSelectionPage]):
         consumed = 0
 
         def __iter__(self):
@@ -639,7 +639,7 @@ def test_large_pages_collection_stops_after_body_exhaustion() -> None:
                 self.consumed += 1
                 if self.consumed > 250:
                     raise AssertionError("pages were consumed after body exhaustion")
-                yield ChatSelectionPageSnapshot(page_index=index, rects=(rect,))
+                yield ChatSelectionPage(page_index=index, rects=(rect,))
 
     pages = ManyPages()
     rendered = selection_rendering._render_selection_pages_block(pages)

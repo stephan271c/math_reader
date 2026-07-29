@@ -108,8 +108,90 @@ def test_invalid_tool_returns_corrective_message() -> None:
     assert INVALID_TOOL_NAME not in result
 
 
+def test_repeated_tool_call_requires_active_langgraph_config(monkeypatch) -> None:
+    config_error = RuntimeError("outside configured run")
+
+    def missing_config() -> Any:
+        raise config_error
+
+    monkeypatch.setattr(safety_module, "get_config", missing_config)
+
+    with pytest.raises(
+        RuntimeError,
+        match="requires an active LangGraph run config",
+    ) as exc_info:
+        safety_module._thread_id()
+
+    assert exc_info.value.__cause__ is config_error
+
+
+def test_repeated_tool_call_does_not_hide_unexpected_config_errors(
+    monkeypatch,
+) -> None:
+    config_error = ValueError("invalid context variable")
+
+    def invalid_config() -> Any:
+        raise config_error
+
+    monkeypatch.setattr(safety_module, "get_config", invalid_config)
+
+    with pytest.raises(ValueError) as exc_info:
+        safety_module._thread_id()
+
+    assert exc_info.value is config_error
+
+
+@pytest.mark.parametrize("config", [None, []], ids=["none", "list"])
+def test_repeated_tool_call_requires_config_mapping(
+    monkeypatch,
+    config: object,
+) -> None:
+    monkeypatch.setattr(safety_module, "get_config", lambda: config)
+
+    with pytest.raises(RuntimeError, match="run config must be a mapping"):
+        safety_module._thread_id()
+
+
+@pytest.mark.parametrize(
+    "config",
+    [{}, {"configurable": []}],
+    ids=["missing", "non-mapping"],
+)
+def test_repeated_tool_call_requires_configurable_mapping(
+    monkeypatch,
+    config: object,
+) -> None:
+    monkeypatch.setattr(safety_module, "get_config", lambda: config)
+
+    with pytest.raises(RuntimeError, match="requires configurable mapping"):
+        safety_module._thread_id()
+
+
+@pytest.mark.parametrize(
+    "configurable",
+    [{}, {"thread_id": "   "}, {"thread_id": 42}],
+    ids=["missing", "blank", "non-string"],
+)
+def test_repeated_tool_call_requires_nonblank_string_thread_id(
+    monkeypatch,
+    configurable: object,
+) -> None:
+    monkeypatch.setattr(
+        safety_module,
+        "get_config",
+        lambda: {"configurable": configurable},
+    )
+
+    with pytest.raises(RuntimeError, match="requires a nonblank thread_id"):
+        safety_module._thread_id()
+
+
 def test_repeated_tool_call_triggers_after_three_identical_calls(monkeypatch) -> None:
-    monkeypatch.setattr(safety_module, "_thread_id", lambda: "thread-a")
+    monkeypatch.setattr(
+        safety_module,
+        "get_config",
+        lambda: {"configurable": {"thread_id": "thread-a"}},
+    )
     middleware = RepeatedToolCallMiddleware(threshold=3)
     message = _ai_tool_call("read_file", {"offset": 1, "limit": 10}, "call-read")
 
@@ -124,7 +206,11 @@ def test_repeated_tool_call_triggers_after_three_identical_calls(monkeypatch) ->
 
 
 def test_repeated_tool_call_allows_different_args(monkeypatch) -> None:
-    monkeypatch.setattr(safety_module, "_thread_id", lambda: "thread-a")
+    monkeypatch.setattr(
+        safety_module,
+        "get_config",
+        lambda: {"configurable": {"thread_id": "thread-a"}},
+    )
     middleware = RepeatedToolCallMiddleware(threshold=3)
 
     messages = [
@@ -138,7 +224,11 @@ def test_repeated_tool_call_allows_different_args(monkeypatch) -> None:
 
 
 def test_repeated_tool_call_allows_different_tools(monkeypatch) -> None:
-    monkeypatch.setattr(safety_module, "_thread_id", lambda: "thread-a")
+    monkeypatch.setattr(
+        safety_module,
+        "get_config",
+        lambda: {"configurable": {"thread_id": "thread-a"}},
+    )
     middleware = RepeatedToolCallMiddleware(threshold=3)
 
     messages = [
@@ -152,7 +242,11 @@ def test_repeated_tool_call_allows_different_tools(monkeypatch) -> None:
 
 
 def test_repeated_tool_call_canonicalizes_argument_key_order(monkeypatch) -> None:
-    monkeypatch.setattr(safety_module, "_thread_id", lambda: "thread-a")
+    monkeypatch.setattr(
+        safety_module,
+        "get_config",
+        lambda: {"configurable": {"thread_id": "thread-a"}},
+    )
     middleware = RepeatedToolCallMiddleware(threshold=3)
 
     calls = [
@@ -170,7 +264,11 @@ def test_repeated_tool_call_canonicalizes_argument_key_order(monkeypatch) -> Non
 
 def test_repeated_tool_call_state_is_thread_isolated(monkeypatch) -> None:
     current_thread = "thread-a"
-    monkeypatch.setattr(safety_module, "_thread_id", lambda: current_thread)
+    monkeypatch.setattr(
+        safety_module,
+        "get_config",
+        lambda: {"configurable": {"thread_id": current_thread}},
+    )
     middleware = RepeatedToolCallMiddleware(threshold=3)
     message = _ai_tool_call("read_file", {"offset": 1}, "call-read")
 
@@ -190,21 +288,37 @@ def test_repeated_tool_call_state_is_thread_isolated(monkeypatch) -> None:
 def test_repeated_tool_call_before_agent_clears_stale_thread_window(
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(safety_module, "_thread_id", lambda: "thread-a")
+    current_thread = "thread-a"
+    monkeypatch.setattr(
+        safety_module,
+        "get_config",
+        lambda: {"configurable": {"thread_id": current_thread}},
+    )
     middleware = RepeatedToolCallMiddleware(threshold=3)
     message = _ai_tool_call("read_file", {"offset": 1}, "call-read")
 
     assert middleware.after_model({"messages": [message]}, runtime=None) is None
     assert "thread-a" in middleware._windows
 
+    current_thread = "thread-b"
+    assert middleware.after_model({"messages": [message]}, runtime=None) is None
+    assert "thread-b" in middleware._windows
+
+    current_thread = "thread-a"
+
     result = middleware.before_agent({"messages": []}, runtime=None)
 
     assert result is None
     assert "thread-a" not in middleware._windows
+    assert "thread-b" in middleware._windows
 
 
 def test_repeated_tool_call_after_agent_cleans_thread_window(monkeypatch) -> None:
-    monkeypatch.setattr(safety_module, "_thread_id", lambda: "thread-a")
+    monkeypatch.setattr(
+        safety_module,
+        "get_config",
+        lambda: {"configurable": {"thread_id": "thread-a"}},
+    )
     middleware = RepeatedToolCallMiddleware(threshold=3)
     message = _ai_tool_call("read_file", {"offset": 1}, "call-read")
 
@@ -234,28 +348,6 @@ def test_build_tool_call_safety_middleware_includes_default_stack() -> None:
     ]
 
 
-def test_build_tool_call_safety_middleware_can_disable_model_limit() -> None:
-    middleware = build_tool_call_safety_middleware(
-        registered_tool_names=REGISTERED_TOOLS,
-        model_call_run_limit=None,
-    )
-
-    names = [item.__class__.__name__ for item in middleware]
-    assert "ModelCallLimitMiddleware" not in names
-    assert "ToolCallLimitMiddleware" in names
-
-
-def test_build_tool_call_safety_middleware_can_disable_tool_limit() -> None:
-    middleware = build_tool_call_safety_middleware(
-        registered_tool_names=REGISTERED_TOOLS,
-        tool_call_run_limit=None,
-    )
-
-    names = [item.__class__.__name__ for item in middleware]
-    assert "ModelCallLimitMiddleware" in names
-    assert "ToolCallLimitMiddleware" not in names
-
-
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -268,7 +360,7 @@ def test_build_tool_call_safety_middleware_can_disable_tool_limit() -> None:
 def test_build_tool_call_safety_middleware_rejects_invalid_limits(
     kwargs: dict[str, int],
 ) -> None:
-    with pytest.raises(ValueError, match="must be at least 1, or None to disable"):
+    with pytest.raises(ValueError, match="must be at least 1"):
         build_tool_call_safety_middleware(
             registered_tool_names=REGISTERED_TOOLS,
             **kwargs,

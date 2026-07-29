@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+from uuid import uuid4
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.context.turn_context_snapshot import (
-    project_documents_from_turn_context_metadata,
-)
+from app.chat.context.turn_context_snapshot import TurnContextSnapshotV1
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
-from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
 from app.documents.models import Document
+from tests.app.chat_message_test_support import (
+    list_persisted_chat_messages,
+    stage_synthetic_chat_message,
+)
 from tests.app.chat_request_helpers import (
     chat_submit_command,
     checkpoint_history_dependency,
@@ -36,7 +39,9 @@ async def test_document_delta_is_stored_only_in_the_human_snapshot(
             thread_id=thread_id,
             payload=chat_submit_command(message="Establish baseline"),
         )
-        await ChatRepository(session).create_message(
+        stage_synthetic_chat_message(
+            session,
+            message_id=uuid4(),
             thread_id=thread_id,
             role=ChatMessageRole.ai,
             content="answer",
@@ -66,12 +71,11 @@ async def test_document_delta_is_stored_only_in_the_human_snapshot(
                 ChatMessage.id == prepared.human_message_id
             )
         )
-        stored_messages = await ChatRepository(session).list_messages(thread_id)
+        stored_messages = await list_persisted_chat_messages(session, thread_id)
 
-    changed = project_documents_from_turn_context_metadata(
-        turn_context,
-        changed=True,
-    )
+    changed = TurnContextSnapshotV1.from_metadata(
+        turn_context
+    ).project_documents_changed
     assert [event.snapshot.title for event in changed] == ["Renamed.pdf"]
     assert isinstance(turn_context, dict)
     assert "<project_document_changed>" in turn_context["frozen_model_context"]

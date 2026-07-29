@@ -8,6 +8,7 @@ from app.chat.streaming.protocol import (
     DataStatementSearchSourceChunk,
     RagCitationSource,
     StatementSearchSourceTarget,
+    encode_ui_sse_chunk,
 )
 
 
@@ -56,7 +57,7 @@ def test_rag_sources_chunk_serializes_application_schema() -> None:
         data={"toolCallId": "call-rag", "sources": [_rag_source_payload()]},
     )
 
-    assert chunk.model_dump(by_alias=True, exclude_none=True) == {
+    assert chunk.model_dump(mode="json", by_alias=True, exclude_none=True) == {
         "type": "data-rag-sources",
         "id": "call-rag",
         "data": {
@@ -102,10 +103,70 @@ def test_statement_search_source_chunk_serializes_application_schema() -> None:
         },
     )
 
-    dumped = chunk.model_dump(by_alias=True, exclude_none=True)
+    dumped = chunk.model_dump(mode="json", by_alias=True, exclude_none=True)
     assert dumped["type"] == "data-statement-search-source"
     assert dumped["data"]["toolCallId"] == "call-statement"
     assert dumped["data"]["targets"][0]["page_indices"] == [2]
+
+
+def test_rag_sources_sse_omits_nested_nulls_at_transport_boundary() -> None:
+    chunk = DataRagSourcesChunk(
+        id="call-rag",
+        data={
+            "toolCallId": "call-rag",
+            "sources": [
+                _rag_source_payload(
+                    markdownStartLine=None,
+                    markdownEndLine=None,
+                    line_regions=[
+                        {
+                            "page_index": 4,
+                            "bbox_2d": None,
+                            "global_line_index": 7,
+                        }
+                    ],
+                    pdf_regions=[],
+                    snippet=None,
+                )
+            ],
+        },
+    )
+
+    assert encode_ui_sse_chunk(chunk) == (
+        'data: {"type":"data-rag-sources","id":"call-rag","data":'
+        '{"toolCallId":"call-rag","sources":[{"sourceId":'
+        '"doc-1:chunk:chunk_001","sourceRef":"chunk_001","documentId":"doc-1",'
+        '"documentRef":"D1","documentTitle":"Paper","chunkId":"chunk_001",'
+        '"citationId":"doc-1:chunk:chunk_001","title":"Paper",'
+        '"pageIndices":[3,-1],"line_regions":[{"page_index":4,'
+        '"global_line_index":7}],"pdf_regions":[]}]}}\n\n'
+    )
+
+
+def test_statement_source_sse_omits_nullable_optionals_but_keeps_lists() -> None:
+    chunk = DataStatementSearchSourceChunk(
+        id="call-statement",
+        data={
+            "toolCallId": "call-statement",
+            "document_id": "doc-1",
+            "document_title": "Paper",
+            "statement_index": 4,
+            "name": "Lemma 4.4",
+            "statement_type": None,
+            "author_label": None,
+            "system_number": None,
+            "identifiers": [],
+            "aliases": [],
+            "targets": [],
+        },
+    )
+
+    assert encode_ui_sse_chunk(chunk) == (
+        'data: {"type":"data-statement-search-source","id":"call-statement",'
+        '"data":{"toolCallId":"call-statement","document_id":"doc-1",'
+        '"document_title":"Paper","statement_index":4,"name":"Lemma 4.4",'
+        '"identifiers":[],"aliases":[],"targets":[]}}\n\n'
+    )
 
 
 @pytest.mark.parametrize(
@@ -120,7 +181,9 @@ def test_source_models_share_canonical_geometry_serialization(
     payload: dict[str, object],
     page_key: str,
 ) -> None:
-    dumped = model_cls.model_validate(payload).model_dump(by_alias=True)
+    dumped = model_cls.model_validate(payload).model_dump(
+        mode="json", by_alias=True, exclude_unset=True
+    )
 
     assert dumped[page_key] == [3, -1]
     assert dumped["line_regions"] == [
@@ -207,6 +270,43 @@ def test_source_models_reject_malformed_region_geometry(
     payload: dict[str, object],
 ) -> None:
     with pytest.raises(ValidationError):
+        model_cls.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("model_cls", "payload"),
+    [
+        (
+            RagCitationSource,
+            _rag_source_payload(
+                pdf_regions=[
+                    {
+                        "page_index": 3,
+                        "bbox_2d": [1, 2, 3, 4],
+                        "private_extra": True,
+                    }
+                ]
+            ),
+        ),
+        (
+            StatementSearchSourceTarget,
+            _statement_target_payload(
+                line_regions=[
+                    {
+                        "page_index": 3,
+                        "bbox_2d": [1, 2, 3, 4],
+                        "private_extra": True,
+                    }
+                ]
+            ),
+        ),
+    ],
+)
+def test_source_models_reject_unknown_region_members(
+    model_cls: type[RagCitationSource] | type[StatementSearchSourceTarget],
+    payload: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError, match="private_extra"):
         model_cls.model_validate(payload)
 
 

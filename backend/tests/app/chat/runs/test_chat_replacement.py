@@ -8,11 +8,11 @@ from langchain_core.messages import HumanMessage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.context.message_metadata_types import ChatMessageMetadata
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.selection_types import (
-    ChatSelectionSnapshot,
-    hydrate_chat_selection_snapshots,
+    ChatSelection,
+    chat_selection_to_storage_v1,
+    chat_selections_from_storage_v1,
 )
 from app.chat.context.turn_context_snapshot import (
     TurnContextBuildInputs,
@@ -42,12 +42,13 @@ from app.documents.models import DocumentChatAnchor
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.schemas import DocumentChatAnchorCreate, DocumentChatAnchorPageCreate
+from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.factories import AppTestFactory
 from tests.app.chat_selection_helpers import admitted_chat_selection
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 
 
-def _selection(document_id: UUID, *, text: str) -> ChatSelectionSnapshot:
+def _selection(document_id: UUID, *, text: str) -> ChatSelection:
     return admitted_chat_selection(
         {
             "document_id": str(document_id),
@@ -64,15 +65,15 @@ def _selection(document_id: UUID, *, text: str) -> ChatSelectionSnapshot:
     )
 
 
-def _selection_metadata(selection: ChatSelectionSnapshot) -> ChatMessageMetadata:
+def _selection_metadata(selection: ChatSelection) -> dict[str, object]:
     return {
-        "message_schema_version": 1,
-        "selections": [selection.to_metadata()],
+        "message_schema_version": 2,
+        "selections": [chat_selection_to_storage_v1(selection)],
     }
 
 
 def _turn_context(
-    selections: Sequence[ChatSelectionSnapshot],
+    selections: Sequence[ChatSelection],
     *,
     content: str = "",
 ):
@@ -126,10 +127,8 @@ async def _create_anchored_human_message(
 def _edit_replacement_plan(
     *,
     human_message_id: UUID,
-    metadata_json: ChatMessageMetadata | None,
-    selection_intent: EditSelectionIntent[
-        ChatSelectionSnapshot
-    ] = OmittedEditSelections(),
+    metadata_json: dict[str, object] | None,
+    selection_intent: EditSelectionIntent[ChatSelection] = OmittedEditSelections(),
 ) -> EditReplacementPlan:
     turn_id = uuid4()
     if isinstance(selection_intent, ExplicitEditSelections):
@@ -141,7 +140,7 @@ def _edit_replacement_plan(
         resolved_selections = ResolvedEditSelections(
             selections=(
                 tuple(
-                    hydrate_chat_selection_snapshots(
+                    chat_selections_from_storage_v1(
                         metadata_json["selections"],
                         require_non_empty=True,
                     )
@@ -212,11 +211,16 @@ async def test_regeneration_replacement_settles_current_answered_and_unanswered_
         )
 
         assert [
-            message.id for message in await repository.list_messages(answered_thread_id)
+            message.id
+            for message in await list_persisted_chat_messages(
+                session, answered_thread_id
+            )
         ] == [answered_human_id]
         assert [
             message.id
-            for message in await repository.list_messages(unanswered_thread_id)
+            for message in await list_persisted_chat_messages(
+                session, unanswered_thread_id
+            )
         ] == [unanswered_human_id]
 
 
@@ -247,7 +251,8 @@ async def test_regeneration_settlement_does_not_recheck_preceding_ancestry(
         )
 
         assert [
-            message.id for message in await repository.list_messages(thread_id)
+            message.id
+            for message in await list_persisted_chat_messages(session, thread_id)
         ] == [
             predecessor_id,
             human_id,
@@ -392,13 +397,13 @@ async def test_edit_replacement_reconciles_from_exact_admitted_tuple(
         )
     )
     selection_intent = ExplicitEditSelections(admitted_selections)
-    reconciled_selections: list[Sequence[ChatSelectionSnapshot]] = []
+    reconciled_selections: list[Sequence[ChatSelection]] = []
 
     def record_reconciliation(
         self: DocumentChatAnchorService,
         *,
         human_message: ChatMessage,
-        selections: Sequence[ChatSelectionSnapshot],
+        selections: Sequence[ChatSelection],
         existing: Sequence[DocumentChatAnchor],
     ) -> None:
         del self, human_message, existing
@@ -427,9 +432,10 @@ async def test_edit_replacement_reconciles_from_exact_admitted_tuple(
     assert message is not None
     assert message.metadata_json == (
         {
-            "message_schema_version": 1,
+            "message_schema_version": 2,
             "selections": [
-                selection.to_metadata() for selection in admitted_selections
+                chat_selection_to_storage_v1(selection)
+                for selection in admitted_selections
             ],
         }
         if admitted_selections
@@ -458,7 +464,7 @@ async def test_edit_replacement_omitted_selections_leave_anchors_untouched(
         self: DocumentChatAnchorService,
         *,
         human_message: ChatMessage,
-        selections: Sequence[ChatSelectionSnapshot],
+        selections: Sequence[ChatSelection],
         existing: Sequence[DocumentChatAnchor],
     ) -> None:
         del self, human_message, selections, existing
@@ -591,7 +597,9 @@ async def test_edit_replacement_grows_reorders_shrinks_and_changes_documents_by_
             replacement_plan=_edit_replacement_plan(
                 human_message_id=human_message_id,
                 metadata_json={
-                    "selections": [selection.to_metadata() for selection in grown]
+                    "selections": [
+                        chat_selection_to_storage_v1(selection) for selection in grown
+                    ]
                 },
                 selection_intent=ExplicitEditSelections(grown),
             ),
@@ -637,7 +645,8 @@ async def test_edit_replacement_grows_reorders_shrinks_and_changes_documents_by_
                 human_message_id=human_message_id,
                 metadata_json={
                     "selections": [
-                        selection.to_metadata() for selection in reordered_and_shrunk
+                        chat_selection_to_storage_v1(selection)
+                        for selection in reordered_and_shrunk
                     ]
                 },
                 selection_intent=ExplicitEditSelections(reordered_and_shrunk),
@@ -702,7 +711,8 @@ async def test_edit_replacement_rolls_back_message_and_anchor_collection_togethe
                 human_message_id=human_message_id,
                 metadata_json={
                     "selections": [
-                        selection.to_metadata() for selection in replacement_selections
+                        chat_selection_to_storage_v1(selection)
+                        for selection in replacement_selections
                     ]
                 },
                 selection_intent=ExplicitEditSelections(replacement_selections),

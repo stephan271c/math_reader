@@ -21,14 +21,8 @@ from app.documents.models import DocumentChatAnchor
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.chat.runs.message_metadata import (
-    ChatSelectionsMetadataInvalidError,
-    resolve_edit_selections,
-    stored_message_selections,
-)
 from app.chat.context.selection_types import (
-    MAX_SELECTION_COUNT,
-    MAX_SELECTION_TEXT_CHARS,
+    chat_selection_to_storage_v1,
 )
 from app.chat.context.turn_context_snapshot import TurnContextSnapshotDecodeError
 from app.chat.runs.service import CanonicalRunBase, ChatRunService
@@ -37,6 +31,7 @@ from app.chat.runs.replacement import apply_replacement_plan
 from app.chat.schemas import ActiveSelectionRequest
 from app.projects.models import ProjectDocument
 
+from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
     chat_edit_command,
@@ -48,7 +43,6 @@ from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
     _selection,
 )
-from tests.app.chat_selection_helpers import admitted_chat_selection
 
 
 def _malformed_selection_metadata(selection: dict) -> dict:
@@ -65,130 +59,6 @@ def _malformed_selection_metadata(selection: dict) -> dict:
             }
         ]
     }
-
-
-@pytest.mark.parametrize(
-    "metadata_json",
-    [None, {}, {"other": "metadata"}],
-)
-def test_stored_message_selections_returns_empty_when_selection_absent(
-    metadata_json: dict[str, Any] | None,
-) -> None:
-    message = ChatMessage(
-        thread_id=uuid4(),
-        role=ChatMessageRole.human,
-        content="question",
-        metadata_json=metadata_json,
-    )
-
-    assert stored_message_selections(message) == []
-
-
-def test_selection_metadata_helpers_reject_present_non_object_with_identity() -> None:
-    selection = admitted_chat_selection(_selection())
-    message = ChatMessage(
-        thread_id=uuid4(),
-        role=ChatMessageRole.human,
-        content="question",
-        metadata_json=None,
-    )
-    message.metadata_json = cast(Any, ["not", "an", "object"])
-
-    with pytest.raises(ChatSelectionsMetadataInvalidError) as exc_info:
-        stored_message_selections(message)
-    assert str(message.id) in str(exc_info.value)
-    assert resolve_edit_selections(
-        selection_intent=OmittedEditSelections(), stored_selections=(selection,)
-    ).selections == (selection,)
-
-
-@pytest.mark.parametrize(
-    "selections",
-    [
-        [
-            {
-                "document_id": str(uuid4()),
-                "text": "x",
-                "pages": [
-                    {
-                        "page_index": 0,
-                        "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
-                    }
-                ],
-            }
-            for index in range(MAX_SELECTION_COUNT + 1)
-        ],
-        [
-            {
-                "document_id": str(uuid4()),
-                "text": "x" * (MAX_SELECTION_TEXT_CHARS + 1),
-                "pages": [
-                    {
-                        "page_index": 0,
-                        "rects": [{"x0": 0, "y0": 0, "x1": 1, "y1": 1}],
-                    }
-                ],
-            }
-        ],
-    ],
-    ids=["count-over-limit", "selection-text-over-limit"],
-)
-def test_stored_human_selection_collection_hydrates_historical_limit_violations(
-    selections: list[dict],
-) -> None:
-    message = ChatMessage(
-        thread_id=uuid4(),
-        role=ChatMessageRole.human,
-        content="question",
-        metadata_json={"selections": selections},
-    )
-
-    snapshots = stored_message_selections(message)
-
-    assert len(snapshots) == len(selections)
-    assert [snapshot.text for snapshot in snapshots] == [
-        selection["text"] for selection in selections
-    ]
-
-
-@pytest.mark.parametrize(
-    "location_key",
-    ["markdown_location", "proof_markdown_location"],
-)
-def test_stored_human_selection_collection_hydrates_later_partial_markdown_location(
-    location_key: str,
-) -> None:
-    historical_selection = {
-        **_selection(),
-        "statements": [
-            {
-                "statement_index": 1,
-                "name": "Theorem 1",
-                location_key: {
-                    "start_line": 1,
-                    "end_line": 2,
-                    "start_offset": 0,
-                },
-            }
-        ],
-    }
-    message = ChatMessage(
-        thread_id=uuid4(),
-        role=ChatMessageRole.human,
-        content="question",
-        metadata_json={"selections": [_selection(), historical_selection]},
-    )
-
-    snapshots = stored_message_selections(message)
-
-    assert len(snapshots) == 2
-    assert snapshots[1].statements is not None
-    location = getattr(snapshots[1].statements[0], location_key)
-    assert location is not None
-    assert location.start_line == 1
-    assert location.end_line == 2
-    assert location.start_offset == 0
-    assert location.end_offset is None
 
 
 async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
@@ -314,7 +184,7 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
     assert replacement.content == "new question"
 
     async with session_factory() as session:
-        messages = await ChatRepository(session).list_messages(thread_id)
+        messages = await list_persisted_chat_messages(session, thread_id)
     assert [(message.id, message.role, message.content) for message in messages] == [
         (human_id, ChatMessageRole.human, "old question"),
         (assistant_id, ChatMessageRole.ai, "old answer"),
@@ -387,7 +257,7 @@ async def test_edit_admission_atomically_replaces_workspace_snapshot(
         thread = await repository.get_thread_basic(thread_id)
         assert thread is not None
         workspace_state = await repository.read_thread_workspace_state(thread)
-        messages = await repository.list_messages(thread_id)
+        messages = await list_persisted_chat_messages(session, thread_id)
 
     assert workspace_state.open_document_ids == (document_id,)
     assert workspace_state.active_document_id == document_id
@@ -446,7 +316,7 @@ async def test_invalid_edit_workspace_rolls_back_without_changing_snapshot(
         thread = await repository.get_thread_basic(thread_id)
         assert thread is not None
         workspace_state = await repository.read_thread_workspace_state(thread)
-        messages = await repository.list_messages(thread_id)
+        messages = await list_persisted_chat_messages(session, thread_id)
 
     assert workspace_state.open_document_ids == (document_id,)
     assert workspace_state.active_document_id == document_id
@@ -651,7 +521,7 @@ async def test_edit_rejects_invalid_later_selection_without_side_effects(
         thread = await repository.get_thread_basic(thread_id)
         assert thread is not None
         workspace_state = await repository.read_thread_workspace_state(thread)
-        messages = await repository.list_messages(thread_id)
+        messages = await list_persisted_chat_messages(session, thread_id)
         anchors = list(
             (
                 await session.scalars(
@@ -745,17 +615,16 @@ async def test_prepare_edit_reuses_ordered_historical_selections_after_unlink(
     assert prepared.replacement_plan is not None
     resolved = prepared.replacement_plan.human_message_update.resolved_selections
     assert resolved.selection_was_explicit is False
-    assert [selection.to_metadata() for selection in resolved.selections] == (
-        historical_selections
-    )
+    assert [
+        chat_selection_to_storage_v1(selection) for selection in resolved.selections
+    ] == (historical_selections)
 
 
-async def test_prepare_edit_explicit_empty_clears_malformed_stored_selections(
+async def test_prepare_edit_explicit_empty_does_not_restore_stored_selections(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
     selection = _selection()
-    malformed_metadata = _malformed_selection_metadata(selection)
     _, thread_id = await app_factory.create_thread()
     human_id, _assistant_id = await app_factory.seed_messages(
         thread_id,
@@ -763,7 +632,7 @@ async def test_prepare_edit_explicit_empty_clears_malformed_stored_selections(
             (ChatMessageRole.human, "old question"),
             (ChatMessageRole.ai, "old answer"),
         ],
-        metadata_by_index={0: malformed_metadata},
+        metadata_by_index={0: {"selections": [selection]}},
     )
 
     async with session_factory() as session:
@@ -821,7 +690,7 @@ async def test_prepare_edit_omitted_selections_rejects_malformed_stored_collecti
             )
 
     async with session_factory() as session:
-        messages = await ChatRepository(session).list_messages(thread_id)
+        messages = await list_persisted_chat_messages(session, thread_id)
     assert [(message.id, message.role, message.content) for message in messages] == [
         (human_id, ChatMessageRole.human, "old question"),
         (assistant_id, ChatMessageRole.ai, "old answer"),

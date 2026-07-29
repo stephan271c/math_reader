@@ -1,13 +1,28 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import Any
 from uuid import UUID, uuid4
 
+from langchain.agents.middleware import AgentMiddleware
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
-from app.chat.context.selection_types import ChatSelectionSnapshot
+from app.chat.agent.pdf_chat import (
+    FixedPdfChatModelResolver,
+    PdfChatAgent,
+    PdfChatModelResolver,
+    _compile_pdf_chat_agent,
+)
+from app.chat.agent.tool.registration import build_pdf_chat_tools
+from app.chat.context.selection_types import ChatSelection
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.types import (
     PdfChatContext,
@@ -19,8 +34,11 @@ from app.chat.context.types import (
 from app.chat.runs.agent_runtime import AgentRouteOverride, AgentRuntimeOverride
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
+from app.core.config import get_settings
+from app.db.session import get_session_factory
 from app.rag.models import DocumentChunk
 from tests.ocr_fixtures import canonical_ocr_payload
+from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 
 
 class ScriptedToolChatModel(FakeMessagesListChatModel):
@@ -29,13 +47,96 @@ class ScriptedToolChatModel(FakeMessagesListChatModel):
         return self
 
 
+class EchoChatModel(BaseChatModel):
+    """Deterministic test-owned model that echoes the latest user message."""
+
+    @property
+    def _llm_type(self) -> str:
+        return "pdf-chat-echo-model"
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        del stop, run_manager, kwargs
+        content = _last_user_message_text(messages)
+        generation = ChatGeneration(message=AIMessage(content=f"Echo: {content}"))
+        return ChatResult(generations=[generation])
+
+    def bind_tools(
+        self,
+        tools: Sequence[Any],
+        *,
+        tool_choice: str | None = None,
+        **kwargs: Any,
+    ) -> Runnable:
+        del tools, tool_choice, kwargs
+        return self
+
+
+def _last_user_message_text(messages: Sequence[BaseMessage]) -> str:
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            content = message.content
+            return content if isinstance(content, str) else str(content)
+        if getattr(message, "type", None) == "human":
+            content = getattr(message, "content", "")
+            return content if isinstance(content, str) else str(content)
+    return ""
+
+
 _DEFAULT_OBSERVABILITY_UUID = object()
+
+
+def create_test_pdf_chat_agent(
+    *,
+    model: BaseChatModel,
+    checkpointer: BaseCheckpointSaver,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    middleware: Sequence[AgentMiddleware] = (),
+) -> PdfChatAgent:
+    """Compile a deterministic graph through the real model resolver boundary."""
+
+    return compile_test_pdf_chat_agent(
+        model_resolver=FixedPdfChatModelResolver(model),
+        checkpointer=checkpointer,
+        session_factory=session_factory,
+        middleware=middleware,
+    )
+
+
+def compile_test_pdf_chat_agent(
+    *,
+    model_resolver: PdfChatModelResolver,
+    checkpointer: BaseCheckpointSaver,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    middleware: Sequence[AgentMiddleware] = (),
+) -> PdfChatAgent:
+    """Compile an internal graph variant from explicit genuine dependencies."""
+
+    resolved_session_factory = session_factory or get_session_factory()
+    settings = get_settings()
+    return _compile_pdf_chat_agent(
+        model_resolver=model_resolver,
+        checkpointer=checkpointer,
+        session_factory=resolved_session_factory,
+        settings=settings,
+        tools=build_pdf_chat_tools(
+            session_factory=resolved_session_factory,
+            settings=settings,
+            embedding_runtime=StubEmbeddingRuntime(),
+        ),
+        middleware=middleware,
+    )
 
 
 def _pdf_chat_context(
     *,
     project_id: str,
-    selections: list[ChatSelectionSnapshot] | None = None,
+    selections: list[ChatSelection] | None = None,
     agent_model: str | None = None,
     agent_api_key: str | None = None,
     agent_provider: str | None = None,
@@ -115,7 +216,7 @@ def _prepared_pdf_chat_context(
 def _pdf_chat_model_call_context(
     *,
     project_id: str,
-    selections: list[ChatSelectionSnapshot] | None = None,
+    selections: list[ChatSelection] | None = None,
     agent_model: str | None = None,
     agent_api_key: str | None = None,
     agent_provider: str | None = None,

@@ -175,7 +175,7 @@ async def test_shutdown_timeout_emits_cancellation_failure_metrics(
     )
     assert timeout_record.timeout_kind == "shutdown"
     assert timeout_record.pending_count == 1
-    assert timeout_record.active_producer_count == 1
+    assert timeout_record.active_lifecycle_count == 1
 
     release.set()
     await _bytes(admitted.reader)

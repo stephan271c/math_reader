@@ -311,6 +311,8 @@ async def test_missing_context_baseline_builds_and_persists_new_shape() -> None:
         page=CurrentPdfPage(page_index=4, markdown_window=None),
     )
 
+    assert repository.get_thread_context_baseline(thread) is None
+
     baseline = await ensure_context_baseline(
         repository=repository,
         thread=thread,
@@ -331,6 +333,7 @@ async def test_missing_context_baseline_builds_and_persists_new_shape() -> None:
             "snapshots": [document.to_metadata()],
         },
     }
+    assert repository.get_thread_context_baseline(thread) == baseline
 
 
 async def test_missing_context_baseline_uses_explicit_thread_metadata_helper(
@@ -434,38 +437,35 @@ async def test_present_invalid_context_baseline_raises_without_rebuild(
     assert thread.metadata_json == original_metadata
 
 
-async def test_non_dict_thread_metadata_builds_and_persists_baseline() -> None:
+async def test_non_dict_thread_metadata_fails_without_rebuild() -> None:
     document = _document("doc-fresh", "Fresh.pdf")
     loader = _Loader([document])
+    thread_id = uuid4()
+    original_metadata = ["not", "metadata"]
     thread = ChatThread(
+        id=thread_id,
         project_id=uuid4(),
         title="Thread",
-        metadata_json=cast(Any, ["not", "metadata"]),
+        metadata_json=cast(Any, list(original_metadata)),
     )
 
-    baseline = await ensure_context_baseline(
-        repository=ChatRepository(cast(Any, loader.session)),
-        thread=thread,
-        current_pdf=CurrentPdfContext(
-            name="Fresh.pdf",
-            document_id="doc-fresh",
-        ),
-        document_loader=cast(Any, loader),
-    )
+    with pytest.raises(
+        ChatContextBaselineInvalidError,
+        match=rf"Chat thread {thread_id} has invalid metadata",
+    ):
+        await ensure_context_baseline(
+            repository=ChatRepository(cast(Any, loader.session)),
+            thread=thread,
+            current_pdf=CurrentPdfContext(
+                name="Fresh.pdf",
+                document_id="doc-fresh",
+            ),
+            document_loader=cast(Any, loader),
+        )
 
-    assert loader.list_calls == 1
+    assert loader.list_calls == 0
     assert loader.session.flush_calls == 0
-    assert thread.metadata_json == {
-        "context_baseline": baseline.to_metadata(),
-        "project_document_snapshot_ledger": {
-            "schema_version": 1,
-            "snapshots": [document.to_metadata()],
-        },
-    }
-    assert baseline.initial_current_pdf == CurrentPdfContext(
-        name="Fresh.pdf",
-        document_id="doc-fresh",
-    )
+    assert thread.metadata_json == original_metadata
 
 
 async def test_valid_existing_context_baseline_reuses_without_rebuild() -> None:
@@ -480,8 +480,15 @@ async def test_valid_existing_context_baseline_reuses_without_rebuild() -> None:
         },
     )
 
+    repository = ChatRepository(cast(Any, loader.session))
+    raw_metadata_before = deepcopy(thread.metadata_json)
+    hydrated = repository.get_thread_context_baseline(thread)
+    assert hydrated is not None
+    assert hydrated.to_metadata() == existing_baseline
+    assert thread.metadata_json == raw_metadata_before
+
     baseline = await ensure_context_baseline(
-        repository=ChatRepository(cast(Any, loader.session)),
+        repository=repository,
         thread=thread,
         current_pdf=CurrentPdfContext(
             name="Later.pdf",

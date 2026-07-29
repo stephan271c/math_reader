@@ -14,6 +14,7 @@ from app.chat.runs.service import ChatRunService
 from app.chat.streaming.persistence import persist_assistant_message
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
+from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.chat_streaming_helpers import (
     _CountingStreamingChatModel,
     _install_test_pdf_chat_agent,
@@ -198,6 +199,30 @@ async def test_idempotency_key_is_scoped_to_project(
     assert second.json()["project_id"] == str(second_project_id)
 
 
+async def test_idempotent_replay_rejects_receipt_thread_project_mismatch(
+    client,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    first_project_id = await app_factory.create_project(name="Receipt owner")
+    second_project_id = await app_factory.create_project(name="Mismatched scope")
+    key = "route-replay-project-mismatch"
+    body = {"title": "Scoped canonical thread"}
+    created = await _create_thread(client, first_project_id, body, key=key)
+    assert created.status_code == 200, created.text
+
+    async with session_factory() as session:
+        request = await session.scalar(select(ChatThreadCreationRequest))
+        assert request is not None
+        request.project_id = second_project_id
+        await session.commit()
+
+    replayed = await _create_thread(client, second_project_id, body, key=key)
+
+    assert replayed.status_code == 404, replayed.text
+    assert replayed.json()["error"]["code"] == "chat_thread_not_found"
+
+
 async def test_idempotent_thread_create_rejects_conflicting_payload(
     client,
     app_factory: AppTestFactory,
@@ -367,7 +392,7 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
 
     async with session_factory() as session:
         thread = await ChatRepository(session).get_thread_basic(thread_id)
-        all_messages = await ChatRepository(session).list_messages(thread_id)
+        all_messages = await list_persisted_chat_messages(session, thread_id)
 
     assert thread is not None
     assert thread.metadata_json is not None
@@ -496,7 +521,7 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
         }
 
     async with session_factory() as session:
-        stored_messages = await ChatRepository(session).list_messages(thread_id)
+        stored_messages = await list_persisted_chat_messages(session, thread_id)
         turn_context = await session.scalar(
             select(ChatMessage.turn_context_json).where(ChatMessage.id == message_id)
         )
@@ -580,7 +605,7 @@ async def test_public_run_rejects_client_document_title_before_persistence(
         }
     ]
     async with session_factory() as session:
-        assert await ChatRepository(session).list_messages(thread_id) == []
+        assert await list_persisted_chat_messages(session, thread_id) == []
         anchors = list(
             (
                 await session.scalars(

@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 from langchain_core.messages import ToolMessage
 
+from app.chat.agent.tool.registration import canonicalize_pdf_chat_tool_input
+from app.chat.context.assistant_metadata import AssistantUiPartV2
 from app.chat.streaming.mapper import AssistantStreamState
 from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
@@ -12,6 +16,62 @@ from app.chat.streaming.tool_parts import (
     tool_data_chunks,
     tool_output_result,
 )
+
+
+def _statement_output() -> dict[str, object]:
+    location = {
+        "start_line": 20,
+        "end_line": 22,
+        "start_offset": None,
+        "end_offset": None,
+    }
+    return {
+        "document_id": "doc-1",
+        "document_title": "Doc One",
+        "name": "Lemma 4.4",
+        "statement": "A lemma.",
+        "proof": None,
+        "markdown_location": location,
+        "proof_markdown_location": location,
+        "equations": [],
+        "references": [],
+        "used_by": [],
+        "name_resolution": {
+            "method": "exact",
+            "type_match_method": None,
+            "ambiguous": False,
+            "candidate_count": 1,
+        },
+    }
+
+
+def _retrieval_output() -> list[dict[str, object]]:
+    return [
+        {
+            "document_id": "doc-1",
+            "document_title": "Doc One",
+            "document_ref": "D1",
+            "chunk_id": "chunk_001",
+            "source_ref": "chunk_001",
+            "citation_id": "doc-1:chunk:chunk_001",
+            "score": 0.9,
+            "text": "Chunk preview",
+            "markdown_location": {
+                "start_line": 20,
+                "end_line": 30,
+                "start_offset": None,
+                "end_offset": None,
+            },
+            "statements": [],
+        }
+    ]
+
+
+def _dump_parts(parts: tuple[AssistantUiPartV2, ...]) -> list[dict[str, object]]:
+    return [
+        part.model_dump(mode="json", by_alias=True, exclude_unset=True)
+        for part in parts
+    ]
 
 
 def _rag_source(**overrides: object) -> dict[str, object]:
@@ -64,7 +124,7 @@ def _statement_artifact(**overrides: object) -> dict[str, object]:
 
 def _rag_message(artifact: object) -> ToolMessage:
     return ToolMessage(
-        content='[{"chunk_id":"chunk_001","statements":[]}]',
+        content=json.dumps(_retrieval_output()),
         name="retrieve_project_context",
         tool_call_id="call-rag",
         artifact=artifact,
@@ -73,9 +133,34 @@ def _rag_message(artifact: object) -> ToolMessage:
 
 def _statement_message(artifact: object) -> ToolMessage:
     return ToolMessage(
-        content='{"name":"Lemma 4.4","references":[],"used_by":[]}',
+        content=json.dumps(_statement_output()),
         name="statement_search",
         tool_call_id="call-statement",
+        artifact=artifact,
+    )
+
+
+def _read_file_message(artifact: object) -> ToolMessage:
+    return ToolMessage(
+        content=json.dumps(
+            {
+                "document_id": "doc-1",
+                "title": "Doc One",
+                "content_type": "ocr_markdown",
+                "line_numbering": "1-indexed",
+                "offset": 20,
+                "limit": 10,
+                "total_lines": 30,
+                "start_line": 20,
+                "end_line": 29,
+                "has_more": True,
+                "next_offset": 30,
+                "truncated_by": "line_limit",
+                "text": "00020 | Chunk preview",
+            }
+        ),
+        name="read_file",
+        tool_call_id="call-read",
         artifact=artifact,
     )
 
@@ -99,7 +184,7 @@ def test_statement_search_data_part_persistence() -> None:
     }
     output_result = tool_output_result(
         ToolMessage(
-            content='{"name":"Lemma 4.4","references":[],"used_by":[]}',
+            content=json.dumps(_statement_output()),
             name="statement_search",
             tool_call_id="call-statement",
             artifact=artifact,
@@ -109,10 +194,13 @@ def test_statement_search_data_part_persistence() -> None:
     assert isinstance(output_result.artifact, StatementSearchSourcesArtifact)
     chunks = tool_data_chunks("call-statement", output_result)
     state = AssistantStreamState()
+    state.append_reasoning_delta("before tool")
     state.start_tool_call(
         tool_call_id="call-statement",
         tool_name="statement_search",
-        tool_input={"query": "lemma"},
+        tool_input=canonicalize_pdf_chat_tool_input(
+            tool_name="statement_search", tool_input={"query": "lemma"}
+        ),
         title="Using statement search",
     )
     state.complete_tool_call(
@@ -120,12 +208,18 @@ def test_statement_search_data_part_persistence() -> None:
         output_result=output_result,
         data_chunks=chunks,
     )
+    state.finish_active_content_parts()
+    state.append_reasoning_delta("after tool")
+    state.append_text_delta("answer")
+    state.finish_active_content_parts()
     committed = state.completed()
 
     assert len(chunks) == 1
     assert chunks[0].type == "data-statement-search-source"
     assert chunks[0].id == "call-statement"
-    assert list(committed.persisted_ui_parts) == [
+    assert committed.emitted_text == "answer"
+    assert _dump_parts(committed.persisted_ui_parts) == [
+        {"type": "reasoning", "text": "before tool", "state": "done"},
         {"type": "step-start"},
         {
             "type": "tool-statement_search",
@@ -133,11 +227,7 @@ def test_statement_search_data_part_persistence() -> None:
             "state": "output-available",
             "input": {"query": "lemma"},
             "title": "Using statement search",
-            "output": {
-                "name": "Lemma 4.4",
-                "references": [],
-                "used_by": [],
-            },
+            "output": _statement_output(),
         },
         {
             "type": "data-statement-search-source",
@@ -152,6 +242,8 @@ def test_statement_search_data_part_persistence() -> None:
                 "aliases": [],
             },
         },
+        {"type": "reasoning", "text": "after tool", "state": "done"},
+        {"type": "text", "text": "answer", "state": "done"},
     ]
 
 
@@ -171,7 +263,7 @@ def test_statement_search_identifier_uses_shared_projection_fields() -> None:
     )
 
     assert isinstance(output_result.artifact, StatementSearchSourcesArtifact)
-    identifier = output_result.artifact.identifiers[0]
+    identifier = output_result.artifact.data.identifiers[0]
     assert identifier.model_dump() == {
         "kind": "declared_alias",
         "normalized_type": None,
@@ -179,7 +271,7 @@ def test_statement_search_identifier_uses_shared_projection_fields() -> None:
         "display_value": "Thm:Main",
     }
     chunk = output_result.artifact.data_chunk("call-statement")
-    assert chunk.model_dump(by_alias=True)["data"]["identifiers"] == [
+    assert chunk.model_dump(mode="json", by_alias=True)["data"]["identifiers"] == [
         identifier.model_dump()
     ]
 
@@ -245,7 +337,7 @@ def test_rag_sources_data_part_persistence() -> None:
     }
     output_result = tool_output_result(
         ToolMessage(
-            content='[{"chunk_id":"chunk_001","statements":[]}]',
+            content=json.dumps(_retrieval_output()),
             name="retrieve_project_context",
             tool_call_id="call-rag",
             artifact=artifact,
@@ -258,7 +350,9 @@ def test_rag_sources_data_part_persistence() -> None:
     state.start_tool_call(
         tool_call_id="call-rag",
         tool_name="retrieve_project_context",
-        tool_input={"query": "context"},
+        tool_input=canonicalize_pdf_chat_tool_input(
+            tool_name="retrieve_project_context", tool_input={"query": "context"}
+        ),
         title="Retrieving context",
     )
     state.complete_tool_call(
@@ -271,7 +365,7 @@ def test_rag_sources_data_part_persistence() -> None:
     assert len(chunks) == 1
     assert chunks[0].type == "data-rag-sources"
     assert chunks[0].id == "call-rag"
-    assert list(committed.persisted_ui_parts) == [
+    assert _dump_parts(committed.persisted_ui_parts) == [
         {"type": "step-start"},
         {
             "type": "tool-retrieve_project_context",
@@ -279,7 +373,7 @@ def test_rag_sources_data_part_persistence() -> None:
             "state": "output-available",
             "input": {"query": "context"},
             "title": "Retrieving context",
-            "output": [{"chunk_id": "chunk_001", "statements": []}],
+            "output": _retrieval_output(),
         },
         {
             "type": "data-rag-sources",
@@ -290,6 +384,24 @@ def test_rag_sources_data_part_persistence() -> None:
             },
         },
     ]
+
+
+def test_read_file_chunk_sources_use_rag_source_data_part() -> None:
+    output_result = tool_output_result(
+        _read_file_message(
+            _rag_artifact(
+                sources=[_rag_source(sourceRef="chunk_002", chunkId="chunk_002")]
+            )
+        )
+    )
+
+    assert isinstance(output_result.artifact, RagSourcesArtifact)
+    chunks = tool_data_chunks("call-read", output_result)
+
+    assert len(chunks) == 1
+    assert chunks[0].type == "data-rag-sources"
+    assert chunks[0].data.tool_call_id == "call-read"
+    assert chunks[0].data.sources[0].source_ref == "chunk_002"
 
 
 def test_non_string_tool_output_is_detached_at_message_boundary() -> None:
@@ -303,7 +415,9 @@ def test_non_string_tool_output_is_detached_at_message_boundary() -> None:
     state.start_tool_call(
         tool_call_id="call-list",
         tool_name="list_project_documents",
-        tool_input={},
+        tool_input=canonicalize_pdf_chat_tool_input(
+            tool_name="list_project_documents", tool_input={}
+        ),
         title="Listing documents",
     )
     state.complete_tool_call(
@@ -318,7 +432,8 @@ def test_non_string_tool_output_is_detached_at_message_boundary() -> None:
     assert isinstance(provider_part, dict)
     provider_part["title"] = "Mutated provider value"
 
-    assert state.completed().persisted_ui_parts[1]["output"] == [
+    output_part = state.completed().persisted_ui_parts[1]
+    assert output_part.model_dump(mode="json", by_alias=True)["output"] == [
         {"id": "doc-1", "title": "Notes", "status": "fully_indexed"}
     ]
 
@@ -676,13 +791,8 @@ def test_statement_search_no_match_allows_null_output_and_artifact() -> None:
                 status="success",
                 output=[],
                 tool_name="retrieve_project_context",
-                artifact=StatementSearchSourcesArtifact(
-                    tool_call_id=None,
-                    document_id="doc-1",
-                    document_title="Doc One",
-                    statement_index=4,
-                    name="Lemma 4.4",
-                    targets=(),
+                artifact=StatementSearchSourcesArtifact.from_artifact(
+                    _statement_artifact()
                 ),
             ),
             "parsed RAG",
@@ -716,7 +826,9 @@ def test_statement_search_no_match_allows_null_output_and_artifact() -> None:
                 status="success",
                 output={"name": "Lemma 4.4"},
                 tool_name="statement_search",
-                artifact=RagSourcesArtifact(tool_call_id=None, sources=()),
+                artifact=RagSourcesArtifact.from_artifact(
+                    _rag_artifact(), tool_name="retrieve_project_context"
+                ),
             ),
             "parsed statement-search",
             id="statement-search-wrong-artifact-type",

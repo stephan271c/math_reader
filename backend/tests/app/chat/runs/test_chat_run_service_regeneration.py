@@ -9,9 +9,12 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.context.types import PdfChatContextBaseline
+from app.chat.context.types import (
+    ChatContextBaselineInvalidError,
+    PdfChatContextBaseline,
+)
 from app.chat.enums import ChatMessageRole
-from app.chat.models import ChatMessage
+from app.chat.models import ChatMessage, ChatThread
 from app.chat.exceptions import (
     ChatCheckpointUnavailableError,
     InvalidChatRegenerationError,
@@ -26,6 +29,10 @@ from app.chat.runs.commands import ChatSubmitCommand
 from app.chat.runs.agent_runtime import AgentRouteOverride, AgentRuntimeOverride
 from app.chat.runs.service import CanonicalRunBaseKind, ChatRunService, PreparedChatRun
 from app.projects.models import ProjectDocument
+from tests.app.chat_message_test_support import (
+    list_persisted_chat_messages,
+    stage_synthetic_chat_message,
+)
 from tests.app.chat_request_helpers import (
     chat_regenerate_command,
     chat_submit_command,
@@ -62,7 +69,9 @@ async def _admit_turn(
     assistant_id = None
     if answer:
         async with session_factory() as session:
-            assistant = await ChatRepository(session).create_message(
+            assistant = stage_synthetic_chat_message(
+                session,
+                message_id=uuid4(),
                 thread_id=thread_id,
                 role=ChatMessageRole.ai,
                 content=f"Answer to {payload.message}",
@@ -188,12 +197,70 @@ async def test_prepare_unanswered_regeneration_reuses_human_without_duplication(
     async with session_factory() as session:
         visible = [
             message
-            for message in await ChatRepository(session).list_messages(thread_id)
+            for message in await list_persisted_chat_messages(session, thread_id)
             if message.role in (ChatMessageRole.human, ChatMessageRole.ai)
         ]
     assert [(message.id, message.content) for message in visible] == [
         (admitted.prepared.human_message_id, "Try once")
     ]
+
+
+async def test_regeneration_uses_typed_baseline_getter_and_preserves_missing_outcome(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    checkpoint_history = _FakeCheckpointHistory()
+    admitted = await _admit_turn(
+        session_factory=session_factory,
+        thread_id=thread_id,
+        checkpoint_history=checkpoint_history,
+        payload=chat_submit_command(message="Try once"),
+        answer=False,
+    )
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        thread = await repository.get_thread_basic(thread_id)
+        assert thread is not None
+        assert isinstance(thread.metadata_json, dict)
+        metadata = dict(thread.metadata_json)
+        metadata.pop("context_baseline")
+        thread.metadata_json = metadata
+        await session.commit()
+
+    getter_calls: list[UUID] = []
+    original_getter = ChatRepository.get_thread_context_baseline
+
+    def track_typed_getter(
+        self: ChatRepository,
+        thread: ChatThread,
+    ) -> PdfChatContextBaseline | None:
+        getter_calls.append(thread.id)
+        return original_getter(self, thread)
+
+    monkeypatch.setattr(
+        ChatRepository,
+        "get_thread_context_baseline",
+        track_typed_getter,
+    )
+
+    async with session_factory() as session:
+        service = ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+        )
+        with pytest.raises(
+            ChatContextBaselineInvalidError,
+            match="baseline metadata is missing for regeneration",
+        ):
+            await service.prepare_regeneration_for_streaming_target(
+                thread_id=thread_id,
+                target_message_id=admitted.prepared.human_message_id,
+                payload=chat_regenerate_command(),
+            )
+
+    assert getter_calls == [thread_id]
 
 
 async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_changes(
@@ -324,7 +391,7 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
     ]
 
     assert admitted_metadata == {
-        "message_schema_version": 1,
+        "message_schema_version": 2,
         "selections": [frozen_selection, second_frozen_selection],
     }
     assert [
@@ -511,7 +578,9 @@ async def test_regeneration_rejects_missing_foreign_and_stale_targets(
             session,
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
         )
-        canonical_messages = await service.repository.list_messages(thread_id)
+        canonical_messages = await list_persisted_chat_messages(
+            service.repository.session, thread_id
+        )
         canonical_snapshot = [
             (
                 message.id,
@@ -548,7 +617,9 @@ async def test_regeneration_rejects_missing_foreign_and_stale_targets(
                 message.content,
                 deepcopy(message.metadata_json),
             )
-            for message in await service.repository.list_messages(thread_id)
+            for message in await list_persisted_chat_messages(
+                service.repository.session, thread_id
+            )
         ] == canonical_snapshot
 
         current = await service.prepare_regeneration_for_streaming_target(

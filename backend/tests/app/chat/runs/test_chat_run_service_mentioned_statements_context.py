@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.context.mentioned_statements_context import MentionedStatementsContext
-from app.chat.context.turn_context_snapshot import mentioned_statements_from_metadata
+from app.chat.context.turn_context_snapshot import TurnContextSnapshotV1
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.runs.service import ChatRunService
@@ -109,7 +109,7 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
         )
 
     assert [message.role for message in stored_messages] == [ChatMessageRole.human]
-    snapshot = mentioned_statements_from_metadata(turn_context)
+    snapshot = TurnContextSnapshotV1.from_metadata(turn_context).mentioned_statements
     assert isinstance(snapshot, MentionedStatementsContext)
     snapshot_metadata = {
         "document_id": snapshot.document_id,

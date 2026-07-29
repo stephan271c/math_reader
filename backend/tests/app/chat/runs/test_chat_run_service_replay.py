@@ -3,7 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.selection_types import chat_selection_to_storage_v1
 from app.chat.context.project_documents import (
     ProjectDocumentSnapshotLedgerInvalidError,
 )
@@ -26,6 +27,7 @@ from app.chat.runs.replacement import EditReplacementPlan
 from app.chat.runs.commands import ChatEditCommand
 from app.chat.runs.service import ChatRunService, PreparedChatRun
 from app.projects.snapshots import ProjectDocumentSnapshot
+from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
     chat_edit_command,
@@ -76,6 +78,7 @@ _SELECTION_REPLAY_SCENARIOS = (
 async def test_prepare_edit_replays_historical_project_document_event_facts(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     (
         thread_id,
@@ -112,6 +115,7 @@ async def test_prepare_edit_replays_historical_project_document_event_facts(
         assert isinstance(stored_turn_context, dict)
         human.turn_context_json = {
             **stored_turn_context,
+            "selections": [_REPLAY_SELECTION],
             "project_documents_added": [
                 {
                     "snapshot": historical_snapshot.to_metadata(),
@@ -120,6 +124,20 @@ async def test_prepare_edit_replays_historical_project_document_event_facts(
             ],
         }
         await session.commit()
+
+    loaded_snapshots = []
+    get_snapshot = ChatRepository.get_human_turn_context_snapshot
+
+    async def record_snapshot(self: ChatRepository, **kwargs: Any):
+        snapshot = await get_snapshot(self, **kwargs)
+        loaded_snapshots.append(snapshot)
+        return snapshot
+
+    monkeypatch.setattr(
+        ChatRepository,
+        "get_human_turn_context_snapshot",
+        record_snapshot,
+    )
 
     async with session_factory() as session:
         prepared = await _prepare_replay(
@@ -135,6 +153,14 @@ async def test_prepare_edit_replays_historical_project_document_event_facts(
     assert 'title="Historical title.pdf"' in context_message.content
     assert 'status="fully_indexed"' in context_message.content
     assert page_context["document_id"] in context_message.content
+    assert "selected text" in context_message.content
+    assert len(loaded_snapshots) == 1
+    assert [selection.text for selection in loaded_snapshots[0].selections] == [
+        "selected text"
+    ]
+    assert [
+        event.snapshot.title for event in loaded_snapshots[0].project_documents_added
+    ] == ["Historical title.pdf"]
 
 
 async def test_prepare_edit_rebuilds_context_from_durable_turn_snapshot(
@@ -265,6 +291,60 @@ async def test_prepare_edit_later_turn_does_not_rebuild_initial_prompt(
         prepared,
         second_assistant_id=second_assistant_id,
     )
+
+
+async def test_prepare_edit_later_turn_preserves_prior_human_reading_position(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    thread_id, second_human_id, second_assistant_id = await _seed_later_turn_messages(
+        app_factory,
+        second_human_content="old follow-up",
+    )
+    prior_reading = CurrentPdfContext(
+        name="Prior.pdf",
+        document_id=str(uuid4()),
+    )
+    target_reading = CurrentPdfContext(
+        name="Target.pdf",
+        document_id=str(uuid4()),
+    )
+    async with session_factory() as session:
+        messages = await list_persisted_chat_messages(
+            session,
+            thread_id,
+            include_turn_context=True,
+        )
+        human_messages = [
+            message for message in messages if message.role == ChatMessageRole.human
+        ]
+        assert len(human_messages) == 2
+        first_human, target_human = human_messages
+        assert target_human.id == second_human_id
+        assert isinstance(first_human.turn_context_json, dict)
+        assert isinstance(target_human.turn_context_json, dict)
+        first_human.turn_context_json = {
+            **first_human.turn_context_json,
+            "last_announced_reading_position": prior_reading.to_metadata(),
+        }
+        target_human.turn_context_json = {
+            **target_human.turn_context_json,
+            "last_announced_reading_position": target_reading.to_metadata(),
+        }
+        await session.commit()
+
+    async with session_factory() as session:
+        prepared = await _prepare_replay(
+            session=session,
+            thread_id=thread_id,
+            human_id=second_human_id,
+            assistant_id=second_assistant_id,
+        )
+
+    assert isinstance(prepared.replacement_plan, EditReplacementPlan)
+    replacement_snapshot = prepared.replacement_plan.human_message_update.turn_context
+    assert replacement_snapshot.last_announced_reading_position == prior_reading
+    assert replacement_snapshot.last_announced_reading_position != target_reading
 
 
 async def test_prepare_edit_persists_workspace_without_parallel_current_pdf_state(
@@ -659,7 +739,7 @@ def _assert_selection_contract(
 ) -> None:
     assert prepared.replacement_plan is not None
     assert [
-        selection.to_metadata()
+        chat_selection_to_storage_v1(selection)
         for selection in prepared.replacement_plan.human_message_update.resolved_selections.selections
     ] == scenario.expected_context_selections
     frozen = (
@@ -690,7 +770,7 @@ async def _assert_thread_messages(
     expected_messages: list[tuple[UUID, ChatMessageRole, str]],
 ) -> None:
     async with session_factory() as session:
-        messages = await ChatRepository(session).list_messages(thread_id)
+        messages = await list_persisted_chat_messages(session, thread_id)
     assert [(message.id, message.role, message.content) for message in messages] == (
         expected_messages
     )
@@ -704,7 +784,7 @@ async def _assert_original_messages(
     expected_human_content: str,
 ) -> None:
     async with session_factory() as session:
-        messages = await ChatRepository(session).list_messages(thread_id)
+        messages = await list_persisted_chat_messages(session, thread_id)
     assert messages[0].metadata_json == expected_human_metadata
     assert messages[0].content == expected_human_content
     assert messages[1].content == "old answer"

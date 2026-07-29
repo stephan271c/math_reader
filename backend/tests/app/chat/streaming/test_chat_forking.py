@@ -21,7 +21,12 @@ from app.chat.streaming.protocol import StartChunk
 from app.documents.models import DocumentChatAnchor
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from tests.app.chat_agent_helpers import _pdf_chat_model_call_context
-from tests.app.chat_streaming_helpers import _start_test_retained_run
+from tests.app.chat_message_test_support import list_persisted_chat_messages
+from tests.app.chat_streaming_helpers import (
+    _ReasoningStreamingChatModel,
+    _install_test_pdf_chat_agent,
+    _start_test_retained_run,
+)
 from tests.app.factories import AppTestFactory
 
 
@@ -244,6 +249,45 @@ async def test_fork_creates_named_thread_with_history_through_target(
     ]
 
 
+async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
+    client,
+    app,
+) -> None:
+    _install_test_pdf_chat_agent(app, model=_ReasoningStreamingChatModel())
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Reasoning fork"})
+    ).json()
+    source = await _create_thread(client, project["id"], title="Reasoning source")
+    await _run(client, app, source["id"], "Trace this")
+    source_messages = await _messages(client, source["id"])
+    source_assistant = source_messages[-1]
+    expected_ui_parts = [
+        {"type": "reasoning", "text": "Plan exactly.", "state": "done"},
+        {"type": "text", "text": "Answer with trace", "state": "done"},
+    ]
+    assert source_assistant["metadata_json"] == {"ui_parts": expected_ui_parts}
+
+    forked = await _fork(client, source["id"], source_assistant["id"])
+    fork_messages = await _messages(client, forked["id"])
+    copied_assistant = fork_messages[-1]
+    assert copied_assistant["id"] != source_assistant["id"]
+    assert copied_assistant["metadata_json"] == {"ui_parts": expected_ui_parts}
+
+    regenerated_response = await client.post(
+        f"/api/v1/chat/threads/{forked['id']}/stream",
+        json={
+            "id": forked["id"],
+            "trigger": "regenerate-message",
+            "messageId": copied_assistant["id"],
+        },
+    )
+    assert regenerated_response.status_code == 200, regenerated_response.text
+    regenerated = await _messages(client, forked["id"])
+    assert regenerated[-1]["id"] != copied_assistant["id"]
+    assert regenerated[-1]["metadata_json"] == {"ui_parts": expected_ui_parts}
+    assert await _messages(client, source["id"]) == source_messages
+
+
 async def test_fork_rejects_active_source_then_succeeds_after_settlement(
     client,
     app,
@@ -338,7 +382,7 @@ async def test_fork_copies_only_relational_anchor_prefix(
         await session.commit()
 
         source_row_snapshot = _message_graph_snapshot(
-            await repository.list_messages(source_thread_id)
+            await list_persisted_chat_messages(session, source_thread_id)
         )
         source_anchor_snapshot = _anchor_graph_snapshot([prefix_anchor, later_anchor])
         source_first_assistant = await repository.get_message(
@@ -361,7 +405,7 @@ async def test_fork_copies_only_relational_anchor_prefix(
     fork_assistant_id = UUID(fork_visible[1]["id"])
 
     async with session_factory() as session:
-        fork_rows = await ChatRepository(session).list_messages(fork_thread_id)
+        fork_rows = await list_persisted_chat_messages(session, fork_thread_id)
         fork_rows_by_content = {message.content: message for message in fork_rows}
         assert set(fork_rows_by_content) == {
             "First question",
@@ -392,8 +436,8 @@ async def test_fork_copies_only_relational_anchor_prefix(
         assert copied_anchor.source_offsets_json == {"start": 0, "end": 6}
         assert copied_anchor.sentence_indices_json == [0]
 
-        source_rows_after = await ChatRepository(session).list_messages(
-            source_thread_id
+        source_rows_after = await list_persisted_chat_messages(
+            session, source_thread_id
         )
         assert _message_graph_snapshot(source_rows_after) == source_row_snapshot
         assert (
@@ -433,7 +477,7 @@ async def test_fork_a5_regenerates_and_continues_without_mutating_a10(
         {message["id"] for message in source_messages}
     )
     async with session_factory() as session:
-        fork_rows = await ChatRepository(session).list_messages(UUID(forked["id"]))
+        fork_rows = await list_persisted_chat_messages(session, UUID(forked["id"]))
         for assistant_row in fork_rows[1::2]:
             assert assistant_row.metadata_json is not None
             assert assistant_row.metadata_json["canonical_checkpoint"][
@@ -743,6 +787,63 @@ async def test_fork_rolls_back_thread_when_checkpoint_history_is_missing(
 
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "chat_checkpoint_unavailable"
+    threads = (
+        await client.get(f"/api/v1/projects/{project['id']}/chat/threads")
+    ).json()
+    assert [thread["id"] for thread in threads] == [source["id"]]
+
+
+async def test_undecodable_earlier_assistant_rolls_back_fork_before_checkpoint_copy(
+    client,
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project = (
+        await client.post(
+            "/api/v1/projects",
+            json={"name": "Invalid earlier checkpoint"},
+        )
+    ).json()
+    source = await _create_thread(client, project["id"], title="Source")
+    await _run(client, app, source["id"], "First question")
+    await _run(client, app, source["id"], "Second question")
+    source_messages = await _messages(client, source["id"])
+    first_assistant_id = UUID(source_messages[1]["id"])
+    target_assistant_id = source_messages[3]["id"]
+
+    async with session_factory() as session:
+        first_assistant = await session.get(ChatMessage, first_assistant_id)
+        assert first_assistant is not None
+        assert first_assistant.metadata_json is not None
+        metadata = dict(first_assistant.metadata_json)
+        canonical_ref = dict(metadata["canonical_checkpoint"])
+        canonical_ref["producer_assistant_run_id"] = "not-a-uuid"
+        metadata["canonical_checkpoint"] = canonical_ref
+        first_assistant.metadata_json = metadata
+        await session.commit()
+
+    checkpoint_copy_calls = 0
+
+    async def reject_checkpoint_copy(*_args, **_kwargs) -> None:
+        nonlocal checkpoint_copy_calls
+        checkpoint_copy_calls += 1
+        raise AssertionError("Malformed SQL metadata must fail before checkpoint copy.")
+
+    monkeypatch.setattr(
+        app.state.pdf_chat_checkpoint_history,
+        "fork_thread_at_assistant_turn",
+        reject_checkpoint_copy,
+    )
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{source['id']}/messages/{target_assistant_id}/fork",
+        json={"workspaceState": _workspace_state()},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "chat_checkpoint_unavailable"
+    assert checkpoint_copy_calls == 0
     threads = (
         await client.get(f"/api/v1/projects/{project['id']}/chat/threads")
     ).json()

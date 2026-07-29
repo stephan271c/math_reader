@@ -12,14 +12,12 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from langchain_core.outputs import ChatResult
 from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointTuple
 
-from app.chat.agent.chat_model import EchoChatModel
 from app.chat.agent.checkpoint_history import (
     CanonicalCheckpointError,
     CanonicalCheckpointRef,
     PdfChatCheckpointHistory,
 )
 from app.chat.agent.checkpointer import create_memory_checkpointer
-from app.chat.agent.pdf_chat import create_pdf_chat_agent
 from app.chat.agent.runtime_config import (
     CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
     CHAT_THREAD_ID_METADATA_KEY,
@@ -31,8 +29,10 @@ from app.chat.context.types import PdfChatModelCallContext
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from tests.app.chat_agent_helpers import (
+    EchoChatModel,
     ScriptedToolChatModel,
     _pdf_chat_model_call_context,
+    create_test_pdf_chat_agent,
 )
 
 
@@ -126,7 +126,7 @@ async def _run_turn(
         if assistant_run_id is not None
         else EchoChatModel()
     )
-    agent = create_pdf_chat_agent(model=model, checkpointer=checkpointer)
+    agent = create_test_pdf_chat_agent(model=model, checkpointer=checkpointer)
     await agent.ainvoke(
         {
             "messages": [
@@ -170,7 +170,7 @@ async def _run_tool_turn(
             AIMessage(content="Canonical tool-backed answer."),
         ]
     )
-    agent = create_pdf_chat_agent(
+    agent = create_test_pdf_chat_agent(
         model=model,
         checkpointer=checkpointer,
         middleware=[_CheckpointToolMiddleware()],
@@ -250,11 +250,12 @@ def _assistant_row(
         content="answer",
         turn_id=turn_id,
         metadata_json={
+            "message_schema_version": 2,
             "canonical_checkpoint": {
                 "checkpoint_id": checkpoint_id,
                 "turn_id": str(turn_id),
                 "producer_assistant_run_id": str(producer_id or assistant_id),
-            }
+            },
         },
     )
 
@@ -598,7 +599,7 @@ async def test_canonical_head_rejects_absent_reference_metadata() -> None:
         assistant_id=uuid4(),
         checkpoint_id="unused",
     )
-    assistant.metadata_json = {}
+    assistant.metadata_json = {"message_schema_version": 2}
 
     with pytest.raises(CanonicalCheckpointError, match="reference is missing"):
         await PdfChatCheckpointHistory(
@@ -617,9 +618,12 @@ async def test_canonical_head_rejects_malformed_reference_metadata() -> None:
         assistant_id=uuid4(),
         checkpoint_id="unused",
     )
-    assistant.metadata_json = {"canonical_checkpoint": "not-a-reference"}
+    assistant.metadata_json = {
+        "message_schema_version": 2,
+        "canonical_checkpoint": "not-a-reference",
+    }
 
-    with pytest.raises(CanonicalCheckpointError, match="reference is missing"):
+    with pytest.raises(CanonicalCheckpointError, match="metadata is undecodable"):
         await PdfChatCheckpointHistory(
             checkpointer=create_memory_checkpointer()
         ).resolve_canonical_head(

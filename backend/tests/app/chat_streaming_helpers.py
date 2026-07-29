@@ -17,7 +17,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import create_memory_checkpointer
-from app.chat.agent.pdf_chat import create_pdf_chat_agent
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.routes import stream_chat_response
 from app.chat.runs.retained import RetainedChatRunAdmission
@@ -27,7 +26,10 @@ from app.chat.streaming.protocol import StreamChunk
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 from app.db.session import get_session_factory
 from app.observability.models import ObservabilityEvent
-from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
+from tests.app.chat_agent_helpers import (
+    _prepared_pdf_chat_context,
+    create_test_pdf_chat_agent,
+)
 
 
 _EMPTY_SUCCESS_CHUNK_TYPES = ("start", "message-metadata", "finish", "[DONE]")
@@ -96,7 +98,7 @@ def _message_stream_part(text: str) -> dict:
 
 def _install_test_pdf_chat_agent(app, *, model: BaseChatModel):
     checkpointer = create_memory_checkpointer()
-    agent = create_pdf_chat_agent(
+    agent = create_test_pdf_chat_agent(
         model=model,
         checkpointer=checkpointer,
     )
@@ -369,6 +371,33 @@ class _CountingStreamingChatModel(_StreamingChatModel):
         if run_manager is not None:
             await run_manager.on_llm_new_token(answer, chunk=generation_chunk)
         yield generation_chunk
+
+
+class _ReasoningStreamingChatModel(_StreamingChatModel):
+    def __init__(self) -> None:
+        super().__init__([])
+
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        del messages, stop, kwargs
+        chunks = [
+            AIMessageChunk(
+                content=[
+                    {"type": "reasoning", "reasoning": "Plan exactly."},
+                    {"type": "text", "text": "Answer with trace"},
+                ]
+            )
+        ]
+        for chunk in chunks:
+            generation_chunk = ChatGenerationChunk(message=chunk)
+            if run_manager is not None:
+                await run_manager.on_llm_new_token("", chunk=generation_chunk)
+            yield generation_chunk
 
 
 class _GatedStreamingChatModel(_StreamingChatModel):

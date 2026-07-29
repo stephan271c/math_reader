@@ -8,11 +8,16 @@ from pydantic import ValidationError
 from app.chat import schemas as chat_schemas
 from app.chat.context import selection_types
 from app.chat.context.selection_types import (
-    ChatSelectionSnapshot,
-    ChatSelectionSnapshotDecodeError,
-    hydrate_chat_selection_snapshots,
+    ChatSelectionDecodeError,
+    chat_selection_from_storage_v1,
+    chat_selection_to_storage_v1,
+    chat_selections_from_storage_v1,
 )
 from app.documents.schemas import SelectionMarkdownLocation
+from app.selection.contracts import (
+    SelectionOffsetRange,
+    SelectionStatementLabelInput,
+)
 from app.selection.debug_metrics import sanitize_selection_debug_metrics
 from app.statement_index.types import MARKDOWN_LOCATION_KEYS
 from tests.app.chat_selection_helpers import admitted_chat_selection
@@ -31,10 +36,12 @@ def test_selection_markdown_location_contract_matches_statement_location_keys() 
     expected = set(MARKDOWN_LOCATION_KEYS)
 
     assert set(SelectionMarkdownLocation.model_fields) == expected
-    assert (
-        set(selection_types.ChatSelectionMarkdownLocationSnapshot.model_fields)
-        == expected
-    )
+    assert set(selection_types.ChatSelectionMarkdownLocation.model_fields) == expected
+
+
+def test_chat_selection_uses_neutral_selection_value_contracts() -> None:
+    assert selection_types.SelectionOffsetRange is SelectionOffsetRange
+    assert selection_types.SelectionStatementLabelInput is SelectionStatementLabelInput
 
 
 def test_active_selection_request_builds_frozen_snapshot_without_debug_metrics() -> (
@@ -56,7 +63,7 @@ def test_active_selection_request_builds_frozen_snapshot_without_debug_metrics()
     assert isinstance(snapshot.document_id, UUID)
     assert snapshot.text == "  selected text\n"
     assert not hasattr(snapshot, "debug_metrics")
-    assert snapshot.to_metadata()["document_id"] == str(document_id)
+    assert chat_selection_to_storage_v1(snapshot)["document_id"] == str(document_id)
     with pytest.raises(ValidationError, match="frozen"):
         snapshot.text = "mutated"  # type: ignore[misc]
     with pytest.raises(ValidationError, match="frozen"):
@@ -114,11 +121,13 @@ def test_chat_selection_snapshot_metadata_round_trip_preserves_complete_shape() 
     )
     snapshot = admitted_chat_selection(request, document_title="Document title")
 
-    metadata = snapshot.to_metadata()
-    hydrated = ChatSelectionSnapshot.from_metadata(metadata)
+    metadata = chat_selection_to_storage_v1(snapshot)
+    hydrated = chat_selection_from_storage_v1(metadata)
 
-    assert hydrated == snapshot
-    assert hydrated.to_metadata() == metadata
+    assert chat_selection_to_storage_v1(hydrated) == metadata
+    assert type(hydrated.pages[0]) is selection_types.ChatSelectionPage
+    assert hydrated.statements is not None
+    assert type(hydrated.statements[0]) is selection_types.ChatSelectionStatement
     assert metadata["text"] == " exact selected text "
     assert metadata["source_offsets"] == {"start": 10, "end": 30}
     assert metadata["sentence_indices"] == [0, 2]
@@ -129,6 +138,62 @@ def test_chat_selection_snapshot_metadata_round_trip_preserves_complete_shape() 
         "end_offset": None,
     }
     assert "debug_metrics" not in metadata
+
+
+def test_v1_hydration_does_not_readmit_valid_application_written_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    selection = admitted_chat_selection(
+        {
+            "document_id": str(uuid4()),
+            "text": "application-written selection",
+            "pages": _valid_pages(),
+            "source_offsets": {"start": 10, "end": 20},
+            "sentence_indices": [1],
+            "statements": [
+                {
+                    "statement_index": 1,
+                    "name": "Theorem 1",
+                    "labels": [
+                        {"kind": "author_label", "type": "theorem", "label": "1"}
+                    ],
+                    "coverage": 0.75,
+                    "markdown_location": {
+                        "start_line": 1,
+                        "end_line": 2,
+                        "start_offset": 10,
+                        "end_offset": 20,
+                    },
+                }
+            ],
+            "selection_expansion": {
+                "original_offsets": {"start": 10, "end": 20},
+                "expanded_offsets": {"start": 10, "end": 30},
+                "threshold": 0.5,
+                "expanded_statement_indices": [1],
+            },
+        }
+    )
+    stored = chat_selection_to_storage_v1(selection)
+
+    def fail_validation(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("stored selections must not re-enter model validation")
+
+    for model in (
+        selection_types.ChatSelection,
+        selection_types.ChatSelectionPage,
+        selection_types.ChatSelectionRect,
+        selection_types.ChatSelectionStatement,
+        selection_types.ChatSelectionMarkdownLocation,
+        selection_types.ChatSelectionExpansion,
+        selection_types.SelectionOffsetRange,
+        selection_types.SelectionStatementLabelInput,
+    ):
+        monkeypatch.setattr(model, "model_validate", classmethod(fail_validation))
+
+    hydrated = chat_selection_from_storage_v1(stored)
+
+    assert chat_selection_to_storage_v1(hydrated) == stored
 
 
 def test_chat_selection_snapshot_preserves_null_only_source_offsets() -> None:
@@ -142,10 +207,95 @@ def test_chat_selection_snapshot_preserves_null_only_source_offsets() -> None:
         }
     )
 
-    metadata = snapshot.to_metadata()
+    metadata = chat_selection_to_storage_v1(snapshot)
 
     assert metadata["source_offsets"] == {"start": None, "end": None}
-    assert ChatSelectionSnapshot.from_metadata(metadata) == snapshot
+    assert (
+        chat_selection_to_storage_v1(chat_selection_from_storage_v1(metadata))
+        == metadata
+    )
+
+
+def test_selection_v1_codec_preserves_omitted_and_explicit_empty_fields() -> None:
+    omitted = admitted_chat_selection(
+        {
+            "document_id": str(uuid4()),
+            "text": "omitted",
+            "pages": _valid_pages(),
+        }
+    )
+    explicit_top_level_empty = admitted_chat_selection(
+        {
+            "document_id": str(uuid4()),
+            "text": "explicit top-level empty",
+            "pages": _valid_pages(),
+            "sentence_indices": [],
+            "statements": [],
+        }
+    )
+    explicit_nested_empty = admitted_chat_selection(
+        {
+            "document_id": str(uuid4()),
+            "text": "explicit nested empty",
+            "pages": _valid_pages(),
+            "statements": [
+                {
+                    "statement_index": 1,
+                    "name": "Theorem 1",
+                    "labels": [],
+                    "references": [],
+                    "used_by": [],
+                    "reference_names": [],
+                    "used_by_names": [],
+                    "matched_parts": [],
+                    "markdown_location": {
+                        "start_line": None,
+                        "end_line": None,
+                        "start_offset": None,
+                        "end_offset": None,
+                    },
+                }
+            ],
+            "selection_expansion": {
+                "original_offsets": {"start": 1, "end": 2},
+                "expanded_offsets": {"start": 1, "end": 3},
+                "threshold": 0.5,
+                "expanded_statement_indices": [],
+                "expanded_statement_names": [],
+            },
+        }
+    )
+
+    omitted_storage = chat_selection_to_storage_v1(omitted)
+    top_level_storage = chat_selection_to_storage_v1(explicit_top_level_empty)
+    nested_storage = chat_selection_to_storage_v1(explicit_nested_empty)
+
+    assert "sentence_indices" not in omitted_storage
+    assert "statements" not in omitted_storage
+    assert top_level_storage["sentence_indices"] == []
+    assert top_level_storage["statements"] == []
+    statement_storage = nested_storage["statements"][0]
+    for field in (
+        "labels",
+        "references",
+        "used_by",
+        "reference_names",
+        "used_by_names",
+        "matched_parts",
+    ):
+        assert statement_storage[field] == []
+    assert statement_storage["markdown_location"] == {
+        "start_line": None,
+        "end_line": None,
+        "start_offset": None,
+        "end_offset": None,
+    }
+    assert nested_storage["selection_expansion"]["expanded_statement_names"] == []
+    for storage in (omitted_storage, top_level_storage, nested_storage):
+        assert (
+            chat_selection_to_storage_v1(chat_selection_from_storage_v1(storage))
+            == storage
+        )
 
 
 @pytest.mark.parametrize(
@@ -187,8 +337,8 @@ def test_snapshot_hydration_rejects_undocumented_explicit_nulls(
         **explicit_null,
     }
 
-    with pytest.raises(ChatSelectionSnapshotDecodeError, match="undecodable"):
-        ChatSelectionSnapshot.from_metadata(metadata)
+    with pytest.raises(ChatSelectionDecodeError, match="undecodable"):
+        chat_selection_from_storage_v1(metadata)
 
 
 def test_snapshot_is_detached_from_request_and_serialized_metadata() -> None:
@@ -223,18 +373,18 @@ def test_snapshot_is_detached_from_request_and_serialized_metadata() -> None:
     assert snapshot.statements is not None
     assert request.selection_expansion is not None
     assert snapshot.selection_expansion is not None
-    assert snapshot.statements[0] is not request.statements[0]
-    assert snapshot.statements[0].labels is not None
-    assert request.statements[0].labels is not None
-    assert snapshot.statements[0].labels[0] is not request.statements[0].labels[0]
-    assert snapshot.selection_expansion is not request.selection_expansion
+    assert snapshot.statements[0] is request.statements[0]
+    assert snapshot.statements[0].labels[0] is request.statements[0].labels[0]
+    assert snapshot.selection_expansion is request.selection_expansion
 
     assert request.source_offsets is not None
-    request.source_offsets.start = 11
+    assert snapshot.source_offsets is request.source_offsets
+    with pytest.raises(ValidationError, match="frozen"):
+        request.source_offsets.start = 11  # type: ignore[misc]
     request.statements.clear()
-    request.pages[0].rects.clear()
+    request.pages.clear()
 
-    metadata = snapshot.to_metadata()
+    metadata = chat_selection_to_storage_v1(snapshot)
     metadata["source_offsets"]["start"] = 12
     metadata["statements"][0]["labels"][0]["label"] = "mutated"
     metadata["statements"][0]["reference_names"].append("mutated")
@@ -263,12 +413,12 @@ def test_old_statement_without_markdown_locations_hydrates_by_default() -> None:
         ],
     }
 
-    snapshot = ChatSelectionSnapshot.from_metadata(metadata)
+    snapshot = chat_selection_from_storage_v1(metadata)
 
     assert snapshot.statements is not None
-    assert snapshot.statements[0].markdown_location is None
-    assert snapshot.statements[0].proof_markdown_location is None
-    assert snapshot.to_metadata() == metadata
+    assert "markdown_location" not in snapshot.statements[0].model_fields_set
+    assert "proof_markdown_location" not in snapshot.statements[0].model_fields_set
+    assert chat_selection_to_storage_v1(snapshot) == metadata
 
 
 @pytest.mark.parametrize(
@@ -315,12 +465,17 @@ def test_snapshot_hydrates_empty_and_partial_legacy_markdown_locations(
         ],
     }
 
-    snapshot = ChatSelectionSnapshot.from_metadata(metadata)
+    snapshot = chat_selection_from_storage_v1(metadata)
 
     assert snapshot.statements is not None
     location = getattr(snapshot.statements[0], location_key)
     assert location is not None
-    assert location.to_metadata() == expected_location
+    assert {
+        "start_line": location.start_line,
+        "end_line": location.end_line,
+        "start_offset": location.start_offset,
+        "end_offset": location.end_offset,
+    } == expected_location
 
 
 @pytest.mark.parametrize("field", MARKDOWN_LOCATION_KEYS)
@@ -353,8 +508,8 @@ def test_snapshot_hydration_rejects_coerced_markdown_location_integers(
         ],
     }
 
-    with pytest.raises(ChatSelectionSnapshotDecodeError, match="undecodable"):
-        ChatSelectionSnapshot.from_metadata(metadata)
+    with pytest.raises(ChatSelectionDecodeError, match="undecodable"):
+        chat_selection_from_storage_v1(metadata)
 
 
 @pytest.mark.parametrize("invalid_coverage", [True, "0.5"])
@@ -374,8 +529,8 @@ def test_snapshot_hydration_rejects_coerced_statement_coverage(
         ],
     }
 
-    with pytest.raises(ChatSelectionSnapshotDecodeError, match="undecodable"):
-        ChatSelectionSnapshot.from_metadata(metadata)
+    with pytest.raises(ChatSelectionDecodeError, match="undecodable"):
+        chat_selection_from_storage_v1(metadata)
 
 
 @pytest.mark.parametrize(
@@ -389,11 +544,11 @@ def test_snapshot_hydration_rejects_coerced_statement_coverage(
 def test_snapshot_hydration_fails_loudly_for_impossible_stored_shape(
     stored: dict[str, object],
 ) -> None:
-    with pytest.raises(ChatSelectionSnapshotDecodeError, match="undecodable"):
-        ChatSelectionSnapshot.from_metadata(stored)
+    with pytest.raises(ChatSelectionDecodeError, match="undecodable"):
+        chat_selection_from_storage_v1(stored)
 
-    with pytest.raises(ChatSelectionSnapshotDecodeError, match="member 0"):
-        hydrate_chat_selection_snapshots([stored], require_non_empty=True)
+    with pytest.raises(ChatSelectionDecodeError, match="member 0"):
+        chat_selections_from_storage_v1([stored], require_non_empty=True)
 
 
 def test_manual_selection_parser_family_is_deleted() -> None:

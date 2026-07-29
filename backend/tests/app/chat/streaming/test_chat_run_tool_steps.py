@@ -97,6 +97,7 @@ class _ToolAgent:
                             name="read_file",
                             tool_call_id="call-read",
                             status=self.status,
+                            artifact={"toolCallId": None, "sources": []},
                         )
                     ]
                 }
@@ -162,7 +163,7 @@ async def test_retained_run_persists_completed_tool_state(
         "Use the PDF tool",
         "Done.",
     ]
-    assert messages[-1]["metadata_json"]["ui_parts"] == [
+    expected_ui_parts = [
         {"type": "step-start"},
         {
             "type": "tool-read_file",
@@ -172,3 +173,13 @@ async def test_retained_run_persists_completed_tool_state(
             **expected_completion,
         },
     ]
+    if status == "success":
+        expected_ui_parts.append(
+            {
+                "type": "data-rag-sources",
+                "id": "call-read",
+                "data": {"toolCallId": "call-read", "sources": []},
+            }
+        )
+    expected_ui_parts.append({"type": "text", "text": "Done.", "state": "done"})
+    assert messages[-1]["metadata_json"]["ui_parts"] == expected_ui_parts

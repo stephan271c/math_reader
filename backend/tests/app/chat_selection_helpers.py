@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from app.chat.context.selection_types import ChatSelectionSnapshot
+from app.chat.context.selection_types import ChatSelection
 from app.chat.schemas import ActiveSelectionRequest
 
 
@@ -12,7 +12,7 @@ def admitted_chat_selection(
     value: ActiveSelectionRequest | Mapping[str, object],
     *,
     document_title: str = "Document",
-) -> ChatSelectionSnapshot:
+) -> ChatSelection:
     if isinstance(value, ActiveSelectionRequest):
         request = value
     else:
@@ -22,7 +22,7 @@ def admitted_chat_selection(
             raise TypeError("Admitted test selection title must be a string.")
         document_title = historical_title
         request = ActiveSelectionRequest.model_validate(request_payload)
-    return ChatSelectionSnapshot.from_admitted_selection_request(
+    return ChatSelection.from_admitted_request(
         request,
         document_title=document_title,
     )
