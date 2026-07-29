@@ -753,11 +753,12 @@ async def test_statement_index_omits_unused_source_resolved_hash(
     )
 
     async with session_factory() as session:
-        source_hash = await session.scalar(
+        result = await session.execute(
             select(DocumentStatement.source_resolved_statements_sha256).where(
                 DocumentStatement.document_id == document_id
             )
         )
+        source_hash = result.scalar_one()
 
     assert source_hash is None
 

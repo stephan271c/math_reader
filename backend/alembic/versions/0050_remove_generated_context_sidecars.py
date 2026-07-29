@@ -50,7 +50,9 @@ def upgrade() -> None:
         try:
             TurnContextSnapshotV1.from_metadata(human["turn_context_json"])
         except (TypeError, ValueError, TurnContextSnapshotDecodeError) as exc:
-            invalid.append(f"human={human['id']} snapshot={type(exc).__name__}")
+            invalid.append(
+                f"human={human['id']} snapshot={type(exc).__name__}"
+            )
     if invalid:
         sample = "; ".join(invalid[:25])
         raise RuntimeError(

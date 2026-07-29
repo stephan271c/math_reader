@@ -34,6 +34,13 @@ _EVENT_ORDER = {
     "mentioned_statements": 3,
     "active_selections": 4,
 }
+_CANONICAL_EVENT_BY_STORED_EVENT = {
+    **{event: event for event in _EVENT_ORDER},
+    # The ordered-collections refactor renamed this persisted event without a
+    # data migration. Preserve the already-rendered bytes and source selection
+    # on the human message while treating the legacy sidecar as canonical.
+    "active_selection": "active_selections",
+}
 StrictInt = Annotated[int, Field(strict=True)]
 NonNegativeInt = Annotated[int, Field(strict=True, ge=0)]
 StrictString = Annotated[str, Field(strict=True)]
@@ -340,10 +347,12 @@ def upgrade() -> None:
     ]
     anomalies: list[str] = []
     sidecars_by_human: dict[object, list[dict[str, Any]]] = defaultdict(list)
+    canonical_events_by_message: dict[object, str] = {}
     for row in generated:
         message_id = row["id"]
         owner_id = row["context_human_message_id"]
         owner = humans.get(owner_id)
+        canonical_event = _CANONICAL_EVENT_BY_STORED_EVENT.get(row["context_event"])
         if row["role"] != "context" or row["is_generated_context"] is not True:
             anomalies.append(f"message={message_id} field=generated_role")
         elif owner is None:
@@ -352,14 +361,15 @@ def upgrade() -> None:
             anomalies.append(f"message={message_id} owner={owner_id} field=thread_id")
         elif owner["turn_id"] is None or owner["turn_id"] != row["turn_id"]:
             anomalies.append(f"message={message_id} owner={owner_id} field=turn_id")
-        elif row["context_event"] not in _EVENT_ORDER:
+        elif canonical_event is None:
             anomalies.append(f"message={message_id} field=context_event")
         else:
+            canonical_events_by_message[message_id] = canonical_event
             sidecars_by_human[owner_id].append(row)
 
     decoded_by_human: dict[object, dict[str, object]] = {}
     for human_id, sidecars in sidecars_by_human.items():
-        counts = Counter(row["context_event"] for row in sidecars)
+        counts = Counter(canonical_events_by_message[row["id"]] for row in sidecars)
         for event, count in counts.items():
             if count > 1:
                 anomalies.append(
@@ -367,7 +377,7 @@ def upgrade() -> None:
                 )
         decoded: dict[str, object] = {}
         for row in sidecars:
-            event = row["context_event"]
+            event = canonical_events_by_message[row["id"]]
             if event == "active_selections":
                 continue
             try:
@@ -403,7 +413,7 @@ def upgrade() -> None:
             sidecars = sorted(
                 sidecars_by_human.get(human_id, []),
                 key=lambda row: (
-                    _EVENT_ORDER[row["context_event"]],
+                    _EVENT_ORDER[canonical_events_by_message[row["id"]]],
                     str(row["id"]),
                 ),
             )
