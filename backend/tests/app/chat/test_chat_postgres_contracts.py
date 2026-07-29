@@ -21,6 +21,7 @@ from app.chat.streaming.persistence import persist_assistant_message
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
 from app.projects.models import Project
+from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.chat_selection_helpers import admitted_chat_selection
 from tests.app.chat_request_helpers import (
     chat_submit_command,
@@ -188,7 +189,11 @@ async def test_postgres_regeneration_replacement_is_atomic_on_constraint_failure
         raise AssertionError("the NOT NULL constraint should fail first")
 
     monkeypatch.setattr(chat_persistence, "get_session_factory", lambda: factory)
-    monkeypatch.setattr(ChatRepository, "create_message", fail_with_real_constraint)
+    monkeypatch.setattr(
+        ChatRepository,
+        "create_assistant_message",
+        fail_with_real_constraint,
+    )
     replacement_id = uuid4()
     with pytest.raises(IntegrityError):
         await persist_assistant_message(
@@ -210,7 +215,8 @@ async def test_postgres_regeneration_replacement_is_atomic_on_constraint_failure
         )
 
     async with factory() as session:
-        messages = await ChatRepository(session).list_messages(
+        messages = await list_persisted_chat_messages(
+            session,
             thread_id,
             include_turn_context=True,
         )

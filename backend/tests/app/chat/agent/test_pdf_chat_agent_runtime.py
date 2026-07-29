@@ -28,9 +28,10 @@ from app.chat.agent.chat_model import (
     ProviderRetryChatLiteLLM,
 )
 from app.chat.agent.pdf_chat import (
+    ContextPdfChatModelResolver,
     SelectPdfChatModelMiddleware,
     _model_call_correlation,
-    create_pdf_chat_agent,
+    create_pdf_chat_agent as create_production_pdf_chat_agent,
 )
 from app.chat.agent.runtime_config import (
     CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
@@ -43,6 +44,8 @@ from app.chat.agent.runtime_config import (
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.types import PdfChatModelCallContext
 from app.chat.agent.zai_chat_model import ZaiChatModel
+from app.core.config import get_settings
+from app.db.session import get_session_factory
 from app.projects.models import ProjectDocument
 from app.rag.models import DocumentChunk
 from app.rag.retrieval import RetrievalService
@@ -52,8 +55,11 @@ from tests.app.chat_agent_helpers import (
     ScriptedToolChatModel,
     _pdf_chat_model_call_context,
     _seed_ready_document,
+    compile_test_pdf_chat_agent,
+    create_test_pdf_chat_agent as create_pdf_chat_agent,
 )
 from tests.app.chat_selection_helpers import admitted_chat_selection
+from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 
 
 async def _retrieve_seeded_agent_chunks(
@@ -172,7 +178,12 @@ async def test_run_model_is_representation_safe_through_langgraph_request(
         "app.chat.agent.pdf_chat.create_chat_model",
         lambda **_kwargs: model,
     )
-    agent = create_pdf_chat_agent(checkpointer=create_memory_checkpointer())
+    agent = create_production_pdf_chat_agent(
+        checkpointer=create_memory_checkpointer(),
+        session_factory=get_session_factory(),
+        settings=get_settings(),
+        embedding_runtime=StubEmbeddingRuntime(),
+    )
     admitted_context = _pdf_chat_model_call_context(project_id=str(uuid4()))
     install_run_model = getattr(agent, "_context_with_run_model")
 
@@ -183,7 +194,7 @@ async def test_run_model_is_representation_safe_through_langgraph_request(
         messages=[],
         runtime=runtime,
     )
-    middleware = SelectPdfChatModelMiddleware(explicit_model=None)
+    middleware = SelectPdfChatModelMiddleware()
     handled_request: ModelRequest | None = None
 
     async def handle(selected_request: ModelRequest) -> ModelResponse:
@@ -493,7 +504,7 @@ async def test_agent_uses_retrieval_tool_for_one_turn(
     agent = create_pdf_chat_agent(
         model=fake_model,
         checkpointer=create_memory_checkpointer(),
-        session_factory_provider=lambda: session_factory,
+        session_factory=session_factory,
     )
     config = {
         "configurable": {
@@ -659,7 +670,7 @@ async def test_agent_list_project_documents_uses_runtime_project_scope(
     agent = create_pdf_chat_agent(
         model=fake_model,
         checkpointer=create_memory_checkpointer(),
-        session_factory_provider=lambda: session_factory,
+        session_factory=session_factory,
     )
 
     result = await agent.ainvoke(
@@ -740,7 +751,7 @@ async def test_agent_statement_search_defaults_to_runtime_project_current_pdf(
     agent = create_pdf_chat_agent(
         model=fake_model,
         checkpointer=create_memory_checkpointer(),
-        session_factory_provider=lambda: session_factory,
+        session_factory=session_factory,
     )
 
     result = await agent.ainvoke(
@@ -876,7 +887,7 @@ async def test_agent_statement_search_rejects_document_from_other_project(
     agent = create_pdf_chat_agent(
         model=fake_model,
         checkpointer=create_memory_checkpointer(),
-        session_factory_provider=lambda: session_factory,
+        session_factory=session_factory,
     )
 
     with pytest.raises(ValueError) as exc_info:
@@ -958,7 +969,7 @@ async def test_agent_retrieval_scope_current_pdf_uses_runtime_context(
     agent = create_pdf_chat_agent(
         model=fake_model,
         checkpointer=create_memory_checkpointer(),
-        session_factory_provider=lambda: session_factory,
+        session_factory=session_factory,
     )
 
     result = await agent.ainvoke(
@@ -1014,7 +1025,7 @@ async def test_agent_can_read_file_before_answering(
     agent = create_pdf_chat_agent(
         model=fake_model,
         checkpointer=create_memory_checkpointer(),
-        session_factory_provider=lambda: session_factory,
+        session_factory=session_factory,
     )
 
     result = await agent.ainvoke(
@@ -1061,7 +1072,7 @@ async def test_agent_read_file_defaults_to_current_pdf_document(
     agent = create_pdf_chat_agent(
         model=fake_model,
         checkpointer=create_memory_checkpointer(),
-        session_factory_provider=lambda: session_factory,
+        session_factory=session_factory,
     )
 
     result = await agent.ainvoke(
@@ -1129,7 +1140,7 @@ async def test_agent_can_make_multiple_tool_calls_before_answering(
     agent = create_pdf_chat_agent(
         model=fake_model,
         checkpointer=create_memory_checkpointer(),
-        session_factory_provider=lambda: session_factory,
+        session_factory=session_factory,
     )
     context = _pdf_chat_model_call_context(project_id=project["id"])
 
@@ -1230,7 +1241,7 @@ async def test_agent_uses_selection_prompt_context_and_persists_messages(
     agent = create_pdf_chat_agent(
         model=fake_model,
         checkpointer=create_memory_checkpointer(),
-        session_factory_provider=lambda: session_factory,
+        session_factory=session_factory,
     )
     config = {
         "configurable": {
@@ -1292,7 +1303,12 @@ async def test_pdf_chat_agent_can_switch_models_per_turn_with_context(
     monkeypatch.setattr(
         "app.chat.agent.pdf_chat.create_chat_model", create_model_from_context
     )
-    agent = create_pdf_chat_agent(checkpointer=create_memory_checkpointer())
+    agent = create_production_pdf_chat_agent(
+        checkpointer=create_memory_checkpointer(),
+        session_factory=get_session_factory(),
+        settings=get_settings(),
+        embedding_runtime=StubEmbeddingRuntime(),
+    )
     config = {"configurable": {"thread_id": "thread-model-switch"}}
 
     first = await agent.ainvoke(
@@ -1367,7 +1383,8 @@ async def test_pdf_chat_agent_constructs_one_model_for_multiple_rounds(
     monkeypatch.setattr(
         "app.chat.agent.pdf_chat.create_chat_model", create_model_from_context
     )
-    agent = create_pdf_chat_agent(
+    agent = compile_test_pdf_chat_agent(
+        model_resolver=ContextPdfChatModelResolver(get_settings()),
         checkpointer=create_memory_checkpointer(),
         middleware=[CustomToolMiddleware()],
     )
@@ -1435,7 +1452,8 @@ async def test_pdf_chat_agent_constructs_isolated_models_for_concurrent_runs(
     monkeypatch.setattr(
         "app.chat.agent.pdf_chat.create_chat_model", create_model_from_context
     )
-    agent = create_pdf_chat_agent(
+    agent = compile_test_pdf_chat_agent(
+        model_resolver=ContextPdfChatModelResolver(get_settings()),
         checkpointer=create_memory_checkpointer(),
         middleware=[CaptureModelRequestMiddleware()],
     )

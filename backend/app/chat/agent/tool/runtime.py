@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -26,7 +25,7 @@ class PdfChatToolRuntime:
         cls,
         runtime: ToolRuntime[PdfChatModelCallContext],
         *,
-        session_factory_provider: Callable[[], async_sessionmaker[AsyncSession]],
+        session_factory: async_sessionmaker[AsyncSession],
     ) -> PdfChatToolRuntime:
         """Validate chat context and preserve tool_call_id for artifacts."""
 
@@ -36,6 +35,6 @@ class PdfChatToolRuntime:
         return cls(
             context=context,
             project_id=UUID(context["project_id"]),
-            session_factory=session_factory_provider(),
+            session_factory=session_factory,
             tool_call_id=runtime.tool_call_id,
         )

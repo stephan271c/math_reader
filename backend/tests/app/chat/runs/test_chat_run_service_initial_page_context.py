@@ -22,6 +22,7 @@ from app.projects.snapshots import ProjectDocumentSnapshot
 from doc_processing.selection.alignment import (
     ALIGNMENT_VERSION,
 )
+from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
     chat_submit_command,
@@ -66,7 +67,7 @@ async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(
     }
 
     async with session_factory() as session:
-        messages = await ChatRepository(session).list_messages(thread_id)
+        messages = await list_persisted_chat_messages(session, thread_id)
     assert [message.role for message in messages] == [ChatMessageRole.human]
 
 

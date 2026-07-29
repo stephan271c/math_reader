@@ -27,7 +27,7 @@ def test_pdf_chat_tool_runtime_requires_context(session_factory) -> None:
     with pytest.raises(ValueError, match="require runtime context"):
         PdfChatToolRuntime.from_langchain(
             _langchain_tool_runtime(None),
-            session_factory_provider=lambda: session_factory,
+            session_factory=session_factory,
         )
 
 
@@ -37,7 +37,7 @@ def test_pdf_chat_tool_runtime_rejects_malformed_project_id(session_factory) -> 
             _langchain_tool_runtime(
                 _pdf_chat_model_call_context(project_id="not-a-project-uuid")
             ),
-            session_factory_provider=lambda: session_factory,
+            session_factory=session_factory,
         )
 
 
@@ -47,7 +47,7 @@ def test_pdf_chat_tool_runtime_exposes_parsed_project_id(session_factory) -> Non
 
     runtime = PdfChatToolRuntime.from_langchain(
         _langchain_tool_runtime(context),
-        session_factory_provider=lambda: session_factory,
+        session_factory=session_factory,
     )
 
     assert runtime.context is context
