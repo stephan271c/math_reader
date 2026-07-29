@@ -6,7 +6,9 @@ from app.chat.agent.tool.read_file import (
     MAX_READ_FILE_LINE_CHARS,
     MAX_READ_FILE_TOTAL_CHARS,
     read_file_impl,
+    read_file_with_sources_impl,
 )
+from app.rag.models import DocumentChunk
 
 
 async def test_read_file_reads_default_window(
@@ -60,6 +62,72 @@ async def test_read_file_allows_project_document(
 
     assert result["document_id"] == str(second_document_id)
     assert result["text"] == "00001 | Second document markdown."
+
+
+async def test_read_file_exposes_overlapping_chunks_as_citation_sources(
+    app_factory,
+    session_factory,
+) -> None:
+    markdown = "\n".join(f"Line {index}" for index in range(1, 13))
+    project_id, document_id = await app_factory.create_project_with_ocr_document(
+        title="paper.pdf", ocr_markdown=markdown
+    )
+    async with session_factory() as session:
+        session.add_all(
+            [
+                DocumentChunk(
+                    document_id=document_id,
+                    chunk_id="chunk_001",
+                    text="Lines one through four",
+                    search_text="lines one through four",
+                    markdown_start_line=1,
+                    markdown_end_line=4,
+                    page_indices_json=[0],
+                    line_regions_json=[],
+                    pdf_regions_json=[],
+                ),
+                DocumentChunk(
+                    document_id=document_id,
+                    chunk_id="chunk_002",
+                    text="Lines five through eight",
+                    search_text="lines five through eight",
+                    markdown_start_line=5,
+                    markdown_end_line=8,
+                    page_indices_json=[1],
+                    line_regions_json=[],
+                    pdf_regions_json=[],
+                ),
+                DocumentChunk(
+                    document_id=document_id,
+                    chunk_id="chunk_003",
+                    text="Lines nine through twelve",
+                    search_text="lines nine through twelve",
+                    markdown_start_line=9,
+                    markdown_end_line=12,
+                    page_indices_json=[2],
+                    line_regions_json=[],
+                    pdf_regions_json=[],
+                ),
+            ]
+        )
+        await session.commit()
+
+    result, artifact = await read_file_with_sources_impl(
+        session_factory=session_factory,
+        project_id=project_id,
+        document_id=str(document_id),
+        offset=4,
+        limit=5,
+        tool_call_id="call-read",
+    )
+
+    assert result["start_line"] == 4
+    assert result["end_line"] == 8
+    assert artifact["toolCallId"] == "call-read"
+    assert [source["sourceRef"] for source in artifact["sources"]] == [
+        "chunk_001",
+        "chunk_002",
+    ]
 
 
 async def test_read_file_honors_source_line_limit_and_splits_long_lines(

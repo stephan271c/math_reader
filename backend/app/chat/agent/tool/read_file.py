@@ -10,15 +10,22 @@ from __future__ import annotations
 from typing import Literal
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.chat.agent.tool.artifacts import (
+    retrieval_citation_refs,
+    retrieval_source_artifact,
+)
 from app.chat.agent.tool.document_access import require_project_document
-from app.chat.agent.tool.types import ReadFileResult
+from app.chat.agent.tool.types import ReadFileResult, RetrievalSourceArtifact
 from app.chat.context.read_file_limits import (
     DEFAULT_READ_FILE_LIMIT,
     MAX_READ_FILE_LIMIT,
 )
 from app.documents.repositories.documents import DocumentsRepository
+from app.rag.models import DocumentChunk
+from app.rag.retrieval_results import retrieval_result_from_persisted_chunk
 
 MAX_READ_FILE_LINE_CHARS = 5000
 MAX_READ_FILE_TOTAL_CHARS = 50_000
@@ -116,6 +123,55 @@ async def read_file_impl(
         "truncated_by": truncated_by,
         "text": "\n".join(rendered_lines),
     }
+
+
+async def read_file_with_sources_impl(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    project_id: UUID,
+    document_id: str,
+    offset: int = 1,
+    limit: int = DEFAULT_READ_FILE_LIMIT,
+    tool_call_id: str | None = None,
+) -> tuple[ReadFileResult, RetrievalSourceArtifact]:
+    """Read OCR markdown and expose overlapping indexed chunks as citations."""
+
+    result = await read_file_impl(
+        session_factory=session_factory,
+        project_id=project_id,
+        document_id=document_id,
+        offset=offset,
+        limit=limit,
+    )
+    resolved_document_id = UUID(result["document_id"])
+    async with session_factory() as session:
+        chunks = list(
+            (
+                await session.scalars(
+                    select(DocumentChunk)
+                    .where(
+                        DocumentChunk.document_id == resolved_document_id,
+                        DocumentChunk.markdown_start_line <= result["end_line"],
+                        DocumentChunk.markdown_end_line >= result["start_line"],
+                    )
+                    .order_by(
+                        DocumentChunk.markdown_start_line,
+                        DocumentChunk.chunk_id,
+                    )
+                )
+            ).all()
+        )
+
+    retrieval_results = [
+        retrieval_result_from_persisted_chunk(chunk, score=0.0) for chunk in chunks
+    ]
+    citation_refs = retrieval_citation_refs(retrieval_results)
+    return result, retrieval_source_artifact(
+        retrieval_results,
+        document_titles={resolved_document_id: result["title"]},
+        citation_refs=citation_refs,
+        tool_call_id=tool_call_id,
+    )
 
 
 def _format_file_read_lines(line_number: int, line: str) -> list[str]:

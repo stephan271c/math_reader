@@ -131,6 +131,32 @@ test("assistant citation projection consumes typed source parts without decoding
   });
 });
 
+test("assistant citation projection renders a read-file source marker inside a block quote", () => {
+  const message = messageWithRagSources(
+    [
+      '### What is an "anima"?',
+      "",
+      "> An anima is just a **homotopy type**, but viewed as an object",
+      "> in its natural ambient $\\infty$-category rather than its 1-categorical shadow.",
+      "> [source:chunk_002]",
+    ].join("\n"),
+    multiChunkTargets,
+  );
+
+  const projection = buildAssistantCitationProjection(message);
+
+  assert.equal(
+    projection.annotations[1]?.markdown,
+    [
+      '### What is an "anima"?',
+      "",
+      "> An anima is just a **homotopy type**, but viewed as an object",
+      "> in its natural ambient $\\infty$-category rather than its 1-categorical shadow.",
+      "> [Alpha Notes (chunk 2)](citation:doc-1%3Achunk%3Achunk_002)",
+    ].join("\n"),
+  );
+});
+
 test("assistant citation projection prefers loaded statement targets over message duplicates", () => {
   const message: AssistantChatMessage = {
     id: "assistant-1",
