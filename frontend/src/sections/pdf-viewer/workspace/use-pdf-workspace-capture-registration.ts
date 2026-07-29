@@ -11,7 +11,10 @@ import {
   sameVisibleWorkspaceScope,
   type VisibleWorkspaceScope,
 } from "@/lib/workspace/visible-scope";
-import { useWorkspaceCaptureRef } from "@/sections/chat/run/chat-surface-context";
+import {
+  useRegisterWorkspaceCapture,
+  type WorkspaceCaptureReadiness,
+} from "@/sections/chat/run/chat-surface-context";
 import type { PdfViewerRuntimeSnapshot } from "@/sections/pdf-viewer/adapter/pdf-viewer-runtime-store";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 
@@ -20,6 +23,7 @@ interface UsePdfWorkspaceCaptureRegistrationOptions {
   hydratedScope: VisibleWorkspaceScope | null;
   projectDocuments: DocumentRead[];
   projectDocumentsReadyForWorkspaceSync: boolean;
+  readiness?: WorkspaceCaptureReadiness;
   scope: VisibleWorkspaceScope;
   viewerIdentity: ViewerDocumentIdentityResolver;
 }
@@ -29,20 +33,24 @@ export function usePdfWorkspaceCaptureRegistration({
   hydratedScope,
   projectDocuments,
   projectDocumentsReadyForWorkspaceSync,
+  readiness = "ready",
   scope,
   viewerIdentity,
 }: UsePdfWorkspaceCaptureRegistrationOptions) {
-  const captureWorkspaceRef = useWorkspaceCaptureRef();
+  const registerWorkspaceCapture = useRegisterWorkspaceCapture();
 
   useLayoutEffect(() => {
     if (
       !scope.projectId ||
       !projectDocumentsReadyForWorkspaceSync ||
+      readiness !== "ready" ||
       hydratedScope === null ||
       !sameVisibleWorkspaceScope(hydratedScope, scope)
     ) {
-      captureWorkspaceRef.current = null;
-      return;
+      return registerWorkspaceCapture({
+        captureWorkspace: null,
+        readiness: readiness === "failed" ? "failed" : "pending",
+      });
     }
 
     const captureWorkspace = () => {
@@ -57,19 +65,17 @@ export function usePdfWorkspaceCaptureRegistration({
         }),
       });
     };
-    captureWorkspaceRef.current = captureWorkspace;
-
-    return () => {
-      if (captureWorkspaceRef.current === captureWorkspace) {
-        captureWorkspaceRef.current = null;
-      }
-    };
+    return registerWorkspaceCapture({
+      captureWorkspace,
+      readiness: "ready",
+    });
   }, [
-    captureWorkspaceRef,
     getViewerSnapshot,
     hydratedScope,
     projectDocuments,
     projectDocumentsReadyForWorkspaceSync,
+    readiness,
+    registerWorkspaceCapture,
     scope,
     viewerIdentity,
   ]);

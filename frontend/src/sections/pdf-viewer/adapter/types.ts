@@ -115,6 +115,11 @@ export interface PdfAdapterActions {
     document: DocumentRead,
     options?: OpenDocumentOptions,
   ) => Promise<void>;
+  openBackendDocumentForHydration: (
+    document: DocumentRead,
+    options?: OpenDocumentOptions,
+    signal?: AbortSignal,
+  ) => Promise<void>;
   openDocument: (
     document: DocumentRead,
     options?: OpenDocumentOptions,

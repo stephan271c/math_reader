@@ -39,7 +39,7 @@ export function PdfWorkspaceHydrationFailureSurface({
             className="mt-4 text-xl font-semibold text-slate-900"
             id={titleId}
           >
-            Failed to load PDF workspace
+            {failure.title ?? "Failed to load PDF workspace"}
           </h2>
           <p
             className="mt-2 text-sm leading-6 text-slate-600"
@@ -51,7 +51,7 @@ export function PdfWorkspaceHydrationFailureSurface({
         <Button
           autoFocus
           className="mt-5"
-          onClick={failure.retry}
+          onClick={() => void failure.retry()}
           type="button"
           variant="brand"
         >

@@ -24,6 +24,7 @@ export interface PdfViewerDocumentContextValue {
   openDocumentForHydration: (
     document: DocumentRead,
     options?: OpenDocumentOptions,
+    signal?: AbortSignal,
   ) => Promise<void>;
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => Promise<void>;

@@ -1,8 +1,15 @@
 "use client";
 
-import { createContext, use, useMemo, type ReactNode } from "react";
+import {
+  createContext,
+  use,
+  useCallback,
+  useMemo,
+  type ReactNode,
+} from "react";
 
 import { useActiveProject } from "@/hooks/use-active-project";
+import { useLatestRef } from "@/hooks/use-latest-ref";
 import {
   isSelectedThreadQueryAuthoritative,
   useChatThread,
@@ -30,6 +37,13 @@ export type WorkspaceScopeThreadWorkspace =
       workspaceState: null;
     };
 
+export type WorkspaceProjectDocumentsFailure = Readonly<{
+  apiUrl: string;
+  error: unknown;
+  projectId: string;
+  retry: () => boolean;
+}>;
+
 export interface WorkspaceScope {
   activeProjectId: string;
   apiUrl: string;
@@ -37,6 +51,7 @@ export interface WorkspaceScope {
   hasDocumentIdsQuery: boolean;
   loading: boolean;
   projectDocuments: DocumentRead[];
+  projectDocumentsFailure: WorkspaceProjectDocumentsFailure | null;
   projectDocumentsReadyForWorkspaceSync: boolean;
   projects: ProjectRead[];
   projectsLoaded: boolean;
@@ -79,12 +94,50 @@ function WorkspaceScopeStateProvider({ children }: { children: ReactNode }) {
     staleTime: 0,
   });
   const projectDocumentsQuery = useProjectDocuments(apiUrl, activeProjectId);
+  const { refetch: refetchProjectDocuments } = projectDocumentsQuery;
+  const projectDocumentsScopeRef = useLatestRef({
+    apiUrl,
+    projectId: activeProjectId,
+  });
   const projectDocuments = useMemo(
     () => projectDocumentsQuery.data ?? [],
     [projectDocumentsQuery.data],
   );
   const projectDocumentsReadyForWorkspaceSync =
     !activeProjectId || projectDocumentsQuery.isSuccess;
+  const retryProjectDocuments = useCallback(
+    (expectedApiUrl: string, expectedProjectId: string) => {
+      const currentScope = projectDocumentsScopeRef.current;
+      if (
+        currentScope.apiUrl !== expectedApiUrl ||
+        currentScope.projectId !== expectedProjectId
+      ) {
+        return false;
+      }
+      void refetchProjectDocuments();
+      return true;
+    },
+    [projectDocumentsScopeRef, refetchProjectDocuments],
+  );
+  const projectDocumentsFailure =
+    useMemo<WorkspaceProjectDocumentsFailure | null>(
+      () =>
+        activeProjectId && projectDocumentsQuery.isError
+          ? {
+              apiUrl,
+              error: projectDocumentsQuery.error,
+              projectId: activeProjectId,
+              retry: () => retryProjectDocuments(apiUrl, activeProjectId),
+            }
+          : null,
+      [
+        activeProjectId,
+        apiUrl,
+        projectDocumentsQuery.error,
+        projectDocumentsQuery.isError,
+        retryProjectDocuments,
+      ],
+    );
   const selectedThreadAuthoritative =
     !threadId || isSelectedThreadQueryAuthoritative(selectedThreadQuery);
   const selectedThreadQuerySucceeded =
@@ -120,6 +173,7 @@ function WorkspaceScopeStateProvider({ children }: { children: ReactNode }) {
       hasDocumentIdsQuery,
       loading,
       projectDocuments,
+      projectDocumentsFailure,
       projectDocumentsReadyForWorkspaceSync,
       projects,
       projectsLoaded,
@@ -137,6 +191,7 @@ function WorkspaceScopeStateProvider({ children }: { children: ReactNode }) {
       hasDocumentIdsQuery,
       loading,
       projectDocuments,
+      projectDocumentsFailure,
       projectDocumentsReadyForWorkspaceSync,
       projects,
       projectsLoaded,

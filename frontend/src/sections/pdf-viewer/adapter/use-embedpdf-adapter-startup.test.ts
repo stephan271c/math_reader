@@ -7,12 +7,85 @@ import { act } from "@testing-library/react";
 import { documentFixture, waitFor } from "@/sections/pdf-viewer/test-utils";
 import {
   createDocumentManager,
+  createHydrationDeadlineScheduler,
   createStatefulDocumentManager,
   fileBackedBy,
   installPdfFetch,
   renderLiveAdapterHarness,
   runAfterViewerReady,
 } from "./use-embedpdf-adapter-test-utils";
+
+test("a hydration viewer-startup deadline fails cleanly and Retry starts a fresh viewer", async (t) => {
+  installPdfFetch(t);
+  const deadline = createHydrationDeadlineScheduler();
+  const docManager = createStatefulDocumentManager();
+  const harness = renderLiveAdapterHarness({
+    docManager,
+    hydrationDeadline: { scheduler: deadline.scheduler, timeoutMs: 1 },
+  });
+
+  let timedOutOpen!: Promise<void>;
+  act(() => {
+    timedOutOpen = harness.adapter.actions.openBackendDocumentForHydration(
+      documentFixture("backend-doc"),
+    );
+  });
+  const timedOut = assert.rejects(timedOutOpen, {
+    message:
+      "The PDF viewer took too long to prepare this workspace. Retry to start a clean attempt.",
+  });
+  await waitFor(() => assert.equal(deadline.activeCount(), 1));
+  const timedOutMountKey = harness.adapter.viewerMount.mountKey;
+  await act(async () => {
+    deadline.expire();
+    await timedOut;
+  });
+  assert.equal(deadline.activeCount(), 0);
+  assert.equal(harness.adapter.viewerMount.enabled, false);
+
+  let retryOpen!: Promise<void>;
+  act(() => {
+    retryOpen = harness.adapter.actions.openBackendDocumentForHydration(
+      documentFixture("backend-doc"),
+    );
+  });
+  await waitFor(() => assert.equal(harness.adapter.viewerMount.enabled, true));
+  assert.notEqual(harness.adapter.viewerMount.mountKey, timedOutMountKey);
+  await act(async () => {
+    harness.markViewerReady(docManager);
+    await retryOpen;
+  });
+
+  assert.equal(deadline.activeCount(), 0);
+  assert.equal(docManager.isDocumentOpen("backend-doc"), true);
+});
+
+test("unmount cancels pending hydration readiness and its deadline", async (t) => {
+  installPdfFetch(t);
+  const deadline = createHydrationDeadlineScheduler();
+  const harness = renderLiveAdapterHarness({
+    docManager: createStatefulDocumentManager(),
+    hydrationDeadline: { scheduler: deadline.scheduler, timeoutMs: 1 },
+  });
+
+  let pendingOpen!: Promise<void>;
+  act(() => {
+    pendingOpen = harness.adapter.actions.openBackendDocumentForHydration(
+      documentFixture("backend-doc"),
+    );
+  });
+  const cancelled = assert.rejects(
+    pendingOpen,
+    /PDF workspace hydration attempt was replaced\./,
+  );
+  await waitFor(() => assert.equal(deadline.activeCount(), 1));
+
+  await act(async () => {
+    harness.unmount();
+    await cancelled;
+  });
+  assert.equal(deadline.activeCount(), 0);
+});
 
 test("the first backend open starts the dormant viewer and the viewer stays started", async (t) => {
   installPdfFetch(t);

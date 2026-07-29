@@ -1,6 +1,11 @@
 import { expect, test } from "./fixtures/test";
 
-import { API_ORIGIN, corsHeaders, errorResponse } from "./fixtures/api-core";
+import {
+  API_ORIGIN,
+  corsHeaders,
+  errorResponse,
+  installIdleChatObservationMock,
+} from "./fixtures/api-core";
 
 import {
   EARLY_ASSISTANT_MESSAGE,
@@ -34,7 +39,114 @@ import {
   expectOpenDocumentSet,
   gotoAlphaProjectWithOpenDocuments,
   projectDocumentCard,
+  projectRoute,
 } from "./workspace-workflows-test-support";
+
+test("new chat waits for reader readiness without clearing the draft", async ({
+  page,
+}) => {
+  await installIdleChatObservationMock(page);
+  const log = await setupWorkspacePersistenceMocks(page);
+  let releaseDocuments!: () => void;
+  const documentsGate = new Promise<void>((resolve) => {
+    releaseDocuments = resolve;
+  });
+  await page.route(
+    `${API_ORIGIN}/api/v1/projects/${PROJECT_ALPHA_ID}/documents`,
+    async (route) => {
+      await documentsGate;
+      await route.fallback();
+    },
+    { times: 1 },
+  );
+
+  await page.goto(`/?projectId=${PROJECT_ALPHA_ID}`);
+  const composer = page.getByPlaceholder("Ask about the open PDFs...");
+  const message = "Wait for the exact reader workspace";
+  await composer.fill(message);
+
+  await expect(page.getByText("Preparing reader...")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+  await composer.press("Enter");
+  await expect(composer).toHaveValue(`\n${message}`);
+  expect(log.threadCreateBodies).toEqual([]);
+  expect(log.startBodies).toEqual([]);
+
+  releaseDocuments();
+  await expect(page.getByText("Preparing reader...")).toHaveCount(0, {
+    timeout: 20000,
+  });
+  await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
+  await page.getByRole("button", { name: "Send" }).click();
+
+  await expect.poll(() => log.threadCreateBodies.length).toBe(1);
+  await expect.poll(() => log.startBodies.length).toBe(1);
+  expect(log.threadCreateBodies[0]?.body.workspaceState).toEqual(
+    log.startBodies[0]?.workspaceState,
+  );
+  expect(log.unhandledRequests).toEqual([]);
+});
+
+test.describe("reader hydration timeout recovery", () => {
+  test.use({
+    expectedBrowserErrors: {
+      entries: ["Failed to hydrate PDF workspace"],
+    },
+  });
+
+  test("preserves the draft and enables Send after Retry without a reload", async ({
+    page,
+  }) => {
+    await installIdleChatObservationMock(page);
+    const log = await setupWorkspacePersistenceMocks(page);
+    let releaseTimedOutRequest!: () => void;
+    const timedOutRequest = new Promise<void>((resolve) => {
+      releaseTimedOutRequest = resolve;
+    });
+    await page.route(
+      `${API_ORIGIN}/api/v1/documents/${DOC_ALPHA_FIRST_ID}/pdf`,
+      async (route) => {
+        await timedOutRequest;
+        try {
+          await route.fallback();
+        } catch {
+          // The client deadline intentionally aborted this obsolete request.
+        }
+      },
+      { times: 1 },
+    );
+
+    await page.goto(
+      `${projectRoute(PROJECT_ALPHA_ID, [DOC_ALPHA_FIRST_ID])}&pdfHydrationTimeoutMs=2000`,
+    );
+    const composer = page.getByPlaceholder("Ask about the open PDFs...");
+    const message = "Retry this exact reader workspace";
+    await composer.fill(message);
+
+    const alert = page.getByRole("alert", {
+      name: "Failed to load PDF workspace",
+    });
+    await expect(alert).toBeVisible({ timeout: 10000 });
+    await expect(composer).toHaveValue(message);
+    await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+
+    releaseTimedOutRequest();
+    await page.getByRole("button", { name: "Retry" }).click();
+    await expect(alert).toHaveCount(0, { timeout: 20000 });
+    await expect(page.getByRole("button", { name: "Send" })).toBeEnabled({
+      timeout: 20000,
+    });
+    await expect(composer).toHaveValue(message);
+
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect.poll(() => log.threadCreateBodies.length).toBe(1);
+    await expect.poll(() => log.startBodies.length).toBe(1);
+    expect(log.threadCreateBodies[0]?.body.workspaceState).toEqual(
+      log.startBodies[0]?.workspaceState,
+    );
+    expect(log.unhandledRequests).toEqual([]);
+  });
+});
 
 test("existing-thread workspace changes persist only at the next human turn", async ({
   page,

@@ -12,6 +12,18 @@ import {
 } from "./pdf-viewer-adapter-events";
 import { useEmbedPdfAdapter } from "./use-embedpdf-adapter";
 
+function e2eHydrationTimeoutMs(): number | undefined {
+  if (process.env.NEXT_PUBLIC_E2E !== "1" || !globalThis.location) {
+    return undefined;
+  }
+  const configured = Number(
+    new URLSearchParams(globalThis.location.search).get(
+      "pdfHydrationTimeoutMs",
+    ),
+  );
+  return Number.isFinite(configured) && configured > 0 ? configured : undefined;
+}
+
 export function PdfViewerAdapterRuntime({ children }: { children: ReactNode }) {
   const { activeProjectId: projectId, apiUrl } = useWorkspaceScope();
   const eventBridgeRuntime = usePdfAdapterEventBridgeRuntime();
@@ -19,6 +31,7 @@ export function PdfViewerAdapterRuntime({ children }: { children: ReactNode }) {
     apiUrl,
     handleAnnotationEvent: eventBridgeRuntime.handleAnnotationEvent,
     handleSelectionEvent: eventBridgeRuntime.handleSelectionEvent,
+    hydrationDeadline: { timeoutMs: e2eHydrationTimeoutMs() },
     projectId,
   });
   const eventBridge = useMemo<PdfAdapterEventBridge>(

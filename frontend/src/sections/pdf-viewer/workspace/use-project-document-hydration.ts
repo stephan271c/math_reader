@@ -101,6 +101,7 @@ interface UseProjectDocumentHydrationOptions {
   openDocument: (
     document: DocumentRead,
     options?: OpenDocumentOptions,
+    signal?: AbortSignal,
   ) => Promise<void>;
   reportFailure: (failure: PdfWorkspaceHydrationFailure) => void;
   viewerIdentity: {

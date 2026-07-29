@@ -142,7 +142,7 @@ export function useEmbedPdfViewerStartup({
   const viewerMount = useMemo<EmbedPdfViewerMountControls>(
     () => ({
       enabled: viewerRequestToken !== null,
-      mountKey: scopeKey,
+      mountKey: JSON.stringify([scopeKey, viewerRequestToken]),
       onViewerReady: (registry) =>
         handleViewerReady(registry, viewerRequestToken),
       viewerRef,

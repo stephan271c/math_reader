@@ -20,6 +20,27 @@ export function pdfOpenFailedError(
   return new PdfAdapterUserVisibleError("Failed to open PDF", message);
 }
 
+export type PdfHydrationTimeoutOperation =
+  "viewer-startup" | "pdf-request" | "viewer-open" | "page-restore";
+
+export class PdfHydrationTimeoutError extends PdfAdapterUserVisibleError {
+  readonly category = "timeout";
+
+  constructor(readonly operation: PdfHydrationTimeoutOperation) {
+    super(
+      "Reader setup timed out",
+      "The PDF viewer took too long to prepare this workspace. Retry to start a clean attempt.",
+    );
+    this.name = "PdfHydrationTimeoutError";
+  }
+}
+
+export function pdfHydrationTimedOutError(
+  operation: PdfHydrationTimeoutOperation,
+): PdfHydrationTimeoutError {
+  return new PdfHydrationTimeoutError(operation);
+}
+
 export function isPdfAdapterUserVisibleError(
   error: unknown,
 ): error is PdfAdapterUserVisibleError {

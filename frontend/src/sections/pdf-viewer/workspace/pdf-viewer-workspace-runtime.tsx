@@ -2,7 +2,10 @@
 
 import { useMemo, type ReactNode } from "react";
 
-import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
+import {
+  sameVisibleWorkspaceScope,
+  type VisibleWorkspaceScope,
+} from "@/lib/workspace/visible-scope";
 import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
@@ -22,6 +25,7 @@ export function PdfViewerWorkspaceRuntime({
     documentIds: selectedDocumentIds,
     hasDocumentIdsQuery,
     projectDocuments,
+    projectDocumentsFailure,
     projectDocumentsReadyForWorkspaceSync,
     selectedThreadWorkspace,
     threadId,
@@ -50,17 +54,39 @@ export function PdfViewerWorkspaceRuntime({
     viewerIdentity,
     viewerState: documentFacade.viewerState,
   });
+  const workspaceReadiness =
+    projectDocumentsFailure || hydrationFailure
+      ? "failed"
+      : hydratedScope &&
+          sameVisibleWorkspaceScope(hydratedScope, visibleScope) &&
+          projectDocumentsReadyForWorkspaceSync
+        ? "ready"
+        : "pending";
   usePdfWorkspaceCaptureRegistration({
     getViewerSnapshot: documentFacade.getViewerSnapshot,
     hydratedScope,
     projectDocuments,
     projectDocumentsReadyForWorkspaceSync,
+    readiness: workspaceReadiness,
     scope: visibleScope,
     viewerIdentity,
   });
 
+  const readerFailure = projectDocumentsFailure
+    ? {
+        error: projectDocumentsFailure.error,
+        retry: projectDocumentsFailure.retry,
+        targetKey: JSON.stringify([
+          projectDocumentsFailure.apiUrl,
+          projectDocumentsFailure.projectId,
+          "project-documents",
+        ]),
+        title: "Failed to load project documents",
+      }
+    : hydrationFailure;
+
   return (
-    <PdfWorkspaceHydrationFailureContext.Provider value={hydrationFailure}>
+    <PdfWorkspaceHydrationFailureContext.Provider value={readerFailure}>
       {children}
     </PdfWorkspaceHydrationFailureContext.Provider>
   );

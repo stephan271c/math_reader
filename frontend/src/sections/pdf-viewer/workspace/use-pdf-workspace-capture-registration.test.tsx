@@ -15,7 +15,9 @@ import type { PdfViewerRuntimeSnapshot } from "@/sections/pdf-viewer/adapter/pdf
 import {
   ChatSurfaceProvider,
   useCreateChatSurfaceContext,
+  useWorkspaceCaptureReadiness,
   useWorkspaceCaptureRef,
+  type WorkspaceCaptureReadiness,
 } from "@/sections/chat/run/chat-surface-context";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { usePdfWorkspaceCaptureRegistration } from "./use-pdf-workspace-capture-registration";
@@ -142,11 +144,25 @@ function CaptureRefProbe({
   return null;
 }
 
+function CaptureReadinessProbe({
+  onReadiness,
+}: {
+  onReadiness: (readiness: WorkspaceCaptureReadiness) => void;
+}) {
+  const readiness = useWorkspaceCaptureReadiness();
+  useLayoutEffect(() => {
+    onReadiness(readiness);
+  }, [onReadiness, readiness]);
+  return null;
+}
+
 function CaptureHarness({
   onCaptureRef,
+  onReadiness,
   registrations,
 }: {
   onCaptureRef: (captureRef: CaptureWorkspaceRef) => void;
+  onReadiness: (readiness: WorkspaceCaptureReadiness) => void;
   registrations: Registration[];
 }) {
   const chatSurface = useCreateChatSurfaceContext();
@@ -159,18 +175,23 @@ function CaptureHarness({
         />
       ))}
       <CaptureRefProbe onCaptureRef={onCaptureRef} />
+      <CaptureReadinessProbe onReadiness={onReadiness} />
     </ChatSurfaceProvider>
   );
 }
 
 function renderRegistrations(initialRegistrations: Registration[]) {
   let captureWorkspaceRef: CaptureWorkspaceRef | null = null;
+  let readiness: WorkspaceCaptureReadiness = "pending";
   const onCaptureRef = (captureRef: CaptureWorkspaceRef) => {
     captureWorkspaceRef = captureRef;
   };
   const view = render(
     <CaptureHarness
       onCaptureRef={onCaptureRef}
+      onReadiness={(nextReadiness) => {
+        readiness = nextReadiness;
+      }}
       registrations={initialRegistrations}
     />,
   );
@@ -182,11 +203,14 @@ function renderRegistrations(initialRegistrations: Registration[]) {
     view.rerender(
       <CaptureHarness
         onCaptureRef={onCaptureRef}
+        onReadiness={(nextReadiness) => {
+          readiness = nextReadiness;
+        }}
         registrations={registrations}
       />,
     );
   };
-  return { getCaptureRef, rerender, view };
+  return { getCaptureRef, getReadiness: () => readiness, rerender, view };
 }
 
 test("capture waits for a semantically equal hydrated scope", () => {
@@ -199,11 +223,12 @@ test("capture waits for a semantically equal hydrated scope", () => {
     runtime,
     scope: visibleScope,
   });
-  const { getCaptureRef, rerender, view } = renderRegistrations([
+  const { getCaptureRef, getReadiness, rerender, view } = renderRegistrations([
     { id: "runtime", options: pending },
   ]);
 
   assert.equal(getCaptureRef().current, null);
+  assert.equal(getReadiness(), "pending");
 
   const reconstructedScope = { ...pending.scope };
   assert.notEqual(reconstructedScope, pending.scope);
@@ -215,6 +240,7 @@ test("capture waits for a semantically equal hydrated scope", () => {
     },
   ]);
   assert.ok(getCaptureRef().current);
+  assert.equal(getReadiness(), "ready");
 
   rerender([
     {
@@ -227,6 +253,16 @@ test("capture waits for a semantically equal hydrated scope", () => {
     },
   ]);
   assert.equal(getCaptureRef().current, null);
+  assert.equal(getReadiness(), "pending");
+
+  rerender([
+    {
+      id: "runtime",
+      options: { ...pending, readiness: "failed" },
+    },
+  ]);
+  assert.equal(getCaptureRef().current, null);
+  assert.equal(getReadiness(), "failed");
   view.unmount();
 });
 

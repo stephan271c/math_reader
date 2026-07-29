@@ -196,6 +196,7 @@ function FakePdfAdapterRuntime({
         isDocumentOpen: (documentId) =>
           snapshotRef.current.viewerState.openDocumentIds.includes(documentId),
         openBackendDocument,
+        openBackendDocumentForHydration: openBackendDocument,
         openDocument: openBackendDocument,
         openLocalBuffer: async ({ tempId }) => tempId,
       },

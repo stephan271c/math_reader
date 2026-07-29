@@ -19,8 +19,10 @@ import type {
   ScrollPageTargetOptions,
 } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import {
+  pdfHydrationTimedOutError,
   pdfOpenFailedError,
   pdfViewerUnavailableError,
+  type PdfHydrationTimeoutOperation,
   toastablePdfAdapterError,
 } from "./pdf-adapter-errors";
 import { pdfOpenErrorMessage, syncFromManagerSafely } from "./pdf-open-helpers";
@@ -53,9 +55,11 @@ import type {
 } from "./types";
 
 type AdapterRunState = {
+  createAbortController: (token: number) => AbortController;
   currentRunToken: () => number;
   invalidate: () => void;
   isRunTokenActive: (token: number) => boolean;
+  releaseAbortController: (token: number, controller: AbortController) => void;
 };
 
 type InFlightBackendDocumentOpen = {
@@ -67,6 +71,24 @@ type EnsureViewerReady = (
   token: number,
 ) => Promise<DocumentManagerCapability | null>;
 
+export type PdfHydrationDeadlineScheduler = Readonly<{
+  schedule: (callback: () => void, delayMs: number) => () => void;
+}>;
+
+export const PDF_WORKSPACE_HYDRATION_TIMEOUT_MS = 120_000;
+
+const browserHydrationDeadlineScheduler: PdfHydrationDeadlineScheduler = {
+  schedule: (callback, delayMs) => {
+    const handle = globalThis.setTimeout(callback, delayMs);
+    return () => globalThis.clearTimeout(handle);
+  },
+};
+
+type PdfHydrationDeadline = Readonly<{
+  scheduler: PdfHydrationDeadlineScheduler;
+  timeoutMs: number;
+}>;
+
 interface UseEmbedPdfAdapterOptions {
   apiUrl: string;
   handleAnnotationEvent: (
@@ -74,21 +96,33 @@ interface UseEmbedPdfAdapterOptions {
     fallbackDocumentId?: string | null,
   ) => void;
   handleSelectionEvent: (event: PdfSelectionEvent) => void;
+  hydrationDeadline?: Partial<PdfHydrationDeadline>;
   projectId: string;
+}
+
+class ObsoletePdfHydrationAttemptError extends Error {
+  constructor() {
+    super("PDF workspace hydration attempt was replaced.");
+    this.name = "ObsoletePdfHydrationAttemptError";
+  }
 }
 
 function useBackendDocumentOpen({
   apiUrl,
   docManagerRef,
   ensureViewerReady,
+  openingPromisesRef,
   restoreDocumentPage,
   runState,
   seedDocumentPageRestore,
   syncFromManager,
+  hydrationDeadline,
+  obsoleteHydrationRun,
 }: {
   apiUrl: string;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
   ensureViewerReady: EnsureViewerReady;
+  openingPromisesRef: RefObject<Map<string, InFlightBackendDocumentOpen>>;
   restoreDocumentPage: (
     documentId: string,
     pageNumber: number,
@@ -96,15 +130,19 @@ function useBackendDocumentOpen({
   runState: AdapterRunState;
   seedDocumentPageRestore: (documentId: string, pageNumber: number) => void;
   syncFromManager: () => void;
+  hydrationDeadline: PdfHydrationDeadline;
+  obsoleteHydrationRun: (token: number) => void;
 }) {
-  const openingPromisesRef = useRef<Map<string, InFlightBackendDocumentOpen>>(
-    new Map(),
-  );
-
   const openBackendDocumentShared = useCallback(
-    (document: DocumentRead, token: number): Promise<void> => {
+    (
+      document: DocumentRead,
+      token: number,
+      signal?: AbortSignal,
+      onPhase?: (phase: PdfHydrationTimeoutOperation) => void,
+    ): Promise<void> => {
       const existingOpen = openingPromisesRef.current.get(document.id);
       if (existingOpen?.token === token) {
+        onPhase?.("viewer-open");
         return existingOpen.promise;
       }
 
@@ -123,7 +161,8 @@ function useBackendDocumentOpen({
 
         let buffer: ArrayBuffer;
         try {
-          buffer = await getDocumentPdfBuffer(document.id, apiUrl);
+          onPhase?.("pdf-request");
+          buffer = await getDocumentPdfBuffer(document.id, apiUrl, { signal });
           if (!runState.isRunTokenActive(token)) {
             return;
           }
@@ -137,6 +176,7 @@ function useBackendDocumentOpen({
         }
 
         try {
+          onPhase?.("viewer-open");
           await taskToPromise(
             docManager.openDocumentBuffer({
               buffer,
@@ -177,15 +217,18 @@ function useBackendDocumentOpen({
       });
       return openPromise;
     },
-    [apiUrl, docManagerRef, runState, syncFromManager],
+    [apiUrl, docManagerRef, openingPromisesRef, runState, syncFromManager],
   );
 
-  const openBackendDocument = useCallback(
+  const openBackendDocumentForRun = useCallback(
     async (
       document: DocumentRead,
-      options: OpenDocumentOptions = {},
+      options: OpenDocumentOptions,
+      token: number,
+      signal?: AbortSignal,
+      onPhase?: (phase: PdfHydrationTimeoutOperation) => void,
     ): Promise<void> => {
-      const token = runState.currentRunToken();
+      onPhase?.("viewer-startup");
       const docManager = await ensureViewerReady(token);
       if (!docManager || !runState.isRunTokenActive(token)) {
         return;
@@ -204,12 +247,13 @@ function useBackendDocumentOpen({
           initialPageNumber &&
           (autoActivate || docManager.getActiveDocumentId() === document.id)
         ) {
+          onPhase?.("page-restore");
           await restoreDocumentPage(document.id, initialPageNumber);
         }
         return;
       }
 
-      await openBackendDocumentShared(document, token);
+      await openBackendDocumentShared(document, token, signal, onPhase);
       if (!runState.isRunTokenActive(token)) {
         return;
       }
@@ -224,6 +268,7 @@ function useBackendDocumentOpen({
         }
       }
       if (initialPageNumber && autoActivate) {
+        onPhase?.("page-restore");
         await restoreDocumentPage(document.id, initialPageNumber);
       }
     },
@@ -235,6 +280,91 @@ function useBackendDocumentOpen({
       runState,
       seedDocumentPageRestore,
       syncFromManager,
+    ],
+  );
+
+  const openBackendDocument = useCallback(
+    (
+      document: DocumentRead,
+      options: OpenDocumentOptions = {},
+    ): Promise<void> =>
+      openBackendDocumentForRun(document, options, runState.currentRunToken()),
+    [openBackendDocumentForRun, runState],
+  );
+
+  const openBackendDocumentForHydration = useCallback(
+    (
+      document: DocumentRead,
+      options: OpenDocumentOptions = {},
+      externalSignal?: AbortSignal,
+    ): Promise<void> => {
+      const token = runState.currentRunToken();
+      const abortController = runState.createAbortController(token);
+      if (externalSignal?.aborted) {
+        obsoleteHydrationRun(token);
+        return Promise.reject(new ObsoletePdfHydrationAttemptError());
+      }
+      let phase: PdfHydrationTimeoutOperation = "viewer-startup";
+      const operation = openBackendDocumentForRun(
+        document,
+        options,
+        token,
+        abortController.signal,
+        (nextPhase) => {
+          phase = nextPhase;
+        },
+      );
+
+      return new Promise<void>((resolve, reject) => {
+        let settled = false;
+        let cancelDeadline = () => {};
+        const cleanup = () => {
+          cancelDeadline();
+          abortController.signal.removeEventListener("abort", handleAbort);
+          externalSignal?.removeEventListener("abort", handleExternalAbort);
+          runState.releaseAbortController(token, abortController);
+        };
+        const settle = (complete: () => void) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          complete();
+        };
+        const handleAbort = () => {
+          settle(() => reject(new ObsoletePdfHydrationAttemptError()));
+        };
+        const handleExternalAbort = () => {
+          if (settled) return;
+          obsoleteHydrationRun(token);
+          settle(() => reject(new ObsoletePdfHydrationAttemptError()));
+        };
+        abortController.signal.addEventListener("abort", handleAbort, {
+          once: true,
+        });
+        externalSignal?.addEventListener("abort", handleExternalAbort, {
+          once: true,
+        });
+        cancelDeadline = hydrationDeadline.scheduler.schedule(() => {
+          if (settled) return;
+          const timeoutError = pdfHydrationTimedOutError(phase);
+          settled = true;
+          cancelDeadline();
+          abortController.signal.removeEventListener("abort", handleAbort);
+          externalSignal?.removeEventListener("abort", handleExternalAbort);
+          obsoleteHydrationRun(token);
+          reject(timeoutError);
+        }, hydrationDeadline.timeoutMs);
+        void operation.then(
+          () => settle(resolve),
+          (error) => settle(() => reject(error)),
+        );
+      });
+    },
+    [
+      hydrationDeadline,
+      obsoleteHydrationRun,
+      openBackendDocumentForRun,
+      runState,
     ],
   );
 
@@ -252,13 +382,18 @@ function useBackendDocumentOpen({
     [openBackendDocument],
   );
 
-  return { openBackendDocument, openDocument };
+  return {
+    openBackendDocument,
+    openBackendDocumentForHydration,
+    openDocument,
+  };
 }
 
 export function useEmbedPdfAdapter({
   apiUrl,
   handleAnnotationEvent,
   handleSelectionEvent,
+  hydrationDeadline: hydrationDeadlineOptions,
   projectId,
 }: UseEmbedPdfAdapterOptions) {
   const docManagerRef = useRef<DocumentManagerCapability | null>(null);
@@ -271,6 +406,12 @@ export function useEmbedPdfAdapter({
   const exportRef = useRef<ExportCapability | null>(null);
   const selectionRef = useRef<EmbedPdfSelectionCapability | null>(null);
   const runTokenRef = useRef(0);
+  const runAbortControllersRef = useRef(
+    new Map<number, Set<AbortController>>(),
+  );
+  const openingPromisesRef = useRef<Map<string, InFlightBackendDocumentOpen>>(
+    new Map(),
+  );
   const bufferCacheRef = useRef<Map<string, ArrayBuffer>>(new Map());
   const [viewerStore] = useState(createPdfViewerRuntimeStore);
   const viewerSnapshot = useSyncExternalStore(
@@ -310,13 +451,45 @@ export function useEmbedPdfAdapter({
 
   const runState = useMemo<AdapterRunState>(
     () => ({
+      createAbortController: (token) => {
+        const controller = new AbortController();
+        const existing = runAbortControllersRef.current.get(token);
+        if (existing) {
+          existing.add(controller);
+        } else {
+          runAbortControllersRef.current.set(token, new Set([controller]));
+        }
+        return controller;
+      },
       currentRunToken: () => runTokenRef.current,
       invalidate: () => {
+        runAbortControllersRef.current.forEach((controllers) => {
+          controllers.forEach((controller) => controller.abort());
+        });
+        runAbortControllersRef.current.clear();
         runTokenRef.current += 1;
       },
       isRunTokenActive: (token: number) => runTokenRef.current === token,
+      releaseAbortController: (token, controller) => {
+        const controllers = runAbortControllersRef.current.get(token);
+        controllers?.delete(controller);
+        if (controllers?.size === 0) {
+          runAbortControllersRef.current.delete(token);
+        }
+      },
     }),
     [],
+  );
+  const hydrationDeadline = useMemo<PdfHydrationDeadline>(
+    () => ({
+      scheduler:
+        hydrationDeadlineOptions?.scheduler ??
+        browserHydrationDeadlineScheduler,
+      timeoutMs:
+        hydrationDeadlineOptions?.timeoutMs ??
+        PDF_WORKSPACE_HYDRATION_TIMEOUT_MS,
+    }),
+    [hydrationDeadlineOptions?.scheduler, hydrationDeadlineOptions?.timeoutMs],
   );
 
   const {
@@ -353,15 +526,47 @@ export function useEmbedPdfAdapter({
       projectId,
     });
 
-  const { openBackendDocument, openDocument } = useBackendDocumentOpen({
-    apiUrl,
-    docManagerRef,
-    ensureViewerReady,
-    restoreDocumentPage,
-    runState,
-    seedDocumentPageRestore,
-    syncFromManager: refreshViewerStateFromManager,
-  });
+  const resetAdapterState = useCallback(() => {
+    resetViewerStartup();
+    clearSubscriptions();
+    docManagerRef.current = null;
+    annotationAutosaveRef.current = null;
+    exportRef.current = null;
+    selectionRef.current = null;
+    scrollRef.current = null;
+    viewportRef.current = null;
+    annotationRef.current = null;
+    bufferCacheRef.current.clear();
+    openingPromisesRef.current.clear();
+    resetViewerDocuments();
+  }, [clearSubscriptions, resetViewerDocuments, resetViewerStartup]);
+  const obsoleteAdapterRun = useCallback(
+    (expectedToken?: number) => {
+      if (
+        expectedToken !== undefined &&
+        !runState.isRunTokenActive(expectedToken)
+      ) {
+        return;
+      }
+      runState.invalidate();
+      resetAdapterState();
+    },
+    [resetAdapterState, runState],
+  );
+
+  const { openBackendDocument, openBackendDocumentForHydration, openDocument } =
+    useBackendDocumentOpen({
+      apiUrl,
+      docManagerRef,
+      ensureViewerReady,
+      hydrationDeadline,
+      obsoleteHydrationRun: obsoleteAdapterRun,
+      openingPromisesRef,
+      restoreDocumentPage,
+      runState,
+      seedDocumentPageRestore,
+      syncFromManager: refreshViewerStateFromManager,
+    });
 
   const openLocalBuffer = useCallback(
     async ({
@@ -447,44 +652,12 @@ export function useEmbedPdfAdapter({
       setAdapterActiveDocument,
     });
 
-  const resetAdapterState = useCallback(() => {
-    resetViewerStartup();
-    clearSubscriptions();
-    docManagerRef.current = null;
-    annotationAutosaveRef.current = null;
-    exportRef.current = null;
-    selectionRef.current = null;
-    scrollRef.current = null;
-    viewportRef.current = null;
-    annotationRef.current = null;
-    bufferCacheRef.current.clear();
-    resetViewerDocuments();
-  }, [
-    annotationAutosaveRef,
-    annotationRef,
-    bufferCacheRef,
-    clearSubscriptions,
-    docManagerRef,
-    exportRef,
-    resetViewerDocuments,
-    resetViewerStartup,
-    scrollRef,
-    selectionRef,
-    viewportRef,
-  ]);
-
   useLayoutEffect(() => {
-    runState.invalidate();
     // This reset must finish before descendant hydration passive effects run.
-    resetAdapterState();
-  }, [apiUrl, projectId, resetAdapterState, runState]);
+    obsoleteAdapterRun();
+  }, [apiUrl, obsoleteAdapterRun, projectId]);
 
-  useEffect(
-    () => () => {
-      clearSubscriptions();
-    },
-    [clearSubscriptions],
-  );
+  useEffect(() => () => obsoleteAdapterRun(), [obsoleteAdapterRun]);
 
   const adapterActions = useMemo<PdfAdapterActions>(
     () => ({
@@ -492,6 +665,7 @@ export function useEmbedPdfAdapter({
       closeDocument,
       isDocumentOpen,
       openBackendDocument,
+      openBackendDocumentForHydration,
       openDocument,
       openLocalBuffer,
     }),
@@ -500,6 +674,7 @@ export function useEmbedPdfAdapter({
       closeDocument,
       isDocumentOpen,
       openBackendDocument,
+      openBackendDocumentForHydration,
       openDocument,
       openLocalBuffer,
     ],

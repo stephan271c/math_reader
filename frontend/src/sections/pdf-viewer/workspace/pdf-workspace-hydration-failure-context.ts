@@ -4,8 +4,9 @@ import { createContext, use } from "react";
 
 export type PdfWorkspaceHydrationFailureView = Readonly<{
   error: unknown;
-  retry: () => boolean;
+  retry: () => unknown;
   targetKey: string;
+  title?: string;
 }>;
 
 export const PdfWorkspaceHydrationFailureContext = createContext<

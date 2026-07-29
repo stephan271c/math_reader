@@ -13,9 +13,27 @@ import type {
 } from "./embedpdf-capabilities";
 import { waitFor } from "@/sections/pdf-viewer/test-utils";
 import { useEmbedPdfAdapter } from "./use-embedpdf-adapter";
+import type { PdfHydrationDeadlineScheduler } from "./use-embedpdf-adapter";
 
 const noop = () => {};
 const noopSyncPendingSelection = async () => {};
+
+export function createHydrationDeadlineScheduler() {
+  const callbacks = new Set<() => void>();
+  const scheduler: PdfHydrationDeadlineScheduler = {
+    schedule: (callback) => {
+      callbacks.add(callback);
+      return () => callbacks.delete(callback);
+    },
+  };
+  return {
+    activeCount: () => callbacks.size,
+    expire: () => {
+      [...callbacks].forEach((callback) => callback());
+    },
+    scheduler,
+  };
+}
 
 export function createDocumentManager(
   overrides: Partial<DocumentManagerCapability> = {},
@@ -155,11 +173,15 @@ export function renderLiveAdapterHarness(options: {
   handleSelectionEvent?: Parameters<
     typeof useEmbedPdfAdapter
   >[0]["handleSelectionEvent"];
+  hydrationDeadline?: Parameters<
+    typeof useEmbedPdfAdapter
+  >[0]["hydrationDeadline"];
   scroll?: ScrollCapability;
 }): {
   readonly adapter: ReturnType<typeof useEmbedPdfAdapter>;
   markViewerReady: (docManager?: DocumentManagerCapability) => void;
   rerender: (next: { apiUrl?: string; projectId?: string }) => void;
+  unmount: () => void;
 } {
   let adapter!: ReturnType<typeof useEmbedPdfAdapter>;
   let apiUrl = options.apiUrl ?? "http://api.test";
@@ -169,6 +191,7 @@ export function renderLiveAdapterHarness(options: {
     const currentAdapter = useEmbedPdfAdapter({
       apiUrl: props.apiUrl,
       handleAnnotationEvent: noop,
+      hydrationDeadline: options.hydrationDeadline,
       projectId: props.projectId,
       handleSelectionEvent:
         options.handleSelectionEvent ?? noopSyncPendingSelection,
@@ -216,6 +239,7 @@ export function renderLiveAdapterHarness(options: {
         view.rerender(createElement(Harness, { apiUrl, projectId }));
       });
     },
+    unmount: () => view.unmount(),
   };
 }
 

@@ -14,6 +14,7 @@ import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import {
   API_URL,
   DeferredPdfDocumentRouteSyncProbe,
+  NavigationCommandsProbe,
   PdfWorkspaceScopeProbe,
   ScopeProbe,
   WorkspaceScopeHarness,
@@ -249,6 +250,170 @@ test("successful selected-thread fetch does not hydrate PDF workspace when proje
   });
 
   assert.deepEqual(openedDocumentIds, []);
+});
+
+test("terminal project-document failure exposes scoped Retry and successful recovery", async (t) => {
+  const queryClient = createQueryClient(
+    initialData({ projectDocuments: null }),
+  );
+  const snapshots: ScopeSnapshot[] = [];
+  let requestCount = 0;
+  const restoreFetch = installFetchMock((request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/projects/project-1/documents"
+    ) {
+      requestCount += 1;
+      return requestCount === 1
+        ? new Response("Project documents failed", { status: 500 })
+        : Response.json([documentFixture("recovered-doc")]);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+  t.after(restoreFetch);
+
+  render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+          projectId: "project-1",
+        }).toString(),
+        queryClient,
+      },
+      createElement(ScopeProbe, {
+        onSnapshot: (snapshot) => snapshots.push(snapshot),
+      }),
+    ),
+  );
+
+  await waitFor(() => {
+    const snapshot = snapshots.at(-1);
+    assert.ok(snapshot);
+    assert.equal(snapshot.projectDocumentsFailed, true);
+    assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, false);
+    assert.ok(snapshot.projectDocumentsRetry);
+  });
+  const retry = snapshots.at(-1)?.projectDocumentsRetry;
+  assert.ok(retry);
+
+  await act(async () => {
+    assert.equal(retry(), true);
+  });
+  await waitFor(() => {
+    const snapshot = snapshots.at(-1);
+    assert.ok(snapshot);
+    assert.equal(snapshot.projectDocumentsFailed, false);
+    assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, true);
+    assert.deepEqual(snapshot.projectDocumentIds, ["recovered-doc"]);
+  });
+  assert.equal(requestCount, 2);
+});
+
+test("project-document Retry captured before project navigation is inert in the replacement scope", async (t) => {
+  const queryClient = createQueryClient(
+    initialData({ projectDocuments: null }),
+  );
+  const snapshots: ScopeSnapshot[] = [];
+  const requestCounts = new Map<string, number>();
+  type NavigationCommands = Parameters<
+    typeof NavigationCommandsProbe
+  >[0]["onCommands"] extends (commands: infer Commands) => void
+    ? Commands
+    : never;
+  const navigationCommands: { current: NavigationCommands | null } = {
+    current: null,
+  };
+  const restoreFetch = installFetchMock((request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/projects/project-1/documents"
+    ) {
+      requestCounts.set("project-1", (requestCounts.get("project-1") ?? 0) + 1);
+      return new Response("Project documents failed", { status: 500 });
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/projects/project-2/documents"
+    ) {
+      requestCounts.set("project-2", (requestCounts.get("project-2") ?? 0) + 1);
+      return Response.json([documentFixture("project-2-doc")]);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+  t.after(restoreFetch);
+
+  render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+          projectId: "project-1",
+        }).toString(),
+        queryClient,
+      },
+      createElement(
+        Fragment,
+        null,
+        createElement(ScopeProbe, {
+          onSnapshot: (snapshot) => snapshots.push(snapshot),
+        }),
+        createElement(NavigationCommandsProbe, {
+          onCommands: (commands) => {
+            navigationCommands.current = commands;
+          },
+        }),
+      ),
+    ),
+  );
+
+  await waitFor(() => {
+    const snapshot = snapshots.at(-1);
+    assert.ok(snapshot);
+    assert.equal(snapshot.activeProjectId, "project-1");
+    assert.equal(snapshot.projectDocumentsFailed, true);
+    assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, false);
+    assert.ok(snapshot.projectDocumentsRetry);
+    assert.ok(navigationCommands.current);
+  });
+  const staleRetry = snapshots.at(-1)?.projectDocumentsRetry;
+  const selectReplacementProject = navigationCommands.current?.selectProject;
+  assert.ok(staleRetry);
+  assert.ok(selectReplacementProject);
+
+  await act(async () => {
+    await selectReplacementProject("project-2");
+  });
+  await waitFor(() => {
+    const snapshot = snapshots.at(-1);
+    assert.ok(snapshot);
+    assert.equal(snapshot.activeProjectId, "project-2");
+    assert.equal(snapshot.requestedProjectId, "project-2");
+    assert.equal(snapshot.projectDocumentsFailed, false);
+    assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, true);
+    assert.deepEqual(snapshot.projectDocumentIds, ["project-2-doc"]);
+  });
+
+  await act(async () => {
+    assert.equal(staleRetry(), false);
+    await Promise.resolve();
+  });
+
+  assert.equal(requestCounts.get("project-1"), 1);
+  assert.equal(requestCounts.get("project-2"), 1);
+  const replacementSnapshot = snapshots.at(-1);
+  assert.ok(replacementSnapshot);
+  assert.equal(replacementSnapshot.activeProjectId, "project-2");
+  assert.equal(replacementSnapshot.requestedProjectId, "project-2");
+  assert.equal(replacementSnapshot.projectDocumentsFailed, false);
+  assert.equal(replacementSnapshot.projectDocumentsReadyForWorkspaceSync, true);
+  assert.deepEqual(replacementSnapshot.projectDocumentIds, ["project-2-doc"]);
 });
 
 test("project document failure preserves project workspace without a selected thread", async (t) => {

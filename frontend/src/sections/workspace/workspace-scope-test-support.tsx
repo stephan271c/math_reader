@@ -55,6 +55,8 @@ type ScopeSnapshot = {
   hasDocumentIdsQuery: boolean;
   loading: boolean;
   projectDocumentIds: string[];
+  projectDocumentsFailed: boolean;
+  projectDocumentsRetry: (() => boolean) | null;
   projectDocumentsReadyForWorkspaceSync: boolean;
   projectIds: string[];
   projectsLoaded: boolean;
@@ -216,6 +218,8 @@ function ScopeProbe({
       hasDocumentIdsQuery: scope.hasDocumentIdsQuery,
       loading: scope.loading,
       projectDocumentIds: scope.projectDocuments.map((document) => document.id),
+      projectDocumentsFailed: scope.projectDocumentsFailure !== null,
+      projectDocumentsRetry: scope.projectDocumentsFailure?.retry ?? null,
       projectDocumentsReadyForWorkspaceSync:
         scope.projectDocumentsReadyForWorkspaceSync,
       projectIds: scope.projects.map((project) => project.id),

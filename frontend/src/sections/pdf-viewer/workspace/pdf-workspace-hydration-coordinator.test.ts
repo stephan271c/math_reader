@@ -69,6 +69,7 @@ type CommandOverrides = {
   open?: (
     document: DocumentRead,
     options?: OpenDocumentOptions,
+    signal?: AbortSignal,
   ) => Promise<void>;
 };
 
@@ -123,11 +124,11 @@ function createHarness(
       }
     },
     getViewerSnapshot: () => ({ viewerState, currentPageByDocument }),
-    openDocument: async (document, options) => {
+    openDocument: async (document, options, signal) => {
       events.push(
         `open:${document.id}:${options?.initialPageNumber ?? "none"}`,
       );
-      await (overrides.open?.(document, options) ??
+      await (overrides.open?.(document, options, signal) ??
         openDefault(document, options));
     },
     openViewerDocumentIdForBackendId: (backendDocumentId) =>
@@ -313,6 +314,54 @@ test("rapid thread switching coalesces to the latest target without stale focus"
   assert.equal(harness.getViewerState().activeDocumentId, "doc-c");
   assert.deepEqual(published, [latest.targetKey]);
   assert.equal(harness.events.includes("open:doc-b:none"), false);
+});
+
+test("scope replacement aborts an obsolete command and admits the replacement immediately", async () => {
+  const obsoleteSignals: AbortSignal[] = [];
+  const harness = createHarness(
+    undefined,
+    {},
+    {
+      open: async (document, options, signal) => {
+        if (document.id === "doc-a") {
+          assert.ok(signal);
+          obsoleteSignals.push(signal);
+          await new Promise<void>((_resolve, reject) => {
+            signal.addEventListener(
+              "abort",
+              () => reject(new Error("obsolete command aborted")),
+              { once: true },
+            );
+          });
+          return;
+        }
+        await harness.installProjectDocument(document, options);
+      },
+    },
+  );
+  harness.coordinator.offerDesiredState(
+    hydrationTarget({
+      activeDocumentId: "doc-a",
+      documentIds: ["doc-a"],
+      scope: { ...DEFAULT_SCOPE, threadId: "a" },
+    }),
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  const replacement = hydrationTarget({
+    activeDocumentId: "doc-b",
+    documentIds: ["doc-b"],
+    scope: { ...DEFAULT_SCOPE, threadId: "b" },
+  });
+  harness.coordinator.offerDesiredState(replacement);
+
+  await waitForStatus(harness.coordinator, "hydrated");
+  assert.equal(obsoleteSignals[0]?.aborted, true);
+  assert.deepEqual(harness.coordinator.getSnapshot(), {
+    status: "hydrated",
+    targetKey: replacement.targetKey,
+  });
+  assert.deepEqual(harness.getViewerState().openDocumentIds, ["doc-b"]);
 });
 
 test("a pending newest scope invalidates an awaited old target", async () => {

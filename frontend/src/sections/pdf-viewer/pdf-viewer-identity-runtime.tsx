@@ -46,7 +46,8 @@ export function PdfViewerIdentityRuntime({
       getViewerSnapshot: pdfAdapterCurrent.getViewerSnapshot,
       isDocumentOpen: pdfAdapter.actions.isDocumentOpen,
       openDocument: pdfAdapter.actions.openDocument,
-      openDocumentForHydration: pdfAdapter.actions.openBackendDocument,
+      openDocumentForHydration:
+        pdfAdapter.actions.openBackendDocumentForHydration,
       viewerIdentity: publicViewerIdentity,
       viewerState: pdfAdapter.snapshot.viewerState,
     }),
@@ -54,7 +55,7 @@ export function PdfViewerIdentityRuntime({
       pdfAdapter.actions.activateDocument,
       pdfAdapter.actions.closeDocument,
       pdfAdapter.actions.isDocumentOpen,
-      pdfAdapter.actions.openBackendDocument,
+      pdfAdapter.actions.openBackendDocumentForHydration,
       pdfAdapter.actions.openDocument,
       pdfAdapter.snapshot.currentPageByDocument,
       pdfAdapter.snapshot.viewerState,

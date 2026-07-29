@@ -9,6 +9,7 @@ import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import { threadWorkspaceReadToProjectWorkspace } from "@/lib/workspace/thread-state";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
+import { PdfHydrationTimeoutError } from "@/sections/pdf-viewer/adapter/pdf-adapter-errors";
 import type {
   PdfWorkspaceHydrationFailure,
   PdfWorkspaceHydrationViewerSnapshot,
@@ -29,6 +30,7 @@ interface UsePdfWorkspaceSyncOptions {
   openDocument: (
     document: DocumentRead,
     options?: OpenDocumentOptions,
+    signal?: AbortSignal,
   ) => Promise<void>;
   projectDocuments: DocumentRead[];
   projectDocumentsReadyForWorkspaceSync: boolean;
@@ -143,7 +145,14 @@ export function usePdfWorkspaceSync({
   );
   const reportHydrationFailure = useCallback(
     (failure: PdfWorkspaceHydrationFailure) => {
-      logApiError("Failed to hydrate PDF workspace", failure.error);
+      const category =
+        failure.error instanceof PdfHydrationTimeoutError
+          ? `timeout:${failure.error.operation}`
+          : "operation-failure";
+      logApiError(
+        `Failed to hydrate PDF workspace (${failure.type}; ${category})`,
+        failure.error,
+      );
     },
     [],
   );
@@ -189,7 +198,9 @@ export function usePdfWorkspaceSync({
 
   return useMemo(() => {
     const hydrationFailure =
-      hydrationStatus.status === "failed"
+      hydrationDesiredState.kind === "target" &&
+      hydrationStatus.status === "failed" &&
+      hydrationStatus.targetKey === hydrationDesiredState.targetKey
         ? {
             error: hydrationStatus.error,
             retry: () => retryFailedTarget(hydrationStatus.targetKey),
@@ -200,5 +211,10 @@ export function usePdfWorkspaceSync({
       hydratedScope,
       hydrationFailure,
     };
-  }, [hydratedScope, hydrationStatus, retryFailedTarget]);
+  }, [
+    hydratedScope,
+    hydrationDesiredState,
+    hydrationStatus,
+    retryFailedTarget,
+  ]);
 }

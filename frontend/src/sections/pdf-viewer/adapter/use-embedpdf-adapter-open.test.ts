@@ -12,10 +12,166 @@ import {
 } from "@/sections/pdf-viewer/test-utils";
 import {
   createDocumentManager,
+  createHydrationDeadlineScheduler,
+  createStatefulDocumentManager,
   fileBackedBy,
   renderLiveAdapterHarness,
   runAfterViewerReady,
 } from "./use-embedpdf-adapter-test-utils";
+
+test("a hydration PDF request deadline aborts the fetch and leaves Retry usable", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const requestSignals: AbortSignal[] = [];
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    requestSignals.push(request.signal);
+    return new Promise<Response>((_resolve, reject) => {
+      request.signal.addEventListener(
+        "abort",
+        () => reject(new DOMException("Aborted", "AbortError")),
+        { once: true },
+      );
+    });
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const deadline = createHydrationDeadlineScheduler();
+  const docManager = createDocumentManager();
+  const harness = renderLiveAdapterHarness({
+    docManager,
+    hydrationDeadline: { scheduler: deadline.scheduler, timeoutMs: 1 },
+  });
+
+  let open!: Promise<void>;
+  act(() => {
+    open = harness.adapter.actions.openBackendDocumentForHydration(
+      documentFixture("backend-doc"),
+    );
+  });
+  const timedOut = assert.rejects(open, {
+    message:
+      "The PDF viewer took too long to prepare this workspace. Retry to start a clean attempt.",
+  });
+  await waitFor(() => assert.equal(harness.adapter.viewerMount.enabled, true));
+  await act(async () => {
+    harness.markViewerReady(docManager);
+    await waitFor(() => assert.equal(requestSignals.length, 1));
+  });
+
+  await act(async () => {
+    deadline.expire();
+    await timedOut;
+  });
+  assert.equal(requestSignals[0]?.aborted, true);
+  assert.equal(harness.adapter.viewerMount.enabled, false);
+
+  globalThis.fetch = async () =>
+    new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+  await assert.doesNotReject(() =>
+    runAfterViewerReady(harness, () =>
+      harness.adapter.actions.openBackendDocumentForHydration(
+        documentFixture("backend-doc"),
+      ),
+    ),
+  );
+  assert.equal(deadline.activeCount(), 0);
+});
+
+test("a late EmbedPDF open completion cannot publish into the replacement attempt", async (t) => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const lateOpen = createDeferred<void>();
+  const openedListeners = new Set<
+    (document: {
+      id: string;
+      name?: string;
+      status: "loading" | "loaded" | "error";
+      error: string | null;
+    }) => void
+  >();
+  let oldDocumentOpen = false;
+  let oldOpenCalls = 0;
+  const oldManager = createDocumentManager({
+    getDocumentOrder: () => (oldDocumentOpen ? ["doc-a"] : []),
+    getOpenDocuments: () =>
+      oldDocumentOpen
+        ? [{ id: "doc-a", name: "A.pdf", status: "loaded", error: null }]
+        : [],
+    isDocumentOpen: (documentId) => oldDocumentOpen && documentId === "doc-a",
+    onDocumentOpened: (listener) => {
+      openedListeners.add(listener);
+      return () => openedListeners.delete(listener);
+    },
+    openDocumentBuffer: () => {
+      oldOpenCalls += 1;
+      return {
+        toPromise: async () => {
+          await lateOpen.promise;
+          oldDocumentOpen = true;
+          openedListeners.forEach((listener) =>
+            listener({
+              id: "doc-a",
+              name: "A.pdf",
+              status: "loaded",
+              error: null,
+            }),
+          );
+        },
+      };
+    },
+  });
+  const replacementManager = createStatefulDocumentManager();
+  const deadline = createHydrationDeadlineScheduler();
+  const harness = renderLiveAdapterHarness({
+    docManager: oldManager,
+    hydrationDeadline: { scheduler: deadline.scheduler, timeoutMs: 1 },
+  });
+
+  let obsoleteOpen!: Promise<void>;
+  act(() => {
+    obsoleteOpen = harness.adapter.actions.openBackendDocumentForHydration(
+      documentFixture("doc-a"),
+    );
+  });
+  const timedOut = assert.rejects(obsoleteOpen);
+  await waitFor(() => assert.equal(harness.adapter.viewerMount.enabled, true));
+  await act(async () => {
+    harness.markViewerReady(oldManager);
+    await waitFor(() => assert.equal(oldOpenCalls, 1));
+  });
+  await act(async () => {
+    deadline.expire();
+    await timedOut;
+  });
+
+  let replacementOpen!: Promise<void>;
+  act(() => {
+    replacementOpen = harness.adapter.actions.openBackendDocumentForHydration(
+      documentFixture("doc-b"),
+    );
+  });
+  await waitFor(() => assert.equal(harness.adapter.viewerMount.enabled, true));
+  await act(async () => {
+    harness.markViewerReady(replacementManager);
+    await replacementOpen;
+  });
+  assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
+    "doc-b",
+  ]);
+
+  await act(async () => {
+    lateOpen.resolve();
+    await Promise.resolve();
+  });
+  assert.deepEqual(harness.adapter.snapshot.viewerState.openDocumentIds, [
+    "doc-b",
+  ]);
+});
 
 function lastToast(): ToastT {
   const toastEntry = toast.getToasts().at(-1);

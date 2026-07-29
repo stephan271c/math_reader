@@ -12,11 +12,13 @@ import {
   createScrollHarness,
 } from "./use-embedpdf-adapter-page-restore-test-support";
 import {
+  createHydrationDeadlineScheduler,
   createStatefulDocumentManager,
   installPdfFetch,
   renderLiveAdapterHarness,
   runAfterViewerReady,
 } from "./use-embedpdf-adapter-test-utils";
+import { PdfHydrationTimeoutError } from "./pdf-adapter-errors";
 import { usePageRestoreWorkaround } from "./use-page-restore-workaround";
 
 test("PDF adapter keeps a cold restore pending until a layout-backed retry confirms it and then accepts page one", async (t) => {
@@ -83,6 +85,42 @@ test("PDF adapter keeps a cold restore pending until a layout-backed retry confi
       1,
     ),
   );
+});
+
+test("a hydration page-restore deadline becomes a typed recoverable failure", async (t) => {
+  installPdfFetch(t);
+  const scroll = createScrollHarness();
+  const deadline = createHydrationDeadlineScheduler();
+  const harness = renderLiveAdapterHarness({
+    docManager: createStatefulDocumentManager(),
+    hydrationDeadline: { scheduler: deadline.scheduler, timeoutMs: 1 },
+    scroll: scroll.scroll,
+  });
+  await runAfterViewerReady(harness, () =>
+    harness.adapter.actions.openBackendDocument(documentFixture("backend-doc")),
+  );
+
+  let restore!: Promise<void>;
+  act(() => {
+    restore = harness.adapter.actions.openBackendDocumentForHydration(
+      documentFixture("backend-doc"),
+      { autoActivate: false, initialPageNumber: 4 },
+    );
+  });
+  const timedOut = assert.rejects(
+    restore,
+    (error) =>
+      error instanceof PdfHydrationTimeoutError &&
+      error.operation === "page-restore",
+  );
+  await waitFor(() => assert.equal(scroll.scrollCalls.length > 0, true));
+
+  await act(async () => {
+    deadline.expire();
+    await timedOut;
+  });
+  assert.equal(deadline.activeCount(), 0);
+  assert.equal(harness.adapter.viewerMount.enabled, false);
 });
 
 test("PDF adapter temporarily guards a scoped page change before layout-ready", async (t) => {

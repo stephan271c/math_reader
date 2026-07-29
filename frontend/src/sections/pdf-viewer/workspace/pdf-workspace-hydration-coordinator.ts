@@ -59,6 +59,7 @@ export type PdfWorkspaceHydrationPorts = Readonly<{
   openDocument: (
     document: DocumentRead,
     options?: OpenDocumentOptions,
+    signal?: AbortSignal,
   ) => Promise<void>;
   activateDocument: (viewerDocumentId: string) => void;
   reportFailure: (failure: PdfWorkspaceHydrationFailure) => void;
@@ -110,6 +111,7 @@ export class PdfWorkspaceHydrationCoordinator {
   private snapshot = IDLE_PDF_WORKSPACE_HYDRATION_STATUS;
   private draining = false;
   private disposed = false;
+  private activeOperationAbortController: AbortController | null = null;
 
   constructor(private ports: PdfWorkspaceHydrationPorts) {}
 
@@ -132,6 +134,7 @@ export class PdfWorkspaceHydrationCoordinator {
     if (this.disposed) return;
 
     if (desiredState.kind === "pending") {
+      this.abortActiveOperation();
       this.desiredState = desiredState;
       this.publish(IDLE_PDF_WORKSPACE_HYDRATION_STATUS);
       return;
@@ -144,6 +147,7 @@ export class PdfWorkspaceHydrationCoordinator {
       return;
     }
 
+    this.abortActiveOperation();
     const admittedTarget = { ...desiredState };
     this.desiredState = admittedTarget;
     this.publish({ status: "reconciling", targetKey: desiredState.targetKey });
@@ -166,6 +170,7 @@ export class PdfWorkspaceHydrationCoordinator {
   };
 
   readonly dispose = (): void => {
+    this.abortActiveOperation();
     this.disposed = true;
     this.desiredState = null;
     this.listeners.clear();
@@ -192,6 +197,11 @@ export class PdfWorkspaceHydrationCoordinator {
     }
     this.snapshot = snapshot;
     [...this.listeners].forEach((listener) => listener());
+  }
+
+  private abortActiveOperation(): void {
+    this.activeOperationAbortController?.abort();
+    this.activeOperationAbortController = null;
   }
 
   private startDrain(): void {
@@ -397,15 +407,22 @@ export class PdfWorkspaceHydrationCoordinator {
       let commandError: unknown;
       try {
         if (operation.type === "open" || operation.type === "restore-page") {
+          const abortController = new AbortController();
+          this.activeOperationAbortController = abortController;
           await this.ports.openDocument(
             operation.hydrationDocument.document,
             operation.hydrationDocument.options,
+            abortController.signal,
           );
+          if (this.activeOperationAbortController === abortController) {
+            this.activeOperationAbortController = null;
+          }
         } else {
           this.ports.activateDocument(operation.viewerDocumentId);
         }
       } catch (error) {
         commandError = error;
+        this.activeOperationAbortController = null;
       }
 
       const after = this.ports.getViewerSnapshot();
