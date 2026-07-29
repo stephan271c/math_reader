@@ -19,20 +19,15 @@ def is_progress_milestone(
     completed: int,
     total: int,
 ) -> bool:
-    """Return whether progress crossed a bounded deterministic milestone.
+    """Return whether a newly completed part should be reported.
 
-    Jobs with at most ten chunks report every completion. Larger jobs report
-    when they cross a ten-percent bucket, plus final completion. The pipeline
-    separately reports the initial zero state.
+    Every completion is user-visible progress. Provider calls can take several
+    minutes, so coalescing large jobs into ten-percent buckets leaves the UI at
+    a stale count even after a part has been cached successfully. ``last_reported``
+    still suppresses duplicate or out-of-order callback attempts.
     """
 
-    if completed <= last_reported:
-        return False
-    if completed == total:
-        return True
-    if total <= 10:
-        return True
-    return (completed * 10) // total > (last_reported * 10) // total
+    return completed <= total and completed > last_reported
 
 
 async def report_required_progress(

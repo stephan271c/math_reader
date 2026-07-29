@@ -19,7 +19,7 @@ class _RecordingObserver:
         self.events.append(asdict(record))
 
 
-def test_progress_milestones_are_bounded_for_large_jobs() -> None:
+def test_progress_milestones_report_every_large_job_completion() -> None:
     reported = [0]
     last_reported = 0
     for completed in range(1, 101):
@@ -31,7 +31,7 @@ def test_progress_milestones_are_bounded_for_large_jobs() -> None:
             reported.append(completed)
             last_reported = completed
 
-    assert reported == [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+    assert reported == list(range(101))
 
 
 def test_progress_milestones_report_every_small_job_completion() -> None:
@@ -47,6 +47,11 @@ def test_progress_milestones_report_every_small_job_completion() -> None:
             last_reported = completed
 
     assert reported == [0, 1, 2, 3, 4]
+
+
+def test_progress_milestones_reject_duplicates_and_counts_beyond_total() -> None:
+    assert not is_progress_milestone(last_reported=3, completed=3, total=17)
+    assert not is_progress_milestone(last_reported=3, completed=18, total=17)
 
 
 async def test_report_required_progress_accepts_sync_callback() -> None:
