@@ -1,45 +1,19 @@
-"""Typed metadata shapes stored on chat messages and streamed UI parts."""
+"""Human chat-message metadata and ephemeral stream metadata."""
 
 from __future__ import annotations
 
-from typing import Any, Final, Literal, NotRequired, TypedDict
+from typing import Final, Literal, NotRequired, TypedDict, cast
 
-from app.chat.context.project_document_context_types import (
-    ProjectDocumentContextEventMetadata,
+from pydantic import BaseModel, ConfigDict
+
+from app.chat.context.selection_types import (
+    ChatSelection,
+    ChatSelectionMetadataV1,
+    chat_selections_to_storage_v1,
 )
-from app.chat.context.selection_types import ChatSelectionSnapshotMetadata
-from app.statement_index.types import MentionedStatementSnapshotMetadata
 
-
-CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION: Final = 1
+CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION: Final = 2
 CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY: Final = "message_schema_version"
-
-
-class PersistedStepStartPart(TypedDict):
-    type: Literal["step-start"]
-
-
-class PersistedToolPart(TypedDict):
-    """Canonical tool value owned by completed assistant stream state."""
-
-    type: str
-    toolCallId: str
-    state: Literal["input-available", "output-available", "output-error"]
-    input: dict[str, Any]
-    title: str
-    output: NotRequired[Any]
-    errorText: NotRequired[str]
-
-
-class PersistedDataPart(TypedDict):
-    """Fresh protocol-model dump owned by completed assistant stream state."""
-
-    type: str
-    id: NotRequired[str]
-    data: Any
-
-
-type PersistedUiPart = PersistedStepStartPart | PersistedToolPart | PersistedDataPart
 
 
 class CitationContextMetadata(TypedDict):
@@ -51,22 +25,22 @@ class StreamMessageMetadata(TypedDict):
     citation_context: NotRequired[CitationContextMetadata]
 
 
-class CanonicalCheckpointRefMetadata(TypedDict):
-    """Stable identity of the LangGraph checkpoint promoted by an assistant."""
+class HumanChatMessageMetadataV2(BaseModel):
+    """Canonical metadata written only for a human chat message."""
 
-    checkpoint_id: str
-    turn_id: str
-    producer_assistant_run_id: str
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    message_schema_version: Literal[2]
+    selections: tuple[ChatSelection, ...]
 
 
-class ChatMessageMetadata(TypedDict, total=False):
-    message_schema_version: Literal[1]
-    selections: list[ChatSelectionSnapshotMetadata]
-    ui_parts: list[PersistedUiPart]
-    empty_response: bool
-    citation_context: CitationContextMetadata
-    project_document_events: list[ProjectDocumentContextEventMetadata]
-    document_id: str
-    document_title: str
-    mentioned_statements: list[MentionedStatementSnapshotMetadata]
-    canonical_checkpoint: CanonicalCheckpointRefMetadata
+def human_metadata_to_storage(
+    metadata: HumanChatMessageMetadataV2,
+) -> dict[str, object]:
+    return {
+        "message_schema_version": metadata.message_schema_version,
+        "selections": cast(
+            list[ChatSelectionMetadataV1],
+            chat_selections_to_storage_v1(metadata.selections),
+        ),
+    }

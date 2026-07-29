@@ -10,8 +10,7 @@ import json
 import logging
 import re
 from collections import deque
-from collections.abc import Awaitable, Callable, Sequence
-from difflib import get_close_matches
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 from langchain.agents.middleware import (
@@ -64,8 +63,8 @@ def build_tool_call_safety_tools(*, available_tool_names: set[str]) -> list[Base
 def build_tool_call_safety_middleware(
     *,
     registered_tool_names: set[str],
-    model_call_run_limit: int | None = PDF_CHAT_MODEL_CALL_RUN_LIMIT,
-    tool_call_run_limit: int | None = PDF_CHAT_TOOL_CALL_RUN_LIMIT,
+    model_call_run_limit: int = PDF_CHAT_MODEL_CALL_RUN_LIMIT,
+    tool_call_run_limit: int = PDF_CHAT_TOOL_CALL_RUN_LIMIT,
     repeated_tool_call_threshold: int = REPEATED_TOOL_CALL_THRESHOLD,
 ) -> list[ChatAgentMiddleware]:
     """Return the ordered safety middleware applied around PDF chat tools."""
@@ -74,21 +73,19 @@ def build_tool_call_safety_middleware(
     _validate_run_limit("model_call_run_limit", model_call_run_limit)
     _validate_run_limit("tool_call_run_limit", tool_call_run_limit)
 
-    if model_call_run_limit is not None:
-        middleware.append(
-            ModelCallLimitMiddleware(
-                run_limit=model_call_run_limit,
-                exit_behavior="end",
-            )
+    middleware.append(
+        ModelCallLimitMiddleware(
+            run_limit=model_call_run_limit,
+            exit_behavior="end",
         )
+    )
 
-    if tool_call_run_limit is not None:
-        middleware.append(
-            ToolCallLimitMiddleware(
-                run_limit=tool_call_run_limit,
-                exit_behavior="continue",
-            )
+    middleware.append(
+        ToolCallLimitMiddleware(
+            run_limit=tool_call_run_limit,
+            exit_behavior="continue",
         )
+    )
 
     # Adapted from deepagents.middleware.patch_tool_calls. This keeps message
     # history structurally valid when a prior run stopped after an AI tool call
@@ -104,16 +101,15 @@ def build_tool_call_safety_middleware(
     return middleware
 
 
-def _validate_run_limit(name: str, value: int | None) -> None:
-    if value is not None and value < 1:
-        raise ValueError(f"{name} must be at least 1, or None to disable.")
+def _validate_run_limit(name: str, value: int) -> None:
+    if value < 1:
+        raise ValueError(f"{name} must be at least 1.")
 
 
 class ToolCallNameRepairMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
     """Route misspelled tool names before LangGraph tries to execute them.
 
-    Exact, case-insensitive, and separator-normalized matches are allowed;
-    fuzzy matching stays opt-in to avoid silently choosing the wrong tool.
+    Exact, case-insensitive, and separator-normalized matches are allowed.
     """
 
     def __init__(
@@ -121,14 +117,10 @@ class ToolCallNameRepairMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
         *,
         registered_tool_names: set[str],
         invalid_tool_name: str = INVALID_TOOL_NAME,
-        enable_fuzzy_matching: bool = False,
-        fuzzy_match_cutoff: float = 0.85,
     ) -> None:
         super().__init__()
         self._registered = set(registered_tool_names)
         self._invalid_tool_name = invalid_tool_name
-        self._enable_fuzzy_matching = enable_fuzzy_matching
-        self._fuzzy_match_cutoff = fuzzy_match_cutoff
         self._registered_lower = {name.lower(): name for name in self._registered}
         self._registered_normalized = {
             _normalize_tool_name(name): name for name in self._registered
@@ -209,15 +201,6 @@ class ToolCallNameRepairMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
         normalized = _normalize_tool_name(name)
         if normalized in self._registered_normalized:
             return self._registered_normalized[normalized]
-        if self._enable_fuzzy_matching:
-            matches = get_close_matches(
-                name,
-                list(self._registered),
-                n=1,
-                cutoff=self._fuzzy_match_cutoff,
-            )
-            if matches:
-                return matches[0]
         return None
 
 
@@ -482,18 +465,19 @@ def _tool_call_signature(*, name: str, args: Any) -> str:
 def _thread_id() -> str:
     try:
         config = get_config()
-    except RuntimeError:
-        return "no_thread"
-    except Exception:
-        logger.debug("Could not read LangGraph config for tool-call safety")
-        return "no_thread"
-    if not isinstance(config, dict):
-        return "no_thread"
-    configurable = config.get("configurable") or {}
-    thread_id = (
-        configurable.get("thread_id") if isinstance(configurable, dict) else None
-    )
-    return str(thread_id) if thread_id is not None else "no_thread"
+    except RuntimeError as exc:
+        raise RuntimeError(
+            "Repeated tool-call safety requires an active LangGraph run config."
+        ) from exc
+    if not isinstance(config, Mapping):
+        raise RuntimeError("LangGraph run config must be a mapping.")
+    configurable = config.get("configurable")
+    if not isinstance(configurable, Mapping):
+        raise RuntimeError("LangGraph run config requires configurable mapping.")
+    thread_id = configurable.get("thread_id")
+    if not isinstance(thread_id, str) or not thread_id.strip():
+        raise RuntimeError("LangGraph run config requires a nonblank thread_id.")
+    return thread_id
 
 
 __all__ = [

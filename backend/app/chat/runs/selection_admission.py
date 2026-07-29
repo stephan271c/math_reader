@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from app.chat.context.selection_types import ChatSelectionSnapshot
+from app.chat.context.selection_types import ChatSelection
 from app.chat.exceptions import ChatSelectionContextInvalidError
 from app.chat.runs.document_loader import ProjectDocumentLoader
 from app.chat.schemas import ActiveSelectionRequest
@@ -16,19 +16,19 @@ async def admit_chat_selections(
     *,
     requests: Sequence[ActiveSelectionRequest],
     document_loader: ProjectDocumentLoader,
-) -> tuple[ChatSelectionSnapshot, ...]:
+) -> tuple[ChatSelection, ...]:
     """Resolve ordered requests against one cached project-document snapshot set."""
 
     if not requests:
         return ()
     documents_by_id = await document_loader.documents_by_id()
-    admitted: list[ChatSelectionSnapshot] = []
+    admitted: list[ChatSelection] = []
     for request in requests:
         document = documents_by_id.get(request.document_id)
         if document is None:
             raise ChatSelectionContextInvalidError()
         admitted.append(
-            ChatSelectionSnapshot.from_admitted_selection_request(
+            ChatSelection.from_admitted_request(
                 request,
                 document_title=_normalize_document_title(document.title),
             )

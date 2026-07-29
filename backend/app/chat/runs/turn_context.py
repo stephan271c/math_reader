@@ -14,7 +14,7 @@ from app.chat.context.project_documents import (
     ProjectDocumentSnapshotLedgerInvalidError,
     project_document_context_diff,
 )
-from app.chat.context.selection_types import ChatSelectionSnapshot
+from app.chat.context.selection_types import ChatSelection
 from app.chat.context.turn_context_snapshot import (
     TurnContextBuildInputs,
     TurnContextMessage,
@@ -46,13 +46,18 @@ from app.chat.thread_workspace_state import ThreadWorkspaceState
 
 
 class RegenerationContextRepository(Protocol):
-    async def get_human_turn_context_for_regeneration(
+    def get_thread_context_baseline(
+        self,
+        thread: ChatThread,
+    ) -> PdfChatContextBaseline | None: ...
+
+    async def get_human_turn_context_snapshot(
         self,
         *,
         thread_id: UUID,
         human_message_id: UUID,
         turn_id: UUID,
-    ) -> tuple[str, CurrentPdfContext | None]: ...
+    ) -> TurnContextSnapshotV1: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,7 +101,7 @@ async def resolve_new_turn_context(
     thread: ChatThread,
     project_id: UUID,
     payload: ChatSubmitCommand,
-    selections: Sequence[ChatSelectionSnapshot],
+    selections: Sequence[ChatSelection],
     document_loader: ProjectDocumentLoader,
     workspace_state: ThreadWorkspaceState,
 ) -> ResolvedTurnContext:
@@ -175,22 +180,14 @@ async def resolve_replay_turn_context(
     project_id: UUID,
     payload: ChatEditCommand,
     human_message_id: UUID,
-    source_turn_id: UUID,
+    source_turn_context: TurnContextSnapshotV1,
     human_content: str,
-    selections: Sequence[ChatSelectionSnapshot],
+    selections: Sequence[ChatSelection],
     document_loader: ProjectDocumentLoader,
     workspace_state: ThreadWorkspaceState,
 ) -> ResolvedTurnContext:
     """Rebuild context for an edit using persisted turn records as input."""
 
-    (
-        project_documents_added,
-        project_documents_changed,
-    ) = await repository.get_human_turn_context_project_documents(
-        thread_id=thread.id,
-        human_message_id=human_message_id,
-        turn_id=source_turn_id,
-    )
     resolved_current_pdf = await resolve_current_pdf_for_workspace(
         session=session,
         workspace_state=workspace_state,
@@ -219,8 +216,8 @@ async def resolve_replay_turn_context(
             current_pdf=resolved_current_pdf.context,
             baseline=baseline,
         ),
-        project_documents_added=project_documents_added,
-        project_documents_changed=project_documents_changed,
+        project_documents_added=source_turn_context.project_documents_added,
+        project_documents_changed=source_turn_context.project_documents_changed,
         mentioned_statements=mentioned_statements,
     )
     generated_context_drafts = build_turn_context_messages(build_inputs)
@@ -257,25 +254,23 @@ async def resolve_regeneration_turn_context(
 ) -> ResolvedRegenerationTurnContext:
     """Reuse only persisted safe prompt facts for one admitted human turn."""
 
-    metadata = thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
-    if "context_baseline" not in metadata:
+    baseline = repository.get_thread_context_baseline(thread)
+    if baseline is None:
         raise ChatContextBaselineInvalidError(
             "Persisted chat context baseline metadata is missing for regeneration."
         )
-    baseline = PdfChatContextBaseline.from_metadata(metadata["context_baseline"])
 
-    (
-        frozen_model_context,
-        last_announced_reading_position,
-    ) = await repository.get_human_turn_context_for_regeneration(
+    snapshot = await repository.get_human_turn_context_snapshot(
         thread_id=thread.id,
         human_message_id=human_message_id,
         turn_id=source_turn_id,
     )
-    current_pdf = last_announced_reading_position or baseline.initial_current_pdf
+    current_pdf = (
+        snapshot.last_announced_reading_position or baseline.initial_current_pdf
+    )
     drafts = (
-        (TurnContextMessage(content=frozen_model_context),)
-        if frozen_model_context
+        (TurnContextMessage(content=snapshot.frozen_model_context),)
+        if snapshot.frozen_model_context
         else ()
     )
     return ResolvedRegenerationTurnContext(

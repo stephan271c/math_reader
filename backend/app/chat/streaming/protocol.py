@@ -7,31 +7,30 @@ tool-owned source payloads before they cross that boundary.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    StrictInt,
-    TypeAdapter,
-    model_validator,
+    SerializationInfo,
+    field_serializer,
 )
 
+from app.chat.assistant_payloads import (
+    AssistantRagCitationSource as RagCitationSource,
+    AssistantRagSourcesData as RagSourcesData,
+    AssistantStatementSearchSourceData as StatementSearchSourceData,
+    AssistantStatementSearchSourceIdentifier as StatementSearchSourceIdentifier,
+    AssistantStatementSearchSourceTarget as StatementSearchSourceTarget,
+)
 from app.chat.context.message_metadata_types import StreamMessageMetadata
-from app.documents.regions import (
-    AppLineRegionPayload,
-    AppPdfRegionPayload,
-    line_regions_to_payload,
-    normalize_line_regions_for_app,
-    normalize_pdf_regions_for_app,
-    pdf_regions_to_payload,
-)
-from app.statement_index.identifier_presentations import (
-    StatementNameIdentifierProjection,
-)
+
+__all__ = [
+    "RagCitationSource",
+    "StatementSearchSourceIdentifier",
+    "StatementSearchSourceTarget",
+]
 
 
 class StreamChunkModel(BaseModel):
@@ -131,163 +130,28 @@ class FinishChunk(StreamChunkModel):
     )
 
 
-_source_page_indices_adapter = TypeAdapter(list[StrictInt])
-
-
-@dataclass(frozen=True, slots=True)
-class SourceGeometry:
-    """Validated citation geometry shared by RAG and statement source events."""
-
-    page_indices: list[StrictInt]
-    line_regions: list[AppLineRegionPayload]
-    pdf_regions: list[AppPdfRegionPayload]
-
-    @classmethod
-    def from_flat_payload(
-        cls,
-        payload: Mapping[str, Any],
-        *,
-        page_indices_key: str,
-    ) -> SourceGeometry:
-        page_indices = _source_page_indices_from_payload(
-            payload,
-            page_indices_key=page_indices_key,
-        )
-        line_regions = line_regions_to_payload(
-            normalize_line_regions_for_app(
-                payload["line_regions"],
-                field_name="line_regions",
-            )
-        )
-        pdf_regions = pdf_regions_to_payload(
-            normalize_pdf_regions_for_app(
-                payload["pdf_regions"],
-                field_name="pdf_regions",
-            )
-        )
-        return cls(
-            page_indices=page_indices,
-            line_regions=line_regions,
-            pdf_regions=pdf_regions,
-        )
-
-    def to_flat_payload(self, *, page_indices_key: str) -> dict[str, Any]:
-        return {
-            page_indices_key: self.page_indices,
-            "line_regions": self.line_regions,
-            "pdf_regions": self.pdf_regions,
-        }
-
-
-def _source_page_indices_from_payload(
-    payload: Mapping[str, Any],
-    *,
-    page_indices_key: str,
-) -> list[StrictInt]:
-    return _source_page_indices_adapter.validate_python(payload[page_indices_key])
-
-
-def _normalize_source_geometry_payload(
-    value: Any,
-    *,
-    page_indices_key: str,
-) -> Any:
-    """Validate geometry and emit the event-owned page-index spelling."""
-
-    if not isinstance(value, Mapping):
-        return value
-    if (
-        page_indices_key not in value
-        or "line_regions" not in value
-        or "pdf_regions" not in value
-    ):
-        return value
-    geometry = SourceGeometry.from_flat_payload(
-        value,
-        page_indices_key=page_indices_key,
-    )
-    normalized = dict(value)
-    normalized.update(geometry.to_flat_payload(page_indices_key=page_indices_key))
-    return normalized
-
-
-class RagCitationSource(StreamChunkModel):
-    """RAG citation source payload streamed from tool artifacts to the UI."""
-
-    source_id: str = Field(alias="sourceId")
-    source_ref: str = Field(alias="sourceRef")
-    document_id: str = Field(alias="documentId")
-    document_ref: str = Field(alias="documentRef")
-    document_title: str = Field(alias="documentTitle")
-    chunk_id: str = Field(alias="chunkId")
-    citation_id: str = Field(alias="citationId")
-    title: str
-    page_indices: list[StrictInt] = Field(alias="pageIndices")
-    markdown_start_line: StrictInt | None = Field(alias="markdownStartLine")
-    markdown_end_line: StrictInt | None = Field(alias="markdownEndLine")
-    line_regions: list[AppLineRegionPayload]
-    pdf_regions: list[AppPdfRegionPayload]
-    snippet: str | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _normalize_source_geometry(cls, value: Any) -> Any:
-        if isinstance(value, Mapping) and "page_indices" in value:
-            raise ValueError("RAG source geometry must use pageIndices.")
-        return _normalize_source_geometry_payload(
-            value,
-            page_indices_key="pageIndices",
-        )
-
-
-class RagSourcesData(StreamChunkModel):
-    tool_call_id: str = Field(alias="toolCallId")
-    sources: list[RagCitationSource]
-
-
-class StatementSearchSourceTarget(StreamChunkModel):
-    """Statement-search target geometry emitted as source data for one hit."""
-
-    kind: str
-    label: str
-    page_indices: list[StrictInt]
-    line_regions: list[AppLineRegionPayload]
-    pdf_regions: list[AppPdfRegionPayload]
-
-    @model_validator(mode="before")
-    @classmethod
-    def _normalize_source_geometry(cls, value: Any) -> Any:
-        return _normalize_source_geometry_payload(
-            value,
-            page_indices_key="page_indices",
-        )
-
-
-class StatementSearchSourceIdentifier(StatementNameIdentifierProjection):
-    """API boundary projection of a statement-name identifier."""
-
-    model_config = ConfigDict(extra="forbid", populate_by_name=False)
-
-
-class StatementSearchSourceData(StreamChunkModel):
-    tool_call_id: str = Field(alias="toolCallId")
-    document_id: str
-    document_title: str
-    statement_index: StrictInt
-    name: str
-    statement_type: str | None = None
-    author_label: str | None = None
-    system_number: str | None = None
-    identifiers: list[StatementSearchSourceIdentifier] = Field(default_factory=list)
-    aliases: list[str] = Field(default_factory=list)
-    targets: list[StatementSearchSourceTarget]
-
-
 class DataStatementSearchSourceChunk(StreamChunkModel):
     type: Literal["data-statement-search-source"] = "data-statement-search-source"
     id: str | None = None
     data: StatementSearchSourceData
     transient: bool | None = None
+
+    @field_serializer("data")
+    def serialize_data(
+        self,
+        value: StatementSearchSourceData,
+        info: SerializationInfo,
+    ) -> dict[str, object]:
+        """Project the shared value with the stream caller's null policy."""
+
+        payload = value.model_dump(
+            mode="json",
+            by_alias=True,
+            exclude_none=info.exclude_none,
+            exclude_unset=info.exclude_unset,
+        )
+        tool_call_id = payload.pop("toolCallId")
+        return {"toolCallId": tool_call_id, **payload}
 
 
 class DataRagSourcesChunk(StreamChunkModel):
@@ -295,6 +159,23 @@ class DataRagSourcesChunk(StreamChunkModel):
     id: str | None = None
     data: RagSourcesData
     transient: bool | None = None
+
+    @field_serializer("data")
+    def serialize_data(
+        self,
+        value: RagSourcesData,
+        info: SerializationInfo,
+    ) -> dict[str, object]:
+        """Project the shared value with the stream caller's null policy."""
+
+        payload = value.model_dump(
+            mode="json",
+            by_alias=True,
+            exclude_none=info.exclude_none,
+            exclude_unset=info.exclude_unset,
+        )
+        tool_call_id = payload.pop("toolCallId")
+        return {"toolCallId": tool_call_id, **payload}
 
 
 StreamChunk = Annotated[

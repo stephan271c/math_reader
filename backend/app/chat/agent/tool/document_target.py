@@ -7,11 +7,8 @@ modules still enforce project membership before reading document data.
 
 from __future__ import annotations
 
-from typing import Literal
-
+from app.chat.assistant_payloads import RetrievalTarget
 from app.chat.context.types import PdfChatContext
-
-RetrievalTarget = Literal["project", "current_pdf", "document"]
 
 
 def resolve_retrieval_document_id(

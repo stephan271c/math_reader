@@ -5,20 +5,14 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
 from uuid import UUID
 
 from app.chat.context.message_metadata_types import (
-    CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
-    ChatMessageMetadata,
+    HumanChatMessageMetadataV2,
 )
 from app.chat.context.selection_types import (
-    ChatSelectionSnapshot,
-    ChatSelectionSnapshotDecodeError,
-    chat_selection_snapshots_to_metadata,
-    hydrate_chat_selection_snapshots,
+    ChatSelection,
 )
-from app.chat.models import ChatMessage
 from app.chat.runs.commands import (
     EditSelectionIntent,
     OmittedEditSelections,
@@ -29,30 +23,24 @@ from app.selection.debug_metrics import sanitize_selection_debug_metrics
 logger = logging.getLogger("app.chat.runs.service")
 
 
-class ChatSelectionsMetadataInvalidError(RuntimeError):
-    """Raised when persisted human-message metadata cannot hydrate selections."""
-
-    pass
-
-
 @dataclass(frozen=True, slots=True)
 class ResolvedEditSelections:
     """The one immutable selection value retained by an admitted Edit."""
 
-    selections: tuple[ChatSelectionSnapshot, ...]
+    selections: tuple[ChatSelection, ...]
     selection_was_explicit: bool
 
 
 def message_metadata_from_selections(
-    selections: Sequence[ChatSelectionSnapshot],
-) -> ChatMessageMetadata | None:
+    selections: Sequence[ChatSelection],
+) -> HumanChatMessageMetadataV2 | None:
     """Persist ordered human selections without observability details."""
 
     return (
-        {
-            "message_schema_version": CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
-            "selections": chat_selection_snapshots_to_metadata(selections),
-        }
+        HumanChatMessageMetadataV2.model_construct(
+            message_schema_version=2,
+            selections=tuple(selections),
+        )
         if selections
         else None
     )
@@ -87,8 +75,8 @@ def log_selection_debug_metrics(
 
 def resolve_edit_selections(
     *,
-    selection_intent: EditSelectionIntent[ChatSelectionSnapshot],
-    stored_selections: Sequence[ChatSelectionSnapshot],
+    selection_intent: EditSelectionIntent[ChatSelection],
+    stored_selections: Sequence[ChatSelection],
 ) -> ResolvedEditSelections:
     """Preserve omitted snapshot selections or admit an explicit replacement."""
 
@@ -103,41 +91,3 @@ def resolve_edit_selections(
             OmittedEditSelections,
         ),
     )
-
-
-def stored_message_selections(message: ChatMessage) -> list[ChatSelectionSnapshot]:
-    """Return stored selections, failing loudly if a present list is malformed."""
-
-    metadata_json = _stored_message_metadata(message)
-    if metadata_json is None:
-        return []
-    if "selections" not in metadata_json:
-        return []
-    return _required_stored_selections(
-        metadata_json.get("selections"),
-        message_id=message.id,
-    )
-
-
-def _stored_message_metadata(message: ChatMessage) -> dict[str, Any] | None:
-    metadata_json = message.metadata_json
-    if metadata_json is None:
-        return None
-    if not isinstance(metadata_json, dict):
-        raise ChatSelectionsMetadataInvalidError(
-            f"Stored chat message {message.id} metadata must be an object or null."
-        )
-    return metadata_json
-
-
-def _required_stored_selections(
-    value: object,
-    *,
-    message_id: UUID,
-) -> list[ChatSelectionSnapshot]:
-    try:
-        return hydrate_chat_selection_snapshots(value, require_non_empty=True)
-    except ChatSelectionSnapshotDecodeError as exc:
-        raise ChatSelectionsMetadataInvalidError(
-            f"Stored chat message {message_id} selections metadata is malformed."
-        ) from exc

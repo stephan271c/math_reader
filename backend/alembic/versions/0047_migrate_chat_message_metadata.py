@@ -75,29 +75,31 @@ def _is_finite_number(value: object) -> bool:
     )
 
 
-def _validate_selection(value: object) -> None:
-    selection = _require_object(value, context="stored chat selection")
+def _validate_selection(value: object, *, path: str) -> None:
+    selection = _require_object(value, context=path)
     _require_non_blank_string(
         selection.get("document_id"),
-        context="stored chat selection document ID",
+        context=f"{path}.document_id",
     )
-    document_title = selection.get("document_title")
-    if document_title is not None and not isinstance(document_title, str):
-        raise RuntimeError("stored chat selection document title is invalid")
+    if "document_title" in selection and not isinstance(
+        selection["document_title"], str
+    ):
+        raise RuntimeError(f"{path}.document_title is invalid")
     _require_non_blank_string(
         selection.get("text"),
-        context="stored chat selection text",
+        context=f"{path}.text",
     )
     pages = _require_list(
         selection.get("pages"),
-        context="stored chat selection pages",
+        context=f"{path}.pages",
     )
     if not pages:
-        raise RuntimeError("stored chat selection pages are empty")
+        raise RuntimeError(f"{path}.pages is empty")
     for page_index, raw_page in enumerate(pages):
+        page_path = f"{path}.pages.{page_index}"
         page = _require_object(
             raw_page,
-            context=f"stored chat selection page {page_index}",
+            context=page_path,
         )
         stored_page_index = page.get("page_index")
         if (
@@ -105,36 +107,30 @@ def _validate_selection(value: object) -> None:
             or isinstance(stored_page_index, bool)
             or stored_page_index < 0
         ):
-            raise RuntimeError(
-                f"stored chat selection page {page_index} index is invalid"
-            )
+            raise RuntimeError(f"{page_path}.page_index is invalid")
         rects = _require_list(
             page.get("rects"),
-            context=f"stored chat selection page {page_index} rectangles",
+            context=f"{page_path}.rects",
         )
         if not rects:
-            raise RuntimeError(
-                f"stored chat selection page {page_index} rectangles are empty"
-            )
+            raise RuntimeError(f"{page_path}.rects is empty")
         for rect_index, raw_rect in enumerate(rects):
+            rect_path = f"{page_path}.rects.{rect_index}"
             rect = _require_object(
                 raw_rect,
-                context=(
-                    f"stored chat selection page {page_index} rectangle {rect_index}"
-                ),
+                context=rect_path,
             )
             coordinates = tuple(rect.get(name) for name in ("x0", "y0", "x1", "y1"))
             if not all(_is_finite_number(coordinate) for coordinate in coordinates):
-                raise RuntimeError(
-                    f"stored chat selection page {page_index} "
-                    f"rectangle {rect_index} coordinates are invalid"
+                invalid_coordinate = next(
+                    name
+                    for name in ("x0", "y0", "x1", "y1")
+                    if not _is_finite_number(rect.get(name))
                 )
+                raise RuntimeError(f"{rect_path}.{invalid_coordinate} is invalid")
             x0, y0, x1, y1 = coordinates
             if float(x1) <= float(x0) or float(y1) <= float(y0):
-                raise RuntimeError(
-                    f"stored chat selection page {page_index} "
-                    f"rectangle {rect_index} has no positive area"
-                )
+                raise RuntimeError(f"{rect_path} has no positive area")
 
 
 def _validate_tool_part(part: dict[str, Any], *, index: int) -> None:
@@ -225,9 +221,7 @@ def _validate_ui_parts(value: object) -> None:
         if part_type in _DATA_PART_TYPES:
             _validate_data_part(part, index=index)
             continue
-        raise RuntimeError(
-            f"stored assistant UI part {index} type {part_type!r} is unsupported"
-        )
+        raise RuntimeError(f"stored assistant UI part {index} type is unsupported")
 
 
 def _validate_citation_context(value: object) -> None:
@@ -258,9 +252,7 @@ def _migrate_human_metadata(metadata: dict[str, Any]) -> dict[str, Any] | None:
     schema_version = metadata.get(_MESSAGE_SCHEMA_VERSION_KEY)
     if _MESSAGE_SCHEMA_VERSION_KEY in metadata:
         if schema_version != _MESSAGE_SCHEMA_VERSION:
-            raise RuntimeError(
-                f"stored human metadata has unsupported schema version {schema_version!r}"
-            )
+            raise RuntimeError("stored human metadata has unsupported schema version")
         if has_singular_selection:
             raise RuntimeError("versioned human metadata still uses singular selection")
         return None
@@ -274,8 +266,8 @@ def _migrate_human_metadata(metadata: dict[str, Any]) -> dict[str, Any] | None:
         )
         if not selections:
             raise RuntimeError("stored human selections are empty")
-    for selection in selections:
-        _validate_selection(selection)
+    for selection_index, selection in enumerate(selections):
+        _validate_selection(selection, path=f"selections.{selection_index}")
 
     migrated = dict(metadata)
     migrated.pop("selection", None)
@@ -291,8 +283,7 @@ def _migrate_assistant_metadata(metadata: dict[str, Any]) -> dict[str, Any] | No
         schema_version = metadata[_MESSAGE_SCHEMA_VERSION_KEY]
         if schema_version != _MESSAGE_SCHEMA_VERSION:
             raise RuntimeError(
-                "stored assistant metadata has unsupported schema version "
-                f"{schema_version!r}"
+                "stored assistant metadata has unsupported schema version"
             )
         return None
 
@@ -332,7 +323,7 @@ def upgrade() -> None:
                 else _migrate_assistant_metadata(metadata)
             )
         except RuntimeError as exc:
-            raise RuntimeError(f"chat message {row.id}: {exc}") from exc
+            raise RuntimeError(f"chat message {row.id} role {row.role}: {exc}") from exc
         if migrated is not None:
             updates.append((row.id, migrated))
 

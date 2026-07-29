@@ -2,21 +2,28 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.messages.tool import ToolCall
 from pydantic import ValidationError
 
+from app.chat.assistant_payloads import AssistantToolInput
 from app.chat.agent.tool.registration import canonicalize_pdf_chat_tool_input
-from app.chat.context.message_metadata_types import (
-    PersistedDataPart,
-    PersistedStepStartPart,
-    PersistedToolPart,
-    PersistedUiPart,
+from app.chat.context.assistant_metadata import (
+    AssistantListProjectDocumentsInputPart,
+    AssistantReadFileInputPart,
+    AssistantReasoningPart,
+    AssistantRetrieveProjectContextInputPart,
+    AssistantStepStartPart,
+    AssistantStatementSearchInputPart,
+    AssistantTextPart,
+    AssistantUiPartV2,
+    assistant_data_part,
+    assistant_tool_input_part,
+    assistant_tool_output_part,
 )
 from app.chat.streaming.langchain_adapter import (
     content_parts_from_message_stream_part,
@@ -61,7 +68,39 @@ class CompletedAssistant:
 
     assistant_message_id: UUID
     emitted_text: str
-    persisted_ui_parts: tuple[PersistedUiPart, ...]
+    persisted_ui_parts: tuple[AssistantUiPartV2, ...]
+
+
+@dataclass(slots=True)
+class _PersistedContentPartBuilder:
+    """Ordered delta accumulator finalized only at a content-part boundary."""
+
+    part_type: Literal["text", "reasoning"]
+    fragments: list[str] = field(default_factory=list)
+    closed: bool = False
+
+    def append(self, text: str) -> None:
+        if self.closed:
+            raise RuntimeError("Closed assistant content part cannot accept deltas.")
+        if text:
+            self.fragments.append(text)
+
+    def close(self) -> None:
+        if self.closed:
+            raise RuntimeError("Assistant content part was finalized more than once.")
+        self.closed = True
+
+    def persisted_part(self) -> AssistantTextPart | AssistantReasoningPart | None:
+        if not self.closed:
+            raise RuntimeError(
+                "Assistant content parts must be finalized before completion."
+            )
+        text = "".join(self.fragments)
+        if not text:
+            return None
+        if self.part_type == "text":
+            return AssistantTextPart(type="text", text=text, state="done")
+        return AssistantReasoningPart(type="reasoning", text=text, state="done")
 
 
 @dataclass(slots=True)
@@ -75,8 +114,16 @@ class AssistantStreamState:
     reasoning_part_count: int = 0
     tool_steps: ToolStepLedger = field(default_factory=ToolStepLedger)
     _text_fragments: list[str] = field(default_factory=list, repr=False)
-    _persisted_ui_parts: list[PersistedUiPart] = field(
+    _ordered_ui_parts: list[AssistantUiPartV2 | _PersistedContentPartBuilder] = field(
         default_factory=list,
+        repr=False,
+    )
+    _active_text_part: _PersistedContentPartBuilder | None = field(
+        default=None,
+        repr=False,
+    )
+    _active_reasoning_part: _PersistedContentPartBuilder | None = field(
+        default=None,
         repr=False,
     )
     _tool_part_indexes: dict[str, int] = field(default_factory=dict, repr=False)
@@ -93,11 +140,15 @@ class AssistantStreamState:
             events.append(TextStartChunk(id=text_part_id))
         if text:
             self._text_fragments.append(text)
+        active_part = self._active_text_part
+        if active_part is None:
+            raise RuntimeError("Active text part is missing its durable accumulator.")
+        active_part.append(text)
         events.append(TextDeltaChunk(id=text_part_id, delta=text))
         return events
 
     def append_reasoning_delta(self, text: str) -> list[StreamChunk]:
-        """Emit live reasoning deltas without adding them to persisted text."""
+        """Append provider reasoning while keeping it separate from public text."""
 
         self._require_in_progress()
         events: list[StreamChunk] = []
@@ -105,6 +156,12 @@ class AssistantStreamState:
         if reasoning_part_id is None:
             reasoning_part_id = self._start_reasoning_part()
             events.append(ReasoningStartChunk(id=reasoning_part_id))
+        active_part = self._active_reasoning_part
+        if active_part is None:
+            raise RuntimeError(
+                "Active reasoning part is missing its durable accumulator."
+            )
+        active_part.append(text)
         events.append(ReasoningDeltaChunk(id=reasoning_part_id, delta=text))
         return events
 
@@ -113,7 +170,7 @@ class AssistantStreamState:
         *,
         tool_call_id: str,
         tool_name: str,
-        tool_input: dict[str, Any],
+        tool_input: AssistantToolInput,
         title: str,
     ) -> bool:
         """Register one tool step for transport and final semantic persistence."""
@@ -125,14 +182,13 @@ class AssistantStreamState:
         )
         if not started:
             return False
-        self._persisted_ui_parts.append(PersistedStepStartPart(type="step-start"))
-        self._tool_part_indexes[tool_call_id] = len(self._persisted_ui_parts)
-        self._persisted_ui_parts.append(
-            PersistedToolPart(
-                type=f"tool-{tool_name}",
-                toolCallId=tool_call_id,
-                state="input-available",
-                input=deepcopy(tool_input),
+        self._ordered_ui_parts.append(AssistantStepStartPart(type="step-start"))
+        self._tool_part_indexes[tool_call_id] = len(self._ordered_ui_parts)
+        self._ordered_ui_parts.append(
+            assistant_tool_input_part(
+                tool_name=tool_name,
+                tool_call_id=tool_call_id,
+                tool_input=tool_input,
                 title=title,
             )
         )
@@ -163,49 +219,70 @@ class AssistantStreamState:
         index = self._tool_part_indexes.get(tool_call_id)
         if index is None:
             raise RuntimeError("Completed tool call is missing its persisted input.")
-        current = self._persisted_ui_parts[index]
-        if not isinstance(current, dict) or current.get("toolCallId") != tool_call_id:
+        current = self._ordered_ui_parts[index]
+        if (
+            not isinstance(
+                current,
+                (
+                    AssistantListProjectDocumentsInputPart,
+                    AssistantRetrieveProjectContextInputPart,
+                    AssistantReadFileInputPart,
+                    AssistantStatementSearchInputPart,
+                ),
+            )
+            or current.tool_call_id != tool_call_id
+        ):
             raise RuntimeError("Persisted tool lifecycle state is inconsistent.")
-        current_tool = cast(PersistedToolPart, current)
-        updated = PersistedToolPart(
-            type=current_tool["type"],
-            toolCallId=tool_call_id,
-            state=(
-                "output-error"
+        updated = assistant_tool_output_part(
+            current,
+            output=output_result.output,
+            error_text=(
+                output_result.error_text or ""
                 if output_result.status == "error"
-                else "output-available"
+                else None
             ),
-            input=current_tool["input"],
-            title=current_tool["title"],
         )
-        if output_result.status == "error":
-            updated["errorText"] = output_result.error_text or ""
-        else:
-            updated["output"] = output_result.output
-        self._persisted_ui_parts[index] = updated
+        self._ordered_ui_parts[index] = updated
 
         for chunk in data_chunks:
             if chunk.transient:
                 continue
-            persisted = PersistedDataPart(
-                type=chunk.type,
-                data=chunk.data.model_dump(by_alias=True),
+            self._ordered_ui_parts.append(
+                assistant_data_part(
+                    part_type=chunk.type,
+                    part_id=chunk.id,
+                    data=chunk.data,
+                )
             )
-            if chunk.id is not None:
-                persisted["id"] = chunk.id
-            self._persisted_ui_parts.append(persisted)
         return True
 
     def completed(self) -> CompletedAssistant:
         """Transfer the assembled value into its durable completion owner."""
 
         if self._completed is None:
+            if (
+                self.text_part_id is not None
+                or self.reasoning_part_id is not None
+                or self._active_text_part is not None
+                or self._active_reasoning_part is not None
+            ):
+                raise RuntimeError(
+                    "Assistant content parts must be finalized before completion."
+                )
+            persisted_ui_parts: list[AssistantUiPartV2] = []
+            for part in self._ordered_ui_parts:
+                if isinstance(part, _PersistedContentPartBuilder):
+                    persisted_part = part.persisted_part()
+                    if persisted_part is not None:
+                        persisted_ui_parts.append(persisted_part)
+                else:
+                    persisted_ui_parts.append(part)
             self._completed = CompletedAssistant(
                 assistant_message_id=self.assistant_message_id,
                 emitted_text="".join(self._text_fragments),
-                persisted_ui_parts=tuple(self._persisted_ui_parts),
+                persisted_ui_parts=tuple(persisted_ui_parts),
             )
-            self._persisted_ui_parts.clear()
+            self._ordered_ui_parts.clear()
             self._tool_part_indexes.clear()
         return self._completed
 
@@ -215,17 +292,38 @@ class AssistantStreamState:
         self._require_in_progress()
         events: list[StreamChunk] = []
         if self.reasoning_part_id is not None:
+            active_part = self._active_reasoning_part
+            if active_part is None:
+                raise RuntimeError(
+                    "Active reasoning part is missing its durable accumulator."
+                )
+            active_part.close()
+            self._active_reasoning_part = None
             events.append(ReasoningEndChunk(id=self.reasoning_part_id))
             self.reasoning_part_id = None
+        elif self._active_reasoning_part is not None:
+            raise RuntimeError("Durable reasoning part is missing its live lifecycle.")
         if self.text_part_id is not None:
+            active_part = self._active_text_part
+            if active_part is None:
+                raise RuntimeError(
+                    "Active text part is missing its durable accumulator."
+                )
+            active_part.close()
+            self._active_text_part = None
             events.append(TextEndChunk(id=self.text_part_id))
             self.text_part_id = None
+        elif self._active_text_part is not None:
+            raise RuntimeError("Durable text part is missing its live lifecycle.")
         return events
 
     def _start_text_part(self) -> str:
         self.text_part_count += 1
         suffix = "" if self.text_part_count == 1 else f"-{self.text_part_count}"
         self.text_part_id = f"text-{self.assistant_message_id}{suffix}"
+        active_part = _PersistedContentPartBuilder(part_type="text")
+        self._ordered_ui_parts.append(active_part)
+        self._active_text_part = active_part
         return self.text_part_id
 
     def _start_reasoning_part(self) -> str:
@@ -234,6 +332,9 @@ class AssistantStreamState:
             "" if self.reasoning_part_count == 1 else f"-{self.reasoning_part_count}"
         )
         self.reasoning_part_id = f"reasoning-{self.assistant_message_id}{suffix}"
+        active_part = _PersistedContentPartBuilder(part_type="reasoning")
+        self._ordered_ui_parts.append(active_part)
+        self._active_reasoning_part = active_part
         return self.reasoning_part_id
 
     def _require_in_progress(self) -> None:
@@ -358,7 +459,7 @@ def _required_tool_call_input(
     tool_call: ToolCall,
     *,
     tool_call_id: str,
-) -> tuple[str, dict[str, Any]]:
+) -> tuple[str, AssistantToolInput]:
     tool_name = required_tool_name(
         tool_call.get("name"),
         context=f"Tool input for {tool_call_id!r}",

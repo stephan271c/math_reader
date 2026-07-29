@@ -13,10 +13,10 @@ from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEventMetadata,
 )
 from app.chat.context.selection_types import (
-    ChatSelectionSnapshot,
-    ChatSelectionSnapshotMetadata,
-    chat_selection_snapshots_to_metadata,
-    hydrate_chat_selection_snapshots,
+    ChatSelection,
+    ChatSelectionMetadataV1,
+    chat_selections_to_storage_v1,
+    chat_selections_from_storage_v1,
 )
 from app.chat.context.rendering import (
     render_active_selections_context,
@@ -42,7 +42,7 @@ class MentionedStatementsFactsMetadata(TypedDict):
 class TurnContextSnapshotV1Metadata(TypedDict):
     version: int
     frozen_model_context: str
-    selections: list[ChatSelectionSnapshotMetadata]
+    selections: list[ChatSelectionMetadataV1]
     project_documents_added: list[ProjectDocumentContextEventMetadata]
     project_documents_changed: list[ProjectDocumentContextEventMetadata]
     mentioned_statements: MentionedStatementsFactsMetadata | None
@@ -63,7 +63,7 @@ class TurnContextMessage:
 
 @dataclass(frozen=True, slots=True)
 class TurnContextBuildInputs:
-    selections: Sequence[ChatSelectionSnapshot]
+    selections: Sequence[ChatSelection]
     current_pdf: CurrentPdfContext
     include_reading_position: bool = False
     project_documents_added: Sequence[ProjectDocumentContextEvent] = ()
@@ -76,7 +76,7 @@ class TurnContextSnapshotV1:
     """All model-context facts captured for one human turn."""
 
     frozen_model_context: str
-    selections: tuple[ChatSelectionSnapshot, ...]
+    selections: tuple[ChatSelection, ...]
     project_documents_added: tuple[ProjectDocumentContextEvent, ...]
     project_documents_changed: tuple[ProjectDocumentContextEvent, ...]
     mentioned_statements: MentionedStatementsContext | None
@@ -88,7 +88,7 @@ class TurnContextSnapshotV1:
         return {
             "version": TURN_CONTEXT_SNAPSHOT_VERSION,
             "frozen_model_context": self.frozen_model_context,
-            "selections": chat_selection_snapshots_to_metadata(self.selections),
+            "selections": chat_selections_to_storage_v1(self.selections),
             "project_documents_added": [
                 event.to_metadata() for event in self.project_documents_added
             ],
@@ -139,19 +139,19 @@ class TurnContextSnapshotV1:
                 "turn context snapshot must have the exact V1 fields"
             )
         return cls(
-            frozen_model_context=frozen_model_context_from_metadata(mapping),
-            selections=selections_from_turn_context_metadata(mapping),
+            frozen_model_context=_frozen_model_context_from_metadata(mapping),
+            selections=_selections_from_metadata(mapping),
             project_documents_added=_project_documents_from_metadata(
                 mapping, "project_documents_added"
             ),
             project_documents_changed=_project_documents_from_metadata(
                 mapping, "project_documents_changed"
             ),
-            mentioned_statements=mentioned_statements_from_metadata(mapping),
-            emitted_reading_position=reading_position_from_metadata(
+            mentioned_statements=_mentioned_statements_from_metadata(mapping),
+            emitted_reading_position=_reading_position_from_metadata(
                 mapping, "emitted_reading_position"
             ),
-            last_announced_reading_position=reading_position_from_metadata(
+            last_announced_reading_position=_reading_position_from_metadata(
                 mapping, "last_announced_reading_position"
             ),
         )
@@ -205,8 +205,7 @@ def snapshot_from_turn_context(
     )
 
 
-def frozen_model_context_from_metadata(value: object) -> str:
-    mapping = _snapshot_mapping(value)
+def _frozen_model_context_from_metadata(mapping: Mapping[object, object]) -> str:
     raw = mapping.get("frozen_model_context")
     if not isinstance(raw, str):
         raise TurnContextSnapshotDecodeError(
@@ -215,13 +214,12 @@ def frozen_model_context_from_metadata(value: object) -> str:
     return raw
 
 
-def selections_from_turn_context_metadata(
-    value: object,
-) -> tuple[ChatSelectionSnapshot, ...]:
-    mapping = _snapshot_mapping(value)
+def _selections_from_metadata(
+    mapping: Mapping[object, object],
+) -> tuple[ChatSelection, ...]:
     try:
         return tuple(
-            hydrate_chat_selection_snapshots(
+            chat_selections_from_storage_v1(
                 mapping.get("selections"), require_non_empty=False
             )
         )
@@ -231,21 +229,9 @@ def selections_from_turn_context_metadata(
         ) from exc
 
 
-def project_documents_from_turn_context_metadata(
-    value: object,
-    *,
-    changed: bool,
-) -> tuple[ProjectDocumentContextEvent, ...]:
-    return _project_documents_from_metadata(
-        _snapshot_mapping(value),
-        "project_documents_changed" if changed else "project_documents_added",
-    )
-
-
-def mentioned_statements_from_metadata(
-    value: object,
+def _mentioned_statements_from_metadata(
+    mapping: Mapping[object, object],
 ) -> MentionedStatementsContext | None:
-    mapping = _snapshot_mapping(value)
     raw = mapping.get("mentioned_statements")
     if raw is None:
         return None
@@ -280,11 +266,10 @@ def mentioned_statements_from_metadata(
         ) from exc
 
 
-def reading_position_from_metadata(
-    value: object,
+def _reading_position_from_metadata(
+    mapping: Mapping[object, object],
     field: str,
 ) -> CurrentPdfContext | None:
-    mapping = _snapshot_mapping(value)
     raw = mapping.get(field)
     if raw is None:
         return None

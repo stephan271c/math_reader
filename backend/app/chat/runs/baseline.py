@@ -23,15 +23,11 @@ async def ensure_context_baseline(
 ) -> PdfChatContextBaseline:
     """Return the thread baseline, creating the versioned metadata if absent."""
 
-    stored_metadata = (
-        thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
-    )
-    if "context_baseline" in stored_metadata:
-        return PdfChatContextBaseline.from_metadata(stored_metadata["context_baseline"])
+    stored_baseline = repository.get_thread_context_baseline(thread)
+    if stored_baseline is not None:
+        return stored_baseline
 
     documents = await document_loader.list()
-    if not isinstance(thread.metadata_json, dict):
-        thread.metadata_json = None
     baseline = PdfChatContextBaseline(
         schema_version=PdfChatContextBaseline.SCHEMA_VERSION,
         project_document_snapshots=tuple(documents),

@@ -64,13 +64,18 @@ class ChatForkService:
                 "Cannot fork this response because its checkpoint history is unavailable."
             ) from exc
         try:
-            clone = await self.repository.fork_thread_at_message(
-                source_thread=source_thread,
-                assistant_message=assistant_message,
-                open_document_ids=workspace_state.open_document_ids,
-                active_document_id=workspace_state.active_document_id,
-                page_by_document_id=workspace_state.page_by_document_id,
-            )
+            try:
+                clone = await self.repository.fork_thread_at_message(
+                    source_thread=source_thread,
+                    assistant_message=assistant_message,
+                    open_document_ids=workspace_state.open_document_ids,
+                    active_document_id=workspace_state.active_document_id,
+                    page_by_document_id=workspace_state.page_by_document_id,
+                )
+            except CanonicalCheckpointError as exc:
+                raise ChatCheckpointUnavailableError(
+                    "Cannot fork this response because its checkpoint history is unavailable."
+                ) from exc
             forked_thread = clone.thread
             forked_thread_id = forked_thread.id
             try:

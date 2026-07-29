@@ -19,9 +19,9 @@ from app.chat.context.read_file_limits import MAX_READ_FILE_LIMIT
 from app.chat.context.selection_types import (
     MAX_SELECTION_PAGES_BODY_CHARS,
     MAX_SELECTION_STATEMENTS_BODY_CHARS,
-    ChatSelectionPageSnapshot,
-    ChatSelectionSnapshot,
-    ChatSelectionStatementSnapshot,
+    ChatSelectionPage,
+    ChatSelection,
+    ChatSelectionStatement,
 )
 from app.statement_index.types import MentionedStatementSnapshot
 
@@ -238,7 +238,7 @@ def _render_project_document_event(
 
 
 def render_active_selections_context(
-    selections: Sequence[ChatSelectionSnapshot],
+    selections: Sequence[ChatSelection],
 ) -> str:
     """Render one ordered collection without exposing debug-only fields."""
 
@@ -255,7 +255,7 @@ def render_active_selections_context(
     return "\n".join(lines)
 
 
-def _render_selection_lines(selection: ChatSelectionSnapshot) -> list[str]:
+def _render_selection_lines(selection: ChatSelection) -> list[str]:
     lines = [f"Document id: {selection.document_id}"]
     document_title = _render_selection_document_title(selection.document_title)
     if document_title is not None:
@@ -409,7 +409,7 @@ def _render_selection_document_title(value: str | None) -> str | None:
 
 
 def _render_selection_pages_block(
-    pages: Sequence[ChatSelectionPageSnapshot],
+    pages: Sequence[ChatSelectionPage],
 ) -> str:
     body = _BoundedSelectionBody(MAX_SELECTION_PAGES_BODY_CHARS)
     page_numbers: set[int] = set()
@@ -436,7 +436,7 @@ def _render_selection_pages_block(
 
 
 def _render_selection_statements_block(
-    selection: ChatSelectionSnapshot,
+    selection: ChatSelection,
 ) -> str | None:
     statements = selection.statements
     expansion = selection.selection_expansion
@@ -468,9 +468,9 @@ def _render_selection_statements_block(
 
 
 def _accepted_selection_statements(
-    statements: Sequence[ChatSelectionStatementSnapshot],
+    statements: Sequence[ChatSelectionStatement],
     accepted_indices: Sequence[int],
-) -> Iterator[ChatSelectionStatementSnapshot]:
+) -> Iterator[ChatSelectionStatement]:
     """Yield the resolver-accepted subsequence without rescoring coverage."""
 
     accepted = iter(accepted_indices)
@@ -491,7 +491,7 @@ def _accepted_selection_statements(
 
 def _append_selection_relationships(
     body: _BoundedSelectionBody,
-    statement: ChatSelectionStatementSnapshot,
+    statement: ChatSelectionStatement,
 ) -> bool:
     for names, label in (
         (statement.reference_names, "references"),

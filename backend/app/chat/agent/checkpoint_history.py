@@ -27,7 +27,11 @@ from app.chat.agent.runtime_config import (
     PDF_CHAT_CHECKPOINT_NS_METADATA_KEY,
     pdf_chat_agent_config,
 )
-from app.chat.context.message_metadata_types import CanonicalCheckpointRefMetadata
+from app.chat.context.assistant_metadata import (
+    AssistantMessageMetadata,
+    AssistantMetadataDecodeError,
+    assistant_metadata_from_storage,
+)
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 
@@ -67,7 +71,7 @@ class CanonicalCheckpointRef:
         if not isinstance(self.producer_assistant_run_id, UUID):
             raise TypeError("Canonical checkpoint producer id must be a UUID.")
 
-    def to_metadata(self) -> CanonicalCheckpointRefMetadata:
+    def to_metadata(self) -> dict[str, str]:
         return {
             "checkpoint_id": self.checkpoint_id,
             "turn_id": str(self.turn_id),
@@ -138,7 +142,7 @@ class PdfChatCheckpointHistory:
     ) -> CanonicalCheckpointRef:
         """Read the canonical checkpoint identity already validated at SQL write time."""
 
-        return _canonical_ref_from_assistant(
+        return canonical_ref_from_assistant(
             assistant_message,
             thread_id=thread_id,
         )
@@ -650,65 +654,76 @@ def _remap_base_message_ids(
             _remap_base_message_ids(child, message_id_map=message_id_map)
 
 
-def _canonical_ref_from_assistant(
+def canonical_ref_from_assistant(
     assistant_message: ChatMessage,
     *,
     thread_id: UUID,
 ) -> CanonicalCheckpointRef:
+    metadata = canonical_assistant_metadata(
+        assistant_message,
+        thread_id=thread_id,
+    )
+    ref = metadata.canonical_checkpoint
+    if ref is None:  # guarded by canonical_assistant_metadata
+        raise CanonicalCheckpointError(
+            "Canonical assistant checkpoint reference is missing."
+        )
+    return CanonicalCheckpointRef(
+        checkpoint_id=ref.checkpoint_id,
+        turn_id=ref.turn_id,
+        producer_assistant_run_id=ref.producer_assistant_run_id,
+    )
+
+
+def canonical_assistant_metadata(
+    assistant_message: ChatMessage,
+    *,
+    thread_id: UUID,
+) -> AssistantMessageMetadata:
+    """Hydrate once and bind typed metadata to its owning SQL assistant row."""
+
     if assistant_message.role != ChatMessageRole.ai:
         raise CanonicalCheckpointError(
             "Canonical checkpoint owner is not an assistant."
         )
     if assistant_message.thread_id != thread_id:
         raise CanonicalCheckpointError("Canonical assistant belongs to another thread.")
-    metadata = assistant_message.metadata_json
-    raw_ref = (
-        metadata.get("canonical_checkpoint") if isinstance(metadata, dict) else None
-    )
-    if not isinstance(raw_ref, Mapping):
+    try:
+        metadata = assistant_metadata_from_storage(
+            assistant_message.metadata_json,
+            message_id=assistant_message.id,
+        )
+    except AssistantMetadataDecodeError as exc:
+        raise CanonicalCheckpointError(
+            f"Canonical assistant {assistant_message.id} metadata is undecodable."
+        ) from exc
+    ref = metadata.canonical_checkpoint
+    if ref is None:
         raise CanonicalCheckpointError(
             "Canonical assistant checkpoint reference is missing."
         )
-    checkpoint_id = require_nonblank_string(
-        raw_ref.get("checkpoint_id"),
-        error=CanonicalCheckpointError("Canonical checkpoint id is invalid."),
-    )
-    turn_value = raw_ref.get("turn_id")
-    producer_value = raw_ref.get("producer_assistant_run_id")
-    turn_value = require_nonblank_string(
-        turn_value,
-        error=CanonicalCheckpointError("Canonical checkpoint identity is invalid."),
-    )
-    producer_value = require_nonblank_string(
-        producer_value,
-        error=CanonicalCheckpointError("Canonical checkpoint identity is invalid."),
-    )
-    try:
-        turn_id = UUID(turn_value)
-        producer_id = UUID(producer_value)
-    except ValueError as exc:
-        raise CanonicalCheckpointError(
-            "Canonical checkpoint identity is invalid."
-        ) from exc
     row_turn_id = assistant_message.turn_id
-    if row_turn_id is None or row_turn_id != turn_id:
+    if row_turn_id is None or row_turn_id != ref.turn_id:
         raise CanonicalCheckpointError(
             "Canonical checkpoint reference does not match its assistant turn."
         )
-    if assistant_message.id != producer_id:
+    if assistant_message.id != ref.producer_assistant_run_id:
         raise CanonicalCheckpointError(
             "Canonical checkpoint producer does not match its assistant."
         )
-    return CanonicalCheckpointRef(
-        checkpoint_id=checkpoint_id,
-        turn_id=turn_id,
-        producer_assistant_run_id=producer_id,
+    CanonicalCheckpointRef(
+        checkpoint_id=ref.checkpoint_id,
+        turn_id=ref.turn_id,
+        producer_assistant_run_id=ref.producer_assistant_run_id,
     )
+    return metadata
 
 
 __all__ = [
     "CanonicalCheckpointError",
     "CanonicalCheckpointRef",
     "PdfChatCheckpointHistory",
+    "canonical_assistant_metadata",
+    "canonical_ref_from_assistant",
     "require_nonblank_string",
 ]

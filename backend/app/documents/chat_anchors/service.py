@@ -13,7 +13,7 @@ from app.chat.exceptions import (
     ChatMessageThreadMismatchError,
     ChatThreadNotFoundForAnchorError,
 )
-from app.chat.context.selection_types import ChatSelectionSnapshot
+from app.chat.context.selection_types import ChatSelection
 from app.chat.models import ChatMessage
 from app.documents.exceptions import (
     ChatAnchorNotFoundError,
@@ -99,7 +99,7 @@ class DocumentChatAnchorService:
         self,
         *,
         human_message: ChatMessage,
-        selections: Sequence[ChatSelectionSnapshot],
+        selections: Sequence[ChatSelection],
     ) -> None:
         """Reconcile every indexed anchor for a saved human-message collection.
 
@@ -132,7 +132,7 @@ class DocumentChatAnchorService:
         self,
         *,
         human_message: ChatMessage,
-        selections: Sequence[ChatSelectionSnapshot],
+        selections: Sequence[ChatSelection],
         existing: Sequence[DocumentChatAnchor],
     ) -> None:
         """Stage an anchor replacement after all settlement reads complete."""
@@ -146,7 +146,7 @@ class DocumentChatAnchorService:
         self,
         *,
         human_message: ChatMessage,
-        selections: Sequence[ChatSelectionSnapshot],
+        selections: Sequence[ChatSelection],
     ) -> None:
         """Insert anchors for a human message created in the same transaction."""
 
@@ -191,7 +191,7 @@ class DocumentChatAnchorService:
 
 def _submitted_selection_anchors(
     human_message: ChatMessage,
-    selections: Sequence[ChatSelectionSnapshot],
+    selections: Sequence[ChatSelection],
 ) -> list[DocumentChatAnchor]:
     thread_id = human_message.thread_id
     human_message_id = human_message.id
@@ -206,9 +206,23 @@ def _submitted_selection_anchors(
                 selection_index=selection_index,
                 source=DocumentChatAnchorSource.submitted_selection,
                 selected_text=selection.text,
-                pages_json=[page.to_metadata() for page in selection.pages],
+                pages_json=[
+                    {
+                        "page_index": page.page_index,
+                        "rects": [
+                            {
+                                "x0": rect.x0,
+                                "y0": rect.y0,
+                                "x1": rect.x1,
+                                "y1": rect.y1,
+                            }
+                            for rect in page.rects
+                        ],
+                    }
+                    for page in selection.pages
+                ],
                 source_offsets_json=(
-                    source_offsets.to_metadata()
+                    {"start": source_offsets.start, "end": source_offsets.end}
                     if source_offsets is not None and source_offsets.start is not None
                     else None
                 ),
