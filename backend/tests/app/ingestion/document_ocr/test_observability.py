@@ -5,6 +5,7 @@ from uuid import UUID
 
 import pytest
 
+from app.core.config import get_settings
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.ingestion.ocr import DocumentOcrService
@@ -37,6 +38,7 @@ async def test_document_ocr_service_records_success_stage_events(
     service = DocumentOcrService(
         session_factory,
         provider=_FakeProvider(),
+        settings=get_settings(),
     )
 
     with capture_app_logger(caplog, logging.INFO, "app.ingestion.ocr"):
@@ -120,7 +122,11 @@ async def test_document_ocr_service_records_load_failure_for_unexpected_source_p
         "_load_source_pdf",
         fail_load_source_pdf,
     )
-    service = DocumentOcrService(session_factory, provider=provider)
+    service = DocumentOcrService(
+        session_factory,
+        provider=provider,
+        settings=get_settings(),
+    )
 
     with pytest.raises(RuntimeError, match="load failed"):
         await service.process_document(document_id)
@@ -157,6 +163,7 @@ async def test_document_ocr_service_records_runtime_ensure_failure(
     service = DocumentOcrService(
         session_factory,
         provider=_FailingReadyProvider(),
+        settings=get_settings(),
     )
 
     with capture_app_logger(caplog, logging.INFO, "app.ingestion.ocr"):
@@ -208,6 +215,7 @@ async def test_document_ocr_service_records_storage_failure(
     service = DocumentOcrService(
         session_factory,
         provider=_FakeProvider(),
+        settings=get_settings(),
     )
 
     with pytest.raises(RuntimeError, match="storage failed"):
@@ -290,6 +298,7 @@ async def test_document_ocr_service_db_logging_failure_does_not_break_ocr(
     service = DocumentOcrService(
         session_factory,
         provider=_FakeProvider(),
+        settings=get_settings(),
     )
 
     await service.process_document(document_id)

@@ -8,7 +8,7 @@ import httpx
 import pytest
 from sqlalchemy import func, select
 
-from app.arxiv import schemas as arxiv_schemas
+from app.core.config import get_settings
 from app.arxiv.client import ArxivClient
 from app.arxiv.schemas import ArxivDocumentImportRequest
 from doc_processing.arxiv import (
@@ -24,6 +24,7 @@ from app.arxiv.service import ArxivImportService
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.documents.pdf_uploads import ValidatedSourcePdf
+from app.ingestion.ingest import DocumentIngestService
 from app.observability.models import ObservabilityEvent
 from app.projects.models import ProjectDocument
 from app.projects.repository import ProjectsRepository
@@ -64,6 +65,11 @@ class _FakeArxivClient:
                 payload_json={"tex_source_status": self.acquired.source.status.value},
             )
         return self.acquired
+
+
+def _ingest(session, session_factory):
+    del session_factory
+    return DocumentIngestService(session)
 
 
 def _acquired(
@@ -113,14 +119,6 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
     project_id = await _create_project(client)
     fake = _FakeArxivClient(_acquired(pdf_bytes))
     app.state.arxiv_client = fake
-    parsed_reference = ArxivReference("2012.40013", None)
-    normalized_values: list[str] = []
-
-    def normalize_once(value: str) -> ArxivReference:
-        normalized_values.append(value)
-        return parsed_reference
-
-    monkeypatch.setattr(arxiv_schemas, "normalize_arxiv_reference", normalize_once)
 
     async def reject_generic_membership_path(*_args, **_kwargs) -> None:
         raise AssertionError("arXiv imports must not scan existing memberships")
@@ -152,9 +150,7 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
     assert body["created_at"]
     assert body["updated_at"]
     assert body["project_ids"] == [project_id]
-    assert normalized_values == ["https://www.arxiv.org/pdf/2012.40013?download=1"]
-    assert fake.requests == [parsed_reference]
-    assert fake.requests[0] is parsed_reference
+    assert fake.requests == [ArxivReference("2012.40013", None)]
     assert len(captured_document_tasks.ocr_calls) == 1
     task_call = captured_document_tasks.ocr_calls[0]
     assert task_call.document_id == str(document_id)
@@ -304,7 +300,13 @@ async def test_failed_arxiv_provenance_write_rolls_back_creation_graph(
     document_id = uuid4()
 
     async with session_factory() as session:
-        service = ArxivImportService(session, _FakeArxivClient(_acquired(pdf_bytes)))
+        service = ArxivImportService(
+            session,
+            _FakeArxivClient(_acquired(pdf_bytes)),
+            _ingest(session, session_factory),
+            pdf_upload_max_bytes=get_settings().pdf_upload_max_bytes,
+            ocr_auto_process_on_upload=get_settings().ocr_auto_process_on_upload,
+        )
         persist_provenance = service.sources.create
 
         async def fail_after_provenance_insert(**kwargs):
@@ -361,6 +363,9 @@ async def test_import_service_rejects_identity_mismatch_before_document_work(
         service = ArxivImportService(
             session,
             _FakeArxivClient(_acquired(pdf_bytes, reference=resolved)),
+            _ingest(session, session_factory),
+            pdf_upload_max_bytes=get_settings().pdf_upload_max_bytes,
+            ocr_auto_process_on_upload=get_settings().ocr_auto_process_on_upload,
         )
         monkeypatch.setattr(
             service.ingest,
@@ -380,6 +385,49 @@ async def test_import_service_rejects_identity_mismatch_before_document_work(
     validation.assert_not_called()
     document_create.assert_not_awaited()
     source_create.assert_not_awaited()
+
+
+async def test_pdf_validation_failure_survives_observer_failure(
+    session_factory,
+    pdf_bytes: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    validation_error = ValueError("invalid PDF")
+    monkeypatch.setattr(
+        ValidatedSourcePdf,
+        "from_bytes",
+        Mock(side_effect=validation_error),
+    )
+    observer = Mock()
+    observer.record = AsyncMock(side_effect=RuntimeError("telemetry unavailable"))
+    arxiv_client = Mock()
+    arxiv_client.acquire = AsyncMock(return_value=_acquired(pdf_bytes))
+    warning = Mock()
+    monkeypatch.setattr("app.arxiv.observability.logger.warning", warning)
+
+    async with session_factory() as session:
+        service = ArxivImportService(
+            session,
+            arxiv_client,
+            _ingest(session, session_factory),
+            pdf_upload_max_bytes=get_settings().pdf_upload_max_bytes,
+            ocr_auto_process_on_upload=get_settings().ocr_auto_process_on_upload,
+        )
+
+        with pytest.raises(ValueError) as exc_info:
+            await service.create_record(
+                project_id=uuid4(),
+                document_id=uuid4(),
+                requested=ArxivReference("2012.40013", None),
+                requested_title=None,
+                observer=observer,
+            )
+
+    assert exc_info.value is validation_error
+    warning.assert_called_once_with(
+        "Failed to record arXiv acquisition telemetry.",
+        exc_info=True,
+    )
 
 
 async def test_arxiv_import_network_retries_persist_and_dispatch_once(

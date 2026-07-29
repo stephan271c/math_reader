@@ -7,14 +7,14 @@ module owns the compensating cleanup for rows created during a failed dispatch.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import Settings, get_settings
+from app.core.config import Settings
+from app.document_pipeline.gateway import ExtractionPhasePublisher
 from app.ingestion.extraction_config_handoff import (
     DatabaseExtractionConfigReference,
     ExtractionConfigHandoffPlan,
@@ -28,16 +28,6 @@ from app.observability.pipeline import EnqueuedPipelineTask
 
 
 logger = logging.getLogger(__name__)
-
-
-OcrDispatch = Callable[
-    [UUID, ExtractionTaskReference | None, str | None],
-    Awaitable[EnqueuedPipelineTask],
-]
-StatementDispatch = Callable[
-    [UUID, ExtractionTaskReference, bool, str | None],
-    Awaitable[EnqueuedPipelineTask],
-]
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,14 +45,12 @@ class ExtractionConfigHandoffDispatcher:
         self,
         session_factory: async_sessionmaker[AsyncSession],
         *,
-        settings: Settings | None = None,
-        ocr_dispatch: OcrDispatch | None = None,
-        statement_dispatch: StatementDispatch | None = None,
+        settings: Settings,
+        publisher: ExtractionPhasePublisher,
     ) -> None:
         self.session_factory = session_factory
-        self.settings = settings or get_settings()
-        self._ocr_dispatch = ocr_dispatch
-        self._statement_dispatch = statement_dispatch
+        self.settings = settings
+        self.publisher = publisher
 
     async def dispatch_ocr(
         self,
@@ -79,19 +67,10 @@ class ExtractionConfigHandoffDispatcher:
             # The handoff row commit and Celery dispatch are intentionally
             # non-atomic. If dispatch fails after commit, delete the new row
             # best-effort and re-raise the original dispatch failure.
-            if self._ocr_dispatch is not None:
-                return await self._ocr_dispatch(
-                    document_id,
-                    reference.task_arg,
-                    parent_request_id,
-                )
-            from app.document_pipeline.dispatch import async_enqueue_document_ocr
-
-            return await async_enqueue_document_ocr(
+            return await self.publisher.dispatch_ocr(
                 document_id,
                 reference.task_arg,
                 parent_request_id=parent_request_id,
-                session_factory=self.session_factory,
             )
         except Exception:
             await self.cleanup_new_reference(reference)
@@ -115,23 +94,11 @@ class ExtractionConfigHandoffDispatcher:
             # The handoff row commit and Celery dispatch are intentionally
             # non-atomic. If dispatch fails after commit, delete the new row
             # best-effort and re-raise the original dispatch failure.
-            if self._statement_dispatch is not None:
-                return await self._statement_dispatch(
-                    document_id,
-                    reference.task_arg,
-                    force_refresh,
-                    parent_request_id,
-                )
-            from app.document_pipeline.dispatch import (
-                async_enqueue_document_statements,
-            )
-
-            return await async_enqueue_document_statements(
+            return await self.publisher.dispatch_statements(
                 document_id,
                 reference.task_arg,
                 force_refresh=force_refresh,
                 parent_request_id=parent_request_id,
-                session_factory=self.session_factory,
             )
         except Exception:
             await self.cleanup_new_reference(reference)

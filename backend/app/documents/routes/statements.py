@@ -7,12 +7,11 @@ from uuid import UUID
 from fastapi import APIRouter, Body, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_session
+from app.api.dependencies import get_extraction_handoff_dispatcher, get_session
 from app.api.extraction_config import (
     require_request_extraction_config,
     resolve_request_extraction_config,
 )
-from app.core.config import get_settings
 from app.core.request_id import get_request_id
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 from app.documents.exceptions import DocumentStatementNotFoundError
@@ -26,6 +25,7 @@ from app.documents.schemas import (
 from app.documents.serialization.documents import serialize_document
 from app.ingestion.exceptions import DocumentStatementExtractionEnqueueError
 from app.ingestion.ingest import DocumentIngestService
+from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDispatcher
 from app.ingestion.schemas import ExtractionPipelineConfig
 from app.documents.serialization.statements import (
     serialize_statement_catalog_item,
@@ -47,6 +47,9 @@ async def resume_document_statements(
     extraction_config: ExtractionPipelineConfig | None = Body(default=None),
     force_refresh: bool = Query(default=False),
     session: AsyncSession = Depends(get_session),
+    handoff_dispatcher: ExtractionConfigHandoffDispatcher = Depends(
+        get_extraction_handoff_dispatcher
+    ),
 ) -> DocumentRead:
     """Start or resume statement extraction with explicit current settings.
 
@@ -59,7 +62,7 @@ async def resume_document_statements(
     resolved_extraction_config = require_request_extraction_config(
         resolve_request_extraction_config(
             extraction_config,
-            settings=get_settings(),
+            settings=request.app.state.settings,
         ),
         message="Statement extraction requires LLM extraction settings.",
     )
@@ -72,7 +75,7 @@ async def resume_document_statements(
     if admission.should_enqueue:
         await session.commit()
         try:
-            await ingest.enqueue_statement_extraction_task(
+            await handoff_dispatcher.dispatch_statements(
                 document_id,
                 extraction_config=resolved_extraction_config,
                 force_refresh=force_refresh,

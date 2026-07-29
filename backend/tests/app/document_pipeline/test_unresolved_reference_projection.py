@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.core.config import get_settings
 from app.ingestion.statements import StatementExtractionService
 from app.statement_index.service import StatementIndexService
 from doc_processing.extraction.contracts import StatementPipelineConfig
@@ -57,7 +58,10 @@ async def test_statement_extraction_projects_unresolved_reference_losses(
         fake_run_statement_pipeline_async,
     )
 
-    await StatementExtractionService(session_factory).run_statement_extraction(
+    await StatementExtractionService(
+        session_factory,
+        settings=get_settings(),
+    ).run_statement_extraction(
         document_id=document_id,
         config=StatementPipelineConfig(),
     )

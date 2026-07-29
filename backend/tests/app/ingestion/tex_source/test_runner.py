@@ -381,7 +381,10 @@ async def test_tex_extraction_failure_is_bounded_and_fatal(
     monkeypatch.setattr("app.ingestion.statements.load_document_tex_result", fail_load)
 
     with pytest.raises(RuntimeError, match="raw source path"):
-        await StatementExtractionService(session_factory).run_statement_extraction(
+        await StatementExtractionService(
+            session_factory,
+            settings=Settings(_env_file=None),
+        ).run_statement_extraction(
             document_id=document_id,
             config=StatementPipelineConfig(),
         )

@@ -59,14 +59,13 @@ async def test_retry_document_ocr_commits_pending_state_before_dispatch(
     observed_dispatches: list[tuple[str, object, str | None]] = []
 
     async def observe_dispatch(
+        publisher,
         dispatched_document_id,
         extraction_config_reference=None,
         *,
         parent_request_id,
-        session_factory=None,
     ) -> None:
-        assert session_factory is not None
-        async with session_factory() as independent_session:
+        async with publisher.session_factory() as independent_session:
             dispatched_document = await independent_session.get(
                 Document,
                 dispatched_document_id,
@@ -82,7 +81,7 @@ async def test_retry_document_ocr_commits_pending_state_before_dispatch(
         )
 
     monkeypatch.setattr(
-        "app.document_pipeline.dispatch.async_enqueue_document_ocr",
+        "app.document_pipeline.dispatch.CeleryDocumentPipelinePublisher.dispatch_ocr",
         observe_dispatch,
     )
 

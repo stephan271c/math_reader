@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import event, select
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.alignment.service import (
     AlignmentBuildOrReplaceResult,
@@ -201,7 +201,11 @@ async def test_document_ocr_service_persists_results(
         _SuccessfulAlignmentIndexService,
     )
     provider = _FakeProvider()
-    service = DocumentOcrService(session_factory, provider=provider)
+    service = DocumentOcrService(
+        session_factory,
+        provider=provider,
+        settings=get_settings(),
+    )
 
     from doc_processing.selection import source_hashes
 
@@ -279,7 +283,9 @@ async def test_ocr_builds_pdf_line_index_once_and_downstream_layout_reuses_it(
     )
 
     await DocumentOcrService(
-        session_factory, provider=_FakeProvider()
+        session_factory,
+        provider=_FakeProvider(),
+        settings=get_settings(),
     ).process_document(document_id)
     first = await load_pdf_backed_ocr_layout_source(
         session_factory,
@@ -329,7 +335,9 @@ async def test_successful_ocr_alignment_replaces_pages_once(
     )
 
     await DocumentOcrService(
-        session_factory, provider=_FixtureProvider()
+        session_factory,
+        provider=_FixtureProvider(),
+        settings=get_settings(),
     ).process_document(document_id)
 
     assert delete_calls == [document_id]
@@ -390,6 +398,7 @@ async def test_glm_provider_service_preserves_artifact_hash_and_alignment_fixtur
             Settings(_env_file=None),
             runtime_manager=runtime_manager,
         ),
+        settings=get_settings(),
     )
 
     await service.process_document(document_id)
@@ -791,6 +800,7 @@ async def test_document_ocr_service_does_not_reselect_source_pdf_during_storage(
         service = DocumentOcrService(
             session_factory,
             provider=_FakeProvider(),
+            settings=get_settings(),
         )
         await service.process_document(document_id)
     finally:

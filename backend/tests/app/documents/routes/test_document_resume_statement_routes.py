@@ -62,15 +62,14 @@ async def test_resume_document_statements_commits_pending_state_before_dispatch(
     observed_dispatches: list[tuple[str, object, bool, str | None]] = []
 
     async def observe_dispatch(
+        publisher,
         dispatched_document_id,
         extraction_config_reference=None,
         force_refresh=False,
         *,
         parent_request_id,
-        session_factory=None,
     ) -> None:
-        assert session_factory is not None
-        async with session_factory() as independent_session:
+        async with publisher.session_factory() as independent_session:
             dispatched_document = await independent_session.get(
                 Document,
                 dispatched_document_id,
@@ -87,7 +86,7 @@ async def test_resume_document_statements_commits_pending_state_before_dispatch(
         )
 
     monkeypatch.setattr(
-        "app.document_pipeline.dispatch.async_enqueue_document_statements",
+        "app.document_pipeline.dispatch.CeleryDocumentPipelinePublisher.dispatch_statements",
         observe_dispatch,
     )
 

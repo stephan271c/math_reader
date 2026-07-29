@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
+from app.core.config import get_settings
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.ingestion.ocr import DocumentOcrService
@@ -69,6 +70,7 @@ async def test_document_ocr_service_clears_stale_statement_index(
     service = DocumentOcrService(
         session_factory,
         provider=_FakeProvider(),
+        settings=get_settings(),
     )
 
     await service.process_document(document_id)
@@ -99,9 +101,11 @@ async def test_document_ocr_service_suppresses_stale_source_publication(
     )
     provider = _PausedParseProvider()
     processing = asyncio.create_task(
-        DocumentOcrService(session_factory, provider=provider).process_document(
-            document_id
-        )
+        DocumentOcrService(
+            session_factory,
+            provider=provider,
+            settings=get_settings(),
+        ).process_document(document_id)
     )
     await provider.parse_started.wait()
 
@@ -144,6 +148,7 @@ async def test_document_ocr_service_skips_missing_document_without_events(
     outcome = await DocumentOcrService(
         session_factory,
         provider=_FakeProvider(),
+        settings=get_settings(),
     ).process_document(document_id)
 
     assert outcome == PipelineTaskOutcome.SKIPPED

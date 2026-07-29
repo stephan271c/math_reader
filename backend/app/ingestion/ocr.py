@@ -14,7 +14,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import Settings, get_settings
+from app.core.config import Settings
 from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
@@ -63,10 +63,10 @@ class DocumentOcrService:
         session_factory: async_sessionmaker[AsyncSession],
         *,
         provider: OcrProvider,
-        settings: Settings | None = None,
+        settings: Settings,
     ) -> None:
         self.session_factory = session_factory
-        self.settings = settings or get_settings()
+        self.settings = settings
         self.provider = provider
 
     async def process_document(

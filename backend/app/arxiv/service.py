@@ -2,21 +2,21 @@
 
 from __future__ import annotations
 
-import logging
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.arxiv.client import ArxivClient
-from app.arxiv.observability import ArxivAcquisitionObserver, pdf_download_payload
+from app.arxiv.observability import (
+    ArxivAcquisitionObserver,
+    observe_arxiv_acquisition_best_effort,
+    pdf_download_payload,
+)
 from app.arxiv.repository import ArxivDocumentSourceRepository
 from app.documents.models import Document
 from app.documents.pdf_uploads import ValidatedSourcePdf
 from app.ingestion.ingest import DocumentIngestService
 from doc_processing.arxiv import ArxivReference, is_compatible_exact_resolution
-
-
-logger = logging.getLogger(__name__)
 
 
 class ArxivImportService:
@@ -26,10 +26,16 @@ class ArxivImportService:
         self,
         session: AsyncSession,
         client: ArxivClient,
+        ingest: DocumentIngestService,
+        *,
+        pdf_upload_max_bytes: int,
+        ocr_auto_process_on_upload: bool,
     ) -> None:
         self.session = session
         self.client = client
-        self.ingest = DocumentIngestService(session)
+        self.ingest = ingest
+        self.pdf_upload_max_bytes = pdf_upload_max_bytes
+        self.ocr_auto_process_on_upload = ocr_auto_process_on_upload
         self.sources = ArxivDocumentSourceRepository(session)
 
     async def create_record(
@@ -53,36 +59,31 @@ class ArxivImportService:
                 acquired.pdf_bytes,
                 filename=f"{exact.requested_id.replace('/', '_')}.pdf",
                 title=title,
-                max_size_bytes=self.ingest.settings.pdf_upload_max_bytes,
+                max_size_bytes=self.pdf_upload_max_bytes,
                 trusted_sha256=acquired.pdf_sha256,
             )
         except Exception as exc:
-            if observer is not None:
-                try:
-                    await observer.record(
-                        stage="arxiv_pdf",
-                        status="failed",
-                        message="Downloaded arXiv PDF failed validation.",
-                        level="error",
-                        error_type=type(exc).__name__,
-                        payload_json={
-                            "canonical_arxiv_id": exact.requested_id,
-                            **pdf_download_payload(
-                                byte_count=acquired.pdf_byte_count,
-                                sha256=acquired.pdf_sha256,
-                            ),
-                        },
-                    )
-                except Exception:
-                    logger.warning(
-                        "Failed to record arXiv PDF validation telemetry.",
-                        exc_info=True,
-                    )
+            await observe_arxiv_acquisition_best_effort(
+                observer,
+                stage="arxiv_pdf",
+                status="failed",
+                message="Downloaded arXiv PDF failed validation.",
+                level="error",
+                error_type=type(exc).__name__,
+                payload_json={
+                    "canonical_arxiv_id": exact.requested_id,
+                    **pdf_download_payload(
+                        byte_count=acquired.pdf_byte_count,
+                        sha256=acquired.pdf_sha256,
+                    ),
+                },
+            )
             raise
         document = await self.ingest.create_validated_document_record(
             project_id=project_id,
             source_pdf=source_pdf,
             document_id=document_id,
+            ocr_auto_process_on_upload=self.ocr_auto_process_on_upload,
         )
         await self.sources.create(
             document_id=document.id,

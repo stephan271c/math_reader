@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from uuid import UUID, uuid4
 
 import pytest
@@ -7,47 +8,81 @@ import pytest
 from app.document_pipeline.flow import (
     DocumentPipelineFlow,
     PipelinePhase,
-    PipelineTransition,
 )
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.ingestion.extraction_config_handoff import ExtractionConfigReference
 from app.observability.contracts import CorrelationSnapshot
-from app.observability.pipeline import PipelineTaskOutcome
+from app.observability.pipeline import EnqueuedPipelineTask, PipelineTaskOutcome
+from tests.app.observability.persistence_fakes import BrokenSessionFactory
+
+
+class _StatementPublisher:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.calls: list[dict[str, object]] = []
+
+    async def dispatch_statements(
+        self,
+        document_id,
+        extraction_config_reference,
+        *,
+        force_refresh,
+        parent_request_id,
+    ) -> EnqueuedPipelineTask:
+        if self.fail:
+            raise ConnectionError("Redis is unavailable.")
+        self.calls.append(
+            {
+                "document_id": document_id,
+                "extraction_config_reference": extraction_config_reference,
+                "force_refresh": force_refresh,
+                "parent_request_id": parent_request_id,
+            }
+        )
+        return EnqueuedPipelineTask(
+            pipeline_phase=PipelinePhase.STATEMENT_EXTRACTION,
+            document_id=document_id,
+            celery_task_id="statement-task-id",
+            parent_request_id=parent_request_id,
+        )
+
+
+class _PreparedRAGDispatcher:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.calls: list[tuple[UUID, str | None]] = []
+
+    async def admit_prepared_handoff_and_dispatch(
+        self,
+        document_id,
+        *,
+        parent_request_id,
+    ) -> EnqueuedPipelineTask:
+        if self.fail:
+            raise ConnectionError("Redis is unavailable.")
+        self.calls.append((document_id, parent_request_id))
+        return EnqueuedPipelineTask(
+            pipeline_phase=PipelinePhase.RAG,
+            document_id=document_id,
+            celery_task_id="rag-task-id",
+            parent_request_id=parent_request_id,
+        )
 
 
 async def test_continue_after_ocr_with_config_enqueues_statement_phase(
     session_factory,
-    monkeypatch,
 ) -> None:
-    captured: dict[str, object] = {}
-
-    async def fake_enqueue_pipeline_phase(
-        phase,
-        *,
-        document_id,
-        extraction_config_reference,
-        parent_request_id,
-        session_factory,
-    ) -> None:
-        captured.update(
-            {
-                "phase": phase,
-                "document_id": document_id,
-                "extraction_config_reference": extraction_config_reference,
-                "parent_request_id": parent_request_id,
-                "session_factory": session_factory,
-            }
-        )
-
-    monkeypatch.setattr(
-        "app.document_pipeline.dispatch.async_enqueue_pipeline_phase",
-        fake_enqueue_pipeline_phase,
-    )
-
+    statement_publisher = _StatementPublisher()
+    rag_dispatcher = _PreparedRAGDispatcher()
     document_id = uuid4()
     reference = ExtractionConfigReference.environment().to_task_arg()
-    outcome = await DocumentPipelineFlow(session_factory).continue_after(
+
+    outcome = await DocumentPipelineFlow(
+        session_factory,
+        statement_publisher,
+        rag_dispatcher,
+    ).continue_after(
         PipelinePhase.OCR,
         document_id=str(document_id),
         extraction_config_reference=reference,
@@ -55,55 +90,35 @@ async def test_continue_after_ocr_with_config_enqueues_statement_phase(
     )
 
     assert outcome == PipelineTaskOutcome.COMPLETED
-    assert captured == {
-        "phase": PipelinePhase.STATEMENT_EXTRACTION,
-        "document_id": document_id,
-        "extraction_config_reference": reference,
-        "parent_request_id": "req_parent",
-        "session_factory": session_factory,
-    }
+    assert statement_publisher.calls == [
+        {
+            "document_id": document_id,
+            "extraction_config_reference": reference,
+            "force_refresh": False,
+            "parent_request_id": "req_parent",
+        }
+    ]
+    assert rag_dispatcher.calls == []
 
 
 @pytest.mark.parametrize(
     ("phase", "extraction_config_reference"),
     [
-        pytest.param(
-            PipelinePhase.OCR,
-            None,
-            id="ocr without extraction config is terminal",
-        ),
-        pytest.param(
-            PipelinePhase.RAG,
-            None,
-            id="rag has no outgoing transition",
-        ),
+        pytest.param(PipelinePhase.OCR, None, id="ocr without config is terminal"),
+        pytest.param(PipelinePhase.RAG, None, id="rag has no outgoing transition"),
     ],
 )
 async def test_continue_after_terminal_or_ineligible_phase_completes_without_enqueue(
     session_factory,
-    monkeypatch,
     phase: PipelinePhase,
     extraction_config_reference,
 ) -> None:
-    """Terminal flow behavior catches accidental extra downstream dispatch."""
-    captured: dict[str, object] = {}
+    statement_publisher = _StatementPublisher()
+    rag_dispatcher = _PreparedRAGDispatcher()
 
-    async def fake_enqueue_pipeline_phase(
-        phase,
-        *,
-        document_id,
-        extraction_config_reference,
-        parent_request_id,
-        session_factory,
-    ) -> None:
-        captured["phase"] = phase
-
-    monkeypatch.setattr(
-        "app.document_pipeline.dispatch.async_enqueue_pipeline_phase",
-        fake_enqueue_pipeline_phase,
-    )
-
-    outcome = await DocumentPipelineFlow(session_factory).continue_after(
+    outcome = await DocumentPipelineFlow(
+        session_factory, statement_publisher, rag_dispatcher
+    ).continue_after(
         phase,
         document_id=uuid4(),
         extraction_config_reference=extraction_config_reference,
@@ -111,172 +126,137 @@ async def test_continue_after_terminal_or_ineligible_phase_completes_without_enq
     )
 
     assert outcome == PipelineTaskOutcome.COMPLETED
-    assert captured == {}
+    assert statement_publisher.calls == []
+    assert rag_dispatcher.calls == []
 
 
-async def test_continue_after_statement_success_enqueues_rag_phase(
+async def test_continue_after_statement_success_uses_prepared_rag_dispatcher(
     session_factory,
-    monkeypatch,
 ) -> None:
-    captured: dict[str, object] = {}
-
-    async def fake_enqueue_pipeline_phase(
-        phase,
-        *,
-        document_id,
-        extraction_config_reference,
-        parent_request_id,
-        session_factory,
-    ) -> None:
-        captured.update(
-            {
-                "phase": phase,
-                "document_id": document_id,
-                "extraction_config_reference": extraction_config_reference,
-                "parent_request_id": parent_request_id,
-                "session_factory": session_factory,
-            }
-        )
-
-    monkeypatch.setattr(
-        "app.document_pipeline.dispatch.async_enqueue_pipeline_phase",
-        fake_enqueue_pipeline_phase,
-    )
-
+    statement_publisher = _StatementPublisher()
+    rag_dispatcher = _PreparedRAGDispatcher()
     document_id = uuid4()
-    outcome = await DocumentPipelineFlow(session_factory).continue_after(
+
+    outcome = await DocumentPipelineFlow(
+        session_factory, statement_publisher, rag_dispatcher
+    ).continue_after(
         PipelinePhase.STATEMENT_EXTRACTION,
         document_id=str(document_id),
         correlation=CorrelationSnapshot(parent_request_id="req_parent"),
     )
 
     assert outcome == PipelineTaskOutcome.COMPLETED
-    assert captured == {
-        "phase": PipelinePhase.RAG,
-        "document_id": document_id,
-        "extraction_config_reference": None,
-        "parent_request_id": "req_parent",
-        "session_factory": session_factory,
-    }
+    assert statement_publisher.calls == []
+    assert rag_dispatcher.calls == [(document_id, "req_parent")]
 
 
-@pytest.mark.parametrize(
-    (
-        "source_phase",
-        "document_factory_name",
-        "extraction_config_reference",
-        "expected_status",
-    ),
-    [
-        pytest.param(
-            PipelinePhase.OCR,
-            "create_ocr_ready_document",
-            ExtractionConfigReference.environment().to_task_arg(),
-            DocumentStatus.statement_failed,
-            id="ocr enqueue failure marks statement failed",
-        ),
-        pytest.param(
-            PipelinePhase.STATEMENT_EXTRACTION,
-            "create_statement_ready_document",
-            None,
-            DocumentStatus.indexing_failed,
-            id="statement enqueue failure marks indexing failed",
-        ),
-    ],
-)
-async def test_continue_after_enqueue_failure_marks_transition_failure_status(
+async def test_rag_handoff_failure_does_not_infer_failure_by_document_id(
     session_factory,
     app_factory,
-    monkeypatch,
-    source_phase: PipelinePhase,
-    document_factory_name: str,
-    extraction_config_reference,
-    expected_status: DocumentStatus,
 ) -> None:
-    """Enqueue failures catch missing user-visible failure status transitions."""
-    document_id = await getattr(app_factory, document_factory_name)()
-
-    async def fail_enqueue_pipeline_phase(
-        phase,
-        *,
-        document_id,
-        extraction_config_reference,
-        parent_request_id,
-        session_factory,
-    ) -> None:
-        raise ConnectionError("Redis is unavailable.")
-
-    monkeypatch.setattr(
-        "app.document_pipeline.dispatch.async_enqueue_pipeline_phase",
-        fail_enqueue_pipeline_phase,
-    )
+    document_id = await app_factory.create_statement_ready_document()
 
     with pytest.raises(ConnectionError, match="Redis is unavailable."):
-        await DocumentPipelineFlow(session_factory).continue_after(
-            source_phase,
+        await DocumentPipelineFlow(
+            session_factory,
+            _StatementPublisher(),
+            _PreparedRAGDispatcher(fail=True),
+        ).continue_after(
+            PipelinePhase.STATEMENT_EXTRACTION,
             document_id=document_id,
-            extraction_config_reference=extraction_config_reference,
             correlation=CorrelationSnapshot(),
         )
 
     await _assert_document_status(
         session_factory,
         document_id=document_id,
-        status=expected_status,
+        status=DocumentStatus.statements_ready,
+    )
+
+
+async def test_continue_after_rejects_unsupported_phase(session_factory) -> None:
+    with pytest.raises(ValueError, match="not a valid PipelinePhase"):
+        await DocumentPipelineFlow(
+            session_factory,
+            _StatementPublisher(),
+            _PreparedRAGDispatcher(),
+        ).continue_after(
+            "unsupported",
+            document_id=uuid4(),
+            correlation=CorrelationSnapshot(),
+        )
+
+
+async def test_continue_after_ocr_enqueue_failure_marks_statement_failed(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document()
+    reference = ExtractionConfigReference.environment().to_task_arg()
+
+    with pytest.raises(ConnectionError, match="Redis is unavailable."):
+        await DocumentPipelineFlow(
+            session_factory,
+            _StatementPublisher(fail=True),
+            _PreparedRAGDispatcher(),
+        ).continue_after(
+            PipelinePhase.OCR,
+            document_id=document_id,
+            extraction_config_reference=reference,
+            correlation=CorrelationSnapshot(),
+        )
+
+    await _assert_document_status(
+        session_factory,
+        document_id=document_id,
+        status=DocumentStatus.statement_failed,
     )
 
 
 async def test_continue_after_enqueue_failure_skips_when_document_was_deleted(
     session_factory,
-    monkeypatch,
 ) -> None:
-    """Deleted documents catch re-raising after failure status marking cannot run."""
-
-    async def fail_enqueue_pipeline_phase(
-        phase,
-        *,
-        document_id,
-        extraction_config_reference,
-        parent_request_id,
+    outcome = await DocumentPipelineFlow(
         session_factory,
-    ) -> None:
-        raise ConnectionError("Redis is unavailable.")
-
-    monkeypatch.setattr(
-        "app.document_pipeline.dispatch.async_enqueue_pipeline_phase",
-        fail_enqueue_pipeline_phase,
-    )
-
-    outcome = await DocumentPipelineFlow(session_factory).continue_after(
-        PipelinePhase.STATEMENT_EXTRACTION,
+        _StatementPublisher(fail=True),
+        _PreparedRAGDispatcher(),
+    ).continue_after(
+        PipelinePhase.OCR,
         document_id=uuid4(),
+        extraction_config_reference=(
+            ExtractionConfigReference.environment().to_task_arg()
+        ),
         correlation=CorrelationSnapshot(),
     )
 
     assert outcome == PipelineTaskOutcome.SKIPPED
 
 
-async def test_multiple_eligible_transitions_are_configuration_error(
-    session_factory,
-    monkeypatch,
+async def test_failure_status_error_preserves_original_dispatch_exception(
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    duplicate_transition = PipelineTransition(
-        source=PipelinePhase.RAG,
-        target=PipelinePhase.RAG,
-        condition=lambda context: True,
-        enqueue_failure_status=DocumentStatus.indexing_failed,
-    )
-    monkeypatch.setattr(
-        "app.document_pipeline.flow.DOCUMENT_PIPELINE_TRANSITIONS",
-        (duplicate_transition, duplicate_transition),
-    )
+    document_id = uuid4()
+    caplog.set_level(logging.WARNING, logger="app.document_pipeline.flow")
 
-    with pytest.raises(RuntimeError, match="multiple eligible outgoing transitions"):
-        await DocumentPipelineFlow(session_factory).continue_after(
-            PipelinePhase.RAG,
-            document_id=uuid4(),
+    with pytest.raises(ConnectionError, match="Redis is unavailable"):
+        await DocumentPipelineFlow(
+            BrokenSessionFactory(),  # type: ignore[arg-type]
+            _StatementPublisher(fail=True),
+            _PreparedRAGDispatcher(),
+        ).continue_after(
+            PipelinePhase.OCR,
+            document_id=document_id,
+            extraction_config_reference=(
+                ExtractionConfigReference.environment().to_task_arg()
+            ),
             correlation=CorrelationSnapshot(),
         )
+
+    assert (
+        "Failed to record statement_extraction handoff failure for document "
+        f"{document_id}." in caplog.text
+    )
+    assert "database unavailable" in caplog.text
 
 
 async def _assert_document_status(

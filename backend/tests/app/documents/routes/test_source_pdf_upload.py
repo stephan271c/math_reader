@@ -6,11 +6,13 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import func, select
 
+from app.api.dependencies import get_session
 from app.core.request_id import REQUEST_ID_HEADER
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
-from app.ingestion.ingest import DocumentIngestService
-from app.projects.models import ProjectDocument
+from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDispatcher
+from app.ingestion.models import ExtractionPipelineConfigRecord
+from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
 
 
@@ -18,6 +20,25 @@ _EXTRACTION_MODEL = "openrouter/owl-alpha"
 _EXTRACTION_PROVIDER = "openrouter"
 _EXTRACTION_BASE_URL = "https://openrouter.ai/api/v1"
 _EXTRACTION_CHUNK_LIMIT = 10000
+
+
+@pytest.fixture(autouse=True)
+def isolate_upload_extraction_settings(app):
+    """Keep upload behavior independent of workspace extraction defaults."""
+    original_settings = app.state.settings
+    app.state.settings = original_settings.model_copy(
+        update={
+            "app_extraction_llm_api_key": None,
+            "app_extraction_llm_model": None,
+            "app_extraction_llm_provider": "openai",
+            "app_extraction_llm_base_url": None,
+            "app_extraction_llm_reasoning_effort": None,
+        }
+    )
+    try:
+        yield
+    finally:
+        app.state.settings = original_settings
 
 
 def _upload_extraction_form(api_key: str) -> dict[str, str]:
@@ -129,6 +150,112 @@ async def test_upload_persists_document_and_artifact(
         assert artifact.annotation_revision == 0
 
 
+async def test_upload_request_uses_app_owned_settings_and_session_factory(
+    app,
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    captured_document_tasks,
+) -> None:
+    project_response = await client.post(
+        "/api/v1/projects",
+        json={"name": "App-owned request dependencies"},
+    )
+    project = project_response.json()
+    before_counts = await _document_persistence_counts(session_factory)
+    original_settings = app.state.settings
+    original_session_factory = app.state.session_factory
+    original_override = app.dependency_overrides.pop(get_session)
+    session_calls = 0
+
+    def wrapped_session_factory():
+        nonlocal session_calls
+        session_calls += 1
+        return session_factory()
+
+    app.state.session_factory = wrapped_session_factory
+    app.state.settings = original_settings.model_copy(
+        update={"pdf_upload_max_bytes": len(pdf_bytes) - 1}
+    )
+    try:
+        rejected_response = await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={
+                "title": "Too large for app settings",
+                **_upload_extraction_form("test-key"),
+            },
+        )
+        assert rejected_response.status_code == 413
+        assert (
+            rejected_response.json()["error"]["details"]["reason"]
+            == "pdf_upload_too_large"
+        )
+        assert session_calls == 1
+        assert await _document_persistence_counts(session_factory) == before_counts
+        assert captured_document_tasks.ocr_calls == []
+
+        app.state.settings = original_settings.model_copy(
+            update={"pdf_upload_max_bytes": len(pdf_bytes)}
+        )
+        successful_response = await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            headers={REQUEST_ID_HEADER: "req_app_owned_composition"},
+            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={
+                "title": "Accepted by app settings",
+                **_upload_extraction_form("test-key"),
+            },
+        )
+    finally:
+        app.state.session_factory = original_session_factory
+        app.state.settings = original_settings
+        app.dependency_overrides[get_session] = original_override
+
+    assert project_response.status_code == 201
+    assert successful_response.status_code == 201
+    document = successful_response.json()
+    assert document["title"] == "Accepted by app settings"
+    assert document["status"] == DocumentStatus.ocr_pending.value
+    assert document["project_ids"] == [project["id"]]
+    assert session_calls == 3
+    assert _count_delta(
+        before_counts, await _document_persistence_counts(session_factory)
+    ) == (1, 1, 1)
+
+    assert len(captured_document_tasks.ocr_calls) == 1
+    ocr_call = captured_document_tasks.ocr_calls[0]
+    config_id = ocr_call.extraction_config_id
+    assert config_id is not None
+    assert ocr_call.parent_request_id == "req_app_owned_composition"
+    assert captured_document_tasks.ocr_payloads() == [(document["id"], config_id)]
+
+    document_id = UUID(document["id"])
+    async with session_factory() as session:
+        assert await session.get(Project, UUID(project["id"])) is not None
+        stored = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        link = await session.get(
+            ProjectDocument,
+            {"project_id": UUID(project["id"]), "document_id": document_id},
+        )
+        extraction_config = await session.get(
+            ExtractionPipelineConfigRecord,
+            UUID(config_id),
+        )
+
+    assert stored is not None
+    assert stored.status == DocumentStatus.ocr_pending
+    assert artifact is not None
+    assert artifact.source_pdf == pdf_bytes
+    assert link is not None
+    assert extraction_config is not None
+    assert extraction_config.document_id == document_id
+    assert extraction_config.source == "request"
+    assert extraction_config.api_key == "test-key"
+    assert extraction_config.consumed_at is None
+
+
 async def test_upload_reuses_validated_digest_for_initial_artifact(
     client,
     session_factory,
@@ -199,8 +326,8 @@ async def test_upload_commits_creation_graph_before_dispatch(
         )
 
     monkeypatch.setattr(
-        DocumentIngestService,
-        "enqueue_ocr_task",
+        ExtractionConfigHandoffDispatcher,
+        "dispatch_ocr",
         assert_committed_before_dispatch,
     )
 

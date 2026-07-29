@@ -8,6 +8,7 @@ from uuid import UUID
 
 from sqlalchemy import select
 
+from app.core.config import get_settings
 from app.documents.alignment.service import (
     AlignmentBuildOrReplaceResult,
     AlignmentIndexService,
@@ -222,6 +223,7 @@ def _ocr_service_with(
     return DocumentOcrService(
         session_factory,
         provider=provider or _FakeProvider(),
+        settings=get_settings(),
     )
 
 
