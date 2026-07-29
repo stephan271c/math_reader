@@ -39,6 +39,17 @@ class ArxivAcquisitionObserver(Protocol):
     ) -> None: ...
 
 
+async def observe_arxiv_acquisition_best_effort(
+    observer: ArxivAcquisitionObserver | None, **event: Any
+) -> None:
+    if observer is None:
+        return
+    try:
+        await observer.record(**event)
+    except Exception:
+        logger.warning("Failed to record arXiv acquisition telemetry.", exc_info=True)
+
+
 class ArxivAcquisitionTelemetryAdapter:
     """Restrict acquisition telemetry to stage identity and allow-listed facts."""
 
@@ -119,6 +130,7 @@ __all__ = [
     "ArxivAcquisitionObserver",
     "ArxivAcquisitionTelemetryAdapter",
     "arxiv_import_stage_recorder",
+    "observe_arxiv_acquisition_best_effort",
     "pdf_download_payload",
     "source_fetch_payload",
 ]

@@ -7,12 +7,6 @@ from http import HTTPStatus
 from app.core.exceptions import AppError
 
 
-class InvalidArxivReferenceError(AppError):
-    status_code = int(HTTPStatus.UNPROCESSABLE_ENTITY)
-    code = "invalid_arxiv_reference"
-    message = "The arXiv reference is invalid."
-
-
 class ArxivDocumentNotFoundError(AppError):
     status_code = int(HTTPStatus.NOT_FOUND)
     code = "arxiv_document_not_found"

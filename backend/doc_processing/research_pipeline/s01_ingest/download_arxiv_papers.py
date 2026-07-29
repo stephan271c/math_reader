@@ -74,7 +74,7 @@ class ResearchArxivClient:
             raise ArxivTransportError(f"metadata_http_{result.status_code}")
         return parse_metadata(
             result.payload,
-            requested=result.request_reference or requested,
+            requested=result.request_reference,
         )
 
     async def fetch_source(self, exact: ArxivReference) -> ArxivSourceFetch:

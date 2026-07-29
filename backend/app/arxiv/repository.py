@@ -64,7 +64,7 @@ class ArxivDocumentSourceRepository:
             metadata_title=metadata.title,
             license_uri=metadata.license_uri,
             source_fetch_status=source.status.value,
-            source_fetch_diagnostic=source.diagnostic[:255],
+            source_fetch_diagnostic=source.diagnostic,
             source_archive=source.payload,
             source_size=source.size_bytes,
             source_magic_type=(
@@ -75,9 +75,6 @@ class ArxivDocumentSourceRepository:
         self.session.add(record)
         await self.session.flush()
         return record
-
-    async def get(self, document_id: UUID) -> ArxivDocumentSource | None:
-        return await self.session.get(ArxivDocumentSource, document_id)
 
     async def get_source_identity(
         self, document_id: UUID

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterable
+from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlsplit
 import xml.etree.ElementTree as ET
 
@@ -42,6 +43,8 @@ def collect_bounded(chunks: Iterable[bytes], *, max_bytes: int) -> bytes:
 
 
 def artifact_url(reference: ArxivReference, kind: ArtifactKind) -> str:
+    if kind is ArtifactKind.abstract:
+        return reference.abstract_url
     if kind is ArtifactKind.metadata:
         return reference.metadata_url
     if reference.requested_version is None:
@@ -83,6 +86,10 @@ def validate_artifact_url(
         if len(identities) != 1:
             raise ArxivRedirectError("redirect_identity_mismatch")
         identity_text = identities[0]
+    elif kind is ArtifactKind.abstract:
+        if parsed.query or not parsed.path.startswith("/abs/"):
+            raise ArxivRedirectError("redirect_identity_mismatch")
+        identity_text = parsed.path.removeprefix("/abs/")
     elif kind is ArtifactKind.pdf:
         if parsed.query or not parsed.path.startswith("/pdf/"):
             raise ArxivRedirectError("redirect_identity_mismatch")
@@ -116,7 +123,7 @@ def validate_artifact_url(
     if reference.requested_version is not None:
         valid_version = actual.requested_version == reference.requested_version
     else:
-        valid_version = kind is ArtifactKind.metadata
+        valid_version = kind in {ArtifactKind.abstract, ArtifactKind.metadata}
     if not valid_version:
         raise ArxivRedirectError("redirect_identity_mismatch")
     return actual
@@ -185,6 +192,93 @@ def parse_metadata(
     return ResolvedArxivMetadata(exact, title, license_uri)
 
 
+class _AbstractMetadataParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.values: dict[str, list[str]] = {
+            "canonical": [],
+            "citation_arxiv_id": [],
+            "citation_title": [],
+            "license": [],
+            "og:url": [],
+        }
+
+    def handle_starttag(
+        self,
+        tag: str,
+        attrs: list[tuple[str, str | None]],
+    ) -> None:
+        attributes = {name.lower(): value for name, value in attrs if value is not None}
+        if tag == "meta":
+            key = attributes.get("property") or attributes.get("name")
+            content = attributes.get("content")
+            if key in self.values and content:
+                self.values[key].append(content)
+            return
+        if tag == "link" and attributes.get("rel") == "canonical":
+            if href := attributes.get("href"):
+                self.values["canonical"].append(href)
+            return
+        if tag == "a" and "has_license" in attributes.get("class", "").split():
+            if href := attributes.get("href"):
+                self.values["license"].append(href)
+
+
+def _unique_abstract_value(
+    parser: _AbstractMetadataParser,
+    key: str,
+    *,
+    required: bool,
+) -> str | None:
+    values = {_normalized(value) for value in parser.values[key]}
+    values.discard(None)
+    if len(values) > 1 or (required and not values):
+        raise ArxivTransportError("metadata_malformed")
+    return next(iter(values), None)
+
+
+def parse_abstract_metadata(
+    payload: bytes,
+    *,
+    requested: ArxivReference,
+) -> ResolvedArxivMetadata:
+    """Resolve exact metadata from arXiv's canonical abstract HTML page."""
+
+    try:
+        document = payload.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ArxivTransportError("metadata_malformed") from exc
+    parser = _AbstractMetadataParser()
+    parser.feed(document)
+
+    exact_url = _unique_abstract_value(parser, "og:url", required=True)
+    citation_id = _unique_abstract_value(
+        parser,
+        "citation_arxiv_id",
+        required=True,
+    )
+    canonical_url = _unique_abstract_value(parser, "canonical", required=True)
+    title = _unique_abstract_value(parser, "citation_title", required=False)
+    license_uri = _unique_abstract_value(parser, "license", required=False)
+    try:
+        exact = normalize_arxiv_reference(exact_url or "")
+        citation = normalize_arxiv_reference(citation_id or "")
+        canonical = normalize_arxiv_reference(canonical_url or "")
+    except ValueError as exc:
+        raise ArxivTransportError("metadata_identity_mismatch") from exc
+    if (
+        exact.requested_version is None
+        or exact.base_id != requested.base_id
+        or citation.base_id != exact.base_id
+        or citation.requested_version is not None
+        or canonical.base_id != exact.base_id
+        or canonical.requested_version not in {None, exact.requested_version}
+        or requested.requested_version not in {None, exact.requested_version}
+    ):
+        raise ArxivTransportError("metadata_identity_mismatch")
+    return ResolvedArxivMetadata(exact, title, license_uri)
+
+
 def _is_identity_bearing_arxiv_link(value: str) -> bool:
     try:
         parsed = urlsplit(value)
@@ -205,5 +299,6 @@ __all__ = [
     "collect_bounded",
     "collect_bounded_async",
     "parse_metadata",
+    "parse_abstract_metadata",
     "validate_artifact_url",
 ]

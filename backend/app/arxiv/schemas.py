@@ -24,16 +24,11 @@ _ArxivReferenceInput = Annotated[
     StringConstraints(min_length=1, max_length=2048),
 ]
 
-
-def _normalize_arxiv_request_reference(value: str) -> ArxivReference:
-    return normalize_arxiv_reference(value)
-
-
 ArxivRequestReference = Annotated[
     ArxivReference,
     ValidateAs(
         _ArxivReferenceInput,  # type: ignore[arg-type]
-        _normalize_arxiv_request_reference,
+        normalize_arxiv_reference,
     ),
     PlainSerializer(lambda value: value.requested_id, return_type=str),
     WithJsonSchema(

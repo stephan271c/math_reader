@@ -56,6 +56,20 @@ def test_source_outcomes_require_named_factories() -> None:
         ArxivSourceFetch()
 
 
+@pytest.mark.parametrize("diagnostic", ["", 123, "x" * 256])
+def test_source_outcome_rejects_invalid_persisted_diagnostic(diagnostic) -> None:
+    with pytest.raises(ValueError, match="diagnostic"):
+        ArxivSourceFetch.unavailable(diagnostic)
+
+
+def test_source_outcome_preserves_maximum_length_diagnostic() -> None:
+    diagnostic = "x" * 255
+
+    source = ArxivSourceFetch.transient(diagnostic)
+
+    assert source.diagnostic == diagnostic
+
+
 @pytest.mark.parametrize(
     "magic_type",
     [ArxivSourceMagicType.pdf, ArxivSourceMagicType.unknown],

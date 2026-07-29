@@ -69,6 +69,21 @@ def _atom(
 </feed>""".encode()
 
 
+def _abstract_html(
+    *,
+    base_id: str = "2012.40013",
+    version: int = 2,
+    title: str = "Resolved",
+) -> bytes:
+    exact = f"{base_id}v{version}"
+    return f"""<html><head>
+      <link rel="canonical" href="https://arxiv.org/abs/{base_id}">
+      <meta property="og:url" content="https://arxiv.org/abs/{exact}">
+      <meta name="citation_arxiv_id" content="{base_id}">
+      <meta name="citation_title" content="{title}">
+    </head></html>""".encode()
+
+
 def _client(
     handler: Callable[[httpx.Request], Awaitable[httpx.Response]],
     *,
@@ -433,6 +448,36 @@ async def test_metadata_transient_response_is_retried_then_succeeds(
 
     assert metadata.reference.requested_id == "2012.40013v2"
     assert requests == 2
+
+
+async def test_metadata_503_falls_back_to_canonical_abstract_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requested_urls: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requested_urls.append(str(request.url))
+        if request.url.path == "/api/query":
+            return httpx.Response(503, request=request)
+        return httpx.Response(200, content=_abstract_html(), request=request)
+
+    monkeypatch.setattr("app.arxiv.client._RETRY_DELAY_SECONDS", 0)
+    client, http_client = _client(handler)
+    try:
+        metadata = await client.resolve_metadata(
+            normalize_arxiv_reference("2012.40013")
+        )
+    finally:
+        await http_client.aclose()
+
+    assert metadata.reference.requested_id == "2012.40013v2"
+    assert metadata.title == "Resolved"
+    assert requested_urls == [
+        "https://export.arxiv.org/api/query?id_list=2012.40013",
+        "https://export.arxiv.org/api/query?id_list=2012.40013",
+        "https://export.arxiv.org/api/query?id_list=2012.40013",
+        "https://arxiv.org/abs/2012.40013",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -818,7 +863,7 @@ async def test_retryable_transport_exception_is_retried(
     assert requests == 2
 
 
-async def test_retryable_transport_exception_stops_at_three_attempts(
+async def test_retryable_transport_exception_exhausts_both_metadata_sources(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     requests = 0
@@ -836,7 +881,7 @@ async def test_retryable_transport_exception_stops_at_three_attempts(
     finally:
         await http_client.aclose()
 
-    assert requests == 3
+    assert requests == 6
 
 
 async def test_permanent_status_is_not_retried() -> None:

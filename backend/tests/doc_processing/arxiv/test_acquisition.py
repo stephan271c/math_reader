@@ -15,6 +15,7 @@ from doc_processing.arxiv import (
 from doc_processing.arxiv.acquisition import (
     collect_bounded,
     collect_bounded_async,
+    parse_abstract_metadata,
     parse_metadata,
     validate_artifact_url,
 )
@@ -162,6 +163,52 @@ def test_metadata_accepts_exactly_one_matching_entry() -> None:
     )
 
     assert metadata.reference.requested_id == "2012.40013v2"
+
+
+def test_abstract_metadata_resolves_exact_identity_title_and_license() -> None:
+    payload = b"""<html><head>
+      <link rel="canonical" href="https://arxiv.org/abs/2012.40088">
+      <meta property="og:url" content="https://arxiv.org/abs/2012.40088v1">
+      <meta name="citation_arxiv_id" content="2012.40088">
+      <meta name="citation_title" content="  Synthetic Amber Metadata Atlas  ">
+    </head><body>
+      <a class="has_license" href="http://creativecommons.org/licenses/by/4.0/">
+        view license
+      </a>
+    </body></html>"""
+
+    metadata = parse_abstract_metadata(
+        payload,
+        requested=normalize_arxiv_reference("2012.40088"),
+    )
+
+    assert metadata.reference.requested_id == "2012.40088v1"
+    assert metadata.title == "Synthetic Amber Metadata Atlas"
+    assert metadata.license_uri == "http://creativecommons.org/licenses/by/4.0/"
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        b"https://arxiv.org/abs/2012.40089v1",
+        b"https://arxiv.org/abs/2012.40088v2",
+    ],
+)
+def test_abstract_metadata_rejects_conflicting_identity(replacement: bytes) -> None:
+    payload = b"""<html><head>
+      <link rel="canonical" href="https://arxiv.org/abs/2012.40088">
+      <meta property="og:url" content="https://arxiv.org/abs/2012.40088v1">
+      <meta name="citation_arxiv_id" content="2012.40088">
+    </head></html>""".replace(
+        b"https://arxiv.org/abs/2012.40088v1",
+        replacement,
+    )
+
+    with pytest.raises(ArxivTransportError, match="metadata_identity_mismatch"):
+        parse_abstract_metadata(
+            payload,
+            requested=normalize_arxiv_reference("2012.40088v1"),
+        )
 
 
 def test_bounded_sync_collection_rejects_streamed_overflow() -> None:

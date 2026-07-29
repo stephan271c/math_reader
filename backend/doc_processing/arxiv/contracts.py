@@ -11,6 +11,7 @@ from .reference import ArxivReference
 
 
 class ArtifactKind(StrEnum):
+    abstract = "abstract"
     metadata = "metadata"
     pdf = "pdf"
     source = "source"
@@ -39,6 +40,7 @@ _DOWNLOADED_MAGIC = frozenset(
         ArxivSourceMagicType.tex,
     }
 )
+_MAX_SOURCE_DIAGNOSTIC_LENGTH = 255
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +79,13 @@ class ArxivSourceFetch:
         sha256: str | None = None,
         magic_type: ArxivSourceMagicType | None = None,
     ) -> ArxivSourceFetch:
+        if not isinstance(diagnostic, str) or not diagnostic:
+            raise ValueError("arXiv source diagnostic must be a non-empty string")
+        if len(diagnostic) > _MAX_SOURCE_DIAGNOSTIC_LENGTH:
+            raise ValueError(
+                "arXiv source diagnostic must be at most "
+                f"{_MAX_SOURCE_DIAGNOSTIC_LENGTH} characters"
+            )
         result = object.__new__(cls)
         object.__setattr__(result, "status", status)
         object.__setattr__(result, "diagnostic", diagnostic)
@@ -142,7 +151,7 @@ class HttpResult:
     status_code: int
     payload: bytes | None
     headers: Mapping[str, str]
-    request_reference: ArxivReference | None = None
+    request_reference: ArxivReference
 
 
 class ArxivAcquisitionError(Exception):
