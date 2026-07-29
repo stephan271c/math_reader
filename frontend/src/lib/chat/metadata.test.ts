@@ -237,3 +237,19 @@ test("citation context keeps the existing assistant metadata representation", ()
     undefined,
   );
 });
+
+test("malformed public content parts fail at the closed adapter boundary", () => {
+  for (const ui_parts of [
+    [{ type: "text", text: "bad", state: "streaming" }],
+    [{ type: "reasoning", text: "bad", state: "streaming" }],
+    [{ type: "provider-private", text: "bad" }],
+  ]) {
+    const malformed = chatMessage("ai", {
+      ui_parts,
+    } as unknown as PublicChatMessageMetadata);
+    assert.throws(
+      () => persistedUiParts(malformed),
+      /Unhandled public chat UI part/,
+    );
+  }
+});

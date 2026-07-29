@@ -44,9 +44,15 @@ function toDrawableHighlightRegion(
 function toPdfChatPart(part: PublicUiPart): PdfChatPart {
   switch (part.type) {
     case "step-start":
+      return part;
     case "text":
     case "reasoning":
-      return part;
+      switch (part.state) {
+        case "done":
+          return part;
+        default:
+          return impossiblePublicUiPart(part);
+      }
     case "data-statement-search-source":
       return {
         ...part,

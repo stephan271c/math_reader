@@ -29,25 +29,8 @@ const compactRetrievalOutput = [
     statements: [
       {
         name: "Theorem 4.5",
-        statement_type: "Theorem",
-        author_label: "4.5",
-        system_number: "T4.5",
-        statement: "A useful result.",
-        proof: null,
-        reference_names: ["Lemma 4.1"],
-        used_by_names: [],
-        markdown_location: {
-          start_line: 11,
-          end_line: 12,
-          start_offset: null,
-          end_offset: null,
-        },
-        proof_markdown_location: {
-          start_line: null,
-          end_line: null,
-          start_offset: null,
-          end_offset: null,
-        },
+        references: ["Lemma 4.1"],
+        used_by: [],
       },
     ],
   },

@@ -49,25 +49,8 @@ export interface RetrievalResult {
 
 export interface RetrievalStatementResult {
   name: string;
-  statement_type: string | null;
-  author_label: string | null;
-  system_number: string | null;
-  statement: string;
-  proof: string | null;
-  reference_names: string[];
-  used_by_names: string[];
-  markdown_location: {
-    start_line: number | null;
-    end_line: number | null;
-    start_offset?: number | null;
-    end_offset?: number | null;
-  };
-  proof_markdown_location: {
-    start_line: number | null;
-    end_line: number | null;
-    start_offset?: number | null;
-    end_offset?: number | null;
-  };
+  references: string[];
+  used_by: string[];
 }
 
 export interface DocumentMarkdownRead {
