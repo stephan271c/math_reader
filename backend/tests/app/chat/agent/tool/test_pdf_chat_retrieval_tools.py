@@ -10,6 +10,7 @@ from app.chat.agent.tool.project_documents import list_project_documents_impl
 from app.chat.agent.tool.retrieval import retrieve_project_context_impl
 from app.chat.agent.tool.statement_search import statement_search_impl
 from app.chat.context.current_pdf import CurrentPdfContext
+from app.core.config import get_settings
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.projects.models import ProjectDocument
@@ -22,6 +23,7 @@ from app.statement_index.sanitization import AppResolvedStatements
 
 
 from tests.app.chat_agent_helpers import _pdf_chat_context
+from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 
 
 async def _retrieve_seeded_tool_chunks(
@@ -245,6 +247,8 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
 
     project_results, project_artifact = await retrieve_project_context_impl(
         session_factory=session_factory,
+        settings=get_settings(),
+        embedding_runtime=StubEmbeddingRuntime(),
         project_id=project_id,
         query="context",
         limit=2,
@@ -252,6 +256,8 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
     )
     document_results, document_artifact = await retrieve_project_context_impl(
         session_factory=session_factory,
+        settings=get_settings(),
+        embedding_runtime=StubEmbeddingRuntime(),
         project_id=project_id,
         query="context",
         document_id=second_document["id"],
@@ -335,6 +341,8 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
     with pytest.raises(ValueError, match="not linked"):
         await retrieve_project_context_impl(
             session_factory=session_factory,
+            settings=get_settings(),
+            embedding_runtime=StubEmbeddingRuntime(),
             project_id=project_id,
             query="context",
             document_id=other_document["id"],
@@ -425,6 +433,8 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
 
     results, artifact = await retrieve_project_context_impl(
         session_factory=session_factory,
+        settings=get_settings(),
+        embedding_runtime=StubEmbeddingRuntime(),
         project_id=UUID(project["id"]),
         query="lemma",
         limit=1,

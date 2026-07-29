@@ -15,12 +15,11 @@ from app.ingestion.ocr_providers.mineru_runtime import (
     AvailableMineruRuntime,
     MineruExecutionContext,
     MineruInvocationSettings,
+    MineruProcessState,
     MineruRawRunner,
     UnavailableMineruRuntime,
-    capture_process_mineru_readiness,
 )
 from app.settings.ocr import (
-    GlmOcrPreference,
     get_process_boot_ocr_preference,
     MineruOcrPreference,
     OCR_BOOT_PREFERENCE_ENV,
@@ -63,7 +62,8 @@ async def test_ready_mineru_composition_does_not_import_glm(
             assert selected_preference == preference
             return readiness
 
-    await capture_process_mineru_readiness(preference, resolver=_Resolver())
+    process_state = MineruProcessState()
+    process_state.capture(await _Resolver().resolve(preference))
     real_import = builtins.__import__
 
     def guarded_import(name: str, *args: object, **kwargs: object):
@@ -79,7 +79,10 @@ async def test_ready_mineru_composition_does_not_import_glm(
     get_process_boot_ocr_preference.cache_clear()
 
     try:
-        provider = build_boot_ocr_provider(Settings(_env_file=None))
+        provider = build_boot_ocr_provider(
+            Settings(_env_file=None),
+            mineru_process_state=process_state,
+        )
     finally:
         get_process_boot_ocr_preference.cache_clear()
 
@@ -109,7 +112,8 @@ async def test_repeated_mineru_composition_reuses_worker_snapshot_without_reprob
             return readiness
 
     resolver = _Resolver()
-    await capture_process_mineru_readiness(preference, resolver=resolver)
+    process_state = MineruProcessState()
+    process_state.capture(await resolver.resolve(preference))
     captured_contexts: list[MineruExecutionContext] = []
     real_runner = MineruRawRunner
 
@@ -129,8 +133,14 @@ async def test_repeated_mineru_composition_reuses_worker_snapshot_without_reprob
     get_process_boot_ocr_preference.cache_clear()
 
     try:
-        first = build_boot_ocr_provider(Settings(_env_file=None))
-        second = build_boot_ocr_provider(Settings(_env_file=None))
+        first = build_boot_ocr_provider(
+            Settings(_env_file=None),
+            mineru_process_state=process_state,
+        )
+        second = build_boot_ocr_provider(
+            Settings(_env_file=None),
+            mineru_process_state=process_state,
+        )
     finally:
         get_process_boot_ocr_preference.cache_clear()
 
@@ -156,7 +166,10 @@ def test_mineru_composition_requires_captured_worker_readiness(
 
     try:
         with pytest.raises(RuntimeError, match="has not been captured"):
-            build_boot_ocr_provider(Settings(_env_file=None))
+            build_boot_ocr_provider(
+                Settings(_env_file=None),
+                mineru_process_state=MineruProcessState(),
+            )
     finally:
         get_process_boot_ocr_preference.cache_clear()
 
@@ -164,7 +177,8 @@ def test_mineru_composition_requires_captured_worker_readiness(
 async def test_mineru_composition_rejects_glm_worker_snapshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await capture_process_mineru_readiness(GlmOcrPreference(provider="glmocr"))
+    process_state = MineruProcessState()
+    process_state.capture(None)
     preference = MineruOcrPreference(provider="mineru", mineru_executable=None)
     monkeypatch.setenv(
         OCR_BOOT_PREFERENCE_ENV,
@@ -174,7 +188,10 @@ async def test_mineru_composition_rejects_glm_worker_snapshot(
 
     try:
         with pytest.raises(RuntimeError, match="no captured MinerU runtime"):
-            build_boot_ocr_provider(Settings(_env_file=None))
+            build_boot_ocr_provider(
+                Settings(_env_file=None),
+                mineru_process_state=process_state,
+            )
     finally:
         get_process_boot_ocr_preference.cache_clear()
 
@@ -193,7 +210,8 @@ async def test_mineru_composition_builds_captured_unavailable_provider(
             assert selected_preference == preference
             return readiness
 
-    await capture_process_mineru_readiness(preference, resolver=_Resolver())
+    process_state = MineruProcessState()
+    process_state.capture(await _Resolver().resolve(preference))
     monkeypatch.setenv(
         OCR_BOOT_PREFERENCE_ENV,
         serialize_ocr_boot_preference(preference),
@@ -201,7 +219,10 @@ async def test_mineru_composition_builds_captured_unavailable_provider(
     get_process_boot_ocr_preference.cache_clear()
 
     try:
-        provider = build_boot_ocr_provider(Settings(_env_file=None))
+        provider = build_boot_ocr_provider(
+            Settings(_env_file=None),
+            mineru_process_state=process_state,
+        )
     finally:
         get_process_boot_ocr_preference.cache_clear()
 

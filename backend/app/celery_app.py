@@ -20,13 +20,18 @@ from app.document_pipeline.task_names import (
     DOCUMENT_STATEMENTS_TASK_NAME,
 )
 from app.ingestion.ocr_providers.mineru_runtime import (
-    capture_process_mineru_readiness,
+    MineruExecutableResolver,
+    MineruProcessState,
 )
 from app.observability.logging import configure_logging
+from app.rag.embeddings import EmbeddingModelCache
 from app.settings.ocr import get_process_boot_ocr_preference
 
 
 settings = get_settings()
+mineru_process_state = MineruProcessState()
+mineru_executable_resolver = MineruExecutableResolver()
+embedding_runtime = EmbeddingModelCache(settings)
 
 celery_app = Celery(
     "math_reader",
@@ -58,7 +63,14 @@ class _CaptureWorkerBootOcrPreference(bootsteps.Step):
 
     def __init__(self, parent: object, **_: object) -> None:
         preference = get_process_boot_ocr_preference()
-        asyncio.run(capture_process_mineru_readiness(preference))
+        if mineru_process_state.captured:
+            return
+        readiness = (
+            None
+            if preference.provider != "mineru"
+            else asyncio.run(mineru_executable_resolver.resolve(preference))
+        )
+        mineru_process_state.capture(readiness)
 
 
 assert celery_app.steps is not None

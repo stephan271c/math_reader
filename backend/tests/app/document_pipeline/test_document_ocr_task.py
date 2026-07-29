@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import select
 
 import app.document_pipeline.tasks as document_pipeline_tasks
+from app.document_pipeline.dispatch import CeleryDocumentPipelinePublisher
 from app.document_pipeline.flow import PipelinePhase
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.document_pipeline.tasks import process_document_ocr_task
@@ -26,9 +27,8 @@ from app.ingestion.ocr_providers.mineru import (
 )
 from app.ingestion.ocr_providers.mineru_runtime import (
     AvailableMineruRuntime,
+    MineruProcessState,
     UnavailableMineruRuntime,
-    capture_process_mineru_readiness,
-    clear_process_mineru_readiness_cache,
 )
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.models import ObservabilityEvent
@@ -39,6 +39,7 @@ from app.settings.ocr import (
     MineruOcrPreference,
     OCR_BOOT_PREFERENCE_ENV,
     OcrConfigRepository,
+    resolve_process_ocr_config_path,
     serialize_ocr_boot_preference,
 )
 from tests.ocr_fixtures import canonical_ocr_payload
@@ -112,8 +113,12 @@ def test_process_document_ocr_task_invokes_service_and_continues_flow(
     monkeypatch.setattr("app.document_pipeline.tasks.DocumentOcrService", _FakeService)
 
     class _FakeFlow:
-        def __init__(self, session_factory_arg) -> None:
+        def __init__(
+            self, session_factory_arg, settings_arg, rag_phase_dispatcher
+        ) -> None:
+            del rag_phase_dispatcher
             captured["flow_session_factory"] = session_factory_arg
+            captured["flow_settings"] = settings_arg
 
         async def continue_after(
             self,
@@ -180,7 +185,13 @@ def test_existing_task_payload_uses_the_provider_selected_after_restart(
             return None
 
     class _FakeFlow:
-        def __init__(self, session_factory_arg) -> None:
+        def __init__(
+            self,
+            session_factory_arg,
+            statement_publisher,
+            prepared_rag_dispatcher,
+        ) -> None:
+            del statement_publisher, prepared_rag_dispatcher
             assert session_factory_arg is session_factory
 
         async def continue_after(
@@ -215,7 +226,7 @@ def test_existing_task_payload_uses_the_provider_selected_after_restart(
             mineru_executable="/opt/mineru/bin/mineru",
         ),
     )
-    repository = OcrConfigRepository()
+    repository = OcrConfigRepository(resolve_process_ocr_config_path())
 
     try:
         for preference in preferences:
@@ -225,12 +236,15 @@ def test_existing_task_payload_uses_the_provider_selected_after_restart(
                 serialize_ocr_boot_preference(repository.read()),
             )
             get_process_boot_ocr_preference.cache_clear()
-            clear_process_mineru_readiness_cache()
-            asyncio.run(
-                capture_process_mineru_readiness(
-                    get_process_boot_ocr_preference(),
-                    resolver=_ReadinessResolver(),
-                )
+            process_state = MineruProcessState()
+            readiness = asyncio.run(
+                _ReadinessResolver().resolve(get_process_boot_ocr_preference())
+            )
+            process_state.capture(readiness)
+            monkeypatch.setattr(
+                document_pipeline_tasks,
+                "mineru_process_state",
+                process_state,
             )
             _run_process_document_ocr_task(
                 str(uuid4()),
@@ -239,7 +253,6 @@ def test_existing_task_payload_uses_the_provider_selected_after_restart(
             )
     finally:
         get_process_boot_ocr_preference.cache_clear()
-        clear_process_mineru_readiness_cache()
 
     assert "provider" not in queued_reference
     assert selected_providers == ["glmocr", "mineru"]
@@ -265,7 +278,10 @@ def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(
     )
 
     class _UnexpectedFlow:
-        def __init__(self, session_factory_arg) -> None:
+        def __init__(
+            self, session_factory_arg, settings_arg, rag_phase_dispatcher
+        ) -> None:
+            del settings_arg, rag_phase_dispatcher
             captured["flow_called"] = True
 
     monkeypatch.setattr(
@@ -305,8 +321,10 @@ def test_unavailable_mineru_task_fails_inside_ocr_service_boundary(
         pytest.fail("parse_pdf must be unreachable after failed MinerU readiness")
 
     class _UnexpectedFlow:
-        def __init__(self, session_factory_arg) -> None:
-            del session_factory_arg
+        def __init__(
+            self, session_factory_arg, settings_arg, rag_phase_dispatcher
+        ) -> None:
+            del session_factory_arg, settings_arg, rag_phase_dispatcher
             pytest.fail("downstream flow must not run after failed MinerU readiness")
 
     monkeypatch.setenv(
@@ -314,9 +332,18 @@ def test_unavailable_mineru_task_fails_inside_ocr_service_boundary(
         serialize_ocr_boot_preference(preference),
     )
     get_process_boot_ocr_preference.cache_clear()
-    clear_process_mineru_readiness_cache()
-    asyncio.run(capture_process_mineru_readiness(preference, resolver=_Resolver()))
-    provider = build_boot_ocr_provider(document_pipeline_tasks.settings)
+    process_state = MineruProcessState()
+    readiness = asyncio.run(_Resolver().resolve(preference))
+    process_state.capture(readiness)
+    monkeypatch.setattr(
+        document_pipeline_tasks,
+        "mineru_process_state",
+        process_state,
+    )
+    provider = build_boot_ocr_provider(
+        document_pipeline_tasks.settings,
+        mineru_process_state=process_state,
+    )
     assert isinstance(provider, UnavailableMineruProvider)
     _patch_task_session_factory_context(monkeypatch, session_factory)
     monkeypatch.setattr(UnavailableMineruProvider, "parse_pdf", unexpected_parse)
@@ -400,7 +427,13 @@ def test_ready_mineru_task_reaches_provider_boundary_and_continues(
         del args, kwargs
 
     class _Flow:
-        def __init__(self, session_factory_arg) -> None:
+        def __init__(
+            self,
+            session_factory_arg,
+            statement_publisher,
+            prepared_rag_dispatcher,
+        ) -> None:
+            del statement_publisher, prepared_rag_dispatcher
             assert session_factory_arg is session_factory
 
         async def continue_after(
@@ -420,8 +453,14 @@ def test_ready_mineru_task_reaches_provider_boundary_and_continues(
         serialize_ocr_boot_preference(preference),
     )
     get_process_boot_ocr_preference.cache_clear()
-    clear_process_mineru_readiness_cache()
-    asyncio.run(capture_process_mineru_readiness(preference, resolver=_Resolver()))
+    process_state = MineruProcessState()
+    readiness = asyncio.run(_Resolver().resolve(preference))
+    process_state.capture(readiness)
+    monkeypatch.setattr(
+        document_pipeline_tasks,
+        "mineru_process_state",
+        process_state,
+    )
     _patch_task_session_factory_context(monkeypatch, session_factory)
     monkeypatch.setattr(MineruProvider, "parse_pdf", parse)
     monkeypatch.setattr(
@@ -473,26 +512,27 @@ def test_process_document_ocr_task_marks_statement_failed_when_flow_enqueue_fail
 
     captured: dict[str, object] = {}
 
-    async def fail_enqueue_pipeline_phase(
-        phase,
-        *,
+    async def fail_statement_handoff(
+        _publisher,
         document_id,
         extraction_config_reference,
+        *,
+        force_refresh,
         parent_request_id,
-        session_factory: object,
     ) -> None:
-        captured["flow_phase"] = phase
+        captured["flow_phase"] = PipelinePhase.STATEMENT_EXTRACTION
         captured["flow_document_id"] = document_id
         captured["flow_extraction_config_reference"] = extraction_config_reference
         captured["flow_parent_request_id"] = parent_request_id
-        captured["flow_session_factory"] = session_factory
+        captured["force_refresh"] = force_refresh
         raise ConnectionError("Redis is unavailable.")
 
     _patch_task_session_factory_context(monkeypatch, session_factory)
     monkeypatch.setattr("app.document_pipeline.tasks.DocumentOcrService", _FakeService)
     monkeypatch.setattr(
-        "app.document_pipeline.dispatch.async_enqueue_pipeline_phase",
-        fail_enqueue_pipeline_phase,
+        CeleryDocumentPipelinePublisher,
+        "dispatch_statements",
+        fail_statement_handoff,
     )
     extraction_config_reference = ExtractionConfigReference.database(
         extraction_config_id

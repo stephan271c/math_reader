@@ -10,7 +10,7 @@ from typing import Any
 
 import requests
 
-from app.core.config import Settings, get_settings
+from app.core.config import Settings
 
 
 class GlmOcrRuntimeError(RuntimeError):
@@ -18,8 +18,8 @@ class GlmOcrRuntimeError(RuntimeError):
 
 
 class GlmOcrRuntimeProbe:
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
 
     def wait_for_ready(self, *, verify_generation: bool = True) -> None:
         api_base = self._api_base_url
@@ -145,8 +145,8 @@ class GlmOcrRuntimeProbe:
 
 
 class GlmOcrDockerRuntime:
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
 
     def ensure_running(self) -> None:
         self._ensure_docker_available()
@@ -302,8 +302,8 @@ class GlmOcrDockerRuntime:
 
 
 class GlmOcrRuntimeManager:
-    def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
         self.probe = GlmOcrRuntimeProbe(self.settings)
         self.docker_runtime = GlmOcrDockerRuntime(self.settings)
 

@@ -17,7 +17,9 @@ from app.chat.agent.tool.types import (
     RetrievalModelResult,
     RetrievalSourceArtifact,
 )
+from app.core.config import Settings
 from app.documents.models import Document
+from app.rag.embeddings import EmbeddingRuntime
 from app.rag.retrieval import RetrievalService
 from app.rag.retrieval_results import RetrievalResult
 from app.statement_index.context import statement_metadata_for_retrieval_results
@@ -27,6 +29,8 @@ from app.statement_index.service import StatementIndexService
 async def retrieve_project_context_impl(
     *,
     session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    embedding_runtime: EmbeddingRuntime,
     project_id: UUID,
     query: str,
     document_id: str | None = None,
@@ -43,7 +47,11 @@ async def retrieve_project_context_impl(
                 project_id=project_id,
                 document_id=document_id,
             )
-        retrieval_results = await RetrievalService(session).retrieve(
+        retrieval_results = await RetrievalService(
+            session,
+            settings=settings,
+            embedding_runtime=embedding_runtime,
+        ).retrieve(
             query=query,
             project_id=project_id,
             document_id=scoped_document_id,

@@ -12,10 +12,11 @@ from app.ingestion.ocr_providers.composition import build_boot_ocr_provider
 from app.ingestion.ocr_providers.contracts import OcrProviderUnavailableError
 from app.ingestion.ocr_providers.mineru import UnavailableMineruProvider
 from app.ingestion.ocr_providers.mineru_runtime import (
+    MineruProcessState,
     UnavailableMineruRuntime,
-    capture_process_mineru_readiness,
 )
 from app.ingestion.ocr_providers.glm import GlmOcrProvider
+from app.ingestion.ocr_providers.glm_runtime import GlmOcrRuntimeManager
 from app.settings.ocr import (
     GlmOcrPreference,
     get_process_boot_ocr_preference,
@@ -31,6 +32,13 @@ class _ParseResponse:
     def __init__(self, *, markdown_result: str, json_result: object) -> None:
         self.markdown_result = markdown_result
         self.json_result = json_result
+
+
+def _glm_provider(settings: Settings) -> GlmOcrProvider:
+    return GlmOcrProvider(
+        settings,
+        runtime_manager=GlmOcrRuntimeManager(settings),
+    )
 
 
 async def test_glm_provider_preserves_invocation_and_canonical_output(
@@ -84,7 +92,7 @@ async def test_glm_provider_preserves_invocation_and_canonical_output(
         ocr_enable_layout=False,
     )
 
-    provider = GlmOcrProvider(settings)
+    provider = _glm_provider(settings)
     result = await provider.parse_pdf(b"%PDF-1.4 fake")
 
     assert constructor_kwargs == {
@@ -139,11 +147,15 @@ async def test_glm_provider_rejects_malformed_raw_blocks(
     )
 
     with pytest.raises(ValueError, match=message):
-        await GlmOcrProvider(Settings(_env_file=None)).parse_pdf(b"pdf")
+        settings = Settings(_env_file=None)
+        await _glm_provider(settings).parse_pdf(b"pdf")
 
 
 def test_boot_ocr_composition_selects_glm() -> None:
-    provider = build_boot_ocr_provider(Settings(_env_file=None))
+    provider = build_boot_ocr_provider(
+        Settings(_env_file=None),
+        mineru_process_state=MineruProcessState(),
+    )
 
     assert isinstance(provider, GlmOcrProvider)
     assert provider.identity.name == "glmocr"
@@ -163,9 +175,15 @@ def test_worker_snapshot_remains_active_across_configured_file_edit(
     get_process_boot_ocr_preference.cache_clear()
 
     try:
-        first = build_boot_ocr_provider(Settings(_env_file=None))
+        first = build_boot_ocr_provider(
+            Settings(_env_file=None),
+            mineru_process_state=MineruProcessState(),
+        )
         repository.write(MineruOcrPreference(provider="mineru", mineru_executable=None))
-        second = build_boot_ocr_provider(Settings(_env_file=None))
+        second = build_boot_ocr_provider(
+            Settings(_env_file=None),
+            mineru_process_state=MineruProcessState(),
+        )
     finally:
         get_process_boot_ocr_preference.cache_clear()
 
@@ -195,7 +213,9 @@ def test_ocr_composition_never_imports_or_falls_back_to_glm_for_mineru(
             assert selected_preference == preference
             return readiness
 
-    asyncio.run(capture_process_mineru_readiness(preference, resolver=_Resolver()))
+    process_state = MineruProcessState()
+    readiness = asyncio.run(_Resolver().resolve(preference))
+    process_state.capture(readiness)
     monkeypatch.setenv(
         OCR_BOOT_PREFERENCE_ENV,
         serialize_ocr_boot_preference(preference),
@@ -203,7 +223,10 @@ def test_ocr_composition_never_imports_or_falls_back_to_glm_for_mineru(
     get_process_boot_ocr_preference.cache_clear()
 
     try:
-        provider = build_boot_ocr_provider(Settings(_env_file=None))
+        provider = build_boot_ocr_provider(
+            Settings(_env_file=None),
+            mineru_process_state=process_state,
+        )
         assert isinstance(provider, UnavailableMineruProvider)
         assert provider.identity.version is None
         with pytest.raises(OcrProviderUnavailableError, match="MinerU OCR execution"):

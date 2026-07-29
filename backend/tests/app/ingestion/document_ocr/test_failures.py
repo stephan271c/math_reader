@@ -5,6 +5,7 @@ import logging
 import pytest
 from sqlalchemy import select
 
+from app.core.config import get_settings
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.alignment.service import AlignmentInvariantError
 from app.documents.alignment.sources import AlignmentSourceOcrNotReadyError
@@ -35,7 +36,11 @@ async def test_document_ocr_service_marks_document_failed_on_exception(
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
 
-    service = DocumentOcrService(session_factory, provider=_FailingParseProvider())
+    service = DocumentOcrService(
+        session_factory,
+        provider=_FailingParseProvider(),
+        settings=get_settings(),
+    )
 
     with capture_app_logger(caplog, logging.INFO, "app.ingestion.ocr"):
         with pytest.raises(RuntimeError, match="ocr failed"):
@@ -72,7 +77,11 @@ async def test_blockless_provider_result_fails_before_storage_and_marks_document
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
     provider = _BlocklessProvider()
-    service = DocumentOcrService(session_factory, provider=provider)
+    service = DocumentOcrService(
+        session_factory,
+        provider=provider,
+        settings=get_settings(),
+    )
 
     with pytest.raises(ValueError, match="at least one retained text block"):
         await service.process_document(document_id)
@@ -102,7 +111,11 @@ async def test_document_ocr_service_fails_before_runtime_for_missing_source_pdf(
     document_id = await app_factory.create_ocr_pending_document(source_pdf=None)
 
     provider = _FakeProvider()
-    service = DocumentOcrService(session_factory, provider=provider)
+    service = DocumentOcrService(
+        session_factory,
+        provider=provider,
+        settings=get_settings(),
+    )
 
     with pytest.raises(
         OcrSourcePdfMissingError, match="does not have source PDF bytes"
@@ -152,6 +165,7 @@ async def test_document_ocr_service_skips_when_document_disappears_during_storag
     service = DocumentOcrService(
         session_factory,
         provider=_FakeProvider(),
+        settings=get_settings(),
     )
 
     outcome = await service.process_document(document_id)
@@ -229,6 +243,7 @@ async def test_document_ocr_service_fails_on_alignment_source_contract_error(
     service = DocumentOcrService(
         session_factory,
         provider=_FakeProvider(),
+        settings=get_settings(),
     )
 
     with pytest.raises(AlignmentSourceOcrNotReadyError):
@@ -271,9 +286,11 @@ async def test_document_ocr_service_marks_document_failed_on_invalid_ocr_payload
         _parser_returning_json_result(json_result),
     )
     runtime_manager = _FakeGlmRuntimeManager()
+    settings = get_settings()
     service = DocumentOcrService(
         session_factory,
-        provider=GlmOcrProvider(runtime_manager=runtime_manager),
+        provider=GlmOcrProvider(settings, runtime_manager=runtime_manager),
+        settings=settings,
     )
 
     with pytest.raises(ValueError, match=message):

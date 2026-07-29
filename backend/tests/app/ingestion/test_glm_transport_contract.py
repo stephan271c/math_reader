@@ -12,6 +12,7 @@ import pytest
 from app.core.config import Settings
 from app.ingestion.ocr_providers.glm import GlmOcrProvider
 from app.ingestion.ocr_providers.glm_runtime import GlmOcrRuntimeProbe
+from app.ingestion.ocr_providers.glm_runtime import GlmOcrRuntimeManager
 
 
 class _GlmTransportHandler(BaseHTTPRequestHandler):
@@ -78,7 +79,10 @@ def test_pinned_glm_sdk_identity_and_local_openai_transport_contract() -> None:
             ocr_api_host="127.0.0.1",
             ocr_api_port=port,
         )
-        provider = GlmOcrProvider(settings)
+        provider = GlmOcrProvider(
+            settings,
+            runtime_manager=GlmOcrRuntimeManager(settings),
+        )
 
         assert version("glmocr") == "0.1.5"
         assert provider.identity.version == "0.1.5"

@@ -113,12 +113,11 @@ def serialize_ocr_boot_preference(preference: OcrPreference) -> str:
 
 def resolve_boot_ocr_preference(
     *,
-    environ: Mapping[str, str] | None = None,
+    environ: Mapping[str, str],
 ) -> OcrPreference:
     """Validate the launcher-supplied preference selected for this process boot."""
 
-    environment = os.environ if environ is None else environ
-    payload = environment.get(OCR_BOOT_PREFERENCE_ENV)
+    payload = environ.get(OCR_BOOT_PREFERENCE_ENV)
     if payload is None:
         raise OcrConfigurationError(
             f"{OCR_BOOT_PREFERENCE_ENV} is required for process startup. "
@@ -147,27 +146,24 @@ def resolve_boot_ocr_preference(
 def get_process_boot_ocr_preference() -> OcrPreference:
     """Return the one OCR preference captured for this process lifetime."""
 
-    return resolve_boot_ocr_preference()
+    return resolve_boot_ocr_preference(environ=dict(os.environ))
 
 
 def resolve_ocr_config_path(
     *,
-    platform: str | None = None,
-    environ: Mapping[str, str] | None = None,
-    home: str | os.PathLike[str] | None = None,
+    platform: str,
+    environ: Mapping[str, str],
+    home: str | os.PathLike[str],
 ) -> PurePosixPath:
     """Resolve the POSIX user configuration path without consulting ``.env``."""
 
-    resolved_platform = platform or sys.platform
-    environment = os.environ if environ is None else environ
-
-    if resolved_platform != "darwin" and not resolved_platform.startswith("linux"):
+    if platform != "darwin" and not platform.startswith("linux"):
         raise OcrConfigurationError(
-            f"Unsupported platform for OCR configuration: {resolved_platform}.",
-            details={"platform": resolved_platform},
+            f"Unsupported platform for OCR configuration: {platform}.",
+            details={"platform": platform},
         )
 
-    override = environment.get(OCR_CONFIG_PATH_ENV)
+    override = environ.get(OCR_CONFIG_PATH_ENV)
     if override is not None:
         if not override.strip():
             raise OcrConfigurationError(
@@ -176,16 +172,16 @@ def resolve_ocr_config_path(
             )
         return PurePosixPath(override)
 
-    resolved_home = PurePosixPath(Path.home() if home is None else home)
-    if resolved_platform.startswith("linux"):
-        xdg_home = environment.get("XDG_CONFIG_HOME")
+    resolved_home = PurePosixPath(home)
+    if platform.startswith("linux"):
+        xdg_home = environ.get("XDG_CONFIG_HOME")
         if xdg_home:
             xdg_path = PurePosixPath(xdg_home)
             if xdg_path.is_absolute():
                 return xdg_path / "math_reader" / "config.json"
         return resolved_home / ".config" / "math_reader" / "config.json"
 
-    if resolved_platform == "darwin":
+    if platform == "darwin":
         return (
             resolved_home
             / "Library"
@@ -197,27 +193,23 @@ def resolve_ocr_config_path(
     raise AssertionError("Supported OCR configuration platform was not resolved.")
 
 
+def resolve_process_ocr_config_path() -> Path:
+    """Resolve the OCR config path from one process-boundary snapshot."""
+
+    return Path(
+        resolve_ocr_config_path(
+            platform=sys.platform,
+            environ=dict(os.environ),
+            home=Path.home(),
+        )
+    )
+
+
 class OcrConfigRepository:
     """Strict file boundary for the configured OCR preference."""
 
-    def __init__(
-        self,
-        path: Path | None = None,
-        *,
-        platform: str | None = None,
-        environ: Mapping[str, str] | None = None,
-        home: str | os.PathLike[str] | None = None,
-    ) -> None:
-        resolved_path = (
-            resolve_ocr_config_path(
-                platform=platform,
-                environ=environ,
-                home=home,
-            )
-            if path is None
-            else path
-        )
-        self.path = Path(resolved_path)
+    def __init__(self, path: Path) -> None:
+        self.path = path
 
     def read(self) -> OcrPreference:
         """Load a validated preference; only absence receives the GLM default."""
@@ -341,17 +333,16 @@ def build_parser() -> argparse.ArgumentParser:
 def run_cli(
     args: argparse.Namespace,
     *,
-    repository: OcrConfigRepository | None = None,
+    repository: OcrConfigRepository,
 ) -> int:
-    resolved_repository = repository or OcrConfigRepository()
-    preference = resolved_repository.read()
+    preference = repository.read()
     if args.command == "provider":
         print(preference.provider)
         return 0
     print(
         json.dumps(
             {
-                "config_path": str(resolved_repository.path),
+                "config_path": str(repository.path),
                 "configured": preference.model_dump(mode="json"),
             },
             sort_keys=True,
@@ -363,7 +354,10 @@ def run_cli(
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        return run_cli(args)
+        return run_cli(
+            args,
+            repository=OcrConfigRepository(resolve_process_ocr_config_path()),
+        )
     except OcrConfigurationError as exc:
         print(str(exc), file=sys.stderr)
         return 1

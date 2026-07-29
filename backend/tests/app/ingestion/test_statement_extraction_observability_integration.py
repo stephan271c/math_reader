@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
+from app.core.config import get_settings
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.documents.repositories.artifacts import (
@@ -27,6 +28,10 @@ from doc_processing.layout.pdf_line_index import (
     build_pdf_line_index,
 )
 from tests.app.factories import default_ocr_source_pdf
+from tests.app.statement_pipeline_fakes import (
+    deterministic_extraction_config,
+    install_statement_litellm_transport,
+)
 from tests.ocr_fixtures import canonical_ocr_block, canonical_ocr_payload
 
 
@@ -133,6 +138,7 @@ def _persisted_payload_text(
 
 async def test_statement_extraction_trusts_application_written_persisted_ocr_blocks(
     session_factory,
+    monkeypatch,
 ) -> None:
     document_id = uuid4()
     source_text = "Theorem 1. Every test document has a statement."
@@ -143,10 +149,13 @@ async def test_statement_extraction_trusts_application_written_persisted_ocr_blo
         blocks=_provider_rejected_persisted_blocks(source_text),
     )
 
-    await StatementExtractionService(session_factory).run_statement_extraction(
+    calls = install_statement_litellm_transport(monkeypatch)
+    await StatementExtractionService(
+        session_factory,
+        settings=get_settings(),
+    ).run_statement_extraction(
         document_id=document_id,
-        config=StatementPipelineConfig(),
-        extraction_payloads=[_empty_normalized_extraction_payload()],
+        config=StatementPipelineConfig(extraction=deterministic_extraction_config()),
     )
 
     events = await _statement_observability_events(session_factory, document_id)
@@ -163,6 +172,7 @@ async def test_statement_extraction_trusts_application_written_persisted_ocr_blo
         source_loaded.payload_json["alignment_fallback_reason"]
         == "alignment_unavailable"
     )
+    assert len(calls) == 1
 
 
 async def test_stale_statement_storage_is_observed_as_skipped(
@@ -187,12 +197,17 @@ async def test_stale_statement_storage_is_observed_as_skipped(
         "_store_resolved_statements",
         reject_stale_storage,
     )
+    install_statement_litellm_transport(monkeypatch)
 
     with pytest.raises(StatementPublicationSourceStaleError):
-        await StatementExtractionService(session_factory).run_statement_extraction(
+        await StatementExtractionService(
+            session_factory,
+            settings=get_settings(),
+        ).run_statement_extraction(
             document_id=document_id,
-            config=StatementPipelineConfig(),
-            extraction_payloads=[_empty_normalized_extraction_payload()],
+            config=StatementPipelineConfig(
+                extraction=deterministic_extraction_config()
+            ),
         )
 
     events = await _statement_observability_events(session_factory, document_id)
@@ -221,38 +236,15 @@ async def test_statement_extraction_service_persists_joinable_observability(
         blocks=canonical_ocr_payload(source_text, index=1),
     )
 
-    async def fake_acompletion(**kwargs):
-        class _Completion:
-            def model_dump(self) -> dict:
-                return {
-                    "id": "completion-id",
-                    "model": "provider/model",
-                    "choices": [
-                        {
-                            "finish_reason": "stop",
-                            "message": {"content": '{"response": []}'},
-                        }
-                    ],
-                    "usage": {
-                        "prompt_tokens": 10,
-                        "completion_tokens": 6,
-                        "total_tokens": 16,
-                    },
-                }
-
-        return _Completion()
-
-    monkeypatch.setattr(
-        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
-        lambda: (
-            fake_acompletion,
-            RuntimeError,
-            RuntimeError,
-            RuntimeError,
-        ),
+    calls = install_statement_litellm_transport(
+        monkeypatch,
+        model="provider/model",
     )
 
-    await StatementExtractionService(session_factory).run_statement_extraction(
+    await StatementExtractionService(
+        session_factory,
+        settings=get_settings(),
+    ).run_statement_extraction(
         document_id=document_id,
         config=StatementPipelineConfig(
             extraction_chunk_limit=1000,
@@ -267,6 +259,8 @@ async def test_statement_extraction_service_persists_joinable_observability(
             ),
         ),
     )
+    assert len(calls) == 1
+    assert calls[0]["model"] == "provider/model"
 
     usage_event = (await _llm_usage_events(session_factory, document_id))[0]
     stage_events = await _statement_observability_events(session_factory, document_id)
@@ -365,10 +359,12 @@ async def test_statement_extraction_requires_ocr_retry_for_preindex_artifact(
     )
 
     with pytest.raises(DocumentPdfLineIndexUnavailableError, match="retry OCR"):
-        await StatementExtractionService(session_factory).run_statement_extraction(
+        await StatementExtractionService(
+            session_factory,
+            settings=get_settings(),
+        ).run_statement_extraction(
             document_id=document_id,
             config=StatementPipelineConfig(),
-            extraction_payloads=[{"response": []}],
         )
 
     events = await _statement_observability_events(session_factory, document_id)
@@ -387,15 +383,3 @@ def _provider_rejected_persisted_blocks(content: str) -> OcrBlocksPayload:
     block = dict(canonical_ocr_block(content))
     block["persisted_app_metadata"] = {"trusted_artifact": True}
     return cast(OcrBlocksPayload, [[block]])
-
-
-def _empty_normalized_extraction_payload() -> dict[str, object]:
-    return {
-        "source_file": "chunk_001.md",
-        "model": "test-model",
-        "usage": {},
-        "finish_reason": "stop",
-        "reasoning": [],
-        "raw_response_chars": 2,
-        "response": [],
-    }

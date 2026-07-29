@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import contextmanager
+from datetime import UTC, datetime
 import logging
 from uuid import uuid4
 
@@ -23,6 +24,7 @@ from app.settings.ocr import (
     OCR_BOOT_PREFERENCE_ENV,
     OcrConfigRepository,
     OcrConfigurationError,
+    resolve_process_ocr_config_path,
     serialize_ocr_boot_preference,
 )
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
@@ -47,7 +49,7 @@ def test_create_app_does_not_compose_or_probe_an_ocr_provider() -> None:
 async def test_lifespan_captures_only_active_ocr_preference_without_mineru_probe(
     monkeypatch,
 ) -> None:
-    repository = OcrConfigRepository()
+    repository = OcrConfigRepository(resolve_process_ocr_config_path())
     active = MineruOcrPreference(
         provider="mineru",
         mineru_executable="/opt/mineru/bin/mineru",
@@ -104,7 +106,7 @@ async def test_lifespan_keeps_saved_mineru_pending_without_discovery_when_glm_ac
         provider="mineru",
         mineru_executable="/opt/mineru/bin/mineru",
     )
-    OcrConfigRepository().write(configured)
+    OcrConfigRepository(resolve_process_ocr_config_path()).write(configured)
     monkeypatch.setenv(
         OCR_BOOT_PREFERENCE_ENV,
         serialize_ocr_boot_preference(active),
@@ -217,12 +219,16 @@ async def test_startup_maintenance_logs_and_swallows_step_failures(
     )
 
     app = FastAPI()
+    app.state.session_factory = object()
     app.state.settings = Settings(_env_file=None)
     app.state.observability_prune_gate = DailyRunGate()
     app.state.extraction_config_prune_gate = DailyRunGate()
 
     with capture_app_logger(caplog, logging.WARNING, "app.main"):
-        await main_module._run_startup_maintenance(app)
+        await main_module._run_startup_maintenance(
+            app,
+            run_at=datetime(2026, 2, 1, tzinfo=UTC),
+        )
 
     assert cleanup_called is True
     assert [
@@ -246,7 +252,8 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
             await super().shutdown()
             shutdown_order.append("retained-runs")
 
-    async def slow_startup_maintenance(app):
+    async def slow_startup_maintenance(app, *, run_at):
+        assert run_at.tzinfo is not None
         maintenance_started.set()
         await release_maintenance.wait()
 
@@ -332,23 +339,27 @@ async def test_startup_maintenance_calls_both_prune_steps_with_app_dependencies(
     monkeypatch,
 ) -> None:
     session_factory = object()
-    calls: list[tuple[str, object, object | None]] = []
-    monkeypatch.setattr(main_module, "get_session_factory", lambda: session_factory)
+    run_at = datetime(2026, 2, 1, 0, 0, tzinfo=UTC)
+    calls: list[tuple[str, object, object | None, datetime]] = []
 
     async def prune_observability_logs_once_per_day(
         received_session_factory,
         settings,
         *,
         gate,
+        run_at,
     ) -> None:
-        calls.append(("observability", received_session_factory, (settings, gate)))
+        calls.append(
+            ("observability", received_session_factory, (settings, gate), run_at)
+        )
 
     async def prune_extraction_pipeline_configs_once_per_day(
         received_session_factory,
         *,
         gate,
+        run_at,
     ) -> None:
-        calls.append(("extraction", received_session_factory, gate))
+        calls.append(("extraction", received_session_factory, gate, run_at))
 
     monkeypatch.setattr(
         main_module,
@@ -362,6 +373,7 @@ async def test_startup_maintenance_calls_both_prune_steps_with_app_dependencies(
     )
 
     app = FastAPI()
+    app.state.session_factory = session_factory
     settings = Settings(_env_file=None, observability_log_retention_days=30)
     app.state.settings = settings
     observability_gate = DailyRunGate()
@@ -369,11 +381,11 @@ async def test_startup_maintenance_calls_both_prune_steps_with_app_dependencies(
     app.state.observability_prune_gate = observability_gate
     app.state.extraction_config_prune_gate = extraction_gate
 
-    await main_module._run_startup_maintenance(app)
+    await main_module._run_startup_maintenance(app, run_at=run_at)
 
     assert calls == [
-        ("observability", session_factory, (settings, observability_gate)),
-        ("extraction", session_factory, extraction_gate),
+        ("observability", session_factory, (settings, observability_gate), run_at),
+        ("extraction", session_factory, extraction_gate, run_at),
     ]
 
 

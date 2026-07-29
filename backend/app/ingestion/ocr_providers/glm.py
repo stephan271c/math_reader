@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from types import TracebackType
 from typing import Protocol, cast
 
-from app.core.config import Settings, get_settings
+from app.core.config import Settings
 from app.db.sanitization import strip_nul_chars, strip_nul_chars_from_string
 from app.ingestion.ocr_providers.contracts import (
     OcrObservabilityValue,
@@ -78,12 +78,12 @@ class GlmOcrProvider:
 
     def __init__(
         self,
-        settings: Settings | None = None,
+        settings: Settings,
         *,
-        runtime_manager: GlmOcrRuntimeManager | None = None,
+        runtime_manager: GlmOcrRuntimeManager,
     ) -> None:
-        self.settings = settings or get_settings()
-        self.runtime_manager = runtime_manager or GlmOcrRuntimeManager(self.settings)
+        self.settings = settings
+        self.runtime_manager = runtime_manager
         self._identity = OcrProviderIdentity(
             name=GLM_OCR_PROVIDER_NAME,
             version=package_version("glmocr"),

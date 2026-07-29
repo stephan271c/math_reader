@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -10,6 +11,8 @@ import pytest
 from kombu.exceptions import OperationalError as KombuOperationalError
 from sqlalchemy import select
 
+from app.core.config import get_settings
+from app.document_pipeline.tasks import build_celery_document_pipeline_publisher
 from app.documents.enums import DocumentStatus
 from app.core.daily_run import DailyRunGate
 from app.documents.models import Document
@@ -24,7 +27,6 @@ from app.ingestion.extraction_config_handoff import (
 from app.ingestion.extraction_config_repository import (
     ExtractionPipelineConfigRepository,
 )
-from app.ingestion.ingest import DocumentIngestService
 import app.ingestion.maintenance as extraction_config_maintenance
 from app.ingestion.maintenance import (
     ExtractionConfigPruneResult,
@@ -35,6 +37,68 @@ from app.ingestion.schemas import ResolvedExtractionPipelineConfig
 from app.observability.pipeline import EnqueuedPipelineTask
 import app.observability.pipeline as observability_pipeline
 from app.document_pipeline.tasks import process_document_ocr_task
+
+
+OcrDispatch = Callable[
+    [UUID, ExtractionTaskReference | None, str | None],
+    Awaitable[EnqueuedPipelineTask],
+]
+StatementDispatch = Callable[
+    [UUID, ExtractionTaskReference, bool, str | None],
+    Awaitable[EnqueuedPipelineTask],
+]
+
+
+class _FakeDispatchGateway:
+    def __init__(
+        self,
+        *,
+        ocr: OcrDispatch | None = None,
+        statements: StatementDispatch | None = None,
+    ) -> None:
+        self.ocr = ocr
+        self.statements = statements
+
+    async def dispatch_ocr(
+        self,
+        document_id,
+        extraction_config_reference,
+        *,
+        parent_request_id,
+    ) -> EnqueuedPipelineTask:
+        if self.ocr is None:
+            raise AssertionError("Unexpected OCR dispatch.")
+        return await self.ocr(
+            document_id,
+            extraction_config_reference,
+            parent_request_id,
+        )
+
+    async def dispatch_statements(
+        self,
+        document_id,
+        extraction_config_reference,
+        *,
+        force_refresh,
+        parent_request_id,
+    ) -> EnqueuedPipelineTask:
+        if self.statements is None:
+            raise AssertionError("Unexpected statement dispatch.")
+        return await self.statements(
+            document_id,
+            extraction_config_reference,
+            force_refresh,
+            parent_request_id,
+        )
+
+
+def _dispatcher_with_publisher(session_factory, gateway):
+    settings = get_settings()
+    return ExtractionConfigHandoffDispatcher(
+        session_factory,
+        settings=settings,
+        publisher=gateway,
+    )
 
 
 def _enqueued(document_id: UUID, phase: str) -> EnqueuedPipelineTask:
@@ -151,7 +215,7 @@ async def test_extraction_config_cleanup_deletes_only_expired_rows(
 
     result = await prune_expired_extraction_pipeline_configs(
         session_factory,
-        now=now,
+        cutoff=now,
     )
 
     assert result.extraction_pipeline_configs_deleted == 1
@@ -200,15 +264,12 @@ async def test_dispatch_failure_preserves_original_exception_when_cleanup_fails(
     )
 
     async with session_factory() as session:
-        service = DocumentIngestService(
-            session,
-            handoff_dispatcher=ExtractionConfigHandoffDispatcher(
-                session_factory,
-                ocr_dispatch=fail_enqueue,
-            ),
+        dispatcher = _dispatcher_with_publisher(
+            session_factory,
+            _FakeDispatchGateway(ocr=fail_enqueue),
         )
         with pytest.raises(KombuOperationalError, match="Redis is unavailable"):
-            await service.enqueue_ocr_task(
+            await dispatcher.dispatch_ocr(
                 document_id,
                 extraction_config=ResolvedExtractionPipelineConfig(
                     api_key="request-key",
@@ -266,10 +327,14 @@ async def test_dispatch_failure_deletes_new_handoff_row_and_reraises(
         )
         raise KombuOperationalError("Redis is unavailable.")
 
+    settings = get_settings()
     dispatcher = ExtractionConfigHandoffDispatcher(
         session_factory,
-        ocr_dispatch=fail_ocr_dispatch,
-        statement_dispatch=fail_statement_dispatch,
+        settings=settings,
+        publisher=_FakeDispatchGateway(
+            ocr=fail_ocr_dispatch,
+            statements=fail_statement_dispatch,
+        ),
     )
 
     with pytest.raises(KombuOperationalError, match="Redis is unavailable"):
@@ -331,7 +396,8 @@ async def test_environment_override_database_handoff_does_not_store_api_key(
 
     dispatcher = ExtractionConfigHandoffDispatcher(
         session_factory,
-        statement_dispatch=enqueue_statements,
+        settings=get_settings(),
+        publisher=_FakeDispatchGateway(statements=enqueue_statements),
     )
 
     await dispatcher.dispatch_statements(
@@ -402,16 +468,13 @@ async def test_enqueue_config_handoff_does_not_commit_caller_session(
                 status=DocumentStatus.uploaded,
             )
         )
-        service = DocumentIngestService(
-            session,
-            session_factory=session_factory,
-            handoff_dispatcher=ExtractionConfigHandoffDispatcher(
-                session_factory,
-                ocr_dispatch=enqueue_ocr,
-            ),
+        gateway = _FakeDispatchGateway(ocr=enqueue_ocr)
+        dispatcher = _dispatcher_with_publisher(
+            session_factory,
+            gateway,
         )
 
-        await service.enqueue_ocr_task(
+        await dispatcher.dispatch_ocr(
             document_id,
             extraction_config=ResolvedExtractionPipelineConfig(
                 api_key="request-key",
@@ -476,7 +539,12 @@ async def test_app_handoff_dispatch_is_direct_async_without_per_enqueue_pruning(
         lambda **_kwargs: SimpleNamespace(id="direct-async-task-id"),
     )
 
-    dispatcher = ExtractionConfigHandoffDispatcher(session_factory)
+    settings = get_settings()
+    dispatcher = ExtractionConfigHandoffDispatcher(
+        session_factory,
+        settings=settings,
+        publisher=build_celery_document_pipeline_publisher(session_factory, settings),
+    )
     for _ in range(2):
         await dispatcher.dispatch_ocr(
             document_id,
@@ -493,13 +561,13 @@ async def test_failed_startup_prune_does_not_advance_daily_guard(
     calls = 0
     gate = DailyRunGate()
 
-    async def fail_once(session_factory, *, now=None):
+    async def fail_once(session_factory, *, cutoff):
         nonlocal calls
         calls += 1
         if calls == 1:
             raise RuntimeError("database unavailable")
         return ExtractionConfigPruneResult(
-            cutoff=now,
+            cutoff=cutoff,
             extraction_pipeline_configs_deleted=0,
         )
 
@@ -512,17 +580,17 @@ async def test_failed_startup_prune_does_not_advance_daily_guard(
     first = await extraction_config_maintenance.best_effort_prune_extraction_pipeline_configs_once_per_day(
         session_factory,
         gate=gate,
-        now=now,
+        run_at=now,
     )
     second = await extraction_config_maintenance.best_effort_prune_extraction_pipeline_configs_once_per_day(
         session_factory,
         gate=gate,
-        now=now,
+        run_at=now,
     )
     third = await extraction_config_maintenance.best_effort_prune_extraction_pipeline_configs_once_per_day(
         session_factory,
         gate=gate,
-        now=now,
+        run_at=now,
     )
 
     assert first is None

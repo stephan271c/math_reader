@@ -6,6 +6,16 @@ from langchain.tools import tool
 
 import app.chat.agent.pdf_chat as pdf_chat_module
 from app.chat.agent.tool.registration import build_pdf_chat_tools
+from app.core.config import get_settings
+from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
+
+
+def _pdf_chat_tools(session_factory):
+    return build_pdf_chat_tools(
+        session_factory=session_factory,
+        settings=get_settings(),
+        embedding_runtime=StubEmbeddingRuntime(),
+    )
 
 
 def test_registered_tool_names_includes_base_tool_middleware_tools() -> None:
@@ -52,8 +62,8 @@ def test_registered_tool_names_rejects_dict_middleware_tools() -> None:
         )
 
 
-def test_pdf_chat_tools_match_the_canonical_tool_set() -> None:
-    tool_names = {item.name for item in build_pdf_chat_tools()}
+def test_pdf_chat_tools_match_the_canonical_tool_set(session_factory) -> None:
+    tool_names = {item.name for item in _pdf_chat_tools(session_factory)}
 
     assert tool_names == {
         "list_project_documents",
@@ -63,9 +73,13 @@ def test_pdf_chat_tools_match_the_canonical_tool_set() -> None:
     }
 
 
-def test_statement_search_tool_accepts_optional_document_id_only() -> None:
+def test_statement_search_tool_accepts_optional_document_id_only(
+    session_factory,
+) -> None:
     search_tool = next(
-        item for item in build_pdf_chat_tools() if item.name == "statement_search"
+        item
+        for item in _pdf_chat_tools(session_factory)
+        if item.name == "statement_search"
     )
     document_id_field = search_tool.args_schema.model_fields["document_id"]
 
@@ -76,10 +90,12 @@ def test_statement_search_tool_accepts_optional_document_id_only() -> None:
     assert "limit" not in search_tool.args
 
 
-def test_retrieve_project_context_tool_accepts_optional_scope_and_document_id() -> None:
+def test_retrieve_project_context_tool_accepts_optional_scope_and_document_id(
+    session_factory,
+) -> None:
     retrieve_tool = next(
         item
-        for item in build_pdf_chat_tools()
+        for item in _pdf_chat_tools(session_factory)
         if item.name == "retrieve_project_context"
     )
     scope_field = retrieve_tool.args_schema.model_fields["scope"]
@@ -93,10 +109,10 @@ def test_retrieve_project_context_tool_accepts_optional_scope_and_document_id() 
     assert document_id_field.default is None
 
 
-def test_retrieve_project_context_tool_guides_query_rewriting() -> None:
+def test_retrieve_project_context_tool_guides_query_rewriting(session_factory) -> None:
     retrieve_tool = next(
         item
-        for item in build_pdf_chat_tools()
+        for item in _pdf_chat_tools(session_factory)
         if item.name == "retrieve_project_context"
     )
     description = " ".join(retrieve_tool.description.lower().split())

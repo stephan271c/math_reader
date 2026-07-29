@@ -8,6 +8,7 @@ checkpointing, and model-call observability.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from time import perf_counter
 from typing import Any, Literal, Protocol, cast
 from uuid import UUID
@@ -20,15 +21,16 @@ from langchain.agents.middleware import (
     ModelResponse,
 )
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import BaseMessage
+from langchain_core.outputs import ChatResult
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import StateSnapshot
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import get_settings
-from app.db.session import get_session_factory
-from app.chat.agent.chat_model import EchoChatModel, create_chat_model
+from app.core.config import Settings
+from app.chat.agent.chat_model import create_chat_model
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.agent.tool_call_safety import (
     ChatAgentMiddleware,
@@ -43,7 +45,8 @@ from app.chat.observability import (
     new_llm_call_id,
 )
 from app.observability.contracts import CorrelationSnapshot
-from app.observability.timing import duration_ms_since
+from app.observability.timing import duration_ms
+from app.rag.embeddings import EmbeddingRuntime
 
 
 type PdfChatStreamMode = (
@@ -81,6 +84,87 @@ class PdfChatAgent(Protocol):
         *,
         subgraphs: bool = False,
     ) -> StateSnapshot: ...
+
+
+class PdfChatModelResolver(Protocol):
+    """Resolve the concrete model owned by one admitted graph invocation."""
+
+    @property
+    def initial_model(self) -> BaseChatModel: ...
+
+    def resolve(self, context: PdfChatModelCallContext) -> BaseChatModel: ...
+
+
+_UNRESOLVED_MODEL_ERROR = (
+    "PDF chat invariant violated: the admitted per-run model was not installed."
+)
+
+
+class _UnresolvedPdfChatModel(BaseChatModel):
+    """Framework-required compile model that cannot answer a production call."""
+
+    @property
+    def _llm_type(self) -> str:
+        return "unresolved-pdf-chat-model"
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        del messages, stop, run_manager, kwargs
+        raise RuntimeError(_UNRESOLVED_MODEL_ERROR)
+
+    async def _agenerate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        del messages, stop, run_manager, kwargs
+        raise RuntimeError(_UNRESOLVED_MODEL_ERROR)
+
+    def bind_tools(
+        self,
+        tools: Sequence[Any],
+        *,
+        tool_choice: str | None = None,
+        **kwargs: Any,
+    ) -> BaseChatModel:
+        del tools, tool_choice, kwargs
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class ContextPdfChatModelResolver:
+    """Resolve production models from admitted per-turn context and settings."""
+
+    settings: Settings
+
+    @property
+    def initial_model(self) -> BaseChatModel:
+        return _UnresolvedPdfChatModel()
+
+    def resolve(self, context: PdfChatModelCallContext) -> BaseChatModel:
+        return create_chat_model(settings=self.settings, context=context)
+
+
+@dataclass(frozen=True, slots=True)
+class FixedPdfChatModelResolver:
+    """Return one real model at the same boundary used by production routing."""
+
+    model: BaseChatModel
+
+    @property
+    def initial_model(self) -> BaseChatModel:
+        return self.model
+
+    def resolve(self, context: PdfChatModelCallContext) -> BaseChatModel:
+        del context
+        return self.model
 
 
 class _CompiledPdfChatGraph(Protocol):
@@ -121,10 +205,10 @@ class _PdfChatAgentAdapter:
         self,
         compiled_graph: _CompiledPdfChatGraph,
         *,
-        explicit_model: BaseChatModel | None,
+        model_resolver: PdfChatModelResolver,
     ) -> None:
         self._compiled_graph = compiled_graph
-        self._explicit_model = explicit_model
+        self._model_resolver = model_resolver
 
     def astream(
         self,
@@ -173,30 +257,52 @@ class _PdfChatAgentAdapter:
         context: PdfChatModelCallContext,
     ) -> PdfChatModelCallContext:
         admitted_context = _require_model_call_context(context)
-        model = self._explicit_model or create_chat_model(context=admitted_context)
+        model = self._model_resolver.resolve(admitted_context)
         return {**admitted_context, "runModel": model}
 
 
 def create_pdf_chat_agent(
     *,
-    model: str | BaseChatModel | None = None,
-    checkpointer: BaseCheckpointSaver | None = None,
-    session_factory_provider: Callable[
-        [], async_sessionmaker[AsyncSession]
-    ] = get_session_factory,
-    middleware: Sequence[ChatAgentMiddleware] | None = None,
+    checkpointer: BaseCheckpointSaver,
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    embedding_runtime: EmbeddingRuntime,
 ) -> PdfChatAgent:
-    """Create the PDF chat graph with RAG tools and runtime safety boundaries."""
-    extra_middleware = list(middleware or ())
-    rag_tools = build_pdf_chat_tools(session_factory_provider=session_factory_provider)
+    """Build the checkpointed, session-bound production PDF chat agent."""
+    return _compile_pdf_chat_agent(
+        model_resolver=ContextPdfChatModelResolver(settings),
+        checkpointer=checkpointer,
+        session_factory=session_factory,
+        settings=settings,
+        tools=build_pdf_chat_tools(
+            session_factory=session_factory,
+            settings=settings,
+            embedding_runtime=embedding_runtime,
+        ),
+        middleware=(),
+    )
+
+
+def _compile_pdf_chat_agent(
+    *,
+    model_resolver: PdfChatModelResolver,
+    checkpointer: BaseCheckpointSaver,
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    tools: Sequence[BaseTool],
+    middleware: Sequence[ChatAgentMiddleware],
+) -> PdfChatAgent:
+    """Compile a graph from explicit infrastructure and extension inputs."""
+    extra_middleware = list(middleware)
+    application_tools = list(tools)
     visible_tool_names = _registered_tool_names(
-        tools=rag_tools,
+        tools=application_tools,
         middleware=extra_middleware,
     )
     safety_tools = build_tool_call_safety_tools(
         available_tool_names=visible_tool_names,
     )
-    tools = [*rag_tools, *safety_tools]
+    registered_tools = [*application_tools, *safety_tools]
     registered_tool_names = visible_tool_names | _registered_tool_names(
         tools=safety_tools,
         middleware=(),
@@ -204,22 +310,16 @@ def create_pdf_chat_agent(
     safety_middleware = build_tool_call_safety_middleware(
         registered_tool_names=registered_tool_names,
     )
-    if model is None:
-        explicit_model = None
-    elif isinstance(model, BaseChatModel):
-        explicit_model = model
-    else:
-        explicit_model = create_chat_model(model_name=model)
-
     agent = create_agent(
-        model=explicit_model or EchoChatModel(),
-        tools=tools,
+        model=model_resolver.initial_model,
+        tools=registered_tools,
         middleware=[
-            SelectPdfChatModelMiddleware(explicit_model=explicit_model),
+            SelectPdfChatModelMiddleware(),
             *safety_middleware,
             *extra_middleware,
             RecordPdfChatModelCallMiddleware(
-                session_factory_provider=session_factory_provider,
+                session_factory=session_factory,
+                settings=settings,
             ),
         ],
         context_schema=PdfChatModelCallContext,
@@ -230,7 +330,7 @@ def create_pdf_chat_agent(
     # Keep that shape here so internal callers use the app-owned contract.
     return _PdfChatAgentAdapter(
         cast(_CompiledPdfChatGraph, agent),
-        explicit_model=explicit_model,
+        model_resolver=model_resolver,
     )
 
 
@@ -238,10 +338,6 @@ class SelectPdfChatModelMiddleware(
     AgentMiddleware[AgentState[Any], PdfChatModelCallContext | None, Any]
 ):
     """Install the run-owned model on every model/tool round."""
-
-    def __init__(self, *, explicit_model: BaseChatModel | None) -> None:
-        super().__init__()
-        self._explicit_model = explicit_model
 
     async def awrap_model_call(
         self,
@@ -252,7 +348,7 @@ class SelectPdfChatModelMiddleware(
         ],
     ) -> ModelResponse[Any]:
         context = _require_model_call_context(request.runtime.context)
-        model = self._explicit_model or _require_run_model(context)
+        model = _require_run_model(context)
         return await handler(request.override(model=model))
 
 
@@ -264,10 +360,12 @@ class RecordPdfChatModelCallMiddleware(
     def __init__(
         self,
         *,
-        session_factory_provider: Callable[[], async_sessionmaker[AsyncSession]],
+        session_factory: async_sessionmaker[AsyncSession],
+        settings: Settings,
     ) -> None:
         super().__init__()
-        self._session_factory_provider = session_factory_provider
+        self._session_factory = session_factory
+        self._settings = settings
 
     async def awrap_model_call(
         self,
@@ -282,8 +380,8 @@ class RecordPdfChatModelCallMiddleware(
         llm_call_id = new_llm_call_id()
         started_at = perf_counter()
         recorder = ChatObservabilityRecorder(
-            self._session_factory_provider(),
-            get_settings(),
+            self._session_factory,
+            self._settings,
             correlation=_model_call_correlation(context),
         )
         try:
@@ -292,7 +390,7 @@ class RecordPdfChatModelCallMiddleware(
             await recorder.record_model_failure(
                 model=model,
                 llm_call_id=llm_call_id,
-                duration_ms=duration_ms_since(started_at),
+                duration_ms=duration_ms(started_at, perf_counter()),
                 exc=exc,
             )
             raise
@@ -300,7 +398,7 @@ class RecordPdfChatModelCallMiddleware(
             model=model,
             response=response,
             llm_call_id=llm_call_id,
-            duration_ms=duration_ms_since(started_at),
+            duration_ms=duration_ms(started_at, perf_counter()),
         )
         return response
 
@@ -407,6 +505,9 @@ def _require_base_tool(tool_like: object, *, source: str) -> BaseTool:
 
 
 __all__ = [
+    "ContextPdfChatModelResolver",
+    "FixedPdfChatModelResolver",
+    "PdfChatModelResolver",
     "create_pdf_chat_agent",
     "PdfChatAgent",
 ]

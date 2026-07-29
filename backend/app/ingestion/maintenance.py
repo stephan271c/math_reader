@@ -28,18 +28,18 @@ class ExtractionConfigPruneResult:
 async def prune_expired_extraction_pipeline_configs(
     session_factory: async_sessionmaker[AsyncSession],
     *,
-    now: datetime | None = None,
+    cutoff: datetime,
 ) -> ExtractionConfigPruneResult:
     """Delete handoff rows whose expiry is older than the UTC cutoff."""
 
-    cutoff = _as_utc(now or datetime.now(UTC))
+    utc_cutoff = _as_utc(cutoff)
     async with session_factory() as session:
         async with session.begin():
             deleted = await ExtractionPipelineConfigRepository(session).prune_expired(
-                now=cutoff
+                now=utc_cutoff
             )
     return ExtractionConfigPruneResult(
-        cutoff=cutoff,
+        cutoff=utc_cutoff,
         extraction_pipeline_configs_deleted=deleted,
     )
 
@@ -47,14 +47,14 @@ async def prune_expired_extraction_pipeline_configs(
 async def best_effort_prune_expired_extraction_configs(
     session_factory: async_sessionmaker[AsyncSession],
     *,
-    now: datetime | None = None,
+    cutoff: datetime,
 ) -> ExtractionConfigPruneResult | None:
     """Prune expired handoff rows without failing the caller's workflow."""
 
     try:
         result = await prune_expired_extraction_pipeline_configs(
             session_factory,
-            now=now,
+            cutoff=cutoff,
         )
     except Exception:
         logger.warning("Failed to prune extraction pipeline configs.", exc_info=True)
@@ -72,19 +72,19 @@ async def best_effort_prune_extraction_pipeline_configs_once_per_day(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     gate: DailyRunGate,
-    now: datetime | None = None,
+    run_at: datetime,
 ) -> ExtractionConfigPruneResult | None:
-    run_date = _as_utc(now or datetime.now(UTC)).date()
+    utc_run_at = _as_utc(run_at)
     return await gate.run(
-        run_date,
+        utc_run_at.date(),
         lambda: best_effort_prune_expired_extraction_configs(
             session_factory,
-            now=now,
+            cutoff=utc_run_at,
         ),
     )
 
 
 def _as_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("Extraction cleanup timestamps must be timezone-aware.")
     return value.astimezone(UTC)

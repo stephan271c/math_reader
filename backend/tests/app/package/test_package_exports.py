@@ -239,6 +239,7 @@ def test_key_services_are_importable_from_concrete_modules() -> None:
         "app.ingestion.statements": {"StatementExtractionService"},
         "app.documents.selection.resolution": {"SelectionResolutionService"},
         "app.rag.indexing": {"RAGIndexingService"},
+        "app.rag.embeddings": {"EmbeddingModelCache"},
         "app.rag.models": {"DocumentChunk"},
         "app.rag.retrieval": {"RetrievalService"},
         "app.rag.retrieval_results": {"RetrievalResult"},
@@ -248,9 +249,7 @@ def test_key_services_are_importable_from_concrete_modules() -> None:
         "app.ingestion.ocr_providers.glm_runtime": {"GlmOcrRuntimeError"},
         "app.rag.chunk_contracts": {"RAGChunkContractError"},
     }
-    expected_functions = {
-        "app.rag.embeddings": {"embed_query", "embed_texts"},
-    }
+    expected_functions: dict[str, set[str]] = {}
 
     for module_name, class_names in expected_classes.items():
         module = importlib.import_module(module_name)

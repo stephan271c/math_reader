@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-import logging
 from time import perf_counter
-from typing import Any
 from urllib.parse import urljoin
 
 import httpx
@@ -19,11 +17,12 @@ from app.arxiv.exceptions import (
 )
 from app.arxiv.observability import (
     ArxivAcquisitionObserver,
+    observe_arxiv_acquisition_best_effort,
     pdf_download_payload,
     source_fetch_payload,
 )
 from app.core.config import Settings
-from app.observability.timing import duration_ms_since
+from app.observability.timing import duration_ms
 from core.digests import sha256_hex
 from doc_processing.arxiv import (
     AcquiredArxivDocument,
@@ -38,6 +37,7 @@ from doc_processing.arxiv import (
 from doc_processing.arxiv.acquisition import (
     artifact_url,
     collect_bounded_async,
+    parse_abstract_metadata,
     parse_metadata,
     validate_artifact_url,
 )
@@ -45,7 +45,6 @@ from doc_processing.arxiv.contracts import HttpResult
 from doc_processing.arxiv.source_inspection import inspect_source_payload
 
 
-logger = logging.getLogger(__name__)
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 _MAX_ATTEMPTS = 3
@@ -58,17 +57,6 @@ _RETRYABLE_EXCEPTIONS = (
     httpx.ReadTimeout,
     httpx.RemoteProtocolError,
 )
-
-
-async def _observe_best_effort(
-    observer: ArxivAcquisitionObserver | None, **event: Any
-) -> None:
-    if observer is None:
-        return
-    try:
-        await observer.record(**event)
-    except Exception:
-        logger.warning("Failed to record arXiv acquisition telemetry.", exc_info=True)
 
 
 class ArxivClient:
@@ -88,23 +76,23 @@ class ArxivClient:
         try:
             metadata = await self.resolve_metadata(requested)
         except Exception as exc:
-            await _observe_best_effort(
+            await observe_arxiv_acquisition_best_effort(
                 observer,
                 stage="arxiv_metadata",
                 status="failed",
                 message="arXiv metadata resolution failed.",
                 level="error",
-                duration_ms=duration_ms_since(metadata_started_at),
+                duration_ms=duration_ms(metadata_started_at, perf_counter()),
                 error_type=type(exc).__name__,
             )
             raise
         exact = metadata.reference
-        await _observe_best_effort(
+        await observe_arxiv_acquisition_best_effort(
             observer,
             stage="arxiv_metadata",
             status="resolved",
             message="arXiv metadata resolved to an exact version.",
-            duration_ms=duration_ms_since(metadata_started_at),
+            duration_ms=duration_ms(metadata_started_at, perf_counter()),
             payload_json={"canonical_arxiv_id": exact.requested_id},
         )
 
@@ -147,25 +135,25 @@ class ArxivClient:
         try:
             pdf_bytes = await self._download_pdf(exact)
         except Exception as exc:
-            await _observe_best_effort(
+            await observe_arxiv_acquisition_best_effort(
                 observer,
                 stage="arxiv_pdf",
                 status="failed",
                 message="arXiv PDF acquisition failed.",
                 level="error",
-                duration_ms=duration_ms_since(pdf_started_at),
+                duration_ms=duration_ms(pdf_started_at, perf_counter()),
                 error_type=type(exc).__name__,
                 payload_json={"canonical_arxiv_id": exact.requested_id},
             )
             raise
         pdf_byte_count = len(pdf_bytes)
         pdf_sha256 = sha256_hex(pdf_bytes)
-        await _observe_best_effort(
+        await observe_arxiv_acquisition_best_effort(
             observer,
             stage="arxiv_pdf",
             status="downloaded",
             message="arXiv PDF acquired.",
-            duration_ms=duration_ms_since(pdf_started_at),
+            duration_ms=duration_ms(pdf_started_at, perf_counter()),
             payload_json={
                 "canonical_arxiv_id": exact.requested_id,
                 **pdf_download_payload(
@@ -188,25 +176,25 @@ class ArxivClient:
         try:
             source = await self._fetch_source(exact)
         except Exception as exc:
-            await _observe_best_effort(
+            await observe_arxiv_acquisition_best_effort(
                 observer,
                 stage="tex_source",
                 status="failed",
                 message="arXiv TeX source acquisition failed.",
                 level="error",
-                duration_ms=duration_ms_since(source_started_at),
+                duration_ms=duration_ms(source_started_at, perf_counter()),
                 error_type=type(exc).__name__,
                 payload_json={"canonical_arxiv_id": exact.requested_id},
             )
             raise
         source_status = source.status.value
-        await _observe_best_effort(
+        await observe_arxiv_acquisition_best_effort(
             observer,
             stage="tex_source",
             status=source_status,
             message=f"arXiv TeX source {source_status.replace('_', ' ')}.",
             level="info" if source_status == "downloaded" else "warning",
-            duration_ms=duration_ms_since(source_started_at),
+            duration_ms=duration_ms(source_started_at, perf_counter()),
             payload_json={
                 "canonical_arxiv_id": exact.requested_id,
                 **source_fetch_payload(source),
@@ -227,19 +215,67 @@ class ArxivClient:
                 raise ArxivTransportError(f"metadata_http_{result.status_code}")
             return parse_metadata(
                 result.payload,
-                requested=result.request_reference or requested,
+                requested=result.request_reference,
             )
         except ArxivDownloadLimitError as exc:
             raise ArxivDownloadTooLargeError() from exc
         except ArxivRedirectError as exc:
             raise ArxivMetadataError(details={"reason": "unsafe_redirect"}) from exc
         except ArxivTransportError as exc:
-            if str(exc) in {"metadata_http_404", "metadata_identity_mismatch"}:
+            reason = str(exc)
+            if reason in {"metadata_http_404", "metadata_identity_mismatch"}:
+                raise ArxivDocumentNotFoundError(
+                    details={"arxiv_id": requested.requested_id}
+                ) from exc
+            if reason in {
+                "metadata_http_429",
+                "metadata_http_500",
+                "metadata_http_502",
+                "metadata_http_503",
+                "metadata_http_504",
+                "request_failed",
+            }:
+                return await self._resolve_abstract_metadata(requested)
+            raise ArxivMetadataError(
+                details={"arxiv_id": requested.requested_id, "reason": reason}
+            ) from exc
+
+    async def _resolve_abstract_metadata(
+        self,
+        requested: ArxivReference,
+    ) -> ResolvedArxivMetadata:
+        try:
+            result = await self._request(
+                requested,
+                ArtifactKind.abstract,
+                max_bytes=self.settings.arxiv_metadata_max_bytes,
+            )
+            if result.status_code == 404:
+                raise ArxivDocumentNotFoundError(
+                    details={"arxiv_id": requested.requested_id}
+                )
+            if result.status_code != 200 or result.payload is None:
+                raise ArxivTransportError(f"abstract_http_{result.status_code}")
+            return parse_abstract_metadata(
+                result.payload,
+                requested=result.request_reference,
+            )
+        except ArxivDocumentNotFoundError:
+            raise
+        except ArxivDownloadLimitError as exc:
+            raise ArxivDownloadTooLargeError() from exc
+        except ArxivRedirectError as exc:
+            raise ArxivMetadataError(details={"reason": "unsafe_redirect"}) from exc
+        except ArxivTransportError as exc:
+            if str(exc) == "metadata_identity_mismatch":
                 raise ArxivDocumentNotFoundError(
                     details={"arxiv_id": requested.requested_id}
                 ) from exc
             raise ArxivMetadataError(
-                details={"arxiv_id": requested.requested_id, "reason": str(exc)}
+                details={
+                    "arxiv_id": requested.requested_id,
+                    "reason": str(exc),
+                }
             ) from exc
 
     async def _download_pdf(self, exact: ArxivReference) -> bytes:

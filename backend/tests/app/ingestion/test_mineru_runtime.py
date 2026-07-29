@@ -17,15 +17,15 @@ from app.ingestion.ocr_providers.mineru_runtime import (
     MINERU_DIAGNOSTIC_TAIL_BYTES,
     MineruExecutionContext,
     MineruExecutableResolver,
+    MineruProcessState,
     MineruRawRunner,
     MineruRuntimeError,
     MineruRuntimeTimeoutError,
     UnavailableMineruRuntime,
     _run_process,
     _terminate_and_reap,
-    capture_process_mineru_readiness,
 )
-from app.settings.ocr import GlmOcrPreference, MineruOcrPreference
+from app.settings.ocr import MineruOcrPreference
 
 
 def _ready_runtime(executable: str = "/opt/MinerU Install/bin/mineru"):
@@ -296,18 +296,47 @@ async def test_inactive_glm_is_cached_without_resolving_mineru() -> None:
             pytest.fail("GLM boot must not enter MinerU resolution")
 
     resolver = _Resolver()
-    first = await capture_process_mineru_readiness(
-        GlmOcrPreference(provider="glmocr"),
-        resolver=resolver,
-    )
-    second = await capture_process_mineru_readiness(
-        MineruOcrPreference(provider="mineru", mineru_executable=None),
-        resolver=resolver,
-    )
+    process_state = MineruProcessState()
+    first = process_state.capture(None)
+    second = process_state.capture(_ready_runtime())
 
     assert first is None
     assert second is None
     assert resolver.calls == 0
+
+
+async def test_independent_process_states_do_not_share_readiness() -> None:
+    readiness = _ready_runtime()
+
+    class _Resolver:
+        calls = 0
+
+        async def resolve(self, preference):
+            assert preference.provider == "mineru"
+            self.calls += 1
+            return readiness
+
+    resolver = _Resolver()
+    preference = MineruOcrPreference(
+        provider="mineru",
+        mineru_executable=readiness.executable,
+    )
+    first_state = MineruProcessState()
+    second_state = MineruProcessState()
+
+    assert first_state.capture(await resolver.resolve(preference)) is readiness
+    assert second_state.capture(await resolver.resolve(preference)) is readiness
+    assert resolver.calls == 2
+
+
+def test_process_state_retains_first_available_readiness() -> None:
+    first = _ready_runtime("/first/mineru")
+    second = _ready_runtime("/second/mineru")
+    process_state = MineruProcessState()
+
+    assert process_state.capture(first) is first
+    assert process_state.capture(second) is first
+    assert process_state.readiness() is first
 
 
 class _ControlledProcess:
@@ -849,7 +878,7 @@ async def test_raw_runner_reads_exact_expected_artifacts(
         output_root = Path(argv[argv.index("-o") + 1])
         assert input_path.name == "source.pdf"
         assert input_path.read_bytes() == b"%PDF fixed bytes"
-        nested = output_root / "source" / "auto"
+        nested = output_root / "source" / "hybrid_auto"
         nested.mkdir(parents=True)
         (nested / "source.md").write_text("# Parsed", encoding="utf-8")
         (nested / "source_content_list.json").write_text(
@@ -902,7 +931,7 @@ async def test_raw_runner_requires_exact_expected_artifact_paths(
     async def fake_run(argv: tuple[str, ...], **kwargs: object):
         del kwargs
         output_root = Path(argv[argv.index("-o") + 1])
-        artifact_root = output_root / "source" / "auto"
+        artifact_root = output_root / "source" / "hybrid_auto"
         artifact_root.mkdir(parents=True)
         (artifact_root / "source.md").write_text("body", encoding="utf-8")
         (artifact_root / "source_content_list.json").write_text("[]", encoding="utf-8")
@@ -931,7 +960,7 @@ async def test_raw_runner_rejects_malformed_json(
     async def fake_run(argv: tuple[str, ...], **kwargs: object):
         del kwargs
         output_root = Path(argv[argv.index("-o") + 1])
-        artifact_root = output_root / "source" / "auto"
+        artifact_root = output_root / "source" / "hybrid_auto"
         artifact_root.mkdir(parents=True)
         (artifact_root / "source.md").write_text("body", encoding="utf-8")
         (artifact_root / "source_content_list.json").write_text("[]", encoding="utf-8")
@@ -963,7 +992,7 @@ async def test_raw_runner_rejects_invalid_utf8_markdown(
     async def fake_run(argv: tuple[str, ...], **kwargs: object):
         del kwargs
         output_root = Path(argv[argv.index("-o") + 1])
-        artifact_root = output_root / "source" / "auto"
+        artifact_root = output_root / "source" / "hybrid_auto"
         artifact_root.mkdir(parents=True)
         (artifact_root / "source.md").write_bytes(b"invalid: \xff")
         (artifact_root / "source_content_list_v2.json").write_text(

@@ -11,13 +11,14 @@ from pathlib import Path
 import re
 import shutil
 import signal
+from threading import Lock
 from tempfile import TemporaryDirectory, TemporaryFile
 from time import perf_counter
 from typing import BinaryIO, Literal
 
-from app.core.config import Settings, get_settings
+from app.core.config import Settings
 from app.observability.redaction import sanitize_observability_text
-from app.settings.ocr import MineruOcrPreference, OcrPreference
+from app.settings.ocr import MineruOcrPreference
 
 
 logger = logging.getLogger(__name__)
@@ -312,42 +313,40 @@ class MineruExecutableResolver:
         )
 
 
-_process_readiness_captured = False
-_process_mineru_readiness: MineruRuntime | None = None
+class MineruProcessState:
+    """Own the at-most-once MinerU readiness snapshot for one OS process."""
 
+    __slots__ = ("_capture_lock", "_captured", "_readiness")
 
-async def capture_process_mineru_readiness(
-    preference: OcrPreference,
-    *,
-    resolver: MineruExecutableResolver | None = None,
-) -> MineruRuntime | None:
-    """Resolve active MinerU at most once for this process lifetime."""
+    def __init__(self) -> None:
+        self._capture_lock = Lock()
+        self._captured = False
+        self._readiness: MineruRuntime | None = None
 
-    global _process_mineru_readiness, _process_readiness_captured
-    if _process_readiness_captured:
-        return _process_mineru_readiness
-    readiness = (
-        None
-        if preference.provider != MINERU_PROVIDER_NAME
-        else await (resolver or MineruExecutableResolver()).resolve(preference)
-    )
-    _process_mineru_readiness = readiness
-    _process_readiness_captured = True
-    return readiness
+    @property
+    def captured(self) -> bool:
+        with self._capture_lock:
+            return self._captured
 
+    def capture(self, readiness: MineruRuntime | None) -> MineruRuntime | None:
+        """Store readiness once, retaining the first typed outcome thereafter."""
 
-def get_process_mineru_readiness() -> MineruRuntime | None:
-    if not _process_readiness_captured:
-        raise RuntimeError("MinerU readiness has not been captured for this process.")
-    return _process_mineru_readiness
+        with self._capture_lock:
+            if self._captured:
+                return self._readiness
+            self._readiness = readiness
+            self._captured = True
+            return readiness
 
+    def readiness(self) -> MineruRuntime | None:
+        """Read the captured boot outcome or fail before provider composition."""
 
-def clear_process_mineru_readiness_cache() -> None:
-    """Reset process readiness for isolated tests."""
-
-    global _process_mineru_readiness, _process_readiness_captured
-    _process_mineru_readiness = None
-    _process_readiness_captured = False
+        with self._capture_lock:
+            if not self._captured:
+                raise RuntimeError(
+                    "MinerU readiness has not been captured for this process."
+                )
+            return self._readiness
 
 
 class MineruRawRunner:
@@ -369,14 +368,13 @@ class MineruRawRunner:
         self,
         context: MineruExecutionContext,
         *,
-        settings: Settings | None = None,
+        settings: Settings,
     ) -> None:
-        app_settings = settings or get_settings()
         self._execution_context = context
-        self._timeout_seconds = float(app_settings.ocr_task_soft_time_limit_seconds)
+        self._timeout_seconds = float(settings.ocr_task_soft_time_limit_seconds)
         hard_limit_margin = (
-            app_settings.ocr_task_time_limit_seconds
-            - app_settings.ocr_task_soft_time_limit_seconds
+            settings.ocr_task_time_limit_seconds
+            - settings.ocr_task_soft_time_limit_seconds
         )
         # The hard-limit margin is one shared cleanup budget. Reserve a bounded
         # reap window after SIGKILL, then give SIGTERM the remaining time.
@@ -466,7 +464,7 @@ class MineruRawRunner:
                     f"MinerU exited with status {result.returncode}."
                 )
 
-            artifact_root = output_root / input_path.stem / context.invocation.method
+            artifact_root = output_root / input_path.stem / "hybrid_auto"
             try:
                 markdown = (artifact_root / "source.md").read_text(encoding="utf-8")
                 content_list = json.loads(

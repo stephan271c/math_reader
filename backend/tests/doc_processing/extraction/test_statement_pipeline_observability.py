@@ -157,10 +157,14 @@ async def test_observe_statement_stage_failed_duration_contract_failure_propagat
 ) -> None:
     observer = _RecordingObserver()
 
-    def reject_duration(_started_at: float) -> int:
+    def reject_duration(_started_at: float, _finished_at: float) -> int:
         raise ValueError("Impossible negative duration_ms from perf_counter().")
 
-    monkeypatch.setattr(statement_observability, "duration_ms_since", reject_duration)
+    monkeypatch.setattr(
+        statement_observability,
+        "calculate_duration_ms",
+        reject_duration,
+    )
 
     with pytest.raises(ValueError, match="Impossible negative duration_ms"):
         await statement_observability.observe_statement_stage(
@@ -509,7 +513,7 @@ async def test_llm_extraction_serializes_concurrent_per_chunk_progress(
     assert max_active_progress_callbacks == 1
 
 
-async def test_llm_extraction_reports_large_job_progress_at_ten_percent_milestones(
+async def test_llm_extraction_reports_each_large_job_completion(
     monkeypatch,
 ) -> None:
     progress_calls: list[tuple[int, int]] = []
@@ -562,18 +566,7 @@ async def test_llm_extraction_reports_large_job_progress_at_ten_percent_mileston
         ),
     )
 
-    assert progress_calls == [
-        (2, 20),
-        (4, 20),
-        (6, 20),
-        (8, 20),
-        (10, 20),
-        (12, 20),
-        (14, 20),
-        (16, 20),
-        (18, 20),
-        (20, 20),
-    ]
+    assert progress_calls == [(completed, 20) for completed in range(1, 21)]
 
 
 async def test_llm_extraction_per_chunk_progress_failure_aborts_extraction(

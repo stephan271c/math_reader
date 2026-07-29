@@ -39,7 +39,7 @@ async def prune_observability_logs(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
     *,
-    now: datetime | None = None,
+    run_at: datetime,
 ) -> ObservabilityPruneResult:
     """Delete observability rows older than the configured UTC retention cutoff."""
 
@@ -52,7 +52,7 @@ async def prune_observability_logs(
             llm_usage_events_deleted=0,
         )
 
-    cutoff = _as_utc(now or datetime.now(UTC)) - timedelta(days=retention_days)
+    cutoff = _as_utc(run_at) - timedelta(days=retention_days)
     async with session_factory() as session:
         async with session.begin():
             repository = ObservabilityRepository(session)
@@ -76,24 +76,24 @@ async def best_effort_prune_observability_logs_once_per_day(
     settings: Settings,
     *,
     gate: DailyRunGate,
-    now: datetime | None = None,
+    run_at: datetime,
 ) -> ObservabilityPruneResult | None:
     """Run startup pruning at most once per process-local UTC date."""
 
-    run_date = _as_utc(now or datetime.now(UTC)).date()
+    utc_run_at = _as_utc(run_at)
 
     async def prune() -> ObservabilityPruneResult | None:
         try:
             return await prune_observability_logs(
                 session_factory,
                 settings,
-                now=now,
+                run_at=utc_run_at,
             )
         except Exception:
             logger.warning("Failed to prune observability logs.", exc_info=True)
             return None
 
-    result = await gate.run(run_date, prune)
+    result = await gate.run(utc_run_at.date(), prune)
     if result is None:
         return None
     if result.enabled:
@@ -126,9 +126,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
+    run_at = args.now if args.now is not None else datetime.now(UTC)
 
     result = asyncio.run(
-        prune_observability_logs(get_session_factory(), get_settings(), now=args.now)
+        prune_observability_logs(
+            get_session_factory(),
+            get_settings(),
+            run_at=run_at,
+        )
     )
     payload = asdict(result)
     if result.cutoff is not None:

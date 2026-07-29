@@ -10,7 +10,10 @@ import pytest
 from pydantic import ValidationError
 
 import app.settings.ocr as ocr_module
-from app.ingestion.ocr_providers.mineru_runtime import UnavailableMineruRuntime
+from app.ingestion.ocr_providers.mineru_runtime import (
+    MineruProcessState,
+    UnavailableMineruRuntime,
+)
 from app.settings.ocr import (
     DEFAULT_OCR_PREFERENCE,
     GlmOcrPreference,
@@ -455,7 +458,7 @@ def test_worker_initialization_captures_required_snapshot_before_first_task(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.celery_app import celery_app
+    import app.celery_app as celery_module
 
     path = tmp_path / "config.json"
     repository = OcrConfigRepository(path)
@@ -466,8 +469,13 @@ def test_worker_initialization_captures_required_snapshot_before_first_task(
         serialize_ocr_boot_preference(GlmOcrPreference(provider="glmocr")),
     )
     get_process_boot_ocr_preference.cache_clear()
+    monkeypatch.setattr(
+        celery_module,
+        "mineru_process_state",
+        MineruProcessState(),
+    )
     try:
-        celery_app.Worker(pool="solo")
+        celery_module.celery_app.Worker(pool="solo")
         repository.write(MineruOcrPreference(provider="mineru", mineru_executable=None))
 
         assert get_process_boot_ocr_preference() == GlmOcrPreference(provider="glmocr")
@@ -492,15 +500,17 @@ def test_worker_initialization_captures_active_mineru_readiness_once(
     get_process_boot_ocr_preference.cache_clear()
     calls: list[object] = []
 
-    async def capture(active_preference):
-        calls.append(active_preference)
-        return UnavailableMineruRuntime(
-            reason="MinerU executable could not be started.",
-            discovery_source="configured",
-            attempted_executable=active_preference.mineru_executable,
-        )
+    class _Resolver:
+        async def resolve(self, active_preference):
+            calls.append(active_preference)
+            return UnavailableMineruRuntime(
+                reason="MinerU executable could not be started.",
+                discovery_source="configured",
+                attempted_executable=active_preference.mineru_executable,
+            )
 
-    monkeypatch.setattr(celery_module, "capture_process_mineru_readiness", capture)
+    monkeypatch.setattr(celery_module, "mineru_process_state", MineruProcessState())
+    monkeypatch.setattr(celery_module, "mineru_executable_resolver", _Resolver())
     try:
         celery_module.celery_app.Worker(pool="solo")
     finally:

@@ -7,13 +7,12 @@ adapters normalize the small API differences the agent relies on.
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import urlparse
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
-from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.messages import BaseMessage
 from langchain_litellm import ChatLiteLLM
 from litellm.constants import LITELLM_CHAT_PROVIDERS
 from pydantic import Field
@@ -35,36 +34,6 @@ _REASONING_EFFORTS = {"default", "none", "minimal", "low", "medium", "high", "xh
 _DISABLED_REASONING_EFFORTS = {"default", "none"}
 _CUSTOM_CHAT_PROVIDERS = {"zai"}
 _LITELLM_CHAT_PROVIDER_SET = set(LITELLM_CHAT_PROVIDERS)
-
-
-class EchoChatModel(BaseChatModel):
-    """Deterministic test model for subprocess-based server smoke tests."""
-
-    @property
-    def _llm_type(self) -> str:
-        return "pdf-chat-echo-model"
-
-    def _generate(
-        self,
-        messages: list[BaseMessage],
-        stop: list[str] | None = None,
-        run_manager: Any | None = None,
-        **kwargs: Any,
-    ) -> ChatResult:
-        del stop, run_manager, kwargs
-        content = _last_user_message_text(messages)
-        generation = ChatGeneration(message=AIMessage(content=f"Echo: {content}"))
-        return ChatResult(generations=[generation])
-
-    def bind_tools(
-        self,
-        tools: Sequence[Any],
-        *,
-        tool_choice: str | None = None,
-        **kwargs: Any,
-    ):
-        del tools, tool_choice, kwargs
-        return self
 
 
 class ProviderRetryChatLiteLLM(ChatLiteLLM):
@@ -135,8 +104,6 @@ def create_chat_model(
 ) -> BaseChatModel:
     """Resolve the chat model for a turn from context or backend settings."""
     settings = settings or get_settings()
-    if settings.pdf_chat_test_mode == "echo":
-        return EchoChatModel()
 
     runtime_override = (
         AgentRuntimeOverride() if context is None else context["agentRuntimeOverride"]
@@ -211,17 +178,6 @@ def _openrouter_user_content_parts(content: list[Any]) -> list[Any]:
         {"type": "text", "text": item} if isinstance(item, str) else item
         for item in content
     ]
-
-
-def _last_user_message_text(messages: Sequence[BaseMessage]) -> str:
-    for message in reversed(messages):
-        if isinstance(message, HumanMessage):
-            content = message.content
-            return content if isinstance(content, str) else str(content)
-        if getattr(message, "type", None) == "human":
-            content = getattr(message, "content", "")
-            return content if isinstance(content, str) else str(content)
-    return ""
 
 
 def _model_kwargs(

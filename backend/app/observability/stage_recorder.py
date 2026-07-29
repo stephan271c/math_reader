@@ -22,7 +22,7 @@ from app.core.config import Settings
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.event_factories import StageEventFactory
 from app.observability.service import ObservabilityService
-from app.observability.timing import duration_ms_since
+from app.observability.timing import duration_ms
 
 
 _STAGE_LOG_LEVELS = {
@@ -233,7 +233,7 @@ async def run_observed_stage(
             _log_level(policy.level)
             message = _policy_message(policy, exc)
             payload_json = _policy_payload(policy, exc)
-            elapsed_ms = duration_ms_since(started_at)
+            elapsed_ms = duration_ms(started_at, perf_counter())
             await recorder.record(
                 stage=stage,
                 status=policy.status,
@@ -249,7 +249,7 @@ async def run_observed_stage(
             message=failed_message
             or f"{started_message.removesuffix(' started.')} failed.",
             level="error",
-            duration_ms=duration_ms_since(started_at),
+            duration_ms=duration_ms(started_at, perf_counter()),
             error_type=type(exc).__name__,
             error_message=str(exc),
             payload_json=_payload_snapshot(failed_payload),
@@ -261,7 +261,7 @@ async def run_observed_stage(
         stage=stage,
         status=completed_status,
         message=completed_message,
-        duration_ms=duration_ms_since(started_at),
+        duration_ms=duration_ms(started_at, perf_counter()),
         payload_json=payload,
     )
     return result

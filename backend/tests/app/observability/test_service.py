@@ -17,9 +17,14 @@ from app.observability.contracts import (
     ObservabilityEventRecord,
 )
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
+from app.observability.repository import ObservabilityRepository
 from app.observability.service import ObservabilityService
 from tests.app.observability.logging_helpers import capture_app_logger
-from tests.app.observability.persistence_fakes import BrokenSessionFactory
+from tests.app.observability.persistence_fakes import (
+    BrokenSessionFactory,
+    CommitFailingSessionFactory,
+    FlushFailingSession,
+)
 
 
 def _llm_usage_record(**overrides: Any) -> LlmUsageRecord:
@@ -150,18 +155,53 @@ async def test_observability_service_swallow_db_failures(caplog) -> None:
     ] == ["Failed to record observability event."]
 
 
-async def test_observability_service_propagates_event_db_failures_with_flag() -> None:
-    service = ObservabilityService(BrokenSessionFactory(), Settings(_env_file=None))
+@pytest.mark.parametrize("record_kind", ("event", "llm_usage"))
+async def test_observability_service_swallows_commit_failures(
+    caplog,
+    record_kind: str,
+) -> None:
+    service = ObservabilityService(
+        CommitFailingSessionFactory(),  # type: ignore[arg-type]
+        Settings(_env_file=None),
+    )
 
-    with pytest.raises(RuntimeError, match="database unavailable"):
-        await service.record_event_record(
-            _event_record(
-                event_type="test.failure",
-                message="Will not persist.",
-                correlation=CorrelationSnapshot(),
-            ),
-            raise_on_error=True,
-        )
+    with capture_app_logger(caplog, logging.WARNING, "app.observability.service"):
+        if record_kind == "event":
+            await service.record_event_record(_event_record())
+        else:
+            await service.record_llm_usage_record(_llm_usage_record())
+
+    expected = (
+        "Failed to record observability event."
+        if record_kind == "event"
+        else "Failed to record LLM usage event."
+    )
+    assert [
+        record.message
+        for record in caplog.records
+        if record.name == "app.observability.service"
+    ] == [expected]
+
+
+@pytest.mark.parametrize("record_kind", ("event", "llm_usage"))
+async def test_observability_repository_propagates_flush_failures(
+    record_kind: str,
+) -> None:
+    repository = ObservabilityRepository(FlushFailingSession())  # type: ignore[arg-type]
+
+    with pytest.raises(RuntimeError, match="flush unavailable"):
+        if record_kind == "event":
+            await repository.record_event(
+                level="info",
+                event_type="test.repository.failure",
+                message="Repository failure.",
+            )
+        else:
+            await repository.record_llm_usage(
+                operation="test_repository_failure",
+                success=False,
+                metrics=LlmUsageMetrics(),
+            )
 
 
 async def test_observability_service_propagates_event_mapping_errors_by_default(
@@ -189,7 +229,6 @@ async def test_observability_service_propagates_event_mapping_errors_by_default(
                 message="Mapping should fail.",
                 correlation=CorrelationSnapshot(),
             ),
-            raise_on_error=False,
         )
 
 
@@ -250,20 +289,6 @@ async def test_observability_service_swallows_llm_usage_db_failures(caplog) -> N
     ] == ["Failed to record LLM usage event."]
 
 
-async def test_observability_service_propagates_llm_db_failures_with_flag() -> None:
-    service = ObservabilityService(BrokenSessionFactory(), Settings(_env_file=None))
-
-    with pytest.raises(RuntimeError, match="database unavailable"):
-        await service.record_llm_usage_record(
-            _llm_usage_record(
-                operation="test.failure",
-                success=False,
-                correlation=CorrelationSnapshot(),
-            ),
-            raise_on_error=True,
-        )
-
-
 async def test_observability_service_propagates_llm_usage_mapping_errors_by_default(
     session_factory,
     monkeypatch: pytest.MonkeyPatch,
@@ -289,8 +314,37 @@ async def test_observability_service_propagates_llm_usage_mapping_errors_by_defa
                 success=False,
                 correlation=CorrelationSnapshot(),
             ),
-            raise_on_error=False,
         )
+
+
+async def test_observability_service_swallows_in_session_repository_failure(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog,
+) -> None:
+    async def fail_record_event(*args: Any, **kwargs: Any) -> None:
+        del args, kwargs
+        raise RuntimeError("repository unavailable")
+
+    monkeypatch.setattr(
+        "app.observability.repository.ObservabilityRepository.record_event",
+        fail_record_event,
+    )
+    service = ObservabilityService(session_factory, Settings(_env_file=None))
+
+    async with session_factory() as session:
+        with capture_app_logger(caplog, logging.WARNING, "app.observability.service"):
+            await service.record_event_record_in_session(
+                session=session,
+                record=_event_record(),
+            )
+        assert await session.scalar(select(1)) == 1
+
+    assert [
+        record.message
+        for record in caplog.records
+        if record.name == "app.observability.service"
+    ] == ["Failed to record observability event."]
 
 
 def test_correlation_snapshot_merges_and_serializes_allowed_fields() -> None:

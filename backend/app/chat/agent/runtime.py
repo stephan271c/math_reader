@@ -25,7 +25,12 @@ async def start_pdf_chat_agent(app: FastAPI) -> PdfChatAgent:
     exit_stack = AsyncExitStack()
     try:
         checkpointer = await exit_stack.enter_async_context(generate_checkpointer())
-        agent = create_pdf_chat_agent(checkpointer=checkpointer)
+        agent = create_pdf_chat_agent(
+            checkpointer=checkpointer,
+            session_factory=app.state.session_factory,
+            settings=app.state.settings,
+            embedding_runtime=app.state.embedding_runtime,
+        )
         checkpoint_history = PdfChatCheckpointHistory(checkpointer=checkpointer)
     except Exception:
         await exit_stack.aclose()

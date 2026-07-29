@@ -42,8 +42,6 @@ class ObservabilityService:
     async def record_event_record(
         self,
         record: ObservabilityEventRecord,
-        *,
-        raise_on_error: bool = False,
     ) -> None:
         if not self.settings.db_logging_enabled:
             return
@@ -72,8 +70,6 @@ class ObservabilityService:
                 )
                 await session.commit()
         except Exception:
-            if raise_on_error:
-                raise
             logger.warning("Failed to record observability event.", exc_info=True)
 
     async def record_event_record_in_session(
@@ -81,7 +77,6 @@ class ObservabilityService:
         *,
         session: AsyncSession,
         record: ObservabilityEventRecord,
-        raise_on_error: bool = False,
     ) -> None:
         if not self.settings.db_logging_enabled:
             return
@@ -111,8 +106,6 @@ class ObservabilityService:
                     **correlation_db_kwargs,
                 )
         except Exception:
-            if raise_on_error:
-                raise
             logger.warning("Failed to record observability event.", exc_info=True)
 
     async def record_request_timing(
@@ -158,8 +151,6 @@ class ObservabilityService:
     async def record_llm_usage_record(
         self,
         record: LlmUsageRecord,
-        *,
-        raise_on_error: bool = False,
     ) -> None:
         if not self.settings.db_logging_enabled:
             return
@@ -197,8 +188,6 @@ class ObservabilityService:
                 )
                 await session.commit()
         except Exception:
-            if raise_on_error:
-                raise
             logger.warning("Failed to record LLM usage event.", exc_info=True)
 
 

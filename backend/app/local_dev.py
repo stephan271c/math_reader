@@ -6,7 +6,8 @@ ordering, and exact child process-group ownership have one implementation.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import argparse
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 import json
@@ -31,6 +32,7 @@ from app.settings.ocr import (
     OcrConfigRepository,
     OcrConfigurationError,
     OcrPreference,
+    resolve_ocr_config_path,
     serialize_ocr_boot_preference,
 )
 
@@ -137,6 +139,7 @@ class LaunchPlan:
     postgres_ready: Command
     redis_ready: Command
     migrate: Command
+    frontend_build: Command | None
     worker: Command
     backend: Command
     frontend: Command
@@ -201,6 +204,17 @@ class LauncherReadinessPort(Protocol):
     def status(self, url: str, *, timeout: float) -> int: ...
 
     def json(self, url: str, *, timeout: float) -> object: ...
+
+
+@dataclass(frozen=True, slots=True)
+class LauncherRuntimePorts:
+    """Coherent runtime dependencies for one launcher execution."""
+
+    executor: LauncherExecutor
+    processes: LauncherProcessPort
+    readiness: LauncherReadinessPort
+    clock: LauncherClock
+    interruptions: LauncherInterruptState
 
 
 class SystemLauncherClock:
@@ -322,16 +336,16 @@ def _environment_float(
 def build_launch_plan(
     preference: OcrPreference,
     *,
-    root: Path = WORKSPACE_ROOT,
-    platform_name: str | None = None,
-    environ: Mapping[str, str] | None = None,
+    root: Path,
+    platform_name: str,
+    environ: Mapping[str, str],
+    reload_enabled: bool = True,
 ) -> LaunchPlan:
     """Build commands without executing Docker, Celery, or application processes."""
 
-    resolved_platform = sys.platform if platform_name is None else platform_name
-    _require_supported_platform(resolved_platform)
-    environment = dict(os.environ if environ is None else environ)
-    if preference.provider == "glmocr" and resolved_platform == "darwin":
+    _require_supported_platform(platform_name)
+    environment = dict(environ)
+    if preference.provider == "glmocr" and platform_name == "darwin":
         raise LocalDevError(
             "GLM-OCR's current Docker Compose service requires the NVIDIA runtime "
             "and is not supported on macOS. Select MinerU in OCR settings and "
@@ -484,6 +498,15 @@ def build_launch_plan(
             root,
         ),
         migrate=Command((*compose_base, "run", "--rm", "migrate"), root),
+        frontend_build=(
+            None
+            if reload_enabled
+            else Command(
+                ("pnpm", "build"),
+                frontend_dir,
+                frontend_environment,
+            )
+        ),
         worker=Command(
             (
                 "uv",
@@ -494,7 +517,7 @@ def build_launch_plan(
                 "worker",
                 "--loglevel=info",
                 "--queues=math_reader.ocr",
-                "--concurrency=2",
+                "--concurrency=1",
             ),
             backend_dir,
             worker_environment,
@@ -505,7 +528,7 @@ def build_launch_plan(
                 "run",
                 "uvicorn",
                 "app.main:app",
-                "--reload",
+                *(("--reload",) if reload_enabled else ()),
                 "--port",
                 backend_port,
             ),
@@ -513,7 +536,14 @@ def build_launch_plan(
             host_environment,
         ),
         frontend=Command(
-            ("pnpm", "dev", "-H", frontend_host, "-p", frontend_port),
+            (
+                "pnpm",
+                "dev" if reload_enabled else "start",
+                "-H",
+                frontend_host,
+                "-p",
+                frontend_port,
+            ),
             frontend_dir,
             frontend_environment,
         ),
@@ -532,18 +562,15 @@ class LocalDevLauncher:
         self,
         plan: LaunchPlan,
         *,
-        executor: LauncherExecutor | None = None,
-        processes: LauncherProcessPort | None = None,
-        readiness: LauncherReadinessPort | None = None,
-        clock: LauncherClock | None = None,
-        interruptions: LauncherInterruptState | None = None,
+        runtime_ports: LauncherRuntimePorts,
     ) -> None:
         self.plan = plan
-        self._executor = executor or SystemLauncherExecutor()
-        self._processes = processes or SystemLauncherProcessPort()
-        self._readiness = readiness or UrlLauncherReadinessPort()
-        self._clock = clock or SystemLauncherClock()
-        self._interruptions = interruptions or LauncherInterruptState()
+        self.runtime_ports = runtime_ports
+        self._executor = runtime_ports.executor
+        self._processes = runtime_ports.processes
+        self._readiness = runtime_ports.readiness
+        self._clock = runtime_ports.clock
+        self._interruptions = runtime_ports.interruptions
         self._children: list[ManagedChild] = []
         self._compose_owned = False
         self._cleanup_complete = False
@@ -597,6 +624,10 @@ class LocalDevLauncher:
 
         self._log("Applying fresh backend migrations...")
         self._execute(self.plan.migrate)
+
+        if self.plan.frontend_build is not None:
+            self._log("Building the non-reloading frontend...")
+            self._execute(self.plan.frontend_build)
 
         if self.plan.provider == "mineru":
             self._start_and_register_child("Celery worker", self.plan.worker)
@@ -903,15 +934,70 @@ def _restore_signal_handlers(previous: Mapping[int, object]) -> None:
         signal.signal(signum, cast(Any, handler))
 
 
-def main() -> int:
+def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Start the local Math Reader application stack."
+    )
+    parser.add_argument(
+        "--no-reload",
+        action="store_true",
+        help=(
+            "run Uvicorn without its file watcher and run a production-built "
+            "Next.js frontend without hot reload"
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def compose_system_local_dev_launcher(
+    plan: LaunchPlan,
+    *,
+    interruptions: LauncherInterruptState,
+) -> LocalDevLauncher:
+    """Assemble the system runtime ports owned by the local-dev process."""
+
+    return LocalDevLauncher(
+        plan,
+        runtime_ports=LauncherRuntimePorts(
+            executor=SystemLauncherExecutor(),
+            processes=SystemLauncherProcessPort(),
+            readiness=UrlLauncherReadinessPort(),
+            clock=SystemLauncherClock(),
+            interruptions=interruptions,
+        ),
+    )
+
+
+def main(argv: Sequence[str] = ()) -> int:
+    args = _parse_args(argv)
     interruptions = LauncherInterruptState()
     previous_handlers = _install_signal_handlers(interruptions)
     try:
-        _require_supported_platform(sys.platform)
-        repository = OcrConfigRepository()
+        platform_name = sys.platform
+        environment = dict(os.environ)
+        home = Path.home()
+        _require_supported_platform(platform_name)
+        repository = OcrConfigRepository(
+            Path(
+                resolve_ocr_config_path(
+                    platform=platform_name,
+                    environ=environment,
+                    home=home,
+                )
+            )
+        )
         preference = repository.read()
-        plan = build_launch_plan(preference)
-        return LocalDevLauncher(plan, interruptions=interruptions).run()
+        plan = build_launch_plan(
+            preference,
+            root=WORKSPACE_ROOT,
+            platform_name=platform_name,
+            environ=environment,
+            reload_enabled=not args.no_reload,
+        )
+        return compose_system_local_dev_launcher(
+            plan,
+            interruptions=interruptions,
+        ).run()
     except LauncherInterrupted as exc:
         return exc.exit_code
     except (LocalDevError, OcrConfigurationError) as exc:
@@ -924,4 +1010,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

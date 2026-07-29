@@ -28,17 +28,37 @@ def _patch_runtime(monkeypatch, tracker: _RuntimeTracker) -> None:
         finally:
             tracker.exited += 1
 
-    def fake_create_pdf_chat_agent(*, checkpointer: Any):
+    def fake_create_pdf_chat_agent(
+        *,
+        checkpointer: Any,
+        session_factory: Any,
+        settings: Any,
+        embedding_runtime: Any,
+    ):
         agent = {"checkpointer": checkpointer}
-        tracker.created_with.append(checkpointer)
+        tracker.created_with.append(
+            {
+                "checkpointer": checkpointer,
+                "session_factory": session_factory,
+                "settings": settings,
+                "embedding_runtime": embedding_runtime,
+            }
+        )
         return agent
 
     monkeypatch.setattr(runtime, "generate_checkpointer", fake_generate_checkpointer)
     monkeypatch.setattr(runtime, "create_pdf_chat_agent", fake_create_pdf_chat_agent)
 
 
+def _install_runtime_dependencies(app: FastAPI) -> None:
+    app.state.session_factory = object()
+    app.state.settings = object()
+    app.state.embedding_runtime = object()
+
+
 async def test_start_pdf_chat_agent_stores_agent(monkeypatch) -> None:
     app = FastAPI()
+    _install_runtime_dependencies(app)
     tracker = _RuntimeTracker()
     _patch_runtime(monkeypatch, tracker)
 
@@ -47,13 +67,21 @@ async def test_start_pdf_chat_agent_stores_agent(monkeypatch) -> None:
     assert agent is app.state.pdf_chat_agent
     assert app.state.pdf_chat_checkpoint_history.checkpointer == "checkpointer-1"
     assert tracker.entered == 1
-    assert tracker.created_with == ["checkpointer-1"]
+    assert tracker.created_with == [
+        {
+            "checkpointer": "checkpointer-1",
+            "session_factory": app.state.session_factory,
+            "settings": app.state.settings,
+            "embedding_runtime": app.state.embedding_runtime,
+        }
+    ]
 
     await runtime.close_pdf_chat_agent(app)
 
 
 async def test_start_pdf_chat_agent_rejects_duplicate_start(monkeypatch) -> None:
     app = FastAPI()
+    _install_runtime_dependencies(app)
     tracker = _RuntimeTracker()
     _patch_runtime(monkeypatch, tracker)
 
@@ -64,7 +92,14 @@ async def test_start_pdf_chat_agent_rejects_duplicate_start(monkeypatch) -> None
 
     assert app.state.pdf_chat_agent is agent
     assert tracker.entered == 1
-    assert tracker.created_with == ["checkpointer-1"]
+    assert tracker.created_with == [
+        {
+            "checkpointer": "checkpointer-1",
+            "session_factory": app.state.session_factory,
+            "settings": app.state.settings,
+            "embedding_runtime": app.state.embedding_runtime,
+        }
+    ]
 
     await runtime.close_pdf_chat_agent(app)
 
@@ -85,6 +120,7 @@ async def test_create_app_lifespan_starts_and_closes_agent(monkeypatch) -> None:
     tracker = _RuntimeTracker()
     _patch_runtime(monkeypatch, tracker)
     app = create_app()
+    app.state.session_factory = object()
 
     assert getattr(app.state, "pdf_chat_agent", None) is None
 
@@ -102,6 +138,7 @@ async def test_create_app_lifespan_starts_and_closes_agent(monkeypatch) -> None:
 
 async def test_close_pdf_chat_agent_exits_owned_checkpointer(monkeypatch) -> None:
     app = FastAPI()
+    _install_runtime_dependencies(app)
     tracker = _RuntimeTracker()
     _patch_runtime(monkeypatch, tracker)
 
@@ -116,6 +153,7 @@ async def test_close_pdf_chat_agent_exits_owned_checkpointer(monkeypatch) -> Non
 
 async def test_get_pdf_chat_agent_returns_started_agent(monkeypatch) -> None:
     app = FastAPI()
+    _install_runtime_dependencies(app)
     tracker = _RuntimeTracker()
     _patch_runtime(monkeypatch, tracker)
 
@@ -131,6 +169,7 @@ async def test_get_pdf_chat_checkpoint_history_returns_started_history(
     monkeypatch,
 ) -> None:
     app = FastAPI()
+    _install_runtime_dependencies(app)
     tracker = _RuntimeTracker()
     _patch_runtime(monkeypatch, tracker)
 
@@ -161,6 +200,7 @@ async def test_get_pdf_chat_checkpoint_history_requires_started_state_after_clos
     monkeypatch,
 ) -> None:
     app = FastAPI()
+    _install_runtime_dependencies(app)
     tracker = _RuntimeTracker()
     _patch_runtime(monkeypatch, tracker)
 

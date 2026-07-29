@@ -18,12 +18,16 @@ from app.local_dev import (
     Command,
     LaunchCommandError,
     LauncherInterruptState,
+    LauncherRuntimePorts,
     LocalDevError,
     LocalDevLauncher,
     ManagedChild,
     SystemLauncherExecutor,
+    SystemLauncherClock,
     SystemLauncherProcessPort,
+    UrlLauncherReadinessPort,
     build_launch_plan,
+    compose_system_local_dev_launcher,
 )
 from app.settings.ocr import (
     GlmOcrPreference,
@@ -76,14 +80,25 @@ class FakeExecutor:
         self.events.append(
             ("execute", command, check, capture_output, isolate_process_group)
         )
-        returncode = self.failures.get(command, 0)
-        result = self.results.get(
+        returncode = self._lookup(self.failures, command, 0)
+        result = self._lookup(
+            self.results,
             command,
             subprocess.CompletedProcess(command.argv, returncode, "", ""),
         )
         if check and result.returncode != 0:
             raise LaunchCommandError(command, result.returncode)
         return result
+
+    @staticmethod
+    def _lookup(mapping, command: Command, default):
+        try:
+            return mapping.get(command, default)
+        except TypeError:
+            return next(
+                (value for candidate, value in mapping.items() if candidate == command),
+                default,
+            )
 
 
 class FakeProcess:
@@ -175,6 +190,7 @@ def launcher_scenario(
     *,
     provider: str = "mineru",
     keep_compose: bool = False,
+    reload_enabled: bool = True,
     shutdown_timeout: float = 0.1,
     interruptions: LauncherInterruptState | None = None,
 ) -> LauncherScenario:
@@ -184,7 +200,13 @@ def launcher_scenario(
         else MineruOcrPreference(provider="mineru", mineru_executable=None)
     )
     plan = replace(
-        build_launch_plan(preference, platform_name="linux", environ={}),
+        build_launch_plan(
+            preference,
+            root=REPO_ROOT,
+            platform_name="linux",
+            environ={},
+            reload_enabled=reload_enabled,
+        ),
         keep_compose=keep_compose,
         infrastructure_timeout_seconds=2.0,
         glm_timeout_seconds=1.0,
@@ -206,11 +228,15 @@ def launcher_scenario(
     clock = FakeClock()
     launcher = LocalDevLauncher(
         plan,
-        executor=executor,
-        processes=processes,
-        readiness=readiness,
-        clock=clock,
-        interruptions=interruptions,
+        runtime_ports=LauncherRuntimePorts(
+            executor=executor,
+            processes=processes,
+            readiness=readiness,
+            clock=clock,
+            interruptions=(
+                interruptions if interruptions is not None else LauncherInterruptState()
+            ),
+        ),
     )
     return LauncherScenario(
         launcher,
@@ -282,12 +308,13 @@ def test_glm_plan_uses_profile_host_addresses_and_one_boot_snapshot(
         == '{"provider":"glmocr"}'
     )
     assert plan.worker.env["APP_EXTRACTION_CONCURRENCY"] == "2"
-    assert plan.worker.argv[-1] == "--concurrency=2"
+    assert plan.worker.argv[-1] == "--concurrency=1"
 
 
 def test_mineru_plan_stops_glm_and_starts_only_shared_infrastructure() -> None:
     plan = build_launch_plan(
         MineruOcrPreference(provider="mineru", mineru_executable=None),
+        root=REPO_ROOT,
         platform_name="linux",
         environ={},
     )
@@ -304,9 +331,38 @@ def test_mineru_plan_stops_glm_and_starts_only_shared_infrastructure() -> None:
     assert "ocr" not in plan.start_infrastructure.argv[-4:]
 
 
+def test_no_reload_plan_builds_and_starts_stable_servers() -> None:
+    plan = build_launch_plan(
+        MineruOcrPreference(provider="mineru", mineru_executable=None),
+        root=REPO_ROOT,
+        platform_name="linux",
+        environ={},
+        reload_enabled=False,
+    )
+
+    assert "--reload" not in plan.backend.argv
+    assert plan.frontend_build is not None
+    assert plan.frontend_build.argv == ("pnpm", "build")
+    assert plan.frontend.argv[:2] == ("pnpm", "start")
+
+
+def test_default_plan_keeps_development_reload_servers() -> None:
+    plan = build_launch_plan(
+        MineruOcrPreference(provider="mineru", mineru_executable=None),
+        root=REPO_ROOT,
+        platform_name="linux",
+        environ={},
+    )
+
+    assert "--reload" in plan.backend.argv
+    assert plan.frontend_build is None
+    assert plan.frontend.argv[:2] == ("pnpm", "dev")
+
+
 def test_explicit_environment_overrides_translated_worker_default() -> None:
     plan = build_launch_plan(
         GlmOcrPreference(provider="glmocr"),
+        root=REPO_ROOT,
         platform_name="linux",
         environ={"APP_EXTRACTION_CONCURRENCY": "7"},
     )
@@ -354,6 +410,7 @@ def test_launch_plan_parses_dev_keep_compose(
 
     plan = build_launch_plan(
         MineruOcrPreference(provider="mineru", mineru_executable=None),
+        root=REPO_ROOT,
         platform_name="linux",
         environ=environ,
     )
@@ -365,22 +422,36 @@ def test_launch_plan_parses_dev_keep_compose(
 def test_supported_platforms_build_posix_worker_plan(platform_name: str) -> None:
     plan = build_launch_plan(
         MineruOcrPreference(provider="mineru", mineru_executable=None),
+        root=REPO_ROOT,
         platform_name=platform_name,
         environ={},
     )
 
     assert "--pool=solo" not in plan.worker.argv
-    assert plan.worker.argv[-1] == "--concurrency=2"
+    assert plan.worker.argv[-1] == "--concurrency=1"
 
 
 def test_microsoft_linux_release_does_not_change_linux_plan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     preference = MineruOcrPreference(provider="mineru", mineru_executable=None)
-    expected = build_launch_plan(preference, platform_name="linux", environ={})
+    expected = build_launch_plan(
+        preference,
+        root=REPO_ROOT,
+        platform_name="linux",
+        environ={},
+    )
     monkeypatch.setattr(platform, "release", lambda: "microsoft-standard-WSL2")
 
-    assert build_launch_plan(preference, platform_name="linux", environ={}) == expected
+    assert (
+        build_launch_plan(
+            preference,
+            root=REPO_ROOT,
+            platform_name="linux",
+            environ={},
+        )
+        == expected
+    )
 
 
 @pytest.mark.parametrize("platform_name", ["win32", "cygwin_nt-10.0"])
@@ -388,6 +459,7 @@ def test_unsupported_platforms_fail_public_plan_boundary(platform_name: str) -> 
     with pytest.raises(LocalDevError, match="WSL2"):
         build_launch_plan(
             MineruOcrPreference(provider="mineru", mineru_executable=None),
+            root=REPO_ROOT,
             platform_name=platform_name,
             environ={},
         )
@@ -397,6 +469,7 @@ def test_macos_rejects_glm_before_plan_execution() -> None:
     with pytest.raises(LocalDevError, match="not supported on macOS"):
         build_launch_plan(
             GlmOcrPreference(provider="glmocr"),
+            root=REPO_ROOT,
             platform_name="darwin",
             environ={},
         )
@@ -425,6 +498,23 @@ def test_mineru_start_has_public_command_readiness_and_child_order() -> None:
         ("status", scenario.plan.backend_ready_url),
         ("status", scenario.plan.frontend_ready_url),
     ]
+
+
+def test_no_reload_start_builds_frontend_before_starting_children() -> None:
+    scenario = launcher_scenario(reload_enabled=False)
+
+    scenario.launcher.start()
+
+    assert scenario.plan.frontend_build is not None
+    significant = [
+        (event[0], event[1])
+        for event in scenario.events
+        if event[0] in {"execute", "start"}
+    ]
+    assert ("execute", scenario.plan.frontend_build) in significant
+    assert significant.index(
+        ("execute", scenario.plan.frontend_build)
+    ) < significant.index(("start", "Celery worker"))
 
 
 def test_glm_web_app_becomes_ready_before_worker_admission() -> None:
@@ -650,29 +740,98 @@ def test_system_executor_can_isolate_real_one_shot_command_group(
     assert result.stdout.strip() == "True"
 
 
+def test_system_launcher_composition_assembles_runtime_ports() -> None:
+    plan = launcher_scenario().plan
+    interruptions = LauncherInterruptState()
+
+    launcher = compose_system_local_dev_launcher(
+        plan,
+        interruptions=interruptions,
+    )
+
+    assert isinstance(launcher.runtime_ports.executor, SystemLauncherExecutor)
+    assert isinstance(launcher.runtime_ports.processes, SystemLauncherProcessPort)
+    assert isinstance(launcher.runtime_ports.readiness, UrlLauncherReadinessPort)
+    assert isinstance(launcher.runtime_ports.clock, SystemLauncherClock)
+    assert launcher.runtime_ports.interruptions is interruptions
+
+
 def test_launcher_main_returns_failed_command_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     plan = launcher_scenario().plan
 
     class Repository:
+        def __init__(self, _path: Path) -> None:
+            pass
+
         def read(self):
             return MineruOcrPreference(provider="mineru", mineru_executable=None)
 
     class FailingLauncher:
-        def __init__(self, launch_plan, *, interruptions) -> None:
-            assert launch_plan == plan
-
         def run(self) -> int:
             raise LaunchCommandError(plan.migrate, 23)
 
     monkeypatch.setattr(local_dev_module, "OcrConfigRepository", Repository)
-    monkeypatch.setattr(local_dev_module, "build_launch_plan", lambda _preference: plan)
-    monkeypatch.setattr(local_dev_module, "LocalDevLauncher", FailingLauncher)
+    monkeypatch.setattr(
+        local_dev_module,
+        "build_launch_plan",
+        lambda _preference, **_kwargs: plan,
+    )
+    monkeypatch.setattr(
+        local_dev_module,
+        "compose_system_local_dev_launcher",
+        lambda launch_plan, *, interruptions: FailingLauncher(),
+    )
     monkeypatch.setattr(local_dev_module, "_install_signal_handlers", lambda _state: {})
     monkeypatch.setattr(local_dev_module, "_restore_signal_handlers", lambda _old: None)
 
     assert local_dev_module.main() == 23
+
+
+def test_launcher_main_disables_reload_from_cli_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = launcher_scenario().plan
+    received_reload_enabled: list[bool] = []
+
+    class Repository:
+        def __init__(self, _path: Path) -> None:
+            pass
+
+        def read(self):
+            return MineruOcrPreference(provider="mineru", mineru_executable=None)
+
+    class SuccessfulLauncher:
+        def run(self) -> int:
+            return 0
+
+    def build_plan(
+        _preference,
+        *,
+        root: Path,
+        platform_name: str,
+        environ,
+        reload_enabled: bool,
+    ):
+        assert root == REPO_ROOT
+        assert platform_name == sys.platform
+        assert isinstance(environ, dict)
+        received_reload_enabled.append(reload_enabled)
+        return plan
+
+    monkeypatch.setattr(local_dev_module, "OcrConfigRepository", Repository)
+    monkeypatch.setattr(local_dev_module, "build_launch_plan", build_plan)
+    monkeypatch.setattr(
+        local_dev_module,
+        "compose_system_local_dev_launcher",
+        lambda launch_plan, *, interruptions: SuccessfulLauncher(),
+    )
+    monkeypatch.setattr(local_dev_module, "_install_signal_handlers", lambda _state: {})
+    monkeypatch.setattr(local_dev_module, "_restore_signal_handlers", lambda _old: None)
+
+    assert local_dev_module.main(("--no-reload",)) == 0
+    assert received_reload_enabled == [False]
 
 
 def test_documentation_describes_supported_local_startup_contract() -> None:
