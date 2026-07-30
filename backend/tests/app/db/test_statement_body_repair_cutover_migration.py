@@ -209,9 +209,12 @@ def test_statement_body_repair_cutover_invalidates_only_derived_index(
                 ),
                 {"id": uuid4().hex, "document_id": document_id},
             )
-            assert connection.scalar(
-                text(
-                    "SELECT COUNT(*) FROM document_statements "
-                    "WHERE statement_text_origin = 'tex'"
+            assert (
+                connection.scalar(
+                    text(
+                        "SELECT COUNT(*) FROM document_statements "
+                        "WHERE statement_text_origin = 'tex'"
+                    )
                 )
-            ) == 1
+                == 1
+            )

@@ -96,8 +96,7 @@ async def test_document_chat_anchor_create_list_delete_validates_scope(
     )
     assert wrong_message_thread.status_code == 422
     assert (
-        wrong_message_thread.json()["error"]["code"]
-        == "chat_message_thread_mismatch"
+        wrong_message_thread.json()["error"]["code"] == "chat_message_thread_mismatch"
     )
 
     delete = await client.delete(
@@ -196,9 +195,7 @@ async def test_document_chat_anchor_list_serializes_legacy_empty_pages_and_rects
     assert listed.status_code == 200
     anchors = {anchor["selected_text"]: anchor for anchor in listed.json()}
     assert anchors["legacy empty pages"]["pages"] == []
-    assert anchors["legacy empty rects"]["pages"] == [
-        {"page_index": 0, "rects": []}
-    ]
+    assert anchors["legacy empty rects"]["pages"] == [{"page_index": 0, "rects": []}]
 
 
 async def test_document_chat_anchor_delete_requires_matching_document(

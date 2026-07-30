@@ -41,9 +41,7 @@ def test_conflicting_span_components_include_chains_but_not_adjacency() -> None:
 
 
 def test_span_index_preserves_missing_location_insertion_ambiguity() -> None:
-    span_index = SpanIndex.build(
-        [(TextSpan(0, 10), 0), (TextSpan(30, 40), 2)]
-    )
+    span_index = SpanIndex.build([(TextSpan(0, 10), 0), (TextSpan(30, 40), 2)])
 
     assert span_index.insertion_slot(TextSpan(15, 20), row_count=3) == (
         None,

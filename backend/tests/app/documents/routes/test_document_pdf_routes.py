@@ -172,5 +172,3 @@ async def test_get_document_pdf_returns_404_when_artifact_is_missing(
     response = await client.get(f"/api/v1/documents/{document_id}/pdf")
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "document_pdf_not_found"
-
-

@@ -79,8 +79,6 @@ from .statement_linker import (
 )
 
 
-
-
 def _canonical_llm_location(
     markdown_text: str,
     statement_text: str,
