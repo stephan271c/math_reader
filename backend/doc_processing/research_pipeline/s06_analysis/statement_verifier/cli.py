@@ -10,6 +10,7 @@ from .engine import verify_paper
 from .io import find_all_statements_files, find_statements_file
 from .types import ParseabilityError, ThresholdConfig
 from .v2 import (
+    EVIDENCE_V2_BASELINE_PROFILE,
     EVIDENCE_V2_POLICY_ID,
     LEGACY_POLICY_ID,
     policy_profile_by_id,
@@ -58,8 +59,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--v2-profile",
         choices=[profile.profile_id for profile in recall_policy_profiles()],
-        default=EVIDENCE_V2_POLICY_ID,
-        help="Complete named evidence-V2 settings/admission profile.",
+        default=EVIDENCE_V2_BASELINE_PROFILE.profile_id,
+        help="Named shared-core research interpretation profile.",
     )
     parser.add_argument("--lookahead", type=int, default=120, help="Legacy-only.")
     parser.add_argument(
@@ -129,6 +130,7 @@ def main() -> int:
         "in_window_selection": args.in_window_selection != "earliest_acceptable",
         "strictness": args.strictness != "balanced",
         "accept_covered": args.accept_covered is not None,
+        "reorder_recovery": args.reorder_recovery is not None,
         "min_composite": args.min_composite is not None,
         "min_token_set": args.min_token_set is not None,
         "min_partial": args.min_partial is not None,
@@ -144,7 +146,7 @@ def main() -> int:
                 + ", ".join(invalid)
             )
             return 2
-    elif args.v2_profile != EVIDENCE_V2_POLICY_ID:
+    elif args.v2_profile != EVIDENCE_V2_BASELINE_PROFILE.profile_id:
         print("Error: --v2-profile requires --policy evidence-v2")
         return 2
 

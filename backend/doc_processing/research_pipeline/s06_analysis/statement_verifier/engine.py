@@ -87,11 +87,11 @@ def verify_paper(
     effective_v2_profile = v2_profile or EVIDENCE_V2_BASELINE_PROFILE
     if policy == EVIDENCE_V2_POLICY_ID:
         if reorder_recovery is not None:
-            effective_v2_profile = replace(
-                effective_v2_profile,
-                reorder_recovery_enabled=reorder_recovery,
+            raise ValueError(
+                "the shared-core production baseline does not support reorder "
+                "recovery; use the optional monotonic-assumption audit instead"
             )
-        do_reorder = effective_v2_profile.reorder_recovery_enabled
+        do_reorder = False
     else:
         do_reorder = (
             strictness == "lenient" if reorder_recovery is None else reorder_recovery
@@ -297,7 +297,7 @@ def _verify_paper_v2(
 
     selected_report_name = report_name or (
         EVIDENCE_V2_REPORT_NAME
-        if profile.profile_id == EVIDENCE_V2_POLICY_ID
+        if profile == EVIDENCE_V2_BASELINE_PROFILE
         else f"verification_report.{profile.profile_id}.json"
     )
     selected_report_path = Path(selected_report_name)
@@ -320,6 +320,7 @@ def _verify_paper_v2(
         list(gold_paper.statements),
         candidates,
         profile=profile,
+        include_diagnostics=include_diagnostics,
     )
     if reference_analysis:
         resolved_data, unavailable_reason = load_resolved_reference_data(
@@ -376,22 +377,7 @@ def _verify_paper_v2(
         if selected_report_name == EVIDENCE_V2_REPORT_NAME
         else report_path.with_suffix(".md")
     )
-    serialized_profile = profile.to_dict()
-    profile_config = {
-        **serialized_profile,
-        "primary_assignment": {
-            **serialized_profile["primary_assignment"],
-            "objective": [
-                "full_body_identity_count",
-                "normalized_exact_count",
-                "full_body_equivalent_count",
-                "contained_or_truncated_count",
-                "content_evidence",
-                "boundary_support",
-                "minimum_order_displacement",
-            ],
-        },
-    }
+    profile_config = profile.to_dict()
     corpus_payload = {
         "paper_id": paper_id,
         "gold": [
@@ -440,6 +426,14 @@ def _verify_paper_v2(
             "llm_output_dirs": [str(path) for path in llm_output_dirs],
             "model": model,
             "candidate_file_count": file_count,
+            "document_order": {
+                "status": "historical_source_discovery_order_unverified",
+                "trustworthy": False,
+                "reason": (
+                    "statements.json does not carry canonical production source-graph "
+                    "preparation; canonical replay is a separate evaluation lane"
+                ),
+            },
         },
         "input_manifest": {
             "corpus_sha256": corpus_sha256,

@@ -30,6 +30,7 @@ STATEMENT_ALIGNMENT_ALGORITHM_VERSION = "anchored-monotonic-dense-v1"
 
 AssignmentMethod = Literal["exact_anchor", "dense_monotonic_dp"]
 SequenceSide = Literal["source", "candidate"]
+StatementEvidenceByPair = Mapping[tuple[str, str], StatementPairEvidence]
 OrderDisposition = Literal["monotonic", "crossing_unique_exact_edges"]
 NoLinkReason = Literal[
     "no_admissible_pair",
@@ -434,7 +435,20 @@ def _longest_monotonic_exact_edges(
 def _collect_evidence(
     source: OrderedStatementRow,
     candidate: OrderedStatementRow,
+    evidence_by_pair: StatementEvidenceByPair | None = None,
 ) -> StatementPairEvidence:
+    if evidence_by_pair is not None:
+        key = (source.stable_id, candidate.stable_id)
+        try:
+            evidence = evidence_by_pair[key]
+        except KeyError as exc:
+            raise ValueError(
+                "precomputed statement evidence is missing pair "
+                f"{source.stable_id!r}, {candidate.stable_id!r}"
+            ) from exc
+        if not isinstance(evidence, StatementPairEvidence):
+            raise TypeError("precomputed statement evidence must be typed")
+        return evidence
     return collect_statement_pair_evidence(
         source.content,
         candidate.content,
@@ -465,6 +479,7 @@ def _align_dense_segment(
     source_offset: int,
     candidate_offset: int,
     policy: StatementAlignmentPolicy,
+    evidence_by_pair: StatementEvidenceByPair | None,
 ) -> tuple[
     tuple[_AdmissibleEdge, ...],
     AlignmentSegmentStatistics,
@@ -478,7 +493,7 @@ def _align_dense_segment(
     candidate_options: dict[int, set[int]] = {}
     for source_position, source in enumerate(sources):
         for candidate_position, candidate in enumerate(candidates):
-            evidence = _collect_evidence(source, candidate)
+            evidence = _collect_evidence(source, candidate, evidence_by_pair)
             if not policy.admits(evidence):
                 continue
             edge = _AdmissibleEdge(
@@ -585,6 +600,7 @@ def align_ordered_statements(
     candidate_rows: Sequence[OrderedStatementRow],
     *,
     policy: StatementAlignmentPolicy = PINNED_DENSE_ALIGNMENT_POLICY,
+    evidence_by_pair: StatementEvidenceByPair | None = None,
 ) -> StatementAlignmentResult:
     """Align ordered rows with unique exact anchors and dense local DP.
 
@@ -646,6 +662,7 @@ def align_ordered_statements(
             source_offset=previous[0] + 1,
             candidate_offset=previous[1] + 1,
             policy=policy,
+            evidence_by_pair=evidence_by_pair,
         )
         segments.append(segment_stats)
         _merge_options(source_options, segment_source_options)
@@ -665,7 +682,7 @@ def align_ordered_statements(
             continue
         source = sources[current[0]]
         candidate = candidates[current[1]]
-        evidence = _collect_evidence(source, candidate)
+        evidence = _collect_evidence(source, candidate, evidence_by_pair)
         if not evidence.exact_safe_equal:
             raise AssertionError("selected exact anchor lost exact-safe equality")
         anchor_evidence_count += 1
@@ -775,6 +792,7 @@ __all__ = [
     "SequenceSide",
     "StatementAlignmentPolicy",
     "StatementAlignmentResult",
+    "StatementEvidenceByPair",
     "StatementAlignmentStatistics",
     "UnlinkedStatementRow",
     "align_ordered_statements",

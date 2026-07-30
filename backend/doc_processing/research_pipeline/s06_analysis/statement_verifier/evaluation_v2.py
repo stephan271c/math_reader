@@ -32,7 +32,6 @@ from .types import (
 )
 from .v2 import (
     EVIDENCE_V2_BASELINE_PROFILE,
-    EVIDENCE_V2_POLICY_ID,
     EVIDENCE_V2_SCHEMA_VERSION,
     LEGACY_POLICY_ID,
     EvidenceV2PolicyProfile,
@@ -520,6 +519,7 @@ def build_side_by_side_evaluation(
             paper.gold,
             paper.candidates,
             profile=v2_profile,
+            include_diagnostics=True,
         )
         legacy_by_gold = {match.gold_index: match for match in legacy}
         v2_by_gold = {match.gold_index: match for match in v2}
@@ -1040,7 +1040,9 @@ def main() -> int:
         )
     else:
         profile = policy_profile_by_id(
-            args.v2_profile[0] if args.v2_profile else EVIDENCE_V2_POLICY_ID
+            args.v2_profile[0]
+            if args.v2_profile
+            else EVIDENCE_V2_BASELINE_PROFILE.profile_id
         )
         report = build_side_by_side_evaluation(
             papers,
