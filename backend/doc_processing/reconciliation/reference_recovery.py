@@ -15,6 +15,7 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
     normalize_type,
 )
+from doc_processing.matching.command_evidence import classify_command_evidence
 from doc_processing.matching.content import (
     ContentGateThresholds,
     ContentMatchScores,
@@ -26,6 +27,7 @@ from doc_processing.text_spans import TextSpan, spans_overlap
 from doc_processing.tex_source.contracts import TexExtractionResult
 from doc_processing.tex_source.rendered_text import RenderedTexMatchingProjection
 
+from ._recovery_support import _monotone_statement_bounds, _template_source
 from ._state import (
     _LlmRow,
     _ProofLocationEvidence,
@@ -39,8 +41,6 @@ from .contracts import (
 )
 from .intervals import SpanIndex, conflicting_span_indices
 from .location import OcrLocationIndex, structured_location_candidates
-from ._recovery_support import _monotone_statement_bounds, _template_source
-from .scoring import classify_command_evidence
 from .statement_linker import StatementLinkDecision
 
 

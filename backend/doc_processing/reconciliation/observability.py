@@ -9,8 +9,16 @@ from doc_processing.references.tex_overlay import (
     TexReferenceProjectionResult,
     TexReferenceProjectionTotals,
 )
+from doc_processing.matching.content import STATEMENT_PREPARATION_VERSION
+from doc_processing.matching.statement_alignment import (
+    STATEMENT_ALIGNMENT_ALGORITHM_VERSION,
+)
+from doc_processing.matching.statement_identity import (
+    STATEMENT_PAIR_EVIDENCE_VERSION,
+)
 
 from .contracts import RECONCILIATION_POLICY_VERSION, ReconciliationResult
+from .statement_linker import STATEMENT_LINKER_VERSION
 
 
 def _validate_counts(value: object, *, context: str) -> None:
@@ -65,6 +73,29 @@ class StatementLinkCounts:
 
 
 @dataclass(frozen=True, slots=True)
+class StatementLinkProvenance:
+    """Safe version-only provenance for the production identity matcher."""
+
+    linker_version: str = STATEMENT_LINKER_VERSION
+    preparation_version: str = STATEMENT_PREPARATION_VERSION
+    evidence_version: str = STATEMENT_PAIR_EVIDENCE_VERSION
+    algorithm_version: str = STATEMENT_ALIGNMENT_ALGORITHM_VERSION
+
+    def __post_init__(self) -> None:
+        if self.linker_version != STATEMENT_LINKER_VERSION:
+            raise ValueError("unsupported production statement linker version")
+        if self.preparation_version != STATEMENT_PREPARATION_VERSION:
+            raise ValueError("unsupported statement preparation version")
+        if self.evidence_version != STATEMENT_PAIR_EVIDENCE_VERSION:
+            raise ValueError("unsupported statement pair evidence version")
+        if self.algorithm_version != STATEMENT_ALIGNMENT_ALGORITHM_VERSION:
+            raise ValueError("unsupported statement alignment algorithm version")
+
+    def to_payload(self) -> dict[str, str]:
+        return {item.name: getattr(self, item.name) for item in fields(self)}
+
+
+@dataclass(frozen=True, slots=True)
 class StatementBodyRepairCounts:
     total: int = 0
     kept: int = 0
@@ -109,6 +140,9 @@ class ReconciliationObservabilitySummary:
         default_factory=StatementBodyRepairCounts
     )
     reference_projection_totals: TexReferenceProjectionTotals | None = None
+    statement_link_provenance: StatementLinkProvenance = field(
+        default_factory=StatementLinkProvenance
+    )
 
     def __post_init__(self) -> None:
         if self.policy_version != RECONCILIATION_POLICY_VERSION:
@@ -119,6 +153,8 @@ class ReconciliationObservabilitySummary:
             raise ValueError("proof counts must use the typed count contract")
         if not isinstance(self.body_repair_counts, StatementBodyRepairCounts):
             raise ValueError("body repair counts must use the typed count contract")
+        if not isinstance(self.statement_link_provenance, StatementLinkProvenance):
+            raise ValueError("statement linking must use typed version provenance")
         totals = self.reference_projection_totals
         if totals is not None and not isinstance(totals, TexReferenceProjectionTotals):
             raise ValueError("reference projection totals use an invalid contract")
@@ -188,6 +224,7 @@ class ReconciliationObservabilitySummary:
     def to_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
             "policy_version": self.policy_version,
+            "statement_link_provenance": self.statement_link_provenance.to_payload(),
             "link_counts": self.link_counts.to_payload(),
             "proof_counts": self.proof_counts.to_payload(),
             "body_repair_counts": self.body_repair_counts.to_payload(),
@@ -204,6 +241,16 @@ class ReconciliationObservabilitySummary:
         proofs = self.proof_counts
         return {
             "reconciliation_version": self.policy_version,
+            "statement_linker_version": self.statement_link_provenance.linker_version,
+            "statement_preparation_version": (
+                self.statement_link_provenance.preparation_version
+            ),
+            "statement_pair_evidence_version": (
+                self.statement_link_provenance.evidence_version
+            ),
+            "statement_alignment_algorithm_version": (
+                self.statement_link_provenance.algorithm_version
+            ),
             "statement_link_count": links.total,
             "linked_statement_count": links.linked,
             "unlinked_statement_count": links.unlinked,
@@ -245,4 +292,5 @@ __all__ = [
     "ReconciliationObservabilitySummary",
     "StatementBodyRepairCounts",
     "StatementLinkCounts",
+    "StatementLinkProvenance",
 ]

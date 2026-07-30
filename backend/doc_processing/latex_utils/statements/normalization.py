@@ -17,6 +17,7 @@ from ..syntax.text import (
     normalize_latex_text,
     strip_latex_comments,
 )
+from ..syntax.rendered import RENDERED_CHARACTER_TRANSLATION
 from .types import STATEMENT_ENVIRONMENTS
 
 # These repository-observed shorthands carry identity in source statements.
@@ -191,8 +192,11 @@ def strip_comments_and_labels(text: str) -> str:
 def analyze_statement_text(text: Any) -> StatementBodyKey:
     """Normalize a statement while retaining evidence erased from its text key."""
     lossy_commands, unknown_commands = _command_evidence(text)
+    rendered_equivalent_text = unicodedata.normalize("NFKC", str(text or "")).translate(
+        RENDERED_CHARACTER_TRANSLATION
+    )
     normalized = normalize_latex_text(
-        text,
+        rendered_equivalent_text,
         preprocess=strip_comments_and_labels,
         command_token_map=STATEMENT_LATEX_COMMAND_TOKEN_MAP,
     )

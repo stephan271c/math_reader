@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from doc_processing.matching.content import PreparedStatementContent
-from doc_processing.reconciliation.scoring import (
+from doc_processing.matching.command_evidence import (
     classify_command_evidence,
     has_conflicting_command_evidence,
 )

@@ -1,0 +1,22 @@
+{
+  "schema_version": "statement-alignment-order-fixtures-v1",
+  "cases": [
+    {
+      "case_id": "frozen-source-discovery-order",
+      "source_order": ["alpha", "beta", "gamma"],
+      "candidate_order": ["beta", "alpha", "gamma"],
+      "expected_order_disposition": "crossing_unique_exact_edges"
+    },
+    {
+      "case_id": "regenerated-document-order",
+      "source_order": ["beta", "alpha", "gamma"],
+      "candidate_order": ["beta", "alpha", "gamma"],
+      "expected_order_disposition": "monotonic"
+    }
+  ],
+  "bodies": {
+    "alpha": "A frozen alpha theorem has complete unique stable content.",
+    "beta": "A frozen beta lemma has different complete unique content.",
+    "gamma": "A frozen gamma corollary has another complete stable body."
+  }
+}

@@ -760,10 +760,20 @@ def test_writer_is_byte_stable_immutable_and_refuses_corpus_roots(
         "python -m doc_processing.research_pipeline.s06_analysis."
         "production_statement_repair_replay --run-id fixture-run-v1"
     )
+    assert manifest["statement_linking_provenance"] == {
+        "linker_version": replay.production_linker.STATEMENT_LINKER_VERSION,
+        "preparation_version": replay.matching_content.STATEMENT_PREPARATION_VERSION,
+        "evidence_version": replay.matching_identity.STATEMENT_PAIR_EVIDENCE_VERSION,
+        "algorithm_version": (
+            replay.matching_alignment.STATEMENT_ALIGNMENT_ALGORITHM_VERSION
+        ),
+    }
     assert set(manifest["code_digests"]) == {
         "runner",
         "reconciler",
         "statement_linker",
+        "statement_alignment",
+        "statement_identity",
         "statement_body_repair",
     }
 

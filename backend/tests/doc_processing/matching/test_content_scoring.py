@@ -31,10 +31,12 @@ def test_prepared_content_analyzes_once_and_composes_body_key(
 
     assert calls == [r"Theorem 2. Let \frac{x}{y} recur recur."]
     assert prepared.tokens == tuple(prepared.body.text.split())
+    assert dict(prepared.token_counts) == {"let": 1, "x": 1, "y": 1, "recur": 2}
     assert prepared.text == prepared.body.text
     assert prepared.exact_key == prepared.body.exact_key
     assert prepared.lossy_commands == ("fraction",)
     assert prepared.unknown_commands == ()
+    assert isinstance(hash(prepared), int)
 
 
 def test_prepared_content_keeps_unknown_commands_nested_in_body() -> None:
@@ -42,6 +44,25 @@ def test_prepared_content_keeps_unknown_commands_nested_in_body() -> None:
 
     assert prepared.unknown_commands == ("mysterycmd",)
     assert prepared.exact_key is None
+
+
+@pytest.mark.parametrize(
+    ("tex", "unicode"),
+    [
+        (r"x \ge 0", "x ≥ 0"),
+        (r"x \in A", "x ∈ A"),
+        (r"x \to y", "x → y"),
+        (r"x \leftarrow y", "x ← y"),
+        (r"x \leftrightarrow y", "x ↔ y"),
+    ],
+)
+def test_tex_and_unicode_operators_prepare_identically(
+    tex: str,
+    unicode: str,
+) -> None:
+    assert PreparedStatementContent.from_text(
+        tex
+    ) == PreparedStatementContent.from_text(unicode)
 
 
 def test_repeated_tokens_contribute_only_up_to_multiset_counts() -> None:

@@ -21,7 +21,7 @@ from doc_processing.matching.content import (
     score_content,
 )
 from doc_processing.latex_utils.references.normalization import normalize_type
-from doc_processing.reconciliation.scoring import classify_command_evidence
+from doc_processing.matching.command_evidence import classify_command_evidence
 from doc_processing.reconciliation.statement_body_repair import (
     STATEMENT_BODY_REPAIR_CONTENT_GATE,
     StatementBodyRepairDecision,

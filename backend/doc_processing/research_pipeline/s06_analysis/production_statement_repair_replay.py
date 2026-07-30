@@ -18,6 +18,9 @@ import sys
 from typing import Literal, cast
 
 from doc_processing.extraction.parts import FlattenedStatement
+from doc_processing.matching import content as matching_content
+from doc_processing.matching import statement_alignment as matching_alignment
+from doc_processing.matching import statement_identity as matching_identity
 from doc_processing.reconciliation import reconciler as production_reconciler
 from doc_processing.reconciliation import statement_body_repair as production_repair
 from doc_processing.reconciliation import statement_linker as production_linker
@@ -1470,6 +1473,14 @@ def run_replay(
         "runner_version": RUNNER_VERSION,
         "linker_version": production_linker.STATEMENT_LINKER_VERSION,
         "repair_version": production_repair.STATEMENT_BODY_REPAIR_VERSION,
+        "statement_linking_provenance": {
+            "linker_version": production_linker.STATEMENT_LINKER_VERSION,
+            "preparation_version": matching_content.STATEMENT_PREPARATION_VERSION,
+            "evidence_version": matching_identity.STATEMENT_PAIR_EVIDENCE_VERSION,
+            "algorithm_version": (
+                matching_alignment.STATEMENT_ALIGNMENT_ALGORITHM_VERSION
+            ),
+        },
         "inputs": [
             {
                 "name": papers_path.name,
@@ -1486,6 +1497,8 @@ def run_replay(
             "runner": _sha256_file(Path(__file__)),
             "reconciler": _module_digest(production_reconciler.__file__),
             "statement_linker": _module_digest(production_linker.__file__),
+            "statement_alignment": _module_digest(matching_alignment.__file__),
+            "statement_identity": _module_digest(matching_identity.__file__),
             "statement_body_repair": _module_digest(production_repair.__file__),
         },
         "splits": {

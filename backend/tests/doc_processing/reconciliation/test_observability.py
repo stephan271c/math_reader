@@ -1,6 +1,15 @@
 from __future__ import annotations
 
-from doc_processing.matching.content import PreparedStatementContent
+from doc_processing.matching.content import (
+    STATEMENT_PREPARATION_VERSION,
+    PreparedStatementContent,
+)
+from doc_processing.matching.statement_alignment import (
+    STATEMENT_ALIGNMENT_ALGORITHM_VERSION,
+)
+from doc_processing.matching.statement_identity import (
+    STATEMENT_PAIR_EVIDENCE_VERSION,
+)
 from doc_processing.reconciliation.contracts import ReconciliationResult
 from doc_processing.reconciliation.observability import (
     ReconciliationObservabilitySummary,
@@ -9,6 +18,7 @@ from doc_processing.reconciliation.statement_body_repair import (
     StatementBodyRepairDecision,
 )
 from doc_processing.reconciliation.statement_linker import (
+    STATEMENT_LINKER_VERSION,
     StatementLinkLlmRow,
     StatementLinkTexRow,
     link_statements,
@@ -67,6 +77,12 @@ def test_observability_counts_only_production_link_and_body_decisions() -> None:
 
     assert summary.to_payload() == {
         "policy_version": result.policy_version,
+        "statement_link_provenance": {
+            "linker_version": STATEMENT_LINKER_VERSION,
+            "preparation_version": STATEMENT_PREPARATION_VERSION,
+            "evidence_version": STATEMENT_PAIR_EVIDENCE_VERSION,
+            "algorithm_version": STATEMENT_ALIGNMENT_ALGORITHM_VERSION,
+        },
         "link_counts": {
             "total": 2,
             "linked": 1,
@@ -92,5 +108,10 @@ def test_observability_counts_only_production_link_and_body_decisions() -> None:
         },
     }
     event = summary.reconciliation_event_payload()
+    assert event["statement_linker_version"] == STATEMENT_LINKER_VERSION
+    assert (
+        event["statement_alignment_algorithm_version"]
+        == STATEMENT_ALIGNMENT_ALGORITHM_VERSION
+    )
     assert event["linked_statement_count"] == 1
     assert event["statement_body_ocr_replacement_count"] == 0

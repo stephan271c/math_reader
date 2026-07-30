@@ -5,6 +5,13 @@ import json
 import pytest
 
 from doc_processing.matching.content import PreparedStatementContent
+from doc_processing.matching.statement_alignment import (
+    PINNED_DENSE_ALIGNMENT_POLICY,
+    OrderedStatementRow,
+    StatementAlignmentPolicy,
+    StatementAlignmentResult,
+)
+from doc_processing.reconciliation import statement_linker as linker_module
 from doc_processing.reconciliation.statement_linker import (
     STATEMENT_LINKER_VERSION,
     StatementLinkDecision,
@@ -43,6 +50,65 @@ def test_exact_unique_statement_links_without_a_second_match_class() -> None:
     assert decision.scores.ordered_similarity == 1.0
     assert decision.tie_break_id == "tex-a|part-1#0"
     assert decision.linker_version == STATEMENT_LINKER_VERSION
+
+
+def test_production_adapter_invokes_the_pinned_shared_core_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    content = PreparedStatementContent.from_text(
+        "Every compact alpha space admits one finite beta cover."
+    )
+    command_content = PreparedStatementContent.from_text(
+        r"Every compact $\alpha$ space admits one finite $\beta$ cover."
+    )
+    raw_command_content = PreparedStatementContent.from_text(
+        r"Every \textbf{compact} $\alpha$ space admits one finite $\beta$ cover."
+    )
+    calls: list[
+        tuple[
+            tuple[OrderedStatementRow, ...],
+            tuple[OrderedStatementRow, ...],
+            StatementAlignmentPolicy,
+        ]
+    ] = []
+    real_align = linker_module.align_ordered_statements
+
+    def observed_align(
+        source_rows: tuple[OrderedStatementRow, ...],
+        candidate_rows: tuple[OrderedStatementRow, ...],
+        *,
+        policy: StatementAlignmentPolicy,
+    ) -> StatementAlignmentResult:
+        calls.append((source_rows, candidate_rows, policy))
+        return real_align(source_rows, candidate_rows, policy=policy)
+
+    monkeypatch.setattr(linker_module, "align_ordered_statements", observed_align)
+
+    [decision] = link_statements(
+        [
+            StatementLinkTexRow(
+                "tex-a",
+                content,
+                command_content=command_content,
+                raw_command_content=raw_command_content,
+                sequence_index=5,
+            )
+        ],
+        [StatementLinkLlmRow("part-1#0", content, sequence_index=7)],
+    )
+
+    assert decision.outcome == "linked"
+    assert len(calls) == 1
+    sources, candidates, policy = calls[0]
+    assert policy is PINNED_DENSE_ALIGNMENT_POLICY
+    assert sources[0] == OrderedStatementRow(
+        "tex-a",
+        5,
+        content,
+        command_content=command_content,
+        raw_command_content=raw_command_content,
+    )
+    assert candidates[0] == OrderedStatementRow("part-1#0", 7, content)
 
 
 @pytest.mark.parametrize(

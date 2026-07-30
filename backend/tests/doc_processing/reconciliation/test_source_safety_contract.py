@@ -29,6 +29,14 @@ def test_production_reconciliation_has_no_research_or_retired_policy_imports() -
         assert retired not in source
 
 
+def test_neutral_matching_has_no_production_or_research_imports() -> None:
+    root = Path(__file__).parents[3] / "doc_processing" / "matching"
+    source = "\n".join(path.read_text(encoding="utf-8") for path in root.glob("*.py"))
+
+    assert "doc_processing.reconciliation" not in source
+    assert "doc_processing.research_pipeline" not in source
+
+
 @pytest.mark.parametrize("tex_status", ["invalid", "unavailable"])
 def test_unusable_tex_preserves_the_complete_admitted_llm_payload(
     tex_status: Literal["invalid", "unavailable"],

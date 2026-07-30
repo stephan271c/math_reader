@@ -9,7 +9,7 @@ from difflib import SequenceMatcher
 from typing import Literal
 
 from doc_processing.matching.content import PreparedStatementContent
-from doc_processing.reconciliation.scoring import classify_command_evidence
+from doc_processing.matching.command_evidence import classify_command_evidence
 from doc_processing.text_spans import TextSpan
 
 from .statement_repair_evaluation import (

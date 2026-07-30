@@ -12,6 +12,7 @@ from typing import Literal
 
 from doc_processing.extraction.contracts import FlattenedStatementPayload
 from doc_processing.extraction.parts import FlattenedStatement
+from doc_processing.matching.command_evidence import classify_command_evidence
 from doc_processing.matching.content import (
     ContentGateThresholds,
     PreparedStatementContent,
@@ -19,7 +20,6 @@ from doc_processing.matching.content import (
 )
 from doc_processing.text_spans import TextSpan, spans_overlap
 
-from .scoring import classify_command_evidence
 from .statement_linker import STATEMENT_LINKER_VERSION, StatementLinkDecision
 
 

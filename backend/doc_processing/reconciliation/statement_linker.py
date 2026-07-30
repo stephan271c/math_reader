@@ -6,24 +6,26 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, cast
 
-from doc_processing.matching.content import (
-    ContentGateThresholds,
-    ContentMatchScores,
-    PreparedStatementContent,
-    score_content,
-)
-
-from .scoring import (
+from doc_processing.matching.command_evidence import (
     CommandEvidence,
     CommandEvidenceCategory,
     CommandEvidenceSignature,
-    classify_command_evidence,
+)
+from doc_processing.matching.content import (
+    ContentMatchScores,
+    PreparedStatementContent,
+)
+from doc_processing.matching.statement_alignment import (
+    PINNED_DENSE_ALIGNMENT_POLICY,
+    OrderedStatementRow,
+    UnlinkedStatementRow,
+    align_ordered_statements,
 )
 
 
-STATEMENT_LINKER_VERSION = "statement-linker-v1"
-STATEMENT_LINK_GATE = ContentGateThresholds(3, 0.80, 0.70, 0.70)
-STATEMENT_PARTIAL_LINK_GATE = ContentGateThresholds(6, 0.35, 0.82, 0.55)
+STATEMENT_LINKER_VERSION = "statement-linker-v2"
+STATEMENT_LINK_GATE = PINNED_DENSE_ALIGNMENT_POLICY.admission_gates[0]
+STATEMENT_PARTIAL_LINK_GATE = PINNED_DENSE_ALIGNMENT_POLICY.admission_gates[1]
 MAX_LINK_COMMAND_OBSERVATIONS = 16
 
 StatementLinkOutcome = Literal["linked", "unlinked"]
@@ -341,206 +343,108 @@ def _command_evidence_from_payload(value: object) -> CommandEvidence | None:
     return evidence
 
 
-@dataclass(frozen=True, slots=True)
-class _AdmissiblePair:
-    tex_id: str
-    llm_stable_id: str
-    exact_safe: bool
-    scores: ContentMatchScores
-    command_evidence: CommandEvidence
-
-    @property
-    def tie_break_id(self) -> str:
-        return f"{self.tex_id}|{self.llm_stable_id}"
-
-
-def _pair_preference(pair: _AdmissiblePair) -> tuple[object, ...]:
-    return (
-        -int(pair.exact_safe),
-        -pair.scores.multiset_recall,
-        -pair.scores.multiset_precision,
-        -pair.scores.ordered_similarity,
-        -pair.scores.overlap_count,
-        pair.llm_stable_id,
-        pair.tex_id,
+def _ordered_tex_rows(
+    rows: Sequence[StatementLinkTexRow],
+) -> tuple[StatementLinkTexRow, ...]:
+    ordered = tuple(
+        sorted(
+            rows,
+            key=lambda row: (
+                row.sequence_index if row.sequence_index is not None else 0,
+                row.tex_id,
+            ),
+        )
     )
+    if len({row.tex_id for row in ordered}) != len(ordered):
+        raise ValueError("statement linker requires unique TeX identities")
+    _validate_sequence_indices("TeX", ordered)
+    return ordered
 
 
-def _admissible_pair(
-    tex: StatementLinkTexRow,
-    llm: StatementLinkLlmRow,
-) -> _AdmissiblePair | None:
-    scores = score_content(tex.content, llm.content)
-    exact_safe = bool(
-        tex.content.exact_key is not None
-        and tex.content.exact_key == llm.content.exact_key
+def _ordered_llm_rows(
+    rows: Sequence[StatementLinkLlmRow],
+) -> tuple[StatementLinkLlmRow, ...]:
+    ordered = tuple(
+        sorted(
+            rows,
+            key=lambda row: (
+                row.sequence_index if row.sequence_index is not None else 0,
+                row.llm_stable_id,
+            ),
+        )
     )
-    if (
-        not exact_safe
-        and not STATEMENT_LINK_GATE.accepts(scores)
-        and not STATEMENT_PARTIAL_LINK_GATE.accepts(scores)
-    ):
-        return None
-    command_evidence = classify_command_evidence(
-        tex.command_content or tex.content,
-        llm.content,
-        raw_source=tex.raw_command_content,
-    )
-    return _AdmissiblePair(
-        tex_id=tex.tex_id,
-        llm_stable_id=llm.llm_stable_id,
-        exact_safe=exact_safe,
-        scores=scores,
-        command_evidence=_bounded_command_evidence(command_evidence),
-    )
+    if len({row.llm_stable_id for row in ordered}) != len(ordered):
+        raise ValueError("statement linker requires unique LLM identities")
+    _validate_sequence_indices("LLM", ordered)
+    return ordered
+
+
+def _validate_sequence_indices(
+    name: str,
+    rows: Sequence[StatementLinkTexRow] | Sequence[StatementLinkLlmRow],
+) -> None:
+    indices = [row.sequence_index for row in rows]
+    present = [index for index in indices if index is not None]
+    if present and len(present) != len(indices):
+        raise ValueError(f"statement linker requires complete {name} sequence indices")
+    if len(present) != len(set(present)):
+        raise ValueError(f"statement linker requires unique {name} sequence indices")
+
+
+def _production_no_link_reason(row: UnlinkedStatementRow) -> StatementNoLinkReason:
+    if row.reason in {"no_admissible_pair", "crossing_exact_edge_excluded"}:
+        return "no_admissible_pair"
+    return "admissible_pair_assigned_elsewhere"
 
 
 def link_statements(
     tex_rows: Sequence[StatementLinkTexRow],
     llm_rows: Sequence[StatementLinkLlmRow],
 ) -> tuple[StatementLinkDecision, ...]:
-    """Link two monotone statement sequences with exact anchors and local DP."""
+    """Link production rows through the pinned shared alignment core once."""
 
-    ordered_tex = sorted(
-        tex_rows,
-        key=lambda row: (
-            row.sequence_index if row.sequence_index is not None else 0,
-            row.tex_id,
+    ordered_tex = _ordered_tex_rows(tex_rows)
+    ordered_llm = _ordered_llm_rows(llm_rows)
+    tex_positions = {
+        row.tex_id: (row.sequence_index if row.sequence_index is not None else position)
+        for position, row in enumerate(ordered_tex)
+    }
+    llm_positions = {
+        row.llm_stable_id: (
+            row.sequence_index if row.sequence_index is not None else position
+        )
+        for position, row in enumerate(ordered_llm)
+    }
+    alignment = align_ordered_statements(
+        tuple(
+            OrderedStatementRow(
+                stable_id=row.tex_id,
+                sequence_index=tex_positions[row.tex_id],
+                content=row.content,
+                command_content=row.command_content,
+                raw_command_content=row.raw_command_content,
+            )
+            for row in ordered_tex
         ),
-    )
-    ordered_llm = sorted(
-        llm_rows,
-        key=lambda row: (
-            row.sequence_index if row.sequence_index is not None else 0,
-            row.llm_stable_id,
+        tuple(
+            OrderedStatementRow(
+                stable_id=row.llm_stable_id,
+                sequence_index=llm_positions[row.llm_stable_id],
+                content=row.content,
+            )
+            for row in ordered_llm
         ),
+        policy=PINNED_DENSE_ALIGNMENT_POLICY,
     )
-    if len({row.tex_id for row in ordered_tex}) != len(ordered_tex):
-        raise ValueError("statement linker requires unique TeX identities")
-    if len({row.llm_stable_id for row in ordered_llm}) != len(ordered_llm):
-        raise ValueError("statement linker requires unique LLM identities")
-    for name, rows in (("TeX", ordered_tex), ("LLM", ordered_llm)):
-        indices = [row.sequence_index for row in rows]
-        present = [index for index in indices if index is not None]
-        if present and len(present) != len(indices):
-            raise ValueError(
-                f"statement linker requires complete {name} sequence indices"
-            )
-        if len(present) != len(set(present)):
-            raise ValueError(
-                f"statement linker requires unique {name} sequence indices"
-            )
-
-    tex_exact: dict[object, list[int]] = {}
-    llm_exact: dict[object, list[int]] = {}
-    for index, row in enumerate(ordered_tex):
-        if row.content.exact_key is not None:
-            tex_exact.setdefault(row.content.exact_key, []).append(index)
-    for index, row in enumerate(ordered_llm):
-        if row.content.exact_key is not None:
-            llm_exact.setdefault(row.content.exact_key, []).append(index)
-    exact_edges = sorted(
-        (tex_indices[0], llm_exact[key][0])
-        for key, tex_indices in tex_exact.items()
-        if len(tex_indices) == 1 and len(llm_exact.get(key, ())) == 1
-    )
-
-    # Unique exact matches are strong anchors. Keep their longest monotone
-    # subsequence so bad or duplicated source order cannot create crossings.
-    anchor_paths: list[tuple[int, ...]] = []
-    for edge_index, (_, llm_index) in enumerate(exact_edges):
-        best: tuple[int, ...] = ()
-        for previous_index, path in enumerate(anchor_paths):
-            if exact_edges[previous_index][1] < llm_index and len(path) > len(best):
-                best = path
-        anchor_paths.append((*best, edge_index))
-    anchor_path: tuple[int, ...] = ()
-    for path in anchor_paths:
-        if len(path) > len(anchor_path) or (
-            len(path) == len(anchor_path)
-            and tuple(exact_edges[index] for index in path)
-            < tuple(exact_edges[index] for index in anchor_path)
-        ):
-            anchor_path = path
-    anchors = [exact_edges[index] for index in anchor_path]
-
-    pair_by_tex: dict[str, _AdmissiblePair] = {}
-    has_option: set[str] = set()
-
-    @dataclass(frozen=True, slots=True)
-    class _Alignment:
-        pairs: tuple[_AdmissiblePair, ...] = ()
-
-        @property
-        def quality(self) -> tuple[float, ...]:
-            return (
-                float(len(self.pairs)),
-                float(sum(pair.exact_safe for pair in self.pairs)),
-                sum(pair.scores.multiset_recall for pair in self.pairs),
-                sum(pair.scores.multiset_precision for pair in self.pairs),
-                sum(pair.scores.ordered_similarity for pair in self.pairs),
-                float(sum(pair.scores.overlap_count for pair in self.pairs)),
-            )
-
-    def better(left: _Alignment, right: _Alignment) -> _Alignment:
-        if left.quality != right.quality:
-            return left if left.quality > right.quality else right
-        left_ids = tuple(pair.tie_break_id for pair in left.pairs)
-        right_ids = tuple(pair.tie_break_id for pair in right.pairs)
-        return left if left_ids <= right_ids else right
-
-    def align_segment(
-        tex_start: int, tex_end: int, llm_start: int, llm_end: int
-    ) -> tuple[_AdmissiblePair, ...]:
-        tex_segment = ordered_tex[tex_start:tex_end]
-        llm_segment = ordered_llm[llm_start:llm_end]
-        edges: dict[tuple[int, int], _AdmissiblePair] = {}
-        for tex_offset, tex in enumerate(tex_segment):
-            for llm_offset, llm in enumerate(llm_segment):
-                pair = _admissible_pair(tex, llm)
-                if pair is not None:
-                    edges[(tex_offset, llm_offset)] = pair
-                    has_option.add(tex.tex_id)
-        rows = len(tex_segment)
-        columns = len(llm_segment)
-        dp = [[_Alignment() for _ in range(columns + 1)] for _ in range(rows + 1)]
-        for tex_offset in range(1, rows + 1):
-            for llm_offset in range(1, columns + 1):
-                selected = better(
-                    dp[tex_offset - 1][llm_offset],
-                    dp[tex_offset][llm_offset - 1],
-                )
-                pair = edges.get((tex_offset - 1, llm_offset - 1))
-                if pair is not None:
-                    selected = better(
-                        selected,
-                        _Alignment((*dp[tex_offset - 1][llm_offset - 1].pairs, pair)),
-                    )
-                dp[tex_offset][llm_offset] = selected
-        return dp[rows][columns].pairs
-
-    boundaries = [(-1, -1), *anchors, (len(ordered_tex), len(ordered_llm))]
-    for previous, current in zip(boundaries, boundaries[1:]):
-        for pair in align_segment(
-            previous[0] + 1,
-            current[0],
-            previous[1] + 1,
-            current[1],
-        ):
-            pair_by_tex[pair.tex_id] = pair
-        if current[0] < len(ordered_tex):
-            tex = ordered_tex[current[0]]
-            llm = ordered_llm[current[1]]
-            pair = _admissible_pair(tex, llm)
-            if pair is None:
-                raise AssertionError("exact anchor was not admissible")
-            pair_by_tex[pair.tex_id] = pair
-            has_option.add(pair.tex_id)
-
+    edge_by_tex = {edge.source_id: edge for edge in alignment.selected_edges}
+    unlinked_by_tex = {
+        row.stable_id: row for row in alignment.unlinked_rows if row.side == "source"
+    }
     decisions: list[StatementLinkDecision] = []
     for tex in sorted(ordered_tex, key=lambda row: row.tex_id):
-        pair = pair_by_tex.get(tex.tex_id)
-        if pair is None:
+        edge = edge_by_tex.get(tex.tex_id)
+        if edge is None:
+            unlinked = unlinked_by_tex[tex.tex_id]
             decisions.append(
                 StatementLinkDecision(
                     tex_id=tex.tex_id,
@@ -550,23 +454,21 @@ def link_statements(
                     scores=None,
                     tie_break_id=None,
                     command_evidence=None,
-                    reason=(
-                        "admissible_pair_assigned_elsewhere"
-                        if tex.tex_id in has_option
-                        else "no_admissible_pair"
-                    ),
+                    reason=_production_no_link_reason(unlinked),
                 )
             )
             continue
         decisions.append(
             StatementLinkDecision(
-                tex_id=pair.tex_id,
+                tex_id=edge.source_id,
                 outcome="linked",
-                llm_stable_id=pair.llm_stable_id,
-                exact_safe=pair.exact_safe,
-                scores=pair.scores,
-                tie_break_id=pair.tie_break_id,
-                command_evidence=pair.command_evidence,
+                llm_stable_id=edge.candidate_id,
+                exact_safe=edge.evidence.exact_safe_equal,
+                scores=edge.evidence.scores,
+                tie_break_id=edge.stable_edge_id,
+                command_evidence=_bounded_command_evidence(
+                    edge.evidence.command_evidence
+                ),
                 reason=None,
             )
         )

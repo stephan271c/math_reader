@@ -14,6 +14,8 @@ from doc_processing.latex_utils.statements.types import (
     STATEMENT_ENVIRONMENTS,
     TYPE_ALIASES,
 )
+from doc_processing.matching.content import PreparedStatementContent
+from doc_processing.matching.statement_identity import collect_statement_pair_evidence
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.engine import (
     verify_paper,
 )
@@ -111,6 +113,23 @@ def test_v2_multiset_counts_are_reconciled_and_consequences_are_derived() -> Non
     assert token_evidence.candidate_precision == 1.0
     with pytest.raises(ValueError, match="overlap"):
         V2TokenEvidence(1, 1, 2)
+
+
+def test_v2_repeated_token_overlap_matches_shared_pair_evidence() -> None:
+    source = _gold(1, "alpha alpha alpha beta")
+    candidate = _candidate(0, "alpha alpha gamma")
+
+    research = compare_statement_pair_v2(source, candidate)
+    shared = collect_statement_pair_evidence(
+        PreparedStatementContent.from_text(source.content_raw),
+        PreparedStatementContent.from_text(candidate.statement_raw),
+    )
+
+    assert (
+        research.token_evidence.multiset_overlap_count == shared.multiset_overlap_count
+    )
+    assert research.token_evidence.source_recall == shared.source_recall
+    assert research.token_evidence.candidate_precision == shared.candidate_precision
 
 
 def test_v2_command_safety_distinguishes_neutral_and_identity_bearing_loss() -> None:
