@@ -7,7 +7,6 @@ from uuid import uuid4
 from alembic import command
 import pytest
 from sqlalchemy import inspect, text
-from sqlalchemy.exc import IntegrityError
 
 from tests.app.db.migration_test_support import migration_database
 
@@ -196,18 +195,23 @@ def test_statement_body_repair_cutover_invalidates_only_derived_index(
                 == 1
             )
 
-        with pytest.raises(IntegrityError):
-            with engine.begin() as connection:
-                connection.execute(
-                    text(
-                        """
-                        INSERT INTO document_statements (
-                            id, document_id, statement_index, statement_type,
-                            system_number, statement_text, statement_text_origin
-                        ) VALUES (
-                            :id, :document_id, 0, 'Lemma', '1', 'Retired.', 'tex'
-                        )
-                        """
-                    ),
-                    {"id": uuid4().hex, "document_id": document_id},
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO document_statements (
+                        id, document_id, statement_index, statement_type,
+                        system_number, statement_text, statement_text_origin
+                    ) VALUES (
+                        :id, :document_id, 0, 'Lemma', '1', 'Recovered.', 'tex'
+                    )
+                    """
+                ),
+                {"id": uuid4().hex, "document_id": document_id},
+            )
+            assert connection.scalar(
+                text(
+                    "SELECT COUNT(*) FROM document_statements "
+                    "WHERE statement_text_origin = 'tex'"
                 )
+            ) == 1

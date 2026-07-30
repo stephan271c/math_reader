@@ -42,7 +42,7 @@ from .v2 import (
     recall_policy_profiles,
 )
 
-EVIDENCE_V2_EVALUATION_SCHEMA_VERSION = "statement-verifier-evaluation-v2"
+EVIDENCE_V2_EVALUATION_SCHEMA_VERSION = "statement-verifier-evaluation-v1"
 _SCORABLE_LABELS = {
     "correct_match",
     "bad_candidate",

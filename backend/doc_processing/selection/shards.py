@@ -32,8 +32,8 @@ from doc_processing.selection.source_hashes import (
 )
 from doc_processing.text_spans import SpanOverlapIndex
 
-ALIGNMENT_VERSION = 12
-ALIGNMENT_SHARD_VERSION = 6
+ALIGNMENT_VERSION = 9
+ALIGNMENT_SHARD_VERSION = 4
 
 _ALIGNMENT_FRAGMENT_PROVENANCE_STAGES = frozenset(
     {

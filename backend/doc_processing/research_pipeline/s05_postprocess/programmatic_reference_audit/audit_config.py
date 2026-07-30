@@ -13,7 +13,7 @@ LEGACY_REFERENCE_AUDIT_POLICY_ID: Final[ReferenceAuditPolicyId] = "legacy-compos
 RELATION_REFERENCE_AUDIT_POLICY_ID: Final[ReferenceAuditPolicyId] = (
     "named-locator-relations-v2"
 )
-RELATION_REFERENCE_AUDIT_SCHEMA_VERSION: Final[str] = "2.1"
+RELATION_REFERENCE_AUDIT_SCHEMA_VERSION: Final[str] = "2.0"
 RELATION_REFERENCE_NORMALIZATION_PROFILE_ID: Final[str] = (
     "reference-locator-segments-v2"
 )

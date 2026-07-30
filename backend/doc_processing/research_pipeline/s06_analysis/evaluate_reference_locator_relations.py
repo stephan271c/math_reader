@@ -40,7 +40,7 @@ from .sweep_reference_fuzzy_params import (
 )
 
 
-EVALUATION_SCHEMA_VERSION = "reference-locator-policy-evaluation-v2.1"
+EVALUATION_SCHEMA_VERSION = "reference-locator-policy-evaluation-v2.0"
 DEFAULT_LABEL_ROOT = (
     REPORTS_ROOT / "reference_audit/fuzzy_weight_sweep/20260518T223113Z"
 )

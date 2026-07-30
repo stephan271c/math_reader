@@ -8,8 +8,8 @@ ALIGNMENT_POLICY_ID = "rectangle-local-markdown-v1"
 ALIGNMENT_POLICY_IMPLEMENTATION_VERSION = (
     "rectangle-local-markdown-v1-implementation-v1"
 )
-ALIGNMENT_NORMALIZATION_PROFILE_ID = "geometry-normalization-v3"
-ALIGNMENT_POLICY_PROVENANCE_VERSION = 3
+ALIGNMENT_NORMALIZATION_PROFILE_ID = "geometry-normalization-v1"
+ALIGNMENT_POLICY_PROVENANCE_VERSION = 1
 
 
 __all__ = [
