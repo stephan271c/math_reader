@@ -24,8 +24,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload, undefer
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.chat.agent.checkpoint_history import (
+from app.chat.checkpoints import (
     CanonicalCheckpointError,
+    CanonicalCheckpointRef,
     canonical_assistant_metadata,
 )
 from app.chat.models import (
@@ -51,7 +52,6 @@ from app.chat.context.message_metadata_types import (
     human_metadata_to_storage,
 )
 from app.chat.context.assistant_metadata import (
-    AssistantCheckpointRef,
     AssistantMessageMetadata,
     assistant_metadata_to_storage,
 )
@@ -1245,7 +1245,7 @@ def _forked_message_metadata(
         )
     rebound = assistant_metadata.model_copy(
         update={
-            "canonical_checkpoint": AssistantCheckpointRef.model_construct(
+            "canonical_checkpoint": CanonicalCheckpointRef(
                 checkpoint_id=source_ref.checkpoint_id,
                 turn_id=source_ref.turn_id,
                 producer_assistant_run_id=target_producer_id,

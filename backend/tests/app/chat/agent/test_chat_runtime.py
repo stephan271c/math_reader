@@ -131,6 +131,7 @@ async def test_create_app_lifespan_starts_and_closes_agent(monkeypatch) -> None:
 
     assert app.state.pdf_chat_agent is None
     assert app.state.pdf_chat_checkpoint_history is None
+    assert app.state.pdf_chat_checkpoint_forker is None
     assert app.state.pdf_chat_agent_exit_stack is None
     assert tracker.exited == 1
     get_settings.cache_clear()
@@ -182,6 +183,23 @@ async def test_get_pdf_chat_checkpoint_history_returns_started_history(
     await runtime.close_pdf_chat_agent(app)
 
 
+async def test_get_pdf_chat_checkpoint_forker_returns_started_forker(
+    monkeypatch,
+) -> None:
+    app = FastAPI()
+    _install_runtime_dependencies(app)
+    tracker = _RuntimeTracker()
+    _patch_runtime(monkeypatch, tracker)
+
+    await runtime.start_pdf_chat_agent(app)
+    checkpoint_forker = app.state.pdf_chat_checkpoint_forker
+    request = SimpleNamespace(app=app)
+
+    assert await runtime.get_pdf_chat_checkpoint_forker(request) is checkpoint_forker
+
+    await runtime.close_pdf_chat_agent(app)
+
+
 async def test_get_pdf_chat_agent_requires_lifespan() -> None:
     request = SimpleNamespace(app=FastAPI())
 
@@ -194,6 +212,13 @@ async def test_get_pdf_chat_checkpoint_history_requires_lifespan() -> None:
 
     with pytest.raises(RuntimeError, match="lifespan"):
         await runtime.get_pdf_chat_checkpoint_history(request)
+
+
+async def test_get_pdf_chat_checkpoint_forker_requires_lifespan() -> None:
+    request = SimpleNamespace(app=FastAPI())
+
+    with pytest.raises(RuntimeError, match="lifespan"):
+        await runtime.get_pdf_chat_checkpoint_forker(request)
 
 
 async def test_get_pdf_chat_checkpoint_history_requires_started_state_after_close(

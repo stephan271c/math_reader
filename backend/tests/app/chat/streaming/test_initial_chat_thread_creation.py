@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
+from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread, ChatThreadCreationRequest
 from app.chat.repository import ChatRepository

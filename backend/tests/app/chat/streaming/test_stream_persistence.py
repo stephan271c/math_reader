@@ -7,7 +7,7 @@ import pytest
 from langchain_core.messages import AIMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
+from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.assistant_payloads import AssistantProjectDocumentSummary
 from app.chat.context.assistant_metadata import (
     AssistantCitationContext,

@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
+from app.chat.agent.checkpoint_forking import PdfChatCheckpointForker
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.routes import stream_chat_response
@@ -104,6 +105,9 @@ def _install_test_pdf_chat_agent(app, *, model: BaseChatModel):
     )
     app.state.pdf_chat_agent = agent
     app.state.pdf_chat_checkpoint_history = PdfChatCheckpointHistory(
+        checkpointer=checkpointer
+    )
+    app.state.pdf_chat_checkpoint_forker = PdfChatCheckpointForker(
         checkpointer=checkpointer
     )
     return agent

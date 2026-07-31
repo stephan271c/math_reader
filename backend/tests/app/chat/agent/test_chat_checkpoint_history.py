@@ -12,11 +12,12 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from langchain_core.outputs import ChatResult
 from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointTuple
 
-from app.chat.agent.checkpoint_history import (
+from app.chat.checkpoints import (
     CanonicalCheckpointError,
     CanonicalCheckpointRef,
-    PdfChatCheckpointHistory,
 )
+from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
+from app.chat.agent.checkpoint_forking import PdfChatCheckpointForker
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.runtime_config import (
     CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
@@ -46,6 +47,7 @@ class _CheckpointReadProxy:
         self.transform = transform
         self.get_tuple_checkpoint_ids: list[str | None] = []
         self.list_calls = 0
+        self.list_filters: list[object] = []
 
     async def aget_tuple(self, config) -> CheckpointTuple | None:
         self.get_tuple_checkpoint_ids.append(
@@ -54,9 +56,15 @@ class _CheckpointReadProxy:
         checkpoint = await self.delegate.aget_tuple(config)
         return None if checkpoint is None else self.transform(checkpoint)
 
-    async def alist(self, config):
+    async def alist(self, config, *, filter=None, before=None, limit=None):
         self.list_calls += 1
-        async for checkpoint in self.delegate.alist(config):
+        self.list_filters.append(filter)
+        async for checkpoint in self.delegate.alist(
+            config,
+            filter=filter,
+            before=before,
+            limit=limit,
+        ):
             yield self.transform(checkpoint)
 
     async def aput(self, *_args: object, **_kwargs: object) -> None:
@@ -275,8 +283,8 @@ def _append_invalid_message_tail(checkpoint: CheckpointTuple) -> CheckpointTuple
         ("", uuid4(), uuid4(), ValueError),
         ("   ", uuid4(), uuid4(), ValueError),
         (UUID(int=1), uuid4(), uuid4(), ValueError),
-        ("checkpoint", "not-a-uuid", uuid4(), TypeError),
-        ("checkpoint", uuid4(), "not-a-uuid", TypeError),
+        ("checkpoint", "not-a-uuid", uuid4(), ValueError),
+        ("checkpoint", uuid4(), "not-a-uuid", ValueError),
     ],
 )
 def test_canonical_checkpoint_ref_enforces_runtime_types(
@@ -293,7 +301,48 @@ def test_canonical_checkpoint_ref_enforces_runtime_types(
         )
 
 
-async def test_checkpoint_before_turn_returns_input_checkpoint_for_first_turn() -> None:
+async def test_completed_assistant_lookup_supplies_exact_metadata_filter() -> None:
+    checkpointer = create_memory_checkpointer()
+    thread_id = uuid4()
+    selected_turn_id = uuid4()
+    selected_assistant_id = uuid4()
+    newer_turn_id = uuid4()
+    newer_assistant_id = uuid4()
+    await _run_turn(
+        checkpointer,
+        thread_id=str(thread_id),
+        turn_id=str(selected_turn_id),
+        content="Selected answer",
+        assistant_run_id=str(selected_assistant_id),
+    )
+    await _run_turn(
+        checkpointer,
+        thread_id=str(thread_id),
+        turn_id=str(newer_turn_id),
+        content="Newer unrelated answer",
+        assistant_run_id=str(newer_assistant_id),
+    )
+    proxy = _CheckpointReadProxy(checkpointer, lambda item: item)
+
+    ref = await PdfChatCheckpointHistory(
+        checkpointer=proxy
+    ).canonical_ref_for_completed_assistant(
+        thread_id=thread_id,
+        turn_id=selected_turn_id,
+        assistant_run_id=selected_assistant_id,
+    )
+
+    assert ref.turn_id == selected_turn_id
+    assert ref.producer_assistant_run_id == selected_assistant_id
+    assert proxy.list_filters == [
+        {
+            CHAT_TURN_ID_METADATA_KEY: str(selected_turn_id),
+            CHAT_ASSISTANT_RUN_ID_METADATA_KEY: str(selected_assistant_id),
+        }
+    ]
+
+
+async def test_latest_turn_replay_base_returns_clean_root_for_first_turn() -> None:
     checkpointer = create_memory_checkpointer()
     history = PdfChatCheckpointHistory(checkpointer=checkpointer)
     thread_id = uuid4()
@@ -317,10 +366,9 @@ async def test_checkpoint_before_turn_returns_input_checkpoint_for_first_turn() 
     tracking_checkpointer = _CheckpointReadProxy(checkpointer, lambda item: item)
     checkpoint_ref = await PdfChatCheckpointHistory(
         checkpointer=tracking_checkpointer
-    ).checkpoint_before_turn(
+    ).latest_turn_replay_base(
         thread_id=thread_id,
-        turn_id=turn_id,
-        canonical_assistant=_assistant_row(
+        canonical_final_assistant=_assistant_row(
             thread_id=thread_id,
             turn_id=turn_id,
             assistant_id=assistant_id,
@@ -332,7 +380,7 @@ async def test_checkpoint_before_turn_returns_input_checkpoint_for_first_turn() 
     assert tracking_checkpointer.get_tuple_checkpoint_ids.count(ref.checkpoint_id) == 1
 
 
-async def test_checkpoint_before_turn_returns_previous_turn_checkpoint_for_second_turn() -> (
+async def test_latest_turn_replay_base_returns_previous_assistant_for_second_turn() -> (
     None
 ):
     checkpointer = create_memory_checkpointer()
@@ -369,10 +417,9 @@ async def test_checkpoint_before_turn_returns_previous_turn_checkpoint_for_secon
         assistant_run_id=second_assistant_id,
     )
 
-    checkpoint_ref = await history.checkpoint_before_turn(
+    checkpoint_ref = await history.latest_turn_replay_base(
         thread_id=thread_id,
-        turn_id=second_turn_id,
-        canonical_assistant=_assistant_row(
+        canonical_final_assistant=_assistant_row(
             thread_id=thread_id,
             turn_id=second_turn_id,
             assistant_id=second_assistant_id,
@@ -460,10 +507,9 @@ async def _latest_turn_rewind_reads(
     tracking_checkpointer = _CheckpointReadProxy(checkpointer, lambda item: item)
     predecessor = await PdfChatCheckpointHistory(
         checkpointer=tracking_checkpointer
-    ).checkpoint_before_turn(
+    ).latest_turn_replay_base(
         thread_id=thread_id,
-        turn_id=target_turn_id,
-        canonical_assistant=_assistant_row(
+        canonical_final_assistant=_assistant_row(
             thread_id=thread_id,
             turn_id=target_turn_id,
             assistant_id=target_assistant_id,
@@ -485,7 +531,7 @@ async def _latest_turn_rewind_reads(
     )
 
 
-async def test_checkpoint_before_turn_reads_only_tool_rich_latest_turn_suffix() -> None:
+async def test_latest_turn_replay_base_reads_only_tool_rich_turn_suffix() -> None:
     (
         short_reads,
         short_predecessor,
@@ -536,7 +582,7 @@ async def test_checkpoint_before_turn_reads_only_tool_rich_latest_turn_suffix() 
         assert tool_call_index < tool_result_index < final_answer_index
 
 
-async def test_checkpoint_before_turn_rejects_requested_non_head_turn() -> None:
+async def test_latest_turn_replay_derives_turn_from_canonical_assistant() -> None:
     checkpointer = create_memory_checkpointer()
     history = PdfChatCheckpointHistory(checkpointer=checkpointer)
     thread_id = uuid4()
@@ -556,15 +602,15 @@ async def test_checkpoint_before_turn_rejects_requested_non_head_turn() -> None:
     )
     tracking_checkpointer = _CheckpointReadProxy(checkpointer, lambda item: item)
 
-    with pytest.raises(CanonicalCheckpointError, match="canonical checkpoint head"):
+    selected_turn_id = uuid4()
+    with pytest.raises(CanonicalCheckpointError, match="turn is invalid"):
         await PdfChatCheckpointHistory(
             checkpointer=tracking_checkpointer
-        ).checkpoint_before_turn(
+        ).latest_turn_replay_base(
             thread_id=thread_id,
-            turn_id=uuid4(),
-            canonical_assistant=_assistant_row(
+            canonical_final_assistant=_assistant_row(
                 thread_id=thread_id,
-                turn_id=turn_id,
+                turn_id=selected_turn_id,
                 assistant_id=assistant_id,
                 checkpoint_id=ref.checkpoint_id,
             ),
@@ -979,13 +1025,13 @@ async def _two_turn_canonical_branch() -> tuple[
 
 
 @pytest.mark.parametrize("corruption", ["thread", "namespace", "non_ai"])
-async def test_checkpoint_before_turn_rejects_invalid_predecessor(
+async def test_latest_turn_replay_base_rejects_invalid_predecessor(
     corruption: str,
 ) -> None:
     (
         checkpointer,
         thread_id,
-        target_turn_id,
+        _target_turn_id,
         predecessor_id,
         _head_id,
         assistant,
@@ -1011,18 +1057,17 @@ async def test_checkpoint_before_turn_rejects_invalid_predecessor(
         checkpointer=_CheckpointReadProxy(checkpointer, corrupt_predecessor)
     )
     with pytest.raises(CanonicalCheckpointError):
-        await history.checkpoint_before_turn(
+        await history.latest_turn_replay_base(
             thread_id=thread_id,
-            turn_id=target_turn_id,
-            canonical_assistant=assistant,
+            canonical_final_assistant=assistant,
         )
 
 
-async def test_checkpoint_before_turn_reports_missing_scoped_parent_target() -> None:
+async def test_latest_turn_replay_base_reports_missing_scoped_parent() -> None:
     (
         checkpointer,
         thread_id,
-        target_turn_id,
+        _target_turn_id,
         _predecessor_id,
         head_id,
         assistant,
@@ -1044,22 +1089,21 @@ async def test_checkpoint_before_turn_reports_missing_scoped_parent_target() -> 
     history = PdfChatCheckpointHistory(checkpointer=tracking_checkpointer)
     with pytest.raises(
         CanonicalCheckpointError,
-        match=rf"^Missing parent checkpoint missing-parent for thread {thread_id}\.$",
+        match=rf"^Missing checkpoint missing-parent for thread {thread_id}\.$",
     ):
-        await history.checkpoint_before_turn(
+        await history.latest_turn_replay_base(
             thread_id=thread_id,
-            turn_id=target_turn_id,
-            canonical_assistant=assistant,
+            canonical_final_assistant=assistant,
         )
 
     assert tracking_checkpointer.get_tuple_checkpoint_ids[-1] == "missing-parent"
 
 
-async def test_checkpoint_before_turn_rejects_blank_parent_checkpoint_id() -> None:
+async def test_latest_turn_replay_base_rejects_blank_parent_checkpoint_id() -> None:
     (
         checkpointer,
         thread_id,
-        target_turn_id,
+        _target_turn_id,
         _predecessor_id,
         head_id,
         assistant,
@@ -1077,10 +1121,9 @@ async def test_checkpoint_before_turn_rejects_blank_parent_checkpoint_id() -> No
         checkpointer=_CheckpointReadProxy(checkpointer, blank_parent_id)
     )
     with pytest.raises(CanonicalCheckpointError, match="parent id"):
-        await history.checkpoint_before_turn(
+        await history.latest_turn_replay_base(
             thread_id=thread_id,
-            turn_id=target_turn_id,
-            canonical_assistant=assistant,
+            canonical_final_assistant=assistant,
         )
 
 
@@ -1092,14 +1135,14 @@ async def test_checkpoint_before_turn_rejects_blank_parent_checkpoint_id() -> No
         ("configurable-not-mapping", r"^Checkpoint parent config is invalid\.$"),
     ],
 )
-async def test_checkpoint_before_turn_rejects_parent_config_outside_scope(
+async def test_latest_turn_replay_base_rejects_parent_config_outside_scope(
     corruption: str,
     expected_error: str,
 ) -> None:
     (
         checkpointer,
         thread_id,
-        target_turn_id,
+        _target_turn_id,
         _predecessor_id,
         head_id,
         assistant,
@@ -1124,18 +1167,17 @@ async def test_checkpoint_before_turn_rejects_parent_config_outside_scope(
         checkpointer=_CheckpointReadProxy(checkpointer, corrupt_parent_scope)
     )
     with pytest.raises(CanonicalCheckpointError, match=expected_error):
-        await history.checkpoint_before_turn(
+        await history.latest_turn_replay_base(
             thread_id=thread_id,
-            turn_id=target_turn_id,
-            canonical_assistant=assistant,
+            canonical_final_assistant=assistant,
         )
 
 
-async def test_checkpoint_before_turn_rejects_cyclic_parent_ancestry() -> None:
+async def test_latest_turn_replay_base_rejects_cyclic_parent_ancestry() -> None:
     (
         checkpointer,
         thread_id,
-        target_turn_id,
+        _target_turn_id,
         _predecessor_id,
         head_id,
         assistant,
@@ -1151,16 +1193,16 @@ async def test_checkpoint_before_turn_rejects_cyclic_parent_ancestry() -> None:
         checkpointer=_CheckpointReadProxy(checkpointer, make_head_its_own_parent)
     )
     with pytest.raises(CanonicalCheckpointError, match="cycle"):
-        await history.checkpoint_before_turn(
+        await history.latest_turn_replay_base(
             thread_id=thread_id,
-            turn_id=target_turn_id,
-            canonical_assistant=assistant,
+            canonical_final_assistant=assistant,
         )
 
 
 async def test_fork_remaps_application_messages_and_head_identity() -> None:
     checkpointer = create_memory_checkpointer()
     history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+    forker = PdfChatCheckpointForker(checkpointer=checkpointer)
     source_thread_id = uuid4()
     target_thread_id = uuid4()
     turn_id = uuid4()
@@ -1183,7 +1225,7 @@ async def test_fork_remaps_application_messages_and_head_identity() -> None:
         assistant_run_id=source_assistant_id,
     )
 
-    copied_ref = await history.fork_thread_at_assistant_turn(
+    copied_ref = await forker.fork_thread_at_assistant_turn(
         source_thread_id=source_thread_id,
         target_thread_id=target_thread_id,
         canonical_ref=source_ref,
@@ -1225,6 +1267,7 @@ async def test_fork_remaps_application_messages_and_head_identity() -> None:
 async def test_fork_remaps_pending_application_message_ids() -> None:
     checkpointer = create_memory_checkpointer()
     history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+    forker = PdfChatCheckpointForker(checkpointer=checkpointer)
     source_thread_id = uuid4()
     target_thread_id = uuid4()
     turn_id = uuid4()
@@ -1265,7 +1308,7 @@ async def test_fork_remaps_pending_application_message_ids() -> None:
         "pending-task",
     )
 
-    copied_ref = await history.fork_thread_at_assistant_turn(
+    copied_ref = await forker.fork_thread_at_assistant_turn(
         source_thread_id=source_thread_id,
         target_thread_id=target_thread_id,
         canonical_ref=source_ref,
@@ -1293,6 +1336,7 @@ async def test_fork_remaps_pending_application_message_ids() -> None:
 async def test_fork_preserves_source_application_facts() -> None:
     checkpointer = create_memory_checkpointer()
     history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+    forker = PdfChatCheckpointForker(checkpointer=checkpointer)
     source_thread_id = uuid4()
     target_thread_id = uuid4()
     turn_id = uuid4()
@@ -1367,7 +1411,7 @@ async def test_fork_preserves_source_application_facts() -> None:
         CHAT_ASSISTANT_RUN_ID_METADATA_KEY: str(source_assistant_id),
     }
 
-    await history.fork_thread_at_assistant_turn(
+    await forker.fork_thread_at_assistant_turn(
         source_thread_id=source_thread_id,
         target_thread_id=target_thread_id,
         canonical_ref=source_ref,
@@ -1401,7 +1445,7 @@ async def test_fork_preserves_source_application_facts() -> None:
     } == source_identity_before
 
 
-async def test_checkpoint_before_turn_follows_branch_parent() -> None:
+async def test_latest_turn_replay_base_follows_branch_parent() -> None:
     checkpointer = create_memory_checkpointer()
     history = PdfChatCheckpointHistory(checkpointer=checkpointer)
     thread_id = uuid4()
@@ -1431,10 +1475,9 @@ async def test_checkpoint_before_turn_follows_branch_parent() -> None:
         turn_id=replaced_turn_id,
         assistant_run_id=replaced_assistant_id,
     )
-    branch_parent_ref = await history.checkpoint_before_turn(
+    branch_parent_ref = await history.latest_turn_replay_base(
         thread_id=thread_id,
-        turn_id=replaced_turn_id,
-        canonical_assistant=_assistant_row(
+        canonical_final_assistant=_assistant_row(
             thread_id=thread_id,
             turn_id=replaced_turn_id,
             assistant_id=replaced_assistant_id,
@@ -1457,10 +1500,9 @@ async def test_checkpoint_before_turn_follows_branch_parent() -> None:
         assistant_run_id=replacement_assistant_id,
     )
 
-    checkpoint_ref = await history.checkpoint_before_turn(
+    checkpoint_ref = await history.latest_turn_replay_base(
         thread_id=thread_id,
-        turn_id=replacement_turn_id,
-        canonical_assistant=_assistant_row(
+        canonical_final_assistant=_assistant_row(
             thread_id=thread_id,
             turn_id=replacement_turn_id,
             assistant_id=replacement_assistant_id,

@@ -12,7 +12,7 @@ from langchain_core.messages import BaseMessage
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.enums import ChatMessageRole
-from app.chat.agent.checkpoint_history import (
+from app.chat.checkpoints import (
     CanonicalCheckpointError,
     CanonicalCheckpointRef,
 )
@@ -81,12 +81,11 @@ class CanonicalRunBaseKind(StrEnum):
 class ChatCheckpointHistory(Protocol):
     """Process-local checkpoint reads needed while preparing a chat run."""
 
-    async def checkpoint_before_turn(
+    async def latest_turn_replay_base(
         self,
         *,
         thread_id: UUID,
-        turn_id: UUID,
-        canonical_assistant: ChatMessage,
+        canonical_final_assistant: ChatMessage,
     ) -> CanonicalCheckpointRef | None: ...
 
     async def resolve_canonical_head(
@@ -517,10 +516,9 @@ class ChatRunService:
         is_initial_turn = preceding_message is None
         try:
             if canonical_assistant is not None:
-                checkpoint_ref = await self.checkpoint_history.checkpoint_before_turn(
+                checkpoint_ref = await self.checkpoint_history.latest_turn_replay_base(
                     thread_id=thread_id,
-                    turn_id=turn_id,
-                    canonical_assistant=canonical_assistant,
+                    canonical_final_assistant=canonical_assistant,
                 )
                 if checkpoint_ref is None:
                     if not is_initial_turn:
@@ -575,10 +573,9 @@ class ChatRunService:
         )
         try:
             if eligibility.assistant_message is not None:
-                checkpoint_ref = await self.checkpoint_history.checkpoint_before_turn(
+                checkpoint_ref = await self.checkpoint_history.latest_turn_replay_base(
                     thread_id=thread_id,
-                    turn_id=eligibility.turn_id,
-                    canonical_assistant=eligibility.assistant_message,
+                    canonical_final_assistant=eligibility.assistant_message,
                 )
                 if checkpoint_ref is None:
                     if not eligibility.is_initial_turn:

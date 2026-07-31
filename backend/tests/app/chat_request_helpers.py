@@ -4,7 +4,7 @@ from collections.abc import Mapping, Sequence
 from typing import TypedDict
 from uuid import UUID, uuid4
 
-from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
+from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.models import ChatMessage
 from app.chat.runs.service import ChatCheckpointHistory
 from app.chat.runs.commands import (
@@ -29,14 +29,13 @@ def empty_workspace_state_payload() -> dict[str, object]:
 class NoopChatCheckpointHistory:
     """Typed test dependency that rejects unexpected checkpoint reads."""
 
-    async def checkpoint_before_turn(
+    async def latest_turn_replay_base(
         self,
         *,
         thread_id: UUID,
-        turn_id: UUID,
-        canonical_assistant: ChatMessage,
+        canonical_final_assistant: ChatMessage,
     ) -> CanonicalCheckpointRef | None:
-        del thread_id, turn_id, canonical_assistant
+        del thread_id, canonical_final_assistant
         raise AssertionError("This test did not configure checkpoint history reads.")
 
     async def resolve_canonical_head(

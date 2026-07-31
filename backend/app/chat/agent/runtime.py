@@ -11,6 +11,7 @@ from typing import cast
 
 from fastapi import FastAPI, Request
 
+from app.chat.agent.checkpoint_forking import PdfChatCheckpointForker
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import generate_checkpointer
 from app.chat.agent.pdf_chat import PdfChatAgent, create_pdf_chat_agent
@@ -32,6 +33,7 @@ async def start_pdf_chat_agent(app: FastAPI) -> PdfChatAgent:
             embedding_runtime=app.state.embedding_runtime,
         )
         checkpoint_history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+        checkpoint_forker = PdfChatCheckpointForker(checkpointer=checkpointer)
     except Exception:
         await exit_stack.aclose()
         raise
@@ -39,6 +41,7 @@ async def start_pdf_chat_agent(app: FastAPI) -> PdfChatAgent:
     app.state.pdf_chat_agent_exit_stack = exit_stack
     app.state.pdf_chat_agent = agent
     app.state.pdf_chat_checkpoint_history = checkpoint_history
+    app.state.pdf_chat_checkpoint_forker = checkpoint_forker
     return agent
 
 
@@ -47,6 +50,7 @@ async def close_pdf_chat_agent(app: FastAPI) -> None:
     exit_stack = getattr(app.state, "pdf_chat_agent_exit_stack", None)
     app.state.pdf_chat_agent = None
     app.state.pdf_chat_checkpoint_history = None
+    app.state.pdf_chat_checkpoint_forker = None
     app.state.pdf_chat_agent_exit_stack = None
     if exit_stack is not None:
         await exit_stack.aclose()
@@ -70,8 +74,18 @@ async def get_pdf_chat_checkpoint_history(request: Request) -> PdfChatCheckpoint
     return cast(PdfChatCheckpointHistory, checkpoint_history)
 
 
+async def get_pdf_chat_checkpoint_forker(request: Request) -> PdfChatCheckpointForker:
+    checkpoint_forker = getattr(request.app.state, "pdf_chat_checkpoint_forker", None)
+    if checkpoint_forker is None:
+        raise RuntimeError(
+            "PDF chat checkpoint forker is not initialized. Did FastAPI lifespan run?"
+        )
+    return cast(PdfChatCheckpointForker, checkpoint_forker)
+
+
 __all__ = [
     "close_pdf_chat_agent",
+    "get_pdf_chat_checkpoint_forker",
     "get_pdf_chat_checkpoint_history",
     "get_pdf_chat_agent",
     "start_pdf_chat_agent",

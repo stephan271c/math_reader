@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
-from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
+from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.agent.input_types import PdfTurnAgentInput
 from tests.app.chat_streaming_helpers import (
     _create_chat_thread,

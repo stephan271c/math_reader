@@ -10,7 +10,7 @@ from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.runs.service as chat_run_service_module
-from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
+from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.agent.runtime_config import PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
 from app.chat.context.turn_context_snapshot import TurnContextSnapshotV1
 from app.chat.enums import ChatMessageRole

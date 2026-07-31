@@ -831,7 +831,7 @@ async def test_undecodable_earlier_assistant_rolls_back_fork_before_checkpoint_c
         raise AssertionError("Malformed SQL metadata must fail before checkpoint copy.")
 
     monkeypatch.setattr(
-        app.state.pdf_chat_checkpoint_history,
+        app.state.pdf_chat_checkpoint_forker,
         "fork_thread_at_assistant_turn",
         reject_checkpoint_copy,
     )
@@ -925,7 +925,7 @@ async def test_invalid_fork_workspace_leaves_no_clone_or_checkpoint_residue(
         raise AssertionError("Invalid workspace must fail before checkpoint copying.")
 
     monkeypatch.setattr(
-        app.state.pdf_chat_checkpoint_history,
+        app.state.pdf_chat_checkpoint_forker,
         "fork_thread_at_assistant_turn",
         reject_checkpoint_copy,
     )

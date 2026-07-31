@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import UUID, uuid4
 
-from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
+from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.models import ChatMessage
 from doc_processing.layout.alignment.alignment_policy import (
     ALIGNMENT_POLICY_PROVENANCE_VERSION,
@@ -38,14 +38,14 @@ class _FakeCheckpointHistory:
         self.before_turn_calls: list[tuple[UUID, UUID]] = []
         self.resolved_head_ref: CanonicalCheckpointRef | None = None
 
-    async def checkpoint_before_turn(
+    async def latest_turn_replay_base(
         self,
         *,
         thread_id: UUID,
-        turn_id: UUID,
-        canonical_assistant: ChatMessage,
+        canonical_final_assistant: ChatMessage,
     ) -> CanonicalCheckpointRef | None:
-        del canonical_assistant
+        turn_id = canonical_final_assistant.turn_id
+        assert turn_id is not None
         self.before_turn_calls.append((thread_id, turn_id))
         return self.before_human_checkpoint_ref
 

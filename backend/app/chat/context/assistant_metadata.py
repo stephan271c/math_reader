@@ -33,6 +33,7 @@ from app.chat.assistant_payloads import (
     AssistantStatementSearchSourceTarget,
     AssistantToolInput,
 )
+from app.chat.checkpoints import CanonicalCheckpointRef
 
 __all__ = [
     "AssistantLineRegion",
@@ -223,16 +224,7 @@ type AssistantUiPartV2 = Annotated[
 ]
 
 
-class AssistantCheckpointRef(_CanonicalAssistantValue):
-    checkpoint_id: StrictStr
-    turn_id: UUID
-    producer_assistant_run_id: UUID
-
-    @model_validator(mode="after")
-    def require_nonblank_checkpoint_id(self) -> AssistantCheckpointRef:
-        if not self.checkpoint_id.strip():
-            raise ValueError("canonical checkpoint id must be nonblank")
-        return self
+AssistantCheckpointRef = CanonicalCheckpointRef
 
 
 class AssistantMessageMetadataV2(_CanonicalAssistantValue):

@@ -9,7 +9,7 @@ from time import perf_counter
 from typing import Any, Awaitable, Protocol, TypeGuard
 from uuid import UUID
 
-from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
+from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.agent.runtime_config import (
     PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
     pdf_chat_agent_config,

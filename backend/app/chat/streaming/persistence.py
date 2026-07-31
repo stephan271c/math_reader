@@ -5,9 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from uuid import UUID
 
-from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
+from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.context.assistant_metadata import (
-    AssistantCheckpointRef,
     AssistantCitationContext,
     AssistantMessageMetadataV2,
     AssistantUiPartV2,
@@ -84,11 +83,7 @@ def _assistant_metadata(
         ui_parts=persisted_ui_parts,
         citation_context=citation_context,
         empty_response=not emitted_text,
-        canonical_checkpoint=AssistantCheckpointRef(
-            checkpoint_id=canonical_checkpoint.checkpoint_id,
-            turn_id=canonical_checkpoint.turn_id,
-            producer_assistant_run_id=(canonical_checkpoint.producer_assistant_run_id),
-        ),
+        canonical_checkpoint=canonical_checkpoint,
     )
 
 

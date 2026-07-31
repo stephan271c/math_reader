@@ -20,7 +20,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from sqlalchemy import select
 
 import app.chat.streaming.response as response_module
-from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
+from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.agent.chat_model import ProviderRetryChatLiteLLM
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.observability import ChatObservabilityRecorder
