@@ -15,7 +15,6 @@ from doc_processing.reconciliation import (
 from doc_processing.reconciliation.location import (
     build_ocr_location_index,
     structured_location_candidates,
-    token_range_for_raw_bounds,
 )
 
 
@@ -372,7 +371,7 @@ def test_ocr_location_token_range_matches_reference_scan(start: int, end: int) -
     while expected_last < len(tokens) and tokens[expected_last].raw_start < end:
         expected_last += 1
 
-    assert token_range_for_raw_bounds(location_index, start, end) == (
+    assert location_index.token_range_for_raw_bounds(start, end) == (
         expected_first,
         expected_last,
     )

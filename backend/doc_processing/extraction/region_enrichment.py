@@ -333,6 +333,15 @@ def _attach_statement_regions(
 
     joint_positions: list[int] = []
     joint_requests: list[StatementLocationRequest] = []
+    trusted_locations = trusted_statement_locations or {}
+    admitted: list[
+        tuple[
+            int,
+            ExtractionPart | None,
+            str,
+            CanonicalStatementLocation | None,
+        ]
+    ] = []
     for statement_index, statement in enumerate(statements):
         source_index = _required_int_field(
             statement,
@@ -340,20 +349,30 @@ def _attach_statement_regions(
             field_name="index",
             context="region enrichment statement",
         )
-        if (trusted_statement_locations or {}).get(source_index) is not None:
-            continue
         statement_text = _required_str_field(
             statement,
             position=statement_index,
             field_name="statement",
             context="region enrichment statement",
         )
+        extraction_part = statement_part_contexts.get(source_index)
+        trusted_statement_location = trusted_locations.get(source_index)
+        admitted.append(
+            (
+                source_index,
+                extraction_part,
+                statement_text,
+                trusted_statement_location,
+            )
+        )
+        if trusted_statement_location is not None:
+            continue
         proof_text = statement.get("proof")
         joint_positions.append(statement_index)
         joint_requests.append(
             StatementLocationRequest(
                 statement_text=statement_text,
-                extraction_part=statement_part_contexts.get(source_index),
+                extraction_part=extraction_part,
                 proof_text=proof_text if isinstance(proof_text, str) else None,
             )
         )
@@ -377,24 +396,12 @@ def _attach_statement_regions(
             LocatedSpan,
         ]
     ] = []
-    for statement_index, statement in enumerate(statements):
-        source_index = _required_int_field(
-            statement,
-            position=statement_index,
-            field_name="index",
-            context="region enrichment statement",
-        )
-        extraction_part = statement_part_contexts.get(source_index)
-        statement_text = _required_str_field(
-            statement,
-            position=statement_index,
-            field_name="statement",
-            context="region enrichment statement",
-        )
-
-        trusted_statement_location = (trusted_statement_locations or {}).get(
-            source_index
-        )
+    for statement_index, (
+        source_index,
+        extraction_part,
+        statement_text,
+        trusted_statement_location,
+    ) in enumerate(admitted):
         trusted_statement_span = (
             trusted_statement_location.span
             if trusted_statement_location is not None

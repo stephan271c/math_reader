@@ -284,7 +284,7 @@ def _ordered_subsequence(shorter: tuple[str, ...], longer: tuple[str, ...]) -> b
     return all(any(candidate == token for candidate in cursor) for token in shorter)
 
 
-def _has_material_tex_omission(
+def has_material_tex_omission(
     tex: PreparedStatementContent,
     llm: PreparedStatementContent,
     *,
@@ -401,17 +401,6 @@ def _has_material_tex_omission(
     )
 
 
-def has_material_tex_omission(
-    tex: PreparedStatementContent,
-    llm: PreparedStatementContent,
-    *,
-    ocr_recall: float,
-) -> bool:
-    """Expose production's omission definition to read-only research replay."""
-
-    return _has_material_tex_omission(tex, llm, ocr_recall=ocr_recall)
-
-
 def _missing_segments(
     complete: tuple[str, ...], partial: tuple[str, ...]
 ) -> tuple[tuple[str, ...], ...]:
@@ -458,7 +447,7 @@ def _text_contains_missing(
     return False
 
 
-def _related_content_contains_omission(
+def related_content_contains_omission(
     tex: PreparedStatementContent,
     target: StatementBodyRepairLlmRow,
     llm_rows: Sequence[StatementBodyRepairLlmRow],
@@ -497,17 +486,7 @@ def _related_content_contains_omission(
     return False
 
 
-def related_content_contains_omission(
-    tex: PreparedStatementContent,
-    target: StatementBodyRepairLlmRow,
-    llm_rows: Sequence[StatementBodyRepairLlmRow],
-) -> bool:
-    """Expose the production related-field protection without granting mutation."""
-
-    return _related_content_contains_omission(tex, target, llm_rows)
-
-
-def _specialized_markup(text: str) -> bool:
+def contains_specialized_markup(text: str) -> bool:
     lowered = text.casefold()
     if any(
         token in lowered
@@ -515,12 +494,6 @@ def _specialized_markup(text: str) -> bool:
     ):
         return True
     return bool(re.search(r"(?m)^\s*(?:```|~~~)", text))
-
-
-def contains_specialized_markup(text: str) -> bool:
-    """Return the production unsupported-markup classification."""
-
-    return _specialized_markup(text)
 
 
 def span_conflicts_with_protected_content(
@@ -583,7 +556,7 @@ def repair_linked_statement(
             llm_content,
             raw_source=raw_tex_content,
         )
-        omission = _has_material_tex_omission(
+        omission = has_material_tex_omission(
             tex_content,
             llm_content,
             ocr_recall=0.0,
@@ -602,7 +575,7 @@ def repair_linked_statement(
             return _keep(
                 link, "TeX projection changes an explicit mathematical operator"
             )
-        if omission and _related_content_contains_omission(
+        if omission and related_content_contains_omission(
             tex_content, target, llm_rows
         ):
             return _keep(link, "omitted TeX content already belongs to a related field")
@@ -645,7 +618,7 @@ def repair_linked_statement(
         raw_source=raw_tex_content,
     )
     if (
-        not _has_material_tex_omission(
+        not has_material_tex_omission(
             tex_content,
             llm_content,
             ocr_recall=ocr_scores.multiset_recall,
@@ -669,9 +642,9 @@ def repair_linked_statement(
     )
     if tex_ocr_commands.category == "explicit_semantic_operator_conflict":
         return keep_or_tex("OCR candidate changes an explicit mathematical operator")
-    if _related_content_contains_omission(tex_content, target, llm_rows):
+    if related_content_contains_omission(tex_content, target, llm_rows):
         return _keep(link, "omitted TeX content already belongs to a related field")
-    if _specialized_markup(ocr_body):
+    if contains_specialized_markup(ocr_body):
         return keep_or_tex("accepted OCR body contains unsupported markup")
 
     return StatementBodyRepairDecision(

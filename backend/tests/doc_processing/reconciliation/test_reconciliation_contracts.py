@@ -9,11 +9,17 @@ from doc_processing.extraction.parts import FlattenedStatement
 from doc_processing.matching.content import (
     ContentGateThresholds,
     ContentMatchScores,
+    PreparedStatementContent,
 )
 from doc_processing.references.resolver import resolve_references
 from doc_processing.reconciliation import (
     ReconciliationPolicy,
     reconcile_statements,
+)
+from doc_processing.reconciliation._state import (
+    _StatementState,
+    _TexRow,
+    _require_link_decision,
 )
 from doc_processing.tex_source import TexSourceDiagnostic
 from tests.doc_processing.reconciliation.scenarios import (
@@ -99,6 +105,34 @@ def test_spanless_llm_rows_keep_order_and_block_uncertain_insertion() -> None:
     assert result.body_repair_decisions == ()
     assert result.tex_to_final_index == ()
     assert result.statement_locations == ()
+
+
+def test_post_link_phase_rejects_a_row_without_its_link_decision() -> None:
+    statement = _statement(0, "Every compact metric space is complete.")
+    normalized = PreparedStatementContent.from_text(statement.raw_tex)
+    row = _TexRow(
+        position=0,
+        statement=statement,
+        matching_text=statement.raw_tex,
+        display_text=None,
+        display_status=None,
+        normalized=normalized,
+        decision=_StatementState(
+            tex_index=0,
+            tex_id=statement.tex_id,
+            decision="unmatched",
+            final_index=None,
+            llm_index=None,
+            method=None,
+            canonical_type=statement.canonical_type,
+        ),
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="statement body repair requires a link decision.*s0",
+    ):
+        _require_link_decision(row, phase="statement body repair")
 
 
 def test_reconciliation_defaults_matcher_diagnostics_to_disabled() -> None:

@@ -22,7 +22,10 @@ from doc_processing.statement_location_contracts import (
     StatementLocationMethod,
     is_best_effort_highlight_eligible,
 )
-from doc_processing.statement_span_validation import StatementSpanValidation
+from doc_processing.statement_span_validation import (
+    StatementSpanValidation,
+    classify_statement_span_offsets,
+)
 from doc_processing.text_spans import TextSpan, clamp_span, trim_text_span
 
 from .extraction_runner import ExtractionPart
@@ -252,6 +255,41 @@ class CanonicalStatementLocation:
         if not statement_location_is_canonical(location, validation):
             return None
         return cls(location=location, validation=validation)
+
+    @classmethod
+    def from_exact_document_span(
+        cls,
+        markdown_text: str,
+        span: TextSpan,
+        *,
+        anomalies: tuple[str, ...] = (),
+    ) -> Self:
+        """Admit one internally bounded exact slice of a Markdown document."""
+
+        if not isinstance(span, TextSpan):
+            raise TypeError("exact document span must use TextSpan")
+        if span.start < 0 or span.start >= span.end:
+            raise ValueError("exact document span must be non-empty and ordered")
+        if span.end > len(markdown_text):
+            raise ValueError("exact document span is outside the Markdown buffer")
+        location = LocatedSpan(
+            source_span=None,
+            document_span=(span.start, span.end),
+            location_method="exact_raw",
+            start_evidence="raw_exact",
+            end_evidence="raw_exact",
+            anomalies=anomalies,
+        )
+        validation = classify_statement_span_offsets(
+            document_markdown=markdown_text,
+            statement_text=markdown_text[span.start : span.end],
+            start=span.start,
+            end=span.end,
+        )
+        admitted = cls.admit(location, validation)
+        if admitted is None:
+            raise ValueError("exact document span could not be admitted canonically")
+        return admitted
 
     @property
     def span(self) -> TextSpan:

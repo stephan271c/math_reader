@@ -8,7 +8,7 @@ from doc_processing.extraction.parts import FlattenedStatement
 from doc_processing.extraction.statement_location import CanonicalStatementLocation
 from doc_processing.matching.content import ContentMatchScores, PreparedStatementContent
 from doc_processing.text_spans import TextSpan
-from doc_processing.tex_source.contracts import ProofOwnershipResolution, TexStatement
+from doc_processing.tex_source.contracts import TexStatement
 
 from .location import OcrLocationDecision
 from .statement_body_repair import StatementBodyRepairDecision
@@ -54,6 +54,36 @@ class _TexRow:
     location_decision: OcrLocationDecision | None = None
 
 
+def _require_link_decision(
+    row: _TexRow,
+    *,
+    phase: str,
+) -> StatementLinkDecision:
+    """Return the decision required by every post-link reconciliation phase."""
+
+    decision = row.link_decision
+    if decision is None:
+        raise RuntimeError(
+            f"{phase} requires a link decision for TeX row {row.statement.tex_id!r}"
+        )
+    if decision.tex_id != row.statement.tex_id:
+        raise RuntimeError(
+            f"{phase} link decision identity disagrees with TeX row "
+            f"{row.statement.tex_id!r}"
+        )
+    if decision.outcome == "linked" and row.decision.llm_index is None:
+        raise RuntimeError(
+            f"{phase} requires the linked LLM position for TeX row "
+            f"{row.statement.tex_id!r}"
+        )
+    if decision.outcome == "unlinked" and row.decision.llm_index is not None:
+        raise RuntimeError(
+            f"{phase} found an LLM position on unlinked TeX row "
+            f"{row.statement.tex_id!r}"
+        )
+    return decision
+
+
 @dataclass(frozen=True, slots=True)
 class _RecoveryEvidence:
     span: TextSpan
@@ -63,13 +93,6 @@ class _RecoveryEvidence:
     heading_label: str | None = None
     heading_kind: str | None = None
     approximate: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class _ProofLocationEvidence:
-    ownership: ProofOwnershipResolution
-    owner_tex_index: int | None
-    location: OcrLocationDecision | None
 
 
 @dataclass(frozen=True, slots=True)

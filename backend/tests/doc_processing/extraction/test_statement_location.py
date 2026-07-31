@@ -126,6 +126,32 @@ def test_canonical_statement_location_rejects_unlocated_or_rejected_content() ->
         CanonicalStatementLocation(located, rejected)
 
 
+def test_exact_document_span_constructs_non_null_canonical_geometry() -> None:
+    markdown = "prefix exact statement suffix"
+    span = TextSpan(7, 22)
+
+    location = CanonicalStatementLocation.from_exact_document_span(
+        markdown,
+        span,
+        anomalies=("reference_backed_recovery",),
+    )
+
+    assert location.span == span
+    assert location.validation.kind == "exact"
+    assert location.location.location_method == "exact_raw"
+    assert location.location.start_evidence == "raw_exact"
+    assert location.location.end_evidence == "raw_exact"
+    assert location.location.anomalies == ("reference_backed_recovery",)
+
+
+def test_exact_document_span_rejects_geometry_outside_markdown() -> None:
+    with pytest.raises(ValueError, match="outside the Markdown buffer"):
+        CanonicalStatementLocation.from_exact_document_span(
+            "short",
+            TextSpan(0, 6),
+        )
+
+
 def test_joint_location_assigns_repeated_occurrences_in_source_order() -> None:
     statement = "Lemma. Every compact metric space is complete."
     markdown = f"{statement}\n\nInterlude.\n\n{statement}"

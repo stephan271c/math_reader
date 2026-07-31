@@ -9,7 +9,6 @@ from typing import Literal
 
 from doc_processing.extraction.statement_location import (
     CanonicalStatementLocation,
-    LocatedSpan,
 )
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
@@ -22,7 +21,6 @@ from doc_processing.matching.content import (
     PreparedStatementContent,
     score_content,
 )
-from doc_processing.statement_span_validation import classify_statement_span_offsets
 from doc_processing.text_spans import TextSpan, spans_overlap
 from doc_processing.tex_source.contracts import TexExtractionResult
 from doc_processing.tex_source.rendered_text import RenderedTexMatchingProjection
@@ -30,9 +28,9 @@ from doc_processing.tex_source.rendered_text import RenderedTexMatchingProjectio
 from ._recovery_support import _monotone_statement_bounds, _template_source
 from ._state import (
     _LlmRow,
-    _ProofLocationEvidence,
     _RecoveryEvidence,
     _TexRow,
+    _require_link_decision,
 )
 from .contracts import (
     ReferenceRecoveryDecision,
@@ -41,6 +39,7 @@ from .contracts import (
 )
 from .intervals import SpanIndex, conflicting_span_indices
 from .location import OcrLocationIndex, structured_location_candidates
+from .proof_reconciliation import ProofLocationEvidence
 from .statement_linker import StatementLinkDecision
 
 
@@ -69,6 +68,11 @@ class _PendingReferenceRecovery:
     final_type: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _ReferenceRecoveryPlan:
+    pending: tuple[_PendingReferenceRecovery, ...]
+
+
 def _reference_backed_target_support(
     tex_result: TexExtractionResult,
     tex_rows: Sequence[_TexRow],
@@ -85,32 +89,33 @@ def _reference_backed_target_support(
     for mention in sorted(
         tex_result.reference_mentions, key=lambda item: item.mention_id
     ):
-        if mention.resolution_status != "linked" or len(mention.target_ids) != 1:
+        if mention.resolution_status != "linked":
             continue
         if mention.owner_kind == "statement":
-            source_index = statement_index_by_id.get(mention.owner_id)
+            source_index = statement_index_by_id[mention.owner_id]
         elif mention.owner_kind == "proof":
             source_index = accepted_proof_owners.get(mention.owner_id)
         else:
-            continue
+            raise RuntimeError(
+                f"canonical TeX mention {mention.mention_id!r} has unknown owner kind"
+            )
         if (
             source_index is None
             or source_index not in represented_tex_indices
             or _template_source(tex_rows[source_index].statement)
         ):
             continue
-        target = target_by_id.get(mention.target_ids[0])
-        if (
-            target is None
-            or target.target_kind != "statement"
-            or target.statement_id is None
-        ):
+        (target_id,) = mention.target_ids
+        target = target_by_id[target_id]
+        if target.target_kind != "statement":
             continue
-        target_index = statement_index_by_id.get(target.statement_id)
-        if (
-            target_index is None
-            or target_index == source_index
-            or _template_source(tex_rows[target_index].statement)
+        if target.statement_id is None:
+            raise RuntimeError(
+                f"canonical TeX statement target {target.target_id!r} has no statement"
+            )
+        target_index = statement_index_by_id[target.statement_id]
+        if target_index == source_index or _template_source(
+            tex_rows[target_index].statement
         ):
             continue
         mention_ids[target_index].add(mention.mention_id)
@@ -129,7 +134,7 @@ def _accepted_reference_proof_owners(
     tex_result: TexExtractionResult,
     tex_rows: Sequence[_TexRow],
     llm_rows: Sequence[_LlmRow],
-    proof_locations: Mapping[str, _ProofLocationEvidence],
+    proof_locations: Mapping[str, ProofLocationEvidence],
     policy: ReconciliationPolicy,
     matching_projection: RenderedTexMatchingProjection,
 ) -> dict[str, int]:
@@ -343,21 +348,10 @@ def _reference_alias_location(
         for other in llm_rows
     ) or any(spans_overlap(evidence.span, proof_span) for proof_span in proof_spans):
         return None
-    return CanonicalStatementLocation.admit(
-        location=LocatedSpan(
-            source_span=None,
-            document_span=(evidence.span.start, evidence.span.end),
-            location_method="exact_raw",
-            start_evidence="raw_exact",
-            end_evidence="raw_exact",
-            anomalies=("approximate_tex_ocr_geometry", "reference_backed_alias"),
-        ),
-        validation=classify_statement_span_offsets(
-            document_markdown=markdown_text,
-            statement_text=markdown_text[evidence.span.start : evidence.span.end],
-            start=evidence.span.start,
-            end=evidence.span.end,
-        ),
+    return CanonicalStatementLocation.from_exact_document_span(
+        markdown_text,
+        evidence.span,
+        anomalies=("approximate_tex_ocr_geometry", "reference_backed_alias"),
     )
 
 
@@ -462,21 +456,32 @@ def _strict_reference_recovery_evidence(
     )
 
 
-def _plan_reference_backed_recoveries(
+def plan_reference_recoveries(
     *,
     tex_result: TexExtractionResult,
     tex_rows: list[_TexRow],
     llm_rows: list[_LlmRow],
     markdown_text: str,
     proof_spans: Sequence[TextSpan],
+    proof_locations: Mapping[str, ProofLocationEvidence],
     policy: ReconciliationPolicy,
     location_index: OcrLocationIndex,
-    accepted_proof_owners: Mapping[str, int],
-) -> list[_PendingReferenceRecovery]:
-    """Recover referenced identities, requiring geometry only for new rows."""
+    matching_projection: RenderedTexMatchingProjection,
+) -> _ReferenceRecoveryPlan:
+    """Plan reference aliases and admissions before body repair and union."""
 
     if not policy.reference_backed_recovery_enabled:
-        return []
+        return _ReferenceRecoveryPlan(())
+    for row in tex_rows:
+        _require_link_decision(row, phase="reference recovery planning")
+    accepted_proof_owners = _accepted_reference_proof_owners(
+        tex_result=tex_result,
+        tex_rows=tex_rows,
+        llm_rows=llm_rows,
+        proof_locations=proof_locations,
+        policy=policy,
+        matching_projection=matching_projection,
+    )
     represented_tex_indices = {
         row.position
         for row in tex_rows
@@ -654,23 +659,12 @@ def _plan_reference_backed_recoveries(
         row.recovery_span = evidence.span
         row.recovery_uses_tex = True
         row.insertion_slot = slot
-        row.canonical_location = CanonicalStatementLocation.admit(
-            location=LocatedSpan(
-                source_span=None,
-                document_span=(evidence.span.start, evidence.span.end),
-                location_method="exact_raw",
-                start_evidence="raw_exact",
-                end_evidence="raw_exact",
-                anomalies=(
-                    "approximate_tex_ocr_geometry",
-                    "reference_backed_recovery",
-                ),
-            ),
-            validation=classify_statement_span_offsets(
-                document_markdown=markdown_text,
-                statement_text=markdown_text[evidence.span.start : evidence.span.end],
-                start=evidence.span.start,
-                end=evidence.span.end,
+        row.canonical_location = CanonicalStatementLocation.from_exact_document_span(
+            markdown_text,
+            evidence.span,
+            anomalies=(
+                "approximate_tex_ocr_geometry",
+                "reference_backed_recovery",
             ),
         )
         row.decision = replace(
@@ -692,40 +686,8 @@ def _plan_reference_backed_recoveries(
                 reason="resolved incoming reference plus exact numbered-heading geometry admitted the target",
             )
         )
-    return sorted(pending, key=lambda item: item.target_tex_index)
-
-
-def plan_reference_recoveries(
-    *,
-    tex_result: TexExtractionResult,
-    tex_rows: list[_TexRow],
-    llm_rows: list[_LlmRow],
-    markdown_text: str,
-    proof_spans: Sequence[TextSpan],
-    proof_locations: Mapping[str, _ProofLocationEvidence],
-    policy: ReconciliationPolicy,
-    location_index: OcrLocationIndex,
-    matching_projection: RenderedTexMatchingProjection,
-) -> list[_PendingReferenceRecovery]:
-    """Plan reference aliases and admissions before body repair and union."""
-
-    accepted_proof_owners = _accepted_reference_proof_owners(
-        tex_result=tex_result,
-        tex_rows=tex_rows,
-        llm_rows=llm_rows,
-        proof_locations=proof_locations,
-        policy=policy,
-        matching_projection=matching_projection,
-    )
-    return _plan_reference_backed_recoveries(
-        tex_result=tex_result,
-        tex_rows=tex_rows,
-        llm_rows=llm_rows,
-        markdown_text=markdown_text,
-        proof_spans=proof_spans,
-        policy=policy,
-        location_index=location_index,
-        accepted_proof_owners=accepted_proof_owners,
+    return _ReferenceRecoveryPlan(
+        tuple(sorted(pending, key=lambda item: item.target_tex_index))
     )
 
 
@@ -751,16 +713,18 @@ def _apply_reference_type_corrections(
         if target_index in decided_targets:
             continue
         tex = tex_rows[target_index]
-        link = tex.link_decision
-        llm_index = tex.decision.llm_index
-        if (
-            link is None
-            or link.outcome != "linked"
-            or link.scores is None
-            or llm_index is None
-            or mapping.get(target_index) is None
-        ):
+        link = _require_link_decision(tex, phase="reference type correction")
+        if link.outcome != "linked":
             continue
+        assert link.scores is not None
+        assert link.command_evidence is not None
+        llm_index = tex.decision.llm_index
+        if llm_index is None:
+            raise RuntimeError(
+                "reference type correction requires the linked LLM position for "
+                f"TeX row {tex.statement.tex_id!r}"
+            )
+        final_index = mapping[target_index]
         llm = llm_rows[llm_index]
         tex_label = normalize_label_canonical(tex.statement.display_number)
         llm_label = normalize_label_canonical(llm.payload.author_label)
@@ -772,12 +736,8 @@ def _apply_reference_type_corrections(
             continue
         if not _REFERENCE_TYPE_REPAIR_GATE.accepts(link.scores):
             continue
-        if (
-            link.command_evidence is None
-            or link.command_evidence.category == "explicit_semantic_operator_conflict"
-        ):
+        if link.command_evidence.category == "explicit_semantic_operator_conflict":
             continue
-        final_index = mapping[target_index]
         original_type = statements[final_index]["type"]
         final_type = tex.statement.canonical_type.title()
         if original_type == final_type:
@@ -816,9 +776,7 @@ def _finalize_reference_recovery_decisions(
                 source_tex_indices=row.support.source_tex_indices,
                 reason=row.reason,
                 final_index=(
-                    mapping.get(row.target_tex_index)
-                    if row.action != "abstained"
-                    else None
+                    mapping[row.target_tex_index] if row.action != "abstained" else None
                 ),
                 llm_index=row.llm_index,
                 original_type=row.original_type,
@@ -826,3 +784,35 @@ def _finalize_reference_recovery_decisions(
             )
         )
     return tuple(decisions)
+
+
+def finalize_reference_recoveries(
+    *,
+    tex_result: TexExtractionResult,
+    tex_rows: Sequence[_TexRow],
+    llm_rows: Sequence[_LlmRow],
+    statements: list[ReconciledStatementPayload],
+    mapping: Mapping[int, int],
+    plan: _ReferenceRecoveryPlan,
+    accepted_proof_owners: Mapping[str, int],
+) -> tuple[ReferenceRecoveryDecision, ...]:
+    """Apply final type repairs and publish the complete reference decisions."""
+
+    pending = list(plan.pending)
+    _apply_reference_type_corrections(
+        tex_result=tex_result,
+        tex_rows=tex_rows,
+        llm_rows=llm_rows,
+        statements=statements,
+        mapping=mapping,
+        pending=pending,
+        accepted_proof_owners=accepted_proof_owners,
+    )
+    return _finalize_reference_recovery_decisions(
+        pending=pending,
+        tex_rows=tex_rows,
+        mapping=mapping,
+    )
+
+
+__all__ = ["finalize_reference_recoveries", "plan_reference_recoveries"]
