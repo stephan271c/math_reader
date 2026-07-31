@@ -7,6 +7,13 @@ export default defineConfig({
     path: "src/lib/api-client",
     postProcess: [],
   },
+  parser: {
+    filters: {
+      tags: {
+        exclude: ["observability"],
+      },
+    },
+  },
   plugins: [
     // The fetch client runtime is intentionally bundled into the generated
     // client/core folders, so @hey-api/client-fetch is not a package dependency.
