@@ -529,6 +529,7 @@ def build_launch_plan(
                 "uvicorn",
                 "app.main:app",
                 *(("--reload",) if reload_enabled else ()),
+                "--no-access-log",
                 "--port",
                 backend_port,
             ),
