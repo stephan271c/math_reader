@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from doc_processing.matching.content import (
     STATEMENT_PREPARATION_VERSION,
     PreparedStatementContent,
@@ -26,7 +28,7 @@ from doc_processing.reconciliation.statement_linker import (
 
 
 def test_observability_counts_only_production_link_and_body_decisions() -> None:
-    links = link_statements(
+    link_run = link_statements(
         (
             StatementLinkTexRow(
                 "tex-0", PreparedStatementContent.from_text("alpha beta gamma delta")
@@ -41,7 +43,9 @@ def test_observability_counts_only_production_link_and_body_decisions() -> None:
                 PreparedStatementContent.from_text("alpha beta gamma delta"),
             ),
         ),
+        diagnostics_enabled=True,
     )
+    links = link_run.decisions
     repairs = (
         StatementBodyRepairDecision(
             tex_id="tex-0",
@@ -71,17 +75,19 @@ def test_observability_counts_only_production_link_and_body_decisions() -> None:
         link_decisions=links,
         body_repair_decisions=repairs,
         proof_decisions=(),
+        statement_link_diagnostics=link_run.diagnostics,
     )
 
     summary = ReconciliationObservabilitySummary.from_results(result, projection=None)
 
-    assert summary.to_payload() == {
+    payload = summary.to_payload()
+    diagnostics = payload.pop("statement_link_diagnostics")
+    assert payload == {
         "policy_version": result.policy_version,
         "statement_link_provenance": {
             "linker_version": STATEMENT_LINKER_VERSION,
             "preparation_version": STATEMENT_PREPARATION_VERSION,
             "evidence_version": STATEMENT_PAIR_EVIDENCE_VERSION,
-            "algorithm_version": STATEMENT_ALIGNMENT_ALGORITHM_VERSION,
         },
         "link_counts": {
             "total": 2,
@@ -107,11 +113,31 @@ def test_observability_counts_only_production_link_and_body_decisions() -> None:
             "replaced_from_tex": 0,
         },
     }
+    assert isinstance(diagnostics, dict)
+    assert diagnostics["order_disposition"] == "trusted_monotonic"
+    assert diagnostics["source_row_count"] == 2
+    assert diagnostics["candidate_row_count"] == 1
+    assert diagnostics["retrieved_pair_count"] >= 1
+    assert diagnostics["elapsed_ms"] >= 0.0
     event = summary.reconciliation_event_payload()
     assert event["statement_linker_version"] == STATEMENT_LINKER_VERSION
-    assert (
-        event["statement_alignment_algorithm_version"]
-        == STATEMENT_ALIGNMENT_ALGORITHM_VERSION
-    )
+    assert "statement_alignment_algorithm_version" not in event
     assert event["linked_statement_count"] == 1
     assert event["statement_body_ocr_replacement_count"] == 0
+    assert event["statement_matcher_diagnostics"] == diagnostics
+    assert diagnostics["algorithm_version"] == STATEMENT_ALIGNMENT_ALGORITHM_VERSION
+    assert not any(
+        key.startswith("statement_matcher_")
+        for key in event
+        if key != "statement_matcher_diagnostics"
+    )
+
+    disabled_summary = ReconciliationObservabilitySummary.from_results(
+        replace(result, statement_link_diagnostics=None),
+        projection=None,
+    )
+    assert "statement_link_diagnostics" not in disabled_summary.to_payload()
+    assert (
+        "statement_matcher_diagnostics"
+        not in disabled_summary.reconciliation_event_payload()
+    )

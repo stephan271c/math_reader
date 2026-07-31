@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     embedding_backend: EmbeddingBackend = "torch"
     embedding_batch_size: int = Field(default=32, ge=1)
     embedding_verbose_diagnostics: bool = False
+    statement_matcher_diagnostics_enabled: bool = False
     llm_model: str | None = None
     llm_api_key: str | None = None
     llm_provider: str | None = None

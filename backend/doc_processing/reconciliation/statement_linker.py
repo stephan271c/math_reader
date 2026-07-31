@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal, cast
+from time import perf_counter
+from typing import Literal
 
 from doc_processing.matching.command_evidence import (
     CommandEvidence,
-    CommandEvidenceCategory,
     CommandEvidenceSignature,
 )
 from doc_processing.matching.content import (
@@ -16,16 +16,19 @@ from doc_processing.matching.content import (
     PreparedStatementContent,
 )
 from doc_processing.matching.statement_alignment import (
-    PINNED_DENSE_ALIGNMENT_POLICY,
+    DEFINITIVE_STATEMENT_ALIGNMENT_POLICY,
+    InputOrderContract,
+    OrderDisposition,
     OrderedStatementRow,
+    StatementAlignmentResult,
     UnlinkedStatementRow,
-    align_ordered_statements,
+    align_statements,
 )
 
 
-STATEMENT_LINKER_VERSION = "statement-linker-v2"
-STATEMENT_LINK_GATE = PINNED_DENSE_ALIGNMENT_POLICY.admission_gates[0]
-STATEMENT_PARTIAL_LINK_GATE = PINNED_DENSE_ALIGNMENT_POLICY.admission_gates[1]
+STATEMENT_LINKER_VERSION = "statement-linker-v4"
+STATEMENT_LINK_GATE = DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.admission_gates[0]
+STATEMENT_PARTIAL_LINK_GATE = DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.admission_gates[1]
 MAX_LINK_COMMAND_OBSERVATIONS = 16
 
 StatementLinkOutcome = Literal["linked", "unlinked"]
@@ -33,6 +36,69 @@ StatementNoLinkReason = Literal[
     "no_admissible_pair",
     "admissible_pair_assigned_elsewhere",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class StatementLinkDiagnostics:
+    """Bounded production-safe observations for one shared-core invocation."""
+
+    elapsed_seconds: float
+    algorithm_version: str
+    input_order_contract: InputOrderContract
+    order_disposition: OrderDisposition
+    source_row_count: int
+    candidate_row_count: int
+    retrieved_pair_count: int
+    admissible_edge_count: int
+    unordered_component_count: int
+    abstained_component_count: int
+    largest_work_unit_pair_count: int
+
+    @classmethod
+    def from_alignment(
+        cls,
+        alignment: StatementAlignmentResult,
+        *,
+        elapsed_seconds: float,
+        input_order_contract: InputOrderContract,
+    ) -> StatementLinkDiagnostics:
+        statistics = alignment.statistics
+        return cls(
+            elapsed_seconds=elapsed_seconds,
+            algorithm_version=alignment.algorithm_version,
+            input_order_contract=input_order_contract,
+            order_disposition=alignment.order_disposition,
+            source_row_count=statistics.source_row_count,
+            candidate_row_count=statistics.candidate_row_count,
+            retrieved_pair_count=statistics.retrieved_pair_count,
+            admissible_edge_count=statistics.admissible_edge_count,
+            unordered_component_count=statistics.unordered_component_count,
+            abstained_component_count=statistics.abstained_component_count,
+            largest_work_unit_pair_count=statistics.largest_work_unit_pair_count,
+        )
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "elapsed_ms": round(self.elapsed_seconds * 1000.0, 3),
+            "algorithm_version": self.algorithm_version,
+            "input_order_contract": self.input_order_contract,
+            "order_disposition": self.order_disposition,
+            "source_row_count": self.source_row_count,
+            "candidate_row_count": self.candidate_row_count,
+            "retrieved_pair_count": self.retrieved_pair_count,
+            "admissible_edge_count": self.admissible_edge_count,
+            "unordered_component_count": self.unordered_component_count,
+            "abstained_component_count": self.abstained_component_count,
+            "largest_work_unit_pair_count": self.largest_work_unit_pair_count,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class StatementLinkRun:
+    """Production decisions paired with non-authoritative matcher diagnostics."""
+
+    decisions: tuple[StatementLinkDecision, ...]
+    diagnostics: StatementLinkDiagnostics | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,7 +164,6 @@ def _bounded_command_evidence(evidence: CommandEvidence) -> CommandEvidence:
         category=evidence.category,
         source_signature=_bounded_signature(evidence.source_signature),
         candidate_signature=_bounded_signature(evidence.candidate_signature),
-        reason=evidence.reason,
         raw_source_signature=_bounded_signature(evidence.raw_source_signature),
     )
 
@@ -161,66 +226,13 @@ class StatementLinkDecision:
             "exact_safe": self.exact_safe,
             "scores": _scores_payload(self.scores),
             "tie_break_id": self.tie_break_id,
-            "command_evidence": _command_evidence_payload(self.command_evidence),
+            "command_evidence": (
+                self.command_evidence.to_payload()
+                if self.command_evidence is not None
+                else None
+            ),
             "reason": self.reason,
         }
-
-    @classmethod
-    def from_payload(cls, payload: Mapping[str, object]) -> StatementLinkDecision:
-        """Hydrate exactly the current immutable link schema."""
-
-        expected = {
-            "linker_version",
-            "outcome",
-            "tex_id",
-            "llm_stable_id",
-            "exact_safe",
-            "scores",
-            "tie_break_id",
-            "command_evidence",
-            "reason",
-        }
-        if set(payload) != expected:
-            raise ValueError("statement link payload has an invalid vocabulary")
-        linker_version = payload["linker_version"]
-        outcome = payload["outcome"]
-        tex_id = payload["tex_id"]
-        llm_stable_id = payload["llm_stable_id"]
-        exact_safe = payload["exact_safe"]
-        tie_break_id = payload["tie_break_id"]
-        reason = payload["reason"]
-        if not isinstance(linker_version, str):
-            raise ValueError("statement linker version must be a string")
-        if outcome not in {"linked", "unlinked"}:
-            raise ValueError("statement link outcome is invalid")
-        if not isinstance(tex_id, str):
-            raise ValueError("statement link TeX identity must be a string")
-        if llm_stable_id is not None and not isinstance(llm_stable_id, str):
-            raise ValueError("statement link LLM identity must be a string or null")
-        if exact_safe is not None and not isinstance(exact_safe, bool):
-            raise ValueError("statement link exact observation must be boolean or null")
-        if tie_break_id is not None and not isinstance(tie_break_id, str):
-            raise ValueError(
-                "statement link tie-break identity must be a string or null"
-            )
-        if reason is not None and reason not in {
-            "no_admissible_pair",
-            "admissible_pair_assigned_elsewhere",
-        }:
-            raise ValueError("statement no-link reason is invalid")
-        return cls(
-            tex_id=tex_id,
-            outcome=cast(StatementLinkOutcome, outcome),
-            llm_stable_id=llm_stable_id,
-            exact_safe=exact_safe,
-            scores=_scores_from_payload(payload["scores"]),
-            tie_break_id=tie_break_id,
-            command_evidence=_command_evidence_from_payload(
-                payload["command_evidence"]
-            ),
-            reason=cast(StatementNoLinkReason | None, reason),
-            linker_version=linker_version,
-        )
 
 
 def _scores_payload(scores: ContentMatchScores | None) -> dict[str, object] | None:
@@ -232,115 +244,6 @@ def _scores_payload(scores: ContentMatchScores | None) -> dict[str, object] | No
         "llm_precision": scores.multiset_precision,
         "ordered_similarity": scores.ordered_similarity,
     }
-
-
-def _scores_from_payload(value: object) -> ContentMatchScores | None:
-    if value is None:
-        return None
-    if not isinstance(value, Mapping) or set(value) != {
-        "overlap_count",
-        "tex_recall",
-        "llm_precision",
-        "ordered_similarity",
-    }:
-        raise ValueError("statement link scores have an invalid shape")
-    overlap = value["overlap_count"]
-    rates = (
-        value["tex_recall"],
-        value["llm_precision"],
-        value["ordered_similarity"],
-    )
-    if isinstance(overlap, bool) or not isinstance(overlap, int):
-        raise ValueError("statement link overlap must be an integer")
-    if any(
-        isinstance(rate, bool) or not isinstance(rate, (int, float)) for rate in rates
-    ):
-        raise ValueError("statement link score rates must be numeric")
-    return ContentMatchScores(overlap, *rates)
-
-
-def _signature_payload(
-    signature: CommandEvidenceSignature | None,
-) -> dict[str, object] | None:
-    if signature is None:
-        return None
-    return {
-        "lossy_commands": list(signature.lossy_commands),
-        "unknown_commands": list(signature.unknown_commands),
-    }
-
-
-def _signature_from_payload(value: object) -> CommandEvidenceSignature | None:
-    if value is None:
-        return None
-    if not isinstance(value, Mapping) or set(value) != {
-        "lossy_commands",
-        "unknown_commands",
-    }:
-        raise ValueError("statement link command signature has an invalid shape")
-    lossy = value["lossy_commands"]
-    unknown = value["unknown_commands"]
-    if not isinstance(lossy, list) or not isinstance(unknown, list):
-        raise ValueError("statement link command observations must be arrays")
-    if (
-        len(lossy) > MAX_LINK_COMMAND_OBSERVATIONS
-        or len(unknown) > MAX_LINK_COMMAND_OBSERVATIONS
-        or any(
-            not isinstance(command, str) or not command
-            for command in (*lossy, *unknown)
-        )
-    ):
-        raise ValueError("statement link command observations are invalid")
-    return CommandEvidenceSignature(tuple(lossy), tuple(unknown))
-
-
-def _command_evidence_payload(
-    evidence: CommandEvidence | None,
-) -> dict[str, object] | None:
-    if evidence is None:
-        return None
-    return {
-        "category": evidence.category,
-        "reason": evidence.reason,
-        "resolved": evidence.resolved,
-        "conflicting": evidence.conflicting,
-        "source_signature": _signature_payload(evidence.source_signature),
-        "candidate_signature": _signature_payload(evidence.candidate_signature),
-        "raw_source_signature": _signature_payload(evidence.raw_source_signature),
-    }
-
-
-def _command_evidence_from_payload(value: object) -> CommandEvidence | None:
-    if value is None:
-        return None
-    if not isinstance(value, Mapping) or set(value) != {
-        "category",
-        "reason",
-        "resolved",
-        "conflicting",
-        "source_signature",
-        "candidate_signature",
-        "raw_source_signature",
-    }:
-        raise ValueError("statement link command evidence has an invalid shape")
-    category = value["category"]
-    reason = value["reason"]
-    resolved = value["resolved"]
-    conflicting = value["conflicting"]
-    if not isinstance(category, str) or not isinstance(reason, str):
-        raise ValueError("statement link command category and reason must be strings")
-    if not isinstance(resolved, bool) or not isinstance(conflicting, bool):
-        raise ValueError("statement link command observations must be boolean")
-    evidence = CommandEvidence(
-        category=cast(CommandEvidenceCategory, category),
-        source_signature=_signature_from_payload(value["source_signature"]),
-        candidate_signature=_signature_from_payload(value["candidate_signature"]),
-        reason=reason,
-        raw_source_signature=_signature_from_payload(value["raw_source_signature"]),
-    )
-    if evidence.resolved != resolved or evidence.conflicting != conflicting:
-        raise ValueError("statement link command evidence contains contradictory bits")
-    return evidence
 
 
 def _ordered_tex_rows(
@@ -391,8 +294,10 @@ def _validate_sequence_indices(
         raise ValueError(f"statement linker requires unique {name} sequence indices")
 
 
-def _production_no_link_reason(row: UnlinkedStatementRow) -> StatementNoLinkReason:
-    if row.reason in {"no_admissible_pair", "crossing_exact_edge_excluded"}:
+def _production_no_link_reason(
+    row: UnlinkedStatementRow,
+) -> StatementNoLinkReason:
+    if row.reason == "no_admissible_pair":
         return "no_admissible_pair"
     return "admissible_pair_assigned_elsewhere"
 
@@ -400,9 +305,14 @@ def _production_no_link_reason(row: UnlinkedStatementRow) -> StatementNoLinkReas
 def link_statements(
     tex_rows: Sequence[StatementLinkTexRow],
     llm_rows: Sequence[StatementLinkLlmRow],
-) -> tuple[StatementLinkDecision, ...]:
-    """Link production rows through the pinned shared alignment core once."""
+    *,
+    order_contract: InputOrderContract = "trusted",
+    diagnostics_enabled: bool = False,
+) -> StatementLinkRun:
+    """Link production rows once with optional non-authoritative diagnostics."""
 
+    if order_contract not in ("trusted", "untrusted"):
+        raise ValueError("statement linker requires an explicit order contract")
     ordered_tex = _ordered_tex_rows(tex_rows)
     ordered_llm = _ordered_llm_rows(llm_rows)
     tex_positions = {
@@ -415,27 +325,35 @@ def link_statements(
         )
         for position, row in enumerate(ordered_llm)
     }
-    alignment = align_ordered_statements(
-        tuple(
-            OrderedStatementRow(
-                stable_id=row.tex_id,
-                sequence_index=tex_positions[row.tex_id],
-                content=row.content,
-                command_content=row.command_content,
-                raw_command_content=row.raw_command_content,
-            )
-            for row in ordered_tex
-        ),
-        tuple(
-            OrderedStatementRow(
-                stable_id=row.llm_stable_id,
-                sequence_index=llm_positions[row.llm_stable_id],
-                content=row.content,
-            )
-            for row in ordered_llm
-        ),
-        policy=PINNED_DENSE_ALIGNMENT_POLICY,
+    source_rows = tuple(
+        OrderedStatementRow(
+            stable_id=row.tex_id,
+            sequence_index=tex_positions[row.tex_id],
+            content=row.content,
+            command_content=row.command_content,
+            raw_command_content=row.raw_command_content,
+        )
+        for row in ordered_tex
     )
+    candidate_rows = tuple(
+        OrderedStatementRow(
+            stable_id=row.llm_stable_id,
+            sequence_index=llm_positions[row.llm_stable_id],
+            content=row.content,
+        )
+        for row in ordered_llm
+    )
+    started = perf_counter() if diagnostics_enabled else None
+    alignment = align_statements(
+        source_rows,
+        candidate_rows,
+        order_contract=order_contract,
+        policy=DEFINITIVE_STATEMENT_ALIGNMENT_POLICY,
+        collect_diagnostics=diagnostics_enabled,
+        measure_memory=False,
+        measure_timings=diagnostics_enabled,
+    )
+    elapsed_seconds = perf_counter() - started if started is not None else 0.0
     edge_by_tex = {edge.source_id: edge for edge in alignment.selected_edges}
     unlinked_by_tex = {
         row.stable_id: row for row in alignment.unlinked_rows if row.side == "source"
@@ -472,7 +390,17 @@ def link_statements(
                 reason=None,
             )
         )
-    return tuple(decisions)
+    decision_rows = tuple(decisions)
+    diagnostics = (
+        StatementLinkDiagnostics.from_alignment(
+            alignment,
+            elapsed_seconds=elapsed_seconds,
+            input_order_contract=order_contract,
+        )
+        if diagnostics_enabled
+        else None
+    )
+    return StatementLinkRun(decisions=decision_rows, diagnostics=diagnostics)
 
 
 __all__ = [
@@ -480,7 +408,9 @@ __all__ = [
     "STATEMENT_LINKER_VERSION",
     "STATEMENT_LINK_GATE",
     "StatementLinkDecision",
+    "StatementLinkDiagnostics",
     "StatementLinkLlmRow",
+    "StatementLinkRun",
     "StatementLinkTexRow",
     "link_statements",
 ]

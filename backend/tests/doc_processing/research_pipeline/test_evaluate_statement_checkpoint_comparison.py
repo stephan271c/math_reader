@@ -13,6 +13,7 @@ from doc_processing.research_pipeline.s06_analysis.evaluate_statement_checkpoint
     build_comparison,
     collapse_reviews,
     compare_policies,
+    load_current_reports,
     score_policy,
 )
 
@@ -308,6 +309,33 @@ def test_build_comparison_respects_legacy_policy_and_current_boundaries(
     assert metrics["current_v2_selected"]["correct_assignment_count"] == 2
     assert metrics["current_v2_confirmed"]["correct_assignment_count"] == 1
     assert set(payload["strata"]) == {"near_boundary", "random_gold"}
+
+
+def test_current_reports_are_read_once_for_both_boundaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_current_report(tmp_path, "current.json")
+    original_read_bytes = Path.read_bytes
+    reads = 0
+
+    def counted_read_bytes(path: Path) -> bytes:
+        nonlocal reads
+        reads += 1
+        return original_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", counted_read_bytes)
+
+    current = load_current_reports(
+        processed_root=tmp_path,
+        report_name="current.json",
+    )
+
+    assert reads == 1
+    assert current.selected.report_manifest_sha256 == (
+        current.confirmed.report_manifest_sha256
+    )
+    assert current.selected.assignments[("paper", 1)] == 10
+    assert current.confirmed.assignments[("paper", 1)] is None
 
 
 def test_build_comparison_rejects_historical_reports_with_default_flags(

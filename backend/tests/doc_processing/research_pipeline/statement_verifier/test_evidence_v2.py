@@ -5,7 +5,12 @@ from dataclasses import replace
 import pytest
 
 from doc_processing.matching.content import PreparedStatementContent
-from doc_processing.matching.statement_alignment import OrderedStatementRow
+from doc_processing.matching.command_evidence import CommandEvidence
+from doc_processing.matching.statement_alignment import (
+    DEFINITIVE_STATEMENT_ALIGNMENT_POLICY,
+    NoLinkReason,
+    OrderedStatementRow,
+)
 from doc_processing.reconciliation.statement_linker import (
     StatementLinkLlmRow,
     StatementLinkTexRow,
@@ -17,11 +22,11 @@ from doc_processing.research_pipeline.s06_analysis.statement_verifier.types impo
 )
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.v2 import (
     EVIDENCE_V2_BASELINE_PROFILE,
-    PRODUCTION_DIAGNOSTIC_PROFILE,
     RECALL_FIRST_2026_POLICY_ID,
     STRONG_FIRST_2026_POLICY_ID,
     compare_paper_v2,
     compare_statement_pair_v2,
+    classify_research_pair,
     historical_checkpoint_by_id,
     policy_profile_by_id,
     run_production_baseline,
@@ -70,7 +75,11 @@ def _candidate(
     )
 
 
-def test_identical_prepared_rows_select_the_same_stable_pairs_as_production() -> None:
+def test_baseline_calls_canonical_matcher_and_matches_production(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import doc_processing.research_pipeline.s06_analysis.statement_verifier.v2 as v2
+
     alpha = PreparedStatementContent.from_text(
         "Every compact alpha space has a finite beta cover."
     )
@@ -86,7 +95,17 @@ def test_identical_prepared_rows_select_the_same_stable_pairs_as_production() ->
         OrderedStatementRow("part#1", 1, beta),
     )
 
-    research = run_production_baseline(source_rows, candidate_rows)
+    canonical = v2.align_statements
+    calls: list[object] = []
+
+    def counted(*args: object, **kwargs: object) -> object:
+        calls.append(kwargs.get("order_contract"))
+        return canonical(*args, **kwargs)
+
+    monkeypatch.setattr(v2, "align_statements", counted)
+    research = run_production_baseline(
+        source_rows, candidate_rows, order_contract="trusted"
+    )
     production = link_statements(
         (
             StatementLinkTexRow("tex-alpha", alpha, sequence_index=0),
@@ -96,8 +115,9 @@ def test_identical_prepared_rows_select_the_same_stable_pairs_as_production() ->
             StatementLinkLlmRow("part#0", alpha, sequence_index=0),
             StatementLinkLlmRow("part#1", beta, sequence_index=1),
         ),
-    )
+    ).decisions
 
+    assert calls == ["trusted"]
     assert {
         (edge.source_id, edge.candidate_id) for edge in research.selected_edges
     } == {
@@ -105,7 +125,28 @@ def test_identical_prepared_rows_select_the_same_stable_pairs_as_production() ->
     }
 
 
-def test_production_baseline_is_monotonic_one_to_one_and_reports_crossing_audit() -> (
+def test_historical_discovery_lane_explicitly_uses_untrusted_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import doc_processing.research_pipeline.s06_analysis.statement_verifier.v2 as v2
+
+    observed: list[object] = []
+    canonical = v2.align_statements
+
+    def counted(*args: object, **kwargs: object) -> object:
+        observed.append(kwargs.get("order_contract"))
+        return canonical(*args, **kwargs)
+
+    monkeypatch.setattr(v2, "align_statements", counted)
+    compare_paper_v2(
+        [_gold(1, "Every compact alpha space has a finite beta cover.")],
+        [_candidate(0, "Every compact alpha space has a finite beta cover.")],
+    )
+
+    assert observed == ["untrusted"]
+
+
+def test_production_baseline_uses_order_independent_assignment_for_crossing_anchors() -> (
     None
 ):
     gold = [
@@ -118,25 +159,64 @@ def test_production_baseline_is_monotonic_one_to_one_and_reports_crossing_audit(
     ]
 
     baseline = compare_paper_v2(gold, candidates)
-    audited = compare_paper_v2(
-        gold,
-        candidates,
-        profile=PRODUCTION_DIAGNOSTIC_PROFILE,
-    )
-
     selected = [
         (match.gold_index, match.best_candidate.global_index)
         for match in baseline
         if match.identity_selected and match.best_candidate is not None
     ]
-    assert len(selected) == 1
+    assert selected == [(1, 1), (2, 0)]
     assert len({source for source, _ in selected}) == len(selected)
     assert len({candidate for _, candidate in selected}) == len(selected)
-    reordered = next(match for match in audited if not match.identity_selected)
-    assert reordered.assignment_diagnostics[0].disposition == (
-        "crossing_unique_exact_edge"
+
+
+def test_untrusted_reordered_fuzzy_pairs_are_both_selected() -> None:
+    alpha = "Every compact alpha space has a finite beta cover."
+    beta = "Every complete gamma space has a countable delta basis."
+    gold = [_gold(1, alpha), _gold(2, beta)]
+    candidates = [
+        _candidate(0, f"{beta} Clearly."),
+        _candidate(1, f"{alpha} Clearly."),
+    ]
+
+    matches = compare_paper_v2(gold, candidates)
+
+    assert [
+        (match.gold_index, match.best_candidate.global_index)
+        for match in matches
+        if match.identity_selected and match.best_candidate is not None
+    ] == [(1, 1), (2, 0)]
+
+
+@pytest.mark.parametrize(
+    ("size", "reason"),
+    [
+        (2, "unordered_component_ambiguous"),
+        (7, "unordered_component_oversized"),
+    ],
+)
+def test_assignment_diagnostics_preserve_real_canonical_reason(
+    size: int,
+    reason: NoLinkReason,
+) -> None:
+    duplicate = "duplicate alpha beta gamma exact complete body"
+
+    matches = compare_paper_v2(
+        [_gold(index + 1, duplicate) for index in range(size)],
+        [_candidate(index, duplicate) for index in range(size)],
+        collect_diagnostics=True,
     )
-    assert reordered.best_candidate is not None
+
+    assert all(not match.identity_selected for match in matches)
+    assert {
+        diagnostic.reason
+        for match in matches
+        for diagnostic in match.assignment_diagnostics
+    } == {reason}
+    assert all(len(match.assignment_diagnostics) == 1 for match in matches)
+    assert all(
+        match.assignment_diagnostics[0].to_dict()["reason"] == reason
+        for match in matches
+    )
 
 
 def test_confirmation_is_a_filter_of_selected_and_retention_is_not_assignment() -> None:
@@ -147,7 +227,7 @@ def test_confirmation_is_a_filter_of_selected_and_retention_is_not_assignment() 
     suggestion = compare_paper_v2(
         [_gold(1, "alpha beta gamma delta epsilon")],
         [_candidate(0, "alpha beta")],
-        profile=PRODUCTION_DIAGNOSTIC_PROFILE,
+        collect_diagnostics=True,
     )[0]
 
     assert conflict.identity_selected is True
@@ -156,8 +236,8 @@ def test_confirmation_is_a_filter_of_selected_and_retention_is_not_assignment() 
     assert conflict.index_eligible is True
     assert suggestion.identity_selected is False
     assert suggestion.identity_confirmed is False
-    assert suggestion.index_eligible is True
-    assert suggestion.suggestion_only is True
+    assert suggestion.index_eligible is False
+    assert suggestion.best_candidate is not None
 
 
 def test_type_and_completeness_metadata_cannot_change_core_assignment() -> None:
@@ -188,24 +268,26 @@ def test_diagnostic_collection_is_optional(monkeypatch: pytest.MonkeyPatch) -> N
     ]
     import doc_processing.research_pipeline.s06_analysis.statement_verifier.v2 as v2
 
-    original = v2.compare_statement_pair_v2
+    original = v2.PreparedStatementContent.from_text
     calls = 0
 
-    def counted(*args, **kwargs):
+    def counted(text: str) -> PreparedStatementContent:
         nonlocal calls
         calls += 1
-        return original(*args, **kwargs)
+        return original(text)
 
-    monkeypatch.setattr(v2, "compare_statement_pair_v2", counted)
+    monkeypatch.setattr(v2.PreparedStatementContent, "from_text", counted)
     baseline = compare_paper_v2([source], candidates)[0]
-    assert calls == 0
+    assert calls == 3
     assert baseline.alternatives == ()
 
-    diagnostic = compare_paper_v2(
-        [source], candidates, profile=PRODUCTION_DIAGNOSTIC_PROFILE
-    )[0]
-    assert calls == 2
+    calls = 0
+    diagnostic = compare_paper_v2([source], candidates, collect_diagnostics=True)[0]
+    assert calls == 3
     assert len(diagnostic.alternatives) == 1
+    assert diagnostic.identity_selected == baseline.identity_selected
+    assert diagnostic.identity_confirmed == baseline.identity_confirmed
+    assert diagnostic.index_eligible == baseline.index_eligible
 
 
 def test_pair_analysis_is_derived_from_shared_evidence() -> None:
@@ -215,10 +297,52 @@ def test_pair_analysis_is_derived_from_shared_evidence() -> None:
     )
 
     assert evidence.shared.multiset_overlap_count == 3
-    assert evidence.token_evidence.multiset_overlap_count == 3
-    assert evidence.to_dict()["shared_evidence_version"] == (
-        evidence.shared.evidence_version
+    payload = evidence.to_dict()
+    assert payload["shared_evidence"] == evidence.shared.to_payload()
+    assert set(payload) == {
+        "shared_evidence",
+        "type_agreement",
+        "failed_gates",
+        "tier",
+        "reason",
+    }
+
+
+@pytest.mark.parametrize(
+    "category",
+    [
+        "exact_semantic_agreement",
+        "one_sided_command_loss",
+        "audited_representational_alias",
+        "rendered_projection_resolved",
+        "unresolved_unknown_command_difference",
+        "structural_lossy_command_conflict",
+        "explicit_semantic_operator_conflict",
+        "unavailable_or_unrenderable",
+    ],
+)
+def test_research_uses_the_canonical_command_category(category: str) -> None:
+    base = compare_statement_pair_v2(
+        _gold(1, "alpha beta gamma"),
+        _candidate(0, "alpha beta gamma"),
+    ).shared
+    command = CommandEvidence(
+        category=category,  # type: ignore[arg-type]
+        source_signature=base.command_evidence.source_signature,
+        candidate_signature=base.command_evidence.candidate_signature,
     )
+    shared = replace(base, command_evidence=command)
+
+    classification = classify_research_pair(
+        shared,
+        type_agreement="exact",
+        settings=EVIDENCE_V2_BASELINE_PROFILE.settings,
+    )
+
+    assert classification.shared.command_evidence is command
+    shared_payload = classification.to_dict()["shared_evidence"]
+    assert isinstance(shared_payload, dict)
+    assert shared_payload["command_evidence"] == command.to_payload()
 
 
 def test_historical_matchers_are_metadata_not_live_profiles() -> None:
@@ -259,12 +383,11 @@ def test_baseline_profile_pins_shared_core_and_has_no_recovery() -> None:
     payload = EVIDENCE_V2_BASELINE_PROFILE.to_dict()
 
     assert payload["primary_assignment"] == {
-        "method": "shared_pinned_production_core",
-        "strictly_monotonic": True,
+        "method": "canonical_definitive_production_matcher",
         "one_to_one": True,
-        "legacy_seed_enabled": False,
-        "reorder_recovery_enabled": False,
+        "trusted_order_monotonic": True,
+        "crossing_or_untrusted_order_independent": True,
     }
-    assert payload["shared_core_policy"]["policy_id"] == (
-        "statement-identity-dense-objective-v1"
+    assert payload["shared_core_policy"] == (
+        DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.to_payload()
     )

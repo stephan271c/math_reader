@@ -73,6 +73,22 @@ class StatementPairEvidence:
     def ordered_similarity(self) -> float:
         return self.scores.ordered_similarity
 
+    def to_payload(self) -> dict[str, object]:
+        """Return the stable policy-free semantic representation."""
+
+        return {
+            "evidence_version": self.evidence_version,
+            "exact_safe_equal": self.exact_safe_equal,
+            "multiset_overlap_count": self.multiset_overlap_count,
+            "source_recall": self.source_recall,
+            "candidate_precision": self.candidate_precision,
+            "ordered_similarity": self.ordered_similarity,
+            "containment_direction": self.containment_direction,
+            "shared_prefix_token_count": self.shared_prefix_token_count,
+            "shared_suffix_token_count": self.shared_suffix_token_count,
+            "command_evidence": self.command_evidence.to_payload(),
+        }
+
 
 def collect_statement_pair_evidence(
     source: PreparedStatementContent,
@@ -80,6 +96,7 @@ def collect_statement_pair_evidence(
     *,
     command_source: PreparedStatementContent | None = None,
     raw_command_source: PreparedStatementContent | None = None,
+    overlap_count: int | None = None,
 ) -> StatementPairEvidence:
     """Collect shared facts without applying an admission or assignment policy."""
 
@@ -87,7 +104,7 @@ def collect_statement_pair_evidence(
         exact_safe_equal=(
             source.exact_key is not None and source.exact_key == candidate.exact_key
         ),
-        scores=score_content(source, candidate),
+        scores=score_content(source, candidate, overlap_count=overlap_count),
         containment_direction=_containment_direction(source, candidate),
         shared_prefix_token_count=_common_prefix(source.tokens, candidate.tokens),
         shared_suffix_token_count=_common_suffix(source.tokens, candidate.tokens),

@@ -13,6 +13,11 @@ import pytest
 from doc_processing.research_pipeline.s06_analysis import (
     production_statement_repair_replay as replay,
 )
+from doc_processing.research_pipeline.s06_analysis.exact_target_scoring import (
+    ExactTargetCounts,
+    ExactTargetTruth,
+    score_exact_targets,
+)
 
 
 FIXTURE_ROOT = (
@@ -36,6 +41,22 @@ def _replace_decision(
         replacement if _tex_id(decision) == tex_id else decision
         for decision in decisions
     )
+
+
+def _linking_payload(
+    counts: ExactTargetCounts, *, true_negative: int
+) -> dict[str, object]:
+    return {
+        "true_positive": counts.true_positive,
+        "false_positive": counts.false_positive,
+        "false_negative": counts.false_negative,
+        "true_negative": true_negative,
+        **{
+            key: value
+            for key, value in counts.render().items()
+            if key not in {"true_positive", "false_positive", "false_negative"}
+        },
+    }
 
 
 def _run(output: Path, *, input_root: Path = FIXTURE_ROOT) -> dict[str, object]:
@@ -88,6 +109,38 @@ def test_checked_jsonl_parses_complete_positive_and_negative_labels() -> None:
     )
 
 
+def test_replay_adapter_matches_canonical_raw_exact_target_counts() -> None:
+    labels = {label.key: label for label in replay.load_labels(LABELS)}
+    decisions = {
+        (str(row["paper_id"]), _tex_id(row)): row
+        for row in replay._execute_once(replay.load_papers(PAPERS))
+    }
+    available_keys = decisions.keys()
+
+    replay_counts = replay.exact_target_counts_for_replay(
+        labels,
+        decisions,
+        available_keys=available_keys,
+    )
+    canonical_counts = score_exact_targets(
+        {
+            key: ExactTargetTruth(
+                label.expected_llm_stable_id,
+                candidate_existence_exhaustive=True,
+            )
+            for key, label in labels.items()
+            if label.review_status == "complete"
+        },
+        {
+            key: row["link"]["llm_stable_id"]  # type: ignore[index]
+            for key, row in decisions.items()
+        },
+        available_keys=available_keys,
+    )
+
+    assert replay_counts == canonical_counts
+
+
 def test_real_production_linker_and_repairer_emit_every_selected_tex_decision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -109,7 +162,9 @@ def test_real_production_linker_and_repairer_emit_every_selected_tex_decision(
         return real_applier(*args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(
-        replay.production_reconciler, "link_statements", observed_linker
+        replay.production_reconciler,
+        "link_statements",
+        observed_linker,
     )
     monkeypatch.setattr(
         replay.production_reconciler, "repair_linked_statement", observed_repairer
@@ -259,14 +314,18 @@ def test_unreviewed_non_seed_decision_enters_queue_and_completeness_denominator(
     assert queue[0]["paper_id"] == "paper-development"
     assert queue[0]["tex_id"] == "tex-extra"
     assert queue[0]["reason"] == "review_label_missing"
-    assert aggregate["linking"] == {
-        "true_positive": 2,
-        "false_positive": 0,
-        "false_negative": 0,
-        "true_negative": 1,
-        "precision": 1.0,
-        "recall": 1.0,
-    }
+    assert aggregate["linking"] == _linking_payload(
+        ExactTargetCounts(
+            true_positive=2,
+            reviewed=3,
+            eligible=3,
+            exact_target_truth=2,
+            exhaustive_no_target_truth=1,
+            assignment_record=3,
+            reviewed_assignment=2,
+        ),
+        true_negative=1,
+    )
     assert aggregate["replacement"] == {
         "true_positive": 1,
         "false_positive": 0,
@@ -281,14 +340,18 @@ def test_unreviewed_non_seed_decision_enters_queue_and_completeness_denominator(
             "replayed_paper_count": 1,
             "decision_denominator": 3,
             "complete_review_count": 2,
-            "linking": {
-                "true_positive": 1,
-                "false_positive": 0,
-                "false_negative": 0,
-                "true_negative": 1,
-                "precision": 1.0,
-                "recall": 1.0,
-            },
+            "linking": _linking_payload(
+                ExactTargetCounts(
+                    true_positive=1,
+                    reviewed=2,
+                    eligible=2,
+                    exact_target_truth=1,
+                    exhaustive_no_target_truth=1,
+                    assignment_record=2,
+                    reviewed_assignment=1,
+                ),
+                true_negative=1,
+            ),
             "replacement": {
                 "true_positive": 1,
                 "false_positive": 0,
@@ -303,14 +366,17 @@ def test_unreviewed_non_seed_decision_enters_queue_and_completeness_denominator(
             "replayed_paper_count": 1,
             "decision_denominator": 1,
             "complete_review_count": 1,
-            "linking": {
-                "true_positive": 1,
-                "false_positive": 0,
-                "false_negative": 0,
-                "true_negative": 0,
-                "precision": 1.0,
-                "recall": 1.0,
-            },
+            "linking": _linking_payload(
+                ExactTargetCounts(
+                    true_positive=1,
+                    reviewed=1,
+                    eligible=1,
+                    exact_target_truth=1,
+                    assignment_record=1,
+                    reviewed_assignment=1,
+                ),
+                true_negative=0,
+            ),
             "replacement": {
                 "true_positive": 0,
                 "false_positive": 0,
@@ -425,6 +491,21 @@ def test_missing_labeled_selected_decision_and_missing_label_are_disjoint() -> N
         ("tex-a", "production_decision_missing"),
         ("tex-extra", "review_label_missing"),
     }
+    assert aggregate["linking"] == _linking_payload(
+        ExactTargetCounts(
+            true_positive=1,
+            false_negative=1,
+            missing_assignment_record=1,
+            reviewed=3,
+            eligible=3,
+            exact_target_truth=2,
+            exhaustive_no_target_truth=1,
+            assignment_record=2,
+            reviewed_assignment=1,
+        ),
+        true_negative=1,
+    )
+    assert aggregate["linking"]["recall"] == 0.5  # type: ignore[index]
 
 
 def test_duplicate_and_unexpected_production_decisions_are_rejected() -> None:
@@ -514,14 +595,19 @@ def test_negative_link_replacement_proposal_counts_fp_and_reviewed_harms() -> No
         deterministic=True,
     )
 
-    assert aggregate["linking"] == {
-        "true_positive": 2,
-        "false_positive": 1,
-        "false_negative": 0,
-        "true_negative": 0,
-        "precision": 0.666667,
-        "recall": 1.0,
-    }
+    assert aggregate["linking"] == _linking_payload(
+        ExactTargetCounts(
+            true_positive=2,
+            false_positive=1,
+            reviewed=3,
+            eligible=3,
+            exact_target_truth=2,
+            exhaustive_no_target_truth=1,
+            assignment_record=3,
+            reviewed_assignment=3,
+        ),
+        true_negative=0,
+    )
     assert aggregate["replacement"] == {
         "true_positive": 1,
         "false_positive": 1,
@@ -557,14 +643,21 @@ def test_wrong_positive_link_replacement_counts_link_and_replacement_errors() ->
         deterministic=True,
     )
 
-    assert aggregate["linking"] == {
-        "true_positive": 1,
-        "false_positive": 1,
-        "false_negative": 1,
-        "true_negative": 1,
-        "precision": 0.5,
-        "recall": 0.5,
-    }
+    assert aggregate["linking"] == _linking_payload(
+        ExactTargetCounts(
+            true_positive=1,
+            false_positive=1,
+            false_negative=1,
+            wrong_target=1,
+            reviewed=3,
+            eligible=3,
+            exact_target_truth=2,
+            exhaustive_no_target_truth=1,
+            assignment_record=3,
+            reviewed_assignment=2,
+        ),
+        true_negative=1,
+    )
     assert aggregate["replacement"] == {
         "true_positive": 0,
         "false_positive": 1,

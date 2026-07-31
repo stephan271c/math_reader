@@ -10,15 +10,12 @@ from doc_processing.references.tex_overlay import (
     TexReferenceProjectionTotals,
 )
 from doc_processing.matching.content import STATEMENT_PREPARATION_VERSION
-from doc_processing.matching.statement_alignment import (
-    STATEMENT_ALIGNMENT_ALGORITHM_VERSION,
-)
 from doc_processing.matching.statement_identity import (
     STATEMENT_PAIR_EVIDENCE_VERSION,
 )
 
 from .contracts import RECONCILIATION_POLICY_VERSION, ReconciliationResult
-from .statement_linker import STATEMENT_LINKER_VERSION
+from .statement_linker import STATEMENT_LINKER_VERSION, StatementLinkDiagnostics
 
 
 def _validate_counts(value: object, *, context: str) -> None:
@@ -79,17 +76,6 @@ class StatementLinkProvenance:
     linker_version: str = STATEMENT_LINKER_VERSION
     preparation_version: str = STATEMENT_PREPARATION_VERSION
     evidence_version: str = STATEMENT_PAIR_EVIDENCE_VERSION
-    algorithm_version: str = STATEMENT_ALIGNMENT_ALGORITHM_VERSION
-
-    def __post_init__(self) -> None:
-        if self.linker_version != STATEMENT_LINKER_VERSION:
-            raise ValueError("unsupported production statement linker version")
-        if self.preparation_version != STATEMENT_PREPARATION_VERSION:
-            raise ValueError("unsupported statement preparation version")
-        if self.evidence_version != STATEMENT_PAIR_EVIDENCE_VERSION:
-            raise ValueError("unsupported statement pair evidence version")
-        if self.algorithm_version != STATEMENT_ALIGNMENT_ALGORITHM_VERSION:
-            raise ValueError("unsupported statement alignment algorithm version")
 
     def to_payload(self) -> dict[str, str]:
         return {item.name: getattr(self, item.name) for item in fields(self)}
@@ -143,6 +129,7 @@ class ReconciliationObservabilitySummary:
     statement_link_provenance: StatementLinkProvenance = field(
         default_factory=StatementLinkProvenance
     )
+    statement_link_diagnostics: StatementLinkDiagnostics | None = None
 
     def __post_init__(self) -> None:
         if self.policy_version != RECONCILIATION_POLICY_VERSION:
@@ -219,6 +206,7 @@ class ReconciliationObservabilitySummary:
             reference_projection_totals=(
                 projection.totals if projection is not None else None
             ),
+            statement_link_diagnostics=reconciliation.statement_link_diagnostics,
         )
 
     def to_payload(self) -> dict[str, object]:
@@ -233,13 +221,17 @@ class ReconciliationObservabilitySummary:
             payload["reference_projection_totals"] = (
                 self.reference_projection_totals.to_payload()
             )
+        if self.statement_link_diagnostics is not None:
+            payload["statement_link_diagnostics"] = (
+                self.statement_link_diagnostics.to_payload()
+            )
         return payload
 
     def reconciliation_event_payload(self) -> dict[str, object]:
         links = self.link_counts
         repairs = self.body_repair_counts
         proofs = self.proof_counts
-        return {
+        payload: dict[str, object] = {
             "reconciliation_version": self.policy_version,
             "statement_linker_version": self.statement_link_provenance.linker_version,
             "statement_preparation_version": (
@@ -247,9 +239,6 @@ class ReconciliationObservabilitySummary:
             ),
             "statement_pair_evidence_version": (
                 self.statement_link_provenance.evidence_version
-            ),
-            "statement_alignment_algorithm_version": (
-                self.statement_link_provenance.algorithm_version
             ),
             "statement_link_count": links.total,
             "linked_statement_count": links.linked,
@@ -268,6 +257,10 @@ class ReconciliationObservabilitySummary:
             "proof_unowned_count": proofs.unowned,
             "proof_before_owner_rejection_count": proofs.before_owner,
         }
+        diagnostics = self.statement_link_diagnostics
+        if diagnostics is not None:
+            payload["statement_matcher_diagnostics"] = diagnostics.to_payload()
+        return payload
 
     def reference_projection_event_payload(self) -> dict[str, object]:
         totals = self.reference_projection_totals

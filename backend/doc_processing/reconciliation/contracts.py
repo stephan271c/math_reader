@@ -10,7 +10,7 @@ from doc_processing.matching.content import ContentGateThresholds
 from doc_processing.tex_source.contracts import ProofOwnershipResolution
 
 from .statement_body_repair import StatementBodyRepairDecision
-from .statement_linker import StatementLinkDecision
+from .statement_linker import StatementLinkDecision, StatementLinkDiagnostics
 
 if TYPE_CHECKING:
     from doc_processing.extraction.contracts import ExtractedReferencePayload
@@ -279,6 +279,11 @@ class ReconciliationResult:
     link_decisions: tuple[StatementLinkDecision, ...]
     body_repair_decisions: tuple[StatementBodyRepairDecision, ...]
     proof_decisions: tuple[ProofDecision, ...]
+    statement_link_diagnostics: StatementLinkDiagnostics | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
     reference_recovery_decisions: tuple[ReferenceRecoveryDecision, ...] = field(
         default_factory=tuple
     )

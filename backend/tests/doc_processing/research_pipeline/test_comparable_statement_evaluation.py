@@ -1,19 +1,18 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
-from doc_processing.matching.content import (
-    ContentGateThresholds,
-    PreparedStatementContent,
-)
-from doc_processing.matching.statement_alignment import StatementAlignmentPolicy
+from doc_processing.matching.content import PreparedStatementContent
 from doc_processing.reconciliation.statement_linker import (
     StatementLinkLlmRow,
     StatementLinkTexRow,
 )
 from doc_processing.research_pipeline.s06_analysis.comparable_statement_evaluation import (
+    ExactTargetCounts,
+    ExactTargetTruth,
     PaperOrderDisposition,
     PolicyRun,
     PreparedPaper,
@@ -25,12 +24,27 @@ from doc_processing.research_pipeline.s06_analysis.comparable_statement_evaluati
     build_evidence_manifest,
     collapse_truth_records,
     prepare_candidate_payloads,
+    prepare_replay_paper,
     report_bytes,
     run_production_replay,
     run_shared_core_policy,
     score_policy_run,
+    score_exact_targets,
+    sum_exact_target_counts,
+    truth_records_from_replay,
     truth_records_from_rows,
 )
+from doc_processing.research_pipeline.s06_analysis.production_statement_repair_replay import (
+    load_labels,
+    load_papers,
+)
+
+
+FIXTURE_ROOT = (
+    Path(__file__).parents[2] / "fixtures" / "production_statement_repair_replay"
+)
+PAPERS = FIXTURE_ROOT / "papers.jsonl"
+LABELS = FIXTURE_ROOT / "labels.jsonl"
 
 
 def _prepared(text: str) -> PreparedStatementContent:
@@ -87,13 +101,6 @@ def _paper() -> PreparedPaper:
     )
 
 
-def _strict_policy() -> StatementAlignmentPolicy:
-    return StatementAlignmentPolicy(
-        policy_id="strict-challenger-v1",
-        admission_gates=(ContentGateThresholds(99, 1.0, 1.0, 1.0),),
-    )
-
-
 def _run(
     paper: PreparedPaper,
     assignments: tuple[tuple[str, str | None], ...],
@@ -119,15 +126,64 @@ def _run(
     )
 
 
-def test_prepared_hash_and_evidence_manifest_are_stable_and_production_matches_direct() -> (
-    None
-):
+def test_replay_adapter_uses_production_identities_and_order() -> None:
+    papers = load_papers(PAPERS)
+    development = next(row for row in papers if row.paper_id == "paper-development")
+
+    prepared = prepare_replay_paper(development)
+
+    assert [row.tex_id for row in prepared.tex_rows] == [
+        "tex-a",
+        "tex-extra",
+        "tex-negative",
+    ]
+    assert [row.sequence_index for row in prepared.tex_rows] == [0, 1, 2]
+    assert [row.llm_stable_id for row in prepared.candidate_rows] == [
+        "part-dev.json#0",
+        "part-dev.json#1",
+    ]
+    assert prepared.source_input_hashes[0][0] == "canonical-production-replay"
+    assert len(prepared.source_input_hashes[0][1]) == 64
+
+
+def test_complete_replay_labels_become_exhaustive_exact_target_truth() -> None:
+    papers = load_papers(PAPERS)
+
+    truths = truth_records_from_replay(papers, load_labels(LABELS))
+
+    assert len(truths) == 3
+    by_key = {row.key: row for row in truths}
+    positive = by_key[("paper-development", "tex-a")]
+    negative = by_key[("paper-development", "tex-negative")]
+    assert positive.exact_candidate_id == "part-dev.json#0"
+    assert positive.candidate_existence_exhaustive is True
+    assert positive.strata == ("development",)
+    assert negative.exact_candidate_id is None
+    assert negative.candidate_existence_exhaustive is True
+
+
+def test_production_replay_calls_the_canonical_matcher_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from doc_processing.research_pipeline.s06_analysis import (
+        comparable_statement_evaluation as evaluation,
+    )
+
     paper = _paper()
     equivalent = _paper()
     manifest = build_evidence_manifest(paper)
+    canonical = evaluation.align_statements
+    calls: list[object] = []
+
+    def counted(*args: object, **kwargs: object) -> object:
+        calls.append(kwargs.get("order_contract"))
+        return canonical(*args, **kwargs)
+
+    monkeypatch.setattr(evaluation, "align_statements", counted)
 
     replay = run_production_replay(paper, manifest)
 
+    assert calls == ["untrusted"]
     assert paper.ordered_input_sha256 == equivalent.ordered_input_sha256
     assert manifest.sha256 == build_evidence_manifest(equivalent).sha256
     assert replay.assignment_by_tex == {
@@ -137,7 +193,30 @@ def test_prepared_hash_and_evidence_manifest_are_stable_and_production_matches_d
     assert replay.order_disposition["unresolved_include"] is True
 
 
-def test_policy_sweep_reuses_manifest_without_recollecting_evidence(
+def test_evidence_manifest_sorts_stable_ids_independent_of_document_order() -> None:
+    paper = PreparedPaper(
+        paper_id="nonlexical-ids",
+        tex_rows=(
+            StatementLinkTexRow("tex-2", _prepared("Second."), sequence_index=0),
+            StatementLinkTexRow("tex-10", _prepared("Tenth."), sequence_index=1),
+        ),
+        candidate_rows=(
+            StatementLinkLlmRow("part#2", _prepared("Second."), sequence_index=0),
+            StatementLinkLlmRow("part#10", _prepared("Tenth."), sequence_index=1),
+        ),
+        source_input_hashes=(("main.tex", "a" * 64),),
+        candidate_file_count=1,
+    )
+
+    manifest = build_evidence_manifest(paper)
+    keys = [
+        (source_id, candidate_id) for source_id, candidate_id, _ in manifest.records
+    ]
+
+    assert keys == sorted(keys)
+
+
+def test_shared_core_reuses_manifest_without_recollecting_evidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     paper = _paper()
@@ -147,19 +226,18 @@ def test_policy_sweep_reuses_manifest_without_recollecting_evidence(
         raise AssertionError("pair evidence was recomputed")
 
     monkeypatch.setattr(
-        "doc_processing.matching.statement_alignment.collect_statement_pair_evidence",
+        "doc_processing.research_pipeline.s06_analysis."
+        "comparable_statement_evaluation.collect_statement_pair_evidence",
         fail_recollection,
     )
     first = run_shared_core_policy(
         paper,
         manifest,
-        policy=_strict_policy(),
         origin="shared_core_challenger",
     )
     second = run_shared_core_policy(
         paper,
         manifest,
-        policy=_strict_policy(),
         origin="shared_core_challenger",
     )
 
@@ -277,6 +355,115 @@ def test_wrong_target_is_fp_plus_fn_and_surplus_is_separate_from_precision() -> 
     assert coverage["candidate_slot_count"] == 4
 
 
+def test_canonical_exact_target_scorer_owns_every_assignment_outcome() -> None:
+    truths = {
+        "correct": ExactTargetTruth("a"),
+        "none": ExactTargetTruth("b"),
+        "wrong": ExactTargetTruth("c"),
+        "negative": ExactTargetTruth(None, candidate_existence_exhaustive=True),
+        "missing": ExactTargetTruth("e"),
+    }
+
+    counts = score_exact_targets(
+        truths,
+        {
+            "correct": "a",
+            "none": None,
+            "wrong": "other",
+            "negative": None,
+        },
+    )
+
+    assert counts == ExactTargetCounts(
+        true_positive=1,
+        false_positive=1,
+        false_negative=3,
+        wrong_target=1,
+        no_assignment=1,
+        missing_assignment_record=1,
+        reviewed=5,
+        eligible=5,
+        exact_target_truth=4,
+        exhaustive_no_target_truth=1,
+        assignment_record=4,
+        reviewed_assignment=2,
+    )
+    assert counts.render()["precision_wilson_95"] is not None
+
+
+def test_spurious_link_against_exhaustive_no_target_truth_is_a_wrong_link() -> None:
+    counts = score_exact_targets(
+        {"statement": ExactTargetTruth(None, candidate_existence_exhaustive=True)},
+        {"statement": "spurious"},
+    )
+
+    assert counts.false_positive == 1
+    assert counts.wrong_target == 0
+    assert counts.render()["precision"] == 0.0
+    assert counts.render()["reviewed_wrong_link_rate"] == 1.0
+
+
+def test_wrong_target_rate_uses_every_reviewed_false_positive() -> None:
+    counts = score_exact_targets(
+        {"statement": ExactTargetTruth("expected")},
+        {"statement": "wrong"},
+    )
+
+    assert counts.false_positive == 1
+    assert counts.false_negative == 1
+    assert counts.wrong_target == 1
+    assert counts.render()["reviewed_wrong_link_rate"] == 1.0
+
+
+def test_missing_assignment_records_preserve_positive_and_negative_truth() -> None:
+    positive = score_exact_targets(
+        {"statement": ExactTargetTruth("expected")},
+        {},
+        available_keys=(),
+    )
+    negative = score_exact_targets(
+        {"statement": ExactTargetTruth(None, candidate_existence_exhaustive=True)},
+        {},
+        available_keys=(),
+    )
+
+    assert positive.missing_assignment_record == 1
+    assert positive.false_negative == 1
+    assert negative.missing_assignment_record == 1
+    assert negative.false_negative == 0
+
+
+def test_summed_counts_render_aggregate_wrong_targets_and_wilson_interval() -> None:
+    total = sum_exact_target_counts(
+        [
+            score_exact_targets(
+                {"paper-1": ExactTargetTruth("expected")},
+                {"paper-1": "wrong"},
+            ),
+            score_exact_targets(
+                {"paper-2": ExactTargetTruth("expected")},
+                {"paper-2": "expected"},
+            ),
+        ]
+    )
+
+    assert (total.false_positive, total.false_negative, total.wrong_target) == (
+        1,
+        1,
+        1,
+    )
+    assert total.render()["precision_wilson_95"] == [0.094531, 0.905469]
+
+
+def test_evidence_and_assignment_lookup_are_materialized_once() -> None:
+    paper = _paper()
+    manifest = build_evidence_manifest(paper)
+    run = run_production_replay(paper, manifest)
+
+    assert manifest.by_pair is manifest.by_pair
+    assert run.assignment_by_tex is run.assignment_by_tex
+
+
 def test_end_to_end_recall_requires_exhaustive_candidate_existence_truth() -> None:
     paper = _paper()
     manifest = build_evidence_manifest(paper)
@@ -321,11 +508,16 @@ def test_disagreement_queue_is_bounded_blind_and_byte_deterministic() -> None:
     paper = _paper()
     manifest = build_evidence_manifest(paper)
     baseline = run_production_replay(paper, manifest)
-    challenger = run_shared_core_policy(
+    challenger = _run(
         paper,
-        manifest,
-        policy=_strict_policy(),
+        (("tex-1", "part-1.json#0"), ("tex-2", None)),
+        policy_id="fixture-challenger",
+    )
+    challenger = replace(
+        challenger,
         origin="shared_core_challenger",
+        ordered_input_sha256=baseline.ordered_input_sha256,
+        evidence_manifest_sha256=baseline.evidence_manifest_sha256,
     )
 
     first = build_disagreement_queue(
@@ -357,11 +549,16 @@ def test_report_serialization_excludes_only_generation_timestamp() -> None:
     paper = _paper()
     manifest = build_evidence_manifest(paper)
     baseline = run_production_replay(paper, manifest)
-    challenger = run_shared_core_policy(
+    challenger = _run(
         paper,
-        manifest,
-        policy=_strict_policy(),
+        (("tex-1", "part-1.json#0"), ("tex-2", None)),
+        policy_id="fixture-challenger",
+    )
+    challenger = replace(
+        challenger,
         origin="shared_core_challenger",
+        ordered_input_sha256=baseline.ordered_input_sha256,
+        evidence_manifest_sha256=baseline.evidence_manifest_sha256,
     )
     truths = (
         StatementTruth("paper", "tex-1", "part-1.json#0", True),
@@ -382,6 +579,5 @@ def test_historical_origin_cannot_run_live_assignment() -> None:
         run_shared_core_policy(
             paper,
             manifest,
-            policy=_strict_policy(),
             origin="historical",  # type: ignore[arg-type]
         )

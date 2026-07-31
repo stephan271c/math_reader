@@ -73,7 +73,6 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
             processed_dir=root / "processed_output",
             cfg=ThresholdConfig.from_preset("balanced"),
             lookahead=120,
-            report_name="verification_report.json",
             model="GLM-5",
             reference_analysis=True,
         )

@@ -114,6 +114,7 @@ async def run_statement_pipeline_async(
     usage_observer: LlmUsageObserver | None = None,
     tex_result: TexExtractionResult | None = None,
     reconciliation_policy: ReconciliationPolicy | None = None,
+    statement_matcher_diagnostics_enabled: bool = False,
 ) -> StatementPipelineResult:
     chunk_planning_start = perf_counter()
     try:
@@ -193,6 +194,9 @@ async def run_statement_pipeline_async(
             config=config.enrichment,
             tex_result=tex_result,
             reconciliation_policy=reconciliation_policy,
+            statement_matcher_diagnostics_enabled=(
+                statement_matcher_diagnostics_enabled
+            ),
         )
         return extraction, enrichment, resolved_statements, reconciliation_summary
 
@@ -232,6 +236,7 @@ def run_statement_pipeline(
     usage_observer: LlmUsageObserver | None = None,
     tex_result: TexExtractionResult | None = None,
     reconciliation_policy: ReconciliationPolicy | None = None,
+    statement_matcher_diagnostics_enabled: bool = False,
 ) -> StatementPipelineResult:
     return asyncio.run(
         run_statement_pipeline_async(
@@ -247,5 +252,8 @@ def run_statement_pipeline(
             usage_observer=usage_observer,
             tex_result=tex_result,
             reconciliation_policy=reconciliation_policy,
+            statement_matcher_diagnostics_enabled=(
+                statement_matcher_diagnostics_enabled
+            ),
         )
     )

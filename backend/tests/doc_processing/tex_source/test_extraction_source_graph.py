@@ -140,6 +140,65 @@ def test_source_graph_preserves_source_admission_diagnostics(
     assert ("source_symlink_ignored", "linked.tex") in diagnostics
 
 
+def test_source_graph_ignores_generated_sources_but_keeps_include_order(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\n\\input{zeta}\n\\input{alpha}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "zeta.tex").write_text(
+        "\\begin{theorem}First.\\end{theorem}\n", encoding="utf-8"
+    )
+    (tmp_path / "alpha.tex").write_text(
+        "\\begin{theorem}Second.\\end{theorem}\n", encoding="utf-8"
+    )
+    (tmp_path / "__latexindent_temp.tex").write_text(
+        "\\documentclass{article}\\begin{theorem}Temporary.\\end{theorem}",
+        encoding="utf-8",
+    )
+    (tmp_path / "paper-backup.tex").write_text(
+        "\\documentclass{article}\\begin{theorem}Backup.\\end{theorem}",
+        encoding="utf-8",
+    )
+
+    graph = select_source_graph(tmp_path)
+    result = extract_tex_directory(tmp_path)
+
+    assert graph is not None
+    assert graph.selected_root == "main.tex"
+    assert graph.reachable_files == ("main.tex", "zeta.tex", "alpha.tex")
+    assert set(graph.alternative_roots) == {"alpha.tex", "zeta.tex"}
+    assert {(item.code, item.source_file) for item in graph.diagnostics} >= {
+        ("generated_source_ignored", "__latexindent_temp.tex"),
+        ("generated_source_ignored", "paper-backup.tex"),
+    }
+    assert [item.raw_tex for item in result.statements] == ["First.", "Second."]
+    assert legacy_payload_from_result(result, paper_id="fixture")[
+        "source_files_rel"
+    ] == ["main.tex", "zeta.tex", "alpha.tex"]
+
+
+def test_generated_sources_do_not_enter_deterministic_fragment_fallback(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "zeta.tex").write_text("zeta", encoding="utf-8")
+    (tmp_path / "alpha.tex").write_text("alpha", encoding="utf-8")
+    (tmp_path / "notes-backup.tex").write_text("backup", encoding="utf-8")
+    (tmp_path / "__latexindent_temp.tex").write_text("temporary", encoding="utf-8")
+
+    graph = select_source_graph(tmp_path)
+
+    assert graph is not None
+    assert graph.selected_root == "alpha.tex"
+    assert graph.reachable_files == ("alpha.tex", "zeta.tex")
+    assert graph.alternative_roots == ("zeta.tex",)
+    assert {item.code for item in graph.diagnostics} >= {
+        "generated_source_ignored",
+        "root_fallback",
+    }
+
+
 def test_extraction_reads_masks_and_builds_label_and_containment_indexes_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

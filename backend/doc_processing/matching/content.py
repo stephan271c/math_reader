@@ -11,10 +11,7 @@ from typing import ClassVar
 
 from rapidfuzz import fuzz
 
-from doc_processing.latex_utils.statements.normalization import (
-    StatementBodyKey,
-    analyze_statement_text,
-)
+from doc_processing.latex_utils.statements.normalization import analyze_statement_text
 
 
 STATEMENT_PREPARATION_VERSION = "statement-identity-preparation-v1"
@@ -22,9 +19,12 @@ STATEMENT_PREPARATION_VERSION = "statement-identity-preparation-v1"
 
 @dataclass(frozen=True, slots=True)
 class PreparedStatementContent:
-    """One analyzed statement body plus its cached token sequence."""
+    """One analyzed statement body with cached exact and token keys."""
 
-    body: StatementBodyKey
+    text: str
+    lossy_commands: tuple[str, ...]
+    unknown_commands: tuple[str, ...]
+    exact_key: tuple[str, tuple[str, ...]] | None = field(init=False)
     tokens: tuple[str, ...] = field(init=False)
     token_counts: Mapping[str, int] = field(
         init=False,
@@ -35,9 +35,16 @@ class PreparedStatementContent:
     preparation_version: ClassVar[str] = STATEMENT_PREPARATION_VERSION
 
     def __post_init__(self) -> None:
-        if not isinstance(self.body, StatementBodyKey):
-            raise TypeError("prepared statement content requires a StatementBodyKey")
-        tokens = tuple(self.body.text.split())
+        object.__setattr__(
+            self,
+            "exact_key",
+            (
+                (self.text, self.lossy_commands)
+                if self.text and not self.unknown_commands
+                else None
+            ),
+        )
+        tokens = tuple(self.text.split())
         object.__setattr__(self, "tokens", tokens)
         object.__setattr__(
             self,
@@ -48,23 +55,11 @@ class PreparedStatementContent:
     @classmethod
     def from_text(cls, text: str) -> PreparedStatementContent:
         body = analyze_statement_text(text)
-        return cls(body=body)
-
-    @property
-    def text(self) -> str:
-        return self.body.text
-
-    @property
-    def exact_key(self) -> tuple[str, tuple[str, ...]] | None:
-        return self.body.exact_key
-
-    @property
-    def lossy_commands(self) -> tuple[str, ...]:
-        return self.body.lossy_commands
-
-    @property
-    def unknown_commands(self) -> tuple[str, ...]:
-        return self.body.unknown_commands
+        return cls(
+            text=body.text,
+            lossy_commands=body.lossy_commands,
+            unknown_commands=body.unknown_commands,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,22 +125,38 @@ class ContentGateThresholds:
         )
 
 
-def score_content(
+def multiset_overlap_count(
     source: PreparedStatementContent,
     candidate: PreparedStatementContent,
-) -> ContentMatchScores:
-    """Score complete bodies, counting repeated tokens only up to their counts."""
+) -> int:
+    """Count shared tokens, retaining each token only up to its smaller count."""
 
     if not source.tokens or not candidate.tokens:
-        return ContentMatchScores(0, 0, 0, 0)
-    overlap = sum(
+        return 0
+    return sum(
         min(count, candidate.token_counts.get(token, 0))
         for token, count in source.token_counts.items()
     )
+
+
+def score_content(
+    source: PreparedStatementContent,
+    candidate: PreparedStatementContent,
+    *,
+    overlap_count: int | None = None,
+) -> ContentMatchScores:
+    """Score complete bodies, optionally reusing an accumulated overlap count."""
+
+    if overlap_count is None:
+        overlap_count = multiset_overlap_count(source, candidate)
+    if not source.tokens or not candidate.tokens:
+        if overlap_count != 0:
+            raise ValueError("empty statement content cannot have token overlap")
+        return ContentMatchScores(0, 0, 0, 0)
     return ContentMatchScores(
-        overlap_count=overlap,
-        multiset_recall=overlap / len(source.tokens),
-        multiset_precision=overlap / len(candidate.tokens),
+        overlap_count=overlap_count,
+        multiset_recall=overlap_count / len(source.tokens),
+        multiset_precision=overlap_count / len(candidate.tokens),
         ordered_similarity=float(fuzz.ratio(source.text, candidate.text)) / 100.0,
     )
 
@@ -155,5 +166,6 @@ __all__ = [
     "ContentMatchScores",
     "PreparedStatementContent",
     "STATEMENT_PREPARATION_VERSION",
+    "multiset_overlap_count",
     "score_content",
 ]

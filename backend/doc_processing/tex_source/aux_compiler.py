@@ -44,6 +44,7 @@ from .contracts import (
     DiagnosticSeverity,
     TexSourceDiagnostic,
 )
+from .source_file_policy import is_generated_tex_source
 
 
 TRUSTED_ARXIV_LOCAL_PROFILE = "trusted_arxiv_local_profile"
@@ -154,10 +155,12 @@ def _rank_compile_targets(
         candidate_count += 1
         if candidate_count > limits.max_tex_candidates:
             raise AuxOutputError("TeX candidates exceed the file-count limit")
+        relative = candidate.relative_to(source_root)
+        if is_generated_tex_source(relative):
+            continue
         try:
             if candidate.is_symlink() or not candidate.is_file():
                 continue
-            relative = candidate.relative_to(source_root)
             resolved = candidate.resolve()
             size = candidate.stat().st_size
             if not resolved.is_relative_to(source_root) or size > _MAX_TEX_FILE_BYTES:

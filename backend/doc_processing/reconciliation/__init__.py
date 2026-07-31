@@ -26,7 +26,9 @@ from .statement_body_repair import (
 from .statement_linker import (
     STATEMENT_LINKER_VERSION,
     StatementLinkDecision,
+    StatementLinkDiagnostics,
     StatementLinkLlmRow,
+    StatementLinkRun,
     StatementLinkTexRow,
     link_statements,
 )
@@ -48,7 +50,9 @@ __all__ = [
     "StatementBodyRepairDecision",
     "StatementBodyRepairLlmRow",
     "StatementLinkDecision",
+    "StatementLinkDiagnostics",
     "StatementLinkLlmRow",
+    "StatementLinkRun",
     "StatementLinkTexRow",
     "StatementTextOrigin",
     "apply_statement_body_repair",

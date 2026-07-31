@@ -36,10 +36,39 @@ mapping. It runs the fixed input twice before writing. Verify the bundle with
 structural observations, and do not call the run complete while the review
 queue is non-empty.
 
+Production statement linking has one entry point: `align_statements(...)` in
+`doc_processing.matching.statement_alignment`. Trusted inputs whose unique
+exact anchors do not cross use anchor-bounded sparse monotonic assignment.
+Untrusted inputs, and trusted inputs whose unique exact anchors cross, use
+bounded sparse order-independent components. Oversized or ambiguous components
+abstain explicitly. No input disposition executes a dense solver, dense oracle,
+or fallback.
+
+Replay provenance must retain the linker and algorithm versions. When the
+production `statement_matcher_diagnostics_enabled` setting is enabled, retain
+only the diagnostics emitted by the current linker: `input_order_contract`,
+`order_disposition`, source and candidate row counts, retrieved-pair
+and admissible-edge counts, unordered- and abstained-component counts, and the
+largest work-unit pair count. When that setting is disabled, diagnostics are
+absent and the report does not require them.
+
 Historical research metrics used a different candidate universe and assignment
 semantics, so they are context rather than a directly comparable after table.
 Record any comparison and the exact reproduction command only in the ignored
 run report and bundle.
+
+Matcher-only production behavior is owned by
+`doc_processing.matching.statement_alignment`; representation-independent raw
+exact-target truth, counts, scoring, paired counts, summation, and canonical
+presentation are owned by
+`doc_processing.research_pipeline.s06_analysis.exact_target_scoring`;
+comparable-policy adapters and report preparation are owned by
+`doc_processing.research_pipeline.s06_analysis.comparable_statement_evaluation`.
+The failed recall-policy result is retained only as an archived 2026-07-30
+result note; it is not a runnable mode of the current replay tree. Historical
+paper-v2 evidence also lacks the proof, source-position, and
+reference-projection fields required by this current full-reconciliation
+runner.
 
 ## 20260727 v3 comparison boundary
 

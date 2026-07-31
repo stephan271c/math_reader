@@ -118,7 +118,7 @@ def evaluate_profile(
             thresholds,
             lookahead,
             selection=selection,
-            reorder_recovery_enabled=profile.reorder_recovery,
+            reorder_recovery=profile.reorder_recovery,
             accept_covered=profile.accept_covered,
             include_diagnostics=include_diagnostics,
         )

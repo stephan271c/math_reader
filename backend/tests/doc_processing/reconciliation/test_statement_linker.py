@@ -5,8 +5,11 @@ import json
 import pytest
 
 from doc_processing.matching.content import PreparedStatementContent
+from doc_processing.matching import statement_alignment as alignment_module
 from doc_processing.matching.statement_alignment import (
-    PINNED_DENSE_ALIGNMENT_POLICY,
+    DEFINITIVE_STATEMENT_ALIGNMENT_POLICY,
+    STATEMENT_ALIGNMENT_ALGORITHM_VERSION,
+    InputOrderContract,
     OrderedStatementRow,
     StatementAlignmentPolicy,
     StatementAlignmentResult,
@@ -17,7 +20,7 @@ from doc_processing.reconciliation.statement_linker import (
     StatementLinkDecision,
     StatementLinkLlmRow,
     StatementLinkTexRow,
-    link_statements,
+    link_statements as _link_statements,
 )
 
 
@@ -27,6 +30,21 @@ def _tex(tex_id: str, text: str) -> StatementLinkTexRow:
 
 def _llm(llm_id: str, text: str) -> StatementLinkLlmRow:
     return StatementLinkLlmRow(llm_id, PreparedStatementContent.from_text(text))
+
+
+def link_statements(
+    tex_rows: list[StatementLinkTexRow],
+    llm_rows: list[StatementLinkLlmRow],
+    *,
+    order_contract: InputOrderContract = "trusted",
+) -> tuple[StatementLinkDecision, ...]:
+    """Keep decision-focused assertions concise without a production wrapper."""
+
+    return _link_statements(
+        tex_rows,
+        llm_rows,
+        order_contract=order_contract,
+    ).decisions
 
 
 def _linked_pairs(
@@ -52,7 +70,47 @@ def test_exact_unique_statement_links_without_a_second_match_class() -> None:
     assert decision.linker_version == STATEMENT_LINKER_VERSION
 
 
-def test_production_adapter_invokes_the_pinned_shared_core_once(
+def test_production_diagnostics_expose_bounded_work_and_order_disposition() -> None:
+    alpha = "alpha unique statement body with several stable tokens"
+    beta = "beta distinct statement body with several stable tokens"
+
+    run = _link_statements(
+        [_tex("tex-a", alpha), _tex("tex-b", beta)],
+        [_llm("part#0", beta), _llm("part#1", alpha)],
+        diagnostics_enabled=True,
+    )
+
+    assert len(run.decisions) == 2
+    assert run.diagnostics is not None
+    assert run.diagnostics.order_disposition == ("crossing_anchors_order_independent")
+    assert run.diagnostics.source_row_count == 2
+    assert run.diagnostics.candidate_row_count == 2
+    assert run.diagnostics.elapsed_seconds >= 0.0
+    assert run.diagnostics.unordered_component_count == 2
+    assert set(run.diagnostics.to_payload()) == {
+        "elapsed_ms",
+        "algorithm_version",
+        "input_order_contract",
+        "order_disposition",
+        "source_row_count",
+        "candidate_row_count",
+        "retrieved_pair_count",
+        "admissible_edge_count",
+        "unordered_component_count",
+        "abstained_component_count",
+        "largest_work_unit_pair_count",
+    }
+    untrusted = _link_statements(
+        [_tex("tex-a", alpha), _tex("tex-b", beta)],
+        [_llm("part#0", beta), _llm("part#1", alpha)],
+        order_contract="untrusted",
+        diagnostics_enabled=True,
+    )
+    assert untrusted.diagnostics is not None
+    assert run.decisions == untrusted.decisions
+
+
+def test_production_adapter_invokes_the_definitive_core_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     content = PreparedStatementContent.from_text(
@@ -71,20 +129,49 @@ def test_production_adapter_invokes_the_pinned_shared_core_once(
             StatementAlignmentPolicy,
         ]
     ] = []
-    real_align = linker_module.align_ordered_statements
+    real_align = linker_module.align_statements
+
+    def unexpected_measurement(*_: object, **__: object) -> object:
+        pytest.fail("disabled matcher diagnostics performed measurement work")
+
+    monkeypatch.setattr(linker_module, "perf_counter", unexpected_measurement)
+    monkeypatch.setattr(alignment_module, "perf_counter", unexpected_measurement)
+    monkeypatch.setattr(
+        alignment_module.tracemalloc, "is_tracing", unexpected_measurement
+    )
+    monkeypatch.setattr(alignment_module.tracemalloc, "start", unexpected_measurement)
+    monkeypatch.setattr(
+        alignment_module.tracemalloc, "get_traced_memory", unexpected_measurement
+    )
 
     def observed_align(
         source_rows: tuple[OrderedStatementRow, ...],
         candidate_rows: tuple[OrderedStatementRow, ...],
         *,
+        order_contract: InputOrderContract,
         policy: StatementAlignmentPolicy,
+        collect_diagnostics: bool,
+        measure_memory: bool,
+        measure_timings: bool,
     ) -> StatementAlignmentResult:
         calls.append((source_rows, candidate_rows, policy))
-        return real_align(source_rows, candidate_rows, policy=policy)
+        assert order_contract == "trusted"
+        assert collect_diagnostics is False
+        assert measure_memory is False
+        assert measure_timings is False
+        return real_align(
+            source_rows,
+            candidate_rows,
+            order_contract="trusted",
+            policy=policy,
+            collect_diagnostics=collect_diagnostics,
+            measure_memory=measure_memory,
+            measure_timings=measure_timings,
+        )
 
-    monkeypatch.setattr(linker_module, "align_ordered_statements", observed_align)
+    monkeypatch.setattr(linker_module, "align_statements", observed_align)
 
-    [decision] = link_statements(
+    run = _link_statements(
         [
             StatementLinkTexRow(
                 "tex-a",
@@ -97,10 +184,12 @@ def test_production_adapter_invokes_the_pinned_shared_core_once(
         [StatementLinkLlmRow("part-1#0", content, sequence_index=7)],
     )
 
+    assert run.diagnostics is None
+    [decision] = run.decisions
     assert decision.outcome == "linked"
     assert len(calls) == 1
     sources, candidates, policy = calls[0]
-    assert policy is PINNED_DENSE_ALIGNMENT_POLICY
+    assert policy is DEFINITIVE_STATEMENT_ALIGNMENT_POLICY
     assert sources[0] == OrderedStatementRow(
         "tex-a",
         5,
@@ -109,6 +198,91 @@ def test_production_adapter_invokes_the_pinned_shared_core_once(
         raw_command_content=raw_command_content,
     )
     assert candidates[0] == OrderedStatementRow("part-1#0", 7, content)
+
+
+def test_untrusted_order_uses_order_independent_assignment() -> None:
+    body = "Every compact alpha space admits one finite beta cover."
+
+    run = _link_statements(
+        [_tex("tex-a", body)],
+        [_llm("part-1#0", body)],
+        order_contract="untrusted",
+        diagnostics_enabled=True,
+    )
+
+    assert _linked_pairs(run.decisions) == {("tex-a", "part-1#0")}
+    assert run.diagnostics is not None
+    assert run.diagnostics.order_disposition == "untrusted_order_independent"
+    assert run.diagnostics.algorithm_version == STATEMENT_ALIGNMENT_ALGORITHM_VERSION
+    assert run.diagnostics.input_order_contract == "untrusted"
+
+
+def test_trusted_and_untrusted_contracts_use_the_same_definitive_policy() -> None:
+    tex_rows = [
+        _tex(
+            f"tex-{index}",
+            (
+                f"alpha{index} beta{index} gamma{index} delta{index} "
+                f"epsilon{index} theorem"
+            ),
+        )
+        for index in range(10)
+    ]
+    llm_rows = [
+        _llm(
+            f"part#{index}",
+            (
+                f"alpha{index} beta{index} gamma{index} delta{index} "
+                f"epsilon{index} theorem appendix"
+            ),
+        )
+        for index in range(10)
+    ]
+
+    trusted = _link_statements(tex_rows, llm_rows, diagnostics_enabled=True)
+    untrusted = _link_statements(
+        tex_rows,
+        llm_rows,
+        order_contract="untrusted",
+        diagnostics_enabled=True,
+    )
+
+    assert trusted.decisions == untrusted.decisions
+    assert trusted.diagnostics is not None
+    assert untrusted.diagnostics is not None
+    assert trusted.diagnostics.order_disposition == "trusted_monotonic"
+    assert trusted.diagnostics.retrieved_pair_count == 10
+    assert untrusted.diagnostics.order_disposition == "untrusted_order_independent"
+    assert untrusted.diagnostics.retrieved_pair_count == 10
+
+
+def test_retrieved_reordered_candidates_without_admitted_edges_are_no_pair() -> None:
+    source = _tex(
+        "tex-a",
+        (
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu "
+            "nu xi omicron pi rho sigma tau upsilon"
+        ),
+    )
+    rejected = (
+        "epsilon gamma mu beta kappa zeta sigma rho eta nu tau pi xi upsilon "
+        "alpha lambda delta theta iota omicron"
+    )
+    candidates = [_llm(f"part#{index:02d}", rejected) for index in range(65)]
+
+    run = _link_statements(
+        [source],
+        candidates,
+        order_contract="untrusted",
+        diagnostics_enabled=True,
+    )
+
+    [decision] = run.decisions
+    assert decision.outcome == "unlinked"
+    assert decision.reason == "no_admissible_pair"
+    assert run.diagnostics is not None
+    assert run.diagnostics.retrieved_pair_count == len(candidates)
+    assert run.diagnostics.admissible_edge_count == 0
 
 
 @pytest.mark.parametrize(
@@ -278,23 +452,6 @@ def test_command_conflict_is_retained_as_evidence_but_does_not_gate_identity() -
     assert decision.command_evidence.category == "explicit_semantic_operator_conflict"
 
 
-def test_linked_and_unlinked_payloads_round_trip_strictly() -> None:
-    body = "alpha beta gamma delta epsilon zeta eta theta"
-    linked = link_statements([_tex("tex-a", body)], [_llm("part-1#0", body)])[0]
-    unlinked = link_statements(
-        [_tex("tex-b", body)],
-        [_llm("part-1#1", "unrelated words do not clear the fixed gate")],
-    )[0]
-
-    assert StatementLinkDecision.from_payload(linked.to_payload()) == linked
-    assert StatementLinkDecision.from_payload(unlinked.to_payload()) == unlinked
-
-    malformed = dict(linked.to_payload())
-    malformed["candidate_rank"] = 1
-    with pytest.raises(ValueError, match="invalid vocabulary"):
-        StatementLinkDecision.from_payload(malformed)
-
-
 def test_production_payload_contains_no_research_classification_vocabulary() -> None:
     body = "alpha beta gamma delta epsilon zeta eta theta"
     decisions = link_statements(
@@ -319,7 +476,7 @@ def test_production_payload_contains_no_research_classification_vocabulary() -> 
         assert forbidden not in serialized
 
 
-def test_explicit_sequence_indices_forbid_crossing_exact_links() -> None:
+def test_explicit_sequence_indices_route_crossing_exact_links_independently() -> None:
     alpha = "A complete alpha theorem with enough unique stable content tokens."
     beta = "A complete beta lemma with enough different stable content tokens."
     tex_rows = [
@@ -339,13 +496,15 @@ def test_explicit_sequence_indices_forbid_crossing_exact_links() -> None:
         ),
     ]
 
-    pairs = _linked_pairs(link_statements(tex_rows, llm_rows))
+    run = _link_statements(tex_rows, llm_rows, diagnostics_enabled=True)
+    pairs = _linked_pairs(run.decisions)
 
-    assert len(pairs) == 1
-    assert pairs <= {
+    assert pairs == {
         ("tex-alpha", "part#alpha"),
         ("tex-beta", "part#beta"),
     }
+    assert run.diagnostics is not None
+    assert run.diagnostics.order_disposition == ("crossing_anchors_order_independent")
 
 
 def test_monotone_partial_gate_links_a_large_llm_truncation() -> None:

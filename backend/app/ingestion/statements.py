@@ -192,6 +192,9 @@ class StatementExtractionService:
                         self.settings.tex_automatic_recovery_enabled
                     ),
                 ),
+                statement_matcher_diagnostics_enabled=(
+                    self.settings.statement_matcher_diagnostics_enabled
+                ),
             )
         except Exception as exc:
             if tex_result is not None and tex_result.status in {"available", "partial"}:

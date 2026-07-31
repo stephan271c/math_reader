@@ -12,7 +12,6 @@ from doc_processing.research_pipeline.s06_analysis.statement_verifier.types impo
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.v2 import (
     EVIDENCE_V2_BASELINE_PROFILE,
     PRODUCTION_BASELINE_POLICY_ID,
-    PRODUCTION_DIAGNOSTIC_POLICY_ID,
     EvidenceV2PolicyProfile,
     EvidenceV2Settings,
     compare_paper_v2,
@@ -56,13 +55,11 @@ def test_settings_are_complete_validated_and_canonically_hashed() -> None:
     assert len(settings.settings_hash) == 64
 
     incomplete = settings.to_dict()
-    incomplete.pop("alternative_limit")
-    with pytest.raises(ValueError, match="missing: alternative_limit"):
+    incomplete.pop("min_full_overlap_tokens")
+    with pytest.raises(ValueError, match="missing: min_full_overlap_tokens"):
         EvidenceV2Settings.from_dict(incomplete)
     with pytest.raises(ValueError, match="min_full_source_recall"):
         EvidenceV2Settings(min_full_source_recall=1.01)
-    with pytest.raises(ValueError, match="alternative_limit"):
-        EvidenceV2Settings(alternative_limit=51)
 
 
 def test_live_profile_sweep_contains_only_shared_core_interpretations() -> None:
@@ -70,12 +67,11 @@ def test_live_profile_sweep_contains_only_shared_core_interpretations() -> None:
 
     assert [profile.profile_id for profile in profiles] == [
         PRODUCTION_BASELINE_POLICY_ID,
-        PRODUCTION_DIAGNOSTIC_POLICY_ID,
     ]
     assert len({profile.semantic_hash for profile in profiles}) == len(profiles)
     assert all(
         profile.to_dict()["primary_assignment"]["method"]
-        == "shared_pinned_production_core"
+        == "canonical_definitive_production_matcher"
         for profile in profiles
     )
 
@@ -102,10 +98,9 @@ def test_profile_metadata_cannot_change_selected_identity() -> None:
     beta = "Every complete gamma space has a countable delta basis."
     gold = [_gold(1, alpha), _gold(2, beta)]
     candidates = [_candidate(0, alpha), _candidate(1, beta)]
-    diagnostic_profile = policy_profile_by_id(PRODUCTION_DIAGNOSTIC_POLICY_ID)
-
+    semantic_hash = EVIDENCE_V2_BASELINE_PROFILE.semantic_hash
     baseline = compare_paper_v2(gold, candidates)
-    diagnostic = compare_paper_v2(gold, candidates, profile=diagnostic_profile)
+    diagnostic = compare_paper_v2(gold, candidates, collect_diagnostics=True)
 
     def selected(matches):
         return {
@@ -115,6 +110,8 @@ def test_profile_metadata_cannot_change_selected_identity() -> None:
         }
 
     assert selected(baseline) == selected(diagnostic) == {(1, 0), (2, 1)}
+    assert EVIDENCE_V2_BASELINE_PROFILE.semantic_hash == semantic_hash
+    assert "collect_diagnostics" not in str(EVIDENCE_V2_BASELINE_PROFILE.to_dict())
 
 
 def test_custom_research_settings_classify_but_do_not_tune_assignment() -> None:

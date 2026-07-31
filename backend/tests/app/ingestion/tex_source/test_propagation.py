@@ -228,6 +228,7 @@ async def test_statement_service_keeps_tex_intermediates_transient(
     async def fake_pipeline(**kwargs):
         assert kwargs["tex_result"] == tex_result
         assert kwargs["reconciliation_policy"].automatic_recovery_enabled
+        assert kwargs["statement_matcher_diagnostics_enabled"] is True
         result = build_statement_pipeline_result(
             {
                 "chunking": {"chunk_count": 1},
@@ -259,7 +260,11 @@ async def test_statement_service_keeps_tex_intermediates_transient(
 
     statement_count = await StatementExtractionService(
         session_factory,
-        settings=Settings(_env_file=None, tex_aux_compilation_enabled=False),
+        settings=Settings(
+            _env_file=None,
+            tex_aux_compilation_enabled=False,
+            statement_matcher_diagnostics_enabled=True,
+        ),
     ).run_statement_extraction(
         document_id=document_id,
         config=StatementPipelineConfig(),

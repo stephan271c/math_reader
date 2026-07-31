@@ -3,10 +3,7 @@ from __future__ import annotations
 import pytest
 
 from doc_processing.matching.content import PreparedStatementContent
-from doc_processing.matching.command_evidence import (
-    classify_command_evidence,
-    has_conflicting_command_evidence,
-)
+from doc_processing.matching.command_evidence import classify_command_evidence
 
 
 def _prepared(text: str) -> PreparedStatementContent:
@@ -34,7 +31,7 @@ def test_exact_and_one_sided_command_evidence_are_explicit_categories() -> None:
     assert one_sided.resolved is True
 
 
-def test_audited_baseline_dots_alias_is_diagnostic_not_authoritative_equality() -> None:
+def test_audited_baseline_dots_alias_is_canonically_resolved() -> None:
     dots = _prepared(r"Let $x_1,\dots,x_n$ be distinct points.")
     ldots = _prepared(r"Let $x_1,\ldots,x_n$ be distinct points.")
 
@@ -46,8 +43,8 @@ def test_audited_baseline_dots_alias_is_diagnostic_not_authoritative_equality() 
     assert evidence.source_signature.unknown_commands == ("dots",)
     assert evidence.candidate_signature is not None
     assert evidence.candidate_signature.unknown_commands == ("ldots",)
-    # Authoritative identity retains its pre-existing command-conflict behavior.
-    assert has_conflicting_command_evidence(dots, ldots) is True
+    assert evidence.resolved is True
+    assert evidence.conflicting is False
 
 
 @pytest.mark.parametrize("other", ["cdots", "vdots", "ddots"])
@@ -80,7 +77,6 @@ def test_unknown_disjoint_macros_remain_unresolved() -> None:
     assert evidence.category == "unresolved_unknown_command_difference"
     assert evidence.reason == "unknown_command_signatures_disagree"
     assert evidence.conflicting is True
-    assert has_conflicting_command_evidence(foo, bar) is True
 
 
 def test_fraction_and_binomial_remain_a_structural_lossy_conflict() -> None:
@@ -94,7 +90,7 @@ def test_fraction_and_binomial_remain_a_structural_lossy_conflict() -> None:
     assert evidence.source_signature.lossy_commands == ("fraction",)
     assert evidence.candidate_signature is not None
     assert evidence.candidate_signature.lossy_commands == ("binomial",)
-    assert has_conflicting_command_evidence(fraction, binomial) is True
+    assert evidence.conflicting is True
 
 
 @pytest.mark.parametrize(
@@ -146,12 +142,6 @@ def test_corresponding_operator_substitution_survives_truncation(
     assert evidence.category == "explicit_semantic_operator_conflict"
     assert evidence.conflicting is True
     assert evidence.resolved is False
-    # The richer repair diagnostic must not broaden authoritative identity.
-    if not (prepared_source.unknown_commands and prepared_candidate.unknown_commands):
-        assert (
-            has_conflicting_command_evidence(prepared_source, prepared_candidate)
-            is False
-        )
 
 
 def test_relation_only_in_omitted_suffix_is_not_a_substitution() -> None:
@@ -214,14 +204,15 @@ def test_unavailable_rendered_evidence_fails_closed_with_signatures() -> None:
     assert evidence.raw_source_signature is not None
 
 
-def test_authoritative_boolean_preserves_one_sided_loss_behavior() -> None:
+def test_one_sided_loss_has_one_canonical_resolution() -> None:
     source = _prepared(r"For $x \mysteryrel y$ the claim holds.")
     candidate = _prepared("For x y the claim holds.")
 
-    assert has_conflicting_command_evidence(source, candidate) is False
-    assert classify_command_evidence(source, candidate).category == (
-        "one_sided_command_loss"
-    )
+    evidence = classify_command_evidence(source, candidate)
+
+    assert evidence.category == "one_sided_command_loss"
+    assert evidence.resolved is True
+    assert evidence.conflicting is False
 
 
 @pytest.mark.parametrize(

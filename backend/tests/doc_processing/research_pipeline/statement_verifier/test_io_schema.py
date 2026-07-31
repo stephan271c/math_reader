@@ -114,10 +114,9 @@ class IoSchemaTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
-                report_name="verification_report.json",
             )
             self.assertEqual(report["status"], "pass")
-            self.assertEqual(report["summary"]["matched_full"], 1)
+            self.assertEqual(report["summary"]["confirmed_identity_total"], 1)
 
     def test_non_part_json_artifact_in_model_dir_is_ignored(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -159,10 +158,9 @@ class IoSchemaTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
-                report_name="verification_report.json",
             )
             self.assertEqual(report["status"], "pass")
-            self.assertEqual(report["summary"]["matched_exact"], 1)
+            self.assertEqual(report["summary"]["confirmed_identity_total"], 1)
 
     def test_normalization_strips_labels_citations_comments_and_refs(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -203,11 +201,12 @@ class IoSchemaTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
-                report_name="verification_report.json",
             )
             self.assertEqual(report["status"], "pass")
-            self.assertEqual(report["summary"]["matched_exact"], 1)
-            self.assertEqual(report["summary"]["matched_covered"], 0)
+            self.assertEqual(report["summary"]["confirmed_identity_total"], 1)
+            self.assertEqual(
+                report["summary"].get("identity_contained_or_truncated", 0), 0
+            )
 
     def test_gold_reference_schema_shape_errors_include_precise_paths(self) -> None:
         cases = [
@@ -366,7 +365,6 @@ class IoSchemaTests(VerifyGoldSetTestCase):
                     processed_dir=root / "processed_output",
                     cfg=ThresholdConfig.from_preset("balanced"),
                     lookahead=120,
-                    report_name="verification_report.json",
                 )
             self.assertIn("response_not_list", str(ctx.exception.errors[0]["error"]))
 
@@ -405,7 +403,6 @@ class IoSchemaTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
-                report_name="verification_report.json",
             )
 
             self.assertEqual(report["status"], "pass")

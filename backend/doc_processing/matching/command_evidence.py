@@ -133,16 +133,17 @@ class CommandEvidence:
     category: CommandEvidenceCategory
     source_signature: CommandEvidenceSignature | None
     candidate_signature: CommandEvidenceSignature | None
-    reason: str
     raw_source_signature: CommandEvidenceSignature | None = None
 
     def __post_init__(self) -> None:
-        validate_command_evidence_fields(
-            category=self.category,
-            reason=self.reason,
-            resolved=self.resolved,
-            conflicting=self.conflicting,
-        )
+        if self.category not in _CATEGORY_REASONS:
+            raise ValueError(f"unknown command evidence category: {self.category!r}")
+
+    @property
+    def reason(self) -> str:
+        """Return the stable diagnostic reason implied by the category."""
+
+        return _CATEGORY_REASONS[self.category]
 
     @property
     def conflicting(self) -> bool:
@@ -288,26 +289,6 @@ def _has_explicit_semantic_operator_conflict(
     return False
 
 
-def validate_command_evidence_fields(
-    *,
-    category: str,
-    reason: str,
-    resolved: bool,
-    conflicting: bool,
-) -> None:
-    """Reject contradictory serialized command-evidence fields."""
-
-    expected_reason = _CATEGORY_REASONS.get(category)
-    if expected_reason is None:
-        raise ValueError(f"unknown command evidence category: {category!r}")
-    if reason != expected_reason:
-        raise ValueError("command evidence reason does not agree with its category")
-    if resolved != (category in _RESOLVED_CATEGORIES):
-        raise ValueError("command evidence resolution bit contradicts its category")
-    if conflicting != (category in _CONFLICT_CATEGORIES):
-        raise ValueError("command evidence conflict bit contradicts its category")
-
-
 def _classify_effective_command_evidence(
     source: PreparedStatementContent,
     candidate: PreparedStatementContent,
@@ -320,7 +301,6 @@ def _classify_effective_command_evidence(
             category="explicit_semantic_operator_conflict",
             source_signature=source_signature,
             candidate_signature=candidate_signature,
-            reason="identity_bearing_mathematical_operators_disagree",
         )
 
     if source_signature == candidate_signature:
@@ -328,7 +308,6 @@ def _classify_effective_command_evidence(
             category="exact_semantic_agreement",
             source_signature=source_signature,
             candidate_signature=candidate_signature,
-            reason="command_signatures_agree_exactly",
         )
 
     if source_signature.empty != candidate_signature.empty:
@@ -336,7 +315,6 @@ def _classify_effective_command_evidence(
             category="one_sided_command_loss",
             source_signature=source_signature,
             candidate_signature=candidate_signature,
-            reason="command_evidence_is_present_on_only_one_side",
         )
 
     if source.lossy_commands != candidate.lossy_commands:
@@ -344,7 +322,6 @@ def _classify_effective_command_evidence(
             category="structural_lossy_command_conflict",
             source_signature=source_signature,
             candidate_signature=candidate_signature,
-            reason="lossy_structural_command_families_or_counts_disagree",
         )
 
     if (
@@ -356,14 +333,12 @@ def _classify_effective_command_evidence(
             category="audited_representational_alias",
             source_signature=source_signature,
             candidate_signature=candidate_signature,
-            reason="audited_baseline_dots_alias",
         )
 
     return CommandEvidence(
         category="unresolved_unknown_command_difference",
         source_signature=source_signature,
         candidate_signature=candidate_signature,
-        reason="unknown_command_signatures_disagree",
     )
 
 
@@ -399,7 +374,6 @@ def classify_command_evidence(
                 if candidate is not None
                 else None
             ),
-            reason="command_evidence_is_unavailable_or_unrenderable",
             raw_source_signature=raw_signature,
         )
 
@@ -420,35 +394,13 @@ def classify_command_evidence(
             category="rendered_projection_resolved",
             source_signature=effective.source_signature,
             candidate_signature=effective.candidate_signature,
-            reason="strict_rendered_projection_resolved_source_command_difference",
             raw_source_signature=raw_signature,
         )
     return CommandEvidence(
         category=effective.category,
         source_signature=effective.source_signature,
         candidate_signature=effective.candidate_signature,
-        reason=effective.reason,
         raw_source_signature=raw_signature,
-    )
-
-
-def has_conflicting_command_evidence(
-    left: PreparedStatementContent,
-    right: PreparedStatementContent,
-) -> bool:
-    """Reject explicit conflicts without penalizing one-sided OCR command loss.
-
-    This is the authoritative identity compatibility contract.  Keep it
-    independent from the richer repair-candidate categorizer so diagnostics and
-    audited aliases cannot silently relax existing identity behavior.
-    """
-
-    return any(
-        left_commands and right_commands and left_commands != right_commands
-        for left_commands, right_commands in (
-            (left.lossy_commands, right.lossy_commands),
-            (left.unknown_commands, right.unknown_commands),
-        )
     )
 
 
@@ -457,6 +409,4 @@ __all__ = [
     "CommandEvidenceCategory",
     "CommandEvidenceSignature",
     "classify_command_evidence",
-    "has_conflicting_command_evidence",
-    "validate_command_evidence_fields",
 ]

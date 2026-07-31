@@ -10,23 +10,22 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
-import hashlib
-import json
-import math
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Literal
+
+from core.digests import canonical_json_bytes, sha256_hex
 
 from doc_processing.matching.content import (
     STATEMENT_PREPARATION_VERSION,
     PreparedStatementContent,
 )
 from doc_processing.matching.statement_alignment import (
-    PINNED_DENSE_ALIGNMENT_POLICY,
+    DEFINITIVE_STATEMENT_ALIGNMENT_POLICY,
     STATEMENT_ALIGNMENT_ALGORITHM_VERSION,
+    InputOrderContract,
     OrderedStatementRow,
-    StatementAlignmentPolicy,
-    align_ordered_statements,
+    align_statements,
 )
 from doc_processing.matching.statement_identity import (
     STATEMENT_PAIR_EVIDENCE_VERSION,
@@ -37,7 +36,25 @@ from doc_processing.reconciliation.statement_linker import (
     STATEMENT_LINKER_VERSION,
     StatementLinkLlmRow,
     StatementLinkTexRow,
-    link_statements,
+)
+from doc_processing.research_pipeline.s06_analysis.exact_target_scoring import (
+    ExactTargetCounts,
+    ExactTargetTruth,
+    PairedCounts,
+    paired_exact_target_counts,
+    rate,
+    score_exact_targets,
+    sum_exact_target_counts,
+    sum_paired_counts,
+    wilson_interval,
+)
+from doc_processing.research_pipeline.s06_analysis.production_statement_repair_replay import (
+    ReplayLabel,
+    ReplayPaper,
+    tex_result_from_replay,
+)
+from doc_processing.tex_source.rendered_text import (
+    build_rendered_tex_matching_projection,
 )
 
 
@@ -45,22 +62,18 @@ SCHEMA_VERSION = "comparable-statement-evaluation-v1"
 PREPARED_PAPER_VERSION = "prepared-statement-paper-v1"
 EVIDENCE_MANIFEST_VERSION = "statement-evidence-manifest-v1"
 TRUTH_VERSION = "statement-exact-target-truth-v1"
+SELECTED_ASSIGNMENT_MANIFEST_VERSION = "selected-statement-assignment-manifest-v1"
 
 ComparisonLane = Literal["matcher_only", "regenerated_gold"]
 PolicyOrigin = Literal["production_replay", "shared_core_challenger", "historical"]
 
 
 def _canonical_bytes(value: object) -> bytes:
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    ).encode("utf-8")
+    return canonical_json_bytes(value, ensure_ascii=False)
 
 
 def _digest(value: object) -> str:
-    return hashlib.sha256(_canonical_bytes(value)).hexdigest()
+    return sha256_hex(_canonical_bytes(value))
 
 
 def _content_payload(
@@ -161,6 +174,21 @@ class PaperOrderDisposition:
             "crossing_unique_exact_anchors": crossing_unique_exact_anchors,
             "unreliable_llm_part_order": self.unreliable_llm_part_order,
         }
+
+    @property
+    def matcher_contract(self) -> InputOrderContract:
+        """Translate preparation provenance into the canonical matcher contract."""
+
+        if any(
+            (
+                self.ambiguous_root,
+                self.fragment_fallback,
+                self.unresolved_include,
+                self.unreliable_llm_part_order,
+            )
+        ):
+            return "untrusted"
+        return "trusted"
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,19 +353,119 @@ def prepare_candidate_payloads(
     return tuple(available), tuple(unavailable)
 
 
-def _pair_evidence_payload(evidence: StatementPairEvidence) -> dict[str, object]:
+def replay_paper_input_payload(paper: ReplayPaper) -> dict[str, object]:
+    """Serialize the replay identity owned by its canonical preparation adapter."""
+
     return {
-        "evidence_version": evidence.evidence_version,
-        "exact_safe_equal": evidence.exact_safe_equal,
-        "overlap_count": evidence.multiset_overlap_count,
-        "source_recall": evidence.source_recall,
-        "candidate_precision": evidence.candidate_precision,
-        "ordered_similarity": evidence.ordered_similarity,
-        "containment_direction": evidence.containment_direction,
-        "shared_prefix_token_count": evidence.shared_prefix_token_count,
-        "shared_suffix_token_count": evidence.shared_suffix_token_count,
-        "command_evidence": evidence.command_evidence.to_payload(),
+        "paper_id": paper.paper_id,
+        "tex": [
+            {
+                "tex_id": row.tex_id,
+                "type": row.statement.canonical_type,
+                "raw_tex": row.statement.raw_tex,
+                "source_order": row.statement.source_order,
+                "document_position": (
+                    {
+                        "segment_order": row.statement.document_position.segment_order,
+                        "char_offset": row.statement.document_position.char_offset,
+                        "source_occurrence": row.statement.document_position.source_occurrence,
+                    }
+                    if row.statement.document_position is not None
+                    else None
+                ),
+                "display_status": row.display_projection.status,
+                "display_markdown": row.display_projection.markdown,
+            }
+            for row in paper.tex_rows
+        ],
+        "llm": [
+            {
+                "stable_id": row.llm_stable_id,
+                "index": row.payload.index,
+                "part_file": row.payload.part_file,
+                "type": row.payload.type,
+                "statement": row.payload.statement,
+            }
+            for row in paper.llm_rows
+        ],
     }
+
+
+def prepare_replay_paper(paper: ReplayPaper) -> PreparedPaper:
+    """Apply canonical production statement preparation to replay evidence."""
+
+    tex_result = tex_result_from_replay(paper)
+    matching_projection = build_rendered_tex_matching_projection(tex_result)
+    display_by_id = {row.tex_id: row.display_projection for row in paper.tex_rows}
+    tex_rows: list[StatementLinkTexRow] = []
+    for sequence_index, statement in enumerate(tex_result.statements):
+        content = PreparedStatementContent.from_text(
+            matching_projection.statement_text(statement)
+        )
+        display = display_by_id[statement.tex_id]
+        command_content = (
+            PreparedStatementContent.from_text(display.markdown)
+            if display.status in {"rendered", "best_effort"}
+            and display.markdown is not None
+            else content
+        )
+        tex_rows.append(
+            StatementLinkTexRow(
+                tex_id=statement.tex_id,
+                content=content,
+                command_content=command_content,
+                raw_command_content=PreparedStatementContent.from_text(
+                    statement.raw_tex
+                ),
+                sequence_index=sequence_index,
+            )
+        )
+    candidate_rows = tuple(
+        StatementLinkLlmRow(
+            llm_stable_id=row.llm_stable_id,
+            content=PreparedStatementContent.from_text(row.payload.statement),
+            sequence_index=row.payload.index,
+        )
+        for row in paper.llm_rows
+    )
+    return PreparedPaper(
+        paper_id=paper.paper_id,
+        tex_rows=tuple(tex_rows),
+        candidate_rows=candidate_rows,
+        source_input_hashes=(
+            ("canonical-production-replay", _digest(replay_paper_input_payload(paper))),
+        ),
+        candidate_file_count=len({row.payload.part_file for row in paper.llm_rows}),
+        order=PaperOrderDisposition(
+            fragment_fallback=any(
+                row.statement.document_position is None for row in paper.tex_rows
+            )
+        ),
+    )
+
+
+def truth_records_from_replay(
+    papers: Sequence[ReplayPaper], labels: Sequence[ReplayLabel]
+) -> tuple[StatementTruth, ...]:
+    """Convert complete replay labels into canonical exact-target truth records."""
+
+    split_by_paper = {paper.paper_id: paper.split for paper in papers}
+    return tuple(
+        sorted(
+            (
+                StatementTruth(
+                    paper_id=label.paper_id,
+                    tex_id=label.tex_id,
+                    exact_candidate_id=label.expected_llm_stable_id,
+                    candidate_existence_exhaustive=True,
+                    strata=(split_by_paper[label.paper_id],),
+                )
+                for label in labels
+                if label.review_status == "complete"
+            ),
+            key=lambda row: row.key,
+        )
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -348,6 +476,9 @@ class EvidenceManifest:
     ordered_input_sha256: str
     records: tuple[tuple[str, str, StatementPairEvidence], ...]
     version: str = EVIDENCE_MANIFEST_VERSION
+    _by_pair: Mapping[tuple[str, str], StatementPairEvidence] = field(
+        init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         if self.version != EVIDENCE_MANIFEST_VERSION:
@@ -360,15 +491,20 @@ class EvidenceManifest:
             for *_, evidence in self.records
         ):
             raise TypeError("evidence manifest requires typed pair evidence")
+        object.__setattr__(
+            self,
+            "_by_pair",
+            MappingProxyType(
+                {
+                    (source, candidate): evidence
+                    for source, candidate, evidence in self.records
+                }
+            ),
+        )
 
     @property
     def by_pair(self) -> Mapping[tuple[str, str], StatementPairEvidence]:
-        return MappingProxyType(
-            {
-                (source, candidate): evidence
-                for source, candidate, evidence in self.records
-            }
-        )
+        return self._by_pair
 
     def to_payload(self) -> dict[str, object]:
         return {
@@ -381,7 +517,7 @@ class EvidenceManifest:
                 {
                     "source_id": source,
                     "candidate_id": candidate,
-                    "evidence": _pair_evidence_payload(evidence),
+                    "evidence": evidence.to_payload(),
                 }
                 for source, candidate, evidence in self.records
             ],
@@ -394,18 +530,23 @@ class EvidenceManifest:
 
 def build_evidence_manifest(paper: PreparedPaper) -> EvidenceManifest:
     records = tuple(
-        (
-            source.stable_id,
-            candidate.stable_id,
-            collect_statement_pair_evidence(
-                source.content,
-                candidate.content,
-                command_source=source.command_content,
-                raw_command_source=source.raw_command_content,
+        sorted(
+            (
+                (
+                    source.stable_id,
+                    candidate.stable_id,
+                    collect_statement_pair_evidence(
+                        source.content,
+                        candidate.content,
+                        command_source=source.command_content,
+                        raw_command_source=source.raw_command_content,
+                    ),
+                )
+                for source in paper.source_rows()
+                for candidate in paper.llm_rows()
             ),
+            key=lambda row: (row[0], row[1]),
         )
-        for source in paper.source_rows()
-        for candidate in paper.llm_rows()
     )
     return EvidenceManifest(
         paper_id=paper.paper_id,
@@ -428,19 +569,41 @@ class PolicyRun:
     selected_assignment_manifest_sha256: str
     order_disposition: Mapping[str, object]
     alignment_sha256: str | None = None
+    _assignment_by_tex: Mapping[str, str | None] = field(
+        init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         tex_ids = [tex_id for tex_id, _ in self.assignments]
         if tex_ids != sorted(tex_ids) or len(tex_ids) != len(set(tex_ids)):
             raise ValueError("policy assignments must be unique and sorted by TeX ID")
         if self.selected_assignment_manifest_sha256 != _digest(
-            [list(row) for row in self.assignments]
+            selected_assignment_manifest_payload(self.assignments)
         ):
             raise ValueError("selected assignment manifest hash is inconsistent")
+        object.__setattr__(
+            self,
+            "_assignment_by_tex",
+            MappingProxyType(dict(self.assignments)),
+        )
 
     @property
     def assignment_by_tex(self) -> Mapping[str, str | None]:
-        return MappingProxyType(dict(self.assignments))
+        return self._assignment_by_tex
+
+
+def selected_assignment_manifest_payload(
+    assignments: Sequence[tuple[str, str | None]],
+) -> list[list[str | None]]:
+    """Serialize the separately versioned selected-assignment hash contract."""
+
+    return [[tex_id, candidate_id] for tex_id, candidate_id in assignments]
+
+
+def selected_assignment_manifest_sha256(
+    assignments: Sequence[tuple[str, str | None]],
+) -> str:
+    return _digest(selected_assignment_manifest_payload(assignments))
 
 
 def _assignments_from_alignment(
@@ -457,10 +620,9 @@ def run_shared_core_policy(
     paper: PreparedPaper,
     manifest: EvidenceManifest,
     *,
-    policy: StatementAlignmentPolicy,
     origin: Literal["production_replay", "shared_core_challenger"],
 ) -> PolicyRun:
-    """Run one live policy from the immutable prepared rows and evidence facts."""
+    """Run the definitive matcher from immutable prepared rows and evidence."""
 
     if origin not in {"production_replay", "shared_core_challenger"}:
         raise ValueError("historical assignments cannot seed a live shared-core run")
@@ -468,10 +630,10 @@ def run_shared_core_policy(
         manifest.ordered_input_sha256 != paper.ordered_input_sha256
     ):
         raise ValueError("evidence manifest does not match prepared ordered inputs")
-    alignment = align_ordered_statements(
+    alignment = align_statements(
         paper.source_rows(),
         paper.llm_rows(),
-        policy=policy,
+        order_contract=paper.order.matcher_contract,
         evidence_by_pair=manifest.by_pair,
     )
     assignments = _assignments_from_alignment(paper, alignment.selected_edges)
@@ -482,13 +644,15 @@ def run_shared_core_policy(
     )
     return PolicyRun(
         paper_id=paper.paper_id,
-        policy_id=policy.policy_id,
-        policy_digest=policy.digest,
+        policy_id=DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.policy_id,
+        policy_digest=DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.digest,
         origin=origin,
         ordered_input_sha256=paper.ordered_input_sha256,
         evidence_manifest_sha256=manifest.sha256,
         assignments=assignments,
-        selected_assignment_manifest_sha256=_digest([list(row) for row in assignments]),
+        selected_assignment_manifest_sha256=selected_assignment_manifest_sha256(
+            assignments
+        ),
         order_disposition=order,
         alignment_sha256=alignment.digest,
     )
@@ -498,23 +662,13 @@ def run_production_replay(
     paper: PreparedPaper,
     manifest: EvidenceManifest,
 ) -> PolicyRun:
-    """Replay the pinned policy and prove identity equality with production code."""
+    """Replay production through its one canonical matcher entry point."""
 
-    run = run_shared_core_policy(
+    return run_shared_core_policy(
         paper,
         manifest,
-        policy=PINNED_DENSE_ALIGNMENT_POLICY,
         origin="production_replay",
     )
-    direct = tuple(
-        sorted(
-            (decision.tex_id, decision.llm_stable_id)
-            for decision in link_statements(paper.tex_rows, paper.candidate_rows)
-        )
-    )
-    if direct != run.assignments:
-        raise AssertionError("production replay differs from direct production linker")
-    return run
 
 
 def assert_comparable_inputs(
@@ -656,34 +810,12 @@ def collapse_truth_records(
     return tuple(collapsed)
 
 
-def _rate(numerator: int, denominator: int) -> float | None:
-    return round(numerator / denominator, 6) if denominator else None
-
-
-def _wilson_interval(successes: int, total: int) -> list[float] | None:
-    if not total:
-        return None
-    z = 1.959963984540054
-    proportion = successes / total
-    denominator = 1 + z * z / total
-    centre = (proportion + z * z / (2 * total)) / denominator
-    half_width = (
-        z
-        * math.sqrt(proportion * (1 - proportion) / total + z * z / (4 * total * total))
-        / denominator
-    )
-    return [
-        round(max(0.0, centre - half_width), 6),
-        round(min(1.0, centre + half_width), 6),
-    ]
-
-
-def score_policy_run(
+def exact_target_counts_for_run(
     paper: PreparedPaper,
     run: PolicyRun,
     truths: Sequence[StatementTruth],
-) -> dict[str, object]:
-    """Report reviewed quality separately from corpus operating coverage."""
+) -> ExactTargetCounts:
+    """Adapt one prepared-paper run into the canonical exact-target scorer."""
 
     if (
         run.paper_id != paper.paper_id
@@ -698,29 +830,30 @@ def score_policy_run(
     unknown_truth = sorted(set(truth_by_tex) - {row.tex_id for row in paper.tex_rows})
     if unknown_truth:
         raise ValueError(f"truth records name unknown TeX identities: {unknown_truth}")
+    canonical_truth = {
+        tex_id: ExactTargetTruth(
+            truth.exact_candidate_id, truth.candidate_existence_exhaustive
+        )
+        for tex_id, truth in truth_by_tex.items()
+    }
+    return score_exact_targets(canonical_truth, run.assignment_by_tex)
+
+
+def score_policy_run(
+    paper: PreparedPaper,
+    run: PolicyRun,
+    truths: Sequence[StatementTruth],
+    *,
+    counts: ExactTargetCounts | None = None,
+) -> dict[str, object]:
+    """Render reviewed quality separately from corpus operating coverage."""
+
+    collapsed = collapse_truth_records(truths)
+    truth_by_tex = {
+        truth.tex_id: truth for truth in collapsed if truth.paper_id == paper.paper_id
+    }
+    raw = counts or exact_target_counts_for_run(paper, run, collapsed)
     assignments = run.assignment_by_tex
-    tp = fp = fn = wrong = no_assignment = 0
-    reviewed_assignment_count = 0
-    exact_truth_count = 0
-    for tex_id, truth in sorted(truth_by_tex.items()):
-        predicted = assignments[tex_id]
-        if truth.exact_candidate_id is not None:
-            exact_truth_count += 1
-            if predicted == truth.exact_candidate_id:
-                tp += 1
-                reviewed_assignment_count += 1
-            elif predicted is None:
-                fn += 1
-                no_assignment += 1
-            else:
-                fp += 1
-                fn += 1
-                wrong += 1
-                reviewed_assignment_count += 1
-        elif truth.candidate_existence_exhaustive and predicted is not None:
-            fp += 1
-            wrong += 1
-            reviewed_assignment_count += 1
 
     assigned_candidate_ids = {
         candidate_id
@@ -733,35 +866,21 @@ def score_policy_run(
     all_tex_reviewed_exhaustively = len(truth_by_tex) == len(paper.tex_rows) and all(
         truth.candidate_existence_exhaustive for truth in truth_by_tex.values()
     )
-    precision_denominator = tp + fp
-    conditional_recall_denominator = exact_truth_count
+    quality = raw.render()
     return {
         "paper_id": paper.paper_id,
         "policy_id": run.policy_id,
         "reviewed_coverage": {
-            "reviewed_tex_count": len(truth_by_tex),
+            "reviewed_tex_count": raw.reviewed,
             "tex_statement_count": len(paper.tex_rows),
-            "reviewed_tex_rate": _rate(len(truth_by_tex), len(paper.tex_rows)),
-            "exact_target_truth_count": exact_truth_count,
+            "reviewed_tex_rate": rate(raw.reviewed, len(paper.tex_rows)),
+            "exact_target_truth_count": raw.exact_target_truth,
+            "exhaustive_no_target_truth_count": raw.exhaustive_no_target_truth,
             "candidate_existence_exhaustive": all_tex_reviewed_exhaustively,
         },
-        "exact_target_link_quality": {
-            "true_positive": tp,
-            "false_positive": fp,
-            "false_negative": fn,
-            "wrong_target_count": wrong,
-            "no_assignment_count": no_assignment,
-            "wrong_target_semantics": "one_false_positive_and_one_false_negative",
-            "precision": _rate(tp, precision_denominator),
-            "precision_wilson_95": _wilson_interval(tp, precision_denominator),
-            "conditional_matcher_recall": _rate(tp, conditional_recall_denominator),
-            "conditional_matcher_recall_wilson_95": _wilson_interval(
-                tp, conditional_recall_denominator
-            ),
-            "reviewed_wrong_link_rate": _rate(wrong, reviewed_assignment_count),
-        },
+        "exact_target_link_quality": quality,
         "end_to_end_tex_recall": {
-            "value": _rate(tp, len(paper.tex_rows))
+            "value": rate(raw.true_positive, len(paper.tex_rows))
             if all_tex_reviewed_exhaustively
             else None,
             "denominator": len(paper.tex_rows)
@@ -773,10 +892,10 @@ def score_policy_run(
         },
         "operating_coverage": {
             "selected_assignment_count": selected_count,
-            "selected_assignment_rate": _rate(selected_count, len(paper.tex_rows)),
+            "selected_assignment_rate": rate(selected_count, len(paper.tex_rows)),
             "candidate_count": len(paper.candidate_rows),
             "llm_surplus_unmatched_candidate_count": surplus_count,
-            "llm_surplus_unmatched_candidate_rate": _rate(
+            "llm_surplus_unmatched_candidate_rate": rate(
                 surplus_count, len(paper.candidate_rows)
             ),
             "surplus_semantics": "operating_coverage_not_false_positives",
@@ -793,9 +912,13 @@ def _evidence_class(evidence: StatementPairEvidence | None) -> str:
         return "unavailable"
     if evidence.exact_safe_equal:
         return "exact"
-    if PINNED_DENSE_ALIGNMENT_POLICY.admission_gates[0].accepts(evidence.scores):
+    if DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.admission_gates[0].accepts(
+        evidence.scores
+    ):
         return "strong_full_body"
-    if PINNED_DENSE_ALIGNMENT_POLICY.admission_gates[1].accepts(evidence.scores):
+    if DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.admission_gates[1].accepts(
+        evidence.scores
+    ):
         return "contained_or_partial"
     return "weak"
 
@@ -807,6 +930,8 @@ def compare_policy_runs(
     truths: Sequence[StatementTruth],
     *,
     lane: ComparisonLane = "matcher_only",
+    baseline_counts: ExactTargetCounts | None = None,
+    challenger_counts: ExactTargetCounts | None = None,
 ) -> dict[str, object]:
     comparability = assert_comparable_inputs(baseline, challenger, lane=lane)
     truth_by_tex = {
@@ -814,7 +939,13 @@ def compare_policy_runs(
         for row in collapse_truth_records(truths)
         if row.paper_id == paper.paper_id and row.exact_candidate_id is not None
     }
-    paired: Counter[str] = Counter()
+    canonical_truth = {
+        tex_id: ExactTargetTruth(row.exact_candidate_id, True)
+        for tex_id, row in truth_by_tex.items()
+    }
+    paired = paired_exact_target_counts(
+        canonical_truth, baseline.assignment_by_tex, challenger.assignment_by_tex
+    )
     reviewed_changes: list[dict[str, object]] = []
     for tex_id in sorted(
         set(baseline.assignment_by_tex) | set(challenger.assignment_by_tex)
@@ -826,14 +957,6 @@ def compare_policy_runs(
             continue
         baseline_correct = baseline_candidate == truth.exact_candidate_id
         challenger_correct = challenger_candidate == truth.exact_candidate_id
-        if baseline_correct and challenger_correct:
-            paired["both_correct"] += 1
-        elif baseline_correct:
-            paired["production_only_correct"] += 1
-        elif challenger_correct:
-            paired["challenger_only_correct"] += 1
-        else:
-            paired["neither_correct"] += 1
         if baseline_candidate != challenger_candidate:
             reviewed_changes.append(
                 {
@@ -848,16 +971,18 @@ def compare_policy_runs(
             )
     return {
         "comparability": comparability,
-        "baseline": score_policy_run(paper, baseline, truths),
-        "challenger": score_policy_run(paper, challenger, truths),
+        "baseline": score_policy_run(paper, baseline, truths, counts=baseline_counts),
+        "challenger": score_policy_run(
+            paper, challenger, truths, counts=challenger_counts
+        ),
         "paired_reviewed_assignments": {
-            "both_correct": paired["both_correct"],
-            "production_only_correct": paired["production_only_correct"],
-            "challenger_only_correct": paired["challenger_only_correct"],
-            "neither_correct": paired["neither_correct"],
-            "challenger_net_correct": (
-                paired["challenger_only_correct"] - paired["production_only_correct"]
-            ),
+            "both_correct": paired.both_correct,
+            "production_only_correct": paired.baseline_only_correct,
+            "challenger_only_correct": paired.challenger_only_correct,
+            "neither_correct": paired.neither_correct,
+            "missing_production_record_count": paired.missing_baseline_record,
+            "missing_challenger_record_count": paired.missing_challenger_record,
+            "challenger_net_correct": paired.challenger_net_correct,
             "reviewed_changes": reviewed_changes,
         },
     }
@@ -998,12 +1123,20 @@ def build_comparison_report(
     truths: Sequence[StatementTruth],
     *,
     lane: ComparisonLane = "matcher_only",
+    baseline_counts: ExactTargetCounts | None = None,
+    challenger_counts: ExactTargetCounts | None = None,
 ) -> dict[str, object]:
     """Return deterministic machine output; generation time is caller metadata."""
 
     collapsed_truths = collapse_truth_records(truths)
     comparison = compare_policy_runs(
-        paper, baseline, challenger, collapsed_truths, lane=lane
+        paper,
+        baseline,
+        challenger,
+        collapsed_truths,
+        lane=lane,
+        baseline_counts=baseline_counts,
+        challenger_counts=challenger_counts,
     )
     return {
         "schema_version": SCHEMA_VERSION,
@@ -1021,7 +1154,7 @@ def build_comparison_report(
             "evidence_manifest_sha256": manifest.sha256,
             "alignment_algorithm_version": STATEMENT_ALIGNMENT_ALGORITHM_VERSION,
             "production_linker_version": STATEMENT_LINKER_VERSION,
-            "production_policy": PINNED_DENSE_ALIGNMENT_POLICY.to_payload(),
+            "production_policy": DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.to_payload(),
             "production_policy_sha256": baseline.policy_digest,
             "challenger_policy_sha256": challenger.policy_digest,
             "production_selected_assignment_manifest_sha256": (
@@ -1029,6 +1162,9 @@ def build_comparison_report(
             ),
             "challenger_selected_assignment_manifest_sha256": (
                 challenger.selected_assignment_manifest_sha256
+            ),
+            "selected_assignment_manifest_version": (
+                SELECTED_ASSIGNMENT_MANIFEST_VERSION
             ),
         },
         "order_confidence": {
@@ -1056,11 +1192,15 @@ def report_bytes(report: Mapping[str, object]) -> bytes:
 __all__ = [
     "EVIDENCE_MANIFEST_VERSION",
     "EvidenceManifest",
+    "ExactTargetCounts",
+    "ExactTargetTruth",
+    "PairedCounts",
     "PREPARED_PAPER_VERSION",
     "PaperOrderDisposition",
     "PolicyRun",
     "PreparedPaper",
     "SCHEMA_VERSION",
+    "SELECTED_ASSIGNMENT_MANIFEST_VERSION",
     "StatementTruth",
     "TRUTH_VERSION",
     "UnavailableCandidateIdentity",
@@ -1070,10 +1210,22 @@ __all__ = [
     "build_evidence_manifest",
     "collapse_truth_records",
     "compare_policy_runs",
+    "exact_target_counts_for_run",
+    "paired_exact_target_counts",
     "prepare_candidate_payloads",
+    "prepare_replay_paper",
+    "rate",
+    "replay_paper_input_payload",
     "report_bytes",
     "run_production_replay",
     "run_shared_core_policy",
     "score_policy_run",
+    "score_exact_targets",
+    "selected_assignment_manifest_payload",
+    "selected_assignment_manifest_sha256",
+    "sum_exact_target_counts",
+    "sum_paired_counts",
+    "truth_records_from_replay",
     "truth_records_from_rows",
+    "wilson_interval",
 ]

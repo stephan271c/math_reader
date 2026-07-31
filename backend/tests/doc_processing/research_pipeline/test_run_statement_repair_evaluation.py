@@ -506,7 +506,7 @@ def test_canonical_body_repairs_attach_exactly_to_research_cases(
                 zip(stable_ids, llm_rows, strict=True)
             )
         ),
-    )
+    ).decisions
 
     ocr_body = "complete OCR replacement body with canonical evidence"
     rendered_body = "complete rendered TeX replacement body"

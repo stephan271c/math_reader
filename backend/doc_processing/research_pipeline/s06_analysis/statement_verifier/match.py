@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from doc_processing.matching.scoring import CompositeWeights, composite_upper_bound
 
 from .match_status import is_covered_match, is_full_match, is_truncated_like
-from .recovery import reorder_recovery
+from .recovery import reorder_recovery as _apply_reorder_recovery
 from .report import build_coverage_metrics, clip_text, scored_to_candidate_report
 from .scoring import (
     score_candidate,
@@ -306,7 +306,7 @@ def compare_paper(
     cfg: ThresholdConfig,
     lookahead: int,
     selection: SelectionMode = "earliest_acceptable",
-    reorder_recovery_enabled: bool = False,
+    reorder_recovery: bool = False,
     accept_covered: bool = False,
     include_diagnostics: bool = True,
     composite_weights: CompositeWeights | None = None,
@@ -342,8 +342,8 @@ def compare_paper(
             cursor = new_cursor
         results.append(entry)
 
-    if reorder_recovery_enabled:
-        results = reorder_recovery(
+    if reorder_recovery:
+        results = _apply_reorder_recovery(
             results,
             gold_statements,
             candidates,

@@ -124,7 +124,7 @@ def compare_llms_for_paper(
         cfg=cfg,
         lookahead=lookahead,
         selection="earliest_acceptable",
-        reorder_recovery_enabled=reorder_recovery,
+        reorder_recovery=reorder_recovery,
         accept_covered=accept_covered,
         include_diagnostics=True,
     )

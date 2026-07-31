@@ -15,6 +15,7 @@ from doc_processing.reconciliation import (
     ReconciliationPolicy,
     reconcile_statements,
 )
+from doc_processing.tex_source import TexSourceDiagnostic
 from tests.doc_processing.reconciliation.scenarios import (
     llm_statement as _llm,
     tex_proof as _proof,
@@ -98,6 +99,86 @@ def test_spanless_llm_rows_keep_order_and_block_uncertain_insertion() -> None:
     assert result.body_repair_decisions == ()
     assert result.tex_to_final_index == ()
     assert result.statement_locations == ()
+
+
+def test_reconciliation_defaults_matcher_diagnostics_to_disabled() -> None:
+    text = "Every compact metric space has a finite epsilon net."
+
+    result = reconcile_statements(
+        [_llm(text, 0)],
+        markdown_text=text,
+        tex_result=_tex((_statement(0, text),)),
+    )
+    enabled = reconcile_statements(
+        [_llm(text, 0)],
+        markdown_text=text,
+        tex_result=_tex((_statement(0, text),)),
+        statement_matcher_diagnostics_enabled=True,
+    )
+
+    assert result.statement_link_diagnostics is None
+    assert enabled.statement_link_diagnostics is not None
+    assert result == enabled
+    assert result.link_decisions == enabled.link_decisions
+    assert result.statements == enabled.statements
+
+
+def test_reconciliation_routes_positioned_tex_to_trusted_assignment() -> None:
+    text = "Every compact metric space has a finite epsilon net."
+
+    result = reconcile_statements(
+        [_llm(text, 0)],
+        markdown_text=text,
+        tex_result=_tex((_statement(0, text),)),
+        statement_matcher_diagnostics_enabled=True,
+    )
+
+    assert result.statement_link_diagnostics is not None
+    assert result.statement_link_diagnostics.order_disposition == "trusted_monotonic"
+
+
+def test_reconciliation_routes_positionless_tex_to_order_independent_assignment() -> (
+    None
+):
+    text = "Every compact metric space has a finite epsilon net."
+    statement = replace(_statement(0, text), document_position=None)
+
+    result = reconcile_statements(
+        [_llm(text, 0)],
+        markdown_text=text,
+        tex_result=_tex((statement,)),
+        statement_matcher_diagnostics_enabled=True,
+    )
+
+    assert result.statement_link_diagnostics is not None
+    assert result.statement_link_diagnostics.order_disposition == (
+        "untrusted_order_independent"
+    )
+
+
+def test_reconciliation_routes_order_breaking_source_diagnostic_independently() -> None:
+    text = "Every compact metric space has a finite epsilon net."
+    tex_result = replace(
+        _tex((_statement(0, text),)),
+        diagnostics=(
+            TexSourceDiagnostic(
+                code="root_fallback",
+                message="Fixture used a fallback root.",
+            ),
+        ),
+    )
+
+    result = reconcile_statements(
+        [_llm(text, 0)],
+        markdown_text=text,
+        tex_result=tex_result,
+        statement_matcher_diagnostics_enabled=True,
+    )
+
+    assert result.statement_link_diagnostics is not None
+    assert result.statement_link_diagnostics.order_disposition == (
+        "untrusted_order_independent"
+    )
 
 
 def test_typed_llm_input_is_preserved_when_tex_is_missing() -> None:

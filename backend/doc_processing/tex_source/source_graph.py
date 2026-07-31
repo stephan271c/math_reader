@@ -16,6 +16,7 @@ from .contracts import (
     TexDocumentPosition,
     TexSourceDiagnostic,
 )
+from .source_file_policy import is_generated_tex_source
 
 
 _DOCUMENTCLASS_RE = re.compile(r"\\documentclass(?:\[[^\]]*\])?\s*\{", re.I)
@@ -176,6 +177,15 @@ def _read_tex_files(
         source_root.rglob("*.tex"), key=lambda path: path.as_posix()
     ):
         relative = candidate.relative_to(source_root).as_posix()
+        if is_generated_tex_source(relative):
+            diagnostics.append(
+                TexSourceDiagnostic(
+                    code="generated_source_ignored",
+                    message="editor/backup-generated TeX source was ignored",
+                    source_file=relative,
+                )
+            )
+            continue
         try:
             if candidate.is_symlink():
                 diagnostics.append(

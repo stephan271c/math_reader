@@ -14,7 +14,7 @@ from doc_processing.matching.content import (
 )
 
 
-def test_prepared_content_analyzes_once_and_composes_body_key(
+def test_prepared_content_analyzes_once_and_caches_direct_fields(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[str] = []
@@ -30,16 +30,18 @@ def test_prepared_content_analyzes_once_and_composes_body_key(
     )
 
     assert calls == [r"Theorem 2. Let \frac{x}{y} recur recur."]
-    assert prepared.tokens == tuple(prepared.body.text.split())
+    assert prepared.tokens == tuple(prepared.text.split())
     assert dict(prepared.token_counts) == {"let": 1, "x": 1, "y": 1, "recur": 2}
-    assert prepared.text == prepared.body.text
-    assert prepared.exact_key == prepared.body.exact_key
+    assert prepared.exact_key == (
+        "let x y recur recur",
+        ("fraction",),
+    )
     assert prepared.lossy_commands == ("fraction",)
     assert prepared.unknown_commands == ()
     assert isinstance(hash(prepared), int)
 
 
-def test_prepared_content_keeps_unknown_commands_nested_in_body() -> None:
+def test_prepared_content_keeps_unknown_commands_as_direct_fields() -> None:
     prepared = PreparedStatementContent.from_text(r"A \mysterycmd{x} statement")
 
     assert prepared.unknown_commands == ("mysterycmd",)

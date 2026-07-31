@@ -9,11 +9,13 @@ pass/fail from coverage-only acceptance.
 from __future__ import annotations
 
 import json
-import hashlib
 import logging
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+
+from core.digests import canonical_json_sha256
 
 from ...llm_artifacts.model_paths import (
     find_llm_output_dir,
@@ -41,7 +43,7 @@ from .types import (
     ThresholdConfig,
     VerificationReport,
     VerifierConfig,
-    VerifierPolicyId,
+    VerifierMode,
 )
 from .v2 import (
     EVIDENCE_V2_MARKDOWN_REPORT_NAME,
@@ -49,9 +51,7 @@ from .v2 import (
     EVIDENCE_V2_POLICY_ID,
     EVIDENCE_V2_REPORT_NAME,
     EVIDENCE_V2_SCHEMA_VERSION,
-    LEGACY_POLICY_ID,
     EVIDENCE_V2_BASELINE_PROFILE,
-    EvidenceV2PolicyProfile,
     attach_reference_diffs,
     compare_paper_v2,
     render_v2_markdown_report,
@@ -62,52 +62,93 @@ from .v2 import (
 logger = logging.getLogger(__name__)
 
 
+EVIDENCE_V2_PAPER_INPUT_HASH_SCHEMA_VERSION = "statement-verifier-paper-input-v1"
+
+
+def evidence_v2_paper_input_payload_v1(
+    *,
+    paper_id: str,
+    gold: Sequence[Any],
+    candidates: Sequence[Any],
+) -> dict[str, Any]:
+    """Return the exact input identity payload owned by the V2 report producer."""
+
+    return {
+        "paper_id": paper_id,
+        "gold": [
+            {
+                "index": item.index,
+                "raw_statement_type": item.raw_statement_type,
+                "content_raw": item.content_raw,
+            }
+            for item in gold
+        ],
+        "candidates": [
+            {
+                "global_index": item.global_index,
+                "raw_statement_type": item.raw_statement_type,
+                "statement_raw": item.statement_raw,
+                "part_file": item.part_file,
+                "index_in_part": item.index_in_part,
+            }
+            for item in candidates
+        ],
+    }
+
+
+def evidence_v2_paper_input_sha256_v1(
+    *,
+    paper_id: str,
+    gold: Sequence[Any],
+    candidates: Sequence[Any],
+) -> str:
+    """Hash one paper exactly as an Evidence V2 report records it."""
+
+    return canonical_json_sha256(
+        evidence_v2_paper_input_payload_v1(
+            paper_id=paper_id,
+            gold=gold,
+            candidates=candidates,
+        ),
+        ensure_ascii=False,
+    )
+
+
 def verify_paper(
     paper_id: str,
     statements_path: Path,
     processed_dir: Path,
     cfg: ThresholdConfig,
     lookahead: int,
-    report_name: str | None,
+    report_name: str | None = None,
     selection: str = "earliest_acceptable",
     strictness: str = "balanced",
     accept_covered: bool | None = None,
     reorder_recovery: bool | None = None,
-    include_diagnostics: bool = True,
+    collect_diagnostics: bool = False,
     model: str | None = None,
     reference_analysis: bool = False,
     resolved_report_name: str = "resolved_statements.json",
-    policy: VerifierPolicyId = LEGACY_POLICY_ID,
-    v2_profile: EvidenceV2PolicyProfile | None = None,
+    mode: VerifierMode = "modern",
 ) -> dict[str, Any]:
-    """Verify one paper with frozen legacy or distinct evidence-V2 output."""
-    if policy not in {LEGACY_POLICY_ID, EVIDENCE_V2_POLICY_ID}:
-        raise ValueError(f"Unknown verifier policy: {policy}")
-    accept_cov = (strictness == "lenient") if accept_covered is None else accept_covered
-    effective_v2_profile = v2_profile or EVIDENCE_V2_BASELINE_PROFILE
-    if policy == EVIDENCE_V2_POLICY_ID:
-        if reorder_recovery is not None:
+    """Verify one paper with the modern baseline or explicit historical legacy."""
+    if mode not in {"modern", "historical"}:
+        raise ValueError(f"Unknown verifier mode: {mode}")
+    if mode == "modern":
+        modern_baseline = ThresholdConfig.from_preset("balanced")
+        legacy_overrides = {
+            "thresholds": cfg != modern_baseline,
+            "lookahead": lookahead != 120,
+            "selection": selection != "earliest_acceptable",
+            "strictness": strictness != "balanced",
+            "accept_covered": accept_covered is not None,
+            "reorder_recovery": reorder_recovery is not None,
+        }
+        invalid = sorted(name for name, changed in legacy_overrides.items() if changed)
+        if invalid:
             raise ValueError(
-                "the shared-core production baseline does not support reorder "
-                "recovery; use the optional monotonic-assumption audit instead"
+                "legacy-only option(s) require mode='historical': " + ", ".join(invalid)
             )
-        do_reorder = False
-    else:
-        do_reorder = (
-            strictness == "lenient" if reorder_recovery is None else reorder_recovery
-        )
-
-    config = VerifierConfig(
-        thresholds=cfg,
-        lookahead=lookahead,
-        selection_mode=selection,
-        reorder_recovery=do_reorder,
-        accept_covered=accept_cov,
-        include_diagnostics=include_diagnostics,
-        reference_analysis=reference_analysis,
-        resolved_report_name=resolved_report_name,
-    )
-
     gold_paper = load_gold_paper(statements_path)
     gold = list(gold_paper.statements)
     llm_output_dir = find_llm_output_dir(processed_dir, paper_id)
@@ -153,8 +194,8 @@ def verify_paper(
     if parse_errors:
         raise ParseabilityError([issue.to_dict() for issue in parse_errors])
 
-    if policy == EVIDENCE_V2_POLICY_ID:
-        return _verify_paper_v2(
+    if mode == "modern":
+        return _verify_paper_modern(
             paper_id=paper_id,
             statements_path=statements_path,
             processed_dir=processed_dir,
@@ -164,21 +205,34 @@ def verify_paper(
             file_count=file_count,
             parse_warnings=parse_warnings,
             report_name=report_name,
-            include_diagnostics=include_diagnostics,
+            collect_diagnostics=collect_diagnostics,
             model=model,
             reference_analysis=reference_analysis,
             resolved_report_name=resolved_report_name,
-            profile=effective_v2_profile,
         )
+    accept_cov = (strictness == "lenient") if accept_covered is None else accept_covered
+    do_reorder = (
+        strictness == "lenient" if reorder_recovery is None else reorder_recovery
+    )
+    config = VerifierConfig(
+        thresholds=cfg,
+        lookahead=lookahead,
+        selection_mode=selection,
+        reorder_recovery=do_reorder,
+        accept_covered=accept_cov,
+        collect_diagnostics=collect_diagnostics,
+        reference_analysis=reference_analysis,
+        resolved_report_name=resolved_report_name,
+    )
     matches = compare_paper(
         gold,
         candidates,
         config.thresholds,
         config.lookahead,
         selection=config.selection_mode,
-        reorder_recovery_enabled=config.reorder_recovery,
+        reorder_recovery=config.reorder_recovery,
         accept_covered=config.accept_covered,
-        include_diagnostics=config.include_diagnostics,
+        include_diagnostics=config.collect_diagnostics,
     )
 
     if config.reference_analysis:
@@ -192,7 +246,7 @@ def verify_paper(
             matches=matches,
             resolved_data=resolved_data,
             unavailable_reason=unavailable_reason,
-            include_diagnostics=config.include_diagnostics,
+            include_diagnostics=config.collect_diagnostics,
         )
         matches = [
             replace(
@@ -237,6 +291,7 @@ def verify_paper(
         status_coverage=status_coverage,
         summary=summary,
         config={
+            "mode": "historical",
             "strictness_thresholds": strictness_thresholds(config.thresholds),
             "coverage_thresholds": coverage_thresholds(config.thresholds),
             "lookahead": config.lookahead,
@@ -244,7 +299,7 @@ def verify_paper(
             "strictness": strictness,
             "accept_covered": config.accept_covered,
             "reorder_recovery": config.reorder_recovery,
-            "include_diagnostics": config.include_diagnostics,
+            "include_diagnostics": config.collect_diagnostics,
             "reference_analysis": config.reference_analysis,
             "resolved_report_name": config.resolved_report_name,
         },
@@ -276,7 +331,7 @@ def verify_paper(
     return report.to_dict()
 
 
-def _verify_paper_v2(
+def _verify_paper_modern(
     *,
     paper_id: str,
     statements_path: Path,
@@ -287,40 +342,35 @@ def _verify_paper_v2(
     file_count: int,
     parse_warnings: list[Any],
     report_name: str | None,
-    include_diagnostics: bool,
+    collect_diagnostics: bool,
     model: str | None,
     reference_analysis: bool,
     resolved_report_name: str,
-    profile: EvidenceV2PolicyProfile,
 ) -> dict[str, Any]:
-    """Run V2 without routing any legacy matching/report DTO through V2."""
+    """Run the production baseline without constructing historical matcher state."""
 
-    selected_report_name = report_name or (
-        EVIDENCE_V2_REPORT_NAME
-        if profile == EVIDENCE_V2_BASELINE_PROFILE
-        else f"verification_report.{profile.profile_id}.json"
-    )
+    profile = EVIDENCE_V2_BASELINE_PROFILE
+    selected_report_name = report_name or EVIDENCE_V2_REPORT_NAME
     selected_report_path = Path(selected_report_name)
     if selected_report_path.name != selected_report_name:
         raise ValueError(
-            "evidence-v2 report name must be a filename without path separators"
+            "modern report name must be a filename without path separators"
         )
     if selected_report_path.name == "verification_report.json":
         raise ValueError(
-            "evidence-v2 requires a distinct report filename; omit --report-name "
+            "modern mode requires a distinct report filename; omit --report-name "
             f"to use {EVIDENCE_V2_REPORT_NAME!r}"
         )
     expected_suffix = f".{profile.profile_id}.json"
     if not selected_report_path.name.endswith(expected_suffix):
         raise ValueError(
-            "evidence-v2 machine-readable report filename must end in "
-            f"{expected_suffix!r}"
+            f"modern machine-readable report filename must end in {expected_suffix!r}"
         )
     matches = compare_paper_v2(
         list(gold_paper.statements),
         candidates,
         profile=profile,
-        include_diagnostics=include_diagnostics,
+        collect_diagnostics=collect_diagnostics,
     )
     if reference_analysis:
         resolved_data, unavailable_reason = load_resolved_reference_data(
@@ -333,7 +383,7 @@ def _verify_paper_v2(
             matches=v2_reference_adapter(matches),
             resolved_data=resolved_data,
             unavailable_reason=unavailable_reason,
-            include_diagnostics=include_diagnostics,
+            include_diagnostics=collect_diagnostics,
         )
         matches = attach_reference_diffs(matches, per_statement_ref_diff)
     else:
@@ -352,10 +402,12 @@ def _verify_paper_v2(
         output_files=file_count,
         skipped_candidates=len(parse_warnings),
     )
-    not_confirmed = summary.get("not_confirmed_total", 0)
-    not_retained = summary.get("not_retained_total", 0)
-    status_strict = "fail" if not_confirmed else "pass"
-    status_coverage = "fail" if not_retained else "pass"
+    status_strict = (
+        "fail" if any(not match.identity_confirmed for match in matches) else "pass"
+    )
+    status_coverage = (
+        "fail" if any(not match.index_eligible for match in matches) else "pass"
+    )
     report_path = resolve_report_path(
         paper_id,
         statements_path,
@@ -371,39 +423,18 @@ def _verify_paper_v2(
         "verification_report.json",
     )
     if report_path.resolve() == legacy_report_path.resolve():
-        raise ValueError("evidence-v2 report path resolves to the legacy report path")
+        raise ValueError("modern report path resolves to the historical report path")
     markdown_report_path = (
         report_path.with_name(EVIDENCE_V2_MARKDOWN_REPORT_NAME)
         if selected_report_name == EVIDENCE_V2_REPORT_NAME
         else report_path.with_suffix(".md")
     )
     profile_config = profile.to_dict()
-    corpus_payload = {
-        "paper_id": paper_id,
-        "gold": [
-            {
-                "index": item.index,
-                "raw_statement_type": item.raw_statement_type,
-                "content_raw": item.content_raw,
-            }
-            for item in gold_paper.statements
-        ],
-        "candidates": [
-            {
-                "global_index": item.global_index,
-                "raw_statement_type": item.raw_statement_type,
-                "statement_raw": item.statement_raw,
-                "part_file": item.part_file,
-                "index_in_part": item.index_in_part,
-            }
-            for item in candidates
-        ],
-    }
-    corpus_sha256 = hashlib.sha256(
-        json.dumps(
-            corpus_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        ).encode("utf-8")
-    ).hexdigest()
+    corpus_sha256 = evidence_v2_paper_input_sha256_v1(
+        paper_id=paper_id,
+        gold=gold_paper.statements,
+        candidates=candidates,
+    )
     payload: dict[str, Any] = {
         "schema_version": EVIDENCE_V2_SCHEMA_VERSION,
         "policy_id": profile.profile_id,
@@ -415,8 +446,9 @@ def _verify_paper_v2(
         "status_coverage": status_coverage,
         "summary": summary,
         "config": {
+            "mode": "modern",
             **profile_config,
-            "include_diagnostics": include_diagnostics,
+            "collect_diagnostics": collect_diagnostics,
             "reference_analysis": reference_analysis,
             "resolved_report_name": resolved_report_name,
         },
@@ -436,6 +468,7 @@ def _verify_paper_v2(
             },
         },
         "input_manifest": {
+            "corpus_hash_schema_version": (EVIDENCE_V2_PAPER_INPUT_HASH_SCHEMA_VERSION),
             "corpus_sha256": corpus_sha256,
             "labels_sha256": None,
             "labels_status": "not_applicable_unlabeled_per_paper_report",
@@ -465,6 +498,6 @@ def _verify_paper_v2(
     logger.debug("Evidence V2 verification report written to %s", report_path)
     print(
         f"{status_strict.upper()} {paper_id} policy={profile.profile_id} "
-        f"accepted={summary.get('accepted_total', 0)}/{summary['gold_total']}"
+        f"confirmed={summary.get('confirmed_identity_total', 0)}/{summary['gold_total']}"
     )
     return payload

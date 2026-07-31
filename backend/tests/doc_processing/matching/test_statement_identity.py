@@ -31,6 +31,18 @@ def test_shared_pair_evidence_collects_policy_free_identity_facts() -> None:
     assert evidence.shared_prefix_token_count == 2
     assert evidence.shared_suffix_token_count == 0
     assert evidence.command_evidence.category == "exact_semantic_agreement"
+    assert evidence.to_payload() == {
+        "evidence_version": STATEMENT_PAIR_EVIDENCE_VERSION,
+        "exact_safe_equal": False,
+        "multiset_overlap_count": 3,
+        "source_recall": 0.75,
+        "candidate_precision": pytest.approx(0.6),
+        "ordered_similarity": pytest.approx(evidence.ordered_similarity),
+        "containment_direction": "neither",
+        "shared_prefix_token_count": 2,
+        "shared_suffix_token_count": 0,
+        "command_evidence": evidence.command_evidence.to_payload(),
+    }
 
 
 def test_shared_pair_evidence_reports_containment_boundaries_and_exact_safety() -> None:

@@ -70,6 +70,7 @@ def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None
         "TEX_AUX_COMPILATION_ENABLED",
         "TEX_AUX_TIMEOUT_SECONDS",
         "TEX_AUTOMATIC_RECOVERY_ENABLED",
+        "STATEMENT_MATCHER_DIAGNOSTICS_ENABLED",
     ):
         monkeypatch.delenv(env_name, raising=False)
 
@@ -90,6 +91,7 @@ def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None
     assert settings.tex_aux_compilation_enabled is True
     assert settings.tex_aux_timeout_seconds == 45.0
     assert settings.tex_automatic_recovery_enabled is True
+    assert settings.statement_matcher_diagnostics_enabled is False
 
 
 def test_observability_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -125,6 +127,25 @@ def test_observability_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None
     assert settings.slow_request_threshold_ms == 250
     assert settings.db_logging_enabled is False
     assert settings.observability_log_retention_days == 14
+
+
+def test_statement_matcher_diagnostics_setting_uses_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("STATEMENT_MATCHER_DIAGNOSTICS_ENABLED", "true")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.statement_matcher_diagnostics_enabled is True
+
+
+def test_statement_matcher_diagnostics_rejects_invalid_env_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("STATEMENT_MATCHER_DIAGNOSTICS_ENABLED", "sometimes")
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
 
 
 def test_embedding_execution_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:

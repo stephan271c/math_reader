@@ -552,6 +552,7 @@ async def test_changed_matcher_policy_reuses_llm_cache_and_reruns_enrichment(
     markdown = "A cached theorem is reconciled under each matcher policy."
     cache_run_keys: list[object] = []
     enrichment_recovery_settings: list[bool] = []
+    enrichment_diagnostics_settings: list[bool] = []
 
     class _FakeCache:
         async def load_parts(self, *, run_key, chunks):
@@ -572,6 +573,9 @@ async def test_changed_matcher_policy_reuses_llm_cache_and_reruns_enrichment(
     def fake_run_enrichment(**kwargs):
         policy = kwargs["reconciliation_policy"]
         enrichment_recovery_settings.append(policy.automatic_recovery_enabled)
+        enrichment_diagnostics_settings.append(
+            kwargs["statement_matcher_diagnostics_enabled"]
+        )
         return (
             {"statements": [], "summary": {}},
             {"automatic_recovery_enabled": policy.automatic_recovery_enabled},
@@ -599,11 +603,13 @@ async def test_changed_matcher_policy_reuses_llm_cache_and_reruns_enrichment(
             reconciliation_policy=ReconciliationPolicy(
                 automatic_recovery_enabled=recovery_enabled
             ),
+            statement_matcher_diagnostics_enabled=recovery_enabled,
         )
 
     assert len(cache_run_keys) == 2
     assert cache_run_keys[0] == cache_run_keys[1]
     assert enrichment_recovery_settings == [False, True]
+    assert enrichment_diagnostics_settings == [False, True]
 
 
 async def test_llm_extraction_force_refresh_clears_cached_parts(monkeypatch) -> None:

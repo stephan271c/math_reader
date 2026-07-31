@@ -8,7 +8,7 @@ linked row.  It neither imports nor evaluates a research policy profile.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import json
@@ -17,6 +17,11 @@ import shlex
 import sys
 from typing import Literal, cast
 
+from core.digests import (
+    canonical_json_bytes,
+    checksummed_output_bundle,
+    sha256_hex,
+)
 from doc_processing.extraction.parts import FlattenedStatement
 from doc_processing.matching import content as matching_content
 from doc_processing.matching import statement_alignment as matching_alignment
@@ -24,6 +29,12 @@ from doc_processing.matching import statement_identity as matching_identity
 from doc_processing.reconciliation import reconciler as production_reconciler
 from doc_processing.reconciliation import statement_body_repair as production_repair
 from doc_processing.reconciliation import statement_linker as production_linker
+from doc_processing.research_pipeline.s06_analysis.exact_target_scoring import (
+    ExactTargetCounts,
+    ExactTargetTruth,
+    score_exact_targets,
+    sum_exact_target_counts,
+)
 from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import (
     AuxCompilationResult,
@@ -62,21 +73,8 @@ ReviewStatus = Literal["complete", "incomplete"]
 ExpectedRepairAction = Literal["keep", "replace_from_ocr"]
 
 
-def _canonical_json_bytes(value: object) -> bytes:
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
-
-
-def _sha256_bytes(value: bytes) -> str:
-    return hashlib.sha256(value).hexdigest()
-
-
 def _sha256_text(value: str) -> str:
-    return _sha256_bytes(value.encode("utf-8"))
+    return sha256_hex(value)
 
 
 def _sha256_file(path: Path) -> str:
@@ -800,7 +798,7 @@ def _repair_invariant_payload(payload: Mapping[str, object]) -> dict[str, object
     return projected
 
 
-def _tex_result_from_replay(paper: ReplayPaper) -> TexExtractionResult:
+def tex_result_from_replay(paper: ReplayPaper) -> TexExtractionResult:
     """Rebuild the typed production input from recorded canonical extraction facts."""
 
     source_file = "replay.tex"
@@ -820,6 +818,12 @@ def _tex_result_from_replay(paper: ReplayPaper) -> TexExtractionResult:
             row.tex_id: row.display_projection for row in paper.tex_rows
         },
     )
+
+
+def _tex_result_from_replay(paper: ReplayPaper) -> TexExtractionResult:
+    """Compatibility alias for existing focused replay tests."""
+
+    return tex_result_from_replay(paper)
 
 
 def _stable_id(payload: Mapping[str, object]) -> str | None:
@@ -842,7 +846,7 @@ def _execute_once(papers: Sequence[ReplayPaper]) -> tuple[dict[str, object], ...
         result = production_reconciler.reconcile_statements(
             [row.payload for row in paper.llm_rows],
             markdown_text=paper.markdown_text,
-            tex_result=_tex_result_from_replay(paper),
+            tex_result=tex_result_from_replay(paper),
             llm_spans={
                 row.payload.index: (
                     (row.span.start, row.span.end) if row.span is not None else None
@@ -914,7 +918,9 @@ def _execute_once(papers: Sequence[ReplayPaper]) -> tuple[dict[str, object], ...
             )
             for tex_index, link in enumerate(links)
         )
-        union_digest = _sha256_bytes(_canonical_json_bytes(list(final_payloads)))
+        union_digest = sha256_hex(
+            canonical_json_bytes(list(final_payloads), ensure_ascii=False)
+        )
 
         for tex_index, link in enumerate(links):
             tex = tex_by_id[link.tex_id]
@@ -993,21 +999,42 @@ def _execute_once(papers: Sequence[ReplayPaper]) -> tuple[dict[str, object], ...
 
 
 def _jsonl_bytes(rows: Sequence[Mapping[str, object]]) -> bytes:
-    return b"".join(_canonical_json_bytes(dict(row)) + b"\n" for row in rows)
+    return b"".join(
+        canonical_json_bytes(dict(row), ensure_ascii=False) + b"\n" for row in rows
+    )
 
 
-def _rate(numerator: int, denominator: int) -> float | None:
+def _replacement_rate(numerator: int, denominator: int) -> float | None:
     return round(numerator / denominator, 6) if denominator else None
 
 
-def _confusion_payload(tp: int, fp: int, fn: int, tn: int) -> dict[str, object]:
+def _replacement_confusion_payload(
+    tp: int, fp: int, fn: int, tn: int
+) -> dict[str, object]:
     return {
         "true_positive": tp,
         "false_positive": fp,
         "false_negative": fn,
         "true_negative": tn,
-        "precision": _rate(tp, tp + fp),
-        "recall": _rate(tp, tp + fn),
+        "precision": _replacement_rate(tp, tp + fp),
+        "recall": _replacement_rate(tp, tp + fn),
+    }
+
+
+def _linking_payload(
+    counts: ExactTargetCounts, *, true_negative: int
+) -> dict[str, object]:
+    rendered = counts.render()
+    return {
+        "true_positive": counts.true_positive,
+        "false_positive": counts.false_positive,
+        "false_negative": counts.false_negative,
+        "true_negative": true_negative,
+        **{
+            key: value
+            for key, value in rendered.items()
+            if key not in {"true_positive", "false_positive", "false_negative"}
+        },
     }
 
 
@@ -1067,6 +1094,49 @@ def _evaluation_indices(
             )
         decision_by_key[key] = decision
     return expected_split_by_key, label_by_key, decision_by_key
+
+
+def exact_target_counts_for_replay(
+    labels: Mapping[tuple[str, str], ReplayLabel],
+    decisions: Mapping[tuple[str, str], Mapping[str, object]],
+    *,
+    available_keys: Collection[tuple[str, str]],
+) -> ExactTargetCounts:
+    """Adapt complete replay reviews and emitted decisions to canonical scoring."""
+
+    truths = {
+        key: ExactTargetTruth(
+            label.expected_llm_stable_id,
+            candidate_existence_exhaustive=True,
+        )
+        for key, label in labels.items()
+        if label.review_status == "complete"
+    }
+    assignments = {
+        key: cast(str | None, cast(Mapping[str, object], row["link"])["llm_stable_id"])
+        for key, row in decisions.items()
+    }
+    return score_exact_targets(
+        truths,
+        assignments,
+        available_keys=available_keys,
+    )
+
+
+def _replay_true_negative_count(
+    labels: Mapping[tuple[str, str], ReplayLabel],
+    decisions: Mapping[tuple[str, str], Mapping[str, object]],
+    *,
+    available_keys: Collection[tuple[str, str]],
+) -> int:
+    available = set(available_keys)
+    return sum(
+        label.review_status == "complete"
+        and label.expected_llm_stable_id is None
+        and key in available
+        and cast(Mapping[str, object], decisions[key]["link"])["llm_stable_id"] is None
+        for key, label in labels.items()
+    )
 
 
 def evaluate_replay(
@@ -1144,12 +1214,36 @@ def evaluate_replay(
     ):
         raise AssertionError("production replay review completeness invariant failed")
 
-    link_tp = link_fp = link_fn = link_tn = 0
     repair_tp = repair_fp = repair_fn = repair_tn = 0
-    link_by_split = {
-        split: {"tp": 0, "fp": 0, "fn": 0, "tn": 0}
-        for split in ("development", "confirmation")
-    }
+    link_counts_by_split: dict[ReplaySplit, ExactTargetCounts] = {}
+    link_true_negatives_by_split: dict[ReplaySplit, int] = {}
+    for split in ("development", "confirmation"):
+        split_keys = {
+            key
+            for key, expected_split in expected_split_by_key.items()
+            if expected_split == split
+        }
+        split_labels = {
+            key: label for key, label in label_by_key.items() if key in split_keys
+        }
+        split_decisions = {
+            key: decision
+            for key, decision in decision_by_key.items()
+            if key in split_keys
+        }
+        emitted_split_keys = split_decisions.keys()
+        link_counts_by_split[split] = exact_target_counts_for_replay(
+            split_labels,
+            split_decisions,
+            available_keys=emitted_split_keys,
+        )
+        link_true_negatives_by_split[split] = _replay_true_negative_count(
+            split_labels,
+            split_decisions,
+            available_keys=emitted_split_keys,
+        )
+    link_counts = sum_exact_target_counts(link_counts_by_split.values())
+    link_true_negative = sum(link_true_negatives_by_split.values())
     repair_by_split = {
         split: {"tp": 0, "fp": 0, "fn": 0, "tn": 0}
         for split in ("development", "confirmation")
@@ -1200,24 +1294,6 @@ def evaluate_replay(
         if predicted_replace and row["split"] == "confirmation":
             complete_confirmation_replacements += 1
         expected_link_id = label.expected_llm_stable_id
-        if predicted_link_id is None and expected_link_id is None:
-            link_tn += 1
-            link_by_split[row["split"]]["tn"] += 1  # type: ignore[index]
-        elif predicted_link_id == expected_link_id:
-            link_tp += 1
-            link_by_split[row["split"]]["tp"] += 1  # type: ignore[index]
-        elif predicted_link_id is None:
-            link_fn += 1
-            link_by_split[row["split"]]["fn"] += 1  # type: ignore[index]
-        elif expected_link_id is None:
-            link_fp += 1
-            link_by_split[row["split"]]["fp"] += 1  # type: ignore[index]
-        else:
-            link_fp += 1
-            link_fn += 1
-            link_by_split[row["split"]]["fp"] += 1  # type: ignore[index]
-            link_by_split[row["split"]]["fn"] += 1  # type: ignore[index]
-
         expected_replace = (
             expected_link_id is not None
             and label.expected_repair_action == "replace_from_ocr"
@@ -1288,7 +1364,7 @@ def evaluate_replay(
             for key in split_decisions
             if key in label_by_key and label_by_key[key].review_status == "complete"
         }
-        link_counts = link_by_split[split]
+        split_link_counts = link_counts_by_split[split]
         repair_counts = repair_by_split[split]
         split_results[split] = {
             "selected_paper_count": len(
@@ -1297,13 +1373,11 @@ def evaluate_replay(
             "replayed_paper_count": len({key[0] for key in split_decisions}),
             "decision_denominator": len(split_keys),
             "complete_review_count": len(split_complete),
-            "linking": _confusion_payload(
-                link_counts["tp"],
-                link_counts["fp"],
-                link_counts["fn"],
-                link_counts["tn"],
+            "linking": _linking_payload(
+                split_link_counts,
+                true_negative=link_true_negatives_by_split[split],
             ),
-            "replacement": _confusion_payload(
+            "replacement": _replacement_confusion_payload(
                 repair_counts["tp"],
                 repair_counts["fp"],
                 repair_counts["fn"],
@@ -1329,12 +1403,22 @@ def evaluate_replay(
                 complete_confirmation_replacements
             ),
         },
-        "linking": _confusion_payload(link_tp, link_fp, link_fn, link_tn),
-        "replacement": _confusion_payload(repair_tp, repair_fp, repair_fn, repair_tn),
+        "linking": _linking_payload(
+            link_counts,
+            true_negative=link_true_negative,
+        ),
+        "replacement": _replacement_confusion_payload(
+            repair_tp, repair_fp, repair_fn, repair_tn
+        ),
         "splits": split_results,
         "structural_harms": harm_counts,
     }
-    return aggregate, tuple(sorted(queue, key=lambda row: _canonical_json_bytes(row)))
+    return aggregate, tuple(
+        sorted(
+            queue,
+            key=lambda row: canonical_json_bytes(row, ensure_ascii=False),
+        )
+    )
 
 
 def _assert_output_outside_inputs(
@@ -1515,31 +1599,29 @@ def run_replay(
     }
     ordered_labels = [label.to_payload() for label in labels]
     artifacts: dict[str, bytes] = {
-        "manifest.json": _canonical_json_bytes(manifest) + b"\n",
-        "labels.json": _canonical_json_bytes(
-            {"schema_version": LABEL_SCHEMA_VERSION, "rows": ordered_labels}
+        "manifest.json": canonical_json_bytes(manifest, ensure_ascii=False) + b"\n",
+        "labels.json": canonical_json_bytes(
+            {"schema_version": LABEL_SCHEMA_VERSION, "rows": ordered_labels},
+            ensure_ascii=False,
         )
         + b"\n",
-        "decisions.json": _canonical_json_bytes(
-            {"schema_version": DECISION_SCHEMA_VERSION, "rows": list(first)}
+        "decisions.json": canonical_json_bytes(
+            {"schema_version": DECISION_SCHEMA_VERSION, "rows": list(first)},
+            ensure_ascii=False,
         )
         + b"\n",
-        "review_queue.json": _canonical_json_bytes(
-            {"schema_version": REVIEW_QUEUE_SCHEMA_VERSION, "rows": list(queue)}
+        "review_queue.json": canonical_json_bytes(
+            {"schema_version": REVIEW_QUEUE_SCHEMA_VERSION, "rows": list(queue)},
+            ensure_ascii=False,
         )
         + b"\n",
-        "aggregate.json": _canonical_json_bytes(aggregate) + b"\n",
+        "aggregate.json": canonical_json_bytes(aggregate, ensure_ascii=False) + b"\n",
         "report.md": _markdown_report(aggregate).encode("utf-8"),
         "reproduce.txt": (reproduction_command.strip() + "\n").encode("utf-8"),
     }
     output_dir.mkdir(parents=True, exist_ok=True)
-    for name, content in artifacts.items():
+    for name, content in checksummed_output_bundle(artifacts).items():
         (output_dir / name).write_bytes(content)
-    checksums = "".join(
-        f"{_sha256_bytes(content)}  {name}\n"
-        for name, content in sorted(artifacts.items())
-    ).encode("utf-8")
-    (output_dir / "SHA256SUMS").write_bytes(checksums)
     return aggregate
 
 
@@ -1586,9 +1668,11 @@ __all__ = [
     "REPLAY_SCHEMA_VERSION",
     "ReplayLabel",
     "ReplayPaper",
+    "exact_target_counts_for_replay",
     "evaluate_replay",
     "load_labels",
     "load_papers",
     "main",
     "run_replay",
+    "tex_result_from_replay",
 ]

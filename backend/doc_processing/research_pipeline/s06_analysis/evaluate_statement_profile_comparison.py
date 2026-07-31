@@ -27,12 +27,24 @@ from .evaluate_statement_checkpoint_comparison import (
     LoadedPolicy,
     collapse_reviews,
     compare_policies,
-    load_policy_reports,
+    exact_target_counts_for_assignments,
+    load_frozen_current_reports,
+    load_legacy_historical_reports,
     load_review_rows,
     load_stratum_mapping,
     score_policy,
 )
-from .statement_verifier.evaluation_v2 import EvaluationPaper, load_evaluation_papers
+from .exact_target_scoring import ExactTargetCounts
+from .statement_verifier.engine import (
+    EVIDENCE_V2_PAPER_INPUT_HASH_SCHEMA_VERSION,
+    evidence_v2_paper_input_sha256_v1,
+)
+from .statement_verifier.evaluation_v2 import (
+    EVALUATION_CORPUS_HASH_SCHEMA_VERSION,
+    EvaluationPaper,
+    evaluation_corpus_sha256_v1,
+    load_evaluation_papers,
+)
 from .statement_verifier.v2 import (
     EvidenceV2PolicyProfile,
     RECALL_FIRST_2026_POLICY_ID,
@@ -59,84 +71,21 @@ class InMemoryRun:
     corpus_sha256_by_paper: dict[str, str]
 
 
-def _canonical_sha256(value: Any) -> str:
-    encoded = json.dumps(
-        value,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
-
-
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _paper_corpus_manifest(papers: Iterable[EvaluationPaper]) -> dict[str, Any]:
     ordered = sorted(papers, key=lambda item: item.paper_id)
-    payload = [
-        {
-            "paper_id": paper.paper_id,
-            "gold": [
-                {
-                    "index": item.index,
-                    "raw_statement_type": item.raw_statement_type,
-                    "content_raw": item.content_raw,
-                }
-                for item in paper.gold
-            ],
-            "candidates": [
-                {
-                    "global_index": item.global_index,
-                    "raw_statement_type": item.raw_statement_type,
-                    "statement_raw": item.statement_raw,
-                    "part_file": item.part_file,
-                    "part_number": item.part_number,
-                    "index_in_part": item.index_in_part,
-                }
-                for item in paper.candidates
-            ],
-            "candidate_file_count": paper.candidate_file_count,
-            "parse_warning_count": paper.parse_warning_count,
-        }
-        for paper in ordered
-    ]
     return {
-        "corpus_sha256": _canonical_sha256(payload),
+        "corpus_hash_schema_version": EVALUATION_CORPUS_HASH_SCHEMA_VERSION,
+        "corpus_sha256": evaluation_corpus_sha256_v1(ordered),
         "paper_count": len(ordered),
         "gold_statement_count": sum(len(paper.gold) for paper in ordered),
         "candidate_statement_count": sum(len(paper.candidates) for paper in ordered),
         "candidate_file_count": sum(paper.candidate_file_count for paper in ordered),
         "parse_warning_count": sum(paper.parse_warning_count for paper in ordered),
     }
-
-
-def _report_input_corpus_sha256(paper: EvaluationPaper) -> str:
-    """Hash one paper exactly as a persisted V2 verifier report does."""
-
-    payload = {
-        "paper_id": paper.paper_id,
-        "gold": [
-            {
-                "index": item.index,
-                "raw_statement_type": item.raw_statement_type,
-                "content_raw": item.content_raw,
-            }
-            for item in paper.gold
-        ],
-        "candidates": [
-            {
-                "global_index": item.global_index,
-                "raw_statement_type": item.raw_statement_type,
-                "statement_raw": item.statement_raw,
-                "part_file": item.part_file,
-                "index_in_part": item.index_in_part,
-            }
-            for item in paper.candidates
-        ],
-    }
-    return _canonical_sha256(payload)
 
 
 def _corpus_sha256_by_paper(
@@ -146,7 +95,11 @@ def _corpus_sha256_by_paper(
     for paper in papers:
         if paper.paper_id in hashes:
             raise ValueError(f"evaluation input repeats paper {paper.paper_id!r}")
-        hashes[paper.paper_id] = _report_input_corpus_sha256(paper)
+        hashes[paper.paper_id] = evidence_v2_paper_input_sha256_v1(
+            paper_id=paper.paper_id,
+            gold=paper.gold,
+            candidates=paper.candidates,
+        )
     return dict(sorted(hashes.items()))
 
 
@@ -198,6 +151,21 @@ def assignments_from_profile_results(
             used_candidates.add(candidate_index)
             assignments[key] = candidate_index
     return assignments
+
+
+def exact_target_counts_for_profile_results(
+    reviews: Iterable[GoldReview],
+    results_by_paper: Iterable[tuple[str, Iterable[V2MatchResult]]],
+    *,
+    boundary: ProfileBoundary,
+) -> ExactTargetCounts:
+    """Adapt in-memory profile results to canonical raw exact-target counts."""
+
+    assignments = assignments_from_profile_results(
+        results_by_paper,
+        boundary=boundary,
+    )
+    return exact_target_counts_for_assignments(reviews, assignments)
 
 
 def run_named_profile(
@@ -323,6 +291,9 @@ def _validate_corpus_compatibility(
 
     requested = set(requested_paper_ids)
     return {
+        "paper_input_hash_schema_version": (
+            EVIDENCE_V2_PAPER_INPUT_HASH_SCHEMA_VERSION
+        ),
         "identity_semantics": (
             "same SHA-256 means the paper id, ordered TeX gold statements, and "
             "ordered LLM candidate identities/text are byte-for-byte equivalent "
@@ -408,40 +379,20 @@ def build_profile_comparison(
     reviews = list(reviews_by_key.values())
     requested_paper_ids = {review.paper_id for review in reviews}
 
-    historical = load_policy_reports(
-        policy_id="legacy_historical_tuned",
-        kind="legacy",
+    historical = load_legacy_historical_reports(
         processed_root=legacy_historical_root,
         report_name=legacy_historical_report_name,
-        expected_legacy_flags=(True, True),
-        expected_legacy_thresholds={
-            "min_composite": 84.0,
-            "min_token_set": 72.0,
-            "min_partial": 75.0,
-            "min_len_ratio": 0.5,
-        },
     )
     frozen_current_profile = historical_checkpoint_by_id(RECALL_FIRST_2026_POLICY_ID)
-    current_selected = load_policy_reports(
-        policy_id="current_v2_selected",
-        kind="current_selected",
+    current = load_frozen_current_reports(
         processed_root=current_report_root,
         report_name=current_report_name,
-        expected_v2_policy_id=frozen_current_profile.policy_id,
-        expected_v2_profile_id=frozen_current_profile.policy_id,
-        expected_v2_semantic_sha256=frozen_current_profile.semantic_sha256,
-        require_input_corpus_sha256=True,
+        policy_id=frozen_current_profile.policy_id,
+        profile_id=frozen_current_profile.policy_id,
+        semantic_sha256=frozen_current_profile.semantic_sha256,
     )
-    current_confirmed = load_policy_reports(
-        policy_id="current_v2_confirmed",
-        kind="current_confirmed",
-        processed_root=current_report_root,
-        report_name=current_report_name,
-        expected_v2_policy_id=frozen_current_profile.policy_id,
-        expected_v2_profile_id=frozen_current_profile.policy_id,
-        expected_v2_semantic_sha256=frozen_current_profile.semantic_sha256,
-        require_input_corpus_sha256=True,
-    )
+    current_selected = current.selected
+    current_confirmed = current.confirmed
     in_memory_run = run_named_profile(
         profile_id=challenger_profile_id,
         boundary=challenger_boundary,

@@ -4,10 +4,22 @@ import subprocess
 import sys
 from pathlib import Path
 
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.cli import (
+    build_parser,
+)
 from tests.safety import TEST_SUBPROCESS_TIMEOUT_SECONDS, sanitized_subprocess_env
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
+
+
+def test_parser_defaults_to_modern_without_diagnostics() -> None:
+    args = build_parser().parse_args(["--processed-dir", "/tmp/processed"])
+
+    assert args.mode == "modern"
+    assert args.diagnostics is False
+    assert not hasattr(args, "policy")
+    assert not hasattr(args, "v2_profile")
 
 
 def _run_help(
@@ -31,8 +43,12 @@ def test_run_verify_gold_set_module_help() -> None:
 
     assert result.returncode == 0, result.stderr
     assert "--processed-dir" in result.stdout
-    assert "--policy {legacy-2026,evidence-v2}" in result.stdout
-    assert "Defaults to frozen legacy-2026" in result.stdout
+    assert "--mode {modern,historical}" in result.stdout
+    assert "Defaults to the modern" in result.stdout
+    assert "production baseline" in result.stdout
+    assert "--diagnostics" in result.stdout
+    assert "--policy" not in result.stdout
+    assert "--v2-profile" not in result.stdout
 
 
 def test_run_verify_gold_set_script_prefers_current_checkout(tmp_path: Path) -> None:

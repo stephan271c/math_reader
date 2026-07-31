@@ -46,7 +46,7 @@ STRICTNESS_PRESETS: dict[str, dict[str, float]] = {
 
 SelectionMode = Literal["earliest_acceptable", "best_composite"]
 ScanMode = Literal["earliest", "best"]
-VerifierPolicyId = Literal["legacy-2026", "evidence-v2"]
+VerifierMode = Literal["modern", "historical"]
 MatchResultType = Literal[
     "matched", "covered", "missing", "truncated_like", "type_mismatch"
 ]
@@ -134,7 +134,7 @@ class VerifierConfig:
     selection_mode: SelectionMode
     reorder_recovery: bool
     accept_covered: bool
-    include_diagnostics: bool = True
+    collect_diagnostics: bool = False
     reference_analysis: bool = False
     resolved_report_name: str = "resolved_statements.json"
 

@@ -63,6 +63,7 @@ class MatchingTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
+                mode="historical",
                 report_name="verification_report.json",
             )
             self.assertEqual(report["status"], "fail")
@@ -86,7 +87,7 @@ class MatchingTests(VerifyGoldSetTestCase):
             cfg,
             lookahead=120,
             selection="earliest_acceptable",
-            reorder_recovery_enabled=False,
+            reorder_recovery=False,
             accept_covered=False,
             include_diagnostics=True,
         )
@@ -96,7 +97,7 @@ class MatchingTests(VerifyGoldSetTestCase):
             cfg,
             lookahead=120,
             selection="earliest_acceptable",
-            reorder_recovery_enabled=False,
+            reorder_recovery=False,
             accept_covered=False,
             include_diagnostics=True,
             composite_weights=CompositeWeights(0.60, 0.20, 0.20),
@@ -136,7 +137,9 @@ class MatchingTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
+                mode="historical",
                 report_name="verification_report.json",
+                collect_diagnostics=True,
             )
             self.assertEqual(report["status"], "fail")
             self.assertEqual(report["summary"]["type_mismatch_only"], 1)
@@ -187,6 +190,7 @@ class MatchingTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=1,
+                mode="historical",
                 report_name="verification_report.json",
             )
             self.assertEqual(report["status"], "pass")
@@ -238,6 +242,7 @@ class MatchingTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
+                mode="historical",
                 report_name="verification_report.json",
                 accept_covered=True,
                 reorder_recovery=False,
@@ -298,6 +303,7 @@ class MatchingTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
+                mode="historical",
                 report_name="verification_report.json",
                 accept_covered=False,
                 reorder_recovery=False,
@@ -379,6 +385,7 @@ class MatchingTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
+                mode="historical",
                 report_name="verification_report_legacy.json",
                 selection="best_composite",
             )
@@ -388,6 +395,7 @@ class MatchingTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
+                mode="historical",
                 report_name="verification_report_robust.json",
                 selection="earliest_acceptable",
             )
@@ -442,6 +450,7 @@ class MatchingTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=1,
+                mode="historical",
                 report_name="verification_report_without_reorder.json",
                 reorder_recovery=False,
             )
@@ -451,6 +460,7 @@ class MatchingTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=1,
+                mode="historical",
                 report_name="verification_report_with_reorder.json",
                 reorder_recovery=True,
             )
@@ -522,7 +532,7 @@ class MatchingTests(VerifyGoldSetTestCase):
             ThresholdConfig.from_preset("balanced"),
             lookahead=120,
             selection="earliest_acceptable",
-            reorder_recovery_enabled=False,
+            reorder_recovery=False,
             include_diagnostics=True,
         )
 
@@ -545,7 +555,7 @@ class MatchingTests(VerifyGoldSetTestCase):
             ],
             cfg,
             lookahead=120,
-            reorder_recovery_enabled=False,
+            reorder_recovery=False,
             include_diagnostics=True,
         )
         self.assertEqual(duplicate_match.result, "matched")
@@ -557,7 +567,7 @@ class MatchingTests(VerifyGoldSetTestCase):
             [self._mk_candidate(0, "proposition", "alpha beta gamma delta epsilon")],
             cfg,
             lookahead=120,
-            reorder_recovery_enabled=False,
+            reorder_recovery=False,
             include_diagnostics=True,
         )
         self.assertEqual(wrong_type_match.result, "type_mismatch")
@@ -570,7 +580,7 @@ class MatchingTests(VerifyGoldSetTestCase):
             [self._mk_candidate(0, "theorem", long_partial)],
             cfg,
             lookahead=120,
-            reorder_recovery_enabled=False,
+            reorder_recovery=False,
             include_diagnostics=True,
         )
         self.assertEqual(long_match.result, "missing")

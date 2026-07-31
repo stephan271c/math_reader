@@ -233,8 +233,7 @@ def build_policy_selection_report(
         for example in disagreement_samples.get(slice_name, {}).get(
             "representative_examples", []
         )
-        if example[challenger].get("suggestion_only")
-        or not example[challenger].get("identity_confirmed")
+        if not example[challenger].get("identity_confirmed")
     ][:10]
     payload = {
         "schema_version": "statement-verifier-policy-selection-v1",

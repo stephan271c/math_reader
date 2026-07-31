@@ -182,7 +182,7 @@ def _reconciliation(
                 )
                 for tex_index, final_index in sorted(selected_mapping.items())
             ),
-        )
+        ).decisions
     }
     link_decisions = tuple(
         links_by_tex_id[statement.tex_id] for statement in tex_result.statements

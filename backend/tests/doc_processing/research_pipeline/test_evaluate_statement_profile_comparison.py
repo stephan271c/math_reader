@@ -6,21 +6,42 @@ from types import SimpleNamespace
 
 import pytest
 
+from doc_processing.matching.content import PreparedStatementContent
+from doc_processing.reconciliation.statement_linker import StatementLinkTexRow
 from doc_processing.research_pipeline.s06_analysis import (
     evaluate_statement_profile_comparison as evaluator,
+)
+from doc_processing.research_pipeline.s06_analysis.comparable_statement_evaluation import (
+    PolicyRun,
+    PreparedPaper,
+    StatementTruth,
+    exact_target_counts_for_run,
+    selected_assignment_manifest_sha256,
 )
 from doc_processing.research_pipeline.s06_analysis.evaluate_statement_checkpoint_comparison import (
     GoldReview,
     LoadedPolicy,
-    PolicyKind,
+    exact_target_counts_for_policy,
 )
 from doc_processing.research_pipeline.s06_analysis.evaluate_statement_profile_comparison import (
     _evaluate_slice,
     assignments_from_profile_results,
+    exact_target_counts_for_profile_results,
     run_named_profile,
+)
+from doc_processing.research_pipeline.s06_analysis.exact_target_scoring import (
+    ExactTargetCounts,
+)
+from doc_processing.research_pipeline.s06_analysis.production_statement_repair_replay import (
+    ReplayLabel,
+    exact_target_counts_for_replay,
 )
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.evaluation_v2 import (
     EvaluationPaper,
+)
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.engine import (
+    EVIDENCE_V2_PAPER_INPUT_HASH_SCHEMA_VERSION,
+    evidence_v2_paper_input_sha256_v1,
 )
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import (
     Candidate,
@@ -52,7 +73,7 @@ def _policy(
     policy_id: str,
     assignments: dict[tuple[str, int], int | None],
     *,
-    kind: PolicyKind = "legacy",
+    kind: str = "legacy",
 ) -> LoadedPolicy:
     return LoadedPolicy(
         policy_id=policy_id,
@@ -77,6 +98,94 @@ def _gold(index: int, target: int, *strata: str) -> GoldReview:
         strata=tuple(strata),
         review_row_count=1,
     )
+
+
+def test_all_exact_target_adapters_produce_identical_raw_counts() -> None:
+    expected = ExactTargetCounts(
+        false_positive=1,
+        false_negative=2,
+        wrong_target=1,
+        missing_assignment_record=1,
+        reviewed=2,
+        eligible=2,
+        exact_target_truth=2,
+        assignment_record=1,
+        reviewed_assignment=1,
+    )
+
+    prepared = PreparedPaper(
+        paper_id="paper",
+        tex_rows=(
+            StatementLinkTexRow(
+                "tex-1", PreparedStatementContent.from_text("First statement.")
+            ),
+            StatementLinkTexRow(
+                "tex-2", PreparedStatementContent.from_text("Second statement.")
+            ),
+        ),
+        candidate_rows=(),
+        source_input_hashes=(),
+    )
+    comparable_assignments = (("tex-1", "wrong"),)
+    comparable_run = PolicyRun(
+        paper_id="paper",
+        policy_id="comparable",
+        policy_digest="d" * 64,
+        origin="historical",
+        ordered_input_sha256=prepared.ordered_input_sha256,
+        evidence_manifest_sha256=None,
+        assignments=comparable_assignments,
+        selected_assignment_manifest_sha256=selected_assignment_manifest_sha256(
+            comparable_assignments
+        ),
+        order_disposition={},
+    )
+    comparable_counts = exact_target_counts_for_run(
+        prepared,
+        comparable_run,
+        (
+            StatementTruth("paper", "tex-1", "expected-1", True),
+            StatementTruth("paper", "tex-2", "expected-2", True),
+        ),
+    )
+
+    reviews = [_gold(1, 10), _gold(2, 20)]
+    checkpoint_counts = exact_target_counts_for_policy(
+        reviews,
+        _policy("checkpoint", {("paper", 1): 99}),
+    )
+    profile_counts = exact_target_counts_for_profile_results(
+        reviews,
+        (("paper", (_match(1, 99, selected=True, confirmed=True),)),),
+        boundary="selected",
+    )
+
+    replay_labels = {
+        ("paper", tex_id): ReplayLabel(
+            paper_id="paper",
+            tex_id=tex_id,
+            review_status="complete",
+            expected_llm_stable_id=target,
+            expected_repair_action="keep",
+            expected_ocr_start_offset=None,
+            expected_ocr_end_offset=None,
+            expected_final_body_sha256=None,
+            wrong_sibling=False,
+            wrong_occurrence=False,
+            proof_or_equation_duplication=False,
+            command_conflict=False,
+        )
+        for tex_id, target in (("tex-1", "expected-1"), ("tex-2", "expected-2"))
+    }
+    replay_decisions = {("paper", "tex-1"): {"link": {"llm_stable_id": "wrong"}}}
+    replay_counts = exact_target_counts_for_replay(
+        replay_labels,
+        replay_decisions,
+        available_keys=replay_decisions.keys(),
+    )
+
+    assert comparable_counts == checkpoint_counts == profile_counts == replay_counts
+    assert replay_counts == expected
 
 
 def _evaluation_paper(
@@ -113,6 +222,14 @@ def _evaluation_paper(
             )
         ],
         candidate_file_count=1,
+    )
+
+
+def _current_input_sha256(paper: EvaluationPaper) -> str:
+    return evidence_v2_paper_input_sha256_v1(
+        paper_id=paper.paper_id,
+        gold=paper.gold,
+        candidates=paper.candidates,
     )
 
 
@@ -199,7 +316,7 @@ def _build_fixture_comparison(
         processed_dir=current_root,
         legacy_historical_root=legacy_root,
         current_report_root=current_root,
-        challenger_profile_id="production-baseline-diagnostics-v1",
+        challenger_profile_id="production-baseline-v2",
         legacy_historical_report_name="historical.json",
         current_report_name="current.json",
     )
@@ -356,7 +473,7 @@ def test_build_records_verified_checkpoint_corpus_identity(
     current_paper = _evaluation_paper()
     labels, legacy_root, current_root = _write_build_fixture(
         tmp_path,
-        current_input_sha256=evaluator._report_input_corpus_sha256(current_paper),
+        current_input_sha256=_current_input_sha256(current_paper),
     )
 
     monkeypatch.setattr(
@@ -377,6 +494,9 @@ def test_build_records_verified_checkpoint_corpus_identity(
     )
 
     assert payload["corpus_compatibility"] == {
+        "paper_input_hash_schema_version": (
+            EVIDENCE_V2_PAPER_INPUT_HASH_SCHEMA_VERSION
+        ),
         "identity_semantics": (
             "same SHA-256 means the paper id, ordered TeX gold statements, and "
             "ordered LLM candidate identities/text are byte-for-byte equivalent "
@@ -433,7 +553,7 @@ def test_build_rejects_legacy_current_candidate_identity_mismatch(
     legacy_paper = _evaluation_paper(candidate_text="Every group is infinite.")
     labels, legacy_root, current_root = _write_build_fixture(
         tmp_path,
-        current_input_sha256=evaluator._report_input_corpus_sha256(current_paper),
+        current_input_sha256=_current_input_sha256(current_paper),
     )
 
     def fake_load_evaluation_papers(**kwargs: object) -> list[EvaluationPaper]:
@@ -464,7 +584,7 @@ def test_build_rejects_unexpected_frozen_current_policy_identity(
     current_paper = _evaluation_paper()
     labels, legacy_root, current_root = _write_build_fixture(
         tmp_path,
-        current_input_sha256=evaluator._report_input_corpus_sha256(current_paper),
+        current_input_sha256=_current_input_sha256(current_paper),
         current_policy_id="not-the-frozen-profile",
     )
 

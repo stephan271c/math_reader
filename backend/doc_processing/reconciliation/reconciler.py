@@ -22,11 +22,13 @@ from doc_processing.matching.content import (
     PreparedStatementContent,
     score_content,
 )
+from doc_processing.matching.statement_alignment import InputOrderContract
 from doc_processing.references.identity import StructuredTargetIdentity
 from doc_processing.statement_span_validation import classify_statement_span_offsets
 from doc_processing.text_spans import TextSpan, spans_overlap
 from doc_processing.tex_source.contracts import (
     ProofOwnershipResolution,
+    TexDocumentPosition,
     TexExtractionResult,
     TexProofCandidate,
     TexStatement,
@@ -73,6 +75,7 @@ from .statement_body_repair import (
 )
 from .statement_linker import (
     StatementLinkDecision,
+    StatementLinkDiagnostics,
     StatementLinkLlmRow,
     StatementLinkTexRow,
     link_statements,
@@ -186,14 +189,43 @@ def _base_statement_decision(
     )
 
 
+_ORDER_BREAKING_TEX_DIAGNOSTICS = {
+    "include_cycle",
+    "include_missing_or_unsafe",
+    "root_fallback",
+}
+
+
+def _statement_link_order_contract(
+    tex_rows: Sequence[_TexRow],
+    tex_result: TexExtractionResult,
+) -> InputOrderContract:
+    positions = [row.statement.document_position for row in tex_rows]
+    if any(position is None for position in positions):
+        return "untrusted"
+    positioned = cast(list[TexDocumentPosition], positions)
+    if any(
+        right <= left for left, right in zip(positioned, positioned[1:], strict=False)
+    ):
+        return "untrusted"
+    if any(
+        diagnostic.code in _ORDER_BREAKING_TEX_DIAGNOSTICS
+        for diagnostic in tex_result.diagnostics
+    ):
+        return "untrusted"
+    return "trusted"
+
+
 def _claim_links(
     tex_rows: list[_TexRow],
     llm_rows: list[_LlmRow],
     tex_result: TexExtractionResult,
-) -> tuple[StatementLinkDecision, ...]:
+    *,
+    diagnostics_enabled: bool,
+) -> tuple[tuple[StatementLinkDecision, ...], StatementLinkDiagnostics | None]:
     """Run the one production linker and apply only its stable row identities."""
 
-    decisions = link_statements(
+    run = link_statements(
         tuple(
             StatementLinkTexRow(
                 tex_id=row.statement.tex_id,
@@ -225,7 +257,10 @@ def _claim_links(
             )
             for row in llm_rows
         ),
+        order_contract=_statement_link_order_contract(tex_rows, tex_result),
+        diagnostics_enabled=diagnostics_enabled,
     )
+    decisions = run.decisions
     decision_by_tex = {row.tex_id: row for row in decisions}
     llm_by_id = {row.stable_id: row for row in llm_rows}
     for tex in tex_rows:
@@ -250,7 +285,10 @@ def _claim_links(
             markdown_end_offset=llm.span.end if llm.span else None,
             reason=None,
         )
-    return tuple(decision_by_tex[row.statement.tex_id] for row in tex_rows)
+    return (
+        tuple(decision_by_tex[row.statement.tex_id] for row in tex_rows),
+        run.diagnostics,
+    )
 
 
 def _incompatible_recovery_heading(
@@ -1403,6 +1441,7 @@ def _reconcile_statements(
     llm_locations: Mapping[int, CanonicalStatementLocation | None],
     diagnostics: Sequence[str],
     policy: ReconciliationPolicy | None = None,
+    statement_matcher_diagnostics_enabled: bool = False,
 ) -> ReconciliationResult:
     """Match admitted LLM locations, recover TeX, and attach proofs."""
 
@@ -1449,7 +1488,12 @@ def _reconcile_statements(
                 decision=_base_statement_decision(index, statement, normalized),
             )
         )
-    link_decisions = _claim_links(tex_rows, llm_rows, tex_result)
+    link_decisions, statement_link_diagnostics = _claim_links(
+        tex_rows,
+        llm_rows,
+        tex_result,
+        diagnostics_enabled=statement_matcher_diagnostics_enabled,
+    )
     _locate_statement_ocr_evidence(
         tex_rows,
         markdown_text,
@@ -1540,6 +1584,7 @@ def _reconcile_statements(
         link_decisions=link_decisions,
         body_repair_decisions=body_repair_decisions,
         proof_decisions=tuple(proof_decisions),
+        statement_link_diagnostics=statement_link_diagnostics,
         reference_recovery_decisions=reference_recovery_decisions,
         diagnostics=tuple(diagnostics),
         statement_locations=tuple(sorted(statement_locations.items())),
@@ -1553,6 +1598,7 @@ def reconcile_statements(
     tex_result: TexExtractionResult | None,
     llm_spans: Mapping[int, tuple[int, int] | None] | None = None,
     policy: ReconciliationPolicy | None = None,
+    statement_matcher_diagnostics_enabled: bool = False,
 ) -> ReconciliationResult:
     """Validate raw caller offsets, then reconcile in one deterministic pass."""
 
@@ -1568,6 +1614,7 @@ def reconcile_statements(
         llm_locations=locations,
         diagnostics=diagnostics,
         policy=policy,
+        statement_matcher_diagnostics_enabled=statement_matcher_diagnostics_enabled,
     )
 
 
@@ -1578,6 +1625,7 @@ def _reconcile_admitted_statements(
     tex_result: TexExtractionResult | None,
     llm_locations: Mapping[int, CanonicalStatementLocation | None],
     policy: ReconciliationPolicy | None = None,
+    statement_matcher_diagnostics_enabled: bool = False,
 ) -> ReconciliationResult:
     """Reconcile locations already admitted by the live extraction boundary."""
 
@@ -1588,6 +1636,7 @@ def _reconcile_admitted_statements(
         llm_locations=llm_locations,
         diagnostics=(),
         policy=policy,
+        statement_matcher_diagnostics_enabled=statement_matcher_diagnostics_enabled,
     )
 
 

@@ -21,11 +21,75 @@ from doc_processing.research_pipeline.s06_analysis.statement_verifier.report imp
     compute_verification_statuses,
     summarize_matches,
 )
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.v2 import (
+    EVIDENCE_V2_REPORT_NAME,
+    EVIDENCE_V2_SCHEMA_VERSION,
+    PRODUCTION_BASELINE_POLICY_ID,
+)
 
 from ._verify_gold_set_support import VerifyGoldSetTestCase
 
 
 class EngineReportTests(VerifyGoldSetTestCase):
+    def test_modern_mode_rejects_legacy_tuning(self) -> None:
+        with self.assertRaisesRegex(ValueError, "require mode='historical'"):
+            verify_paper(
+                paper_id="not-loaded",
+                statements_path=Path("unused-statements.json"),
+                processed_dir=Path("unused-processed"),
+                cfg=ThresholdConfig.from_preset("lenient"),
+                lookahead=120,
+                report_name=None,
+                strictness="lenient",
+            )
+
+    def test_default_mode_writes_modern_report_without_overwriting_historical(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.00000"
+            data_dir, llm_output_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [
+                    {
+                        "type": "theorem",
+                        "label": None,
+                        "statement": "An exact modern theorem.",
+                        "line_number": 1,
+                    }
+                ],
+            )
+            self._write_llm_part(
+                llm_output_dir,
+                paper_id,
+                1,
+                [{"type": "theorem", "statement": "An exact modern theorem."}],
+            )
+            historical_path = llm_output_dir / "verification_report.json"
+            historical_bytes = b'{"historical": true}\n'
+            historical_path.write_bytes(historical_bytes)
+
+            report = verify_paper(
+                paper_id=paper_id,
+                statements_path=statements_path,
+                processed_dir=root / "processed_output",
+                cfg=ThresholdConfig.from_preset("balanced"),
+                lookahead=120,
+                report_name=None,
+            )
+
+            self.assertEqual(report["schema_version"], EVIDENCE_V2_SCHEMA_VERSION)
+            self.assertEqual(report["policy_id"], PRODUCTION_BASELINE_POLICY_ID)
+            self.assertEqual(
+                report["report_path"], str(llm_output_dir / EVIDENCE_V2_REPORT_NAME)
+            )
+            self.assertEqual(report["config"]["mode"], "modern")
+            self.assertFalse(report["config"]["collect_diagnostics"])
+            self.assertEqual(historical_path.read_bytes(), historical_bytes)
+
     def test_equivalent_theorem_formatting_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -64,10 +128,12 @@ class EngineReportTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
+                mode="historical",
                 report_name="verification_report.json",
             )
             self.assertEqual(report["status"], "pass")
             self.assertEqual(report["summary"]["matched_full"], 1)
+            self.assertEqual(report["config"]["mode"], "historical")
 
     def test_report_helpers_share_summary_status_and_config_metadata(self) -> None:
         summary = summarize_matches(
@@ -121,6 +187,7 @@ class EngineReportTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
+                mode="historical",
                 report_name="verification_report.json",
             )
             self.assertEqual(report["status"], "fail")
@@ -140,6 +207,7 @@ class EngineReportTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
+                mode="historical",
                 report_name="verification_report.json",
             )
             self.assertEqual(report["status"], "pass")
@@ -160,6 +228,7 @@ class EngineReportTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
+                mode="historical",
                 report_name="nested/verification_report.json",
             )
 
@@ -194,6 +263,7 @@ class EngineReportTests(VerifyGoldSetTestCase):
                     processed_dir=root / "processed_output",
                     cfg=ThresholdConfig.from_preset("balanced"),
                     lookahead=120,
+                    mode="historical",
                     report_name="verification_report.json",
                 )
             self.assertIn(
@@ -234,6 +304,7 @@ class EngineReportTests(VerifyGoldSetTestCase):
                     processed_dir=processed_dir,
                     cfg=ThresholdConfig.from_preset("balanced"),
                     lookahead=120,
+                    mode="historical",
                     report_name=f"verification_report_{processed_dir.name}.json",
                 )
                 self.assertEqual(report["status"], "pass")
@@ -270,6 +341,7 @@ class EngineReportTests(VerifyGoldSetTestCase):
                     processed_dir=root / "processed_output",
                     cfg=ThresholdConfig.from_preset("balanced"),
                     lookahead=120,
+                    mode="historical",
                     report_name="verification_report.json",
                 )
 
@@ -308,6 +380,7 @@ class EngineReportTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
+                mode="historical",
                 report_name="verification_report.json",
             )
 
@@ -419,6 +492,7 @@ class EngineReportTests(VerifyGoldSetTestCase):
                 cfg=ThresholdConfig.from_preset("lenient"),
                 strictness="lenient",
                 lookahead=120,
+                mode="historical",
                 report_name="verification_report.json",
             )
 
@@ -465,6 +539,7 @@ class EngineReportTests(VerifyGoldSetTestCase):
                 cfg=ThresholdConfig.from_preset("lenient"),
                 strictness="lenient",
                 lookahead=120,
+                mode="historical",
                 report_name="verification_report.json",
                 accept_covered=False,
             )
@@ -505,6 +580,7 @@ class EngineReportTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
+                mode="historical",
                 report_name="verification_report.json",
             )
 
@@ -543,8 +619,9 @@ class EngineReportTests(VerifyGoldSetTestCase):
                 processed_dir=root / "processed_output",
                 cfg=ThresholdConfig.from_preset("balanced"),
                 lookahead=120,
+                mode="historical",
                 report_name="verification_report.json",
-                include_diagnostics=False,
+                collect_diagnostics=False,
             )
 
             self.assertIsNone(report["matches"][0]["best_cross_type_candidate"])
@@ -579,7 +656,7 @@ class EngineReportTests(VerifyGoldSetTestCase):
             cfg,
             lookahead=120,
             selection="earliest_acceptable",
-            reorder_recovery_enabled=False,
+            reorder_recovery=False,
             include_diagnostics=True,
         )
 

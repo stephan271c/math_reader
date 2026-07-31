@@ -20,12 +20,14 @@ from typing import Any, Literal
 
 from doc_processing.matching.content import PreparedStatementContent
 from doc_processing.matching.statement_alignment import (
-    PINNED_DENSE_ALIGNMENT_POLICY,
+    DEFINITIVE_STATEMENT_ALIGNMENT_POLICY,
     STATEMENT_ALIGNMENT_ALGORITHM_VERSION,
+    InputOrderContract,
+    NoLinkReason,
     OrderedStatementRow,
     SelectedStatementEdge,
     StatementAlignmentResult,
-    align_ordered_statements,
+    align_statements,
 )
 from doc_processing.matching.statement_identity import (
     STATEMENT_PAIR_EVIDENCE_VERSION,
@@ -47,17 +49,16 @@ from .types import (
 
 LEGACY_POLICY_ID = "legacy-2026"
 EVIDENCE_V2_POLICY_ID = "evidence-v2"
-PRODUCTION_BASELINE_POLICY_ID = "production-baseline-v1"
-PRODUCTION_DIAGNOSTIC_POLICY_ID = "production-baseline-diagnostics-v1"
+PRODUCTION_BASELINE_POLICY_ID = "production-baseline-v2"
 RECALL_FIRST_2026_POLICY_ID = "evidence-v2-recall-first-2026"
 STRONG_FIRST_2026_POLICY_ID = "evidence-v2-strong-first-2026"
 
 EVIDENCE_V2_ALGORITHM_VERSION = STATEMENT_ALIGNMENT_ALGORITHM_VERSION
-EVIDENCE_V2_SCHEMA_VERSION = "statement-verifier-report-v3"
-EVIDENCE_V2_REPORT_NAME = "verification_report.production-baseline-v1.json"
-EVIDENCE_V2_MARKDOWN_REPORT_NAME = "verification_report.production-baseline-v1.md"
+EVIDENCE_V2_SCHEMA_VERSION = "statement-verifier-report-v6"
+EVIDENCE_V2_REPORT_NAME = "verification_report.production-baseline-v2.json"
+EVIDENCE_V2_MARKDOWN_REPORT_NAME = "verification_report.production-baseline-v2.md"
 EVIDENCE_V2_NORMALIZATION_PROFILE_ID = "statement-identity-preparation-v1"
-MAX_EVIDENCE_V2_ALTERNATIVES = 50
+DEFAULT_DIAGNOSTIC_ALTERNATIVE_LIMIT = 5
 
 EvidenceTier = Literal["exact", "full_body", "contained", "weak", "none"]
 IdentityAxis = Literal[
@@ -76,15 +77,14 @@ DecisionStatus = Literal[
 ConfirmationDisposition = Literal[
     "confirmed", "not_selected", "tier_not_confirmable", "command_conflict"
 ]
-RecoveryPhase = Literal["primary_monotonic", "none"]
 
 
 @dataclass(frozen=True, slots=True)
 class EvidenceV2Settings:
-    """Research-only evidence classification and diagnostic settings.
+    """Research-only evidence classification settings.
 
     These thresholds do not control assignment.  Assignment always uses
-    ``PINNED_DENSE_ALIGNMENT_POLICY``.  They classify selected or diagnostic
+    ``DEFINITIVE_STATEMENT_ALIGNMENT_POLICY``.  They classify selected or diagnostic
     pair evidence after the core has returned.
     """
 
@@ -95,15 +95,11 @@ class EvidenceV2Settings:
     min_containment_overlap_tokens: int = 6
     min_containment_shorter_coverage: float = 0.82
     min_containment_order_similarity: float = 0.55
-    allow_command_conflicts: bool = False
-    accept_containment_between_full_anchors: bool = False
-    alternative_limit: int = 0
 
     def __post_init__(self) -> None:
         for name in (
             "min_full_overlap_tokens",
             "min_containment_overlap_tokens",
-            "alternative_limit",
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
@@ -122,19 +118,8 @@ class EvidenceV2Settings:
                 or not 0.0 <= float(value) <= 1.0
             ):
                 raise ValueError(f"{name} must be a number between 0 and 1")
-        for name in (
-            "allow_command_conflicts",
-            "accept_containment_between_full_anchors",
-        ):
-            if not isinstance(getattr(self, name), bool):
-                raise ValueError(f"{name} must be a boolean")
-        if self.alternative_limit > MAX_EVIDENCE_V2_ALTERNATIVES:
-            raise ValueError(
-                "alternative_limit must not exceed the serialized diagnostic cap "
-                f"of {MAX_EVIDENCE_V2_ALTERNATIVES}"
-            )
 
-    def to_dict(self) -> dict[str, int | float | bool]:
+    def to_dict(self) -> dict[str, int | float]:
         return {field.name: getattr(self, field.name) for field in fields(self)}
 
     @classmethod
@@ -164,22 +149,12 @@ class EvidenceV2PolicyProfile:
 
     profile_id: str
     settings: EvidenceV2Settings = EvidenceV2Settings()
-    collect_diagnostics: bool = False
-    retain_rank_one_suggestion: bool = False
-    confirm_command_conflicts: bool = False
 
     def __post_init__(self) -> None:
         if not self.profile_id or self.profile_id.strip() != self.profile_id:
             raise ValueError("profile_id must be a non-empty stable identifier")
         if not isinstance(self.settings, EvidenceV2Settings):
             raise TypeError("profile settings must be EvidenceV2Settings")
-        for name in (
-            "collect_diagnostics",
-            "retain_rank_one_suggestion",
-            "confirm_command_conflicts",
-        ):
-            if not isinstance(getattr(self, name), bool):
-                raise ValueError(f"{name} must be a boolean")
 
     @property
     def settings_hash(self) -> str:
@@ -195,21 +170,17 @@ class EvidenceV2PolicyProfile:
             "algorithm_version": STATEMENT_ALIGNMENT_ALGORITHM_VERSION,
             "normalization_profile_id": EVIDENCE_V2_NORMALIZATION_PROFILE_ID,
             "shared_evidence_version": STATEMENT_PAIR_EVIDENCE_VERSION,
-            "shared_core_policy": PINNED_DENSE_ALIGNMENT_POLICY.to_payload(),
+            "shared_core_policy": DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.to_payload(),
             "primary_assignment": {
-                "method": "shared_pinned_production_core",
-                "strictly_monotonic": True,
+                "method": "canonical_definitive_production_matcher",
                 "one_to_one": True,
-                "legacy_seed_enabled": False,
-                "reorder_recovery_enabled": False,
+                "trusted_order_monotonic": True,
+                "crossing_or_untrusted_order_independent": True,
             },
             "research_adapter": {
                 "selected": "shared_core_selected_edge",
                 "confirmed": "selected_edge_passing_conservative_command_gate",
-                "retained": "diagnostic_candidate_not_an_assignment",
-                "collect_diagnostics": self.collect_diagnostics,
-                "retain_rank_one_suggestion": self.retain_rank_one_suggestion,
-                "confirm_command_conflicts": self.confirm_command_conflicts,
+                "retained": "selected_edge_available_to_downstream_analysis",
             },
             "settings": self.settings.to_dict(),
         }
@@ -221,12 +192,6 @@ class EvidenceV2PolicyProfile:
 
 EVIDENCE_V2_BASELINE_PROFILE = EvidenceV2PolicyProfile(
     profile_id=PRODUCTION_BASELINE_POLICY_ID,
-)
-PRODUCTION_DIAGNOSTIC_PROFILE = EvidenceV2PolicyProfile(
-    profile_id=PRODUCTION_DIAGNOSTIC_POLICY_ID,
-    settings=EvidenceV2Settings(alternative_limit=5),
-    collect_diagnostics=True,
-    retain_rank_one_suggestion=True,
 )
 
 
@@ -273,7 +238,7 @@ def historical_checkpoint_by_id(policy_id: str) -> HistoricalCheckpoint:
 def recall_policy_profiles() -> tuple[EvidenceV2PolicyProfile, ...]:
     """Return only live shared-core profiles; historical matchers are excluded."""
 
-    return (EVIDENCE_V2_BASELINE_PROFILE, PRODUCTION_DIAGNOSTIC_PROFILE)
+    return (EVIDENCE_V2_BASELINE_PROFILE,)
 
 
 def policy_profile_by_id(profile_id: str) -> EvidenceV2PolicyProfile:
@@ -291,7 +256,7 @@ def policy_profile_by_id(profile_id: str) -> EvidenceV2PolicyProfile:
 
 
 @dataclass(frozen=True, slots=True)
-class StatementPairEvidence:
+class ResearchPairClassification:
     """Research classification derived from one shared pair-evidence value."""
 
     shared: SharedStatementPairEvidence
@@ -300,109 +265,13 @@ class StatementPairEvidence:
     tier: EvidenceTier
     reason: str
 
-    @property
-    def normalized_equal(self) -> bool:
-        return self.shared.containment_direction == "equal"
-
-    @property
-    def exact_safe(self) -> bool:
-        return self.shared.exact_safe_equal
-
-    @property
-    def source_lossy_commands(self) -> tuple[str, ...]:
-        signature = self.shared.command_evidence.source_signature
-        return signature.lossy_commands if signature is not None else ()
-
-    @property
-    def candidate_lossy_commands(self) -> tuple[str, ...]:
-        signature = self.shared.command_evidence.candidate_signature
-        return signature.lossy_commands if signature is not None else ()
-
-    @property
-    def source_unknown_commands(self) -> tuple[str, ...]:
-        signature = self.shared.command_evidence.source_signature
-        return signature.unknown_commands if signature is not None else ()
-
-    @property
-    def candidate_unknown_commands(self) -> tuple[str, ...]:
-        signature = self.shared.command_evidence.candidate_signature
-        return signature.unknown_commands if signature is not None else ()
-
-    @property
-    def unresolved_unknown_command_difference(self) -> bool:
-        return self.shared.command_evidence.category == "unresolved_unknown_difference"
-
-    @property
-    def conflicting_command_evidence(self) -> bool:
-        return self.shared.command_evidence.conflicting
-
-    @property
-    def token_evidence(self) -> Any:
-        # Compatibility view backed by the shared immutable score value.
-        return _TokenEvidenceView(self.shared)
-
-    @property
-    def whole_string_order_similarity(self) -> float:
-        return self.shared.ordered_similarity
-
-    @property
-    def containment_direction(self) -> str:
-        return self.shared.containment_direction
-
-    @property
-    def shared_prefix_token_count(self) -> int:
-        return self.shared.shared_prefix_token_count
-
-    @property
-    def shared_suffix_token_count(self) -> int:
-        return self.shared.shared_suffix_token_count
-
     def to_dict(self) -> dict[str, Any]:
         return {
-            "shared_evidence_version": self.shared.evidence_version,
+            "shared_evidence": self.shared.to_payload(),
             "type_agreement": self.type_agreement,
-            "normalized_equal": self.normalized_equal,
-            "exact_safe": self.exact_safe,
-            "command_evidence": self.shared.command_evidence.to_payload(),
-            "token_evidence": self.token_evidence.to_dict(),
-            "whole_string_order_similarity": round(
-                self.whole_string_order_similarity, 6
-            ),
-            "containment_direction": self.containment_direction,
-            "shared_prefix_token_count": self.shared_prefix_token_count,
-            "shared_suffix_token_count": self.shared_suffix_token_count,
             "failed_gates": list(self.failed_gates),
             "tier": self.tier,
             "reason": self.reason,
-        }
-
-
-@dataclass(frozen=True, slots=True)
-class _TokenEvidenceView:
-    shared: SharedStatementPairEvidence
-
-    @property
-    def multiset_overlap_count(self) -> int:
-        return self.shared.multiset_overlap_count
-
-    @property
-    def source_recall(self) -> float:
-        return self.shared.source_recall
-
-    @property
-    def candidate_precision(self) -> float:
-        return self.shared.candidate_precision
-
-    @property
-    def ordered_lcs_ratio(self) -> float:
-        return self.shared.ordered_similarity
-
-    def to_dict(self) -> dict[str, int | float]:
-        return {
-            "multiset_overlap_count": self.multiset_overlap_count,
-            "source_recall": round(self.source_recall, 6),
-            "candidate_precision": round(self.candidate_precision, 6),
-            "ordered_lcs_ratio": round(self.ordered_lcs_ratio, 6),
         }
 
 
@@ -414,7 +283,7 @@ class V2CandidateReport:
     index_in_part: int
     type: str
     excerpt: str
-    evidence: StatementPairEvidence
+    evidence: ResearchPairClassification
     consumed_by_gold_index: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -434,21 +303,13 @@ class V2CandidateReport:
 class AssignmentDiagnostic:
     """Analysis-only observation that can never alter shared-core selection."""
 
-    phase: Literal["monotonic_assumption_audit"]
-    outcome: Literal["reported"]
-    disposition: Literal[
-        "crossing_unique_exact_edge", "monotonicity_excluded", "endpoint_consumed"
-    ]
+    reason: NoLinkReason
     candidate_global_index: int | None
-    core_reason: str
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "phase": self.phase,
-            "outcome": self.outcome,
-            "disposition": self.disposition,
+            "reason": self.reason,
             "candidate_global_index": self.candidate_global_index,
-            "core_reason": self.core_reason,
         }
 
 
@@ -468,7 +329,6 @@ class V2MatchResult:
     completeness: CompletenessAxis
     type_agreement: TypeAgreementAxis
     acceptance_reason: str
-    recovery_phase: RecoveryPhase
     best_candidate: V2CandidateReport | None
     alternatives: tuple[V2CandidateReport, ...]
     assignment_diagnostics: tuple[AssignmentDiagnostic, ...] = ()
@@ -493,18 +353,6 @@ class V2MatchResult:
         if self.identity_confirmed != (self.confirmation_disposition == "confirmed"):
             raise ValueError("confirmation disposition contradicts confirmation")
 
-    @property
-    def accepted(self) -> bool:
-        return self.identity_selected
-
-    @property
-    def suggestion_only(self) -> bool:
-        return self.index_eligible and not self.identity_selected
-
-    @property
-    def no_candidate(self) -> bool:
-        return self.best_candidate is None
-
     def to_dict(self) -> dict[str, Any]:
         return {
             "gold_index": self.gold_index,
@@ -513,18 +361,14 @@ class V2MatchResult:
             "gold_line_number": self.gold_line_number,
             "gold_excerpt": self.gold_excerpt,
             "decision_status": self.decision_status,
-            "accepted": self.accepted,
             "index_eligible": self.index_eligible,
             "identity_selected": self.identity_selected,
             "identity_confirmed": self.identity_confirmed,
             "confirmation_disposition": self.confirmation_disposition,
-            "suggestion_only": self.suggestion_only,
-            "no_candidate": self.no_candidate,
             "identity": self.identity,
             "completeness": self.completeness,
             "type_agreement": self.type_agreement,
             "acceptance_reason": self.acceptance_reason,
-            "recovery_phase": self.recovery_phase,
             "best_candidate": (
                 self.best_candidate.to_dict() if self.best_candidate else None
             ),
@@ -586,9 +430,9 @@ def prepare_research_rows(
         OrderedStatementRow(
             stable_id=_gold_id(row),
             sequence_index=position,
-            content=PreparedStatementContent.from_text(row.content_raw),
-            command_content=PreparedStatementContent.from_text(row.content_raw),
-            raw_command_content=PreparedStatementContent.from_text(row.content_raw),
+            content=(prepared := PreparedStatementContent.from_text(row.content_raw)),
+            command_content=prepared,
+            raw_command_content=prepared,
         )
         for position, row in enumerate(_ordered_gold(gold))
     )
@@ -606,22 +450,44 @@ def prepare_research_rows(
 def run_production_baseline(
     source_rows: tuple[OrderedStatementRow, ...],
     candidate_rows: tuple[OrderedStatementRow, ...],
+    *,
+    order_contract: InputOrderContract,
+    evidence_by_pair: dict[tuple[str, str], SharedStatementPairEvidence] | None = None,
 ) -> StatementAlignmentResult:
-    """Run the exact pinned production identity policy on prepared rows."""
+    """Run the definitive production matcher on prepared rows."""
 
-    return align_ordered_statements(
+    return align_statements(
         source_rows,
         candidate_rows,
-        policy=PINNED_DENSE_ALIGNMENT_POLICY,
+        order_contract=order_contract,
+        evidence_by_pair=evidence_by_pair,
     )
 
 
-def _classify_shared_evidence(
+def _collect_diagnostic_evidence(
+    source_rows: tuple[OrderedStatementRow, ...],
+    candidate_rows: tuple[OrderedStatementRow, ...],
+) -> dict[tuple[str, str], SharedStatementPairEvidence]:
+    """Collect each requested pair once from already prepared research rows."""
+
+    return {
+        (source.stable_id, candidate.stable_id): collect_statement_pair_evidence(
+            source.content,
+            candidate.content,
+            command_source=source.command_content,
+            raw_command_source=source.raw_command_content,
+        )
+        for source in source_rows
+        for candidate in candidate_rows
+    }
+
+
+def classify_research_pair(
     shared: SharedStatementPairEvidence,
     *,
     type_agreement: TypeAgreementAxis,
     settings: EvidenceV2Settings,
-) -> StatementPairEvidence:
+) -> ResearchPairClassification:
     scores = shared.scores
     failed: list[str] = []
     if scores.overlap_count < settings.min_full_overlap_tokens:
@@ -632,7 +498,7 @@ def _classify_shared_evidence(
         failed.append("full_candidate_precision")
     if scores.ordered_similarity < settings.min_full_order_similarity:
         failed.append("full_order_similarity")
-    if shared.command_evidence.conflicting and not settings.allow_command_conflicts:
+    if shared.command_evidence.conflicting:
         failed.append("command_conflict")
 
     full = (
@@ -662,7 +528,7 @@ def _classify_shared_evidence(
     else:
         tier = "none"
         reason = "no_shared_normalized_tokens"
-    return StatementPairEvidence(
+    return ResearchPairClassification(
         shared=shared,
         type_agreement=type_agreement,
         failed_gates=tuple(failed),
@@ -675,7 +541,7 @@ def compare_statement_pair_v2(
     source: GoldStatement,
     candidate: Candidate,
     settings: EvidenceV2Settings = EvidenceV2Settings(),
-) -> StatementPairEvidence:
+) -> ResearchPairClassification:
     source_content = PreparedStatementContent.from_text(source.content_raw)
     candidate_content = PreparedStatementContent.from_text(candidate.statement_raw)
     shared = collect_statement_pair_evidence(
@@ -684,7 +550,7 @@ def compare_statement_pair_v2(
         command_source=source_content,
         raw_command_source=source_content,
     )
-    return _classify_shared_evidence(
+    return classify_research_pair(
         shared,
         type_agreement=classify_statement_type_agreement(
             source.raw_statement_type, candidate.raw_statement_type
@@ -698,8 +564,8 @@ def _assessment_for_edge(
     source: GoldStatement,
     candidate: Candidate,
     settings: EvidenceV2Settings,
-) -> StatementPairEvidence:
-    return _classify_shared_evidence(
+) -> ResearchPairClassification:
+    return classify_research_pair(
         edge.evidence,
         type_agreement=classify_statement_type_agreement(
             source.raw_statement_type, candidate.raw_statement_type
@@ -710,7 +576,7 @@ def _assessment_for_edge(
 
 def _candidate_report(
     candidate: Candidate,
-    evidence: StatementPairEvidence,
+    evidence: ResearchPairClassification,
     *,
     consumed_by_gold_index: int | None = None,
 ) -> V2CandidateReport:
@@ -727,7 +593,7 @@ def _candidate_report(
 
 
 def _assessment_rank(
-    assessment: StatementPairEvidence, candidate: Candidate
+    assessment: ResearchPairClassification, candidate: Candidate
 ) -> tuple[Any, ...]:
     tier_rank = {"exact": 4, "full_body": 3, "contained": 2, "weak": 1, "none": 0}
     return (
@@ -743,7 +609,7 @@ def _assessment_rank(
     )
 
 
-def _identity(assessment: StatementPairEvidence | None) -> IdentityAxis:
+def _identity(assessment: ResearchPairClassification | None) -> IdentityAxis:
     if assessment is None:
         return "none"
     return {
@@ -755,7 +621,7 @@ def _identity(assessment: StatementPairEvidence | None) -> IdentityAxis:
     }[assessment.tier]  # type: ignore[return-value]
 
 
-def _completeness(assessment: StatementPairEvidence | None) -> CompletenessAxis:
+def _completeness(assessment: ResearchPairClassification | None) -> CompletenessAxis:
     if assessment is None:
         return "uncertain"
     if assessment.tier in {"exact", "full_body"}:
@@ -767,7 +633,9 @@ def _completeness(assessment: StatementPairEvidence | None) -> CompletenessAxis:
     return "uncertain"
 
 
-def _status(assessment: StatementPairEvidence | None, selected: bool) -> DecisionStatus:
+def _status(
+    assessment: ResearchPairClassification | None, selected: bool
+) -> DecisionStatus:
     if assessment is None:
         return "unmatched"
     if selected:
@@ -791,7 +659,7 @@ def compare_paper_v2(
     *,
     settings: EvidenceV2Settings | None = None,
     profile: EvidenceV2PolicyProfile | None = None,
-    include_diagnostics: bool | None = None,
+    collect_diagnostics: bool = False,
 ) -> list[V2MatchResult]:
     """Run the shared production core once, then derive research semantics."""
 
@@ -800,17 +668,24 @@ def compare_paper_v2(
         if profile is not None and settings != profile.settings:
             raise ValueError("settings must match the supplied policy profile")
         active = replace(active, settings=settings)
-    diagnostics_enabled = (
-        active.collect_diagnostics
-        if include_diagnostics is None
-        else include_diagnostics
-    )
+    if not isinstance(collect_diagnostics, bool):
+        raise TypeError("diagnostic collection must be boolean")
     ordered_gold = _ordered_gold(gold_statements)
     ordered_candidates = _ordered_candidates(candidates)
     source_rows, candidate_rows = prepare_research_rows(
         ordered_gold, ordered_candidates
     )
-    core = run_production_baseline(source_rows, candidate_rows)
+    diagnostic_evidence = (
+        _collect_diagnostic_evidence(source_rows, candidate_rows)
+        if collect_diagnostics
+        else None
+    )
+    core = run_production_baseline(
+        source_rows,
+        candidate_rows,
+        order_contract="untrusted",
+        evidence_by_pair=diagnostic_evidence,
+    )
     source_by_id = {_gold_id(row): row for row in ordered_gold}
     candidate_by_id = {_candidate_id(row): row for row in ordered_candidates}
     edge_by_source = {edge.source_id: edge for edge in core.selected_edges}
@@ -833,12 +708,20 @@ def compare_paper_v2(
             else None
         )
 
-        ranked: list[tuple[Candidate, StatementPairEvidence]] = []
-        if diagnostics_enabled:
+        ranked: list[tuple[Candidate, ResearchPairClassification]] = []
+        if collect_diagnostics:
+            assert diagnostic_evidence is not None
             ranked = [
                 (
                     candidate,
-                    compare_statement_pair_v2(source, candidate, active.settings),
+                    classify_research_pair(
+                        diagnostic_evidence[(source_id, _candidate_id(candidate))],
+                        type_agreement=classify_statement_type_agreement(
+                            source.raw_statement_type,
+                            candidate.raw_statement_type,
+                        ),
+                        settings=active.settings,
+                    ),
                 )
                 for candidate in ordered_candidates
             ]
@@ -856,19 +739,9 @@ def compare_paper_v2(
             selected
             and chosen_assessment is not None
             and chosen_assessment.tier in {"exact", "full_body"}
-            and (
-                active.confirm_command_conflicts
-                or not chosen_assessment.conflicting_command_evidence
-            )
+            and not chosen_assessment.shared.command_evidence.conflicting
         )
-        retained_suggestion = bool(
-            not selected
-            and diagnostics_enabled
-            and active.retain_rank_one_suggestion
-            and best_assessment is not None
-            and best_assessment.tier != "none"
-        )
-        retained = selected or retained_suggestion
+        retained = selected
         if confirmed:
             confirmation: ConfirmationDisposition = "confirmed"
         elif not selected or chosen_assessment is None:
@@ -906,28 +779,21 @@ def compare_paper_v2(
             for candidate, assessment in ranked
             if best_candidate is None
             or candidate.global_index != best_candidate.global_index
-        )[: active.settings.alternative_limit]
+        )[:DEFAULT_DIAGNOSTIC_ALTERNATIVE_LIMIT]
 
         audit: tuple[AssignmentDiagnostic, ...] = ()
-        if diagnostics_enabled and edge is None:
+        if collect_diagnostics and edge is None:
             unlinked = unlinked_by_source[source_id]
             candidate_index = best_candidate.global_index if best_candidate else None
-            disposition = {
-                "crossing_exact_edge_excluded": "crossing_unique_exact_edge",
-                "endpoint_assigned_elsewhere": "endpoint_consumed",
-            }.get(unlinked.reason, "monotonicity_excluded")
             if unlinked.reason != "no_admissible_pair":
                 audit = (
                     AssignmentDiagnostic(
-                        phase="monotonic_assumption_audit",
-                        outcome="reported",
-                        disposition=disposition,  # type: ignore[arg-type]
+                        reason=unlinked.reason,
                         candidate_global_index=candidate_index,
-                        core_reason=unlinked.reason,
                     ),
                 )
 
-        assessment_for_axes = chosen_assessment or best_assessment
+        assessment_for_axes = chosen_assessment
         results.append(
             V2MatchResult(
                 gold_index=source.index,
@@ -952,7 +818,6 @@ def compare_paper_v2(
                     if selected and assessment_for_axes is not None
                     else unlinked_by_source[source_id].reason
                 ),
-                recovery_phase="primary_monotonic" if selected else "none",
                 best_candidate=candidate_report,
                 alternatives=alternatives,
                 assignment_diagnostics=audit,
@@ -974,29 +839,30 @@ def summarize_v2_matches(
         counts[f"completeness_{match.completeness}"] += 1
         counts[f"type_agreement_{match.type_agreement}"] += 1
         counts[f"decision_{match.decision_status}"] += 1
-        counts[f"recovery_{match.recovery_phase}"] += 1
         counts[f"confirmation_{match.confirmation_disposition}"] += 1
-        counts["accepted_total" if match.accepted else "unaccepted_total"] += 1
         counts[
-            "index_eligible_total" if match.index_eligible else "not_retained_total"
+            "index_eligible_total"
+            if match.index_eligible
+            else "ineligible_identity_total"
         ] += 1
         counts[
             "selected_identity_total"
             if match.identity_selected
-            else "not_selected_total"
+            else "unselected_identity_total"
         ] += 1
         counts[
             "confirmed_identity_total"
             if match.identity_confirmed
-            else "not_confirmed_total"
+            else "unconfirmed_identity_total"
         ] += 1
         counts[
-            "suggestion_only_total" if match.suggestion_only else "not_suggestion_total"
+            "reported_candidate_total"
+            if match.best_candidate is not None
+            else "unreported_candidate_total"
         ] += 1
-        counts["no_candidate_total" if match.no_candidate else "candidate_total"] += 1
         for diagnostic in match.assignment_diagnostics:
             counts["assignment_diagnostic_total"] += 1
-            counts[f"assignment_diagnostic_disposition_{diagnostic.disposition}"] += 1
+            counts[f"assignment_diagnostic_reason_{diagnostic.reason}"] += 1
     counts.update(
         gold_total=len(matches),
         output_total=output_total,
@@ -1021,7 +887,7 @@ def render_v2_markdown_report(
         f"- Schema: `{EVIDENCE_V2_SCHEMA_VERSION}`",
         f"- Policy: `{profile.profile_id}`",
         f"- Policy semantic hash: `{profile.semantic_hash}`",
-        f"- Shared core: `{PINNED_DENSE_ALIGNMENT_POLICY.policy_id}`",
+        f"- Shared core: `{DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.policy_id}`",
         f"- Machine report: `{json_report_path}`",
         "- Counts from older V2/legacy reports are not the same policy.",
         "- Input order: historical statements.json/source-discovery order; canonical production replay is owned by the separate evaluation lane.",
@@ -1120,16 +986,16 @@ __all__ = [
     "HISTORICAL_CHECKPOINTS",
     "LEGACY_POLICY_ID",
     "PRODUCTION_BASELINE_POLICY_ID",
-    "PRODUCTION_DIAGNOSTIC_POLICY_ID",
     "RECALL_FIRST_2026_POLICY_ID",
     "STRONG_FIRST_2026_POLICY_ID",
     "AssignmentDiagnostic",
     "EvidenceV2PolicyProfile",
     "EvidenceV2Settings",
     "HistoricalCheckpoint",
-    "StatementPairEvidence",
+    "ResearchPairClassification",
     "V2MatchResult",
     "attach_reference_diffs",
+    "classify_research_pair",
     "compare_paper_v2",
     "compare_statement_pair_v2",
     "historical_checkpoint_by_id",

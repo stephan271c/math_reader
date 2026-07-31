@@ -699,6 +699,7 @@ def run_enrichment(
     config: EnrichmentConfig,
     tex_result: TexExtractionResult | None = None,
     reconciliation_policy: ReconciliationPolicy | None = None,
+    statement_matcher_diagnostics_enabled: bool = False,
 ) -> tuple[
     dict[str, Any],
     dict[str, Any],
@@ -720,6 +721,7 @@ def run_enrichment(
         tex_result=tex_result,
         llm_locations=llm_locations,
         policy=reconciliation_policy,
+        statement_matcher_diagnostics_enabled=(statement_matcher_diagnostics_enabled),
     )
     statements = list(reconciliation_result.statements)
     statement_part_contexts = _reconciled_part_contexts(

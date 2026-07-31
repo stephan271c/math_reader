@@ -17,6 +17,7 @@ from pathlib import Path
 import random
 from typing import Any
 
+from core.digests import canonical_json_bytes, canonical_json_sha256
 from project_paths import DATA_ROOT, PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
 
 from ...llm_artifacts.model_paths import find_llm_output_dir, sanitize_model_name
@@ -31,6 +32,7 @@ from .types import (
     classify_statement_type_agreement,
 )
 from .v2 import (
+    DEFAULT_DIAGNOSTIC_ALTERNATIVE_LIMIT,
     EVIDENCE_V2_BASELINE_PROFILE,
     EVIDENCE_V2_SCHEMA_VERSION,
     LEGACY_POLICY_ID,
@@ -41,7 +43,9 @@ from .v2 import (
     recall_policy_profiles,
 )
 
-EVIDENCE_V2_EVALUATION_SCHEMA_VERSION = "statement-verifier-evaluation-v1"
+EVIDENCE_V2_EVALUATION_SCHEMA_VERSION = "statement-verifier-evaluation-v2"
+EVALUATION_CORPUS_HASH_SCHEMA_VERSION = "statement-verifier-evaluation-corpus-v1"
+REVIEWED_PAIRS_HASH_SCHEMA_VERSION = "statement-verifier-reviewed-pairs-v1"
 _SCORABLE_LABELS = {
     "correct_match",
     "bad_candidate",
@@ -100,21 +104,12 @@ def _rate(numerator: int, denominator: int) -> float | None:
     return round(numerator / denominator, 6) if denominator else None
 
 
-def _canonical_sha256(value: Any) -> str:
-    encoded = json.dumps(
-        value,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
-
-
-def _evaluation_manifest(
+def evaluation_corpus_payload_v1(
     papers: list[EvaluationPaper],
-    reviewed_pairs: list[ReviewedPair],
-) -> dict[str, Any]:
-    paper_payloads = [
+) -> list[dict[str, Any]]:
+    """Build the versioned corpus identity payload owned by this evaluator."""
+
+    return [
         {
             "paper_id": paper.paper_id,
             "gold": [
@@ -141,10 +136,38 @@ def _evaluation_manifest(
         }
         for paper in sorted(papers, key=lambda item: item.paper_id)
     ]
-    review_payloads = [asdict(item) for item in reviewed_pairs]
+
+
+def serialize_evaluation_corpus_v1(papers: list[EvaluationPaper]) -> bytes:
+    """Serialize the V1 evaluation-corpus identity contract deterministically."""
+
+    return canonical_json_bytes(
+        evaluation_corpus_payload_v1(papers), ensure_ascii=False
+    )
+
+
+def evaluation_corpus_sha256_v1(papers: list[EvaluationPaper]) -> str:
+    """Hash the V1 evaluation-corpus identity payload."""
+
+    return hashlib.sha256(serialize_evaluation_corpus_v1(papers)).hexdigest()
+
+
+def _reviewed_pairs_sha256_v1(reviewed_pairs: list[ReviewedPair]) -> str:
+    return canonical_json_sha256(
+        [asdict(item) for item in reviewed_pairs],
+        ensure_ascii=False,
+    )
+
+
+def _evaluation_manifest(
+    papers: list[EvaluationPaper],
+    reviewed_pairs: list[ReviewedPair],
+) -> dict[str, Any]:
     return {
-        "corpus_sha256": _canonical_sha256(paper_payloads),
-        "reviewed_pairs_sha256": _canonical_sha256(review_payloads),
+        "corpus_hash_schema_version": EVALUATION_CORPUS_HASH_SCHEMA_VERSION,
+        "corpus_sha256": evaluation_corpus_sha256_v1(papers),
+        "reviewed_pairs_hash_schema_version": REVIEWED_PAIRS_HASH_SCHEMA_VERSION,
+        "reviewed_pairs_sha256": _reviewed_pairs_sha256_v1(reviewed_pairs),
         "gold_statement_count": sum(len(paper.gold) for paper in papers),
         "candidate_statement_count": sum(len(paper.candidates) for paper in papers),
         "candidate_file_count": sum(paper.candidate_file_count for paper in papers),
@@ -414,13 +437,13 @@ def _disagreement_slice(row: dict[str, Any], *, challenger: str) -> str:
     v2 = row[challenger]
     legacy_candidate = legacy["selected_candidate_global_index"]
     v2_candidate = v2["selected_candidate_global_index"]
+    if legacy_candidate == v2_candidate:
+        raise ValueError("disagreement slices require different selected candidates")
     if legacy_candidate is None and v2_candidate is not None:
         return "newly_accepted"
     if legacy_candidate is not None and v2_candidate is None:
         return "newly_rejected"
-    if legacy_candidate != v2_candidate:
-        return "changed_candidate"
-    return "changed_recovery"
+    return "changed_candidate"
 
 
 def _disagreement_slices(
@@ -449,7 +472,6 @@ def _operating_rates(counts: Counter[str], *, policy: str) -> dict[str, Any]:
             value for key, value in counts.items() if key.startswith("identity:")
         )
     ambiguous = counts["ambiguous"]
-    no_candidate = counts["no_candidate"]
     retained = (
         total - counts["recovery:none"]
         if policy == LEGACY_POLICY_ID
@@ -461,26 +483,28 @@ def _operating_rates(counts: Counter[str], *, policy: str) -> dict[str, Any]:
         else counts["identity_selected"]
     )
     confirmed = selected if policy == LEGACY_POLICY_ID else counts["identity_confirmed"]
-    return {
+    payload: dict[str, Any] = {
         "statement_count": total,
-        "primary_match_count": counts["recovery:primary_monotonic"],
-        "reorder_recovery_count": counts["recovery:reorder_recovery"],
-        "unaccepted_count": counts["recovery:none"],
         "ambiguous_count": ambiguous,
         "ambiguous_rate": _rate(ambiguous, total),
-        "no_candidate_count": no_candidate,
-        "no_candidate_rate": _rate(no_candidate, total),
         "index_eligible_count": retained,
         "index_eligible_rate": _rate(retained, total),
         "selected_identity_count": selected,
         "selected_identity_rate": _rate(selected, total),
         "confirmed_identity_count": confirmed,
         "confirmed_identity_rate": _rate(confirmed, total),
-        "suggestion_only_count": counts["suggestion_only"],
-        "suggestion_only_rate": _rate(counts["suggestion_only"], total),
+        "reported_candidate_count": counts["reported_candidate"],
+        "reported_candidate_rate": _rate(counts["reported_candidate"], total),
         "estimated_context_token_count": counts["estimated_context_tokens"],
         "context_token_estimator": "whitespace_tokens_in_full_retained_candidate_text",
     }
+    if policy == LEGACY_POLICY_ID:
+        payload["historical_recovery"] = {
+            "primary_match_count": counts["recovery:primary_monotonic"],
+            "reorder_recovery_count": counts["recovery:reorder_recovery"],
+            "unaccepted_count": counts["recovery:none"],
+        }
+    return payload
 
 
 def build_side_by_side_evaluation(
@@ -511,7 +535,7 @@ def build_side_by_side_evaluation(
             _LEGACY_EVALUATION_THRESHOLDS,
             lookahead=_LEGACY_EVALUATION_LOOKAHEAD,
             selection=_LEGACY_EVALUATION_SELECTION,
-            reorder_recovery_enabled=_LEGACY_EVALUATION_REORDER_RECOVERY,
+            reorder_recovery=_LEGACY_EVALUATION_REORDER_RECOVERY,
             accept_covered=_LEGACY_EVALUATION_ACCEPT_COVERED,
             include_diagnostics=True,
         )
@@ -519,7 +543,7 @@ def build_side_by_side_evaluation(
             paper.gold,
             paper.candidates,
             profile=v2_profile,
-            include_diagnostics=True,
+            collect_diagnostics=True,
         )
         legacy_by_gold = {match.gold_index: match for match in legacy}
         v2_by_gold = {match.gold_index: match for match in v2}
@@ -536,6 +560,7 @@ def build_side_by_side_evaluation(
             policy_counts[LEGACY_POLICY_ID][f"recovery:{recovery}"] += 1
             selected_legacy = _selected_legacy_candidate(match)
             if selected_legacy is not None and selected_legacy in candidate_by_index:
+                policy_counts[LEGACY_POLICY_ID]["reported_candidate"] += 1
                 policy_counts[LEGACY_POLICY_ID]["estimated_context_tokens"] += len(
                     candidate_by_index[selected_legacy].statement_raw.split()
                 )
@@ -543,7 +568,6 @@ def build_side_by_side_evaluation(
             policy_counts[challenger][f"identity:{match.identity}"] += 1
             policy_counts[challenger][f"completeness:{match.completeness}"] += 1
             policy_counts[challenger][f"type_agreement:{match.type_agreement}"] += 1
-            policy_counts[challenger][f"recovery:{match.recovery_phase}"] += 1
             policy_counts[challenger][
                 "index_eligible" if match.index_eligible else "not_retained"
             ] += 1
@@ -553,13 +577,12 @@ def build_side_by_side_evaluation(
             policy_counts[challenger][
                 "identity_confirmed" if match.identity_confirmed else "not_confirmed"
             ] += 1
-            policy_counts[challenger][
-                "suggestion_only" if match.suggestion_only else "not_suggestion"
-            ] += 1
             if match.decision_status == "ambiguous":
                 policy_counts[challenger]["ambiguous"] += 1
             if match.best_candidate is None:
-                policy_counts[challenger]["no_candidate"] += 1
+                policy_counts[challenger]["unreported_candidate"] += 1
+            else:
+                policy_counts[challenger]["reported_candidate"] += 1
             if match.index_eligible and match.best_candidate is not None:
                 retained_candidate = candidate_by_index.get(
                     match.best_candidate.global_index
@@ -629,18 +652,14 @@ def build_side_by_side_evaluation(
                         "selected_candidate_global_index": v2_candidate,
                         "confirmed_candidate_global_index": v2_confirmed_candidate,
                         "retained_candidate_global_index": v2_retained_candidate,
-                        "accepted": v2_match.accepted,
                         "index_eligible": v2_match.index_eligible,
                         "identity_selected": v2_match.identity_selected,
                         "identity_confirmed": v2_match.identity_confirmed,
-                        "suggestion_only": v2_match.suggestion_only,
-                        "no_candidate": v2_match.no_candidate,
                         "tier": (
                             v2_match.best_candidate.evidence.tier
                             if v2_match.best_candidate
                             else "none"
                         ),
-                        "recovered": v2_match.recovery_phase == "reorder_recovery",
                         "reviewed_candidate_rank": _candidate_rank_v2(
                             v2_match,
                             review.candidate_global_index,
@@ -664,7 +683,6 @@ def build_side_by_side_evaluation(
         for row in rows
         if row[LEGACY_POLICY_ID]["selected_candidate_global_index"]
         != row[challenger]["selected_candidate_global_index"]
-        or row[LEGACY_POLICY_ID]["recovered"] != row[challenger]["recovered"]
     ]
     label_counts = Counter(row["label"] for row in rows)
     type_metrics = _type_agreement_metrics(rows)
@@ -779,7 +797,7 @@ def build_side_by_side_evaluation(
                 "candidate_recall_at_k": _candidate_recall_metrics(
                     rows,
                     policy=challenger,
-                    retained_limit=v2_profile.settings.alternative_limit + 1,
+                    retained_limit=DEFAULT_DIAGNOSTIC_ALTERNATIVE_LIMIT + 1,
                 ),
                 "paper_level_selected_recall": _paper_recall_summary(
                     rows,
@@ -893,7 +911,7 @@ def build_policy_sweep_evaluation(
         },
         "runs": runs,
     }
-    payload["semantic_sha256"] = _canonical_sha256(payload)
+    payload["semantic_sha256"] = canonical_json_sha256(payload, ensure_ascii=False)
     return payload
 
 
@@ -1064,13 +1082,18 @@ if __name__ == "__main__":
 
 
 __all__ = [
+    "EVALUATION_CORPUS_HASH_SCHEMA_VERSION",
     "EVIDENCE_V2_EVALUATION_SCHEMA_VERSION",
     "EvaluationPaper",
+    "REVIEWED_PAIRS_HASH_SCHEMA_VERSION",
     "ReviewedPair",
     "build_paper_disjoint_policy_sweep",
     "build_policy_sweep_evaluation",
     "build_side_by_side_evaluation",
+    "evaluation_corpus_payload_v1",
+    "evaluation_corpus_sha256_v1",
     "load_evaluation_papers",
     "load_reviewed_pairs",
+    "serialize_evaluation_corpus_v1",
     "validate_paper_disjoint_splits",
 ]

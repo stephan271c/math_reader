@@ -17,15 +17,22 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from collections.abc import Collection
 import csv
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Iterable, Literal
+from typing import Any, Iterable
 
-from .confusion_metrics import ConfusionMetrics
+from .exact_target_scoring import (
+    ExactTargetCounts,
+    ExactTargetTruth,
+    paired_exact_target_counts,
+    rate,
+    score_exact_targets,
+)
 
 
 SCHEMA_VERSION = "statement-checkpoint-comparison-v1"
@@ -39,13 +46,6 @@ REVIEW_LABELS = {
 }
 
 GoldKey = tuple[str, int]
-PolicyKind = Literal[
-    "legacy",
-    "current_selected",
-    "current_confirmed",
-    "in_memory_selected",
-    "in_memory_confirmed",
-]
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +84,7 @@ class GoldReview:
 @dataclass(frozen=True, slots=True)
 class LoadedPolicy:
     policy_id: str
-    kind: PolicyKind
+    kind: str
     processed_root: Path
     report_name: str
     assignments: dict[GoldKey, int | None]
@@ -95,12 +95,16 @@ class LoadedPolicy:
     input_corpus_sha256_by_paper: dict[str, str] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
+class CurrentPolicies:
+    """Selected and confirmed projections loaded from one current report scan."""
+
+    selected: LoadedPolicy
+    confirmed: LoadedPolicy
+
+
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _rate(numerator: int, denominator: int) -> float | None:
-    return round(numerator / denominator, 6) if denominator else None
 
 
 def _required_text(row: dict[str, str], field: str, *, source: Path) -> str:
@@ -271,53 +275,46 @@ def _current_assignment(match: dict[str, Any], *, confirmed: bool) -> int | None
     )
 
 
-def _configuration_key(kind: PolicyKind, report: dict[str, Any]) -> str:
-    config = report.get("config")
-    if not isinstance(config, dict):
-        raise ValueError("verifier report is missing its config object")
-    if kind == "legacy":
-        return json.dumps(
-            {
-                "accept_covered": config.get("accept_covered"),
-                "reorder_recovery": config.get("reorder_recovery"),
-                "strictness": config.get("strictness"),
-                "strictness_thresholds": config.get("strictness_thresholds"),
-                "coverage_thresholds": config.get("coverage_thresholds"),
-                "lookahead": config.get("lookahead"),
-                "in_window_selection": config.get("in_window_selection"),
-            },
-            sort_keys=True,
-        )
+def _validate_report_name(report_name: str) -> None:
+    if Path(report_name).name != report_name or not report_name.endswith(".json"):
+        raise ValueError("report_name must be a JSON filename without directories")
+
+
+def _report_manifest_sha256(rows: list[dict[str, str]]) -> str:
+    return hashlib.sha256(
+        json.dumps(rows, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _legacy_configuration_key(report: dict[str, Any]) -> str:
+    config = report["config"]
     return json.dumps(
         {
-            "policy_id": report.get("policy_id"),
-            "profile_id": config.get("profile_id"),
-            "semantic_sha256": config.get("semantic_sha256"),
+            "accept_covered": config.get("accept_covered"),
+            "reorder_recovery": config.get("reorder_recovery"),
+            "strictness": config.get("strictness"),
+            "strictness_thresholds": config.get("strictness_thresholds"),
+            "coverage_thresholds": config.get("coverage_thresholds"),
+            "lookahead": config.get("lookahead"),
+            "in_window_selection": config.get("in_window_selection"),
         },
         sort_keys=True,
     )
 
 
-def load_policy_reports(
+def _load_legacy_reports(
     *,
     policy_id: str,
-    kind: PolicyKind,
     processed_root: Path,
     report_name: str,
-    expected_legacy_flags: tuple[bool, bool] | None = None,
-    expected_legacy_thresholds: dict[str, float] | None = None,
-    expected_v2_policy_id: str | None = None,
-    expected_v2_profile_id: str | None = None,
-    expected_v2_semantic_sha256: str | None = None,
-    require_input_corpus_sha256: bool = False,
+    expected_flags: tuple[bool, bool],
+    expected_thresholds: dict[str, float],
 ) -> LoadedPolicy:
-    if Path(report_name).name != report_name or not report_name.endswith(".json"):
-        raise ValueError("report_name must be a JSON filename without directories")
+    _validate_report_name(report_name)
     assignments: dict[GoldKey, int | None] = {}
     report_paper_ids: list[str] = []
     report_manifest: list[dict[str, str]] = []
     configuration_counts: Counter[str] = Counter()
-    input_corpus_sha256_by_paper: dict[str, str] = {}
     seen_papers: set[str] = set()
     for path in sorted(processed_root.rglob(report_name)):
         report_bytes = path.read_bytes()
@@ -340,51 +337,15 @@ def load_policy_reports(
         config = report.get("config")
         if not isinstance(config, dict):
             raise ValueError(f"{path} is missing config")
-        expected_v2_identity = {
-            "policy_id": expected_v2_policy_id,
-            "profile_id": expected_v2_profile_id,
-            "semantic_sha256": expected_v2_semantic_sha256,
-        }
-        actual_v2_identity = {
-            "policy_id": report.get("policy_id"),
-            "profile_id": config.get("profile_id"),
-            "semantic_sha256": config.get("semantic_sha256"),
-        }
-        v2_identity_mismatches = {
-            field_name: {
-                "actual": actual_v2_identity[field_name],
-                "expected": expected,
-            }
-            for field_name, expected in expected_v2_identity.items()
-            if expected is not None and actual_v2_identity[field_name] != expected
-        }
-        if v2_identity_mismatches:
-            raise ValueError(
-                f"{path} has unexpected V2 policy identity: {v2_identity_mismatches}"
-            )
-        input_manifest = report.get("input_manifest")
-        input_corpus_sha256 = (
-            input_manifest.get("corpus_sha256")
-            if isinstance(input_manifest, dict)
-            else None
+        actual_flags = (
+            config.get("accept_covered"),
+            config.get("reorder_recovery"),
         )
-        if require_input_corpus_sha256 and not (
-            isinstance(input_corpus_sha256, str) and input_corpus_sha256
-        ):
-            raise ValueError(f"{path} is missing input_manifest.corpus_sha256")
-        if isinstance(input_corpus_sha256, str) and input_corpus_sha256:
-            input_corpus_sha256_by_paper[paper_id] = input_corpus_sha256
-        if expected_legacy_flags is not None:
-            actual_flags = (
-                config.get("accept_covered"),
-                config.get("reorder_recovery"),
+        if actual_flags != expected_flags:
+            raise ValueError(
+                f"{path} has legacy flags {actual_flags}, expected {expected_flags}"
             )
-            if actual_flags != expected_legacy_flags:
-                raise ValueError(
-                    f"{path} has legacy flags {actual_flags}, expected "
-                    f"{expected_legacy_flags}"
-                )
-        if expected_legacy_thresholds is not None:
+        if expected_thresholds:
             actual_thresholds = config.get("strictness_thresholds")
             if not isinstance(actual_thresholds, dict):
                 raise ValueError(f"{path} is missing legacy strictness_thresholds")
@@ -393,14 +354,14 @@ def load_policy_reports(
                     "actual": actual_thresholds.get(field),
                     "expected": expected,
                 }
-                for field, expected in expected_legacy_thresholds.items()
+                for field, expected in expected_thresholds.items()
                 if actual_thresholds.get(field) != expected
             }
             if mismatches:
                 raise ValueError(
                     f"{path} has unexpected historical thresholds: {mismatches}"
                 )
-        configuration_counts[_configuration_key(kind, report)] += 1
+        configuration_counts[_legacy_configuration_key(report)] += 1
         matches = report.get("matches")
         if not isinstance(matches, list):
             raise ValueError(f"{path} is missing matches")
@@ -412,101 +373,257 @@ def load_policy_reports(
             key = (paper_id, int(match["gold_index"]))
             if key in assignments:
                 raise ValueError(f"{path} repeats gold index {match['gold_index']}")
-            if kind == "legacy":
-                assignments[key] = _legacy_assignment(match, config)
-            else:
-                assignments[key] = _current_assignment(
-                    match, confirmed=kind == "current_confirmed"
-                )
+            assignments[key] = _legacy_assignment(match, config)
     if not report_paper_ids:
         raise ValueError(f"no {report_name} reports found under {processed_root}")
     return LoadedPolicy(
         policy_id=policy_id,
-        kind=kind,
+        kind="legacy",
         processed_root=processed_root,
         report_name=report_name,
         assignments=assignments,
         report_count=len(report_paper_ids),
         report_paper_ids=tuple(sorted(report_paper_ids)),
-        report_manifest_sha256=hashlib.sha256(
-            json.dumps(report_manifest, sort_keys=True, separators=(",", ":")).encode(
-                "utf-8"
-            )
-        ).hexdigest(),
+        report_manifest_sha256=_report_manifest_sha256(report_manifest),
         configuration_counts=dict(sorted(configuration_counts.items())),
-        input_corpus_sha256_by_paper=dict(sorted(input_corpus_sha256_by_paper.items())),
+    )
+
+
+def load_legacy_default_reports(
+    *, processed_root: Path, report_name: str
+) -> LoadedPolicy:
+    return _load_legacy_reports(
+        policy_id="legacy_checkpoint_default",
+        processed_root=processed_root,
+        report_name=report_name,
+        expected_flags=(False, False),
+        expected_thresholds={},
+    )
+
+
+def load_legacy_historical_reports(
+    *, processed_root: Path, report_name: str
+) -> LoadedPolicy:
+    return _load_legacy_reports(
+        policy_id="legacy_historical_tuned",
+        processed_root=processed_root,
+        report_name=report_name,
+        expected_flags=(True, True),
+        expected_thresholds={
+            "min_composite": 84.0,
+            "min_token_set": 72.0,
+            "min_partial": 75.0,
+            "min_len_ratio": 0.5,
+        },
+    )
+
+
+def load_current_reports(
+    *,
+    processed_root: Path,
+    report_name: str,
+) -> CurrentPolicies:
+    _validate_report_name(report_name)
+    selected_assignments: dict[GoldKey, int | None] = {}
+    confirmed_assignments: dict[GoldKey, int | None] = {}
+    report_paper_ids: list[str] = []
+    report_manifest: list[dict[str, str]] = []
+    configuration_counts: Counter[str] = Counter()
+    input_hashes: dict[str, str] = {}
+    seen_papers: set[str] = set()
+    for path in sorted(processed_root.rglob(report_name)):
+        report_bytes = path.read_bytes()
+        report = json.loads(report_bytes)
+        report_manifest.append(
+            {
+                "relative_path": path.relative_to(processed_root).as_posix(),
+                "sha256": hashlib.sha256(report_bytes).hexdigest(),
+            }
+        )
+        paper_id = str(report.get("paper_id") or "").strip()
+        if not paper_id:
+            raise ValueError(f"{path} is missing paper_id")
+        if paper_id in seen_papers:
+            raise ValueError(
+                f"multiple {report_name} reports found for paper {paper_id!r}"
+            )
+        seen_papers.add(paper_id)
+        report_paper_ids.append(paper_id)
+        config = report.get("config")
+        if not isinstance(config, dict):
+            raise ValueError(f"{path} is missing config")
+        actual_identity = {
+            "policy_id": report.get("policy_id"),
+            "profile_id": config.get("profile_id"),
+            "semantic_sha256": config.get("semantic_sha256"),
+        }
+        configuration_counts[json.dumps(actual_identity, sort_keys=True)] += 1
+        input_manifest = report.get("input_manifest")
+        input_hash = (
+            input_manifest.get("corpus_sha256")
+            if isinstance(input_manifest, dict)
+            else None
+        )
+        if isinstance(input_hash, str) and input_hash:
+            input_hashes[paper_id] = input_hash
+        matches = report.get("matches")
+        if not isinstance(matches, list):
+            raise ValueError(f"{path} is missing matches")
+        for match in matches:
+            if not isinstance(match, dict) or not isinstance(
+                match.get("gold_index"), int
+            ):
+                raise ValueError(f"{path} contains a match without integer gold_index")
+            key = (paper_id, int(match["gold_index"]))
+            if key in selected_assignments:
+                raise ValueError(f"{path} repeats gold index {match['gold_index']}")
+            selected_assignments[key] = _current_assignment(match, confirmed=False)
+            confirmed_assignments[key] = _current_assignment(match, confirmed=True)
+    if not report_paper_ids:
+        raise ValueError(f"no {report_name} reports found under {processed_root}")
+
+    common = {
+        "processed_root": processed_root,
+        "report_name": report_name,
+        "report_count": len(report_paper_ids),
+        "report_paper_ids": tuple(sorted(report_paper_ids)),
+        "report_manifest_sha256": _report_manifest_sha256(report_manifest),
+        "configuration_counts": dict(sorted(configuration_counts.items())),
+        "input_corpus_sha256_by_paper": dict(sorted(input_hashes.items())),
+    }
+    return CurrentPolicies(
+        selected=LoadedPolicy(
+            policy_id="current_v2_selected",
+            kind="current_selected",
+            assignments=selected_assignments,
+            **common,
+        ),
+        confirmed=LoadedPolicy(
+            policy_id="current_v2_confirmed",
+            kind="current_confirmed",
+            assignments=confirmed_assignments,
+            **common,
+        ),
+    )
+
+
+def load_frozen_current_reports(
+    *,
+    processed_root: Path,
+    report_name: str,
+    policy_id: str,
+    profile_id: str,
+    semantic_sha256: str,
+) -> CurrentPolicies:
+    current = load_current_reports(
+        processed_root=processed_root,
+        report_name=report_name,
+    )
+    expected_configuration = json.dumps(
+        {
+            "policy_id": policy_id,
+            "profile_id": profile_id,
+            "semantic_sha256": semantic_sha256,
+        },
+        sort_keys=True,
+    )
+    if current.selected.configuration_counts != {
+        expected_configuration: current.selected.report_count
+    }:
+        raise ValueError(
+            "current reports have unexpected V2 policy identity: "
+            f"{current.selected.configuration_counts}"
+        )
+    missing_input_hashes = sorted(
+        set(current.selected.report_paper_ids)
+        - set(current.selected.input_corpus_sha256_by_paper)
+    )
+    if missing_input_hashes:
+        raise ValueError(
+            "current reports are missing input_manifest.corpus_sha256 for papers: "
+            f"{missing_input_hashes[:10]}"
+        )
+    return current
+
+
+def _exact_target_truths(
+    reviews: Iterable[GoldReview],
+) -> dict[GoldKey, ExactTargetTruth]:
+    return {
+        review.gold_key: ExactTargetTruth(review.exact_candidate_global_index)
+        for review in reviews
+    }
+
+
+def exact_target_counts_for_policy(
+    reviews: Iterable[GoldReview], policy: LoadedPolicy
+) -> ExactTargetCounts:
+    """Adapt one persisted or in-memory policy to canonical raw scoring."""
+
+    return exact_target_counts_for_assignments(reviews, policy.assignments)
+
+
+def exact_target_counts_for_assignments(
+    reviews: Iterable[GoldReview],
+    assignments: dict[GoldKey, int | None],
+    *,
+    available_keys: Collection[GoldKey] | None = None,
+) -> ExactTargetCounts:
+    """Adapt checkpoint/profile identities and availability to canonical scoring."""
+
+    return score_exact_targets(
+        _exact_target_truths(reviews),
+        assignments,
+        available_keys=available_keys,
     )
 
 
 def score_policy(reviews: Iterable[GoldReview], policy: LoadedPolicy) -> dict[str, Any]:
     materialized_reviews = list(reviews)
-    exact_reviews = [
-        review
-        for review in materialized_reviews
-        if review.exact_candidate_global_index is not None
-    ]
+    counts = exact_target_counts_for_policy(materialized_reviews, policy)
     reviewed_paper_ids = {review.paper_id for review in materialized_reviews}
     report_gold_keys_in_scope = {
         key for key in policy.assignments if key[0] in reviewed_paper_ids
     }
     reviewed_gold_keys = {review.gold_key for review in materialized_reviews}
-    true_positive = false_positive = false_negative = 0
-    wrong_assignment = no_assignment = missing_record = 0
-    evaluated_papers: set[str] = set()
-    missing_papers: set[str] = set()
-    for review in exact_reviews:
-        key = review.gold_key
-        if key not in policy.assignments:
-            missing_record += 1
-            false_negative += 1
-            missing_papers.add(review.paper_id)
-            continue
-        evaluated_papers.add(review.paper_id)
-        predicted = policy.assignments[key]
-        if predicted == review.exact_candidate_global_index:
-            true_positive += 1
-        elif predicted is None:
-            no_assignment += 1
-            false_negative += 1
-        else:
-            wrong_assignment += 1
-            false_positive += 1
-            false_negative += 1
-    metrics = ConfusionMetrics.from_counts(
-        true_positive=true_positive,
-        false_positive=false_positive,
-        false_negative=false_negative,
-    )
+    exact_keys = {
+        review.gold_key
+        for review in materialized_reviews
+        if review.exact_candidate_global_index is not None
+    }
+    evaluated_papers = {
+        paper_id
+        for paper_id, index in exact_keys
+        if (paper_id, index) in policy.assignments
+    }
+    missing_papers = {
+        paper_id
+        for paper_id, index in exact_keys
+        if (paper_id, index) not in policy.assignments
+    }
+    rendered = counts.render()
     return {
         "reviewed_paper_count": len(reviewed_paper_ids),
         "reviewed_gold_count": len(materialized_reviews),
-        "exact_target_gold_count": len(exact_reviews),
-        "exact_target_rate_among_reviewed_gold": _rate(
-            len(exact_reviews), len(materialized_reviews)
+        "exact_target_gold_count": counts.exact_target_truth,
+        "exact_target_rate_among_reviewed_gold": rate(
+            counts.exact_target_truth, counts.reviewed
         ),
         "report_gold_count_on_reviewed_papers": len(report_gold_keys_in_scope),
-        "reviewed_gold_rate_among_report_gold": _rate(
+        "reviewed_gold_rate_among_report_gold": rate(
             len(reviewed_gold_keys & report_gold_keys_in_scope),
             len(report_gold_keys_in_scope),
         ),
-        "exact_target_rate_among_report_gold": _rate(
-            len(exact_reviews), len(report_gold_keys_in_scope)
+        "exact_target_rate_among_report_gold": rate(
+            counts.exact_target_truth, len(report_gold_keys_in_scope)
         ),
-        "assignment_record_count": len(exact_reviews) - missing_record,
-        "missing_assignment_record_count": missing_record,
+        "assignment_record_count": counts.assignment_record,
         "evaluated_paper_count": len(evaluated_papers),
         "missing_paper_ids": sorted(missing_papers),
-        "correct_assignment_count": true_positive,
-        "wrong_assignment_count": wrong_assignment,
-        "no_assignment_count": no_assignment,
-        "true_positive": metrics.true_positive,
-        "false_positive": metrics.false_positive,
-        "false_negative": metrics.false_negative,
-        "precision": metrics.precision,
-        "recall": metrics.recall,
-        "f1": metrics.f1,
+        "correct_assignment_count": counts.true_positive,
+        "wrong_assignment_count": counts.wrong_target,
+        **rendered,
         "wrong_assignment_semantics": "one_false_positive_and_one_false_negative",
-        "missing_record_semantics": "one_false_negative",
     }
 
 
@@ -516,51 +633,15 @@ def compare_policies(
     baseline: LoadedPolicy,
     challenger: LoadedPolicy,
 ) -> dict[str, Any]:
-    exact_reviews = [
-        review for review in reviews if review.exact_candidate_global_index is not None
-    ]
-    counts: Counter[str] = Counter()
-    for review in exact_reviews:
-        key = review.gold_key
-        baseline_available = key in baseline.assignments
-        challenger_available = key in challenger.assignments
-        if not baseline_available:
-            counts["missing_baseline_record"] += 1
-        if not challenger_available:
-            counts["missing_challenger_record"] += 1
-        if not baseline_available or not challenger_available:
-            continue
-        target = review.exact_candidate_global_index
-        baseline_correct = baseline.assignments[key] == target
-        challenger_correct = challenger.assignments[key] == target
-        if baseline_correct and challenger_correct:
-            counts["both_correct"] += 1
-        elif baseline_correct:
-            counts["baseline_only_correct"] += 1
-        elif challenger_correct:
-            counts["challenger_only_correct"] += 1
-        else:
-            counts["neither_correct"] += 1
-    common = (
-        counts["both_correct"]
-        + counts["baseline_only_correct"]
-        + counts["challenger_only_correct"]
-        + counts["neither_correct"]
+    counts = paired_exact_target_counts(
+        _exact_target_truths(reviews),
+        baseline.assignments,
+        challenger.assignments,
     )
     return {
         "baseline_policy": baseline.policy_id,
         "challenger_policy": challenger.policy_id,
-        "exact_target_gold_count": len(exact_reviews),
-        "common_assignment_record_count": common,
-        "missing_baseline_record_count": counts["missing_baseline_record"],
-        "missing_challenger_record_count": counts["missing_challenger_record"],
-        "both_correct": counts["both_correct"],
-        "baseline_only_correct": counts["baseline_only_correct"],
-        "challenger_only_correct": counts["challenger_only_correct"],
-        "neither_correct": counts["neither_correct"],
-        "challenger_net_correct": (
-            counts["challenger_only_correct"] - counts["baseline_only_correct"]
-        ),
+        **counts.render(),
     }
 
 
@@ -613,35 +694,15 @@ def build_comparison(
     reviews_by_key, review_coverage = collapse_reviews(review_rows)
     reviews = list(reviews_by_key.values())
 
-    legacy_default = load_policy_reports(
-        policy_id="legacy_checkpoint_default",
-        kind="legacy",
+    legacy_default = load_legacy_default_reports(
         processed_root=legacy_default_root,
         report_name=legacy_default_report_name,
-        expected_legacy_flags=(False, False),
     )
-    legacy_historical = load_policy_reports(
-        policy_id="legacy_historical_tuned",
-        kind="legacy",
+    legacy_historical = load_legacy_historical_reports(
         processed_root=legacy_historical_root,
         report_name=legacy_historical_report_name,
-        expected_legacy_flags=(True, True),
-        expected_legacy_thresholds={
-            "min_composite": 84.0,
-            "min_token_set": 72.0,
-            "min_partial": 75.0,
-            "min_len_ratio": 0.5,
-        },
     )
-    current_selected = load_policy_reports(
-        policy_id="current_v2_selected",
-        kind="current_selected",
-        processed_root=current_root,
-        report_name=current_report_name,
-    )
-    current_confirmed = load_policy_reports(
-        policy_id="current_v2_confirmed",
-        kind="current_confirmed",
+    current = load_current_reports(
         processed_root=current_root,
         report_name=current_report_name,
     )
@@ -650,8 +711,8 @@ def build_comparison(
         for policy in (
             legacy_default,
             legacy_historical,
-            current_selected,
-            current_confirmed,
+            current.selected,
+            current.confirmed,
         )
     }
 
