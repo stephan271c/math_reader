@@ -555,7 +555,7 @@ def normalize_mineru_output(
     )
     try:
         return OcrParseResult(
-            content=CanonicalOcrContent.from_owned_admitted(
+            content=CanonicalOcrContent.from_owned(
                 markdown=normalized_markdown,
                 blocks=blocks,
             ),

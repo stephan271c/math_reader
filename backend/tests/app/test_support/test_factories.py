@@ -332,7 +332,7 @@ async def test_app_factory_create_alignment_ready_document_creates_coherent_sour
     assert source is not None
     assert source.document_id == document_id
     assert source.source == AlignmentSourceSnapshot(
-        content=CanonicalOcrContent.from_external(
+        content=CanonicalOcrContent.from_persisted(
             markdown=artifact.ocr_markdown,
             blocks=artifact.ocr_blocks_json,
         ),

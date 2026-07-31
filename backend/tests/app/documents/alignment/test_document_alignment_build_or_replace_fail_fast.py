@@ -404,7 +404,7 @@ async def test_build_or_replace_all_alignment_pages_from_source_replaces_stale_p
     source_pdf = source_fixture.source_pdf
     stale_artifact_hashes = ("a" * 64, "b" * 64, "c" * 64)
     source_hashes = build_alignment_source_hashes(
-        content=CanonicalOcrContent.from_admitted(
+        content=CanonicalOcrContent(
             markdown=markdown_text,
             blocks=ocr_blocks,
         ),
@@ -452,7 +452,7 @@ async def test_build_or_replace_all_alignment_pages_from_source_replaces_stale_p
             source=AlignmentPageBuildSource(
                 document_id=document_id,
                 source=AlignmentSourceSnapshot(
-                    content=CanonicalOcrContent.from_admitted(
+                    content=CanonicalOcrContent(
                         markdown=markdown_text,
                         blocks=ocr_blocks,
                     ),
@@ -496,7 +496,7 @@ async def test_alignment_json_db_boundary_strips_nul_from_generated_line_text(
 ) -> None:
     source_fixture = alignment_source_fixture("Generated text.")
     source = AlignmentSourceSnapshot(
-        content=CanonicalOcrContent.from_admitted(
+        content=CanonicalOcrContent(
             markdown=source_fixture.markdown_text,
             blocks=source_fixture.ocr_blocks,
         ),
@@ -546,7 +546,7 @@ async def test_build_or_replace_all_alignment_pages_for_document_uses_loaded_sou
     ocr_blocks = source_fixture.ocr_blocks
     source_pdf = source_fixture.source_pdf
     source_hashes = build_alignment_source_hashes(
-        content=CanonicalOcrContent.from_admitted(
+        content=CanonicalOcrContent(
             markdown=markdown_text,
             blocks=ocr_blocks,
         ),
@@ -856,7 +856,7 @@ async def test_build_or_replace_all_alignment_pages_from_source_propagates_build
                 source=AlignmentPageBuildSource(
                     document_id=uuid4(),
                     source=AlignmentSourceSnapshot(
-                        content=CanonicalOcrContent.from_admitted(
+                        content=CanonicalOcrContent(
                             markdown=source_fixture.markdown_text,
                             blocks=source_fixture.ocr_blocks,
                         ),
@@ -897,7 +897,7 @@ async def test_build_or_replace_all_alignment_pages_from_source_propagates_inser
                 source=AlignmentPageBuildSource(
                     document_id=uuid4(),
                     source=AlignmentSourceSnapshot(
-                        content=CanonicalOcrContent.from_admitted(
+                        content=CanonicalOcrContent(
                             markdown=source_fixture.markdown_text,
                             blocks=source_fixture.ocr_blocks,
                         ),
@@ -940,7 +940,7 @@ async def test_build_or_replace_all_alignment_pages_from_source_rolls_back_owned
                 source=AlignmentPageBuildSource(
                     document_id=document_id,
                     source=AlignmentSourceSnapshot(
-                        content=CanonicalOcrContent.from_admitted(
+                        content=CanonicalOcrContent(
                             markdown=source_fixture.markdown_text,
                             blocks=source_fixture.ocr_blocks,
                         ),
@@ -973,7 +973,7 @@ async def test_build_or_replace_from_source_preserves_caller_transaction_on_fail
                 source=AlignmentPageBuildSource(
                     document_id=uuid4(),
                     source=AlignmentSourceSnapshot(
-                        content=CanonicalOcrContent.from_admitted(
+                        content=CanonicalOcrContent(
                             markdown=source_fixture.markdown_text,
                             blocks=source_fixture.ocr_blocks,
                         ),
@@ -1023,7 +1023,7 @@ async def test_build_or_replace_all_alignment_pages_stops_producer_on_cancellati
                 source=AlignmentPageBuildSource(
                     document_id=document.id,
                     source=AlignmentSourceSnapshot(
-                        content=CanonicalOcrContent.from_admitted(
+                        content=CanonicalOcrContent(
                             markdown=source_fixture.markdown_text,
                             blocks=source_fixture.ocr_blocks,
                         ),

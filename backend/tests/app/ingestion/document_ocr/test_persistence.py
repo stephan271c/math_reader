@@ -53,7 +53,7 @@ from tests.safety import TEST_SUBPROCESS_TIMEOUT_SECONDS, sanitized_subprocess_e
 
 def test_ocr_parse_result_exposes_summary_payload() -> None:
     parse_result = OcrParseResult(
-        content=CanonicalOcrContent.from_admitted(
+        content=CanonicalOcrContent(
             markdown="# Parsed OCR",
             blocks=canonical_ocr_payload("Parsed OCR", index=1),
         ),
@@ -119,7 +119,7 @@ class FakeProvider:
         assert source_pdf == b"%PDF-1.4 isolated"
         self.parse_calls += 1
         return OcrParseResult(
-            content=CanonicalOcrContent.from_admitted(
+            content=CanonicalOcrContent(
                 markdown="# Isolated OCR",
                 blocks=[
                     [
@@ -231,7 +231,7 @@ async def test_document_ocr_service_persists_results(
         assert artifact.ocr_markdown == "# Parsed OCR"
         assert artifact.ocr_blocks_json == canonical_ocr_payload("Parsed OCR", index=1)
         expected_source = AlignmentSourceSnapshot(
-            content=CanonicalOcrContent.from_admitted(
+            content=CanonicalOcrContent(
                 markdown="# Parsed OCR",
                 blocks=canonical_ocr_payload("Parsed OCR", index=1),
             ),
@@ -314,7 +314,7 @@ async def test_successful_ocr_alignment_replaces_pages_once(
         async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
             assert source_pdf == source_fixture.source_pdf
             return OcrParseResult(
-                content=CanonicalOcrContent.from_admitted(
+                content=CanonicalOcrContent(
                     markdown=source_fixture.markdown_text,
                     blocks=source_fixture.ocr_blocks,
                 )
@@ -605,7 +605,7 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
     outcome = await service.process_document(document_id)
 
     expected_source = AlignmentSourceSnapshot(
-        content=CanonicalOcrContent.from_admitted(
+        content=CanonicalOcrContent(
             markdown=expected_markdown,
             blocks=expected_blocks,
         ),
@@ -720,7 +720,7 @@ async def test_canonical_content_mutation_isolation_survives_ocr_persistence(
         canonical_ocr_payload("Stable persisted OCR", index=4)[0],
         [],
     ]
-    content = CanonicalOcrContent.from_admitted(
+    content = CanonicalOcrContent(
         markdown="Stable persisted OCR",
         blocks=original_blocks,
     )

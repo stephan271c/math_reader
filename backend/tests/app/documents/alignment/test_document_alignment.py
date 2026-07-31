@@ -128,7 +128,7 @@ def test_alignment_source_hashes_reject_invalid_ocr_markdown_digest(
 
 def test_build_alignment_source_hashes_requires_canonical_content_and_pdf() -> None:
     valid_source = alignment_source_fixture()
-    content = CanonicalOcrContent.from_admitted(
+    content = CanonicalOcrContent(
         markdown=valid_source.markdown_text,
         blocks=valid_source.ocr_blocks,
     )
@@ -589,7 +589,7 @@ async def test_repository_alignment_page_build_source_returns_loaded_dto(
     assert source == AlignmentPageBuildSource(
         document_id=document_id,
         source=AlignmentSourceSnapshot(
-            content=CanonicalOcrContent.from_admitted(
+            content=CanonicalOcrContent(
                 markdown=source_fixture.markdown_text,
                 blocks=source_fixture.ocr_blocks,
             ),

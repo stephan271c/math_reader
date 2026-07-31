@@ -1107,7 +1107,7 @@ async def test_source_replacement_rejects_stale_fence_before_rag_write(
         expected_dimensions=1024,
     )
     replacement_source = AlignmentSourceSnapshot(
-        content=CanonicalOcrContent.from_admitted(
+        content=CanonicalOcrContent(
             markdown="New OCR source.",
             blocks=canonical_ocr_payload("New OCR source."),
         ),

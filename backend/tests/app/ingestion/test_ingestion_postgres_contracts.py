@@ -79,7 +79,7 @@ class _CanonicalProvider:
 
     async def parse_pdf(self, _source_pdf: bytes) -> OcrParseResult:
         return OcrParseResult(
-            content=CanonicalOcrContent.from_admitted(
+            content=CanonicalOcrContent(
                 markdown="# Replacement OCR",
                 blocks=canonical_ocr_payload("Replacement OCR", index=2),
             )
@@ -507,7 +507,7 @@ async def test_postgres_ocr_alignment_failure_rolls_back_old_graph(
         async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
             assert source_pdf == replacement.source_pdf
             return OcrParseResult(
-                content=CanonicalOcrContent.from_admitted(
+                content=CanonicalOcrContent(
                     markdown=replacement.markdown_text,
                     blocks=replacement.ocr_blocks,
                 )

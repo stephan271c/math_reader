@@ -10,7 +10,7 @@ from types import TracebackType
 from typing import Protocol, cast
 
 from app.core.config import Settings
-from app.db.sanitization import strip_nul_chars, strip_nul_chars_from_string
+from app.db.sanitization import strip_nul_chars_from_string
 from app.ingestion.ocr_providers.contracts import (
     OcrObservabilityValue,
     OcrParseResult,
@@ -18,11 +18,13 @@ from app.ingestion.ocr_providers.contracts import (
     OcrProviderMetadata,
 )
 from app.ingestion.ocr_providers.glm_runtime import GlmOcrRuntimeManager
+from doc_processing.layout.bbox_index import parse_external_ocr_blocks_payload
 from doc_processing.layout.ocr_content import CanonicalOcrContent
 
 
 GLM_OCR_PROVIDER_NAME = "glmocr"
 GLM_OCR_MODEL = "glm-ocr"
+_GLM_PROVIDER_ONLY_BLOCK_KEYS = frozenset({"image_path"})
 
 
 class _GlmOcrResponse(Protocol):
@@ -134,11 +136,15 @@ class GlmOcrProvider:
             )
 
         markdown = strip_nul_chars_from_string(response.markdown_result or "")
-        raw_blocks = strip_nul_chars(response.json_result)
+        blocks = parse_external_ocr_blocks_payload(
+            response.json_result,
+            discard_block_keys=_GLM_PROVIDER_ONLY_BLOCK_KEYS,
+            normalize_text=strip_nul_chars_from_string,
+        )
         return OcrParseResult(
-            content=CanonicalOcrContent.from_external(
+            content=CanonicalOcrContent.from_owned(
                 markdown=markdown,
-                blocks=raw_blocks,
+                blocks=blocks,
             ),
             provider_metadata=OcrProviderMetadata(model=GLM_OCR_MODEL),
         )

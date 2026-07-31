@@ -68,7 +68,7 @@ def test_pdf_page_without_ocr_page_fails_page_count_contract() -> None:
             iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
-                    content=CanonicalOcrContent.from_admitted(
+                    content=CanonicalOcrContent(
                         markdown=md,
                         blocks=blocks,
                     ),
@@ -91,7 +91,7 @@ def test_unreadable_source_pdf_bytes_fail_fast() -> None:
             iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
-                    content=CanonicalOcrContent.from_admitted(
+                    content=CanonicalOcrContent(
                         markdown=md,
                         blocks=blocks,
                     ),
@@ -114,7 +114,7 @@ def test_zero_page_source_pdf_fails_fast() -> None:
             iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
-                    content=CanonicalOcrContent.from_admitted(
+                    content=CanonicalOcrContent(
                         markdown=md,
                         blocks=blocks,
                     ),
@@ -141,7 +141,7 @@ def test_blank_pdf_page_with_non_empty_ocr_page_fails_contract() -> None:
             iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
-                    content=CanonicalOcrContent.from_admitted(
+                    content=CanonicalOcrContent(
                         markdown=md,
                         blocks=blocks,
                     ),
@@ -188,7 +188,7 @@ def test_blank_middle_pdf_page_uses_empty_ocr_page_without_fallback_records() ->
         iter_alignment_page_shards(
             document_id="test-doc",
             source=AlignmentSourceSnapshot(
-                content=CanonicalOcrContent.from_admitted(
+                content=CanonicalOcrContent(
                     markdown=md,
                     blocks=blocks,
                 ),

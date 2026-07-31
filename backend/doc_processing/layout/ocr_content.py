@@ -10,11 +10,7 @@ from doc_processing.layout.bbox_index import (
     OcrBlocksPayload,
     OcrBlocksView,
     iter_ocr_page_blocks,
-    parse_external_ocr_blocks_payload,
 )
-
-
-_CONSTRUCTION_TOKEN = object()
 
 
 @dataclass(frozen=True, slots=True, init=False)
@@ -29,77 +25,42 @@ class CanonicalOcrContent:
     def __init__(
         self,
         *,
-        _construction_token: object,
         markdown: str,
         blocks: OcrBlocksPayload,
+        _take_ownership: bool = False,
     ) -> None:
-        """Assemble already-owned canonical blocks behind the trust factories."""
+        """Copy already-canonical blocks to isolate them from caller mutation."""
 
-        if _construction_token is not _CONSTRUCTION_TOKEN:
-            raise TypeError(
-                "CanonicalOcrContent must be built through from_admitted(), "
-                "from_owned_admitted(), or from_external()."
-            )
+        owned_blocks = blocks if _take_ownership else deepcopy(blocks)
 
         if not isinstance(markdown, str) or not markdown.strip():
             raise ValueError("OCR markdown output was empty.")
-        if not blocks:
+        if not owned_blocks:
             raise ValueError("OCR blocks output must contain at least one page.")
-        if not any(iter_ocr_page_blocks(blocks)):
+        if not any(iter_ocr_page_blocks(owned_blocks)):
             raise ValueError(
                 "OCR blocks output must contain at least one retained text block."
             )
 
         object.__setattr__(self, "markdown", markdown)
-        object.__setattr__(self, "_blocks", blocks)
-        object.__setattr__(self, "page_count", len(blocks))
+        object.__setattr__(self, "_blocks", owned_blocks)
+        object.__setattr__(self, "page_count", len(owned_blocks))
         object.__setattr__(
             self,
             "block_count",
-            sum(len(page) for page in blocks),
+            sum(len(page) for page in owned_blocks),
         )
 
     @classmethod
-    def from_owned_admitted(
+    def from_owned(
         cls,
         *,
         markdown: str,
         blocks: OcrBlocksPayload,
     ) -> CanonicalOcrContent:
-        """Take sole ownership of a freshly admitted canonical block graph."""
+        """Take ownership of a freshly built canonical block graph without copying."""
 
-        return cls(
-            _construction_token=_CONSTRUCTION_TOKEN,
-            markdown=markdown,
-            blocks=blocks,
-        )
-
-    @classmethod
-    def from_admitted(
-        cls,
-        *,
-        markdown: str,
-        blocks: OcrBlocksPayload,
-    ) -> CanonicalOcrContent:
-        """Own canonical blocks already admitted by a typed provider adapter."""
-
-        return cls.from_owned_admitted(markdown=markdown, blocks=deepcopy(blocks))
-
-    @classmethod
-    def from_external(
-        cls,
-        *,
-        markdown: object,
-        blocks: object,
-    ) -> CanonicalOcrContent:
-        """Validate external/file-erased values into owned canonical content."""
-
-        if not isinstance(markdown, str):
-            raise ValueError("OCR markdown output was empty.")
-        return cls.from_owned_admitted(
-            markdown=markdown,
-            blocks=parse_external_ocr_blocks_payload(blocks),
-        )
+        return cls(markdown=markdown, blocks=blocks, _take_ownership=True)
 
     @classmethod
     def from_persisted(
@@ -114,9 +75,10 @@ class CanonicalOcrContent:
             raise ValueError("Stored OCR markdown has an invalid canonical shape.")
         if not isinstance(blocks, list):
             raise ValueError("Stored OCR blocks have an invalid canonical shape.")
-        return cls.from_owned_admitted(
+        return cls(
             markdown=markdown,
             blocks=cast(OcrBlocksPayload, blocks),
+            _take_ownership=True,
         )
 
     def copy_blocks(self) -> OcrBlocksPayload:

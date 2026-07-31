@@ -258,6 +258,55 @@ def test_parse_external_ocr_blocks_payload_accepts_text_and_image_blocks() -> No
     assert parsed[0][0] is not payload[0][0]
 
 
+def test_parse_external_ocr_blocks_payload_normalizes_admitted_text_once() -> None:
+    payload = [
+        [
+            _block(
+                native_label="para\x00graph",
+                content="Text\x00 content.",
+            )
+        ]
+    ]
+    normalized: list[str] = []
+
+    def strip_nuls(value: str) -> str:
+        normalized.append(value)
+        return value.replace("\x00", "")
+
+    parsed = parse_external_ocr_blocks_payload(
+        payload,
+        normalize_text=strip_nuls,
+    )
+
+    assert normalized == ["para\x00graph", "Text\x00 content."]
+    assert parsed == [[_block(native_label="paragraph", content="Text content.")]]
+    assert payload == [
+        [_block(native_label="para\x00graph", content="Text\x00 content.")]
+    ]
+
+
+def test_parse_external_ocr_blocks_payload_does_not_normalize_schema() -> None:
+    block = _block(label="te\x00xt")
+
+    with pytest.raises(ValueError, match="label has unsupported value"):
+        parse_external_ocr_blocks_payload(
+            [[block]],
+            normalize_text=lambda value: value.replace("\x00", ""),
+        )
+
+
+def test_parse_external_ocr_blocks_payload_discards_known_provider_keys() -> None:
+    block = _block(label="image", native_label="figure", content=None)
+    block["image_path"] = "imgs/crop.jpg"
+
+    parsed = parse_external_ocr_blocks_payload(
+        [[block]],
+        discard_block_keys={"image_path"},
+    )
+
+    assert parsed == [[_block(label="image", native_label="figure", content=None)]]
+
+
 @pytest.mark.parametrize(
     ("payload", "message"),
     [

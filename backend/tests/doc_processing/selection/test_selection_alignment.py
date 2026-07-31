@@ -155,14 +155,14 @@ def test_alignment_source_hashes_allow_blank_page_with_retained_ocr_elsewhere() 
     ocr_blocks: OcrBlocksPayload = [[], [_ocr_block(index=0, content=markdown_text)]]
 
     source_hashes = build_alignment_source_hashes(
-        content=CanonicalOcrContent.from_admitted(
+        content=CanonicalOcrContent(
             markdown=markdown_text,
             blocks=ocr_blocks,
         ),
         source_pdf=source_pdf,
     )
     snapshot = AlignmentSourceSnapshot(
-        content=CanonicalOcrContent.from_admitted(
+        content=CanonicalOcrContent(
             markdown=markdown_text,
             blocks=ocr_blocks,
         ),
@@ -175,7 +175,7 @@ def test_alignment_source_hashes_allow_blank_page_with_retained_ocr_elsewhere() 
 def test_alignment_snapshot_reuses_canonical_source_pdf_digest(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    content = CanonicalOcrContent.from_admitted(
+    content = CanonicalOcrContent(
         markdown="Canonical OCR",
         blocks=[[_ocr_block(index=0, content="Canonical OCR")]],
     )
@@ -239,7 +239,7 @@ def test_hashing_and_alignment_borrow_canonical_blocks_without_copying(
 ) -> None:
     markdown_text = "Borrowed canonical OCR."
     source_pdf = _build_pdf_bytes([markdown_text])
-    content = CanonicalOcrContent.from_admitted(
+    content = CanonicalOcrContent(
         markdown=markdown_text,
         blocks=_ocr_blocks_for_pdf_text(source_pdf, markdown_text),
     )
@@ -419,7 +419,7 @@ def _page_alignment_json(
         iter_alignment_page_shards(
             document_id=document_id,
             source=AlignmentSourceSnapshot(
-                content=CanonicalOcrContent.from_admitted(
+                content=CanonicalOcrContent(
                     markdown=markdown_text,
                     blocks=ocr_blocks,
                 ),
@@ -516,7 +516,7 @@ class TestIterAlignmentPageShards:
             iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
-                    content=CanonicalOcrContent.from_admitted(
+                    content=CanonicalOcrContent(
                         markdown=source_fixture.markdown_text,
                         blocks=source_fixture.ocr_blocks,
                     ),
@@ -562,7 +562,7 @@ class TestIterAlignmentPageShards:
             iter_alignment_page_shards(
                 document_id="doc1",
                 source=AlignmentSourceSnapshot(
-                    content=CanonicalOcrContent.from_admitted(
+                    content=CanonicalOcrContent(
                         markdown=source_fixture.markdown_text,
                         blocks=source_fixture.ocr_blocks,
                     ),
@@ -575,7 +575,7 @@ class TestIterAlignmentPageShards:
             iter_alignment_page_shards(
                 document_id="doc2",
                 source=AlignmentSourceSnapshot(
-                    content=CanonicalOcrContent.from_admitted(
+                    content=CanonicalOcrContent(
                         markdown=source_fixture.markdown_text,
                         blocks=source_fixture.ocr_blocks,
                     ),
@@ -592,7 +592,7 @@ class TestIterAlignmentPageShards:
         pdf_bytes = _build_pdf_bytes([md])
         blocks = _ocr_blocks_for_pdf_text(pdf_bytes, md)
         source = AlignmentSourceSnapshot(
-            content=CanonicalOcrContent.from_admitted(
+            content=CanonicalOcrContent(
                 markdown=md,
                 blocks=blocks,
             ),
@@ -664,7 +664,7 @@ class TestIterAlignmentPageShards:
             iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
-                    content=CanonicalOcrContent.from_admitted(
+                    content=CanonicalOcrContent(
                         markdown=md,
                         blocks=blocks,
                     ),
@@ -741,7 +741,7 @@ class TestIterAlignmentPageShards:
             iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
-                    content=CanonicalOcrContent.from_admitted(
+                    content=CanonicalOcrContent(
                         markdown=md,
                         blocks=ocr_blocks,
                     ),
@@ -790,7 +790,7 @@ class TestIterAlignmentPageShards:
             iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
-                    content=CanonicalOcrContent.from_admitted(
+                    content=CanonicalOcrContent(
                         markdown=md,
                         blocks=blocks,
                     ),
@@ -847,7 +847,7 @@ class TestIterAlignmentPageShards:
             iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
-                    content=CanonicalOcrContent.from_admitted(
+                    content=CanonicalOcrContent(
                         markdown=source_fixture.markdown_text,
                         blocks=source_fixture.ocr_blocks,
                     ),

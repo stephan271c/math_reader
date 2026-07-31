@@ -711,7 +711,7 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
 
     async with session_factory() as session:
         source = AlignmentSourceSnapshot(
-            content=CanonicalOcrContent.from_admitted(
+            content=CanonicalOcrContent(
                 markdown="new markdown",
                 blocks=canonical_ocr_payload("new", index=1),
             ),
@@ -777,7 +777,7 @@ async def test_pipeline_state_store_ocr_success_inserts_missing_artifact_with_pd
     document_id = uuid4()
     source_pdf = default_ocr_source_pdf()
     source = AlignmentSourceSnapshot(
-        content=CanonicalOcrContent.from_admitted(
+        content=CanonicalOcrContent(
             markdown="inserted markdown",
             blocks=canonical_ocr_payload("inserted", index=1),
         ),

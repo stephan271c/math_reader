@@ -417,7 +417,7 @@ def test_ready_mineru_task_reaches_provider_boundary_and_continues(
     async def parse(self, source_pdf: bytes) -> OcrParseResult:
         parse_calls.append(source_pdf)
         return OcrParseResult(
-            content=CanonicalOcrContent.from_admitted(
+            content=CanonicalOcrContent(
                 markdown="# Parsed MinerU OCR",
                 blocks=canonical_ocr_payload("Parsed MinerU OCR", index=1),
             ),

@@ -7,7 +7,6 @@ import pytest
 from sqlalchemy import null, update
 from sqlalchemy.exc import InvalidRequestError
 
-import doc_processing.layout.ocr_content as ocr_content_module
 import doc_processing.layout.layout_regions as layout_regions_module
 import app.documents.ocr_source as ocr_source_module
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
@@ -106,7 +105,6 @@ async def test_downstream_ocr_source_projection_raises_on_source_pdf_load(
 
 async def test_pdf_backed_layout_source_uses_hydrated_canonical_content(
     session_factory,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     document_id = uuid4()
     blocks: OcrBlocksPayload = [[canonical_ocr_block("Document text.")]]
@@ -115,20 +113,6 @@ async def test_pdf_backed_layout_source_uses_hydrated_canonical_content(
         document_id=document_id,
         blocks=blocks,
     )
-    external_parse_calls = 0
-    real_external_parse = ocr_content_module.parse_external_ocr_blocks_payload
-
-    def counting_external_parse(payload: object) -> OcrBlocksPayload:
-        nonlocal external_parse_calls
-        external_parse_calls += 1
-        return real_external_parse(payload)
-
-    monkeypatch.setattr(
-        ocr_content_module,
-        "parse_external_ocr_blocks_payload",
-        counting_external_parse,
-    )
-
     async with session_factory() as session:
         source = await load_document_ocr_source(session, document_id=document_id)
 
@@ -141,7 +125,6 @@ async def test_pdf_backed_layout_source_uses_hydrated_canonical_content(
     assert [
         block["content"] for block in layout_source.layout_context.bbox_index["blocks"]
     ] == ["Document text."]
-    assert external_parse_calls == 0
     assert layout_source.alignment_mode == "dynamic"
     assert layout_source.alignment_fallback_reason is None
 

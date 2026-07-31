@@ -115,7 +115,7 @@ class _FakeProvider:
         assert source_pdf == b"%PDF-1.4 fake"
         self.parse_calls += 1
         return OcrParseResult(
-            content=CanonicalOcrContent.from_admitted(
+            content=CanonicalOcrContent(
                 markdown="# Parsed OCR",
                 blocks=canonical_ocr_payload("Parsed OCR", index=1),
             ),
@@ -164,7 +164,7 @@ class _BlocklessProvider(_FakeProvider):
         assert source_pdf == b"%PDF-1.4 fake"
         self.parse_calls += 1
         return OcrParseResult(
-            content=CanonicalOcrContent.from_admitted(
+            content=CanonicalOcrContent(
                 markdown="Caption remains in Markdown",
                 blocks=[[]],
             ),

@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence, Set
 from dataclasses import dataclass
 from typing import Literal, TypeAlias, TypeGuard, TypedDict
 
@@ -159,13 +159,19 @@ def _parse_polygon(value: object, path: str) -> OcrPolygon:
     return polygon
 
 
-def _parse_external_ocr_block(block: object, path: str) -> OcrBlock:
+def _parse_external_ocr_block(
+    block: object,
+    path: str,
+    *,
+    discard_block_keys: Set[str],
+    normalize_text: Callable[[str], str] | None,
+) -> OcrBlock:
     if not isinstance(block, dict):
         raise ValueError(f"OCR block {path} must be a dict; got {_type_name(block)}")
 
     keys = set(block)
     missing_keys = _OCR_BLOCK_KEYS - keys
-    extra_keys = keys - _OCR_BLOCK_KEYS
+    extra_keys = keys - _OCR_BLOCK_KEYS - discard_block_keys
     if missing_keys:
         raise ValueError(f"OCR block {path} missing keys: {_sorted_keys(missing_keys)}")
     if extra_keys:
@@ -180,6 +186,8 @@ def _parse_external_ocr_block(block: object, path: str) -> OcrBlock:
     native_label = block["native_label"]
     if not isinstance(native_label, str):
         raise ValueError(f"OCR block {path}.native_label must be a string")
+    if normalize_text is not None:
+        native_label = normalize_text(native_label)
 
     bbox_2d = _parse_bbox_2d(block["bbox_2d"], f"{path}.bbox_2d")
     polygon = _parse_polygon(block["polygon"], f"{path}.polygon")
@@ -201,6 +209,8 @@ def _parse_external_ocr_block(block: object, path: str) -> OcrBlock:
         raise ValueError(
             f"OCR block {path}.content must be a string for {label!r} blocks"
         )
+    if normalize_text is not None:
+        content = normalize_text(content)
 
     return {
         "index": index,
@@ -212,14 +222,25 @@ def _parse_external_ocr_block(block: object, path: str) -> OcrBlock:
     }
 
 
-def parse_external_ocr_blocks_payload(payload: object) -> OcrBlocksPayload:
-    """Validate raw external OCR blocks into the canonical stored shape."""
+def parse_external_ocr_blocks_payload(
+    payload: object,
+    *,
+    discard_block_keys: Collection[str] = (),
+    normalize_text: Callable[[str], str] | None = None,
+) -> OcrBlocksPayload:
+    """Convert raw OCR blocks into a fresh canonical graph.
+
+    Known provider-only ``discard_block_keys`` are ignored. ``normalize_text``
+    is applied only to admitted textual values. All other schema keys and
+    canonical labels remain strict so malformed provider output still fails.
+    """
 
     if not isinstance(payload, list):
         raise ValueError(
             f"OCR payload must be a list of pages; got {_type_name(payload)}"
         )
 
+    discarded_keys = frozenset(discard_block_keys)
     pages: OcrBlocksPayload = []
     for page_index, page in enumerate(payload):
         if not isinstance(page, list):
@@ -229,7 +250,12 @@ def parse_external_ocr_blocks_payload(payload: object) -> OcrBlocksPayload:
             )
         pages.append(
             [
-                _parse_external_ocr_block(block, f"[{page_index}][{block_index}]")
+                _parse_external_ocr_block(
+                    block,
+                    f"[{page_index}][{block_index}]",
+                    discard_block_keys=discarded_keys,
+                    normalize_text=normalize_text,
+                )
                 for block_index, block in enumerate(page)
             ]
         )

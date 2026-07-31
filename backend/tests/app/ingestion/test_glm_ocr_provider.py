@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-import doc_processing.layout.ocr_content as ocr_content_module
+import app.ingestion.ocr_providers.glm as glm_module
 from app.core.config import Settings
 from app.ingestion.ocr_providers.composition import build_boot_ocr_provider
 from app.ingestion.ocr_providers.contracts import OcrProviderUnavailableError
@@ -47,14 +47,14 @@ async def test_glm_provider_preserves_invocation_and_canonical_output(
     constructor_kwargs: dict[str, object] = {}
     parsed_path: Path | None = None
     external_parse_calls: list[object] = []
-    real_external_parse = ocr_content_module.parse_external_ocr_blocks_payload
+    real_external_parse = glm_module.parse_external_ocr_blocks_payload
 
-    def counting_external_parse(payload: object):
+    def counting_external_parse(payload: object, **kwargs: object):
         external_parse_calls.append(payload)
-        return real_external_parse(payload)
+        return real_external_parse(payload, **kwargs)
 
     monkeypatch.setattr(
-        ocr_content_module,
+        glm_module,
         "parse_external_ocr_blocks_payload",
         counting_external_parse,
     )
