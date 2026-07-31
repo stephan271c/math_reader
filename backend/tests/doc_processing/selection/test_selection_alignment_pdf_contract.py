@@ -5,9 +5,9 @@ from __future__ import annotations
 import pymupdf
 import pytest
 
-from doc_processing.layout.bbox_index import OcrBlocksPayload
-from doc_processing.layout.ocr_content import CanonicalOcrContent
-from doc_processing.layout.pdf_line_index import (
+from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.pdf_line_index import (
     PdfLineIndex,
     PdfLineIndexBuildError,
     build_pdf_line_index,

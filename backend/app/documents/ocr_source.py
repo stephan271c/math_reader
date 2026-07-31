@@ -23,8 +23,8 @@ from doc_processing.layout.document_layout import (
     PdfBackedDocumentLayoutContext,
     build_document_layout_context,
 )
-from doc_processing.layout.ocr_content import CanonicalOcrContent
-from doc_processing.layout.pdf_line_index import PdfLineIndex
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.pdf_line_index import PdfLineIndex
 from doc_processing.selection.shards import SelectionAlignmentIndex
 from doc_processing.selection.source_hashes import AlignmentSourceHashes
 

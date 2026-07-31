@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, cast
 
-from .layout_region_types import LineRegion, PdfRegion
+from ..layout_region_types import LineRegion, PdfRegion
 
 
 def _region_payload_list(

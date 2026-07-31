@@ -8,7 +8,7 @@ from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from tests.app.factories import default_ocr_source_pdf
-from doc_processing.layout.pdf_line_index import (
+from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
     build_pdf_line_index,
 )

@@ -5,13 +5,13 @@ from __future__ import annotations
 from typing import Any, Final
 
 from app.documents.models import DocumentAlignmentPage
-from doc_processing.layout.alignment_policy import (
+from doc_processing.layout.alignment.alignment_policy import (
     ALIGNMENT_POLICY_PROVENANCE_VERSION,
     ALIGNMENT_POLICY_ID,
     ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
     ALIGNMENT_NORMALIZATION_PROFILE_ID,
 )
-from doc_processing.layout.pdf_line_index import PDF_LINE_INDEX_VERSION
+from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
 from doc_processing.selection.alignment import (
     ALIGNMENT_SHARD_VERSION,
     ALIGNMENT_VERSION,

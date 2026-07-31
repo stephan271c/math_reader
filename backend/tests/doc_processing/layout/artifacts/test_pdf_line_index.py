@@ -6,7 +6,7 @@ import pymupdf
 import pytest
 
 from doc_processing.layout.geometry_types import PdfRect
-from doc_processing.layout.pdf_line_index import (
+from doc_processing.layout.artifacts.pdf_line_index import (
     PdfLine,
     PdfLineIndex,
     PdfLineIndexBuildError,

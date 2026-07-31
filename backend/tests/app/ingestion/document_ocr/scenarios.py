@@ -27,7 +27,7 @@ from app.ingestion.ocr_providers.contracts import (
     OcrProviderMetadata,
 )
 from app.observability.models import ObservabilityEvent
-from doc_processing.layout.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from tests.ocr_fixtures import canonical_ocr_payload
 
 _SOURCE_PDF_SELECT_RE = re.compile(r"\bdocument_artifacts(?:_\d+)?\.source_pdf\b")

@@ -6,13 +6,13 @@ from uuid import UUID, uuid4
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.models import ChatMessage
-from doc_processing.layout.alignment_policy import (
+from doc_processing.layout.alignment.alignment_policy import (
     ALIGNMENT_POLICY_PROVENANCE_VERSION,
     ALIGNMENT_POLICY_ID,
     ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
     ALIGNMENT_NORMALIZATION_PROFILE_ID,
 )
-from doc_processing.layout.pdf_line_index import PDF_LINE_INDEX_VERSION
+from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
 from doc_processing.selection.alignment import (
     ALIGNMENT_SHARD_VERSION,
     ALIGNMENT_VERSION,

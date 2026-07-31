@@ -18,7 +18,7 @@ from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document, DocumentArtifact
 from app.rag.drafts import RagIndexingResult
 from app.rag.models import DocumentChunk
-from doc_processing.layout.pdf_line_index import PDF_LINE_INDEX_VERSION
+from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
 
 
 class RAGAdmissionOutcome(StrEnum):

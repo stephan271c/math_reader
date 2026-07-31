@@ -17,8 +17,8 @@ from app.documents.repositories.artifacts import (
     require_ocr_markdown_artifact,
 )
 from app.documents.models import Document, DocumentArtifact
-from doc_processing.layout.ocr_content import CanonicalOcrContent
-from doc_processing.layout.pdf_line_index import PdfLineIndex
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.pdf_line_index import PdfLineIndex
 from doc_processing.selection.source_hashes import (
     AlignmentSourceHashes,
     AlignmentSourceSnapshot,

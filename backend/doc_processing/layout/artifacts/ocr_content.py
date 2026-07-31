@@ -6,7 +6,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import cast
 
-from doc_processing.layout.bbox_index import (
+from .ocr_blocks import (
     OcrBlocksPayload,
     OcrBlocksView,
     iter_ocr_page_blocks,

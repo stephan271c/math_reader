@@ -26,8 +26,8 @@ from app.rag.ownership import (
 from app.rag.repository import RAGIndexingSourceStaleError
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
-from doc_processing.layout.bbox_index import OcrBlocksPayload
-from doc_processing.layout.pdf_line_index import (
+from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
+from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
     build_pdf_line_index,
 )
@@ -310,7 +310,7 @@ async def test_rag_input_load_trusts_persisted_ocr_blocks_without_provider_repar
         raise AssertionError("persisted OCR blocks should not be provider-parsed")
 
     monkeypatch.setattr(
-        "doc_processing.layout.bbox_index.parse_external_ocr_blocks_payload",
+        "doc_processing.layout.artifacts.ocr_blocks.parse_external_ocr_blocks_payload",
         fail_provider_parse,
     )
     monkeypatch.setattr(

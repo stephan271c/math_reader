@@ -16,13 +16,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
-from doc_processing.layout.bbox_index import (
+from doc_processing.layout.artifacts.bbox_index import (
     DocumentBboxIndex,
     IndexedOcrBlock,
     build_document_statement_bbox_index,
     is_formula_classified_bbox_block,
-    parse_external_ocr_blocks_payload,
 )
+from doc_processing.layout.artifacts.ocr_blocks import parse_external_ocr_blocks_payload
 from doc_processing.layout.geometry import bbox_to_rect, scale_ocr_1000_bbox_to_page
 from doc_processing.matching.scoring import score_statements
 from doc_processing.references.equation_link import (

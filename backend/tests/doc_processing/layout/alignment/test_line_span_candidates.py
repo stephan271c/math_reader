@@ -2,8 +2,13 @@ from __future__ import annotations
 
 from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.layout.layout_region_types import CandidateLine
-from doc_processing.layout.line_span_candidates import line_span_candidates_for_window
-from doc_processing.layout.pdf_line_index import PdfLine, normalize_geometry_match_text
+from doc_processing.layout.alignment.line_span_candidates import (
+    line_span_candidates_for_window,
+)
+from doc_processing.layout.artifacts.pdf_line_index import (
+    PdfLine,
+    normalize_geometry_match_text,
+)
 from doc_processing.matching.tokens import TokenizedText
 
 

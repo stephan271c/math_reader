@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-import doc_processing.layout.layout_regions as layout_regions_module
+import doc_processing.layout.resolution.resolver as layout_regions_module
 from app.core.config import get_settings
 from app.documents.alignment.service import AlignmentIndexService
 from app.documents.models import DocumentAlignmentPage
@@ -20,7 +20,7 @@ from app.rag.ownership import (
 )
 from app.statement_index.models import DocumentStatement
 from doc_processing.extraction.contracts import StatementPipelineConfig
-from doc_processing.layout.pdf_line_index import build_pdf_line_index
+from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from doc_processing.retrieval.contracts import RAGChunkingConfig
 from tests.alignment_fixtures import alignment_source_fixture
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document

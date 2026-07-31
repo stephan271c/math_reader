@@ -6,7 +6,7 @@ from app.core.request_id import REQUEST_ID_HEADER
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
-from doc_processing.layout.pdf_line_index import PDF_LINE_INDEX_VERSION
+from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
 from tests.app.documents.routes.document_enqueue_scenarios import (
     _document_status,
     _request_extraction_config,

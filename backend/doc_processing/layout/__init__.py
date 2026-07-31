@@ -1,1 +1,1 @@
-"""Layout, geometry, and PDF line-index utilities."""
+"""Canonical layout artifacts, alignment, geometry, and region resolution."""

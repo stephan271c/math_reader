@@ -1,0 +1,255 @@
+"""Document-wide and page-local indexes over canonical OCR blocks."""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from typing import Literal, TypedDict
+
+from doc_processing.latex_utils.references.parsing import TAG_RE
+from doc_processing.latex_utils.statements.normalization import normalize_statement_text
+from doc_processing.references.equation_locator import canonical_equation_label
+
+from .ocr_blocks import (
+    OcrBBox2D,
+    OcrBlocksView,
+    OcrPageBlock,
+    OcrPolygon,
+    OcrTextBlock,
+    OcrTextBlockLabel,
+    iter_ocr_page_blocks,
+    iter_ocr_page_blocks_for_page,
+)
+from .pdf_line_index import normalize_geometry_match_text
+
+PAREN_BBOX_EQ_RE = re.compile(r"\(\s*([A-Za-z]?\d+(?:\.\d+)*)\s*\)")
+MATHY_CONTENT_RE = re.compile(
+    r"(?:\\tag\*?\s*\{|\\begin\{|\\frac|\\sum|\\int|\\left|\\right|\$\$|[=+*/^_])",
+    re.IGNORECASE,
+)
+
+
+class IndexedOcrBlock(TypedDict):
+    paper_id: str
+    page_index: int
+    page_block_seq: int
+    block_index: int
+    global_block_index: int
+    label: OcrTextBlockLabel
+    native_label: str
+    bbox_2d: OcrBBox2D
+    polygon: OcrPolygon
+    content: str
+    norm: str
+
+
+class _BboxIndexBase(TypedDict):
+    """OCR block lookup with mode-specific page position domains.
+
+    In document mode, ``page_to_blocks`` positions index the document-level
+    ``blocks`` list. In page-local mode, they index that page-local ``blocks``
+    list, while each block's ``global_block_index`` still identifies its
+    document-level retained OCR block position.
+    """
+
+    paper_id: str
+    bbox_file: str | None
+    blocks: list[IndexedOcrBlock]
+    page_to_blocks: dict[int, list[int]]
+    block_position_in_page: dict[int, int]
+    tag_to_blocks: dict[str, list[int]]
+    paren_eq_to_blocks: dict[str, list[int]]
+
+
+class DocumentBboxIndex(_BboxIndexBase):
+    mode: Literal["document"]
+
+
+class PageLocalBboxIndex(_BboxIndexBase):
+    mode: Literal["page_local"]
+
+
+def _retained_ocr_block_start_for_page(
+    payload: OcrBlocksView,
+    *,
+    page_index: int,
+) -> int:
+    retained_start = 0
+    for previous_page_index, previous_page in enumerate(payload[:page_index]):
+        retained_start += sum(
+            1
+            for _page_block in iter_ocr_page_blocks_for_page(
+                previous_page,
+                page_index=previous_page_index,
+            )
+        )
+    return retained_start
+
+
+def is_equation_like_bbox_block(block: OcrTextBlock | IndexedOcrBlock) -> bool:
+    label = block["label"].lower()
+    native_label = block["native_label"].lower()
+    if any(token in label for token in ("formula", "equation", "math")):
+        return True
+    if any(token in native_label for token in ("formula", "equation", "math")):
+        return True
+    return bool(MATHY_CONTENT_RE.search(block["content"]))
+
+
+def is_formula_classified_bbox_block(
+    block: OcrTextBlock | IndexedOcrBlock,
+) -> bool:
+    """Return categorical formula/equation classification, never content guesses."""
+
+    return any(
+        token in value
+        for value in (block["label"].lower(), block["native_label"].lower())
+        for token in ("formula", "equation", "math")
+    )
+
+
+def _indexed_block(
+    *,
+    document_id: str,
+    page_block: OcrPageBlock,
+    global_block_index: int,
+    norm: str,
+) -> IndexedOcrBlock:
+    raw_block = page_block.raw_block
+    return {
+        "paper_id": document_id,
+        "page_index": page_block.page_index,
+        "page_block_seq": page_block.page_block_seq,
+        "block_index": page_block.block_index,
+        "global_block_index": global_block_index,
+        "label": raw_block["label"],
+        "native_label": raw_block["native_label"],
+        "bbox_2d": raw_block["bbox_2d"],
+        "polygon": raw_block["polygon"],
+        "content": page_block.content,
+        "norm": norm,
+    }
+
+
+def _empty_document_index(document_id: str) -> DocumentBboxIndex:
+    return {
+        "paper_id": document_id,
+        "bbox_file": None,
+        "blocks": [],
+        "tag_to_blocks": {},
+        "paren_eq_to_blocks": {},
+        "page_to_blocks": {},
+        "block_position_in_page": {},
+        "mode": "document",
+    }
+
+
+def _empty_page_local_index(document_id: str) -> PageLocalBboxIndex:
+    return {
+        "paper_id": document_id,
+        "bbox_file": None,
+        "blocks": [],
+        "tag_to_blocks": {},
+        "paren_eq_to_blocks": {},
+        "page_to_blocks": {},
+        "block_position_in_page": {},
+        "mode": "page_local",
+    }
+
+
+def build_document_statement_bbox_index(
+    document_id: str,
+    payload: OcrBlocksView,
+) -> DocumentBboxIndex:
+    index = _empty_document_index(document_id)
+    tag_to_blocks: dict[str, list[int]] = defaultdict(list)
+    paren_eq_to_blocks: dict[str, list[int]] = defaultdict(list)
+    page_to_blocks: dict[int, list[int]] = defaultdict(list)
+    block_position_in_page: dict[int, int] = {}
+    blocks: list[IndexedOcrBlock] = []
+
+    for page_block in iter_ocr_page_blocks(payload):
+        global_block_index = len(blocks)
+        block = _indexed_block(
+            document_id=document_id,
+            page_block=page_block,
+            global_block_index=global_block_index,
+            norm=normalize_statement_text(page_block.content),
+        )
+        blocks.append(block)
+        page_to_blocks[page_block.page_index].append(global_block_index)
+        block_position_in_page[global_block_index] = (
+            len(page_to_blocks[page_block.page_index]) - 1
+        )
+
+        for match in TAG_RE.finditer(page_block.content):
+            tag_label = canonical_equation_label(f"\\tag{{{match.group(1)}}}")
+            if tag_label:
+                tag_to_blocks[tag_label].append(global_block_index)
+
+        if is_equation_like_bbox_block(page_block.raw_block):
+            for match in PAREN_BBOX_EQ_RE.finditer(page_block.content):
+                paren_label = canonical_equation_label(match.group(1))
+                if paren_label:
+                    paren_eq_to_blocks[paren_label].append(global_block_index)
+
+    index["blocks"] = blocks
+    index["page_to_blocks"] = dict(page_to_blocks)
+    index["block_position_in_page"] = block_position_in_page
+    index["tag_to_blocks"] = dict(tag_to_blocks)
+    index["paren_eq_to_blocks"] = dict(paren_eq_to_blocks)
+    return index
+
+
+def build_selection_page_geometry_bbox_index(
+    document_id: str,
+    payload: OcrBlocksView,
+    *,
+    page_index: int,
+    global_block_start: int | None = None,
+) -> PageLocalBboxIndex:
+    index = _empty_page_local_index(document_id)
+    page_to_blocks: dict[int, list[int]] = {page_index: []}
+    index["page_to_blocks"] = page_to_blocks
+
+    if page_index < 0 or page_index >= len(payload):
+        return index
+
+    if global_block_start is None:
+        global_block_start = _retained_ocr_block_start_for_page(
+            payload,
+            page_index=page_index,
+        )
+
+    local_position = 0
+    blocks: list[IndexedOcrBlock] = []
+    block_position_in_page: dict[int, int] = {}
+
+    for page_block in iter_ocr_page_blocks_for_page(
+        payload[page_index],
+        page_index=page_index,
+    ):
+        global_block_index = global_block_start + local_position
+        block = _indexed_block(
+            document_id=document_id,
+            page_block=page_block,
+            global_block_index=global_block_index,
+            norm=normalize_geometry_match_text(page_block.content),
+        )
+        page_to_blocks[page_index].append(local_position)
+        block_position_in_page[global_block_index] = local_position
+        blocks.append(block)
+        local_position += 1
+
+    index["blocks"] = blocks
+    index["page_to_blocks"] = page_to_blocks
+    index["block_position_in_page"] = block_position_in_page
+    return index
+
+
+def block_positions_for_page(
+    index: DocumentBboxIndex | PageLocalBboxIndex,
+    page_index: int,
+) -> list[int]:
+    """Return page positions valid for this index's current ``blocks`` domain."""
+    return list(index["page_to_blocks"].get(page_index, []))

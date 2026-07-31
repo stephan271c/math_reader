@@ -6,17 +6,19 @@ from typing import Any
 
 import pytest
 
-from doc_processing.layout.bbox_index import (
+from doc_processing.layout.artifacts.bbox_index import (
     build_document_statement_bbox_index,
     build_selection_page_geometry_bbox_index,
     is_equation_like_bbox_block,
     is_formula_classified_bbox_block,
+)
+from doc_processing.layout.artifacts.ocr_blocks import (
     iter_ocr_page_blocks,
     iter_ocr_page_blocks_for_page,
     parse_external_ocr_blocks_payload,
     retained_ocr_block_starts_by_page,
 )
-from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
+from doc_processing.layout.artifacts.pdf_line_index import normalize_geometry_match_text
 
 
 def _block(

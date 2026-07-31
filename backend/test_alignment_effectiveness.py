@@ -7,7 +7,7 @@ from app.db.session import get_session_factory
 from app.documents.models import Document
 from app.documents.repositories.artifacts import require_pdf_line_index_artifact
 
-from doc_processing.layout.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.selection.alignment import iter_alignment_page_shards
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 

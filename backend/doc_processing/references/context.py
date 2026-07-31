@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from doc_processing.layout.bbox_index import DocumentBboxIndex
+from doc_processing.layout.artifacts.bbox_index import DocumentBboxIndex
 
 from .contracts import InternalReferenceResolverStatementPayload
 

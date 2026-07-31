@@ -33,9 +33,12 @@ from app.ingestion.ocr_providers.glm import GlmOcrProvider
 from app.ingestion.ocr_providers.mineru import normalize_mineru_output
 from app.ingestion.ocr_providers.mineru_runtime import MineruInvocationSettings
 from app.observability.pipeline import PipelineTaskOutcome
-from doc_processing.layout.bbox_index import OcrBlocksPayload
-from doc_processing.layout.ocr_content import CanonicalOcrContent
-from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_index
+from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.pdf_line_index import (
+    PdfLineIndex,
+    build_pdf_line_index,
+)
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 from tests.alignment_fixtures import alignment_source_fixture
 from tests.app.ingestion.document_ocr.scenarios import (
@@ -100,7 +103,7 @@ from app.ingestion.ocr_providers.contracts import (
     OcrProviderIdentity,
     OcrProviderMetadata,
 )
-from doc_processing.layout.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 
 assert BLOCKED_IMPORTS.isdisjoint(sys.modules)
 

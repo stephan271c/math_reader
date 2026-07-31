@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from doc_processing.layout.layout_region_types import MarkdownBlockSpan, TextSpanBounds
-from doc_processing.layout.ordered_context import project_candidate_context
-from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
+from doc_processing.layout.alignment.ordered_context import project_candidate_context
+from doc_processing.layout.artifacts.pdf_line_index import normalize_geometry_match_text
 
 
 def _block(text: str, *, start: int = 0) -> MarkdownBlockSpan:

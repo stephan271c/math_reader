@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from .geometry import (
+from ..geometry import (
     bbox_to_rect,
     containment_tolerance,
     expand_rect,
@@ -10,10 +10,10 @@ from .geometry import (
     required_page_meta_by_index,
     rect_contains,
 )
-from .geometry_types import PdfRect
-from .layout_region_config import LINE_REGION_MIN_OVERLAP
-from .layout_region_types import CandidateLine, PdfRegion
-from .pdf_line_index import PdfLineIndex
+from ..geometry_types import PdfRect
+from ..layout_region_config import LINE_REGION_MIN_OVERLAP
+from ..layout_region_types import CandidateLine, PdfRegion
+from ..artifacts.pdf_line_index import PdfLineIndex
 
 
 def _best_geometry_relation(

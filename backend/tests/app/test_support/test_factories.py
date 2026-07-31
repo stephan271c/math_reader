@@ -15,8 +15,8 @@ from app.documents.repositories.documents import DocumentsRepository
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import Project, ProjectDocument
 from app.statement_index.models import DocumentStatement
-from doc_processing.layout.bbox_index import OcrBlocksPayload
-from doc_processing.layout.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.selection.source_hashes import (
     AlignmentSourceSnapshot,
     build_artifact_source_digest_update,

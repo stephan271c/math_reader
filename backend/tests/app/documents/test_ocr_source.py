@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import null, update
 from sqlalchemy.exc import InvalidRequestError
 
-import doc_processing.layout.layout_regions as layout_regions_module
+import doc_processing.layout.resolution.resolver as layout_regions_module
 import app.documents.ocr_source as ocr_source_module
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.alignment.service import (
@@ -27,10 +27,10 @@ from app.documents.ocr_source import (
     load_document_ocr_source,
     load_pdf_backed_ocr_layout_source,
 )
-from doc_processing.layout.bbox_index import (
+from doc_processing.layout.artifacts.ocr_blocks import (
     OcrBlocksPayload,
 )
-from doc_processing.layout.pdf_line_index import (
+from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
     build_pdf_line_index,
 )

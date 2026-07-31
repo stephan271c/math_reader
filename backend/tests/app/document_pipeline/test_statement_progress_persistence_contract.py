@@ -25,7 +25,7 @@ from doc_processing.extraction.contracts import (
     StatementPipelineConfig,
 )
 from doc_processing.extraction.statement_pipeline import StatementPipelineResult
-from doc_processing.layout.pdf_line_index import (
+from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
     build_pdf_line_index,
 )

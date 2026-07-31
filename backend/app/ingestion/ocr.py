@@ -37,8 +37,8 @@ from app.observability.stage_recorder import (
     PipelineStageRecorder,
     run_observed_stage,
 )
-from doc_processing.layout.ocr_content import CanonicalOcrContent
-from doc_processing.layout.pdf_line_index import build_pdf_line_index
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from doc_processing.selection.alignment import AlignmentSourceUnsupportedError
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 

@@ -4,8 +4,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple, TypedDict
 
-from .bbox_index import IndexedOcrBlock
-from .pdf_line_index import PdfLine, normalize_geometry_match_text
+from .artifacts.bbox_index import IndexedOcrBlock
+from .artifacts.pdf_line_index import PdfLine, normalize_geometry_match_text
 
 LineMatchMode = Literal["direct", "inferred"]
 LINE_MATCH_MODES: tuple[LineMatchMode, ...] = ("direct", "inferred")

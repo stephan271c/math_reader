@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol, TypeAlias
 
-from doc_processing.layout.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 
 
 OcrObservabilityValue: TypeAlias = str | int | bool | None

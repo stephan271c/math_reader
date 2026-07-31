@@ -13,14 +13,14 @@ from dataclasses import InitVar, dataclass, field as dataclass_field
 import math
 from typing import Any, NotRequired, TypeGuard, TypedDict, cast
 
-from doc_processing.layout.alignment_policy import (
+from doc_processing.layout.alignment.alignment_policy import (
     ALIGNMENT_NORMALIZATION_PROFILE_ID,
     ALIGNMENT_POLICY_ID,
     ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
     ALIGNMENT_POLICY_PROVENANCE_VERSION,
 )
-from doc_processing.layout.pdf_line_index import PdfPageMetaPayload
-from doc_processing.layout.pdf_line_index import PDF_LINE_INDEX_VERSION
+from doc_processing.layout.artifacts.pdf_line_index import PdfPageMetaPayload
+from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
 from doc_processing.layout.layout_region_types import (
     ContextEnvelopeKind,
     LineRegion,

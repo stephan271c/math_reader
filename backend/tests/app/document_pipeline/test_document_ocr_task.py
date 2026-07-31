@@ -44,7 +44,7 @@ from app.settings.ocr import (
 )
 from tests.ocr_fixtures import canonical_ocr_payload
 from tests.app.factories import partial_non_alignment_ocr_source_pdf
-from doc_processing.layout.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 
 
 def _patch_task_session_factory_context(monkeypatch, session_factory) -> None:

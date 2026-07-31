@@ -24,12 +24,12 @@ from app.ingestion.ocr_providers.mineru_runtime import (
     MineruRuntimeError,
     UnavailableMineruRuntime,
 )
-from doc_processing.layout.bbox_index import (
+from doc_processing.layout.artifacts.ocr_blocks import (
     OcrBlocksPayload,
     OcrPageBlocks,
     OcrTextBlock,
 )
-from doc_processing.layout.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.matching.text_spans import find_strict_full_text_span
 
 

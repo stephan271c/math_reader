@@ -18,6 +18,10 @@ processed*/
 reports/
 priv_docs/
 artifacts/
+!backend/doc_processing/layout/artifacts/
+!backend/doc_processing/layout/artifacts/*.py
+!backend/tests/doc_processing/layout/artifacts/
+!backend/tests/doc_processing/layout/artifacts/*.py
 
 # LangGraph dev server
 backend/.langgraph_api/

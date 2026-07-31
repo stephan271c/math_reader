@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from doc_processing.layout.bbox_index import (
+from doc_processing.layout.artifacts.ocr_blocks import (
     OcrBBox2D,
     OcrBlocksPayload,
     OcrPageBlocks,

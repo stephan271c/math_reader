@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from functools import lru_cache
 
-from .layout_region_types import LineSpanCandidate
+from ..layout_region_types import LineSpanCandidate
 
 
 def select_monotonic_line_candidates(

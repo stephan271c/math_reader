@@ -14,22 +14,24 @@ import math
 import pymupdf
 import pytest
 
-import doc_processing.layout.layout_regions as layout_regions_module
-from doc_processing.layout.fragment_interpolation import line_region_from_candidate
-from doc_processing.layout.fragment_span_builder import (
+import doc_processing.layout.resolution.resolver as layout_regions_module
+from doc_processing.layout.alignment.fragment_interpolation import (
+    line_region_from_candidate,
+)
+from doc_processing.layout.alignment.fragment_span_builder import (
     build_pdf_backed_document_fragment_spans,
     build_pdf_backed_page_fragment_spans,
 )
-from doc_processing.layout.bbox_index import (
-    OcrTextBlock,
+from doc_processing.layout.artifacts.bbox_index import (
     build_document_statement_bbox_index,
     build_selection_page_geometry_bbox_index,
 )
-from doc_processing.layout.line_span_candidates import (
+from doc_processing.layout.artifacts.ocr_blocks import OcrTextBlock
+from doc_processing.layout.alignment.line_span_candidates import (
     gapped_edge_line_span_candidates,
     line_span_candidates_for_window,
 )
-from doc_processing.layout.line_match_modes import (
+from doc_processing.layout.alignment.line_match_modes import (
     line_match_kind_from_candidate_mode,
     line_match_kind_from_region_source_mode,
     parse_line_candidate_mode,
@@ -37,13 +39,13 @@ from doc_processing.layout.line_match_modes import (
 from doc_processing.layout.layout_region_types import (
     CandidateLine,
 )
-from doc_processing.layout.layout_regions import (
-    LayoutRegionResolver,
+from doc_processing.layout.resolution.matching import (
     _split_query_units,
     match_text_to_line_regions,
 )
+from doc_processing.layout.resolution.resolver import LayoutRegionResolver
 from doc_processing.layout.geometry_types import PdfRect
-from doc_processing.layout.pdf_line_index import (
+from doc_processing.layout.artifacts.pdf_line_index import (
     PdfLine,
     PdfLineIndex,
     build_pdf_line_index,

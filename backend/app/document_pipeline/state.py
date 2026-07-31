@@ -19,7 +19,7 @@ from app.documents.progress import DocumentProcessingProgress
 from app.rag.models import DocumentChunk
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
-from doc_processing.layout.pdf_line_index import PdfLineIndex
+from doc_processing.layout.artifacts.pdf_line_index import PdfLineIndex
 from doc_processing.selection.source_hashes import (
     AlignmentSourceSnapshot,
     ArtifactSourceDigests,

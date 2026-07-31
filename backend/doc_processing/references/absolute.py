@@ -14,7 +14,7 @@ from doc_processing.latex_utils.references.parsing import (
     parse_sub_locator,
 )
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
-from doc_processing.layout.bbox_index import is_formula_classified_bbox_block
+from doc_processing.layout.artifacts.bbox_index import is_formula_classified_bbox_block
 from doc_processing.matching.content import (
     ContentGateThresholds,
     PreparedStatementContent,

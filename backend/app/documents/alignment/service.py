@@ -28,7 +28,7 @@ from app.documents.alignment.sources import (
 )
 from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.repositories.documents import DocumentsRepository
-from doc_processing.layout.pdf_line_index import PdfLineIndex
+from doc_processing.layout.artifacts.pdf_line_index import PdfLineIndex
 from doc_processing.selection.alignment import (
     ALIGNMENT_VERSION,
     AlignmentPageShard,

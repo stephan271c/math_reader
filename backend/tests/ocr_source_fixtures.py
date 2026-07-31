@@ -4,12 +4,12 @@ import math
 
 import pymupdf
 
-from doc_processing.layout.bbox_index import (
+from doc_processing.layout.artifacts.ocr_blocks import (
     OcrTextBlock,
     OcrTextBlockLabel,
 )
 from doc_processing.layout.geometry_types import PdfRect
-from doc_processing.layout.pdf_line_index import PdfLineIndex
+from doc_processing.layout.artifacts.pdf_line_index import PdfLineIndex
 
 
 def polygon_from_ocr_bbox(bbox: list[int]) -> list[list[int]]:

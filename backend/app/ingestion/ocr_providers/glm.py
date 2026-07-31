@@ -18,8 +18,8 @@ from app.ingestion.ocr_providers.contracts import (
     OcrProviderMetadata,
 )
 from app.ingestion.ocr_providers.glm_runtime import GlmOcrRuntimeManager
-from doc_processing.layout.bbox_index import parse_external_ocr_blocks_payload
-from doc_processing.layout.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.ocr_blocks import parse_external_ocr_blocks_payload
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 
 
 GLM_OCR_PROVIDER_NAME = "glmocr"

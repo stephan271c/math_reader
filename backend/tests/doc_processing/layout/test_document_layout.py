@@ -11,7 +11,7 @@ from doc_processing.layout.document_layout import (
     build_pdf_backed_document_layout_context,
     build_text_document_layout_context,
 )
-from doc_processing.layout.pdf_line_index import build_pdf_line_index
+from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 
 
 def _pdf_with_text(text: str = "PDF backed theorem.") -> bytes:

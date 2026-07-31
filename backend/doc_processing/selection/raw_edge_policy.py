@@ -14,7 +14,7 @@ from difflib import SequenceMatcher
 import re
 from typing import Literal
 
-from doc_processing.layout.ordered_alignment import ordered_token_pairs
+from doc_processing.layout.alignment.ordered_alignment import ordered_token_pairs
 from doc_processing.matching.normalization import (
     RENDERED_ALIGNMENT_PROFILE_ID,
     RenderedAlignmentTokens,

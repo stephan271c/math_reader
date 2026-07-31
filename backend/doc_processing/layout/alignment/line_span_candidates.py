@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import re
 
-from .layout_region_config import BLOCK_ALIGN_FUZZY_THRESHOLDS
-from .layout_region_helpers import (
+from ..layout_region_config import BLOCK_ALIGN_FUZZY_THRESHOLDS
+from ..layout_region_helpers import (
     accepted_score_match,
     sorted_top_line_span_candidates,
     upsert_best_line_span_candidate,
 )
-from .layout_region_types import (
+from ..layout_region_types import (
     CandidateLine,
     LineSpanCandidate,
 )

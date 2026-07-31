@@ -24,7 +24,7 @@ from app.ingestion.ingest import DocumentIngestService
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
 from app.rag.ownership import RAGLeasePolicy
-from doc_processing.layout.pdf_line_index import PDF_LINE_INDEX_VERSION
+from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
 
 
 def _ingest(session, session_factory) -> DocumentIngestService:

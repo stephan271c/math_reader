@@ -3,15 +3,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TypeAlias
 
-from doc_processing.layout.bbox_index import (
+from .artifacts.bbox_index import (
     DocumentBboxIndex,
-    OcrBlocksView,
     build_document_statement_bbox_index,
 )
+from .artifacts.ocr_blocks import OcrBlocksView
 
 from .layout_region_types import LineRegion, PdfRegion
-from .layout_regions import LayoutRegionResolver, TextLayoutRegionResolver
-from .pdf_line_index import PdfLineIndex, PdfLineIndexBuildError, build_pdf_line_index
+from .artifacts.pdf_line_index import (
+    PdfLineIndex,
+    PdfLineIndexBuildError,
+    build_pdf_line_index,
+)
+from .resolution.resolver import LayoutRegionResolver, TextLayoutRegionResolver
 from doc_processing.selection.shards import SelectionAlignmentIndex
 
 

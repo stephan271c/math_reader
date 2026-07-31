@@ -6,7 +6,7 @@ from doc_processing.layout.geometry import (
     bbox_overlap_ratio_by_smaller_area,
     line_regions_within_page_ratio,
 )
-from doc_processing.layout.pdf_line_index import PdfLineIndex, PdfPageMeta
+from doc_processing.layout.artifacts.pdf_line_index import PdfLineIndex, PdfPageMeta
 
 
 def _pdf_line_index(*, page_height: float = 400.0) -> PdfLineIndex:

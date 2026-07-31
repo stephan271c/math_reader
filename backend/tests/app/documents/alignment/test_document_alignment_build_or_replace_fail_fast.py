@@ -22,15 +22,15 @@ from app.documents.alignment.sources import (
 from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
-from doc_processing.layout.bbox_index import OcrBlocksPayload
-from doc_processing.layout.alignment_policy import (
+from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
+from doc_processing.layout.alignment.alignment_policy import (
     ALIGNMENT_POLICY_PROVENANCE_VERSION,
     ALIGNMENT_POLICY_ID,
     ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
     ALIGNMENT_NORMALIZATION_PROFILE_ID,
 )
-from doc_processing.layout.ocr_content import CanonicalOcrContent
-from doc_processing.layout.pdf_line_index import (
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
     build_pdf_line_index,
 )

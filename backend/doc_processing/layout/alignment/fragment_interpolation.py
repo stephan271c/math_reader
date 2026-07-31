@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from .bbox_index import IndexedOcrBlock
-from .layout_region_types import (
+from ..artifacts.bbox_index import IndexedOcrBlock
+from ..layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
     LineRegion,

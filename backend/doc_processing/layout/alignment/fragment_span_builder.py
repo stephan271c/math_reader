@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from functools import partial
 
-from .bbox_index import (
+from ..artifacts.bbox_index import (
     DocumentBboxIndex,
     IndexedOcrBlock,
     PageLocalBboxIndex,
@@ -16,8 +16,8 @@ from .fragment_interpolation import (
     line_region_from_candidate,
     resolve_unanchored_segment,
 )
-from .geometry import block_to_pdf_region, required_page_meta_by_index
-from .layout_region_types import (
+from ..geometry import block_to_pdf_region, required_page_meta_by_index
+from ..layout_region_types import (
     DocumentFragmentSpan,
     LineRegion,
     MarkdownBlockSpan,
@@ -30,7 +30,7 @@ from .layout_region_types import (
 from .line_match_modes import is_fuzzy_line_anchor, is_strong_line_anchor
 from .line_candidate_selection import select_monotonic_line_candidates
 from .line_span_candidates import line_span_candidates_for_window
-from .pdf_line_index import PdfLineIndex, normalize_geometry_match_text
+from ..artifacts.pdf_line_index import PdfLineIndex, normalize_geometry_match_text
 from .ordered_context import project_candidate_context
 from doc_processing.matching.text_spans import find_strict_full_text_span
 from doc_processing.matching.tokens import TokenizedText

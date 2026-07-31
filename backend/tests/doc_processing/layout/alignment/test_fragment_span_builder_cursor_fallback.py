@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from doc_processing.layout.bbox_index import (
-    OcrTextBlock,
+from doc_processing.layout.artifacts.bbox_index import (
     build_document_statement_bbox_index,
     build_selection_page_geometry_bbox_index,
 )
-from doc_processing.layout.fragment_span_builder import (
+from doc_processing.layout.artifacts.ocr_blocks import OcrTextBlock
+from doc_processing.layout.alignment.fragment_span_builder import (
     build_text_document_fragment_spans,
     build_text_page_fragment_spans,
 )

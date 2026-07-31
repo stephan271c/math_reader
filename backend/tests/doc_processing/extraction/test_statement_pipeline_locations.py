@@ -21,7 +21,7 @@ from doc_processing.extraction.statement_spans import (
     _partial_statement_recovery_window,
 )
 from doc_processing.layout.document_layout import build_document_layout_context
-from doc_processing.layout.pdf_line_index import build_pdf_line_index
+from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from doc_processing.reconciliation import ReconciliationPolicy
 from doc_processing.tex_source.extraction import extract_tex_directory
 from tests.doc_processing.extraction.statement_pipeline_scenarios import (

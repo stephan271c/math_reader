@@ -5,12 +5,12 @@ import math
 import pymupdf
 import pytest
 
-from doc_processing.layout.bbox_index import (
-    OcrTextBlock,
+from doc_processing.layout.artifacts.bbox_index import (
     build_document_statement_bbox_index,
     build_selection_page_geometry_bbox_index,
 )
-from doc_processing.layout.fragment_span_builder import (
+from doc_processing.layout.artifacts.ocr_blocks import OcrTextBlock
+from doc_processing.layout.alignment.fragment_span_builder import (
     build_pdf_backed_document_fragment_spans,
     build_pdf_backed_page_fragment_spans,
 )
@@ -19,10 +19,13 @@ from doc_processing.layout.geometry import (
     block_to_pdf_region,
     scale_ocr_1000_bbox_to_page,
 )
-from doc_processing.layout.layout_regions import LayoutRegionResolver
+from doc_processing.layout.resolution.resolver import LayoutRegionResolver
 from doc_processing.layout.layout_region_types import block_to_ocr_region
 from doc_processing.layout.geometry_types import PdfRect
-from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_index
+from doc_processing.layout.artifacts.pdf_line_index import (
+    PdfLineIndex,
+    build_pdf_line_index,
+)
 
 
 def _bbox_values(bbox: list[float] | PdfRect) -> list[float]:

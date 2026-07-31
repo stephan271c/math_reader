@@ -4,7 +4,7 @@ import math
 
 import pymupdf
 
-from doc_processing.layout.bbox_index import (
+from doc_processing.layout.artifacts.ocr_blocks import (
     OcrBlocksPayload,
     OcrPageBlocks,
     OcrTextBlock,
@@ -14,7 +14,10 @@ from doc_processing.layout.document_layout import (
     build_document_layout_context,
 )
 from doc_processing.layout.geometry_types import PdfRect
-from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_index
+from doc_processing.layout.artifacts.pdf_line_index import (
+    PdfLineIndex,
+    build_pdf_line_index,
+)
 from doc_processing.reconciliation.contracts import (
     RECONCILIATION_POLICY_VERSION,
 )

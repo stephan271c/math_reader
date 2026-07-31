@@ -16,7 +16,7 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_type,
 )
 from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
-from doc_processing.layout.region_payloads import (
+from doc_processing.layout.resolution.region_payloads import (
     line_region_list_from_payload,
     pdf_region_list_from_payload,
 )

@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import pytest
 
-from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_index
+from doc_processing.layout.artifacts.pdf_line_index import (
+    PdfLineIndex,
+    build_pdf_line_index,
+)
 from tests.alignment_fixtures import (
     AlignmentSourceFixture,
     alignment_source_fixture,

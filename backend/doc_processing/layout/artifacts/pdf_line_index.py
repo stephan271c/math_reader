@@ -9,7 +9,7 @@ from typing import Any, NotRequired, TypedDict, cast
 
 import pymupdf
 
-from doc_processing.layout.geometry_types import PdfRect
+from ..geometry_types import PdfRect
 from doc_processing.latex_utils.syntax.text import (
     SEMANTIC_LATEX_COMMAND_TOKEN_MAP,
     normalize_latex_text,

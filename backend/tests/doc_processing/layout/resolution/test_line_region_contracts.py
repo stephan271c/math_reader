@@ -3,11 +3,14 @@ from __future__ import annotations
 import pytest
 
 from doc_processing.layout.geometry_types import PdfRect
-from doc_processing.layout.line_region_contracts import (
+from doc_processing.layout.resolution.line_region_contracts import (
     LineRegionContractError,
     resolve_line_region,
 )
-from doc_processing.layout.pdf_line_index import PdfLine, normalize_geometry_match_text
+from doc_processing.layout.artifacts.pdf_line_index import (
+    PdfLine,
+    normalize_geometry_match_text,
+)
 
 
 def _pdf_line(

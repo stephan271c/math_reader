@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Literal, cast
 
-from .layout_region_types import (
+from ..layout_region_types import (
     LineCandidateMode,
     LineMatchKind,
     LineRegionSourceMode,

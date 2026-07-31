@@ -23,9 +23,9 @@ from doc_processing.extraction.statement_pipeline import (
     run_statement_pipeline_async,
 )
 from doc_processing.llm_io.jobs import LLMJobResult
-from doc_processing.layout.bbox_index import OcrTextBlock
+from doc_processing.layout.artifacts.ocr_blocks import OcrTextBlock
 from doc_processing.layout.document_layout import build_document_layout_context
-from doc_processing.layout.pdf_line_index import build_pdf_line_index
+from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 
 
 def _statement_payload(

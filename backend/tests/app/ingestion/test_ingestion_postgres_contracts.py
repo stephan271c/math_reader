@@ -35,7 +35,7 @@ from app.rag.repository import (
     RAGRepository,
 )
 from app.statement_index.models import DocumentStatement
-from doc_processing.layout.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.retrieval.contracts import (
     RAGChunkingConfig,
     RagChunkerSnapshot,

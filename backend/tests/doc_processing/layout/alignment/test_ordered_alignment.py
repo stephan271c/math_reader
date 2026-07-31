@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from doc_processing.layout.ordered_alignment import (
+from doc_processing.layout.alignment.ordered_alignment import (
     OrderedAlignmentEvidence,
     ordered_alignment_for_text,
 )

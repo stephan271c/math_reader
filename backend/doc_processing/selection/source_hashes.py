@@ -10,8 +10,8 @@ from dataclasses import dataclass, field
 from typing import TypedDict
 
 from core.digests import canonical_json_sha256, sha256_hex
-from doc_processing.layout.bbox_index import OcrBlocksPayload
-from doc_processing.layout.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 
 _SHA256_HEX_LENGTH = 64
 

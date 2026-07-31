@@ -24,7 +24,7 @@ from doc_processing.latex_utils.references.normalization import (
 from doc_processing.latex_utils.references.parsing import parse_sub_locator
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 from doc_processing.latex_utils.statements.types import CANONICAL_STATEMENT_TYPES
-from doc_processing.layout.bbox_index import DocumentBboxIndex
+from doc_processing.layout.artifacts.bbox_index import DocumentBboxIndex
 
 from .absolute import resolve_single_absolute_reference
 from .classification import assign_analysis_status, is_citation_reference

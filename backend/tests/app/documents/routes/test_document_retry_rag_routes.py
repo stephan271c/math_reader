@@ -13,7 +13,7 @@ from app.documents.models import Document, DocumentArtifact
 from app.observability.models import ObservabilityEvent
 from app.rag.dispatch import DurableAdmittedRAGPhaseDispatcher
 from app.rag.ownership import RAGWorkRepository
-from doc_processing.layout.pdf_line_index import PDF_LINE_INDEX_VERSION
+from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
 from tests.app.documents.routes.document_enqueue_scenarios import (
     _document_status,
     _rag_failed_document_for_retry,

@@ -8,7 +8,7 @@ from typing import Sequence
 
 from doc_processing.markdown.parsing import split_markdown_sentences
 
-from .layout_region_types import (
+from ..layout_region_types import (
     ContextEnvelopeKind,
     MarkdownBlockSpan,
     TextSpanBounds,

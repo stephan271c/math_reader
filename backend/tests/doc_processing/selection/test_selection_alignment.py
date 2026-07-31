@@ -15,26 +15,28 @@ from typing import Any, cast
 import pymupdf
 import pytest
 
-import doc_processing.layout.fragment_span_builder as fragment_builder_module
+import doc_processing.layout.alignment.fragment_span_builder as fragment_builder_module
 import doc_processing.selection.alignment as alignment_module
-from doc_processing.layout.alignment_policy import (
+from doc_processing.layout.alignment.alignment_policy import (
     ALIGNMENT_NORMALIZATION_PROFILE_ID,
     ALIGNMENT_POLICY_ID,
     ALIGNMENT_POLICY_PROVENANCE_VERSION,
 )
-from doc_processing.layout.bbox_index import (
-    OcrTextBlock,
+from doc_processing.layout.artifacts.bbox_index import (
+    build_selection_page_geometry_bbox_index,
+)
+from doc_processing.layout.artifacts.ocr_blocks import (
     OcrBlocksPayload,
     OcrPageBlocks,
+    OcrTextBlock,
     OcrTextBlockLabel,
-    build_selection_page_geometry_bbox_index,
 )
 from doc_processing.layout.layout_region_types import (
     DocumentFragmentSpan,
     LineRegion,
 )
-from doc_processing.layout.ocr_content import CanonicalOcrContent
-from doc_processing.layout.pdf_line_index import (
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
     PdfLine,
     PdfLineIndex,

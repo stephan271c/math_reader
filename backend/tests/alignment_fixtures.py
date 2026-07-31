@@ -3,9 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
 from doc_processing.layout.geometry import scale_ocr_1000_bbox_to_page
-from doc_processing.layout.pdf_line_index import build_pdf_line_index
+from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from tests import ocr_source_fixtures
 
 

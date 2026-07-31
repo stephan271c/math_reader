@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-import doc_processing.layout.ocr_content as ocr_content_module
-from doc_processing.layout.bbox_index import OcrBlocksPayload
-from doc_processing.layout.ocr_content import CanonicalOcrContent
+import doc_processing.layout.artifacts.ocr_content as ocr_content_module
+from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from tests.ocr_fixtures import canonical_ocr_block, canonical_ocr_payload
 
 

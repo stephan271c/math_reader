@@ -6,7 +6,8 @@ from collections.abc import Mapping, Sequence
 from statistics import median
 from typing import Any
 
-from .bbox_index import IndexedOcrBlock
+from .artifacts.bbox_index import IndexedOcrBlock
+from .artifacts.pdf_line_index import PdfLineIndex
 from .geometry_types import BBox2D, PdfRect
 from .layout_region_config import (
     LINE_REGION_CONTAINMENT_TOLERANCE_MIN,
@@ -14,7 +15,6 @@ from .layout_region_config import (
     LINE_REGION_MARGIN_RATIO,
 )
 from .layout_region_types import PdfBlockRegion
-from .pdf_line_index import PdfLineIndex
 
 
 def bbox_to_tuple(

@@ -33,8 +33,8 @@ from app.rag.repository import (
 from app.observability.models import ObservabilityEvent
 from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
-from doc_processing.layout.ocr_content import CanonicalOcrContent
-from doc_processing.layout.pdf_line_index import build_pdf_line_index
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 from doc_processing.retrieval.contracts import (
     RAGChunkingConfig,

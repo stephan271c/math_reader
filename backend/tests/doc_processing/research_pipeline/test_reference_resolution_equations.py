@@ -18,7 +18,7 @@ from doc_processing.references.context import (
 )
 from doc_processing.references.stats import ResolutionStats
 from doc_processing.references.resolver import build_equation_statement_registry
-from doc_processing.layout.bbox_index import (
+from doc_processing.layout.artifacts.bbox_index import (
     DocumentBboxIndex,
     build_document_statement_bbox_index,
 )

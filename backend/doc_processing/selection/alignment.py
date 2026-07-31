@@ -15,18 +15,20 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import TypeGuard, TypedDict
 
-from doc_processing.layout.bbox_index import (
-    OcrBlocksView,
+from doc_processing.layout.artifacts.bbox_index import (
     build_selection_page_geometry_bbox_index,
+)
+from doc_processing.layout.artifacts.ocr_blocks import (
+    OcrBlocksView,
     retained_ocr_block_starts_by_page,
 )
-from doc_processing.layout.alignment_policy import (
+from doc_processing.layout.alignment.alignment_policy import (
     ALIGNMENT_NORMALIZATION_PROFILE_ID,
     ALIGNMENT_POLICY_ID,
     ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
     ALIGNMENT_POLICY_PROVENANCE_VERSION,
 )
-from doc_processing.layout.fragment_span_builder import (
+from doc_processing.layout.alignment.fragment_span_builder import (
     build_pdf_backed_page_fragment_spans,
 )
 from doc_processing.layout.layout_region_types import (
@@ -38,20 +40,22 @@ from doc_processing.layout.layout_region_types import (
     PdfRegion,
     LineSpanCandidate,
 )
-from doc_processing.layout.line_region_contracts import (
+from doc_processing.layout.resolution.line_region_contracts import (
     LineRegionContractError,
     ResolvedLineRegion,
     line_sort_key,
     resolve_line_region,
 )
-from doc_processing.layout.line_match_modes import (
+from doc_processing.layout.alignment.line_match_modes import (
     line_match_kind_from_region_source_mode,
 )
-from doc_processing.layout.line_candidate_selection import (
+from doc_processing.layout.alignment.line_candidate_selection import (
     select_monotonic_line_candidates,
 )
-from doc_processing.layout.line_span_candidates import line_span_candidates_for_window
-from doc_processing.layout.pdf_line_index import (
+from doc_processing.layout.alignment.line_span_candidates import (
+    line_span_candidates_for_window,
+)
+from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
     PdfLine,
     PdfLineIndex,
@@ -844,7 +848,7 @@ def _build_alignment_shard_for_page(
         text: str,
         bbox_regions: Sequence[PdfRegion],
     ) -> list[LineRegion]:
-        from doc_processing.layout.layout_regions import match_text_to_line_regions
+        from doc_processing.layout.resolution.matching import match_text_to_line_regions
 
         return match_text_to_line_regions(
             text,

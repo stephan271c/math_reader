@@ -39,8 +39,8 @@ from app.documents.enums import (
 )
 from app.documents.progress import DocumentProcessingProgress
 from doc_processing.extraction.contracts import NormalizedExtractionPayload
-from doc_processing.layout.bbox_index import OcrBlocksPayload
-from doc_processing.layout.pdf_line_index import PdfLineIndexPayload
+from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
+from doc_processing.layout.artifacts.pdf_line_index import PdfLineIndexPayload
 
 if TYPE_CHECKING:
     from app.projects.models import ProjectDocument

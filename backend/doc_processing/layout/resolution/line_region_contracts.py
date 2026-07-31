@@ -5,8 +5,8 @@ from dataclasses import dataclass
 import math
 from typing import TypeGuard, cast
 
-from .geometry_types import PdfRect
-from .layout_region_types import (
+from ..geometry_types import PdfRect
+from ..layout_region_types import (
     GEOMETRY_RELATIONS,
     LINE_MATCH_MODES,
     GeometryRelation,
@@ -15,7 +15,7 @@ from .layout_region_types import (
     LineMatchMode,
     LineRegion,
 )
-from .pdf_line_index import PdfLine, normalize_geometry_match_text
+from ..artifacts.pdf_line_index import PdfLine, normalize_geometry_match_text
 
 
 class LineRegionContractError(ValueError):

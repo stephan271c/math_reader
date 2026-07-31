@@ -17,8 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.results import dml_rowcount
 from app.db.upsert import dialect_upsert_insert
 from app.documents.models import DocumentArtifact
-from doc_processing.layout.bbox_index import OcrBlocksPayload
-from doc_processing.layout.pdf_line_index import (
+from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
+from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
     PdfLineIndex,
 )

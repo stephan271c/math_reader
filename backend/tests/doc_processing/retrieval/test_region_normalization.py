@@ -6,8 +6,13 @@ import pytest
 
 from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.layout.layout_region_types import line_to_region
-from doc_processing.layout.line_match_modes import line_match_kind_from_candidate_mode
-from doc_processing.layout.pdf_line_index import PdfLine, normalize_geometry_match_text
+from doc_processing.layout.alignment.line_match_modes import (
+    line_match_kind_from_candidate_mode,
+)
+from doc_processing.layout.artifacts.pdf_line_index import (
+    PdfLine,
+    normalize_geometry_match_text,
+)
 from doc_processing.retrieval.region_normalization import (
     normalize_region,
     normalize_regions,
