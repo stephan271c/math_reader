@@ -35,6 +35,17 @@ class PageSummaryRow:
     confidence: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class AlignmentPageIdentityRow:
+    """Alignment provenance projection that deliberately excludes shard JSON."""
+
+    page_index: int
+    alignment_version: int
+    source_ocr_markdown_sha256: str | None
+    source_ocr_blocks_sha256: str | None
+    source_pdf_sha256: str | None
+
+
 def _alignment_page_from_shard(
     *,
     document_id: UUID,
@@ -118,6 +129,26 @@ class DocumentAlignmentRepository:
             statement.order_by(DocumentAlignmentPage.page_index.asc())
         )
         return list(result.all())
+
+    async def list_alignment_page_identities(
+        self,
+        *,
+        document_id: UUID,
+    ) -> tuple[AlignmentPageIdentityRow, ...]:
+        """Read deterministic page/source identities without shard hydration."""
+
+        result = await self.session.execute(
+            select(
+                DocumentAlignmentPage.page_index,
+                DocumentAlignmentPage.alignment_version,
+                DocumentAlignmentPage.source_ocr_markdown_sha256,
+                DocumentAlignmentPage.source_ocr_blocks_sha256,
+                DocumentAlignmentPage.source_pdf_sha256,
+            )
+            .where(DocumentAlignmentPage.document_id == document_id)
+            .order_by(DocumentAlignmentPage.page_index.asc())
+        )
+        return tuple(AlignmentPageIdentityRow(*row) for row in result.all())
 
     async def get_alignment_page(
         self,

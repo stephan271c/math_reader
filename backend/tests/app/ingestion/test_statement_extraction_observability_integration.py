@@ -267,6 +267,20 @@ async def test_statement_extraction_service_persists_joinable_observability(
 
     by_type = {event.event_type: event for event in stage_events}
     assert "document_pipeline.statement_extraction.source_ocr.loaded" in by_type
+    source_ocr_payload = by_type[
+        "document_pipeline.statement_extraction.source_ocr.loaded"
+    ].payload_json
+    assert source_ocr_payload["ocr_layout_cache_hit"] is False
+    for field_name in (
+        "ocr_layout_database_hydration_ms",
+        "ocr_layout_alignment_hydration_ms",
+        "ocr_layout_context_construction_ms",
+        "ocr_layout_cache_build_duration_ms",
+        "ocr_layout_cache_entry_count",
+        "ocr_layout_cache_eviction_count",
+    ):
+        assert isinstance(source_ocr_payload[field_name], int)
+        assert source_ocr_payload[field_name] >= 0
     assert (
         by_type["document_pipeline.statement_extraction.tex_extract.skipped"].status
         == "skipped"

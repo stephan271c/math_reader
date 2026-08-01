@@ -8,6 +8,7 @@ relying on lazy relationship access during validation.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
@@ -35,6 +36,22 @@ from app.documents.models import (
 from app.projects.models import ProjectDocument
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
+
+
+@dataclass(frozen=True, slots=True)
+class OcrLayoutSourceIdentityRow:
+    """Scalar OCR/layout provenance used before hydrating large JSON artifacts."""
+
+    document_id: UUID
+    artifact_document_id: UUID | None
+    ocr_markdown_sha256: str | None
+    ocr_blocks_sha256: str | None
+    source_pdf_sha256: str | None
+    pdf_line_index_version: int | None
+    pdf_line_index_source_pdf_sha256: str | None
+    has_ocr_markdown: bool
+    has_ocr_blocks: bool
+    has_pdf_line_index: bool
 
 
 class DocumentsRepository:
@@ -107,6 +124,33 @@ class DocumentsRepository:
             )
             .where(Document.id == document_id)
         )
+
+    async def get_ocr_layout_source_identity(
+        self,
+        document_id: UUID,
+    ) -> OcrLayoutSourceIdentityRow | None:
+        """Read cache-key provenance without selecting OCR or geometry payloads."""
+
+        result = await self.session.execute(
+            select(
+                Document.id,
+                DocumentArtifact.document_id,
+                DocumentArtifact.ocr_markdown_sha256,
+                DocumentArtifact.ocr_blocks_sha256,
+                DocumentArtifact.source_pdf_sha256,
+                DocumentArtifact.pdf_line_index_version,
+                DocumentArtifact.pdf_line_index_source_pdf_sha256,
+                DocumentArtifact.ocr_markdown.is_not(None),
+                DocumentArtifact.ocr_blocks_json.is_not(None),
+                DocumentArtifact.pdf_line_index_json.is_not(None),
+            )
+            .outerjoin(DocumentArtifact, DocumentArtifact.document_id == Document.id)
+            .where(Document.id == document_id)
+        )
+        row = result.one_or_none()
+        if row is None:
+            return None
+        return OcrLayoutSourceIdentityRow(*row)
 
     async def _get_with_artifact_fields(
         self,

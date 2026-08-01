@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import asyncio
+from collections import OrderedDict
+from dataclasses import dataclass, replace
+import logging
+from time import perf_counter
 from typing import Literal
 from uuid import UUID
 
@@ -18,18 +22,122 @@ from app.documents.alignment.sources import (
     AlignmentSourceOcrNotReadyError,
 )
 from app.documents.repositories.documents import DocumentsRepository
-from app.documents.repositories.artifacts import require_pdf_line_index_artifact
+from app.documents.repositories.alignment import (
+    AlignmentPageIdentityRow,
+    DocumentAlignmentRepository,
+)
+from app.documents.repositories.artifacts import (
+    DocumentPdfLineIndexInvariantError,
+    DocumentPdfLineIndexStaleError,
+    DocumentPdfLineIndexUnavailableError,
+    require_pdf_line_index_artifact,
+)
 from doc_processing.layout.document_layout import (
     PdfBackedDocumentLayoutContext,
     build_document_layout_context,
 )
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
-from doc_processing.layout.artifacts.pdf_line_index import PdfLineIndex
+from doc_processing.layout.artifacts.pdf_line_index import (
+    PDF_LINE_INDEX_VERSION,
+    PdfLineIndex,
+)
+from doc_processing.selection.shards import ALIGNMENT_VERSION
 from doc_processing.selection.shards import SelectionAlignmentIndex
 from doc_processing.selection.source_hashes import AlignmentSourceHashes
 
 AlignmentMode = Literal["persisted", "dynamic"]
 AlignmentFallbackReason = Literal["missing_source_hashes", "alignment_unavailable"]
+
+logger = logging.getLogger(__name__)
+_OCR_LAYOUT_SOURCE_CACHE_MAX_ENTRIES = 8
+
+
+@dataclass(frozen=True, slots=True)
+class PersistedAlignmentCacheIdentity:
+    alignment_version: int
+    source_ocr_markdown_sha256: str
+    source_ocr_blocks_sha256: str
+    source_pdf_sha256: str
+    page_indices: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class DynamicAlignmentCacheIdentity:
+    marker: Literal["dynamic_fallback"] = "dynamic_fallback"
+    observed_page_identities: tuple[AlignmentPageIdentityRow, ...] = ()
+
+
+AlignmentCacheIdentity = PersistedAlignmentCacheIdentity | DynamicAlignmentCacheIdentity
+
+
+@dataclass(frozen=True, slots=True)
+class OcrLayoutSourceCacheKey:
+    """Immutable OCR, PDF-line, and alignment identity for a shared snapshot."""
+
+    document_id: UUID
+    ocr_markdown_sha256: str
+    ocr_blocks_sha256: str
+    source_pdf_sha256: str
+    pdf_line_index_version: int
+    pdf_line_index_source_pdf_sha256: str
+    alignment_identity: AlignmentCacheIdentity
+
+
+@dataclass(frozen=True, slots=True)
+class OcrLayoutSourceLoadObservability:
+    cache_hit: bool = False
+    database_hydration_ms: int = 0
+    alignment_hydration_ms: int = 0
+    layout_context_construction_ms: int = 0
+    cache_build_duration_ms: int = 0
+    cache_entry_count: int = 0
+    cache_eviction_count: int = 0
+
+    def to_payload(self) -> dict[str, bool | int]:
+        return {
+            "ocr_layout_cache_hit": self.cache_hit,
+            "ocr_layout_database_hydration_ms": self.database_hydration_ms,
+            "ocr_layout_alignment_hydration_ms": self.alignment_hydration_ms,
+            "ocr_layout_context_construction_ms": (self.layout_context_construction_ms),
+            "ocr_layout_cache_build_duration_ms": self.cache_build_duration_ms,
+            "ocr_layout_cache_entry_count": self.cache_entry_count,
+            "ocr_layout_cache_eviction_count": self.cache_eviction_count,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceIdentity:
+    document_id: UUID
+    ocr_markdown_sha256: str
+    ocr_blocks_sha256: str
+    source_pdf_sha256: str
+    pdf_line_index_version: int
+    pdf_line_index_source_pdf_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class _IdentityProbe:
+    source: _SourceIdentity | None
+    alignment_rows: tuple[AlignmentPageIdentityRow, ...]
+    database_hydration_ms: int
+
+
+@dataclass(frozen=True, slots=True)
+class _FlightKey:
+    source: _SourceIdentity | None
+    document_id: UUID
+    alignment_rows: tuple[AlignmentPageIdentityRow, ...]
+    cache_generation: int
+
+
+_OCR_LAYOUT_SOURCE_CACHE: OrderedDict[
+    OcrLayoutSourceCacheKey, PdfBackedOcrLayoutSource
+] = OrderedDict()
+_OCR_LAYOUT_SOURCE_INFLIGHT: dict[
+    _FlightKey, asyncio.Task[PdfBackedOcrLayoutSource]
+] = {}
+_OCR_LAYOUT_SOURCE_CACHE_EVICTIONS = 0
+_OCR_LAYOUT_SOURCE_CACHE_GENERATION = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,12 +171,21 @@ class DocumentOcrSource:
 
 @dataclass(frozen=True, slots=True)
 class PdfBackedOcrLayoutSource:
-    """OCR source paired with PDF-derived line geometry for layout-aware stages."""
+    """Read-only OCR/layout snapshot shared by statement and RAG consumers.
+
+    Consumer audit: statement extraction and RAG indexing only read ``ocr_source``
+    fields and call resolver methods; neither assigns into OCR blocks, alignment
+    indexes, bounding-box indexes, or resolver state. New consumers must preserve
+    that contract because cache hits intentionally share the nested object graph.
+    """
 
     ocr_source: DocumentOcrSource
     layout_context: PdfBackedDocumentLayoutContext
     alignment_mode: AlignmentMode
     alignment_fallback_reason: AlignmentFallbackReason | None
+    load_observability: OcrLayoutSourceLoadObservability = (
+        OcrLayoutSourceLoadObservability()
+    )
 
 
 async def load_document_ocr_source(
@@ -139,13 +256,25 @@ async def load_document_ocr_source_with_alignment(
     """Load one OCR snapshot and its complete current persisted alignment cache."""
 
     ocr_source = await load_document_ocr_source(session, document_id=document_id)
+    alignment_index, fallback_reason = await _load_alignment_for_ocr_source(
+        session,
+        ocr_source=ocr_source,
+    )
+    return ocr_source, alignment_index, fallback_reason
+
+
+async def _load_alignment_for_ocr_source(
+    session: AsyncSession,
+    *,
+    ocr_source: DocumentOcrSource,
+) -> tuple[SelectionAlignmentIndex | None, AlignmentFallbackReason | None]:
     source_hash_values = (
         ocr_source.ocr_markdown_sha256,
         ocr_source.ocr_blocks_sha256,
         ocr_source.source_pdf_sha256,
     )
     if any(value is None for value in source_hash_values):
-        return ocr_source, None, "missing_source_hashes"
+        return None, "missing_source_hashes"
 
     markdown_sha256, blocks_sha256, pdf_sha256 = source_hash_values
     assert markdown_sha256 is not None
@@ -167,8 +296,8 @@ async def load_document_ocr_source_with_alignment(
             session=session,
         )
     except (AlignmentSourceOcrNotReadyError, AlignmentUnavailableError):
-        return ocr_source, None, "alignment_unavailable"
-    return ocr_source, alignment_index, None
+        return None, "alignment_unavailable"
+    return alignment_index, None
 
 
 async def load_pdf_backed_ocr_layout_source(
@@ -176,29 +305,358 @@ async def load_pdf_backed_ocr_layout_source(
     *,
     document_id: UUID,
 ) -> PdfBackedOcrLayoutSource:
-    """Load OCR artifacts, then build layout context outside the DB session."""
+    """Resolve a bounded process-local immutable layout snapshot."""
 
-    async with session_factory() as session:
-        (
-            ocr_source,
-            alignment_index,
-            fallback_reason,
-        ) = await load_document_ocr_source_with_alignment(
-            session,
-            document_id=document_id,
-        )
-
-    return build_pdf_backed_ocr_layout_source(
-        ocr_source,
-        alignment_index=alignment_index,
-        alignment_fallback_reason=fallback_reason,
+    probe = await _probe_layout_source_identity(
+        session_factory,
+        document_id=document_id,
     )
+    cached = _find_cached_layout_source(probe)
+    if cached is not None:
+        metrics = OcrLayoutSourceLoadObservability(
+            cache_hit=True,
+            database_hydration_ms=probe.database_hydration_ms,
+            cache_entry_count=len(_OCR_LAYOUT_SOURCE_CACHE),
+            cache_eviction_count=_OCR_LAYOUT_SOURCE_CACHE_EVICTIONS,
+        )
+        _log_cache_resolution(document_id=document_id, metrics=metrics)
+        return replace(cached, load_observability=metrics)
+
+    generation = _OCR_LAYOUT_SOURCE_CACHE_GENERATION
+    flight_key = _FlightKey(
+        source=probe.source,
+        document_id=document_id,
+        alignment_rows=probe.alignment_rows,
+        cache_generation=generation,
+    )
+    task = _OCR_LAYOUT_SOURCE_INFLIGHT.get(flight_key)
+    if task is None:
+        task = asyncio.create_task(
+            _build_and_remember_layout_source(
+                session_factory,
+                document_id=document_id,
+                probe=probe,
+                flight_key=flight_key,
+                generation=generation,
+            )
+        )
+        task.add_done_callback(_consume_background_task_exception)
+        _OCR_LAYOUT_SOURCE_INFLIGHT[flight_key] = task
+
+    source = await asyncio.shield(task)
+    metrics = replace(
+        source.load_observability,
+        cache_entry_count=len(_OCR_LAYOUT_SOURCE_CACHE),
+        cache_eviction_count=_OCR_LAYOUT_SOURCE_CACHE_EVICTIONS,
+    )
+    _log_cache_resolution(document_id=document_id, metrics=metrics)
+    return replace(source, load_observability=metrics)
+
+
+async def _probe_layout_source_identity(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    document_id: UUID,
+) -> _IdentityProbe:
+    started_at = perf_counter()
+    async with session_factory() as session:
+        row = await DocumentsRepository(session).get_ocr_layout_source_identity(
+            document_id
+        )
+        if row is None:
+            raise DocumentPipelineDocumentMissing(
+                f"Document {document_id} was not found."
+            )
+        alignment_rows = await DocumentAlignmentRepository(
+            session
+        ).list_alignment_page_identities(document_id=document_id)
+
+    source: _SourceIdentity | None = None
+    has_ocr_payloads = (
+        row.artifact_document_id is not None
+        and row.has_ocr_markdown
+        and row.has_ocr_blocks
+    )
+    if not has_ocr_payloads:
+        return _IdentityProbe(
+            source=None,
+            alignment_rows=alignment_rows,
+            database_hydration_ms=_duration_ms(started_at),
+        )
+    line_metadata = (
+        row.has_pdf_line_index,
+        row.pdf_line_index_version is not None,
+        row.pdf_line_index_source_pdf_sha256 is not None,
+    )
+    if not any(line_metadata):
+        raise DocumentPdfLineIndexUnavailableError(
+            f"Document {document_id} OCR artifact predates the persisted PDF line "
+            "index; retry OCR once to repair it."
+        )
+    if not all(line_metadata):
+        raise DocumentPdfLineIndexInvariantError(
+            f"Document {document_id} has partially populated PDF line index metadata."
+        )
+    if row.pdf_line_index_version != PDF_LINE_INDEX_VERSION:
+        raise DocumentPdfLineIndexStaleError(
+            f"Document {document_id} PDF line index version "
+            f"{row.pdf_line_index_version} is not supported; expected "
+            f"{PDF_LINE_INDEX_VERSION}."
+        )
+    if row.pdf_line_index_source_pdf_sha256 != row.source_pdf_sha256:
+        raise DocumentPdfLineIndexStaleError(
+            f"Document {document_id} PDF line index does not match the current "
+            "source PDF digest."
+        )
+    hashes = (
+        row.ocr_markdown_sha256,
+        row.ocr_blocks_sha256,
+        row.source_pdf_sha256,
+    )
+    if all(value is not None for value in hashes):
+        markdown_sha256, blocks_sha256, pdf_sha256 = hashes
+        assert markdown_sha256 is not None
+        assert blocks_sha256 is not None
+        assert pdf_sha256 is not None
+        assert row.pdf_line_index_version is not None
+        assert row.pdf_line_index_source_pdf_sha256 is not None
+        source = _SourceIdentity(
+            document_id=document_id,
+            ocr_markdown_sha256=markdown_sha256,
+            ocr_blocks_sha256=blocks_sha256,
+            source_pdf_sha256=pdf_sha256,
+            pdf_line_index_version=row.pdf_line_index_version,
+            pdf_line_index_source_pdf_sha256=(row.pdf_line_index_source_pdf_sha256),
+        )
+    return _IdentityProbe(
+        source=source,
+        alignment_rows=alignment_rows,
+        database_hydration_ms=_duration_ms(started_at),
+    )
+
+
+async def _build_and_remember_layout_source(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    document_id: UUID,
+    probe: _IdentityProbe,
+    flight_key: _FlightKey,
+    generation: int,
+) -> PdfBackedOcrLayoutSource:
+    build_started_at = perf_counter()
+    try:
+        async with session_factory() as session:
+            database_started_at = perf_counter()
+            ocr_source = await load_document_ocr_source(
+                session,
+                document_id=document_id,
+            )
+            database_hydration_ms = probe.database_hydration_ms + _duration_ms(
+                database_started_at
+            )
+            alignment_started_at = perf_counter()
+            alignment_index, fallback_reason = await _load_alignment_for_ocr_source(
+                session,
+                ocr_source=ocr_source,
+            )
+            alignment_hydration_ms = _duration_ms(alignment_started_at)
+
+        layout_started_at = perf_counter()
+        source = build_pdf_backed_ocr_layout_source(
+            ocr_source,
+            alignment_index=alignment_index,
+            alignment_fallback_reason=fallback_reason,
+        )
+        layout_context_construction_ms = _duration_ms(layout_started_at)
+        metrics = OcrLayoutSourceLoadObservability(
+            database_hydration_ms=database_hydration_ms,
+            alignment_hydration_ms=alignment_hydration_ms,
+            layout_context_construction_ms=layout_context_construction_ms,
+            cache_build_duration_ms=_duration_ms(build_started_at),
+        )
+        source = replace(source, load_observability=metrics)
+        cache_key = _cache_key_for_built_source(
+            source,
+            probe.source,
+            alignment_rows=probe.alignment_rows,
+        )
+        if cache_key is not None and generation == _OCR_LAYOUT_SOURCE_CACHE_GENERATION:
+            _remember_layout_source(cache_key, source)
+        return source
+    finally:
+        current = _OCR_LAYOUT_SOURCE_INFLIGHT.get(flight_key)
+        if current is asyncio.current_task():
+            _OCR_LAYOUT_SOURCE_INFLIGHT.pop(flight_key, None)
 
 
 def alignment_observability_payload(
     source: PdfBackedOcrLayoutSource,
-) -> dict[str, str | None]:
+) -> dict[str, str | bool | int | None]:
     return {
         "alignment_mode": source.alignment_mode,
         "alignment_fallback_reason": source.alignment_fallback_reason,
+        **source.load_observability.to_payload(),
     }
+
+
+def clear_ocr_layout_source_cache() -> None:
+    """Clear completed snapshots for tests and process lifecycle management."""
+
+    global _OCR_LAYOUT_SOURCE_CACHE_EVICTIONS
+    global _OCR_LAYOUT_SOURCE_CACHE_GENERATION
+    _OCR_LAYOUT_SOURCE_CACHE.clear()
+    _OCR_LAYOUT_SOURCE_CACHE_EVICTIONS = 0
+    _OCR_LAYOUT_SOURCE_CACHE_GENERATION += 1
+
+
+def _find_cached_layout_source(
+    probe: _IdentityProbe,
+) -> PdfBackedOcrLayoutSource | None:
+    if probe.source is None:
+        return None
+    for key in reversed(_OCR_LAYOUT_SOURCE_CACHE):
+        if not _key_has_source(key, probe.source):
+            continue
+        source = _OCR_LAYOUT_SOURCE_CACHE[key]
+        expected_pages = tuple(
+            page.page_index for page in source.ocr_source.pdf_line_index.pages
+        )
+        persisted_identity = _persisted_alignment_identity(
+            probe.source,
+            probe.alignment_rows,
+            expected_pages=expected_pages,
+        )
+        expected_alignment: AlignmentCacheIdentity = (
+            persisted_identity
+            if persisted_identity is not None
+            else DynamicAlignmentCacheIdentity(
+                observed_page_identities=probe.alignment_rows
+            )
+        )
+        if key.alignment_identity != expected_alignment:
+            continue
+        _OCR_LAYOUT_SOURCE_CACHE.move_to_end(key)
+        return source
+    return None
+
+
+def _cache_key_for_built_source(
+    source: PdfBackedOcrLayoutSource,
+    probed_source: _SourceIdentity | None,
+    *,
+    alignment_rows: tuple[AlignmentPageIdentityRow, ...],
+) -> OcrLayoutSourceCacheKey | None:
+    ocr_source = source.ocr_source
+    hashes = (
+        ocr_source.ocr_markdown_sha256,
+        ocr_source.ocr_blocks_sha256,
+        ocr_source.source_pdf_sha256,
+    )
+    if probed_source is None or any(value is None for value in hashes):
+        return None
+    if (
+        probed_source.document_id != ocr_source.document_id
+        or probed_source.ocr_markdown_sha256 != ocr_source.ocr_markdown_sha256
+        or probed_source.ocr_blocks_sha256 != ocr_source.ocr_blocks_sha256
+        or probed_source.source_pdf_sha256 != ocr_source.source_pdf_sha256
+    ):
+        return None
+    if source.alignment_mode == "persisted":
+        alignment_identity: AlignmentCacheIdentity = PersistedAlignmentCacheIdentity(
+            alignment_version=ALIGNMENT_VERSION,
+            source_ocr_markdown_sha256=probed_source.ocr_markdown_sha256,
+            source_ocr_blocks_sha256=probed_source.ocr_blocks_sha256,
+            source_pdf_sha256=probed_source.source_pdf_sha256,
+            page_indices=tuple(
+                page.page_index for page in ocr_source.pdf_line_index.pages
+            ),
+        )
+    else:
+        alignment_identity = DynamicAlignmentCacheIdentity(
+            observed_page_identities=alignment_rows
+        )
+    return OcrLayoutSourceCacheKey(
+        document_id=probed_source.document_id,
+        ocr_markdown_sha256=probed_source.ocr_markdown_sha256,
+        ocr_blocks_sha256=probed_source.ocr_blocks_sha256,
+        source_pdf_sha256=probed_source.source_pdf_sha256,
+        pdf_line_index_version=probed_source.pdf_line_index_version,
+        pdf_line_index_source_pdf_sha256=(
+            probed_source.pdf_line_index_source_pdf_sha256
+        ),
+        alignment_identity=alignment_identity,
+    )
+
+
+def _persisted_alignment_identity(
+    source: _SourceIdentity,
+    rows: tuple[AlignmentPageIdentityRow, ...],
+    *,
+    expected_pages: tuple[int, ...],
+) -> PersistedAlignmentCacheIdentity | None:
+    current_pages = tuple(
+        row.page_index
+        for row in rows
+        if row.alignment_version == ALIGNMENT_VERSION
+        and row.source_ocr_markdown_sha256 == source.ocr_markdown_sha256
+        and row.source_ocr_blocks_sha256 == source.ocr_blocks_sha256
+        and row.source_pdf_sha256 == source.source_pdf_sha256
+    )
+    if current_pages != expected_pages:
+        return None
+    return PersistedAlignmentCacheIdentity(
+        alignment_version=ALIGNMENT_VERSION,
+        source_ocr_markdown_sha256=source.ocr_markdown_sha256,
+        source_ocr_blocks_sha256=source.ocr_blocks_sha256,
+        source_pdf_sha256=source.source_pdf_sha256,
+        page_indices=expected_pages,
+    )
+
+
+def _key_has_source(key: OcrLayoutSourceCacheKey, source: _SourceIdentity) -> bool:
+    return (
+        key.document_id == source.document_id
+        and key.ocr_markdown_sha256 == source.ocr_markdown_sha256
+        and key.ocr_blocks_sha256 == source.ocr_blocks_sha256
+        and key.source_pdf_sha256 == source.source_pdf_sha256
+        and key.pdf_line_index_version == source.pdf_line_index_version
+        and key.pdf_line_index_source_pdf_sha256
+        == source.pdf_line_index_source_pdf_sha256
+    )
+
+
+def _remember_layout_source(
+    key: OcrLayoutSourceCacheKey,
+    source: PdfBackedOcrLayoutSource,
+) -> None:
+    global _OCR_LAYOUT_SOURCE_CACHE_EVICTIONS
+    _OCR_LAYOUT_SOURCE_CACHE[key] = source
+    _OCR_LAYOUT_SOURCE_CACHE.move_to_end(key)
+    while len(_OCR_LAYOUT_SOURCE_CACHE) > _OCR_LAYOUT_SOURCE_CACHE_MAX_ENTRIES:
+        _OCR_LAYOUT_SOURCE_CACHE.popitem(last=False)
+        _OCR_LAYOUT_SOURCE_CACHE_EVICTIONS += 1
+
+
+def _consume_background_task_exception(
+    task: asyncio.Task[PdfBackedOcrLayoutSource],
+) -> None:
+    if not task.cancelled():
+        task.exception()
+
+
+def _duration_ms(started_at: float) -> int:
+    return max(0, round((perf_counter() - started_at) * 1000))
+
+
+def _log_cache_resolution(
+    *,
+    document_id: UUID,
+    metrics: OcrLayoutSourceLoadObservability,
+) -> None:
+    logger.info(
+        "OCR layout source cache resolved.",
+        extra={
+            "document_id": str(document_id),
+            **metrics.to_payload(),
+        },
+    )

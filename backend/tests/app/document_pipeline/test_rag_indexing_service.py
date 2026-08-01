@@ -291,6 +291,17 @@ async def test_document_pipeline_service_stores_rag_chunks(
             input_load_event.payload_json["alignment_fallback_reason"]
             == "alignment_unavailable"
         )
+        assert input_load_event.payload_json["ocr_layout_cache_hit"] is False
+        for field_name in (
+            "ocr_layout_database_hydration_ms",
+            "ocr_layout_alignment_hydration_ms",
+            "ocr_layout_context_construction_ms",
+            "ocr_layout_cache_build_duration_ms",
+            "ocr_layout_cache_entry_count",
+            "ocr_layout_cache_eviction_count",
+        ):
+            assert isinstance(input_load_event.payload_json[field_name], int)
+            assert input_load_event.payload_json[field_name] >= 0
 
 
 async def test_rag_chunking_allows_empty_statement_rows(
