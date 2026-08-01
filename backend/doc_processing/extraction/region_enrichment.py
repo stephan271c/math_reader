@@ -56,10 +56,11 @@ from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import TexExtractionResult
 
 from .contracts import EnrichmentConfig
-from .extraction_runner import ExtractionPart
+from .extraction_runner import ExtractionPart, ExtractionStageResult
 from .parts import FlattenedStatement, flatten_statement_payloads_strict
 from .statement_location import (
     CanonicalStatementLocation,
+    StatementLocationAuditPayload,
     StatementLocationRequest,
     apply_statement_highlight_safety_guard,
     locate_statement_spans_joint,
@@ -78,11 +79,16 @@ from .statement_spans import (
 RegionEnrichmentStatement = InternalReferenceResolverStatementPayload
 StatementSpanCounts = dict[str, int]
 StatementPublicationOutcome = TexReferenceProjectionOutcome
+StatementLocationEvidencePair = tuple[
+    StatementLocationAuditPayload | None,
+    StatementLocationAuditPayload | None,
+]
 _LARGE_STATEMENT_PAGE_RATIO = 0.50
 
 
 @dataclass(frozen=True, slots=True)
 class StructuralReconciliationStageResult:
+    extraction: ExtractionStageResult
     reconciliation: ReconciliationResult
     statements: tuple[ReconciledStatementPayload, ...]
     statement_part_contexts: Mapping[int, ExtractionPart]
@@ -104,7 +110,7 @@ class BaseReferenceGraphStageResult:
     geometry: GeometryEnrichmentStageResult
     graph: ResolvedReferenceGraph
     stats: ResolutionStats
-    location_evidence_by_index: Mapping[int, tuple[object, object]]
+    location_evidence_by_index: Mapping[int, StatementLocationEvidencePair]
     bbox_index_loaded: bool
 
 
@@ -161,7 +167,7 @@ def _required_str_field(
 
 
 def _flatten_extraction_parts(
-    parts: list[ExtractionPart],
+    parts: Sequence[ExtractionPart],
 ) -> tuple[tuple[FlattenedStatement, ...], dict[int, ExtractionPart], int]:
     flattened = flatten_statement_payloads_strict(
         (part.part_name, part.payload) for part in parts
@@ -265,7 +271,7 @@ def _pre_reconciliation_locations(
 def _reconciled_part_contexts(
     statements: list[ReconciledStatementPayload],
     *,
-    parts: list[ExtractionPart],
+    parts: Sequence[ExtractionPart],
     reconciliation_result: ReconciliationResult,
 ) -> dict[int, ExtractionPart]:
     by_origin = {
@@ -753,14 +759,15 @@ def _attach_statement_regions(
 
 
 def run_structural_reconciliation_stage(
+    extraction: ExtractionStageResult,
     *,
     markdown_text: str,
-    parts: list[ExtractionPart],
     tex_result: TexExtractionResult | None = None,
     reconciliation_policy: ReconciliationPolicy | None = None,
     statement_matcher_diagnostics_enabled: bool = False,
 ) -> StructuralReconciliationStageResult:
     """Own flattened parts through structural TeX/LLM/OCR reconciliation."""
+    parts = extraction.parts
     statements, statement_part_contexts, parts_skipped = _flatten_extraction_parts(
         parts
     )
@@ -798,6 +805,7 @@ def run_structural_reconciliation_stage(
         provenance_by_final_index[final_index] = decision
 
     return StructuralReconciliationStageResult(
+        extraction=extraction,
         reconciliation=reconciliation_result,
         statements=reconciled_statements,
         statement_part_contexts=dict(reconciled_part_contexts),
@@ -871,15 +879,18 @@ def run_base_reference_graph_stage(
 
     # Location evidence is application/audit data, not a reference-resolution
     # input. Keep it beside the resolver pass and restore it only on publication.
-    location_evidence_by_index = {
+    location_evidence_by_index: dict[int, StatementLocationEvidencePair] = {
         _required_int_field(
             statement,
             position=position,
             field_name="index",
             context="region enrichment statement",
-        ): (
-            cast(dict[str, Any], statement).pop("statement_location", None),
-            cast(dict[str, Any], statement).pop("proof_location", None),
+        ): cast(
+            StatementLocationEvidencePair,
+            (
+                cast(dict[str, Any], statement).pop("statement_location", None),
+                cast(dict[str, Any], statement).pop("proof_location", None),
+            ),
         )
         for position, statement in enumerate(region_statements)
     }
@@ -958,9 +969,9 @@ def run_statement_publication_stage(
             field_name="index",
             context="resolved statement",
         )
-        statement_location, proof_location = base.location_evidence_by_index.get(
-            statement_index, (None, None)
-        )
+        statement_location, proof_location = base.location_evidence_by_index[
+            statement_index
+        ]
         if statement_location is not None:
             published["statement_location"] = statement_location
         if proof_location is not None:
@@ -1012,48 +1023,4 @@ def run_statement_publication_stage(
         enrichment=details,
         reconciliation_summary=reconciliation_summary,
         outcome=projection.outcome,
-    )
-
-
-def run_enrichment(
-    *,
-    document_id: str,
-    markdown_text: str,
-    layout_context: PdfBackedDocumentLayoutContext,
-    parts: list[ExtractionPart],
-    config: EnrichmentConfig,
-    tex_result: TexExtractionResult | None = None,
-    reconciliation_policy: ReconciliationPolicy | None = None,
-    statement_matcher_diagnostics_enabled: bool = False,
-) -> tuple[dict[str, Any], dict[str, Any], ReconciliationObservabilitySummary]:
-    """Compatibility composition for callers that do not need stage telemetry."""
-
-    structural = run_structural_reconciliation_stage(
-        markdown_text=markdown_text,
-        parts=parts,
-        tex_result=tex_result,
-        reconciliation_policy=reconciliation_policy,
-        statement_matcher_diagnostics_enabled=statement_matcher_diagnostics_enabled,
-    )
-    geometry = run_geometry_enrichment_stage(
-        structural,
-        markdown_text=markdown_text,
-        layout_context=layout_context,
-        config=config,
-    )
-    base = run_base_reference_graph_stage(
-        geometry,
-        layout_context=layout_context,
-        config=config,
-        tex_result=tex_result,
-    )
-    projection = run_tex_reference_projection_stage(base, tex_result=tex_result)
-    publication = run_statement_publication_stage(
-        projection,
-        document_id=document_id,
-    )
-    return (
-        publication.resolved_statements,
-        publication.enrichment,
-        publication.reconciliation_summary,
     )

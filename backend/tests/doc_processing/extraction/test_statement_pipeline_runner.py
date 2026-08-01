@@ -14,6 +14,7 @@ from doc_processing.extraction.contracts import (
     StatementPipelineConfig,
 )
 from doc_processing.extraction.extraction_runner import (
+    ExtractionStageResult,
     _run_extraction_async,
     _run_llm_extraction,
     build_extraction_run_key,
@@ -198,8 +199,9 @@ async def test_live_pipeline_classifies_admitted_statement_location_once(
         "classify_statement_span_offsets",
         counting_classification,
     )
+    config = StatementPipelineConfig()
 
-    await run_statement_pipeline_async(
+    result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=statement_text,
         layout_context=_pdf_backed_layout_context(
@@ -207,7 +209,7 @@ async def test_live_pipeline_classifies_admitted_statement_location_once(
             markdown_text=statement_text,
             ocr_blocks=[[_ocr_block(0, statement_text)]],
         ),
-        config=StatementPipelineConfig(),
+        config=config,
         extraction_payloads=[
             _normalized_payload(
                 source_file="chunk_001.md",
@@ -217,6 +219,14 @@ async def test_live_pipeline_classifies_admitted_statement_location_once(
     )
 
     assert calls == 1
+    assert result.to_payload()["extraction"] == {
+        "provider": "fixture",
+        "model": config.extraction.model,
+        "prompt_file": str(config.extraction.prompt_file),
+        "processed": 1,
+        "skipped": 0,
+        "errors": 0,
+    }
 
 
 async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> None:
@@ -281,6 +291,62 @@ async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> N
     assert captured["request_model"] == "glm-5.1"
     assert captured["closed"] is True
     assert len(parts) == 1
+
+
+async def test_fixture_and_provider_extraction_share_owned_stage_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chunks = [
+        MarkdownChunk("chunk_001", "First.", 0, 6, {}),
+        MarkdownChunk("chunk_002", "Second.", 7, 14, {}),
+    ]
+    fixture_config = ExtractionConfig()
+    payloads = [
+        _normalized_payload(
+            source_file=f"{chunk.chunk_id}.md",
+            response=[_statement_payload(statement=chunk.source_text)],
+        )
+        for chunk in chunks
+    ]
+    fixture_result = await _run_extraction_async(
+        chunks,
+        fixture_config,
+        markdown_text="First.\nSecond.",
+        chunk_limit=30_000,
+        extraction_payloads=payloads,
+    )
+
+    async def fake_llm_extraction(*args, **kwargs):  # type: ignore[no-untyped-def]
+        del args, kwargs
+        return list(fixture_result.parts)
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.extraction_runner._run_llm_extraction",
+        fake_llm_extraction,
+    )
+    provider_result = await _run_extraction_async(
+        chunks,
+        ExtractionConfig(provider="llm"),
+        markdown_text="First.\nSecond.",
+        chunk_limit=30_000,
+    )
+
+    assert isinstance(fixture_result, ExtractionStageResult)
+    assert isinstance(provider_result, ExtractionStageResult)
+    assert isinstance(fixture_result.parts, tuple)
+    assert isinstance(provider_result.parts, tuple)
+    assert [part.source_chunk_id for part in provider_result.parts] == [
+        "chunk_001",
+        "chunk_002",
+    ]
+    assert fixture_result.summary == {
+        "provider": "fixture",
+        "model": fixture_config.model,
+        "prompt_file": str(fixture_config.prompt_file),
+        "processed": 2,
+        "skipped": 0,
+        "errors": 0,
+    }
 
 
 async def test_malformed_provider_payload_fails_before_cache_insertion(
@@ -572,7 +638,8 @@ async def test_changed_matcher_policy_reuses_llm_cache_and_reruns_enrichment(
         async def store_part(self, *, run_key, chunk, payload):
             raise AssertionError("cache hit must not be rewritten")
 
-    def fake_structural_reconciliation(**kwargs):
+    def fake_structural_reconciliation(extraction, **kwargs):
+        assert isinstance(extraction, ExtractionStageResult)
         policy = kwargs["reconciliation_policy"]
         enrichment_recovery_settings.append(policy.automatic_recovery_enabled)
         enrichment_diagnostics_settings.append(

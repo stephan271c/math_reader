@@ -1,0 +1,1 @@
+backend/tests/fixtures/chat_ui_stream/*.sse whitespace=-blank-at-eof

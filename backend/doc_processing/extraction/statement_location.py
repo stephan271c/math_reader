@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from functools import lru_cache
 import math
-from typing import Literal, Self
+from typing import Literal, Self, TypedDict
 
 from doc_processing.matching.evidence import TokenEvidence, collect_token_evidence
 from doc_processing.matching.normalization import (
@@ -44,6 +44,15 @@ _STRUCTURAL_BOUNDARY_EVIDENCE = frozenset(
         "part_boundary",
     }
 )
+
+
+class StatementLocationAuditPayload(TypedDict):
+    consumer_eligibility: dict[str, bool]
+    content_validation: dict[str, object]
+    located_span: dict[str, object]
+    normalization_profile_id: str
+    policy_id: str
+    schema_version: Literal["statement-location-audit-v2"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1124,7 +1133,7 @@ def statement_location_audit_payload(
     validation: StatementSpanValidation,
     *,
     highlight_scope: Literal["statement", "proof"] = "statement",
-) -> dict[str, object]:
+) -> StatementLocationAuditPayload:
     if highlight_scope == "statement":
         location = apply_statement_highlight_safety_guard(location, validation)
     return {
@@ -1148,6 +1157,7 @@ __all__ = [
     "ExtractionSpanMismatchError",
     "LocatedSpan",
     "StatementLocationAlternative",
+    "StatementLocationAuditPayload",
     "StatementLocationRequest",
     "apply_statement_highlight_safety_guard",
     "content_validation_payload",

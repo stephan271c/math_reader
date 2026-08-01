@@ -18,6 +18,7 @@ from app.observability.contracts import LlmUsageObserver
 from .chunks import build_markdown_chunks
 from .contracts import StatementPipelineConfig
 from .extraction_runner import (
+    ExtractionStageResult,
     StatementExtractionCache,
     _run_extraction_async,
 )
@@ -175,12 +176,12 @@ async def run_statement_pipeline_async(
         )
 
     async def extract_and_enrich() -> tuple[
-        dict[str, Any],
+        ExtractionStageResult,
         dict[str, Any],
         dict[str, Any],
         ReconciliationObservabilitySummary,
     ]:
-        extraction, parts = await _run_extraction_async(
+        extraction = await _run_extraction_async(
             chunks,
             config.extraction,
             markdown_text=markdown_text,
@@ -195,10 +196,10 @@ async def run_statement_pipeline_async(
         structural = await observe_statement_stage(
             observer,
             stage=StatementTelemetryStage.STRUCTURAL_RECONCILIATION,
-            payload_json={"part_count": len(parts)},
+            payload_json={"part_count": len(extraction.parts)},
             operation=lambda: run_structural_reconciliation_stage(
+                extraction,
                 markdown_text=markdown_text,
-                parts=parts,
                 tex_result=tex_result,
                 reconciliation_policy=reconciliation_policy,
                 statement_matcher_diagnostics_enabled=(
@@ -274,7 +275,7 @@ async def run_statement_pipeline_async(
     )
     return StatementPipelineResult.from_pipeline_data(
         chunking=chunking,
-        extraction=extraction,
+        extraction=extraction.summary,
         enrichment=enrichment,
         resolved_statements=resolved_statements,
         reconciliation_summary=reconciliation_summary,

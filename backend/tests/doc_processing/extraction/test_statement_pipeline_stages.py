@@ -1,12 +1,20 @@
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
-from doc_processing.extraction.contracts import StatementPipelineConfig
+from doc_processing.extraction.chunks import build_markdown_chunks
+from doc_processing.extraction.contracts import (
+    ExtractionConfig,
+    StatementPipelineConfig,
+)
+from doc_processing.extraction.extraction_runner import (
+    ExtractionStageResult,
+    _run_extraction_async,
+)
 from doc_processing.extraction.observability import (
     StatementPipelineTelemetryRecord,
     StatementTelemetryStage,
@@ -14,9 +22,13 @@ from doc_processing.extraction.observability import (
 from doc_processing.extraction.region_enrichment import (
     BaseReferenceGraphStageResult,
     GeometryEnrichmentStageResult,
+    StatementPublicationStageResult,
     StructuralReconciliationStageResult,
     TexReferenceProjectionStageResult,
+    run_base_reference_graph_stage,
+    run_geometry_enrichment_stage,
     run_statement_publication_stage,
+    run_structural_reconciliation_stage,
     run_tex_reference_projection_stage,
 )
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
@@ -33,6 +45,12 @@ from tests.doc_processing.references.test_tex_overlay import (
     _reconciliation,
     _target,
     _tex_result as _overlay_tex_result,
+)
+from tests.doc_processing.extraction.statement_pipeline_scenarios import (
+    _normalized_payload,
+    _ocr_block,
+    _pdf_backed_layout_context,
+    _statement_payload,
 )
 
 
@@ -63,6 +81,17 @@ def _base_stage(
         final_statements=final_statements,
     )
     structural = StructuralReconciliationStageResult(
+        extraction=ExtractionStageResult(
+            summary={
+                "provider": "fixture",
+                "model": "test",
+                "prompt_file": "test",
+                "processed": 0,
+                "skipped": 0,
+                "errors": 0,
+            },
+            parts=(),
+        ),
         reconciliation=reconciliation,
         statements=reconciliation.statements,
         statement_part_contexts={},
@@ -80,7 +109,9 @@ def _base_stage(
         geometry=geometry,
         graph=ResolvedReferenceGraph.from_payloads(final_statements),
         stats=ResolutionStats(),
-        location_evidence_by_index={},
+        location_evidence_by_index={
+            statement["index"]: (None, None) for statement in final_statements
+        },
         bbox_index_loaded=False,
     )
 
@@ -96,7 +127,17 @@ def _install_stage_fakes(
     async def fake_extraction(*args: object, **kwargs: object):
         del args, kwargs
         counts["extraction_parts"] += 1
-        return {"processed": 1}, []
+        return ExtractionStageResult(
+            summary={
+                "provider": "fixture",
+                "model": "test",
+                "prompt_file": "test",
+                "processed": 0,
+                "skipped": 0,
+                "errors": 0,
+            },
+            parts=(),
+        )
 
     def stage_result(stage: str, value: object) -> object:
         counts[stage] += 1
@@ -111,7 +152,7 @@ def _install_stage_fakes(
     monkeypatch.setattr(
         "doc_processing.extraction.statement_pipeline."
         "run_structural_reconciliation_stage",
-        lambda **kwargs: stage_result(
+        lambda *args, **kwargs: stage_result(
             "structural_reconciliation",
             SimpleNamespace(statements=()),
         ),
@@ -315,3 +356,83 @@ def test_mixed_valid_and_conflicting_edges_use_degraded_projection_copy() -> Non
     assert [
         reference["resolved_index"] for reference in projected[1]["references"]
     ] == [2]
+
+
+async def test_real_stage_functions_return_declared_types_and_restore_locations() -> (
+    None
+):
+    first = "Theorem 1. Every compact metric space is complete."
+    proof = "Proof. This follows from compactness."
+    second = "Lemma 2. Every finite metric space is compact."
+    markdown = f"{first}\n{proof}\n\n{second}"
+    chunks = build_markdown_chunks(markdown, limit=30_000)
+    extraction = await _run_extraction_async(
+        chunks,
+        ExtractionConfig(),
+        markdown_text=markdown,
+        chunk_limit=30_000,
+        extraction_payloads=[
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
+                    _statement_payload(statement=first, proof=proof),
+                    _statement_payload(statement=second, statement_type="Lemma"),
+                ],
+            )
+        ],
+    )
+    layout = _pdf_backed_layout_context(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=[[_ocr_block(0, markdown)]],
+    )
+
+    structural = run_structural_reconciliation_stage(
+        extraction,
+        markdown_text=markdown,
+    )
+    geometry = run_geometry_enrichment_stage(
+        structural,
+        markdown_text=markdown,
+        layout_context=layout,
+        config=StatementPipelineConfig().enrichment,
+    )
+    base = run_base_reference_graph_stage(
+        geometry,
+        layout_context=layout,
+        config=StatementPipelineConfig().enrichment,
+        tex_result=None,
+    )
+    projection = run_tex_reference_projection_stage(base, tex_result=None)
+    publication = run_statement_publication_stage(projection, document_id="doc")
+
+    assert isinstance(extraction, ExtractionStageResult)
+    assert isinstance(extraction.parts, tuple)
+    assert isinstance(structural, StructuralReconciliationStageResult)
+    assert structural.extraction is extraction
+    assert isinstance(geometry, GeometryEnrichmentStageResult)
+    assert isinstance(base, BaseReferenceGraphStageResult)
+    assert isinstance(projection, TexReferenceProjectionStageResult)
+    assert isinstance(publication, StatementPublicationStageResult)
+    assert base.location_evidence_by_index[0][0] is not None
+    assert base.location_evidence_by_index[0][1] is not None
+    assert base.location_evidence_by_index[1][0] is not None
+    assert base.location_evidence_by_index[1][1] is None
+    published = publication.resolved_statements["statements"]
+    assert "statement_location" in published[0]
+    assert "proof_location" in published[0]
+    assert "statement_location" in published[1]
+    assert "proof_location" not in published[1]
+
+
+def test_publication_fails_when_location_evidence_entry_is_missing() -> None:
+    tex_result = _overlay_tex_result(targets=())
+    final_statements = tuple(_final_statement(index) for index in range(3))
+    base = _base_stage(tex_result=tex_result, final_statements=final_statements)
+    projection = run_tex_reference_projection_stage(
+        replace(base, location_evidence_by_index={}),
+        tex_result=None,
+    )
+
+    with pytest.raises(KeyError, match="0"):
+        run_statement_publication_stage(projection, document_id="doc")

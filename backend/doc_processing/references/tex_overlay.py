@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, cast
+from typing import Any, Literal, cast, get_args
 
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
@@ -62,21 +62,7 @@ TEX_REFERENCE_PROJECTION_OUTCOMES = {
     "no_tex",
 }
 
-_TEX_EDGE_DECISION_KINDS = {
-    "corroborated",
-    "corrected",
-    "projected",
-    "ambiguous_locator_appended",
-    "self_target",
-    "non_statement_target",
-    "equation_target_retained",
-    "source_absent",
-    "target_absent",
-    "orphaned",
-    "ambiguous",
-    "proof_not_accepted",
-    "target_identity_conflict",
-}
+_TEX_EDGE_DECISION_KINDS = frozenset(get_args(TexEdgeDecisionKind))
 _REFERENCE_OWNER_KINDS = {"statement", "proof"}
 _REFERENCE_TARGET_KINDS = {
     "statement",
@@ -95,12 +81,14 @@ _TARGET_IDENTITY_CONFLICT_FIELDS = {
     "display_number",
     "target_presence",
 }
-_ACCEPTED_TEX_EDGE_DECISIONS = {
-    "corroborated",
-    "corrected",
-    "projected",
-    "ambiguous_locator_appended",
-}
+_APPLICATION_TEX_EDGE_DECISIONS: frozenset[TexEdgeDecisionKind] = frozenset(
+    {
+        "corroborated",
+        "corrected",
+        "projected",
+        "ambiguous_locator_appended",
+    }
+)
 _BOUNDED_TEX_CONFLICT_DECISIONS = {
     "target_identity_conflict",
     "target_absent",
@@ -272,7 +260,7 @@ def classify_tex_reference_projection_outcome(
     if decisions is None:
         return "no_tex"
     accepted = any(
-        decision.decision in _ACCEPTED_TEX_EDGE_DECISIONS for decision in decisions
+        decision.decision in _APPLICATION_TEX_EDGE_DECISIONS for decision in decisions
     )
     bounded_conflict = any(
         decision.decision in _BOUNDED_TEX_CONFLICT_DECISIONS for decision in decisions
@@ -957,6 +945,14 @@ def merge_reference_graph_edges(
     for item in built:
         if not isinstance(item, (TexReferenceEdge, TexEdgeDecision)):
             raise TypeError("TeX edge build items must use the typed edge contract")
+        if (
+            isinstance(item, TexEdgeDecision)
+            and item.decision in _APPLICATION_TEX_EDGE_DECISIONS
+        ):
+            raise ValueError(
+                f"TeX edge decision kind {item.decision!r} is invalid during "
+                "the build phase"
+            )
         if item.mention_id in mention_ids:
             raise ValueError(f"TeX mention identity {item.mention_id!r} appears twice")
         mention_ids.add(item.mention_id)

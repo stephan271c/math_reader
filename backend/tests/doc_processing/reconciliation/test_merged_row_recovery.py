@@ -8,7 +8,7 @@ from doc_processing.reconciliation import reconciler as reconciler_module
 from doc_processing.references.tex_overlay import (
     project_reconciled_tex_statement_reference_edges,
 )
-from doc_processing.reconciliation import reconcile_statements
+from doc_processing.reconciliation import ReconciliationPolicy, reconcile_statements
 from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import (
     TexReferenceMention,
@@ -179,6 +179,38 @@ def test_weil_moore_shape_recovers_ordered_nonoverlapping_example_and_reference(
     assert projected_reference["resolved_index"] == 1
 
 
+def test_disabled_recovery_preserves_the_original_multi_segment_llm_row() -> None:
+    markdown, llm_rows, source, spans = _fixture()
+    original_payload = llm_rows[0].to_payload()
+
+    result = reconcile_statements(
+        llm_rows,
+        markdown_text=markdown,
+        tex_result=source,
+        llm_spans=spans,
+        policy=ReconciliationPolicy(automatic_recovery_enabled=False),
+    )
+
+    assert result.statements[0] == original_payload
+    assert [row["author_label"] for row in result.statements] == [
+        "7.7",
+        "7.9",
+        "7.12",
+    ]
+    assert [row["statement"] for row in result.statements[1:]] == [
+        PROPOSITION_BODY,
+        LATER_BODY,
+    ]
+    assert result.tex_to_final_index == ((2, 1), (3, 2))
+    assert result.merged_row_recovery_decisions == ()
+    assert all(
+        decision.link_method != "merged_row_recovery"
+        for decision in result.link_decisions
+    )
+    example_link = result.link_decisions[1]
+    assert example_link.outcome == "unlinked"
+
+
 def test_unique_owner_suffix_preserves_document_order() -> None:
     merged = f"{EXAMPLE_BODY}\n\n{REMARK_BODY}"
     source = tex_result(
@@ -270,6 +302,51 @@ def test_single_differently_labeled_strict_subspan_recovers_with_contiguous_owne
     assert decision.reason == "unique_contiguous_owner_remainder"
     assert decision.owner_start_offset is not None
     assert decision.owner_end_offset is not None
+
+
+def test_disabled_recovery_preserves_the_original_single_subspan_llm_row() -> None:
+    merged = f"{SHORT_OWNER_BODY}\n\n{EXAMPLE_BODY}"
+    original = llm_statement(
+        merged,
+        0,
+        statement_type="Remark",
+        author_label="7.7",
+        proof="The original proof remains attached.",
+        equations=["x = y"],
+        references=[
+            {
+                "raw": "Theorem 7.6",
+                "kind": "absolute",
+                "citation": None,
+                "target": None,
+            }
+        ],
+    )
+    source = tex_result(
+        (
+            tex_statement(
+                0,
+                EXAMPLE_BODY,
+                statement_type="example",
+                display_number="7.8",
+            ),
+        )
+    )
+
+    result = reconcile_statements(
+        [original],
+        markdown_text=merged,
+        tex_result=source,
+        llm_spans={0: (0, len(merged))},
+        policy=ReconciliationPolicy(automatic_recovery_enabled=False),
+    )
+
+    assert result.statements == (original.to_payload(),)
+    assert result.tex_to_final_index == ()
+    assert result.merged_row_recovery_decisions == ()
+    [link] = result.link_decisions
+    assert link.outcome == "unlinked"
+    assert link.reason == "label_identity_conflict"
 
 
 def test_single_internal_subspan_abstains_when_owner_would_be_discontiguous() -> None:

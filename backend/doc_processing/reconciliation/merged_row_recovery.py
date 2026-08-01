@@ -352,8 +352,12 @@ def recover_merged_llm_rows(
     llm_rows: list[_LlmRow],
     markdown_text: str,
     proof_spans: Sequence[TextSpan],
+    automatic_recovery_enabled: bool,
 ) -> tuple[MergedRowRecoveryDecision, ...]:
     """Split only uniquely ordered, proof-safe, high-confidence OCR segments."""
+
+    if not automatic_recovery_enabled:
+        return ()
 
     decisions: list[MergedRowRecoveryDecision] = []
     for llm in llm_rows:

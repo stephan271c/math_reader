@@ -12,9 +12,15 @@ import { act, fireEvent, waitFor, within } from "@testing-library/react";
 
 import userEvent from "@testing-library/user-event";
 
+import { getExternalStoreMessages } from "@assistant-ui/react";
+
 import { queryKeys } from "@/lib/query-keys";
 
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
+
+import type { AssistantChatMessage, PdfChatMessage } from "@/lib/chat/types";
+
+import { buildAssistantCitationProjection } from "@/sections/chat/citations/projection";
 
 import { canonicalThreadId as refineCanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 
@@ -43,10 +49,34 @@ const streamFixtureRoot = new URL(
   import.meta.url,
 );
 
-async function streamFixture(name: "success" | "error") {
+async function streamFixture(
+  name: "success" | "error" | "statement-annotations",
+) {
   return new Uint8Array(
     await readFile(new URL(`${name}.sse`, streamFixtureRoot)),
   );
+}
+
+async function statementAnnotationStreamBody(): Promise<
+  ReadableStream<Uint8Array>
+> {
+  const bytes = await streamFixture("statement-annotations");
+  const contract = JSON.parse(
+    await readFile(new URL("contract.json", streamFixtureRoot), "utf8"),
+  ) as { statement_annotation_split_offsets: number[] };
+  const offsets = [
+    0,
+    ...contract.statement_annotation_split_offsets,
+    bytes.byteLength,
+  ];
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (let index = 0; index < offsets.length - 1; index += 1) {
+        controller.enqueue(bytes.slice(offsets[index], offsets[index + 1]));
+      }
+      controller.close();
+    },
+  });
 }
 
 function resumableKey(threadId: CanonicalThreadId): string {
@@ -228,6 +258,22 @@ function assertTextMarkersInOrder(
     assert.ok(index > previousIndex, `Expected ${marker} after prior marker`);
     previousIndex = index;
   }
+}
+
+function assembledAssistantMessage(
+  runtime: RuntimeHarness["snapshot"] extends () => infer S
+    ? S extends { controller: infer C }
+      ? C
+      : never
+    : never,
+): AssistantChatMessage {
+  const assistant = runtime.observation
+    .getThread(threadA)
+    .messages.find((message) => message.role === "assistant");
+  assert.ok(assistant);
+  const message = getExternalStoreMessages<PdfChatMessage>(assistant)[0];
+  assert.equal(message?.role, "assistant");
+  return message as AssistantChatMessage;
 }
 
 // Settlement cannot precede canonical initialization through the public
@@ -504,6 +550,133 @@ test(
       harness.getCachedMessages(threadA)?.[1]?.parts,
       canonicalSnapshot[1]?.metadata_json?.ui_parts,
     );
+  },
+);
+
+test(
+  "Python statement annotations survive resume assembly and match canonical history",
+  { timeout: 5_000 },
+  async (t) => {
+    const answer = "😀 See Theorem 4.5.";
+    const annotationPart = {
+      type: "data-statement-mention-annotations" as const,
+      data: {
+        occurrences: [
+          {
+            text_part_index: 0,
+            start_utf16: 7,
+            end_utf16: 18,
+            overlap_group: null,
+            statement_index: 4,
+            statement_name: "Theorem 4.5",
+            resolution: {
+              method: "exact" as const,
+              matched_label_kind: "author_label" as const,
+              label_normalization_tier: "exact" as const,
+              canonical_type: "theorem",
+              matched_alias: null,
+              type_edit_distance: null,
+              type_match_method: "exact" as const,
+              candidate_count: 1,
+              tied_candidate_count: 1,
+              ambiguous: false,
+              tie_breaker: "none" as const,
+              alternatives: [],
+            },
+          },
+        ],
+      },
+    };
+    const canonicalParts = [
+      { type: "text" as const, text: answer, state: "done" as const },
+      annotationPart,
+    ];
+    const canonicalMessages = [
+      historyMessage(
+        threadA,
+        "human-statement-annotation",
+        "human",
+        "Question",
+      ),
+    ];
+    window.sessionStorage.setItem(
+      resumableKey(threadA),
+      "resume-statement-annotation",
+    );
+    const harness = renderRuntimeHarness(t, {
+      initialMessages: canonicalMessages,
+      initialProjectId: projectA,
+      initialRunningThreadIds: [threadA],
+      initialThreadId: threadA,
+      onResumeRequest: () => {
+        canonicalMessages.push({
+          ...historyMessage(
+            threadA,
+            "assistant-statement-annotations",
+            "ai",
+            answer,
+          ),
+          metadata_json: {
+            citation_context: { current_pdf_document_id: "doc-1" },
+            ui_parts: canonicalParts,
+          },
+        });
+      },
+      resumeResponse: {
+        body: await statementAnnotationStreamBody(),
+        status: 200,
+      },
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+
+    let liveMessage!: AssistantChatMessage;
+    await waitFor(() => {
+      liveMessage = assembledAssistantMessage(runtime);
+      assert.equal(
+        liveMessage.parts.filter(
+          (part) => part.type === "data-statement-mention-annotations",
+        ).length,
+        1,
+      );
+      assert.deepEqual(
+        liveMessage.parts.find(
+          (part) => part.type === "data-statement-mention-annotations",
+        ),
+        annotationPart,
+      );
+    }, boundedWait);
+    await waitForStopped(runtime, [threadA]);
+    liveMessage = assembledAssistantMessage(runtime);
+    const liveProjection = buildAssistantCitationProjection(liveMessage);
+    assert.equal(
+      liveProjection.annotations[0]?.markdown,
+      "😀 See Theorem 4.5 [1](citation:doc-1%3Astatement%3A4).",
+    );
+    assert.deepEqual(
+      liveProjection.citationTargets.map((target) => target.id),
+      ["doc-1:statement:4"],
+    );
+
+    await act(async () => {
+      harness.setThreadObservation(threadA, {
+        activity: "idle",
+        canonicalRevision: canonicalMessages.length,
+        messages: canonicalMessages,
+      });
+    });
+    await waitForStopped(runtime, [threadA]);
+    let historyMessageProjection!: ReturnType<
+      typeof buildAssistantCitationProjection
+    >;
+    await waitFor(() => {
+      const historyMessage = assembledAssistantMessage(runtime);
+      assert.notStrictEqual(historyMessage, liveMessage);
+      assert.deepEqual(historyMessage.parts, canonicalParts);
+      historyMessageProjection =
+        buildAssistantCitationProjection(historyMessage);
+    }, boundedWait);
+
+    assert.deepEqual(historyMessageProjection, liveProjection);
   },
 );
 

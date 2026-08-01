@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { DefaultChatTransport, type UIMessageChunk } from "ai";
+import {
+  DefaultChatTransport,
+  type InferUIMessageChunk,
+  type UIMessageChunk,
+} from "ai";
 import type { PdfChatMessage } from "./types";
 import { apiRoutes, buildApiPath } from "../../../tests/fixtures/api-routes";
 
@@ -10,7 +14,8 @@ const fixtureRoot = new URL(
   import.meta.url,
 );
 
-type FixtureName = "success" | "error" | "replayed-success";
+type FixtureName =
+  "success" | "error" | "replayed-success" | "statement-annotations";
 
 type StreamContract = Readonly<{
   headers: Readonly<{
@@ -19,8 +24,20 @@ type StreamContract = Readonly<{
     ui_message_stream_version: string;
   }>;
   replayed_success_split_offsets: number[];
+  statement_annotation_split_offsets: number[];
   resume: Readonly<{ method: string; path: string }>;
 }>;
+
+type StatementAnnotationChunk = Extract<
+  InferUIMessageChunk<PdfChatMessage>,
+  { type: "data-statement-mention-annotations" }
+>;
+
+function isStatementAnnotationChunk(
+  chunk: UIMessageChunk,
+): chunk is StatementAnnotationChunk {
+  return chunk.type === "data-statement-mention-annotations";
+}
 
 async function fixtureBytes(name: FixtureName) {
   return new Uint8Array(await readFile(new URL(`${name}.sse`, fixtureRoot)));
@@ -59,7 +76,9 @@ async function parsedChunks(fixture: FixtureName) {
   const splitOffsets =
     fixture === "replayed-success"
       ? contract.replayed_success_split_offsets
-      : [];
+      : fixture === "statement-annotations"
+        ? contract.statement_annotation_split_offsets
+        : [];
   const bodyChunks = splitBytes(bytes, splitOffsets);
   const stream = await transportFor(bodyChunks).sendMessages({
     chatId: "thread-1",
@@ -225,6 +244,64 @@ test("pinned AI SDK parser accepts replay split inside UTF-8 and finish", async 
     },
     { type: "finish", finishReason: "stop" },
   ]);
+});
+
+test("pinned AI SDK parser accepts the Python statement annotation stream", async () => {
+  const { bodyChunks, chunks } = await parsedChunks("statement-annotations");
+  const annotationChunks = chunks.filter(isStatementAnnotationChunk);
+  const textEndIndex = chunks.findIndex((chunk) => chunk.type === "text-end");
+  const annotationIndex = chunks.findIndex(
+    (chunk) => chunk.type === "data-statement-mention-annotations",
+  );
+  const metadataIndex = chunks.findIndex(
+    (chunk) => chunk.type === "message-metadata",
+  );
+  const finishIndex = chunks.findIndex((chunk) => chunk.type === "finish");
+
+  assert.equal(bodyChunks.length, 4);
+  assert.equal(bodyChunks[0]?.at(-1), 0xf0);
+  assert.equal(bodyChunks[1]?.at(0), 0x9f);
+  assert.equal(annotationChunks.length, 1);
+  assert.ok(textEndIndex < annotationIndex);
+  assert.ok(annotationIndex < metadataIndex);
+  assert.ok(metadataIndex < finishIndex);
+  assert.deepEqual(annotationChunks[0], {
+    type: "data-statement-mention-annotations",
+    data: {
+      occurrences: [
+        {
+          text_part_index: 0,
+          start_utf16: 7,
+          end_utf16: 18,
+          overlap_group: null,
+          statement_index: 4,
+          statement_name: "Theorem 4.5",
+          resolution: {
+            method: "exact",
+            matched_label_kind: "author_label",
+            label_normalization_tier: "exact",
+            canonical_type: "theorem",
+            matched_alias: null,
+            type_edit_distance: null,
+            type_match_method: "exact",
+            candidate_count: 1,
+            tied_candidate_count: 1,
+            ambiguous: false,
+            tie_breaker: "none",
+            alternatives: [],
+          },
+        },
+      ],
+    },
+  });
+  const text = chunks.find((chunk) => chunk.type === "text-delta");
+  const occurrence = annotationChunks[0]?.data.occurrences[0];
+  assert.equal(text?.type, "text-delta");
+  assert.ok(occurrence);
+  assert.equal(
+    text?.delta.slice(occurrence.start_utf16, occurrence.end_utf16),
+    occurrence.statement_name,
+  );
 });
 
 test("shared resume contract matches generated frontend routes and headers", async () => {

@@ -14,7 +14,10 @@ from app.chat.runs.retained import RetainedChatRunExecution
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.chat.streaming.protocol import (
     DataStatementMentionAnnotationsChunk,
+    FinishChunk,
+    MessageMetadataChunk,
     TextDeltaChunk,
+    TextEndChunk,
 )
 from app.chat.streaming.response import stream_chat_run
 from app.statement_index.repository import StatementIndexRepository
@@ -149,10 +152,34 @@ async def test_live_final_parts_equal_history_reload_parts(
 
     chunks = [chunk async for chunk in _stream(prepared, RetainedChatRunExecution())]
     text = "".join(chunk.delta for chunk in chunks if isinstance(chunk, TextDeltaChunk))
-    annotation = next(
+    annotation_chunks = [
         chunk
         for chunk in chunks
         if isinstance(chunk, DataStatementMentionAnnotationsChunk)
+    ]
+    assert len(annotation_chunks) == 1
+    annotation = annotation_chunks[0]
+    text_end_index = next(
+        index for index, chunk in enumerate(chunks) if isinstance(chunk, TextEndChunk)
+    )
+    annotation_index = chunks.index(annotation)
+    metadata_index = next(
+        index
+        for index, chunk in enumerate(chunks)
+        if isinstance(chunk, MessageMetadataChunk)
+    )
+    finish_index = next(
+        index for index, chunk in enumerate(chunks) if isinstance(chunk, FinishChunk)
+    )
+    assert text_end_index < annotation_index < metadata_index < finish_index
+    occurrence = annotation.data.occurrences[0]
+    assert (occurrence.start_utf16, occurrence.end_utf16) == (7, 18)
+    text_utf16 = text.encode("utf-16-le")
+    assert (
+        text_utf16[occurrence.start_utf16 * 2 : occurrence.end_utf16 * 2].decode(
+            "utf-16-le"
+        )
+        == "Theorem 4.5"
     )
     live_parts = [
         {"type": "text", "text": text, "state": "done"},

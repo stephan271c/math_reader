@@ -1289,6 +1289,105 @@ def test_duplicate_built_mention_identity_is_a_fatal_invariant() -> None:
     assert graph.publish() == baseline
 
 
+@pytest.mark.parametrize(
+    "decision_kind",
+    [
+        "projected",
+        "corrected",
+        "corroborated",
+        "ambiguous_locator_appended",
+    ],
+)
+def test_merge_rejects_application_decisions_as_build_items_before_mutation(
+    decision_kind: tex_overlay.TexEdgeDecisionKind,
+) -> None:
+    graph = resolved_graph.ResolvedReferenceGraph.from_payloads(
+        [_final_statement(0), _final_statement(1)]
+    )
+    baseline = graph.publish()
+    decision = replace(_entry_decision(), decision=decision_kind)
+
+    with pytest.raises(
+        ValueError,
+        match=rf"decision kind {decision_kind!r} is invalid during the build phase",
+    ):
+        tex_overlay.merge_reference_graph_edges(graph, [decision])
+
+    assert graph.publish() == baseline
+
+
+def test_build_decisions_keep_zero_edge_totals_truthful() -> None:
+    graph = resolved_graph.ResolvedReferenceGraph.from_payloads(
+        [_final_statement(0), _final_statement(1)]
+    )
+    decisions = [
+        replace(
+            _entry_decision(),
+            decision="source_absent",
+            target_tex_index=None,
+            target_final_index=None,
+            target_kind=None,
+            reason="source statement is absent from the final union",
+        ),
+        replace(
+            _entry_decision(),
+            mention_id="mention-conflict",
+            decision="target_identity_conflict",
+            identity_conflict_fields=("statement_type",),
+            expected_identity=resolved_graph.StatementTargetIdentity(
+                statement_type="theorem"
+            ),
+            observed_identity=resolved_graph.StatementTargetIdentity(
+                statement_type="remark"
+            ),
+            reason="target_identity_conflict",
+        ),
+    ]
+
+    projection = tex_overlay.merge_reference_graph_edges(graph, decisions)
+
+    assert [decision.decision for decision in projection.decisions] == [
+        "source_absent",
+        "target_identity_conflict",
+    ]
+    assert projection.totals.mentions_considered == 2
+    assert projection.totals.valid_statement_edges == 0
+    assert projection.totals.skipped_conflicts == 1
+    assert all(not statement["references"] for statement in graph.publish())
+
+
+def test_valid_edge_applies_alongside_settled_build_conflict() -> None:
+    graph = resolved_graph.ResolvedReferenceGraph.from_payloads(
+        [_final_statement(0), _final_statement(1)]
+    )
+    conflict = replace(
+        _entry_decision(),
+        mention_id="mention-conflict",
+        decision="target_identity_conflict",
+        identity_conflict_fields=("statement_type",),
+        expected_identity=resolved_graph.StatementTargetIdentity(
+            statement_type="theorem"
+        ),
+        observed_identity=resolved_graph.StatementTargetIdentity(
+            statement_type="remark"
+        ),
+        reason="target_identity_conflict",
+    )
+
+    projection = tex_overlay.merge_reference_graph_edges(
+        graph,
+        [_entry_edge(0), conflict],
+    )
+
+    assert [decision.decision for decision in projection.decisions] == [
+        "projected",
+        "target_identity_conflict",
+    ]
+    assert projection.totals.valid_statement_edges == 1
+    assert projection.totals.skipped_conflicts == 1
+    assert graph.publish()[1]["references"][0]["resolved_index"] == 0
+
+
 def test_unique_stable_locator_is_corrected_atomically() -> None:
     target = _target(0)
     conflicting = {

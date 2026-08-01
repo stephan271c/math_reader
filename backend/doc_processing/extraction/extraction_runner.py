@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import logging
 from pathlib import Path
 from time import perf_counter
-from typing import Any, Protocol
+from typing import Any, Protocol, TypedDict
 from uuid import uuid4
 
 from app.observability.contracts import LlmUsageObserver
@@ -89,6 +89,25 @@ class ExtractionPart:
     source_start: int
     source_end: int
     payload: NormalizedExtractionPayload
+
+
+class ExtractionSummary(TypedDict):
+    """Bounded response and telemetry summary for one extraction stage."""
+
+    provider: str
+    model: str
+    prompt_file: str
+    processed: int
+    skipped: int
+    errors: int
+
+
+@dataclass(slots=True, frozen=True)
+class ExtractionStageResult:
+    """Owned normalized parts and their response-boundary summary."""
+
+    summary: ExtractionSummary
+    parts: tuple[ExtractionPart, ...]
 
 
 def extraction_source_text_sha256(source_text: str) -> str:
@@ -469,7 +488,7 @@ async def _run_extraction_async(
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
-) -> tuple[dict[str, Any], list[ExtractionPart]]:
+) -> ExtractionStageResult:
     if extraction_payloads is not None:
         if len(extraction_payloads) != len(chunks):
             raise ValueError(
@@ -486,8 +505,8 @@ async def _run_extraction_async(
             _normalized_fixture_payload(chunk, payload)
             for chunk, payload in zip(chunks, extraction_payloads, strict=True)
         ]
-        return (
-            {
+        return ExtractionStageResult(
+            summary={
                 "provider": "fixture",
                 "model": config.model,
                 "prompt_file": str(config.prompt_file),
@@ -495,10 +514,10 @@ async def _run_extraction_async(
                 "skipped": 0,
                 "errors": 0,
             },
-            [
+            parts=tuple(
                 _extraction_part_from_payload(chunk, payload)
                 for chunk, payload in zip(chunks, normalized_payloads, strict=True)
-            ],
+            ),
         )
 
     provider = config.provider.strip().lower()
@@ -516,8 +535,8 @@ async def _run_extraction_async(
         observer=observer,
         usage_observer=usage_observer,
     )
-    return (
-        {
+    return ExtractionStageResult(
+        summary={
             "provider": config.provider,
             "model": config.model,
             "prompt_file": str(config.prompt_file),
@@ -525,5 +544,5 @@ async def _run_extraction_async(
             "skipped": 0,
             "errors": 0,
         },
-        parts,
+        parts=tuple(parts),
     )

@@ -9,6 +9,7 @@ import pytest
 from app.chat.routes import RESUMABLE_STREAM_ID_HEADER
 from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
+    DataStatementMentionAnnotationsChunk,
     ErrorChunk,
     FinishChunk,
     FinishStepChunk,
@@ -123,9 +124,61 @@ def _replayed_contract_chunks() -> list[StreamChunk]:
     ]
 
 
+def _statement_annotation_contract_chunks() -> list[StreamChunk]:
+    message_metadata = {
+        "backend_message_id": "assistant-statement-annotations",
+        "citation_context": {"current_pdf_document_id": "doc-1"},
+    }
+    return [
+        StartChunk(
+            messageId="assistant-statement-annotations",
+            messageMetadata=message_metadata,
+        ),
+        TextStartChunk(id="text-assistant-statement-annotations"),
+        TextDeltaChunk(
+            id="text-assistant-statement-annotations",
+            delta="😀 See Theorem 4.5.",
+        ),
+        TextEndChunk(id="text-assistant-statement-annotations"),
+        DataStatementMentionAnnotationsChunk(
+            data={
+                "occurrences": [
+                    {
+                        "text_part_index": 0,
+                        "start_utf16": 7,
+                        "end_utf16": 18,
+                        "overlap_group": None,
+                        "statement_index": 4,
+                        "statement_name": "Theorem 4.5",
+                        "resolution": {
+                            "method": "exact",
+                            "matched_label_kind": "author_label",
+                            "label_normalization_tier": "exact",
+                            "canonical_type": "theorem",
+                            "matched_alias": None,
+                            "type_edit_distance": None,
+                            "type_match_method": "exact",
+                            "candidate_count": 1,
+                            "tied_candidate_count": 1,
+                            "ambiguous": False,
+                            "tie_breaker": "none",
+                            "alternatives": [],
+                        },
+                    }
+                ]
+            }
+        ),
+        MessageMetadataChunk(messageMetadata=message_metadata),
+        FinishChunk(finishReason="stop"),
+    ]
+
+
 def test_cross_language_ui_stream_fixtures_are_python_serializer_output() -> None:
     success = _contract_stream_bytes(_success_contract_chunks())
     replayed = _contract_stream_bytes(_replayed_contract_chunks())
+    statement_annotations = _contract_stream_bytes(
+        _statement_annotation_contract_chunks()
+    )
     error = _contract_stream_bytes(
         [
             StartChunk(messageId="assistant-failed"),
@@ -135,11 +188,19 @@ def test_cross_language_ui_stream_fixtures_are_python_serializer_output() -> Non
 
     assert (_CONTRACT_FIXTURES / "success.sse").read_bytes() == success
     assert (_CONTRACT_FIXTURES / "replayed-success.sse").read_bytes() == replayed
+    assert (
+        _CONTRACT_FIXTURES / "statement-annotations.sse"
+    ).read_bytes() == statement_annotations
     assert (_CONTRACT_FIXTURES / "error.sse").read_bytes() == error
 
     contract = json.loads((_CONTRACT_FIXTURES / "contract.json").read_text())
     utf8_split = replayed.index("π".encode()) + 1
     finish_split = replayed.index(b"[DONE]") + len(b"[DO")
+    annotation_utf8_split = statement_annotations.index("😀".encode()) + 1
+    annotation_payload_split = statement_annotations.index(
+        b"data-statement-mention-annotations"
+    ) + len(b"data-statement")
+    annotation_finish_split = statement_annotations.index(b"[DONE]") + len(b"[DO")
     assert contract == {
         "resume": {
             "method": "GET",
@@ -153,4 +214,9 @@ def test_cross_language_ui_stream_fixtures_are_python_serializer_output() -> Non
             ],
         },
         "replayed_success_split_offsets": [utf8_split, finish_split],
+        "statement_annotation_split_offsets": [
+            annotation_utf8_split,
+            annotation_payload_split,
+            annotation_finish_split,
+        ],
     }

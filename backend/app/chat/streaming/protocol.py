@@ -187,6 +187,21 @@ class DataStatementMentionAnnotationsChunk(StreamChunkModel):
     )
     data: StatementMentionAnnotationsData
 
+    @field_serializer("data")
+    def serialize_data(
+        self,
+        value: StatementMentionAnnotationsData,
+        info: SerializationInfo,
+    ) -> dict[str, object]:
+        """Retain required nullable fields from the generated public contract."""
+
+        return value.model_dump(
+            mode="json",
+            by_alias=True,
+            exclude_none=False,
+            exclude_unset=info.exclude_unset,
+        )
+
 
 StreamChunk = Annotated[
     StartChunk

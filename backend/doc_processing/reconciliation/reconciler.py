@@ -976,6 +976,7 @@ def _reconcile_statements(
         llm_rows=llm_rows,
         markdown_text=markdown_text,
         proof_spans=proof_spans,
+        automatic_recovery_enabled=selected_policy.automatic_recovery_enabled,
     )
     _plan_recoveries(tex_rows, llm_rows, markdown_text, selected_policy)
     pending_reference_recoveries = plan_reference_recoveries(
