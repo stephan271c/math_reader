@@ -310,10 +310,10 @@ export function AssistantMessageLoading({
       aria-label={label}
       className="mr-auto flex h-10 items-center gap-1.5 px-1"
     >
-      {[-240, -120, 0].map((delay) => (
+      {[-270, -135, 0].map((delay) => (
         <span
           aria-hidden="true"
-          className="assistant-thinking-dot size-2 rounded-full bg-foreground/60"
+          className="assistant-thinking-dot size-1.5 rounded-full bg-foreground/60"
           key={delay}
           style={{ animationDelay: `${delay}ms` }}
         />

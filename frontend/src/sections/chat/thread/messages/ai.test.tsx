@@ -89,10 +89,11 @@ test("assistant loading indicator renders a staggered, reduced-motion-safe wave"
   assert.equal(dots.length, 3);
   assert.deepEqual(
     dots.map((dot) => (dot as HTMLElement).style.animationDelay),
-    ["-240ms", "-120ms", "0ms"],
+    ["-270ms", "-135ms", "0ms"],
   );
   for (const dot of dots) {
     assert.ok(dot.classList.contains("assistant-thinking-dot"));
+    assert.ok(dot.classList.contains("size-1.5"));
   }
 });
 

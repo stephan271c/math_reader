@@ -8,16 +8,20 @@
   0%,
   60%,
   100% {
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
+  }
+
+  10% {
+    transform: translateY(1px);
   }
 
   30% {
-    transform: translateY(-0.75rem) scale(1.25);
+    transform: translateY(-4px);
   }
 }
 
 .assistant-thinking-dot {
-  animation: assistant-thinking-wave 800ms ease-in-out infinite;
+  animation: assistant-thinking-wave 900ms ease-in-out infinite;
   will-change: transform;
 }
 
