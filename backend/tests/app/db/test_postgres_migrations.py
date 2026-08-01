@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from typing import Iterator
 from uuid import uuid4
 
@@ -12,6 +13,7 @@ from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.engine import Engine
 
 from app.core.config import get_settings
+from app.rag.models import DocumentChunk
 from tests.postgres_support import isolated_postgres_migration_url
 
 
@@ -35,27 +37,13 @@ def _migrated_database(
             get_settings.cache_clear()
             engine = create_engine(migration_url)
             try:
-                with engine.begin() as connection:
-                    connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-                _create_repository_width_alembic_version_table(engine)
                 yield Config("alembic.ini"), engine
             finally:
                 engine.dispose()
                 get_settings.cache_clear()
 
 
-def _create_repository_width_alembic_version_table(engine: Engine) -> None:
-    metadata = sa.MetaData()
-    sa.Table(
-        "alembic_version",
-        metadata,
-        sa.Column("version_num", sa.String(length=255), nullable=False),
-        sa.PrimaryKeyConstraint("version_num", name="alembic_version_pkc"),
-    )
-    metadata.create_all(engine)
-
-
-def test_postgres_alembic_base_to_head_builds_types_and_concurrent_indexes(
+def test_postgres_alembic_base_to_head_builds_types_and_search_indexes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with _migrated_database(monkeypatch) as (config, engine):
@@ -97,17 +85,262 @@ def test_postgres_alembic_base_to_head_builds_types_and_concurrent_indexes(
                     )
                 ).tuples()
             }
+            extension_versions = {
+                extension_name: extension_version
+                for extension_name, extension_version in connection.execute(
+                    text(
+                        "SELECT extname, extversion FROM pg_extension "
+                        "WHERE extname IN ('vector', 'pg_textsearch')"
+                    )
+                ).tuples()
+            }
+            bm25_access_method, bm25_options = connection.execute(
+                text(
+                    """
+                    SELECT am.amname, c.reloptions
+                    FROM pg_class AS c
+                    JOIN pg_am AS am ON am.oid = c.relam
+                    JOIN pg_namespace AS n ON n.oid = c.relnamespace
+                    WHERE n.nspname = current_schema()
+                      AND c.relname =
+                          'ix_document_chunks_search_text_english_bm25'
+                    """
+                )
+            ).one()
 
-        assert revision == "0057_restore_tex_origin"
+        assert revision == "0058_rag_keyword_bm25"
         assert artifact_columns["ocr_blocks_json"] == "JSONB"
         assert chunk_columns["embedding"].startswith("VECTOR")
+        assert (
+            next(
+                column
+                for column in inspector.get_columns("document_chunks")
+                if column["name"] == "search_text"
+            )["nullable"]
+            is False
+        )
         assert message_columns["turn_context_json"] == "JSONB"
         assert {
             "ix_document_chunks_embedding_hnsw_ip",
-            "ix_document_chunks_search_text_english_gin",
+            "ix_document_chunks_search_text_english_bm25",
         }.issubset(indexes)
+        assert "ix_document_chunks_search_text_english_gin" not in indexes
+        assert extension_versions["vector"]
+        assert extension_versions["pg_textsearch"] == "1.3.1"
+        assert bm25_access_method == "bm25"
+        assert "text_config=english" in bm25_options
         assert valid_indexes["ix_document_chunks_embedding_hnsw_ip"] is True
-        assert valid_indexes["ix_document_chunks_search_text_english_gin"] is True
+        assert valid_indexes["ix_document_chunks_search_text_english_bm25"] is True
+        assert {index.name for index in DocumentChunk.__table__.indexes} == {
+            "ix_document_chunks_embedding_hnsw_ip",
+            "ix_document_chunks_search_text_english_bm25",
+        }
+
+
+def test_postgres_rag_bm25_cutover_and_rollback_preserve_chunk_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migrated_database(monkeypatch) as (config, engine):
+        command.upgrade(config, "0055_use_english_rag_fts")
+        metadata = sa.MetaData()
+        documents = sa.Table("documents", metadata, autoload_with=engine)
+        chunks = sa.Table("document_chunks", metadata, autoload_with=engine)
+        document_id = uuid4()
+        chunk_id = uuid4()
+        created_at = datetime(2026, 7, 30, 12, 0, tzinfo=UTC)
+        updated_at = datetime(2026, 7, 31, 13, 15, tzinfo=UTC)
+        embedding = [0.001] * 1024
+        with engine.begin() as connection:
+            connection.execute(
+                documents.insert().values(
+                    id=document_id,
+                    title="BM25 migration contract",
+                    original_filename="bm25.pdf",
+                    file_size=321,
+                    checksum_sha256="b" * 64,
+                    status="fully_indexed",
+                )
+            )
+            connection.execute(
+                chunks.insert().values(
+                    id=chunk_id,
+                    document_id=document_id,
+                    chunk_id="migration-chunk",
+                    text="Raw display text for groups over the real numbers.",
+                    search_text="group set_real",
+                    source_offsets={"start": 12, "end": 64},
+                    markdown_start_offset=12,
+                    markdown_end_offset=64,
+                    markdown_start_line=3,
+                    markdown_end_line=4,
+                    embedding=embedding,
+                    created_at=created_at,
+                    updated_at=updated_at,
+                )
+            )
+
+        before = _chunk_storage_snapshot(engine, chunk_id)
+        command.upgrade(config, "head")
+
+        assert _chunk_storage_snapshot(engine, chunk_id) == before
+        _assert_search_index_contract(
+            engine,
+            present="ix_document_chunks_search_text_english_bm25",
+            absent="ix_document_chunks_search_text_english_gin",
+        )
+
+        command.downgrade(config, "0057_restore_tex_origin")
+
+        assert _chunk_storage_snapshot(engine, chunk_id) == before
+        _assert_search_index_contract(
+            engine,
+            present="ix_document_chunks_search_text_english_gin",
+            absent="ix_document_chunks_search_text_english_bm25",
+        )
+        with engine.connect() as connection:
+            assert (
+                connection.scalar(
+                    text(
+                        "SELECT extversion FROM pg_extension "
+                        "WHERE extname = 'pg_textsearch'"
+                    )
+                )
+                is None
+            )
+
+
+def test_postgres_rag_bm25_cutover_rolls_back_on_conflicting_owned_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migrated_database(monkeypatch) as (config, engine):
+        command.upgrade(config, "0057_restore_tex_origin")
+        with engine.begin() as connection:
+            assert (
+                connection.scalar(
+                    text("SELECT 1 FROM pg_extension WHERE extname = 'pg_textsearch'")
+                )
+                is None
+            )
+            connection.execute(
+                text(
+                    """
+                    CREATE INDEX ix_document_chunks_search_text_english_bm25
+                    ON document_chunks (search_text)
+                    """
+                )
+            )
+
+        with pytest.raises(
+            sa.exc.ProgrammingError,
+            match="ix_document_chunks_search_text_english_bm25.*already exists",
+        ):
+            command.upgrade(config, "head")
+
+        with engine.connect() as connection:
+            revision = connection.scalar(
+                text("SELECT version_num FROM alembic_version")
+            )
+            index_methods = {
+                index_name: access_method
+                for index_name, access_method in connection.execute(
+                    text(
+                        """
+                        SELECT c.relname, am.amname
+                        FROM pg_index AS i
+                        JOIN pg_class AS c ON c.oid = i.indexrelid
+                        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+                        JOIN pg_am AS am ON am.oid = c.relam
+                        WHERE n.nspname = current_schema()
+                          AND c.relname IN (
+                              'ix_document_chunks_search_text_english_bm25',
+                              'ix_document_chunks_search_text_english_gin'
+                          )
+                        """
+                    )
+                ).tuples()
+            }
+            pg_textsearch_installed = connection.scalar(
+                text("SELECT 1 FROM pg_extension WHERE extname = 'pg_textsearch'")
+            )
+        assert revision == "0057_restore_tex_origin"
+        assert index_methods == {
+            "ix_document_chunks_search_text_english_bm25": "btree",
+            "ix_document_chunks_search_text_english_gin": "gin",
+        }
+        assert pg_textsearch_installed is None
+
+        with engine.begin() as connection:
+            connection.execute(
+                text("DROP INDEX ix_document_chunks_search_text_english_bm25")
+            )
+
+        command.upgrade(config, "head")
+        _assert_search_index_contract(
+            engine,
+            present="ix_document_chunks_search_text_english_bm25",
+            absent="ix_document_chunks_search_text_english_gin",
+        )
+
+        command.downgrade(config, "0057_restore_tex_origin")
+        _assert_search_index_contract(
+            engine,
+            present="ix_document_chunks_search_text_english_gin",
+            absent="ix_document_chunks_search_text_english_bm25",
+        )
+        with engine.connect() as connection:
+            assert (
+                connection.scalar(
+                    text("SELECT 1 FROM pg_extension WHERE extname = 'pg_textsearch'")
+                )
+                is None
+            )
+
+
+def _chunk_storage_snapshot(engine: Engine, chunk_id) -> tuple[object, ...]:
+    with engine.connect() as connection:
+        return (
+            connection.execute(
+                text(
+                    """
+                SELECT text, search_text, source_offsets,
+                       markdown_start_offset, markdown_end_offset,
+                       markdown_start_line, markdown_end_line,
+                       embedding::text, created_at, updated_at
+                FROM document_chunks
+                WHERE id = :chunk_id
+                """
+                ),
+                {"chunk_id": chunk_id},
+            )
+            .one()
+            ._tuple()
+        )
+
+
+def _assert_search_index_contract(
+    engine: Engine,
+    *,
+    present: str,
+    absent: str,
+) -> None:
+    with engine.connect() as connection:
+        index_state = {
+            index_name: valid_and_ready
+            for index_name, valid_and_ready in connection.execute(
+                text(
+                    """
+                    SELECT c.relname, i.indisvalid AND i.indisready
+                    FROM pg_index AS i
+                    JOIN pg_class AS c ON c.oid = i.indexrelid
+                    JOIN pg_namespace AS n ON n.oid = c.relnamespace
+                    WHERE n.nspname = current_schema()
+                      AND c.relname IN (:present, :absent)
+                    """
+                ),
+                {"present": present, "absent": absent},
+            ).tuples()
+        }
+    assert index_state == {present: True}
 
 
 def test_postgres_observability_cost_legacy_upgrade_renames_without_data_loss(
@@ -242,13 +475,14 @@ def test_postgres_v2_chat_cutover_rolls_back_then_repairs_missing_resolution(
             revision = connection.scalar(
                 text("SELECT version_num FROM alembic_version")
             )
-            stored = dict(
-                connection.execute(
+            stored = {
+                message_id: metadata_json
+                for message_id, metadata_json in connection.execute(
                     select(messages.c.id, messages.c.metadata_json).where(
                         messages.c.id.in_([valid_id, invalid_id])
                     )
                 ).tuples()
-            )
+            }
         assert revision == "0055_use_english_rag_fts"
         assert stored == {valid_id: valid_metadata, invalid_id: invalid_metadata}
 
@@ -269,14 +503,15 @@ def test_postgres_v2_chat_cutover_rolls_back_then_repairs_missing_resolution(
             revision = connection.scalar(
                 text("SELECT version_num FROM alembic_version")
             )
-            stored = dict(
-                connection.execute(
+            stored = {
+                message_id: metadata_json
+                for message_id, metadata_json in connection.execute(
                     select(messages.c.id, messages.c.metadata_json).where(
                         messages.c.id.in_([valid_id, invalid_id])
                     )
                 ).tuples()
-            )
-        assert revision == "0057_restore_tex_origin"
+            }
+        assert revision == "0058_rag_keyword_bm25"
         assert stored[valid_id] == {**valid_metadata, "message_schema_version": 2}
         assert "name_resolution" not in stored[valid_id]["ui_parts"][0]["output"]
         assert stored[invalid_id] == {

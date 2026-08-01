@@ -1,4 +1,4 @@
-"""SQLAlchemy models for persisted RAG chunks and vector search indexes."""
+"""SQLAlchemy models for persisted RAG chunks and production search indexes."""
 
 from __future__ import annotations
 
@@ -22,13 +22,18 @@ if TYPE_CHECKING:
     from app.documents.models import Document
 
 
+DOCUMENT_CHUNK_SEARCH_TEXT_BM25_INDEX_NAME = (
+    "ix_document_chunks_search_text_english_bm25"
+)
+
+
 class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """Persisted chunk, citation metadata, search text, and embedding vector."""
 
     __tablename__ = "document_chunks"
     __table_args__ = (
         UniqueConstraint("document_id", "chunk_id", name="uq_document_chunk_id"),
-        # PostgreSQL owns production semantic and keyword search. Other
+        # PostgreSQL owns production semantic and BM25 keyword search. Other
         # dialects keep the table shape but intentionally skip these indexes.
         Index(
             "ix_document_chunks_embedding_hnsw_ip",
@@ -39,9 +44,10 @@ class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             postgresql_where=text("embedding IS NOT NULL"),
         ).ddl_if(dialect="postgresql"),
         Index(
-            "ix_document_chunks_search_text_english_gin",
-            text("to_tsvector('english', search_text)"),
-            postgresql_using="gin",
+            DOCUMENT_CHUNK_SEARCH_TEXT_BM25_INDEX_NAME,
+            "search_text",
+            postgresql_using="bm25",
+            postgresql_with={"text_config": "'english'"},
         ).ddl_if(dialect="postgresql"),
     )
 

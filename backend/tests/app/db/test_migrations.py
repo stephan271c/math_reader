@@ -28,10 +28,26 @@ class _PostgresBind:
     def __init__(self, operations: list[tuple[str, Any]]) -> None:
         self.dialect = type("Dialect", (), {"name": "postgresql"})()
         self._operations = operations
+        self.shared_preload_libraries = "pg_textsearch"
 
-    def execute(self, statement: Any) -> _EmptyResult:
+    def execute(
+        self,
+        statement: Any,
+        parameters: dict[str, Any] | None = None,
+    ) -> _EmptyResult:
+        del parameters
         self._operations.append(("bind_execute", statement))
         return _EmptyResult()
+
+    def scalar(
+        self,
+        statement: Any,
+        parameters: dict[str, Any] | None = None,
+    ) -> Any:
+        del parameters
+        if "shared_preload_libraries" in str(statement):
+            return self.shared_preload_libraries
+        raise AssertionError(f"Unexpected scalar migration query: {statement}")
 
 
 class _AutocommitBlock:
@@ -1685,6 +1701,56 @@ def test_rag_fts_english_migration_replaces_simple_search_index() -> None:
             "ix_document_chunks_search_text_english_gin"
         ),
     )
+
+
+def test_rag_bm25_migration_has_ordered_upgrade_and_rollback_ddl() -> None:
+    migration = _load_migration_module("0058_cut_over_rag_keyword_to_bm25.py")
+    recorder = _AlembicOpRecorder()
+    migration.op = recorder
+
+    migration.upgrade()
+
+    assert [_compact_sql(operation[1]) for operation in recorder.operations] == [
+        "CREATE EXTENSION IF NOT EXISTS pg_textsearch",
+        (
+            "CREATE INDEX "
+            "ix_document_chunks_search_text_english_bm25 ON document_chunks "
+            "USING bm25 (search_text) WITH (text_config='english')"
+        ),
+        "DROP INDEX ix_document_chunks_search_text_english_gin",
+    ]
+
+    downgrade_recorder = _AlembicOpRecorder()
+    migration.op = downgrade_recorder
+
+    migration.downgrade()
+
+    assert [
+        _compact_sql(operation[1]) for operation in downgrade_recorder.operations
+    ] == [
+        (
+            "CREATE INDEX "
+            "ix_document_chunks_search_text_english_gin ON document_chunks "
+            "USING gin (to_tsvector('english', search_text))"
+        ),
+        "DROP INDEX ix_document_chunks_search_text_english_bm25",
+        "DROP EXTENSION pg_textsearch",
+    ]
+
+
+def test_rag_bm25_migration_fails_before_writing_when_extension_not_preloaded() -> None:
+    migration = _load_migration_module("0058_cut_over_rag_keyword_to_bm25.py")
+    recorder = _AlembicOpRecorder()
+    recorder.bind.shared_preload_libraries = "vector, other_library"
+    migration.op = recorder
+
+    with pytest.raises(
+        RuntimeError,
+        match=r"requires pg_textsearch in shared_preload_libraries",
+    ):
+        migration.upgrade()
+
+    assert recorder.operations == []
 
 
 def test_document_chunks_search_text_migration_backfills_existing_chunks(

@@ -67,7 +67,7 @@ markers = [
     "loopback: test may open loopback sockets but not external connections",
     "migration: Alembic migration contract requiring an isolated database",
     "network: explicit external-network contract; excluded from ordinary runs",
-    "postgres: PostgreSQL/pgvector integration contract; requires explicit service configuration",
+    "postgres: PostgreSQL/pgvector/pg_textsearch contract; requires explicit service configuration",
     "research: research-pipeline test with a larger dependency/runtime envelope",
     "slow: intentionally slow test excluded from ordinary local and CI lanes",
     "sqlite: application/service test using the isolated SQLite fixture",

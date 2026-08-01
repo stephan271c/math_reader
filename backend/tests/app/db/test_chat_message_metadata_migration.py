@@ -261,7 +261,7 @@ def test_chat_message_metadata_migration_lifts_supported_visible_rows(
     }
     assert rows[current_id][1] == {**current_metadata, "message_schema_version": 2}
     assert rows[unrelated_id][1] == unrelated_metadata
-    assert revision == "0057_restore_tex_origin"
+    assert revision == "0058_rag_keyword_bm25"
 
     for message_id in (singular_human_id, plural_human_id, assistant_id, current_id):
         role, metadata = rows[message_id]

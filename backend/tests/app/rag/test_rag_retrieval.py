@@ -7,14 +7,18 @@ from sqlalchemy import create_engine
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.schema import CreateIndex
 
 from app.core.config import Settings
 from app.rag import repository as rag_repository
 from app.rag import retrieval_results as retrieval_results_module
 from app.rag.retrieval import (
-    TEXT_SEARCH_CONFIG,
     RetrievalDatabaseBoundaryError,
     RetrievalService,
+)
+from app.rag.models import (
+    DOCUMENT_CHUNK_SEARCH_TEXT_BM25_INDEX_NAME,
+    DocumentChunk,
 )
 from tests.app.rag.chunk_helpers import persisted_chunk
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
@@ -124,6 +128,22 @@ def test_retrieval_service_rejects_unsupported_bind_shape() -> None:
         _retrieval_service(_UnsupportedBindSession())
 
 
+def test_document_chunk_declares_production_bm25_index() -> None:
+    index = next(
+        index
+        for index in DocumentChunk.__table__.indexes
+        if index.name == DOCUMENT_CHUNK_SEARCH_TEXT_BM25_INDEX_NAME
+    )
+
+    ddl = str(CreateIndex(index).compile(dialect=postgresql.dialect()))
+
+    assert ddl == (
+        "CREATE INDEX ix_document_chunks_search_text_english_bm25 "
+        "ON document_chunks USING bm25 (search_text) "
+        "WITH (text_config = 'english')"
+    )
+
+
 async def test_retrieval_pg_query_uses_project_join_inner_product_and_hnsw_settings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -149,19 +169,39 @@ async def test_retrieval_pg_query_uses_project_join_inner_product_and_hnsw_setti
     }
     assert "<#>" in compiled
     assert "<=>" not in compiled
-    assert "websearch_to_tsquery" in compiled
-    assert TEXT_SEARCH_CONFIG == "english"
-    assert "'english'" in compiled
-    assert '"alpha le beta" OR set_real -gamma' in string_params
+    assert "<@>" in compiled
+    assert (
+        "to_bm25query(%(normalized_query)s, "
+        f"'{DOCUMENT_CHUNK_SEARCH_TEXT_BM25_INDEX_NAME}')"
+    ) in compiled
+    assert DOCUMENT_CHUNK_SEARCH_TEXT_BM25_INDEX_NAME not in string_params
+    assert "MATERIALIZED" in compiled
+    assert "keyword_candidates.score < 0.0" in compiled
+    assert "document_chunks.document_id = ANY (array((SELECT" in compiled
+    keyword_candidate_sql = compiled.split(
+        "keyword_candidates AS MATERIALIZED", maxsplit=1
+    )[1].split("keyword_search AS", maxsplit=1)[0]
+    assert "document_chunks.id ASC" in keyword_candidate_sql
+    assert "JOIN project_documents" not in keyword_candidate_sql
+    assert (
+        "ORDER BY keyword_candidates.score ASC, keyword_candidates.chunk_pk ASC"
+    ) in compiled
+    assert "websearch_to_tsquery" not in compiled
+    assert "to_tsvector" not in compiled
+    assert "ts_rank_cd" not in compiled
+    assert "@@" not in compiled
+    assert "alpha le beta set_real gamma" in string_params
     assert "real numbers" not in string_params
     assert "r real set_real" not in string_params
     assert "document_chunks.search_text" in compiled
+    assert "document_chunks.search_text IS NOT NULL" not in compiled
     assert "coalesce(document_chunks.search_text, document_chunks.text)" not in compiled
-    assert "ts_rank_cd" in compiled
     assert "FULL OUTER JOIN" in compiled
     assert "project_documents" in compiled
-    assert "project_documents.project_id" in compiled
-    assert "document_chunks.document_id" in compiled
+    assert compiled.count("project_documents.project_id =") == 2
+    # The semantic scope predicate, BM25 authorization-array predicate, and
+    # exact BM25 document scope are all present independently.
+    assert compiled.count("document_chunks.document_id =") == 3
     assert "document_artifacts" not in compiled
     assert "IS NOT DISTINCT FROM" not in compiled
 
@@ -178,8 +218,8 @@ async def test_retrieval_pg_empty_normalized_keyword_query_uses_typed_null_rank(
     )
 
     compiled = str(session.statements[-1].compile(dialect=postgresql.dialect()))
-    assert "websearch_to_tsquery" not in compiled
-    assert "ts_rank_cd" not in compiled
+    assert "to_bm25query" not in compiled
+    assert "<@>" not in compiled
     assert "FULL OUTER JOIN" in compiled
     assert "CAST(NULL AS INTEGER)" in compiled
 

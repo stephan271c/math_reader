@@ -291,7 +291,7 @@ This package powers scoped document chat.
   - `retrieve_project_context`
   - `read_file`
 - `tool_call_safety.py`: middleware/tools that repair or reject invalid tool calls and stop repeated tool-call loops.
-- `checkpoint_history.py` and `checkpointer.py`: PostgreSQL-backed checkpoint access with memory fallback for SQLite/test mode.
+- `checkpoint_history.py` and `checkpointer.py`: PostgreSQL-backed checkpoint access with a memory fallback for tests using SQLite.
 - `scope.py`, `types.py`, and `runtime_config.py`: context types, config helpers, and scope helpers.
 
 Every chat run receives a `PdfChatContext` containing:
@@ -379,7 +379,7 @@ design.
 - `statement_index/service.py`: service wrapper for normalized statement lookup and resolved-payload reconstruction.
 - `statement_index/sanitization.py`: strips or removes app-internal/programmatic fields that should not persist in the runtime app schema.
 - `rag/embeddings.py`: LRU-cached `SentenceTransformer` loader and `embed_texts`/`embed_query` helpers.
-- `rag/retrieval.py`: semantic retrieval over `DocumentChunk.embedding`; pgvector cosine search on PostgreSQL and numpy cosine search for SQLite/test mode.
+- `rag/retrieval.py`: PostgreSQL-only hybrid retrieval with pgvector maximum-inner-product semantic candidates and pg_textsearch English BM25 candidates over canonical `DocumentChunk.search_text`; both paths enforce project and optional exact-document scope before reciprocal rank fusion.
 - `rag/reindex.py`: CLI for regenerating chunks/embeddings for one document or all indexable documents.
 - `documents/selection_resolution.py`: resolves frontend PDF selections to OCR markdown using current page alignment shards and falls back to raw PDF text when alignment is unavailable.
 - `documents/routes.py`: owns PDF byte routes, annotation save/reset routes, selection resolution, and chat-anchor CRUD.
@@ -505,7 +505,7 @@ Generated data directories, caches, dependency folders, and large experiment out
 │   │   │   ├── indexing.py                        # RAG indexing orchestration
 │   │   │   ├── reindex.py                         # RAG reindex CLI
 │   │   │   ├── repository.py                      # chunk/manifest persistence
-│   │   │   └── retrieval.py                       # vector retrieval
+│   │   │   └── retrieval.py                       # PostgreSQL pgvector/BM25 retrieval
 │   │   ├── statement_index/
 │   │   │   ├── models.py                          # DocumentStatement and label rows
 │   │   │   ├── repository.py                      # replace/query/serialize statements
@@ -781,7 +781,10 @@ Retrieval path:
 - Ordinary retrieval resolves only selected statement names and their direct `references`/`used_by` target names through narrow SQL projections. Full statement/proof detail remains behind indexed exact-name statement search.
 - Chunks are embedded at index time.
 - Query embeddings are generated at retrieval time.
-- PostgreSQL uses pgvector cosine distance; SQLite/test mode loads embeddings and ranks with numpy cosine similarity.
+- PostgreSQL independently ranks pgvector maximum-inner-product semantic candidates and pg_textsearch English BM25 candidates over canonical `DocumentChunk.search_text`.
+- Both candidate paths remain project-scoped and apply the optional exact-document restriction before ranking.
+- Reciprocal rank fusion combines the independent ranks without mixing their raw score scales.
+- Selected canonical `DocumentChunk` rows are hydrated into retrieval results and citation metadata.
 - Tools can search a whole project, the current PDF, or one explicit document.
 
 Selection path:
@@ -835,7 +838,7 @@ This branch is independent of FastAPI/Celery/Next.js runtime state.
 - FastAPI for HTTP APIs
 - SQLAlchemy 2 async ORM
 - Alembic migrations
-- PostgreSQL with pgvector
+- PostgreSQL 18 with pgvector and pg_textsearch
 - Redis and Celery for background jobs
 - GLM-OCR `0.1.5` on a vLLM-based OCR runtime, or an externally installed
   host MinerU executable
@@ -868,7 +871,7 @@ This branch is independent of FastAPI/Celery/Next.js runtime state.
 ### 5.3 Infrastructure
 
 - `compose.yaml` provisions:
-  - `pgvector/pgvector:pg18-trixie`
+  - the repository-built `math-reader-postgres:18-pgvector-pg-textsearch-1.3.1` image, containing PostgreSQL 18, pgvector, and pinned pg_textsearch 1.3.1; PostgreSQL starts with `shared_preload_libraries=pg_textsearch`, while Alembic owns the extension and search-index database objects
   - Redis 7
   - one-shot backend migrations
   - optional `glmocr`-profile GLM-OCR/vLLM service
@@ -880,7 +883,7 @@ This branch is independent of FastAPI/Celery/Next.js runtime state.
 - OCR boot selection uses either the optional launcher-managed GLM Compose
   service or an externally installed host MinerU executable; both adapters
   produce the same canonical artifacts.
-- Chat checkpointing uses PostgreSQL in normal operation and memory fallback in SQLite/test mode.
+- Chat checkpointing uses PostgreSQL in normal operation and a memory fallback in tests using SQLite.
 
 ### 5.4 Architectural Patterns
 
@@ -897,8 +900,7 @@ This branch is independent of FastAPI/Celery/Next.js runtime state.
 - File-system message bus for the offline research pipeline.
 - Reference graph materialization through forward `references` and reverse `used_by` links.
 - Graceful degradation:
-  - memory checkpointer for SQLite/test mode
-  - numpy vector search fallback for SQLite/test mode
+  - memory checkpointer for tests using SQLite
   - raw PDF selection fallback when OCR alignment cannot resolve a selection
 
 ### 5.5 Current Constraints

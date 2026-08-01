@@ -246,12 +246,33 @@ the Celery pipeline worker immediately for MinerU or after GLM-OCR becomes
 ready. PostgreSQL, Redis, migrations, and the optional GLM-OCR runtime remain
 Docker Compose services.
 
+The supported local and production-shaped PostgreSQL service is the
+repository-built `math-reader-postgres:18-pgvector-pg-textsearch-1.3.1` image.
+It contains PostgreSQL 18, pgvector, and pinned pg_textsearch 1.3.1, and starts
+PostgreSQL with `shared_preload_libraries=pg_textsearch`. Alembic, not an image
+init script, creates the normal database extensions and retrieval indexes.
+
 The supported launcher platforms are Linux, macOS, and WSL2. WSL2 follows the
 same Linux process and command path. Run from the top-level directory:
 
 ```bash
 ./scripts/dev.sh
 ```
+
+After pulling the pg_textsearch image change, recreate PostgreSQL before
+running the migration; restarting only FastAPI or the worker cannot load a
+PostgreSQL preload library. This keeps the existing PostgreSQL 18 data volume:
+
+```bash
+docker compose build postgres
+docker compose up -d --force-recreate postgres
+docker compose run --rm migrate
+```
+
+Do not add `--volumes` to that recreation command. The Compose healthcheck
+accepts the database only after both `pg_isready` succeeds and pg_textsearch is
+present in `shared_preload_libraries`; the migration then installs the
+extension and creates the BM25 index.
 
 GLM-OCR selection starts the `glmocr` Compose profile. Once PostgreSQL and Redis
 are ready, the launcher runs a fresh blocking

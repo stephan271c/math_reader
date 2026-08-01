@@ -3,8 +3,21 @@ from __future__ import annotations
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import Enum, JSON, String, engine_from_config, pool
+from sqlalchemy import (
+    Column,
+    Enum,
+    JSON,
+    MetaData,
+    PrimaryKeyConstraint,
+    String,
+    Table,
+    engine_from_config,
+    inspect,
+    pool,
+    text,
+)
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.engine import Connection
 
 import app.db.models  # noqa: F401
 from app.core.config import get_settings
@@ -24,6 +37,40 @@ EXTERNAL_TABLES = {
     "checkpoint_writes",
     "checkpoints",
 }
+
+ALEMBIC_VERSION_COLUMN_LENGTH = 255
+
+
+def ensure_repository_width_version_table(connection: Connection) -> None:
+    """Create or widen Alembic's table for this repository's revision IDs."""
+
+    metadata = MetaData()
+    Table(
+        "alembic_version",
+        metadata,
+        Column(
+            "version_num",
+            String(length=ALEMBIC_VERSION_COLUMN_LENGTH),
+            nullable=False,
+        ),
+        PrimaryKeyConstraint("version_num", name="alembic_version_pkc"),
+    )
+    metadata.create_all(connection)
+
+    if connection.dialect.name != "postgresql":
+        return
+    version_column = next(
+        column
+        for column in inspect(connection).get_columns("alembic_version")
+        if column["name"] == "version_num"
+    )
+    current_length = getattr(version_column["type"], "length", None)
+    if current_length is not None and current_length < ALEMBIC_VERSION_COLUMN_LENGTH:
+        connection.execute(
+            text(
+                "ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(255)"
+            )
+        )
 
 
 def compare_type(
@@ -77,6 +124,8 @@ def run_migrations_online() -> None:
     )
 
     with connectable.connect() as connection:
+        with connection.begin():
+            ensure_repository_width_version_table(connection)
         context.configure(
             connection=connection,
             target_metadata=target_metadata,

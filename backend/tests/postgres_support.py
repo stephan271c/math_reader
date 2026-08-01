@@ -1,4 +1,4 @@
-"""Safe, explicit PostgreSQL/pgvector fixtures for focused integration tests."""
+"""Safe PostgreSQL/pgvector/pg_textsearch fixtures for focused tests."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ class UnsafePostgresTestTarget(ValueError):
 
 
 class PostgresTestServiceUnavailable(RuntimeError):
-    """The explicitly configured PostgreSQL/pgvector service is unavailable."""
+    """The explicitly configured production-shaped service is unavailable."""
 
 
 @dataclass(frozen=True)
@@ -40,6 +40,13 @@ class PostgresTestDatabase:
     engine: AsyncEngine
     schema: str
     url: URL
+
+
+@dataclass(frozen=True)
+class PostgresTestServiceVersions:
+    postgresql: str
+    pgvector: str
+    pg_textsearch: str
 
 
 def validated_postgres_test_url(raw_url: str) -> URL:
@@ -77,8 +84,8 @@ def configured_postgres_test_url() -> URL:
     return validated_postgres_test_url(os.environ.get(POSTGRES_TEST_DATABASE_ENV, ""))
 
 
-def preflight_postgres_test_service(url: URL) -> None:
-    """Require PostgreSQL and pgvector without modifying the configured service."""
+def preflight_postgres_test_service(url: URL) -> PostgresTestServiceVersions:
+    """Require PostgreSQL, extension packages, and pg_textsearch preload."""
 
     sync_url = url.set(drivername="postgresql+psycopg")
     engine = create_engine(
@@ -88,20 +95,52 @@ def preflight_postgres_test_service(url: URL) -> None:
     )
     try:
         with engine.connect() as connection:
-            dialect = connection.execute(
+            postgres_version = connection.execute(
                 text("SELECT current_setting('server_version')")
-            )
-            if not dialect.scalar_one():
+            ).scalar_one()
+            if not postgres_version:
                 raise PostgresTestServiceUnavailable(
                     "PostgreSQL server version could not be read."
                 )
-            extension = connection.execute(
-                text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
-            ).scalar_one_or_none()
-            if not extension:
+            available_extensions = {
+                extension_name: default_version
+                for extension_name, default_version in connection.execute(
+                    text(
+                        "SELECT name, default_version FROM pg_available_extensions "
+                        "WHERE name IN ('vector', 'pg_textsearch')"
+                    )
+                ).tuples()
+            }
+            vector_version = available_extensions.get("vector")
+            if not vector_version:
                 raise PostgresTestServiceUnavailable(
-                    "The configured PostgreSQL test database lacks the vector extension."
+                    "The configured PostgreSQL test service does not provide the "
+                    "vector extension package."
                 )
+            textsearch_version = available_extensions.get("pg_textsearch")
+            if not textsearch_version:
+                raise PostgresTestServiceUnavailable(
+                    "The configured PostgreSQL test service does not provide the "
+                    "pg_textsearch extension package."
+                )
+            preload_setting = connection.execute(
+                text("SELECT current_setting('shared_preload_libraries')")
+            ).scalar_one()
+            preloaded = {
+                library.strip()
+                for library in preload_setting.split(",")
+                if library.strip()
+            }
+            if "pg_textsearch" not in preloaded:
+                raise PostgresTestServiceUnavailable(
+                    "The configured PostgreSQL test service has not preloaded "
+                    "pg_textsearch."
+                )
+            return PostgresTestServiceVersions(
+                postgresql=postgres_version,
+                pgvector=vector_version,
+                pg_textsearch=textsearch_version,
+            )
     except PostgresTestServiceUnavailable:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -159,6 +198,13 @@ async def isolated_postgres_schema(
         async with admin_engine.connect() as connection:
             autocommit = await connection.execution_options(
                 isolation_level="AUTOCOMMIT"
+            )
+            # Direct-schema tests bypass Alembic, so this fixture installs the
+            # extension objects after preflight proved package availability and
+            # preload.
+            await autocommit.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+            await autocommit.execute(
+                text("CREATE EXTENSION IF NOT EXISTS pg_textsearch")
             )
             await autocommit.execute(text(f'CREATE SCHEMA "{schema}"'))
 
@@ -313,10 +359,14 @@ def isolated_postgres_migration_url() -> Iterator[URL]:
 def _main() -> int:
     try:
         url = configured_postgres_test_url()
-        preflight_postgres_test_service(url)
+        versions = preflight_postgres_test_service(url)
     except (UnsafePostgresTestTarget, PostgresTestServiceUnavailable) as exc:
         print(str(exc), file=sys.stderr)
         return 1
+    print(
+        f"PostgreSQL {versions.postgresql}; pgvector {versions.pgvector}; "
+        f"pg_textsearch {versions.pg_textsearch}"
+    )
     return 0
 
 

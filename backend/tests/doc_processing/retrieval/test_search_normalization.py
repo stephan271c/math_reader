@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from doc_processing.retrieval.search_normalization import (
+    normalize_bm25_query,
     normalize_search_query,
     normalize_search_text,
     normalize_websearch_query,
@@ -109,6 +110,24 @@ def test_plain_prose_does_not_collide_with_namespaced_math_operators() -> None:
     assert normalize_search_query("from x to y in the proof") == (
         "from x to y in the proof"
     )
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        (r'"\alpha \leq beta" OR \mathbb{R} -\gamma', "alpha le beta set_real gamma"),
+        ("“groups over ℝ” or x <= y", "groups over set_real x le y"),
+        ('alpha-beta, !(gamma); "delta"', "alpha beta gamma delta"),
+        ("operator theory", "operator theory"),
+        ("!!!", ""),
+        ("", ""),
+    ],
+)
+def test_bm25_query_emits_plain_optional_math_terms(
+    query: str,
+    expected: str,
+) -> None:
+    assert normalize_bm25_query(query) == expected
 
 
 def test_websearch_query_preserves_phrases_negation_and_or() -> None:

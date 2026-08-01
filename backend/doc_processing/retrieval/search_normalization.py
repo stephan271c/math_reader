@@ -1,8 +1,8 @@
 """Normalize math-heavy text for retrieval keyword fields and queries.
 
-This module owns only lexical normalization. PostgreSQL FTS and any in-memory
-dev/test keyword fallback consume these strings without changing the citation
-offsets carried by chunk payloads.
+This module owns only lexical normalization. Production BM25 retrieval and the
+historical strict-FTS evaluator consume these strings without changing the
+citation offsets carried by chunk payloads.
 """
 
 from __future__ import annotations
@@ -240,7 +240,7 @@ def normalize_search_text(text: object) -> str:
 
 
 def normalize_search_query(query: object) -> str:
-    """Normalize user query text shared by PostgreSQL FTS and fallbacks."""
+    """Normalize user query text into the established math lexeme vocabulary."""
 
     normalized = _normalize_search_value(
         query,
@@ -248,6 +248,19 @@ def normalize_search_query(query: object) -> str:
         mathbb_expansions=_QUERY_MATHBB_EXPANSIONS,
     )
     return _canonicalize_set_terms(normalized, include_plain_alias=False)
+
+
+def normalize_bm25_query(query: object) -> str:
+    """Normalize a production query into optional plain BM25 terms.
+
+    Quotes, standalone ``OR``, and unary negation delimit terms instead of
+    retaining the structured semantics understood by ``websearch_to_tsquery``.
+    pg_textsearch BM25 therefore receives only the shared prose/math lexemes.
+    """
+
+    text = str(query or "").translate(_STRUCTURAL_QUOTE_TRANSLATIONS)
+    text = re.sub(r"(?<![A-Za-z0-9_])or(?![A-Za-z0-9_])", " ", text, flags=re.I)
+    return normalize_search_query(text)
 
 
 def normalize_websearch_query(query: object) -> str:
@@ -425,6 +438,7 @@ def _normalize_literal_operators(text: str) -> str:
 
 __all__ = [
     "SEARCH_NORMALIZATION_PROFILE",
+    "normalize_bm25_query",
     "normalize_search_query",
     "normalize_search_text",
     "normalize_websearch_query",

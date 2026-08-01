@@ -40,6 +40,7 @@ from tests.safety import TEST_SUBPROCESS_TIMEOUT_SECONDS, sanitized_subprocess_e
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEV_SCRIPT = REPO_ROOT / "scripts" / "dev.sh"
 COMPOSE_FILE = REPO_ROOT / "compose.yaml"
+EVAL_COMPOSE_FILE = REPO_ROOT / "compose.pg-textsearch-eval.yaml"
 README = REPO_ROOT / "README.md"
 FRONTEND_README = REPO_ROOT / "frontend" / "README.md"
 OCR_ARCHITECTURE = REPO_ROOT / "OCR_refactor.md"
@@ -275,6 +276,49 @@ def test_compose_profiles_glm_and_no_longer_defines_a_worker() -> None:
     assert "  ocr:" in compose
     assert "celery_worker:" not in compose
     assert "celery_backend_venv:/workspace/backend/.venv" in compose
+
+
+def test_normal_compose_uses_the_preloaded_pinned_pg_textsearch_image() -> None:
+    compose = COMPOSE_FILE.read_text(encoding="utf-8")
+    eval_compose = EVAL_COMPOSE_FILE.read_text(encoding="utf-8")
+    dockerfile = (REPO_ROOT / "docker/postgres/Dockerfile").read_text(encoding="utf-8")
+
+    assert "math-reader-postgres:18-pgvector-pg-textsearch-1.3.1" in compose
+    assert "context: ./docker/postgres" in compose
+    assert "context: ./docker/postgres" in eval_compose
+    assert "init-evaluation-extensions.sql" not in compose
+    assert "init-evaluation-extensions.sql" in eval_compose
+    assert "shared_preload_libraries=pg_textsearch" in compose
+    assert "current_setting('shared_preload_libraries')" in compose
+    assert "pg_isready -U postgres -d math_reader" in compose
+    assert "PG_TEXTSEARCH_VERSION=1.3.1" in dockerfile
+    assert "PG_TEXTSEARCH_AMD64_SHA256=" in dockerfile
+    assert "PG_TEXTSEARCH_ARM64_SHA256=" in dockerfile
+    assert "Unsupported architecture:" in dockerfile
+    assert "docker-entrypoint-initdb.d" not in dockerfile
+
+
+def test_normal_compose_and_host_launch_plan_share_fixed_postgres_port() -> None:
+    compose = COMPOSE_FILE.read_text(encoding="utf-8")
+    plan = build_launch_plan(
+        MineruOcrPreference(provider="mineru", mineru_executable=None),
+        root=REPO_ROOT,
+        platform_name="linux",
+        environ={},
+    )
+
+    assert '"5433:5432"' in compose
+    expected_urls = {
+        "DATABASE_URL": (
+            "postgresql+asyncpg://postgres:postgres@localhost:5433/math_reader"
+        ),
+        "SYNC_DATABASE_URL": (
+            "postgresql+psycopg://postgres:postgres@localhost:5433/math_reader"
+        ),
+    }
+    for command in (plan.backend, plan.worker):
+        assert command.env is not None
+        assert {name: command.env[name] for name in expected_urls} == expected_urls
 
 
 def test_glm_plan_uses_profile_host_addresses_and_one_boot_snapshot(

@@ -1,7 +1,7 @@
 """Retrieve persisted RAG chunks across the PostgreSQL/pgvector boundary.
 
-Production retrieval uses pgvector semantic search, PostgreSQL full-text search,
-and reciprocal rank fusion.
+Production retrieval uses pgvector semantic search, pg_textsearch BM25, and
+reciprocal rank fusion.
 """
 
 from __future__ import annotations
@@ -9,7 +9,17 @@ from __future__ import annotations
 import asyncio
 from uuid import UUID
 
-from sqlalchemy import Integer, cast, false, func, literal_column, select, text
+from sqlalchemy import (
+    Integer,
+    any_,
+    bindparam,
+    cast,
+    false,
+    func,
+    literal_column,
+    select,
+    text,
+)
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import UnboundExecutionError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,17 +28,85 @@ from app.core.config import Settings
 from app.projects.models import ProjectDocument
 from app.rag import retrieval_results
 from app.rag.embeddings import EmbeddingRuntime
-from app.rag.models import DocumentChunk
+from app.rag.models import (
+    DOCUMENT_CHUNK_SEARCH_TEXT_BM25_INDEX_NAME,
+    DocumentChunk,
+)
 from app.rag.retrieval_config import normalize_hnsw_iterative_scan
 from app.rag.retrieval_results import (
     retrieval_result_from_persisted_chunk,
 )
-from doc_processing.retrieval.search_normalization import normalize_websearch_query
+from doc_processing.retrieval.search_normalization import normalize_bm25_query
 
 RRF_K = 60
 RRF_CANDIDATE_MULTIPLIER = 10
 RRF_MIN_CANDIDATES = 50
-TEXT_SEARCH_CONFIG = "english"
+
+
+def _build_keyword_search(
+    *,
+    normalized_query: str,
+    project_id: UUID,
+    document_id: UUID | None,
+    candidate_limit: int,
+):
+    if not normalized_query:
+        return (
+            select(
+                DocumentChunk.id.label("chunk_pk"),
+                cast(literal_column("NULL"), Integer).label("rank"),
+            )
+            .where(false())
+            .cte("keyword_search")
+        )
+
+    bm25_query = func.to_bm25query(
+        bindparam("normalized_query", normalized_query),
+        literal_column(f"'{DOCUMENT_CHUNK_SEARCH_TEXT_BM25_INDEX_NAME}'"),
+    )
+    keyword_score = DocumentChunk.search_text.op("<@>")(bm25_query)
+    authorized_document_ids = (
+        select(ProjectDocument.document_id)
+        .where(ProjectDocument.project_id == project_id)
+        .scalar_subquery()
+    )
+    keyword_candidate_base = select(
+        DocumentChunk.id.label("chunk_pk"),
+        keyword_score.label("score"),
+    ).where(
+        DocumentChunk.document_id == any_(func.array(authorized_document_ids)),
+        DocumentChunk.embedding.is_not(None),
+    )
+    if document_id is not None:
+        keyword_candidate_base = keyword_candidate_base.where(
+            DocumentChunk.document_id == document_id
+        )
+    # pg_textsearch top-k retrieval is driven by an ascending score order.
+    # Materializing the limited scan makes the subsequent signed-zero exclusion
+    # operate only on those candidates instead of turning <@> into a broad score
+    # predicate. The score-first inner order preserves the BM25 access path; the
+    # UUID tie-break makes membership deterministic at the LIMIT cutoff.
+    keyword_candidates = (
+        keyword_candidate_base.order_by(keyword_score.asc(), DocumentChunk.id.asc())
+        .limit(candidate_limit)
+        .cte("keyword_candidates")
+        .prefix_with("MATERIALIZED")
+    )
+    return (
+        select(
+            keyword_candidates.c.chunk_pk,
+            func.row_number()
+            .over(
+                order_by=(
+                    keyword_candidates.c.score.asc(),
+                    keyword_candidates.c.chunk_pk.asc(),
+                )
+            )
+            .label("rank"),
+        )
+        .where(keyword_candidates.c.score < literal_column("0.0"))
+        .cte("keyword_search")
+    )
 
 
 class RetrievalDatabaseBoundaryError(RuntimeError):
@@ -88,7 +166,7 @@ class RetrievalService:
         document_id: UUID | None,
         limit: int,
     ) -> list[retrieval_results.RetrievalResult]:
-        """Rank pgvector and full-text candidates with reciprocal rank fusion."""
+        """Rank pgvector and BM25 candidates with reciprocal rank fusion."""
 
         await self._configure_hnsw_search()
 
@@ -120,48 +198,12 @@ class RetrievalService:
             .cte("semantic_search")
         )
 
-        search_config = literal_column(f"'{TEXT_SEARCH_CONFIG}'")
-        normalized_query = normalize_websearch_query(query)
-        if normalized_query:
-            search_vector = func.to_tsvector(search_config, DocumentChunk.search_text)
-            search_query = func.websearch_to_tsquery(search_config, normalized_query)
-            keyword_score = func.ts_rank_cd(search_vector, search_query)
-            keyword_base = (
-                select(
-                    DocumentChunk.id.label("chunk_pk"),
-                    func.row_number()
-                    .over(order_by=(keyword_score.desc(), DocumentChunk.id.asc()))
-                    .label("rank"),
-                )
-                .join(
-                    ProjectDocument,
-                    ProjectDocument.document_id == DocumentChunk.document_id,
-                )
-                .where(
-                    ProjectDocument.project_id == project_id,
-                    DocumentChunk.embedding.is_not(None),
-                    DocumentChunk.search_text.is_not(None),
-                    search_vector.op("@@")(search_query),
-                )
-            )
-            if document_id is not None:
-                keyword_base = keyword_base.where(
-                    DocumentChunk.document_id == document_id
-                )
-            keyword_search = (
-                keyword_base.order_by(keyword_score.desc(), DocumentChunk.id.asc())
-                .limit(candidate_limit)
-                .cte("keyword_search")
-            )
-        else:
-            keyword_search = (
-                select(
-                    DocumentChunk.id.label("chunk_pk"),
-                    cast(literal_column("NULL"), Integer).label("rank"),
-                )
-                .where(false())
-                .cte("keyword_search")
-            )
+        keyword_search = _build_keyword_search(
+            normalized_query=normalize_bm25_query(query),
+            project_id=project_id,
+            document_id=document_id,
+            candidate_limit=candidate_limit,
+        )
 
         chunk_pk = func.coalesce(
             semantic_search.c.chunk_pk, keyword_search.c.chunk_pk

@@ -58,20 +58,21 @@ warnings become failures. GitHub-hosted jobs declare
 Use `bash scripts/run-tests-raw.sh <pytest paths/options>` only for explicit
 human debugging without aggregate resource bounds.
 
-## PostgreSQL/pgvector contracts
+## PostgreSQL/pgvector/pg_textsearch contracts
 
 The PostgreSQL lane accepts only an explicit `POSTGRES_TEST_DATABASE_URL`. Its
 database name must start with `test_` or end with `_test`; remote hosts also
 require `ALLOW_REMOTE_POSTGRES_TESTS=1`. Never point this lane at production,
 shared development data, or a database whose contents matter. The runner does
-not create or start PostgreSQL and fails if the configured service or installed
-`vector` extension is unavailable.
+not create or start PostgreSQL and fails if pg_textsearch is not preloaded or
+if either the `vector` or `pg_textsearch` extension package is unavailable.
 
-Provision a dedicated empty database and install pgvector before invoking the
-lane. For example, a local administrator can create `math_reader_test`, run
-`CREATE EXTENSION vector` in it, and then export an asyncpg URL for that
-database. Do not place a production URL in shell history, repository files, or
-CI logs.
+Provision a dedicated empty database with the repository-owned PostgreSQL image
+and `shared_preload_libraries=pg_textsearch` before invoking the lane. Alembic
+installs extensions for migration databases; the direct-schema fixture installs
+both extensions before creating ORM metadata. Export an asyncpg URL for the empty
+test database, and do not place a production URL in shell history, repository
+files, or CI logs.
 
 Ordinary PostgreSQL contracts create a random schema, build application
 metadata there, disable asyncpg's prepared-statement cache, and drop the schema
@@ -81,5 +82,6 @@ a random sibling test database because PostgreSQL migrations cannot be safely
 contained by the schema fixture. The lane is intentionally serial; setting
 `TEST_PYTEST_WORKERS` above 1 is rejected.
 
-CI provisions its own pgvector service, installs the extension explicitly, and
-runs only focused PostgreSQL contracts. Test rows are synthetic and disposable.
+CI builds the same pinned PostgreSQL image used by normal Compose, verifies
+package availability and preload without installing database objects, and runs
+only focused PostgreSQL contracts. Test rows are synthetic and disposable.

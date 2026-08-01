@@ -39,6 +39,19 @@ async def test_postgres_contract_proves_dialect_extension_and_declared_indexes(
                 text("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
             )
         ).scalar_one()
+        pg_textsearch_version = (
+            await connection.execute(
+                text(
+                    "SELECT extversion FROM pg_extension "
+                    "WHERE extname = 'pg_textsearch'"
+                )
+            )
+        ).scalar_one()
+        preload_setting = (
+            await connection.execute(
+                text("SELECT current_setting('shared_preload_libraries')")
+            )
+        ).scalar_one()
         indexes = set(
             (
                 await connection.execute(
@@ -53,8 +66,13 @@ async def test_postgres_contract_proves_dialect_extension_and_declared_indexes(
 
     assert dialect == "postgresql"
     assert vector_version
+    assert pg_textsearch_version == "1.3.1"
+    assert "pg_textsearch" in {
+        library.strip() for library in preload_setting.split(",")
+    }
     assert "ix_document_chunks_embedding_hnsw_ip" in indexes
-    assert "ix_document_chunks_search_text_english_gin" in indexes
+    assert "ix_document_chunks_search_text_english_bm25" in indexes
+    assert "ix_document_chunks_search_text_english_gin" not in indexes
 
 
 async def test_postgres_types_round_trip_nul_jsonb_arrays_uuid_and_vector(
