@@ -423,10 +423,12 @@ export type RuntimeHarness = Readonly<{
   renameRequests: Array<Readonly<{ threadId: string; title: string }>>;
   navigationAttempts: string[];
   observationRequestCount: (threadId: string) => number;
+  holdThreadObservationEvents: (threadId: string) => void;
   rejectNavigation: () => void;
   replaceWorkspaceCapture: () => void;
   releaseInitialization: () => void;
   releaseMessages: () => void;
+  releaseThreadObservationEvents: (threadId: string) => void;
   releaseProjectThreads: () => void;
   releaseStreamResponse: () => void;
   resolveNavigation: () => void;
@@ -449,6 +451,12 @@ export type RuntimeHarness = Readonly<{
   workspaceCaptureCount: () => number;
 }>;
 
+type RuntimeHarnessResponse = Readonly<{
+  body?: BodyInit | null;
+  headers?: HeadersInit;
+  status: number;
+}>;
+
 export function renderRuntimeHarness(
   t: TestContext,
   options: Readonly<{
@@ -468,11 +476,7 @@ export function renderRuntimeHarness(
       anchors: DocumentChatAnchorRead[];
       documentId: string;
     }>[];
-    messagesResponse?: Readonly<{
-      body?: BodyInit | null;
-      headers?: HeadersInit;
-      status: number;
-    }>;
+    messagesResponse?: RuntimeHarnessResponse;
     messagesForRequest?: (
       request: Readonly<{
         fromMessageId: string | null;
@@ -486,11 +490,8 @@ export function renderRuntimeHarness(
         threadId: string;
       }>,
     ) =>
-      | Readonly<{
-          body?: BodyInit | null;
-          headers?: HeadersInit;
-          status: number;
-        }>
+      | RuntimeHarnessResponse
+      | Promise<RuntimeHarnessResponse | undefined>
       | undefined;
     onStreamRequest?: (
       input: Readonly<{
@@ -583,6 +584,7 @@ export function renderRuntimeHarness(
     Set<ReadableStreamDefaultController<Uint8Array>>
   >();
   const observationRequestsByThread = new Map<string, number>();
+  const heldObservationEvents = new Map<string, Uint8Array[]>();
   const runningThreads = new Set<string>();
   for (const threadId of options.initialRunningThreadIds ?? []) {
     runningThreads.add(threadId);
@@ -609,6 +611,11 @@ export function renderRuntimeHarness(
         thread_id: threadId,
       })}\n\n`,
     );
+    const heldEvents = heldObservationEvents.get(threadId);
+    if (heldEvents) {
+      heldEvents.push(encoded);
+      return;
+    }
     for (const controller of observationControllers.get(threadId) ?? []) {
       try {
         controller.enqueue(encoded);
@@ -985,7 +992,7 @@ export function renderRuntimeHarness(
       messageRequests.push(messageRequest);
       const requestNumber = messageRequests.length;
       await messagesGate;
-      const requestResponse = options.messagesResponseForRequest?.({
+      const requestResponse = await options.messagesResponseForRequest?.({
         ...messageRequest,
         requestNumber,
       });
@@ -1481,6 +1488,10 @@ export function renderRuntimeHarness(
         queryKeys.threadMessages(apiUrl, canonicalThreadId(threadId)),
       )?.messages,
     invalidatedQueryKeys,
+    holdThreadObservationEvents: (threadId) => {
+      assert.equal(heldObservationEvents.has(threadId), false);
+      heldObservationEvents.set(threadId, []);
+    },
     invalidateThreadMessages: (threadId) =>
       queryClient.invalidateQueries({
         exact: true,
@@ -1512,6 +1523,24 @@ export function renderRuntimeHarness(
     },
     releaseInitialization,
     releaseMessages,
+    releaseThreadObservationEvents: (threadId) => {
+      const chunks = heldObservationEvents.get(threadId);
+      assert.ok(chunks);
+      heldObservationEvents.delete(threadId);
+      const byteLength = chunks.reduce(
+        (total, chunk) => total + chunk.byteLength,
+        0,
+      );
+      const encoded = new Uint8Array(byteLength);
+      let offset = 0;
+      for (const chunk of chunks) {
+        encoded.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      for (const controller of observationControllers.get(threadId) ?? []) {
+        controller.enqueue(encoded);
+      }
+    },
     releaseProjectThreads,
     releaseStreamResponse,
     resolveNavigation: () => {

@@ -461,6 +461,66 @@ test(
 );
 
 test(
+  "queued pre-submission idle cannot abort a newly attached retained stream",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      assistantMessageIds: ["assistant-live"],
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      renderChatPanel: true,
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+    await waitFor(
+      () => assert.equal(harness.pendingQueryCount(), 0),
+      boundedWait,
+    );
+
+    await act(async () => {
+      harness.holdThreadObservationEvents(threadA);
+      harness.setThreadObservation(threadA, {
+        activity: "idle",
+        canonicalRevision: 0,
+        messages: [],
+      });
+    });
+    await submitComposer(harness, "Keep this live stream");
+    await waitForStream(harness, threadA);
+    await waitFor(() => {
+      assert.notEqual(
+        window.sessionStorage.getItem(resumableKey(threadA)),
+        null,
+      );
+    }, boundedWait);
+
+    // The sampled idle and POST-admission running records arrive in one read.
+    // Only the guarded per-thread owner may decide whether idle is accepted.
+    await act(async () => {
+      harness.releaseThreadObservationEvents(threadA);
+      harness.stream(threadA).pushText("Live answer survives");
+    });
+    await waitFor(() => {
+      assert.match(selectedMessageText(runtime), /Live answer survives/);
+      assert.equal(runtime.observation.getThread(threadA).isRunning, true);
+    }, boundedWait);
+    assert.deepEqual(harness.stopRequests, []);
+    assert.equal(harness.aborted.has(threadA), false);
+
+    await act(async () => harness.stream(threadA).finish());
+    await waitForStopped(runtime, [threadA]);
+    await waitFor(() => {
+      assert.match(selectedMessageText(runtime), /Live answer survives/);
+      assert.equal(
+        harness.getCachedMessages(threadA)?.at(-1)?.id,
+        "assistant-live",
+      );
+      assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
+    }, boundedWait);
+    assert.deepEqual(harness.stopRequests, []);
+  },
+);
+
+test(
   "a POST failure before admission accepts unchanged idle and permits a second Send",
   { timeout: 5_000 },
   async (t) => {
@@ -888,7 +948,59 @@ test(
 );
 
 test(
-  "stale history stays rejected through exhausted retries and bounded recovery",
+  "an initial history fetch owns the observed revision retry budget",
+  { timeout: 5_000 },
+  async (t) => {
+    const initialMessages = [
+      historyMessage(threadA, "human-1", "human", "Question"),
+      historyMessage(threadA, "assistant-1", "ai", "Answer"),
+    ];
+    const harness = renderRuntimeHarness(t, {
+      delayMessages: true,
+      initialMessages,
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      messagesResponseForRequest: ({ requestNumber }) =>
+        requestNumber <= 8
+          ? {
+              body: JSON.stringify({
+                error: { message: "Synthetic history failure." },
+              }),
+              headers: { "content-type": "application/json" },
+              status: 503,
+            }
+          : undefined,
+    });
+    await waitForRemoteThread(harness, threadA);
+    await waitFor(() => {
+      assert.equal(harness.messageRequests.length, 1);
+      assert.equal(harness.observationRequestCount(threadA), 1);
+    }, boundedWait);
+    await act(async () => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      harness.releaseMessages();
+    });
+
+    await waitFor(
+      () => assert.ok(harness.messageRequests.length >= 4),
+      boundedWait,
+    );
+    await waitFor(
+      () => assert.equal(harness.pendingQueryCount(), 0),
+      boundedWait,
+    );
+    await act(async () => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+
+    assert.equal(harness.pendingQueryCount(), 0);
+    assert.equal(harness.messageRequests.length, 4);
+  },
+);
+
+test(
+  "Query retries stale history until the observed revision becomes available",
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
@@ -919,10 +1031,14 @@ test(
           : undefined,
     });
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
-    await waitFor(
-      () => assert.equal(harness.messageRequests.length, 1),
-      boundedWait,
-    );
+    await waitFor(() => {
+      assert.equal(harness.messageRequests.length, 1);
+      assert.equal(harness.pendingQueryCount(), 0);
+    }, boundedWait);
+    const messageInvalidationsBeforeObservation =
+      harness.invalidatedQueryKeys.filter((queryKey) =>
+        isDeepStrictEqual(queryKey, queryKeys.threadMessages(apiUrl, threadA)),
+      ).length;
 
     await act(async () => {
       harness.setThreadObservation(threadA, {
@@ -939,12 +1055,21 @@ test(
         harness.getCachedMessages(threadA)?.map(({ id }) => id),
         ["human-1", "assistant-final"],
       );
+      assert.equal(
+        harness.invalidatedQueryKeys.filter((queryKey) =>
+          isDeepStrictEqual(
+            queryKey,
+            queryKeys.threadMessages(apiUrl, threadA),
+          ),
+        ).length,
+        messageInvalidationsBeforeObservation + 1,
+      );
     }, boundedWait);
   },
 );
 
 test(
-  "exhausted history retries recover once and later invalidation remains usable",
+  "bounded Query exhaustion survives reconnect and explicit invalidation recovers",
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
@@ -989,6 +1114,14 @@ test(
     }, boundedWait);
     await act(async () => {
       harness.setThreadObservation(threadA, {
+        activity: "running",
+        canonicalRevision: 2,
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    assert.equal(harness.messageRequests.length, 5);
+    await act(async () => {
+      harness.setThreadObservation(threadA, {
         activity: "idle",
         canonicalRevision: 2,
       });
@@ -1016,7 +1149,7 @@ test(
 );
 
 test(
-  "a newer observed revision gets a fresh bounded recovery budget",
+  "a newer observed revision gets a fresh bounded Query retry budget",
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
@@ -1035,7 +1168,7 @@ test(
       initialProjectId: projectA,
       initialThreadId: threadA,
       messagesResponseForRequest: ({ requestNumber }) =>
-        requestNumber >= 2 && requestNumber <= 5
+        requestNumber >= 2 && requestNumber <= 8
           ? {
               body: JSON.stringify({
                 error: { message: "Synthetic exhausted target failure." },
@@ -1071,7 +1204,7 @@ test(
       });
     });
     await waitFor(() => {
-      assert.equal(harness.messageRequests.length, 6);
+      assert.equal(harness.messageRequests.length, 9);
       assert.match(selectedMessageText(runtime), /Revision two/);
       assert.match(selectedMessageText(runtime), /Follow-up/);
       assert.deepEqual(
@@ -1083,7 +1216,78 @@ test(
 );
 
 test(
-  "an exhausted target cannot carry its recovery latch into another thread",
+  "a newer target arriving during an active budget starts after it settles",
+  { timeout: 5_000 },
+  async (t) => {
+    const initialMessages = [
+      historyMessage(threadA, "human-1", "human", "Question"),
+    ];
+    const revisionTwo = [
+      ...initialMessages,
+      historyMessage(threadA, "assistant-2", "ai", "Revision two"),
+    ];
+    const revisionThree = [
+      ...revisionTwo,
+      historyMessage(threadA, "human-3", "human", "Newer target"),
+    ];
+    const heldResponse = Promise.withResolvers<void>();
+    const harness = renderRuntimeHarness(t, {
+      initialMessages,
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      messagesResponseForRequest: async ({ requestNumber }) => {
+        if (requestNumber === 2) await heldResponse.promise;
+        if (requestNumber < 2 || requestNumber > 5) return undefined;
+        return {
+          body: JSON.stringify(revisionTwo),
+          headers: {
+            "content-type": "application/json",
+            "x-chat-canonical-revision": "2",
+          },
+          status: 200,
+        };
+      },
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+    await waitFor(
+      () => assert.equal(harness.messageRequests.length, 1),
+      boundedWait,
+    );
+
+    await act(async () => {
+      harness.setThreadObservation(threadA, {
+        activity: "idle",
+        canonicalRevision: 2,
+        messages: revisionTwo,
+      });
+    });
+    await waitFor(
+      () => assert.equal(harness.messageRequests.length, 2),
+      boundedWait,
+    );
+    await act(async () => {
+      harness.setThreadObservation(threadA, {
+        activity: "idle",
+        canonicalRevision: 3,
+        messages: revisionThree,
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    heldResponse.resolve();
+
+    await waitFor(() => {
+      assert.equal(harness.messageRequests.length, 6);
+      assert.match(selectedMessageText(runtime), /Newer target/);
+      assert.deepEqual(
+        harness.getCachedMessages(threadA)?.map(({ id }) => id),
+        ["human-1", "assistant-2", "human-3"],
+      );
+    }, boundedWait);
+  },
+);
+
+test(
+  "an exhausted target cannot suppress a newer target in another thread",
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
@@ -1096,6 +1300,11 @@ test(
     const threadBHistory = [
       historyMessage(threadB, "human-b", "human", "Thread B ready"),
     ];
+    const threadBFinal = [
+      ...threadBHistory,
+      historyMessage(threadB, "assistant-b", "ai", "Thread B answer"),
+    ];
+    let threadBRequestCount = 0;
     const harness = renderRuntimeHarness(t, {
       initialMessages,
       initialProjectId: projectA,
@@ -1111,11 +1320,15 @@ test(
           };
         }
         if (threadId === threadB) {
+          threadBRequestCount += 1;
+          const isInitialRequest = threadBRequestCount === 1;
           return {
-            body: JSON.stringify(threadBHistory),
+            body: JSON.stringify(
+              isInitialRequest ? threadBHistory : threadBFinal,
+            ),
             headers: new Headers({
               "content-type": "application/json",
-              "x-chat-canonical-revision": "1",
+              "x-chat-canonical-revision": isInitialRequest ? "1" : "2",
             }),
             status: 200,
           };
@@ -1151,6 +1364,29 @@ test(
         harness.messageRequests.filter(({ threadId }) => threadId === threadB)
           .length,
         1,
+      );
+      assert.equal(
+        harness.messageRequests.filter(({ threadId }) => threadId === threadA)
+          .length,
+        5,
+      );
+    }, boundedWait);
+    await act(async () => {
+      harness.setThreadObservation(threadB, {
+        activity: "idle",
+        canonicalRevision: 2,
+        messages: threadBFinal,
+      });
+    });
+    await waitFor(() => {
+      assert.match(
+        selectedMessageText(selectedB.controller),
+        /Thread B answer/,
+      );
+      assert.equal(
+        harness.messageRequests.filter(({ threadId }) => threadId === threadB)
+          .length,
+        2,
       );
       assert.equal(
         harness.messageRequests.filter(({ threadId }) => threadId === threadA)

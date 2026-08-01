@@ -26,10 +26,7 @@ import { findCachedProjectThreadSummary } from "@/lib/chat/threads/list-cache";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
-import {
-  ChatSurfaceProvider,
-  useCreateChatSurfaceContext,
-} from "@/sections/chat/run/chat-surface-context";
+import { ChatSurfaceProvider } from "@/sections/chat/run/chat-surface-context";
 import {
   INITIAL_NAVIGATION_PRESENTATION,
   WorkspaceNavigationCoordinator,
@@ -159,7 +156,6 @@ export function WorkspaceNavigationProvider({
   );
   const onChatThreadNavigationRef = useLatestRef(onChatThreadNavigation);
 
-  const chatSurfaceContext = useCreateChatSurfaceContext();
   const coordinatorPorts = useMemo<WorkspaceNavigationCoordinatorPorts>(
     () => ({
       commitRoute: routeAdapter.commit,
@@ -329,7 +325,7 @@ export function WorkspaceNavigationProvider({
   ]);
 
   return (
-    <ChatSurfaceProvider value={chatSurfaceContext}>
+    <ChatSurfaceProvider>
       <WorkspaceNavigationCommandContext.Provider value={commands}>
         <WorkspaceNavigationPresentationContext.Provider value={presentation}>
           {children}

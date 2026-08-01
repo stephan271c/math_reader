@@ -184,6 +184,7 @@ test(
     const input = await panel.findByPlaceholderText(
       "Ask about the open PDFs...",
     );
+    assert.equal(input.closest("form")?.getAttribute("autocomplete"), "off");
     const user = userEvent.setup();
     await user.type(input, "Preserve this draft");
     const send = panel.getByRole("button", { name: "Send" });

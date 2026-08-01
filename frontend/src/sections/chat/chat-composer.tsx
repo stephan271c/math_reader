@@ -77,8 +77,11 @@ export function ChatComposer({
     }
   };
 
+  // The chat runtime owns composer state; prevent browser restoration from
+  // changing form controls before hydration, notably in Firefox.
   return (
     <ComposerPrimitive.Root
+      autoComplete="off"
       onSubmit={handleSubmitCapture}
       className="w-full min-w-0 max-w-full rounded-3xl border border-slate-200 bg-slate-50 shadow-sm"
     >

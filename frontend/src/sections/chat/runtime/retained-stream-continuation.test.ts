@@ -52,7 +52,6 @@ function observationAuthority(activity: "idle" | "running") {
   } satisfies ChatThreadObservationStateSnapshot;
   return {
     getSnapshot: () => snapshot,
-    subscribe: () => () => undefined,
     waitForObservation: async () => observation,
   };
 }
@@ -125,6 +124,42 @@ test("resume 204 while running retires only the stale capability", async () => {
 
   assert.equal(await readText(logical), "partial");
   assert.equal(retirements, 1);
+});
+
+test("a replay reader rejected during prefix suppression is released", async () => {
+  let cancellations = 0;
+  let releases = 0;
+  const replayReader = {
+    cancel: async () => {
+      cancellations += 1;
+    },
+    read: async () => {
+      throw new TypeError("replay reader lost");
+    },
+    releaseLock: () => {
+      releases += 1;
+    },
+  } as unknown as ReadableStreamDefaultReader<Uint8Array>;
+  const logical = continueRetainedStream(body(["partial"], "error"), {
+    fetch: async () =>
+      ({
+        body: { getReader: () => replayReader },
+        ok: true,
+        status: 200,
+      }) as unknown as Response,
+    identity,
+    observation: observationAuthority("running"),
+    onCapabilityRetired: () => assert.fail("capability was retired"),
+    scheduler: {
+      wait: async () => {
+        throw new Error("stop retrying");
+      },
+    },
+  });
+
+  assert.equal(await readText(logical), "partial");
+  assert.equal(cancellations, 1);
+  assert.equal(releases, 1);
 });
 
 test("consumer disposal cancels reconnect delay without a lifecycle command", async () => {

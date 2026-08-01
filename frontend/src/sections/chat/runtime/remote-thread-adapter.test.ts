@@ -290,6 +290,137 @@ test("list does not register a second runtime for a promoted local draft", async
   ]);
 });
 
+test("list waits only through promotion before claiming a committed thread", async (t) => {
+  let releaseDirectory!: () => void;
+  const directoryGate = new Promise<void>((resolve) => {
+    releaseDirectory = resolve;
+  });
+  let markDirectoryStarted!: () => void;
+  const directoryStarted = new Promise<void>((resolve) => {
+    markDirectoryStarted = resolve;
+  });
+  let markDirectoryReturned!: () => void;
+  const directoryReturned = new Promise<void>((resolve) => {
+    markDirectoryReturned = resolve;
+  });
+  let resolveCreate!: (created: ChatThread) => void;
+  const createResponse = new Promise<ChatThread>((resolve) => {
+    resolveCreate = resolve;
+  });
+  let markCreateStarted!: () => void;
+  const createStarted = new Promise<void>((resolve) => {
+    markCreateStarted = resolve;
+  });
+  const cancellationStarted = Promise.withResolvers<void>();
+  const releaseCancellation = Promise.withResolvers<void>();
+  const { adapter, claims, ownerships, queryClient } = fixture({
+    create: async () => {
+      markCreateStarted();
+      return createResponse;
+    },
+    directory: async () => {
+      markDirectoryStarted();
+      await directoryGate;
+      markDirectoryReturned();
+      return { threads: [threadSummaryFixture(thread)] };
+    },
+  });
+  t.mock.method(queryClient, "cancelQueries", async () => {
+    cancellationStarted.resolve();
+    await releaseCancellation.promise;
+  });
+
+  const listPromise = adapter.list();
+  await directoryStarted;
+  const initializationPromise = adapter.initialize("local-draft");
+  await createStarted;
+
+  let listSettled = false;
+  void listPromise.then(() => {
+    listSettled = true;
+  });
+  releaseDirectory();
+  await directoryReturned;
+  await Promise.resolve();
+
+  assert.equal(listSettled, false);
+  assert.equal(ownerships.size, 1);
+  assert.equal(ownerships.get("local-draft")?.lifecycle.state, "initializing");
+  assert.deepEqual(claims, [
+    {
+      canonicalId: null,
+      localThreadId: "local-draft",
+      projectId: projectA,
+    },
+  ]);
+
+  resolveCreate(thread);
+  await cancellationStarted.promise;
+  const page = await listPromise;
+
+  assert.equal(listSettled, true);
+  assert.deepEqual(page, { nextCursor: undefined, threads: [] });
+  assert.equal(ownerships.size, 1);
+  assert.equal(
+    ownerships.getCanonical({ apiUrl, projectId: projectA }, threadA)
+      ?.localThreadId,
+    "local-draft",
+  );
+  assert.deepEqual(claims, [
+    {
+      canonicalId: null,
+      localThreadId: "local-draft",
+      projectId: projectA,
+    },
+  ]);
+
+  releaseCancellation.resolve();
+  assert.equal((await initializationPromise).remoteId, threadA);
+});
+
+test("failed initialization releases an overlapping list", async () => {
+  const directoryStarted = Promise.withResolvers<void>();
+  const releaseDirectory = Promise.withResolvers<void>();
+  const directoryReturned = Promise.withResolvers<void>();
+  const createStarted = Promise.withResolvers<void>();
+  const createResponse = Promise.withResolvers<ChatThread>();
+  const { adapter, ownerships } = fixture({
+    create: async () => {
+      createStarted.resolve();
+      return createResponse.promise;
+    },
+    directory: async () => {
+      directoryStarted.resolve();
+      await releaseDirectory.promise;
+      directoryReturned.resolve();
+      return { threads: [] };
+    },
+  });
+
+  const listPromise = adapter.list();
+  await directoryStarted.promise;
+  const initializationPromise = adapter.initialize("local-draft");
+  await createStarted.promise;
+  let listSettled = false;
+  void listPromise.then(() => {
+    listSettled = true;
+  });
+
+  releaseDirectory.resolve();
+  await directoryReturned.promise;
+  await Promise.resolve();
+  assert.equal(listSettled, false);
+
+  createResponse.reject(new Error("create failed"));
+  await assert.rejects(initializationPromise, /create failed/);
+  assert.deepEqual(await listPromise, {
+    nextCursor: undefined,
+    threads: [],
+  });
+  assert.equal(ownerships.size, 1);
+  assert.equal(ownerships.get("local-draft")?.lifecycle.state, "initializing");
+});
+
 test("failed initialization keeps one token, intent, and workspace for retry", async () => {
   let attempts = 0;
   let captures = 0;

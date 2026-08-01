@@ -20,6 +20,9 @@ type CaptureWorkspace = () => ThreadWorkspaceCapture | null;
 
 export type WorkspaceCaptureReadiness = "pending" | "ready" | "failed";
 
+const getWorkspaceCaptureServerSnapshot = (): WorkspaceCaptureReadiness =>
+  "pending";
+
 class WorkspaceCaptureReadinessStore {
   private readonly listeners = new Set<() => void>();
   private readiness: WorkspaceCaptureReadiness = "pending";
@@ -43,15 +46,20 @@ type CaptureRegistration = Readonly<{
   readiness: WorkspaceCaptureReadiness;
 }>;
 
-export type ChatSurfaceContextValue = Readonly<{
+type WorkspaceCaptureReadinessSource = Readonly<{
+  getSnapshot: () => WorkspaceCaptureReadiness;
+  subscribe: (listener: () => void) => () => void;
+}>;
+
+type ChatSurfaceContextValue = Readonly<{
   captureWorkspaceRef: RefObject<CaptureWorkspace | null>;
-  readinessStore: WorkspaceCaptureReadinessStore;
+  readinessStore: WorkspaceCaptureReadinessSource;
   registerWorkspaceCapture: (registration: CaptureRegistration) => () => void;
 }>;
 
 const ChatSurfaceContext = createContext<ChatSurfaceContextValue | null>(null);
 
-export function useCreateChatSurfaceContext(): ChatSurfaceContextValue {
+export function ChatSurfaceProvider({ children }: { children?: ReactNode }) {
   const captureWorkspaceRef = useRef<CaptureWorkspace | null>(null);
   const activeRegistrationRef = useRef<CaptureRegistration | null>(null);
   const [readinessStore] = useState(() => new WorkspaceCaptureReadinessStore());
@@ -69,7 +77,7 @@ export function useCreateChatSurfaceContext(): ChatSurfaceContextValue {
     },
     [readinessStore],
   );
-  return useMemo(
+  const value = useMemo(
     () => ({
       captureWorkspaceRef,
       readinessStore,
@@ -77,15 +85,6 @@ export function useCreateChatSurfaceContext(): ChatSurfaceContextValue {
     }),
     [readinessStore, registerWorkspaceCapture],
   );
-}
-
-export function ChatSurfaceProvider({
-  children,
-  value,
-}: {
-  children?: ReactNode;
-  value: ChatSurfaceContextValue;
-}) {
   return (
     <ChatSurfaceContext.Provider value={value}>
       {children}
@@ -116,6 +115,6 @@ export function useWorkspaceCaptureReadiness(): WorkspaceCaptureReadiness {
   return useSyncExternalStore(
     readinessStore.subscribe,
     readinessStore.getSnapshot,
-    readinessStore.getSnapshot,
+    getWorkspaceCaptureServerSnapshot,
   );
 }

@@ -221,12 +221,30 @@ def test_anchor_sequence_delegates_prepared_candidates_to_compact_selector(
     )
 
     # A local cached solver would let the active entry point bypass the compact
-    # helper while leaving that helper (and its structural test) untouched.
+    # helper while leaving that helper (and its structural test) untouched. Do
+    # not reject unrelated local preparation helpers.
     assert not any(
         isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and (
+            node.name == "solve"
+            or any(
+                (isinstance(decorator, ast.Name) and decorator.id == "lru_cache")
+                or (
+                    isinstance(decorator, ast.Call)
+                    and isinstance(decorator.func, ast.Name)
+                    and decorator.func.id == "lru_cache"
+                )
+                for decorator in node.decorator_list
+            )
+        )
         for node in ast.walk(entry_point)
         if node is not entry_point
     )
+    final_return = entry_point.body[-1]
+    assert isinstance(final_return, ast.Return)
+    assert isinstance(final_return.value, ast.Call)
+    assert isinstance(final_return.value.func, ast.Name)
+    assert final_return.value.func.id == "_select_anchor_candidates"
 
     group = [
         CandidateLine(

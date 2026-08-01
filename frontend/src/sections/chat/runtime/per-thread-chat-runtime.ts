@@ -49,12 +49,6 @@ import type {
 const INCOMPLETE_RESPONSE_NOTICE =
   "The assistant did not complete a response. You can retry this message.";
 
-type HistoryConvergenceAttempt = {
-  phase: "primary" | "recovery" | "exhausted";
-  revision: number;
-  scopeKey: string;
-};
-
 export type RegisterStopHandler = (
   localThreadId: string,
   handler: () => Promise<ChatStopOutcome>,
@@ -158,7 +152,9 @@ export function usePerThreadChatRuntime({
       observedCanonicalId
         ? observationState.newestCanonicalRevision(observedCanonicalId)
         : -1,
-    retry: 1,
+    // One initial fetch plus three Query-owned retries bounds convergence at
+    // the same four HTTP attempts as the former two-phase workflow.
+    retry: 3,
     retryDelay: 0,
     staleTime: Infinity,
   });
@@ -171,8 +167,13 @@ export function usePerThreadChatRuntime({
     Readonly<{ revision: number; sequence: number }> | undefined
   >(undefined);
   const initialHydrationImportedRef = useRef(false);
-  const historyConvergenceAttemptRef = useRef<
-    HistoryConvergenceAttempt | undefined
+  const requestedHistoryTargetRef = useRef<
+    | Readonly<{
+        apiUrl: string;
+        revision: number;
+        threadId: CanonicalThreadId;
+      }>
+    | undefined
   >(undefined);
   const ownedSubmissionRef = useRef(false);
   const sawRunningObservationRef = useRef(false);
@@ -383,61 +384,56 @@ export function usePerThreadChatRuntime({
   useEffect(() => {
     const observation = observationSnapshot.observation;
     const loadedRevision = messagesQuery.data?.canonicalRevision ?? -1;
-    const scopeKey = observedCanonicalId
-      ? `${observedApiUrl}\u0000${observedCanonicalId}`
-      : null;
-    const historyConvergenceAttempt = historyConvergenceAttemptRef.current;
     if (
       !observedCanonicalId ||
-      !scopeKey ||
       !observation ||
       (observation.activity === "running" &&
-        resumableSession.hasActiveStreamCapability()) ||
-      loadedRevision >= observation.canonicalRevision
+        resumableSession.hasActiveStreamCapability())
     ) {
-      historyConvergenceAttemptRef.current = undefined;
       return;
     }
-    const isCurrentTarget =
-      historyConvergenceAttempt?.scopeKey === scopeKey &&
-      historyConvergenceAttempt.revision === observation.canonicalRevision;
-    if (!isCurrentTarget) {
-      historyConvergenceAttemptRef.current = {
-        phase: "primary",
-        revision: observation.canonicalRevision,
-        scopeKey,
-      };
-      void queryClient.invalidateQueries(
-        {
-          exact: true,
-          queryKey: queryKeys.threadMessages(
-            observedApiUrl,
-            observedCanonicalId,
-          ),
-        },
-        { cancelRefetch: false },
-      );
+    if (loadedRevision >= observation.canonicalRevision) {
+      requestedHistoryTargetRef.current = undefined;
+      return;
+    }
+    const requestedTarget = requestedHistoryTargetRef.current;
+    const currentTarget = {
+      apiUrl: observedApiUrl,
+      revision: observation.canonicalRevision,
+      threadId: observedCanonicalId,
+    } as const;
+    // The active Query reads the required revision dynamically, so its first
+    // observed target already owns that bounded attempt budget. Preserve an
+    // older revision in the same scope so a newer one can start after it.
+    if (messagesQuery.isFetching) {
+      if (
+        !requestedTarget ||
+        requestedTarget.apiUrl !== observedApiUrl ||
+        requestedTarget.threadId !== observedCanonicalId
+      ) {
+        requestedHistoryTargetRef.current = currentTarget;
+      }
       return;
     }
     if (
-      historyConvergenceAttempt.phase !== "primary" ||
-      messagesQuery.isFetching ||
-      !messagesQuery.isError
+      requestedTarget?.apiUrl === observedApiUrl &&
+      requestedTarget.threadId === observedCanonicalId &&
+      requestedTarget.revision === observation.canonicalRevision
     ) {
       return;
     }
-    const recovery: HistoryConvergenceAttempt = {
-      ...historyConvergenceAttempt,
-      phase: "recovery",
-    };
-    historyConvergenceAttemptRef.current = recovery;
-    void messagesQuery.refetch({ cancelRefetch: false }).then((result) => {
-      if (result.isError && historyConvergenceAttemptRef.current === recovery) {
-        recovery.phase = "exhausted";
-      }
-    });
+    requestedHistoryTargetRef.current = currentTarget;
+    void queryClient.invalidateQueries(
+      {
+        exact: true,
+        queryKey: queryKeys.threadMessages(observedApiUrl, observedCanonicalId),
+        refetchType: "active",
+      },
+      { cancelRefetch: false },
+    );
   }, [
-    messagesQuery,
+    messagesQuery.data?.canonicalRevision,
+    messagesQuery.isFetching,
     observationSnapshot.observation,
     observedCanonicalId,
     observedApiUrl,

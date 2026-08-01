@@ -77,6 +77,24 @@ export function createRemoteThreadAdapter({
   readNavigationIntent,
   scope,
 }: RemoteThreadAdapterPorts): RemoteThreadListAdapter {
+  let pendingPromotion: Promise<void> | null = null;
+
+  const beginPromotion = () => {
+    let release!: () => void;
+    const currentPromotion = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const previousPromotion = pendingPromotion;
+    const barrier = previousPromotion
+      ? Promise.all([previousPromotion, currentPromotion]).then(() => undefined)
+      : currentPromotion;
+    pendingPromotion = barrier;
+    void barrier.then(() => {
+      if (pendingPromotion === barrier) pendingPromotion = null;
+    });
+    return release;
+  };
+
   const publishThread = async (owner: ThreadRouteOwner, thread: ChatThread) => {
     await publishProjectThread(queryClient, owner, thread);
     setChatThreadDetailCache(queryClient, owner.apiUrl, thread);
@@ -86,6 +104,8 @@ export function createRemoteThreadAdapter({
     async list({ after } = {}) {
       if (!scope.projectId) return { threads: [] };
       const page = await directory.list(after);
+      const promotion = pendingPromotion;
+      if (promotion) await promotion;
       const threads = page.threads.filter((thread) => {
         const owner = {
           apiUrl: scope.apiUrl,
@@ -164,8 +184,10 @@ export function createRemoteThreadAdapter({
         );
       }
       ownerships.set(pendingOwnership);
+      const releasePromotion = beginPromotion();
+      let thread: ChatThread;
       try {
-        const thread = await operations.create(
+        thread = await operations.create(
           ownership.apiUrl,
           ownership.projectId,
           pending.creationToken,
@@ -177,18 +199,21 @@ export function createRemoteThreadAdapter({
         const current = ownerships.get(localThreadId) ?? ownership;
         const settledThreadId = thread.id;
         ownerships.set(completeThreadInitialization(current, settledThreadId));
-        try {
-          await publishThread(ownership, thread);
-        } catch (error) {
-          logApiError("Failed to publish the initialized chat thread", error);
-        }
-        return { remoteId: settledThreadId, externalId: undefined };
       } catch (error) {
         if (ownerships.get(localThreadId)?.lifecycle.state !== "ready") {
           ownerships.set(pendingOwnership);
         }
         throw error;
+      } finally {
+        releasePromotion();
       }
+      const settledThreadId = thread.id;
+      try {
+        await publishThread(ownership, thread);
+      } catch (error) {
+        logApiError("Failed to publish the initialized chat thread", error);
+      }
+      return { remoteId: settledThreadId, externalId: undefined };
     },
 
     async fetch(remoteId) {

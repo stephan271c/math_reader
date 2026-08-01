@@ -18,7 +18,6 @@ type RetainedStreamContinuationOptions = Readonly<{
   identity: ResumableChatStreamIdentity;
   observation: Readonly<{
     getSnapshot: () => ChatThreadObservationStateSnapshot;
-    subscribe: (listener: () => void) => () => void;
     waitForObservation: (
       threadId: ResumableChatStreamIdentity["scope"]["threadId"],
       signal: AbortSignal,
@@ -102,12 +101,6 @@ export function continueRetainedStream(
   let cancelled = false;
   let pendingChunk: Uint8Array | null = null;
 
-  const abortFromOwner = () => owner.abort(options.ownerSignal?.reason);
-  options.ownerSignal?.addEventListener("abort", abortFromOwner, {
-    once: true,
-  });
-  if (options.ownerSignal?.aborted) abortFromOwner();
-
   const releaseActive = async (reason?: unknown) => {
     const current = active;
     active = null;
@@ -123,16 +116,17 @@ export function continueRetainedStream(
       // Cancellation may already have released the lock.
     }
   };
-  const unsubscribeObservation = options.observation.subscribe(() => {
-    if (options.observation.getSnapshot().observation?.activity !== "idle") {
-      return;
-    }
-    owner.abort();
-    void releaseActive();
+  const abortFromOwner = () => {
+    const reason = options.ownerSignal?.reason;
+    owner.abort(reason);
+    void releaseActive(reason);
+  };
+  options.ownerSignal?.addEventListener("abort", abortFromOwner, {
+    once: true,
   });
+  if (options.ownerSignal?.aborted) abortFromOwner();
 
   const cleanup = () => {
-    unsubscribeObservation();
     options.ownerSignal?.removeEventListener("abort", abortFromOwner);
   };
 
@@ -164,29 +158,43 @@ export function continueRetainedStream(
           throw new Error(`Stream replay failed with ${response.status}.`);
         }
 
-        const reader = response.body.getReader();
-        let remainingPrefix = deliveredBytes;
-        while (remainingPrefix > 0) {
-          const result = await reader.read();
-          if (result.done) {
-            try {
-              reader.releaseLock();
-            } catch {
-              // The replay ended before its authoritative prefix.
+        let candidate: ReadableStreamDefaultReader<Uint8Array> | null =
+          response.body.getReader();
+        try {
+          let remainingPrefix = deliveredBytes;
+          while (remainingPrefix > 0) {
+            const result = await candidate.read();
+            if (result.done) {
+              throw new Error(
+                "Stream replay ended before the delivered prefix.",
+              );
             }
-            throw new Error("Stream replay ended before the delivered prefix.");
+            if (result.value.byteLength <= remainingPrefix) {
+              remainingPrefix -= result.value.byteLength;
+              continue;
+            }
+            pendingChunk = result.value.slice(remainingPrefix);
+            remainingPrefix = 0;
           }
-          if (result.value.byteLength <= remainingPrefix) {
-            remainingPrefix -= result.value.byteLength;
-            continue;
+          active = { reader: candidate, replay: true };
+          candidate = null;
+          attempt = 0;
+          options.onConnectionChange?.("connected");
+          return true;
+        } finally {
+          if (candidate) {
+            try {
+              await candidate.cancel();
+            } catch {
+              // A failed replay candidate is already detached.
+            }
+            try {
+              candidate.releaseLock();
+            } catch {
+              // Cancellation may already have released the lock.
+            }
           }
-          pendingChunk = result.value.slice(remainingPrefix);
-          remainingPrefix = 0;
         }
-        active = { reader, replay: true };
-        attempt = 0;
-        options.onConnectionChange?.("connected");
-        return true;
       } catch (error) {
         if (owner.signal.aborted) return false;
         void error;

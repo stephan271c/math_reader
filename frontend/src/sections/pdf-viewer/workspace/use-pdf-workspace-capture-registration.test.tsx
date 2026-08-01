@@ -14,7 +14,6 @@ import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import type { PdfViewerRuntimeSnapshot } from "@/sections/pdf-viewer/adapter/pdf-viewer-runtime-store";
 import {
   ChatSurfaceProvider,
-  useCreateChatSurfaceContext,
   useWorkspaceCaptureReadiness,
   useWorkspaceCaptureRef,
   type WorkspaceCaptureReadiness,
@@ -165,9 +164,8 @@ function CaptureHarness({
   onReadiness: (readiness: WorkspaceCaptureReadiness) => void;
   registrations: Registration[];
 }) {
-  const chatSurface = useCreateChatSurfaceContext();
   return (
-    <ChatSurfaceProvider value={chatSurface}>
+    <ChatSurfaceProvider>
       {registrations.map((registration) => (
         <CaptureRegistration
           key={registration.id}
