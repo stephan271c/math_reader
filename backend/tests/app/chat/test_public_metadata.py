@@ -250,6 +250,76 @@ def test_source_geometry_aliases_and_optional_omission_are_preserved() -> None:
     assert "block_index" not in source["line_regions"][0]
 
 
+def test_statement_mention_annotations_project_as_closed_public_contract() -> None:
+    metadata = AssistantMessageMetadataV2.model_validate(
+        {
+            "message_schema_version": 2,
+            "ui_parts": [
+                {"type": "text", "text": "😀 Theorem 4.5", "state": "done"},
+                {
+                    "type": "data-statement-mention-annotations",
+                    "data": {
+                        "occurrences": [
+                            {
+                                "text_part_index": 0,
+                                "start_utf16": 3,
+                                "end_utf16": 14,
+                                "overlap_group": None,
+                                "statement_index": 4,
+                                "statement_name": "Theorem 4.5",
+                                "resolution": {
+                                    "method": "exact",
+                                    "matched_label_kind": "author_label",
+                                    "label_normalization_tier": "exact",
+                                    "canonical_type": "theorem",
+                                    "matched_alias": None,
+                                    "type_edit_distance": None,
+                                    "type_match_method": "exact",
+                                    "candidate_count": 1,
+                                    "tied_candidate_count": 1,
+                                    "ambiguous": False,
+                                    "tie_breaker": "none",
+                                    "alternatives": [],
+                                },
+                            }
+                        ]
+                    },
+                },
+            ],
+        }
+    )
+
+    assert _public_dump(metadata)["ui_parts"][1] == {
+        "type": "data-statement-mention-annotations",
+        "data": {
+            "occurrences": [
+                {
+                    "text_part_index": 0,
+                    "start_utf16": 3,
+                    "end_utf16": 14,
+                    "overlap_group": None,
+                    "statement_index": 4,
+                    "statement_name": "Theorem 4.5",
+                    "resolution": {
+                        "method": "exact",
+                        "matched_label_kind": "author_label",
+                        "label_normalization_tier": "exact",
+                        "canonical_type": "theorem",
+                        "matched_alias": None,
+                        "type_edit_distance": None,
+                        "type_match_method": "exact",
+                        "candidate_count": 1,
+                        "tied_candidate_count": 1,
+                        "ambiguous": False,
+                        "tie_breaker": "none",
+                        "alternatives": [],
+                    },
+                }
+            ]
+        },
+    }
+
+
 def test_typed_future_internal_fields_never_leak() -> None:
     class FutureRagSource(AssistantRagCitationSource):
         future_secret: StrictStr

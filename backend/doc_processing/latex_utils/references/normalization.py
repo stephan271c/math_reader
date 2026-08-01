@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, NewType
+from typing import Any, Literal, NewType, TypeAlias
 
 from ..statements.types import TYPE_ALIASES
 
@@ -20,6 +20,11 @@ SUBITEM_TRAILING_RE = re.compile(
 )
 
 SourceLabelKey = NewType("SourceLabelKey", str)
+VisibleLocatorKind: TypeAlias = Literal[
+    "exact",
+    "terminal_punctuation",
+    "parent_subitem",
+]
 
 VISIBLE_STATEMENT_NAME_PROFILE_ID = "visible-statement-name-v1"
 SOURCE_LABEL_PROFILE_ID = "source-label-v1"
@@ -29,7 +34,7 @@ SOURCE_LABEL_PROFILE_ID = "source-label-v1"
 class VisibleLocatorVariant:
     """One explicit visible-locator normalization tier."""
 
-    kind: str
+    kind: VisibleLocatorKind
     value: str
 
 

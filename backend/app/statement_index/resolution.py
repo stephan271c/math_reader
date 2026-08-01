@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Generic, Literal, TypeAlias, TypeVar, cast
 
 from app.statement_index.normalization import (
+    StatementLabelNormalizationTier,
     StatementTypeMatch,
     StatementTypeMatchMethod,
     match_statement_type,
@@ -95,7 +96,7 @@ class StatementNameResolution(Generic[TargetT]):
     statement_index: int
     method: StatementNameResolutionMethod
     matched_label_kind: StatementNameMatchedLabelKind
-    label_normalization_tier: str
+    label_normalization_tier: StatementLabelNormalizationTier
     canonical_type: str | None
     type_match: StatementTypeMatch | None
     candidate_statement_indices: tuple[int, ...]
@@ -381,7 +382,7 @@ def _resolve_label_candidates(
     *,
     parsed: ParsedStatementName,
     candidates: list[_LabelCandidate[TargetT]],
-    label_tier: str,
+    label_tier: StatementLabelNormalizationTier,
 ) -> StatementNameResolution[TargetT] | None:
     eligible_types = {
         candidate.entry.canonical_type
@@ -451,6 +452,7 @@ __all__ = [
     "STATEMENT_NAME_IDENTIFIER_KINDS",
     "StatementNameIdentifier",
     "StatementNameIdentifierKind",
+    "StatementLabelNormalizationTier",
     "StatementNameRegistryEntry",
     "StatementNameResolution",
     "resolve_statement_name",

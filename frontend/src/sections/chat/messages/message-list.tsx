@@ -18,7 +18,7 @@ import {
 
 import type { DocumentRead } from "@/lib/api/backend";
 import type { PdfChatMessage } from "@/lib/chat/types";
-import { useStatementCitationTargets } from "@/sections/chat/citations/statement-citation-targets";
+import { useStatementCitationTargetHydration } from "@/sections/chat/citations/statement-citation-target-hydration";
 import {
   AssistantMessage,
   AssistantMessageErrorFallback,
@@ -173,15 +173,9 @@ function RuntimeAssistantMessage({ isRunning }: { isRunning: boolean }) {
   const aui = useAui();
   const message = usePdfChatMessage();
   const isLast = useAuiState((state) => state.message.isLast);
-  const statementDocumentId =
-    message?.role === "assistant"
-      ? (message.metadata?.citation_context?.current_pdf_document_id ?? null)
-      : null;
-  const { hydrateStatementCitationTarget, statementCitationTargetsByDocument } =
-    useStatementCitationTargets({
-      apiUrl: context.assistantRendering.apiUrl,
-      documentId: statementDocumentId,
-    });
+  const hydrateStatementCitationTarget = useStatementCitationTargetHydration(
+    context.assistantRendering.apiUrl,
+  );
   if (!message || message.role !== "assistant") {
     return <RuntimeAssistantMessageErrorFallback isRunning={isRunning} />;
   }
@@ -201,7 +195,6 @@ function RuntimeAssistantMessage({ isRunning }: { isRunning: boolean }) {
       onFork={context.onFork}
       hideToolCalls={context.assistantRendering.hideToolCalls}
       showReasoning={context.assistantRendering.showReasoning}
-      statementCitationTargetsByDocument={statementCitationTargetsByDocument}
       hydrateCitationTarget={hydrateStatementCitationTarget}
     />
   );

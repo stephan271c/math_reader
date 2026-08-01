@@ -1,16 +1,71 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import type { PublicStatementMentionOccurrence } from "@/lib/api-client/types.gen";
 import {
   annotateMarkdownWithCitations,
   citationUrlTransform,
 } from "@/sections/chat/citations/markdown";
-import { citationTargetsFromStatementCatalog } from "@/sections/chat/citations/targets";
 import {
   chunkCitationTarget,
   multiChunkTargets,
-  retrievalTargets,
+  statementCitationTarget,
 } from "@/sections/chat/citations/test-fixtures";
+
+const documentId = "doc-current";
+
+function statementTarget(statementIndex: number, name: string) {
+  return statementCitationTarget({
+    documentId,
+    statementIndex,
+    name,
+  });
+}
+
+function mention(options: {
+  text: string;
+  surface: string;
+  statementIndex: number;
+  statementName: string;
+  from?: number;
+  overlapGroup?: string | null;
+}): PublicStatementMentionOccurrence {
+  const start = options.text.indexOf(options.surface, options.from ?? 0);
+  assert.notEqual(start, -1);
+  return {
+    text_part_index: 0,
+    start_utf16: start,
+    end_utf16: start + options.surface.length,
+    overlap_group: options.overlapGroup ?? null,
+    statement_index: options.statementIndex,
+    statement_name: options.statementName,
+    resolution: {
+      method: "exact",
+      matched_label_kind: "author_label",
+      label_normalization_tier: "exact",
+      canonical_type: "Theorem",
+      matched_alias: "Theorem",
+      type_edit_distance: 0,
+      type_match_method: "exact",
+      candidate_count: 1,
+      tied_candidate_count: 1,
+      ambiguous: false,
+      tie_breaker: "none",
+      alternatives: [],
+    },
+  };
+}
+
+function annotate(
+  text: string,
+  occurrences: readonly PublicStatementMentionOccurrence[],
+  targets = [statementTarget(4, "Theorem 4.5")],
+) {
+  return annotateMarkdownWithCitations(text, targets, {
+    currentStatementDocumentId: documentId,
+    statementMentions: occurrences,
+  });
+}
 
 test("citation URL transform preserves citation hrefs and sanitizes unsafe urls", () => {
   assert.equal(
@@ -28,136 +83,139 @@ test("citation URL transform preserves citation hrefs and sanitizes unsafe urls"
   );
 });
 
-test("statement matching skips code and math segments", () => {
-  const annotation = annotateMarkdownWithCitations(
-    "`Theorem 4.5` and $Theorem 4.5$ then Theorem 4.5.",
-    retrievalTargets,
-    { currentStatementDocumentId: "doc-1" },
-  );
-
+test("backend UTF-16 offsets annotate a mention after astral Unicode", () => {
+  const text = "😀 Use Theorem 4.5.";
+  const occurrence = mention({
+    text,
+    surface: "Theorem 4.5",
+    statementIndex: 4,
+    statementName: "Theorem 4.5",
+  });
+  assert.equal(occurrence.start_utf16, 7);
   assert.equal(
-    annotation.markdown,
-    "`Theorem 4.5` and $Theorem 4.5$ then Theorem 4.5 [2](citation:doc-1%3Astatement%3A4).",
+    annotate(text, [occurrence]).markdown,
+    "😀 Use Theorem 4.5 [1](citation:doc-current%3Astatement%3A4).",
   );
 });
 
-test("statement matching skips existing inline links", () => {
-  const annotation = annotateMarkdownWithCitations(
-    "[Theorem 4.5](https://example.test) then Theorem 4.5.",
-    retrievalTargets,
-    { currentStatementDocumentId: "doc-1" },
-  );
+test("code, math, and links stay protected without consuming a later mention", () => {
+  const text =
+    "`Theorem 4.5`, $Theorem 4.5$, [Theorem 4.5](https://example.test), then Theorem 4.5.";
+  const surfaces: PublicStatementMentionOccurrence[] = [];
+  let from = 0;
+  for (let index = 0; index < 4; index += 1) {
+    const occurrence = mention({
+      text,
+      surface: "Theorem 4.5",
+      statementIndex: 4,
+      statementName: "Theorem 4.5",
+      from,
+    });
+    surfaces.push(occurrence);
+    from = occurrence.end_utf16;
+  }
 
   assert.equal(
-    annotation.markdown,
-    "[Theorem 4.5](https://example.test) then Theorem 4.5 [2](citation:doc-1%3Astatement%3A4).",
+    annotate(text, surfaces).markdown,
+    "`Theorem 4.5`, $Theorem 4.5$, [Theorem 4.5](https://example.test), then Theorem 4.5 [1](citation:doc-current%3Astatement%3A4).",
   );
 });
 
-test("statement matching skips image alt text", () => {
-  const annotation = annotateMarkdownWithCitations(
-    "![Theorem 4.5](figure.png) then Theorem 4.5.",
-    retrievalTargets,
-    { currentStatementDocumentId: "doc-1" },
-  );
-
-  assert.equal(
-    annotation.markdown,
-    "![Theorem 4.5](figure.png) then Theorem 4.5 [2](citation:doc-1%3Astatement%3A4).",
-  );
-});
-
-test("statement matching skips reference-style links", () => {
-  const annotation = annotateMarkdownWithCitations(
-    "[Theorem 4.5][thm-45] then Theorem 4.5.",
-    retrievalTargets,
-    { currentStatementDocumentId: "doc-1" },
-  );
-
-  assert.equal(
-    annotation.markdown,
-    "[Theorem 4.5][thm-45] then Theorem 4.5 [2](citation:doc-1%3Astatement%3A4).",
-  );
-});
-
-test("statement annotation preserves protected spans interleaved with ordinary text", () => {
-  const targets = citationTargetsFromStatementCatalog([
-    {
-      document_id: "doc-current",
-      statement_index: 1,
-      name: "Theorem 1",
-      statement_type: "Theorem",
-      author_label: "1",
-    },
-    {
-      document_id: "doc-current",
-      statement_index: 2,
-      name: "Lemma 2",
-      statement_type: "Lemma",
-      author_label: "2",
-    },
-    {
-      document_id: "doc-current",
-      statement_index: 3,
-      name: "Corollary 3",
-      statement_type: "Corollary",
-      author_label: "3",
-    },
-    {
-      document_id: "doc-current",
-      statement_index: 4,
-      name: "Proposition 4",
-      statement_type: "Proposition",
-      author_label: "4",
-    },
-  ]);
-  const markdown =
-    "`Theorem 1`, Lemma 2, $Corollary 3$, [Proposition 4](https://example.test), " +
-    "![Theorem 1](figure.png), and [Lemma 2][lemma] precede Corollary 3 and Proposition 4.";
-
-  const annotation = annotateMarkdownWithCitations(markdown, targets, {
-    currentStatementDocumentId: "doc-current",
+test("an explicit statement source token suppresses its automatic marker", () => {
+  const text = "Use Theorem 4.5 and [source:doc-current:statement:4].";
+  const occurrence = mention({
+    text,
+    surface: "Theorem 4.5",
+    statementIndex: 4,
+    statementName: "Theorem 4.5",
   });
 
   assert.equal(
-    annotation.markdown,
-    "`Theorem 1`, Lemma 2 [2](citation:doc-current%3Astatement%3A2), $Corollary 3$, " +
-      "[Proposition 4](https://example.test), ![Theorem 1](figure.png), and [Lemma 2][lemma] " +
-      "precede Corollary 3 [3](citation:doc-current%3Astatement%3A3) and " +
-      "Proposition 4 [4](citation:doc-current%3Astatement%3A4).",
+    annotate(text, [occurrence]).markdown,
+    "Use Theorem 4.5 and [D1: Theorem 4.5](citation:doc-current%3Astatement%3A4).",
   );
 });
 
-test("statement annotation inserts many markers in source order with exact spacing", () => {
-  const targets = citationTargetsFromStatementCatalog(
-    Array.from({ length: 8 }, (_, index) => ({
-      document_id: "doc-current",
-      statement_index: index + 1,
-      name: `Theorem ${index + 1}`,
-      statement_type: "Theorem",
-      author_label: String(index + 1),
-    })),
-  );
-  const markdown = Array.from(
-    { length: 8 },
-    (_, index) => `Theorem ${index + 1}`,
-  ).join(", then ");
-
-  const annotation = annotateMarkdownWithCitations(markdown, targets, {
-    currentStatementDocumentId: "doc-current",
+test("repeated occurrences render at most one automatic marker per target", () => {
+  const text = "Theorem 4.5 follows from Theorem 4.5.";
+  const first = mention({
+    text,
+    surface: "Theorem 4.5",
+    statementIndex: 4,
+    statementName: "Theorem 4.5",
+  });
+  const second = mention({
+    text,
+    surface: "Theorem 4.5",
+    statementIndex: 4,
+    statementName: "Theorem 4.5",
+    from: first.end_utf16,
   });
 
   assert.equal(
-    annotation.markdown,
-    Array.from(
-      { length: 8 },
-      (_, index) =>
-        `Theorem ${index + 1} [${index + 1}](citation:doc-current%3Astatement%3A${index + 1})`,
-    ).join(", then "),
+    annotate(text, [first, second]).markdown,
+    "Theorem 4.5 [1](citation:doc-current%3Astatement%3A4) follows from Theorem 4.5.",
   );
 });
 
-test("grouped citation token renders separate chunk citation links", () => {
+test("unrelated overlapping occurrences are rejected in source order", () => {
+  const text = "Theorem 4.5";
+  const first = mention({
+    text,
+    surface: text,
+    statementIndex: 4,
+    statementName: "Theorem 4.5",
+  });
+  const overlapping: PublicStatementMentionOccurrence = {
+    ...mention({
+      text,
+      surface: "4.5",
+      statementIndex: 5,
+      statementName: "Statement 4.5",
+    }),
+    start_utf16: first.start_utf16 + 1,
+  };
+
+  assert.equal(
+    annotate(
+      text,
+      [overlapping, first],
+      [statementTarget(4, "Theorem 4.5"), statementTarget(5, "Statement 4.5")],
+    ).markdown,
+    "Theorem 4.5 [1](citation:doc-current%3Astatement%3A4)",
+  );
+});
+
+test("grouped range occurrences sharing a span render deterministic markers", () => {
+  const text = "Apply Lemma 1-2.";
+  const group = "6:15";
+  const occurrences = [
+    mention({
+      text,
+      surface: "Lemma 1-2",
+      statementIndex: 1,
+      statementName: "Lemma 1",
+      overlapGroup: group,
+    }),
+    mention({
+      text,
+      surface: "Lemma 1-2",
+      statementIndex: 2,
+      statementName: "Lemma 2",
+      overlapGroup: group,
+    }),
+  ];
+
+  assert.equal(
+    annotate(text, occurrences, [
+      statementTarget(1, "Lemma 1"),
+      statementTarget(2, "Lemma 2"),
+    ]).markdown,
+    "Apply Lemma 1-2 [1](citation:doc-current%3Astatement%3A1) [2](citation:doc-current%3Astatement%3A2).",
+  );
+});
+
+test("explicit grouped chunk tokens keep their established rendering", () => {
   const annotation = annotateMarkdownWithCitations(
     "This follows from [citation:chunk_001, chunk_002].",
     multiChunkTargets,
@@ -169,7 +227,7 @@ test("grouped citation token renders separate chunk citation links", () => {
   );
 });
 
-test("partially unresolved grouped source token stays literal", () => {
+test("partially unresolved source tokens stay literal", () => {
   const annotation = annotateMarkdownWithCitations(
     "Use [source:chunk_001, chunk_999].",
     multiChunkTargets,
@@ -178,123 +236,46 @@ test("partially unresolved grouped source token stays literal", () => {
   assert.equal(annotation.markdown, "Use [source:chunk_001, chunk_999].");
 });
 
-test("ambiguous grouped source token stays literal", () => {
-  const targets = [
-    chunkCitationTarget({
-      documentId: "doc-1",
-      documentTitle: "Alpha Notes",
-      chunkId: "chunk_001",
-      pageIndices: [0],
-      snippet: "First document",
-    }),
-    chunkCitationTarget({
-      documentId: "doc-2",
-      documentTitle: "Beta Notes",
-      chunkId: "chunk_001",
-      pageIndices: [1],
-      snippet: "Second document",
-    }),
-    chunkCitationTarget({
-      documentId: "doc-1",
-      documentTitle: "Alpha Notes",
-      chunkId: "chunk_002",
-      pageIndices: [0],
-      snippet: "Second chunk",
-    }),
-  ];
-  const annotation = annotateMarkdownWithCitations(
-    "Use [source:chunk_001, chunk_002].",
-    targets,
-  );
+test("malformed UTF-16 bounds fail instead of clamping or searching", () => {
+  const text = "Use Theorem 4.5.";
+  const occurrence = mention({
+    text,
+    surface: "Theorem 4.5",
+    statementIndex: 4,
+    statementName: "Theorem 4.5",
+  });
 
-  assert.equal(annotation.markdown, "Use [source:chunk_001, chunk_002].");
+  assert.throws(
+    () => annotate(text, [{ ...occurrence, end_utf16: text.length + 1 }]),
+    /Invalid statement mention UTF-16 bounds/,
+  );
 });
 
-test("ambiguous bare chunk source token is not replaced", () => {
-  const targets = [
-    chunkCitationTarget({
-      documentId: "doc-1",
-      chunkId: "chunk_001",
-      pageIndices: [0],
-      snippet: "First document",
-    }),
-    chunkCitationTarget({
-      documentId: "doc-2",
-      documentTitle: "Beta Notes",
-      chunkId: "chunk_001",
-      pageIndices: [1],
-      snippet: "Second document",
-    }),
-  ];
-  const annotation = annotateMarkdownWithCitations(
-    "Ambiguous [source:chunk_001].",
-    targets,
-  );
+test("duplicate occurrences cannot evade rejection with another overlap group", () => {
+  const text = "Use Theorem 4.5.";
+  const occurrence = mention({
+    text,
+    surface: "Theorem 4.5",
+    statementIndex: 4,
+    statementName: "Theorem 4.5",
+    overlapGroup: "group-a",
+  });
 
-  assert.equal(annotation.markdown, "Ambiguous [source:chunk_001].");
+  assert.throws(
+    () =>
+      annotate(text, [occurrence, { ...occurrence, overlap_group: "group-b" }]),
+    /Duplicate statement mention occurrence/,
+  );
 });
 
-test("current-document statement target gets a marker without RAG output", () => {
-  const targets = citationTargetsFromStatementCatalog([
-    {
-      document_id: "doc-current",
-      statement_index: 4,
-      name: "Theorem 4.5",
-      statement_type: "Theorem",
-      author_label: "4.5",
-    },
-  ]);
-
-  const annotation = annotateMarkdownWithCitations(
-    "Use Theorem 4.5.",
-    targets,
-    {
-      currentStatementDocumentId: "doc-current",
-    },
-  );
-
+test("chunk targets remain usable without statement annotations", () => {
+  const target = chunkCitationTarget({
+    documentId: "doc-1",
+    chunkId: "chunk_001",
+    pageIndices: [0],
+  });
   assert.equal(
-    annotation.markdown,
-    "Use Theorem 4.5 [1](citation:doc-current%3Astatement%3A4).",
+    annotateMarkdownWithCitations("Use [source:chunk_001].", [target]).markdown,
+    "Use [D1 (chunk 1)](citation:doc-1%3Achunk%3Achunk_001).",
   );
-  assert.deepEqual(targets[0]?.pageIndices, []);
-  assert.deepEqual(targets[0]?.regions, []);
-});
-
-test("statement from non-current document does not get an automatic marker", () => {
-  const targets = citationTargetsFromStatementCatalog([
-    {
-      document_id: "doc-other",
-      statement_index: 4,
-      name: "Theorem 4.5",
-      statement_type: "Theorem",
-      author_label: "4.5",
-    },
-  ]);
-
-  const annotation = annotateMarkdownWithCitations(
-    "Use Theorem 4.5.",
-    targets,
-    {
-      currentStatementDocumentId: "doc-current",
-    },
-  );
-
-  assert.equal(annotation.markdown, "Use Theorem 4.5.");
-});
-
-test("statement target does not get an automatic marker without message document context", () => {
-  const targets = citationTargetsFromStatementCatalog([
-    {
-      document_id: "doc-current",
-      statement_index: 4,
-      name: "Theorem 4.5",
-      statement_type: "Theorem",
-      author_label: "4.5",
-    },
-  ]);
-
-  const annotation = annotateMarkdownWithCitations("Use Theorem 4.5.", targets);
-
-  assert.equal(annotation.markdown, "Use Theorem 4.5.");
 });

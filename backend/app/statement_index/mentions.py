@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import logging
 import re
+from typing import Generic, TypeVar
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +20,8 @@ from app.statement_index.normalization import (
 )
 from app.statement_index.resolution import (
     ParsedStatementName,
+    StatementNameRegistryEntry,
+    StatementNameResolution,
     resolve_statement_name,
     statement_name_identifiers,
     statement_name_registry_entry,
@@ -74,16 +77,66 @@ _ARTICLE_PREFIXES = frozenset({"a", "an", "the"})
 _NON_LOCATOR_WORDS = frozenset(
     {"a", "an", "and", "for", "from", "in", "of", "or", "the"}
 )
+TargetT = TypeVar("TargetT")
 
 
-@dataclass(frozen=True)
-class _MentionName:
-    raw_type: str
-    raw_label: str
-    fallback_base_label: str | None = None
-    start: int = 0
-    end: int = 0
-    group_id: str | None = None
+@dataclass(frozen=True, slots=True)
+class ResolvedStatementNameOccurrence(Generic[TargetT]):
+    """One source occurrence paired with its canonical registry resolution."""
+
+    start: int
+    end: int
+    overlap_group: str | None
+    resolution: StatementNameResolution[TargetT]
+
+    def __post_init__(self) -> None:
+        if self.start < 0 or self.end <= self.start:
+            raise ValueError("Statement occurrence must have a non-empty span.")
+
+
+def python_span_to_utf16(
+    text: str,
+    *,
+    start: int,
+    end: int,
+) -> tuple[int, int]:
+    """Convert one valid Python code-point span to JavaScript UTF-16 offsets."""
+
+    if start < 0 or end <= start or end > len(text):
+        raise ValueError("Python source span must be non-empty and inside the text.")
+    start_utf16 = sum(2 if ord(character) > 0xFFFF else 1 for character in text[:start])
+    span_length_utf16 = sum(
+        2 if ord(character) > 0xFFFF else 1 for character in text[start:end]
+    )
+    return start_utf16, start_utf16 + span_length_utf16
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedStatementNameOccurrence:
+    """One valid parsed query anchored to its source-text occurrence."""
+
+    query: ParsedStatementName
+    start: int
+    end: int
+    overlap_group: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.start < 0 or self.end <= self.start:
+            raise ValueError("Parsed statement occurrence must have a non-empty span.")
+        if not self.query.raw_name:
+            raise ValueError("Parsed statement occurrence must retain its raw name.")
+
+    @property
+    def raw_type(self) -> str | None:
+        """Expose the existing parser-facing query field."""
+
+        return self.query.raw_type
+
+    @property
+    def raw_label(self) -> str:
+        """Expose the existing parser-facing query field."""
+
+        return self.query.raw_label
 
 
 @dataclass(frozen=True)
@@ -140,29 +193,9 @@ def _matched_records_in_text(
 ) -> list[DocumentStatementIndexRecord]:
     matches: list[DocumentStatementIndexRecord] = []
     seen_statement_indices: set[int] = set()
-    registry = tuple(
-        statement_name_registry_entry(
-            target=record,
-            statement_index=record.statement.statement_index,
-            statement_type=record.statement.statement_type,
-            display_name=statement_display_name(record.statement),
-            author_label=record.statement.author_label,
-            system_number=record.statement.system_number,
-            identifiers=statement_name_identifiers(record.statement.labels),
-        )
-        for record in records
-    )
-    for mention_name in parse_statement_name_mentions(text):
-        named_query = _parse_mentioned_statement_name(
-            raw_type=mention_name.raw_type,
-            raw_label=mention_name.raw_label,
-            fallback_base_label=mention_name.fallback_base_label,
-        )
-        if named_query is None:
-            continue
-        resolution = resolve_statement_name(named_query, registry)
-        if resolution is None:
-            continue
+    registry = statement_name_registry_from_document_records(records)
+    for occurrence in resolve_statement_name_occurrences(text, registry):
+        resolution = occurrence.resolution
         _log_resolution_fallback(resolution.to_metadata())
         record = resolution.target
         statement_index = record.statement.statement_index
@@ -175,7 +208,107 @@ def _matched_records_in_text(
     return matches
 
 
-def parse_statement_name_mentions(text: str) -> tuple[_MentionName, ...]:
+def statement_name_registry_from_document_records(
+    records: Sequence[DocumentStatementIndexRecord],
+) -> tuple[StatementNameRegistryEntry[DocumentStatementIndexRecord], ...]:
+    """Build the canonical resolver registry for detached document records."""
+
+    return tuple(
+        statement_name_registry_entry(
+            target=record,
+            statement_index=record.statement.statement_index,
+            statement_type=record.statement.statement_type,
+            display_name=statement_display_name(record.statement),
+            author_label=record.statement.author_label,
+            system_number=record.statement.system_number,
+            identifiers=statement_name_identifiers(record.statement.labels),
+        )
+        for record in records
+    )
+
+
+def resolve_statement_name_occurrences(
+    text: str,
+    registry: tuple[StatementNameRegistryEntry[TargetT], ...],
+) -> tuple[ResolvedStatementNameOccurrence[TargetT], ...]:
+    """Resolve every parsed source occurrence without UI/model deduplication."""
+
+    if not text or not registry:
+        return ()
+
+    parsed_mentions = list(parse_statement_name_mentions(text))
+    typed_surfaces = {
+        (mention.start, mention.end, text[mention.start : mention.end].casefold())
+        for mention in parsed_mentions
+    }
+    parsed_mentions.extend(
+        mention
+        for mention in _exact_untyped_display_name_mentions(text, registry)
+        if (
+            mention.start,
+            mention.end,
+            text[mention.start : mention.end].casefold(),
+        )
+        not in typed_surfaces
+    )
+    parsed_mentions.sort(key=lambda item: (item.start, -item.end))
+
+    occurrences: list[ResolvedStatementNameOccurrence[TargetT]] = []
+    for parsed_occurrence in parsed_mentions:
+        resolution = resolve_statement_name(parsed_occurrence.query, registry)
+        if resolution is None:
+            continue
+        occurrences.append(
+            ResolvedStatementNameOccurrence(
+                start=parsed_occurrence.start,
+                end=parsed_occurrence.end,
+                overlap_group=parsed_occurrence.overlap_group,
+                resolution=resolution,
+            )
+        )
+    return tuple(occurrences)
+
+
+def _exact_untyped_display_name_mentions(
+    text: str,
+    registry: tuple[StatementNameRegistryEntry[TargetT], ...],
+) -> list[ParsedStatementNameOccurrence]:
+    """Find exact display names that the typed prose grammar cannot discover."""
+
+    mentions: list[ParsedStatementNameOccurrence] = []
+    seen_names: set[str] = set()
+    for entry in registry:
+        if entry.canonical_type is not None or not entry.display_name:
+            continue
+        display_name_atoms = entry.display_name.split()
+        normalized_name = " ".join(atom.casefold() for atom in display_name_atoms)
+        if not normalized_name or normalized_name in seen_names:
+            continue
+        seen_names.add(normalized_name)
+        pattern = r"\s+".join(re.escape(atom) for atom in display_name_atoms)
+        for match in re.finditer(pattern, text, flags=re.IGNORECASE):
+            start, end = match.span()
+            if start > 0 and re.match(r"[A-Za-z0-9_]", text[start - 1]):
+                continue
+            if end < len(text) and re.match(r"[A-Za-z0-9_]", text[end]):
+                continue
+            mentions.append(
+                ParsedStatementNameOccurrence(
+                    query=ParsedStatementName(
+                        raw_type=None,
+                        raw_label=match.group(0),
+                        raw_name=match.group(0),
+                    ),
+                    start=start,
+                    end=end,
+                )
+            )
+    return mentions
+
+
+def parse_statement_name_mentions(
+    text: str,
+) -> tuple[ParsedStatementNameOccurrence, ...]:
     """Parse bounded typed groups before ordinary statement-name mentions."""
 
     grouped, occupied = _grouped_numeric_mentions(text)
@@ -189,17 +322,17 @@ def parse_statement_name_mentions(text: str) -> tuple[_MentionName, ...]:
             continue
         if not _admitted_occurrence_type(raw_type, match.group(2)):
             continue
-        mention_name = _mention_name_from_match(text, match)
-        if mention_name is not None:
-            mentions.append(mention_name)
-    mentions.sort(key=lambda item: (item.start, item.end, item.raw_label))
+        occurrence = _typed_occurrence_from_match(text, match)
+        if occurrence is not None:
+            mentions.append(occurrence)
+    mentions.sort(key=lambda item: (item.start, item.end))
     return tuple(mentions)
 
 
 def _grouped_numeric_mentions(
     text: str,
-) -> tuple[list[_MentionName], list[tuple[int, int]]]:
-    mentions: list[_MentionName] = []
+) -> tuple[list[ParsedStatementNameOccurrence], list[tuple[int, int]]]:
+    mentions: list[ParsedStatementNameOccurrence] = []
     occupied: list[tuple[int, int]] = []
     cursor_floor = 0
     for start_match in _TYPED_NUMERIC_START_RE.finditer(text):
@@ -227,28 +360,29 @@ def _grouped_numeric_mentions(
                 occupied.append((start_match.start(), range_match.end()))
                 continue
             group_id = f"{start_match.start()}:{range_match.end()}"
-            mentions.extend(
-                _MentionName(
+            for label in expanded:
+                occurrence = _typed_statement_name_occurrence(
                     raw_type=raw_type,
                     raw_label=label,
                     start=start_match.start(),
                     end=range_match.end(),
-                    group_id=group_id,
+                    overlap_group=group_id,
                 )
-                for label in expanded
-            )
+                if occurrence is not None:
+                    mentions.append(occurrence)
             occupied.append((start_match.start(), range_match.end()))
             cursor_floor = range_match.end()
             continue
 
-        atoms = [
-            _MentionName(
-                raw_type=raw_type,
-                raw_label=first_label,
-                start=start_match.start(),
-                end=start_match.end("label"),
-            )
-        ]
+        first_occurrence = _typed_statement_name_occurrence(
+            raw_type=raw_type,
+            raw_label=first_label,
+            start=start_match.start(),
+            end=start_match.end("label"),
+        )
+        if first_occurrence is None:
+            continue
+        atoms = [first_occurrence]
         cursor = start_match.end("label")
         while (continuation := _LIST_CONTINUATION_RE.match(text, cursor)) is not None:
             repeated_type = continuation.group("type")
@@ -264,28 +398,20 @@ def _grouped_numeric_mentions(
                 atom_start = continuation.start("type")
             else:
                 atom_start = continuation.start("label")
-            atoms.append(
-                _MentionName(
-                    raw_type=atom_type,
-                    raw_label=continuation.group("label"),
-                    start=atom_start,
-                    end=continuation.end("label"),
-                )
+            occurrence = _typed_statement_name_occurrence(
+                raw_type=atom_type,
+                raw_label=continuation.group("label"),
+                start=atom_start,
+                end=continuation.end("label"),
             )
+            if occurrence is None:
+                break
+            atoms.append(occurrence)
             cursor = continuation.end("label")
         if len(atoms) < 2:
             continue
         group_id = f"{start_match.start()}:{cursor}"
-        mentions.extend(
-            _MentionName(
-                raw_type=atom.raw_type,
-                raw_label=atom.raw_label,
-                start=atom.start,
-                end=atom.end,
-                group_id=group_id,
-            )
-            for atom in atoms
-        )
+        mentions.extend(replace(atom, overlap_group=group_id) for atom in atoms)
         occupied.append((start_match.start(), cursor))
         cursor_floor = cursor
     return mentions, occupied
@@ -320,10 +446,10 @@ def _admitted_occurrence_type(raw_type: str, raw_label: str) -> bool:
     )
 
 
-def _mention_name_from_match(
+def _typed_occurrence_from_match(
     text: str,
     match: re.Match[str],
-) -> _MentionName | None:
+) -> ParsedStatementNameOccurrence | None:
     raw_type = match.group(1)
     base_label = match.group(2)
     end_index = match.end(2)
@@ -350,12 +476,36 @@ def _mention_name_from_match(
     if not _accepted_label_boundary(text, end_index):
         return None
 
-    return _MentionName(
+    return _typed_statement_name_occurrence(
         raw_type=raw_type,
         raw_label=raw_label,
-        fallback_base_label=fallback_base_label,
+        parent_label=fallback_base_label,
         start=match.start(1),
         end=end_index,
+    )
+
+
+def _typed_statement_name_occurrence(
+    *,
+    raw_type: str,
+    raw_label: str,
+    start: int,
+    end: int,
+    parent_label: str | None = None,
+    overlap_group: str | None = None,
+) -> ParsedStatementNameOccurrence | None:
+    query = _parse_mentioned_statement_name(
+        raw_type=raw_type,
+        raw_label=raw_label,
+        fallback_base_label=parent_label,
+    )
+    if query is None:
+        return None
+    return ParsedStatementNameOccurrence(
+        query=query,
+        start=start,
+        end=end,
+        overlap_group=overlap_group,
     )
 
 

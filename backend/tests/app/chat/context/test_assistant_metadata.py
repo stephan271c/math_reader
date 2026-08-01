@@ -214,6 +214,38 @@ def _data_parts() -> list[dict[str, object]]:
     ]
 
 
+def _annotation_part() -> dict[str, object]:
+    return {
+        "type": "data-statement-mention-annotations",
+        "data": {
+            "occurrences": [
+                {
+                    "text_part_index": 2,
+                    "start_utf16": 3,
+                    "end_utf16": 14,
+                    "overlap_group": None,
+                    "statement_index": 4,
+                    "statement_name": "Theorem 4.5",
+                    "resolution": {
+                        "method": "exact",
+                        "matched_label_kind": "author_label",
+                        "label_normalization_tier": "exact",
+                        "canonical_type": "theorem",
+                        "matched_alias": None,
+                        "type_edit_distance": None,
+                        "type_match_method": "exact",
+                        "candidate_count": 1,
+                        "tied_candidate_count": 1,
+                        "ambiguous": False,
+                        "tie_breaker": "none",
+                        "alternatives": [],
+                    },
+                }
+            ]
+        },
+    }
+
+
 def test_every_v2_ui_variant_and_tool_state_round_trips_exactly() -> None:
     raw_parts = [
         {"type": "step-start"},
@@ -221,6 +253,7 @@ def test_every_v2_ui_variant_and_tool_state_round_trips_exactly() -> None:
         {"type": "text", "text": " exact answer\n", "state": "done"},
         *_tool_parts(),
         *_data_parts(),
+        _annotation_part(),
     ]
     turn_id = uuid4()
     producer_id = uuid4()
@@ -366,6 +399,82 @@ def test_data_part_explicit_null_id_is_rejected_at_admission() -> None:
                 "message_schema_version": 2,
                 "ui_parts": [{**_data_parts()[1], "id": None}],
             }
+        )
+
+
+@pytest.mark.parametrize(
+    ("text_part_index", "end_utf16"),
+    [(1, 11), (0, 12)],
+)
+def test_statement_mention_annotations_reject_invalid_part_relative_intervals(
+    text_part_index: int,
+    end_utf16: int,
+) -> None:
+    annotation = _annotation_part()
+    occurrence = annotation["data"]["occurrences"][0]  # type: ignore[index]
+    occurrence["text_part_index"] = text_part_index  # type: ignore[index]
+    occurrence["start_utf16"] = 0  # type: ignore[index]
+    occurrence["end_utf16"] = end_utf16  # type: ignore[index]
+
+    with pytest.raises(ValidationError, match="statement mention"):
+        AssistantMessageMetadataV2.model_validate(
+            {
+                "message_schema_version": 2,
+                "ui_parts": [
+                    {"type": "text", "text": "Theorem 4.5", "state": "done"},
+                    annotation,
+                ],
+            }
+        )
+
+
+def test_statement_mention_storage_rejects_whitespace_only_statement_name() -> None:
+    annotation = _annotation_part()
+    occurrence = annotation["data"]["occurrences"][0]  # type: ignore[index]
+    occurrence["text_part_index"] = 0  # type: ignore[index]
+    occurrence["start_utf16"] = 0  # type: ignore[index]
+    occurrence["end_utf16"] = 11  # type: ignore[index]
+    occurrence["statement_name"] = "   "  # type: ignore[index]
+
+    with pytest.raises(AssistantMetadataDecodeError):
+        assistant_metadata_from_storage(
+            {
+                "message_schema_version": 2,
+                "ui_parts": [
+                    {"type": "text", "text": "Theorem 4.5", "state": "done"},
+                    annotation,
+                ],
+            },
+            message_id=uuid4(),
+        )
+
+
+@pytest.mark.parametrize("alternatives", [[5, 4], [5, 6]])
+def test_statement_mention_storage_rejects_alternatives_without_selected_first(
+    alternatives: list[int],
+) -> None:
+    annotation = _annotation_part()
+    occurrence = annotation["data"]["occurrences"][0]  # type: ignore[index]
+    occurrence["text_part_index"] = 0  # type: ignore[index]
+    occurrence["start_utf16"] = 0  # type: ignore[index]
+    occurrence["end_utf16"] = 11  # type: ignore[index]
+    resolution = occurrence["resolution"]  # type: ignore[index]
+    resolution["candidate_count"] = 2  # type: ignore[index]
+    resolution["tied_candidate_count"] = 2  # type: ignore[index]
+    resolution["ambiguous"] = True  # type: ignore[index]
+    resolution["tie_breaker"] = "statement_index"  # type: ignore[index]
+    resolution["alternatives"] = alternatives  # type: ignore[index]
+
+    with pytest.raises(AssistantMetadataDecodeError):
+        assistant_metadata_from_storage(
+            {
+                "message_schema_version": 2,
+                "ui_parts": [
+                    {"type": "text", "text": "Theorem 4.5", "state": "done"},
+                    annotation,
+                ],
+            },
+            message_id=uuid4(),
         )
 
 

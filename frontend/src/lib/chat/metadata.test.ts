@@ -168,6 +168,35 @@ const publicUiParts: PublicUiParts = [
       ],
     },
   },
+  {
+    type: "data-statement-mention-annotations",
+    data: {
+      occurrences: [
+        {
+          text_part_index: 1,
+          start_utf16: 0,
+          end_utf16: 9,
+          overlap_group: null,
+          statement_index: 4,
+          statement_name: "Lemma 4.4",
+          resolution: {
+            method: "exact",
+            matched_label_kind: "author_label",
+            label_normalization_tier: "exact",
+            canonical_type: "Lemma",
+            matched_alias: "Lemma",
+            type_edit_distance: 0,
+            type_match_method: "exact",
+            candidate_count: 1,
+            tied_candidate_count: 1,
+            ambiguous: false,
+            tie_breaker: "none",
+            alternatives: [],
+          },
+        },
+      ],
+    },
+  },
 ];
 
 function chatMessage(

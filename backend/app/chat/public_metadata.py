@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
@@ -20,6 +20,7 @@ from pydantic import (
 )
 from pydantic.experimental.missing_sentinel import MISSING
 
+from app.chat.assistant_payloads import AssistantStatementMentionOccurrence
 from app.chat.context import assistant_metadata as assistant
 from app.chat.context.message_metadata_types import (
     CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY,
@@ -34,6 +35,13 @@ from app.chat.enums import ChatMessageRole
 from app.documents.regions import (
     AppLineRegionPayload,
     AppPdfRegionPayload,
+)
+from app.statement_index.normalization import StatementTypeMatchMethod
+from app.statement_index.resolution import (
+    StatementLabelNormalizationTier,
+    StatementNameMatchedLabelKind,
+    StatementNameResolutionMethod,
+    StatementNameTieBreaker,
 )
 
 
@@ -368,6 +376,35 @@ class PublicRagSourcesData(_PublicMetadataModel):
     sources: list[PublicRagCitationSource]
 
 
+class PublicStatementMentionResolution(_PublicMetadataModel):
+    method: StatementNameResolutionMethod
+    matched_label_kind: StatementNameMatchedLabelKind
+    label_normalization_tier: StatementLabelNormalizationTier
+    canonical_type: StrictStr | None
+    matched_alias: StrictStr | None
+    type_edit_distance: NonNegativeInt | None
+    type_match_method: StatementTypeMatchMethod | None
+    candidate_count: PositiveInt
+    tied_candidate_count: PositiveInt
+    ambiguous: StrictBool
+    tie_breaker: StatementNameTieBreaker
+    alternatives: list[NonNegativeInt]
+
+
+class PublicStatementMentionOccurrence(_PublicMetadataModel):
+    text_part_index: NonNegativeInt
+    start_utf16: NonNegativeInt
+    end_utf16: PositiveInt
+    overlap_group: StrictStr | None
+    statement_index: NonNegativeInt
+    statement_name: NonBlankStr
+    resolution: PublicStatementMentionResolution
+
+
+class PublicStatementMentionAnnotationsData(_PublicMetadataModel):
+    occurrences: list[PublicStatementMentionOccurrence]
+
+
 class PublicStatementSearchSourcePart(_PublicMetadataModel):
     type: Literal["data-statement-search-source"]
     id: NonBlankStr | MISSING = MISSING
@@ -380,6 +417,11 @@ class PublicRagSourcesPart(_PublicMetadataModel):
     data: PublicRagSourcesData
 
 
+class PublicStatementMentionAnnotationsPart(_PublicMetadataModel):
+    type: Literal["data-statement-mention-annotations"]
+    data: PublicStatementMentionAnnotationsData
+
+
 PublicUiPart = Annotated[
     PublicStepStartPart
     | PublicTextPart
@@ -389,7 +431,8 @@ PublicUiPart = Annotated[
     | PublicReadFilePart
     | PublicStatementSearchPart
     | PublicStatementSearchSourcePart
-    | PublicRagSourcesPart,
+    | PublicRagSourcesPart
+    | PublicStatementMentionAnnotationsPart,
     Field(discriminator="type"),
 ]
 
@@ -481,12 +524,15 @@ def project_public_chat_message_metadata(
 
 def project_public_assistant_metadata(
     metadata: assistant.AssistantMessageMetadata,
+    *,
+    ui_parts_override: Sequence[assistant.AssistantUiPartV2] | None = None,
 ) -> PublicChatMessageMetadata | None:
     """Project trusted typed assistant metadata without reparsing its structure."""
 
     values: dict[str, object] = {}
-    if metadata.ui_parts:
-        values["ui_parts"] = [_project_ui_part(part) for part in metadata.ui_parts]
+    ui_parts = metadata.ui_parts if ui_parts_override is None else ui_parts_override
+    if ui_parts:
+        values["ui_parts"] = [_project_ui_part(part) for part in ui_parts]
     if metadata.citation_context is not None:
         values["citation_context"] = PublicCitationContext.model_construct(
             current_pdf_document_id=(metadata.citation_context.current_pdf_document_id)
@@ -611,6 +657,16 @@ def _project_ui_part(part: assistant.AssistantUiPartV2) -> object:
         if part.id is not None:
             values["id"] = part.id
         return PublicStatementSearchSourcePart.model_construct(**values)
+    if isinstance(part, assistant.AssistantStatementMentionAnnotationsPart):
+        return PublicStatementMentionAnnotationsPart.model_construct(
+            type=part.type,
+            data=PublicStatementMentionAnnotationsData.model_construct(
+                occurrences=[
+                    _project_statement_mention_occurrence(occurrence)
+                    for occurrence in part.data.occurrences
+                ]
+            ),
+        )
     values = {
         "type": part.type,
         "data": _project_rag_data(part.data),
@@ -618,6 +674,34 @@ def _project_ui_part(part: assistant.AssistantUiPartV2) -> object:
     if part.id is not None:
         values["id"] = part.id
     return PublicRagSourcesPart.model_construct(**values)
+
+
+def _project_statement_mention_occurrence(
+    occurrence: AssistantStatementMentionOccurrence,
+) -> PublicStatementMentionOccurrence:
+    resolution = occurrence.resolution
+    return PublicStatementMentionOccurrence.model_construct(
+        text_part_index=occurrence.text_part_index,
+        start_utf16=occurrence.start_utf16,
+        end_utf16=occurrence.end_utf16,
+        overlap_group=occurrence.overlap_group,
+        statement_index=occurrence.statement_index,
+        statement_name=occurrence.statement_name,
+        resolution=PublicStatementMentionResolution.model_construct(
+            method=resolution.method,
+            matched_label_kind=resolution.matched_label_kind,
+            label_normalization_tier=resolution.label_normalization_tier,
+            canonical_type=resolution.canonical_type,
+            matched_alias=resolution.matched_alias,
+            type_edit_distance=resolution.type_edit_distance,
+            type_match_method=resolution.type_match_method,
+            candidate_count=resolution.candidate_count,
+            tied_candidate_count=resolution.tied_candidate_count,
+            ambiguous=resolution.ambiguous,
+            tie_breaker=resolution.tie_breaker,
+            alternatives=list(resolution.alternatives),
+        ),
+    )
 
 
 def _tool_common(part: assistant.AssistantToolPart) -> dict[str, Any]:
@@ -842,6 +926,10 @@ __all__ = [
     "PublicChatMessageMetadata",
     "PublicChatSelection",
     "PublicCitationContext",
+    "PublicStatementMentionAnnotationsData",
+    "PublicStatementMentionAnnotationsPart",
+    "PublicStatementMentionOccurrence",
+    "PublicStatementMentionResolution",
     "PublicUiPart",
     "project_public_assistant_metadata",
     "project_public_chat_message_metadata",

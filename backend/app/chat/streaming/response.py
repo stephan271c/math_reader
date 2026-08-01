@@ -18,6 +18,9 @@ from app.chat.context.types import (
     PdfChatModelCallContext,
     project_pdf_chat_context,
 )
+from app.chat.context.assistant_metadata import (
+    AssistantStatementMentionAnnotationsPart,
+)
 from app.chat.observability import (
     ChatStreamTimingRecorder,
     ChatStreamDeliveryStatus,
@@ -38,6 +41,7 @@ from app.chat.streaming.persistence import (
     stream_message_metadata,
 )
 from app.chat.streaming.protocol import (
+    DataStatementMentionAnnotationsChunk,
     FinishChunk,
     MessageMetadataChunk,
     StartChunk,
@@ -279,8 +283,11 @@ async def stream_chat_run(
             )
         )
 
+        annotation_part: AssistantStatementMentionAnnotationsPart | None = None
+
         async def persist_canonical_assistant() -> None:
-            await persist_assistant_message(
+            nonlocal annotation_part
+            annotation_part = await persist_assistant_message(
                 thread_id=thread_id,
                 assistant_message_id=state.assistant_message_id,
                 turn_id=prepared.turn_id,
@@ -298,6 +305,8 @@ async def stream_chat_run(
         # settle that race as completed without taking persistence ownership.
         await _finish_before_propagating_cancellation(persist_canonical_assistant())
 
+        if annotation_part is not None:
+            yield DataStatementMentionAnnotationsChunk(data=annotation_part.data)
         yield MessageMetadataChunk(messageMetadata=message_metadata)
         yield FinishChunk(finishReason="stop")
         execution.select_delivery_terminal(RetainedChatRunOutcome.COMPLETED)

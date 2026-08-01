@@ -2661,6 +2661,7 @@
               "discriminator": {
                 "mapping": {
                   "data-rag-sources": "#/components/schemas/PublicRagSourcesPart",
+                  "data-statement-mention-annotations": "#/components/schemas/PublicStatementMentionAnnotationsPart",
                   "data-statement-search-source": "#/components/schemas/PublicStatementSearchSourcePart",
                   "reasoning": "#/components/schemas/PublicReasoningPart",
                   "step-start": "#/components/schemas/PublicStepStartPart",
@@ -2699,6 +2700,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/PublicRagSourcesPart"
+                },
+                {
+                  "$ref": "#/components/schemas/PublicStatementMentionAnnotationsPart"
                 }
               ]
             },
@@ -3800,6 +3804,239 @@
         "title": "PublicStatementMarkdownLocation",
         "type": "object"
       },
+      "PublicStatementMentionAnnotationsData": {
+        "additionalProperties": false,
+        "properties": {
+          "occurrences": {
+            "items": {
+              "$ref": "#/components/schemas/PublicStatementMentionOccurrence"
+            },
+            "title": "Occurrences",
+            "type": "array"
+          }
+        },
+        "required": [
+          "occurrences"
+        ],
+        "title": "PublicStatementMentionAnnotationsData",
+        "type": "object"
+      },
+      "PublicStatementMentionAnnotationsPart": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PublicStatementMentionAnnotationsData"
+          },
+          "type": {
+            "const": "data-statement-mention-annotations",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "data"
+        ],
+        "title": "PublicStatementMentionAnnotationsPart",
+        "type": "object"
+      },
+      "PublicStatementMentionOccurrence": {
+        "additionalProperties": false,
+        "properties": {
+          "end_utf16": {
+            "minimum": 1.0,
+            "title": "End Utf16",
+            "type": "integer"
+          },
+          "overlap_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlap Group"
+          },
+          "resolution": {
+            "$ref": "#/components/schemas/PublicStatementMentionResolution"
+          },
+          "start_utf16": {
+            "minimum": 0.0,
+            "title": "Start Utf16",
+            "type": "integer"
+          },
+          "statement_index": {
+            "minimum": 0.0,
+            "title": "Statement Index",
+            "type": "integer"
+          },
+          "statement_name": {
+            "minLength": 1,
+            "title": "Statement Name",
+            "type": "string"
+          },
+          "text_part_index": {
+            "minimum": 0.0,
+            "title": "Text Part Index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "text_part_index",
+          "start_utf16",
+          "end_utf16",
+          "overlap_group",
+          "statement_index",
+          "statement_name",
+          "resolution"
+        ],
+        "title": "PublicStatementMentionOccurrence",
+        "type": "object"
+      },
+      "PublicStatementMentionResolution": {
+        "additionalProperties": false,
+        "properties": {
+          "alternatives": {
+            "items": {
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "title": "Alternatives",
+            "type": "array"
+          },
+          "ambiguous": {
+            "title": "Ambiguous",
+            "type": "boolean"
+          },
+          "candidate_count": {
+            "minimum": 1.0,
+            "title": "Candidate Count",
+            "type": "integer"
+          },
+          "canonical_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Canonical Type"
+          },
+          "label_normalization_tier": {
+            "enum": [
+              "exact",
+              "terminal_punctuation",
+              "parent_subitem"
+            ],
+            "title": "Label Normalization Tier",
+            "type": "string"
+          },
+          "matched_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matched Alias"
+          },
+          "matched_label_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "author_label",
+                  "system_number",
+                  "declared_alias"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "name",
+                "type": "string"
+              }
+            ],
+            "title": "Matched Label Kind"
+          },
+          "method": {
+            "enum": [
+              "exact",
+              "exact_alias",
+              "exact_plural",
+              "type_typo",
+              "unique_label_fallback",
+              "parent_label_fallback",
+              "duplicate_fallback",
+              "exact_untyped_name"
+            ],
+            "title": "Method",
+            "type": "string"
+          },
+          "tie_breaker": {
+            "enum": [
+              "none",
+              "statement_index"
+            ],
+            "title": "Tie Breaker",
+            "type": "string"
+          },
+          "tied_candidate_count": {
+            "minimum": 1.0,
+            "title": "Tied Candidate Count",
+            "type": "integer"
+          },
+          "type_edit_distance": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Type Edit Distance"
+          },
+          "type_match_method": {
+            "anyOf": [
+              {
+                "enum": [
+                  "exact",
+                  "exact_alias",
+                  "exact_plural",
+                  "type_typo"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Type Match Method"
+          }
+        },
+        "required": [
+          "method",
+          "matched_label_kind",
+          "label_normalization_tier",
+          "canonical_type",
+          "matched_alias",
+          "type_edit_distance",
+          "type_match_method",
+          "candidate_count",
+          "tied_candidate_count",
+          "ambiguous",
+          "tie_breaker",
+          "alternatives"
+        ],
+        "title": "PublicStatementMentionResolution",
+        "type": "object"
+      },
       "PublicStatementSearchErrorPart": {
         "additionalProperties": false,
         "properties": {
@@ -4075,7 +4312,7 @@
           },
           "identifiers": {
             "items": {
-              "$ref": "#/components/schemas/StatementSearchSourceIdentifier"
+              "$ref": "#/components/schemas/PublicStatementSearchSourceIdentifier"
             },
             "title": "Identifiers",
             "type": "array"
@@ -4133,6 +4370,46 @@
           "targets"
         ],
         "title": "PublicStatementSearchSourceData",
+        "type": "object"
+      },
+      "PublicStatementSearchSourceIdentifier": {
+        "additionalProperties": false,
+        "properties": {
+          "display_value": {
+            "title": "Display Value",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "author_label",
+              "system_number",
+              "declared_alias"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "normalized_label": {
+            "title": "Normalized Label",
+            "type": "string"
+          },
+          "normalized_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Normalized Type"
+          }
+        },
+        "required": [
+          "kind",
+          "normalized_label",
+          "display_value"
+        ],
+        "title": "PublicStatementSearchSourceIdentifier",
         "type": "object"
       },
       "PublicStatementSearchSourcePart": {
@@ -5296,47 +5573,6 @@
           "label"
         ],
         "title": "SelectionStatementLabelInput",
-        "type": "object"
-      },
-      "StatementSearchSourceIdentifier": {
-        "additionalProperties": false,
-        "description": "API boundary projection of a statement-name identifier.",
-        "properties": {
-          "display_value": {
-            "title": "Display Value",
-            "type": "string"
-          },
-          "kind": {
-            "enum": [
-              "author_label",
-              "system_number",
-              "declared_alias"
-            ],
-            "title": "Kind",
-            "type": "string"
-          },
-          "normalized_label": {
-            "title": "Normalized Label",
-            "type": "string"
-          },
-          "normalized_type": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Normalized Type"
-          }
-        },
-        "required": [
-          "kind",
-          "normalized_label",
-          "display_value"
-        ],
-        "title": "StatementSearchSourceIdentifier",
         "type": "object"
       },
       "StrictSelectionRect": {

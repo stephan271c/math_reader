@@ -1,11 +1,7 @@
+import type { PublicStatementMentionOccurrence } from "@/lib/api-client/types.gen";
 import { CitationIndex } from "@/sections/chat/citations/citation-index";
 import { sourceTokenMarkdown } from "@/sections/chat/citations/labels";
-import type {
-  CitationTarget,
-  StatementCitationTarget,
-} from "@/sections/chat/citations/targets";
-import { findStatementReferenceMatches } from "@/sections/chat/citations/statement-reference-matcher";
-import { logStatementNameResolutionFallback } from "@/lib/frontend-logger";
+import type { CitationTarget } from "@/sections/chat/citations/targets";
 
 export type AnnotatedCitationMarkdown = {
   markdown: string;
@@ -13,12 +9,27 @@ export type AnnotatedCitationMarkdown = {
 
 export type CitationAnnotationOptions = {
   currentStatementDocumentId?: string | null;
+  excludedStatementTargetIds?: ReadonlySet<string>;
+  statementMentions?: readonly PublicStatementMentionOccurrence[];
 };
 
 export type CitationMarkdownProjectionAnnotation = {
   annotation: AnnotatedCitationMarkdown;
+  automaticStatementTargetIds: string[];
   explicitChunkTargetIds: string[];
 };
+
+type ProtectedSpan = Readonly<{
+  start: number;
+  end: number;
+}>;
+
+type TextOperation = Readonly<{
+  start: number;
+  end: number;
+  markdown: string;
+  sequence: number;
+}>;
 
 function markerMarkdown(target: CitationTarget, index: number): string {
   return `[${index + 1}](citation:${encodeURIComponent(target.id)})`;
@@ -27,16 +38,6 @@ function markerMarkdown(target: CitationTarget, index: number): string {
 function sourceTokenRegex(): RegExp {
   return /\[(?:source|citation):([^\]]+)\]/gi;
 }
-
-type ProtectedSegment = {
-  text: string;
-  protected: boolean;
-};
-
-type ProtectedSpan = {
-  start: number;
-  end: number;
-};
 
 function isEscaped(text: string, index: number): boolean {
   let slashCount = 0;
@@ -108,133 +109,201 @@ function codeOrMathSpanEnd(text: string, start: number): number | null {
   return end >= 0 ? end + marker.length : text.length;
 }
 
-function nextProtectedSpan(text: string, start: number): ProtectedSpan | null {
-  for (let cursor = start; cursor < text.length; cursor += 1) {
-    if (isEscaped(text, cursor)) continue;
-
-    const linkEnd = markdownLinkEnd(text, cursor);
-    if (linkEnd !== null) {
-      return { start: cursor, end: linkEnd };
-    }
-
-    const codeOrMathEnd = codeOrMathSpanEnd(text, cursor);
-    if (codeOrMathEnd !== null) {
-      return { start: cursor, end: codeOrMathEnd };
-    }
-  }
-  return null;
-}
-
-function splitProtectedMarkdown(text: string): ProtectedSegment[] {
-  const segments: ProtectedSegment[] = [];
+function protectedMarkdownSpans(text: string): ProtectedSpan[] {
+  const spans: ProtectedSpan[] = [];
   let cursor = 0;
   while (cursor < text.length) {
-    const span = nextProtectedSpan(text, cursor);
-    if (!span) {
-      segments.push({ text: text.slice(cursor), protected: false });
-      break;
+    let next: ProtectedSpan | null = null;
+    for (; cursor < text.length; cursor += 1) {
+      if (isEscaped(text, cursor)) continue;
+      const end =
+        markdownLinkEnd(text, cursor) ?? codeOrMathSpanEnd(text, cursor);
+      if (end !== null) {
+        next = { start: cursor, end };
+        break;
+      }
     }
-    if (span.start > cursor) {
-      segments.push({ text: text.slice(cursor, span.start), protected: false });
-    }
-    segments.push({ text: text.slice(span.start, span.end), protected: true });
-    cursor = span.end;
+    if (!next) break;
+    spans.push(next);
+    cursor = next.end;
   }
-  return segments;
+  return spans;
 }
 
-function replaceSourceTokens(
+function overlaps(start: number, end: number, span: ProtectedSpan): boolean {
+  return start < span.end && end > span.start;
+}
+
+function explicitSourceOperations(
   text: string,
   citationIndex: CitationIndex,
-): { text: string; citedTargets: CitationTarget[]; changed: boolean } {
-  const citedTargets: CitationTarget[] = [];
-  let changed = false;
-  const output = text.replace(sourceTokenRegex(), (token, rawIds: string) => {
-    const sourceRefs = rawIds
+  protectedSpans: readonly ProtectedSpan[],
+): {
+  operations: TextOperation[];
+  citedTargetIds: Set<string>;
+  explicitChunkTargetIds: string[];
+} {
+  const operations: TextOperation[] = [];
+  const citedTargetIds = new Set<string>();
+  const explicitChunkTargetIds: string[] = [];
+  const pattern = sourceTokenRegex();
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (protectedSpans.some((span) => overlaps(start, end, span))) continue;
+
+    const sourceRefs = (match[1] ?? "")
       .split(",")
       .map((item) => item.trim())
       .filter(Boolean);
-    if (!sourceRefs.length) return token;
+    if (!sourceRefs.length) continue;
 
-    const resolvedTargets: { target: CitationTarget; index: number }[] = [];
-    for (const sourceRef of sourceRefs) {
+    const resolved = sourceRefs.flatMap((sourceRef) => {
       const target = citationIndex.resolveSourceRef(sourceRef);
-      if (!target) return token;
-      const index = citationIndex.targetIndex(target.id);
-      if (index === undefined) return token;
-      resolvedTargets.push({ target, index });
-    }
-
-    const renderedTokens = resolvedTargets.map(({ target, index }) => {
-      citedTargets.push(target);
-      return sourceTokenMarkdown(target, index, citationIndex.documentLabels);
+      const index = target ? citationIndex.targetIndex(target.id) : undefined;
+      return target && index !== undefined ? [{ target, index }] : [];
     });
+    if (resolved.length !== sourceRefs.length) continue;
 
-    changed = true;
-    return renderedTokens.join(", ");
-  });
-  return { text: output, citedTargets, changed };
+    for (const { target } of resolved) {
+      citedTargetIds.add(target.id);
+      if (target.kind === "chunk") explicitChunkTargetIds.push(target.id);
+    }
+    operations.push({
+      start,
+      end,
+      markdown: resolved
+        .map(({ target, index }) =>
+          sourceTokenMarkdown(target, index, citationIndex.documentLabels),
+        )
+        .join(", "),
+      sequence: operations.length,
+    });
+  }
+  return { operations, citedTargetIds, explicitChunkTargetIds };
 }
 
-function annotateStatementNames(
+function assertValidMentionSpans(
+  text: string,
+  mentions: readonly PublicStatementMentionOccurrence[],
+): void {
+  const identities = new Set<string>();
+  for (const mention of mentions) {
+    if (
+      !Number.isSafeInteger(mention.start_utf16) ||
+      !Number.isSafeInteger(mention.end_utf16) ||
+      mention.start_utf16 < 0 ||
+      mention.end_utf16 <= mention.start_utf16 ||
+      mention.end_utf16 > text.length
+    ) {
+      throw new Error("Invalid statement mention UTF-16 bounds");
+    }
+    const identity = `${mention.start_utf16}:${mention.end_utf16}:${mention.statement_index}`;
+    if (identities.has(identity)) {
+      throw new Error("Duplicate statement mention occurrence");
+    }
+    identities.add(identity);
+  }
+}
+
+function statementMentionOperations(
   text: string,
   citationIndex: CitationIndex,
-  alreadyCited: Set<string>,
-  currentStatementDocumentId?: string | null,
-): { text: string; citedIds: string[] } {
-  if (!currentStatementDocumentId) return { text, citedIds: [] };
-  const statements = citationIndex.targets.filter(
-    (target): target is StatementCitationTarget =>
-      target.kind === "statement" &&
-      target.documentId === currentStatementDocumentId &&
-      !alreadyCited.has(target.id),
-  );
-  const insertions = findStatementReferenceMatches(text, statements).flatMap(
-    (match) => {
-      if (
-        [
-          "type_typo",
-          "unique_label_fallback",
-          "parent_label_fallback",
-          "duplicate_fallback",
-        ].includes(match.resolution.method)
-      ) {
-        logStatementNameResolutionFallback({
-          target_id: match.target.id,
-          statement_index: match.target.statementIndex,
-          method: match.resolution.method,
-          label_normalization_tier: match.resolution.labelNormalizationTier,
-          type_edit_distance: match.resolution.typeEditDistance,
-          ambiguous: match.resolution.ambiguous,
-        });
-      }
-      const targetIndex = citationIndex.targetIndex(match.target.id);
-      return targetIndex === undefined
-        ? []
-        : [
-            {
-              index: match.end,
-              markdown: markerMarkdown(match.target, targetIndex),
-              targetId: match.target.id,
-            },
-          ];
-    },
-  );
+  mentions: readonly PublicStatementMentionOccurrence[],
+  documentId: string | null | undefined,
+  protectedSpans: readonly ProtectedSpan[],
+  explicitOperations: readonly TextOperation[],
+  citedTargetIds: ReadonlySet<string>,
+  excludedTargetIds: ReadonlySet<string>,
+): { operations: TextOperation[]; citedTargetIds: string[] } {
+  if (!mentions.length) return { operations: [], citedTargetIds: [] };
+  if (!documentId) {
+    throw new Error("Statement mention annotations require a current document");
+  }
+  assertValidMentionSpans(text, mentions);
 
-  if (!insertions.length) return { text, citedIds: [] };
+  const occupied: Array<ProtectedSpan & { overlapGroup: string | null }> = [];
+  const selectedTargetIds = new Set([...citedTargetIds, ...excludedTargetIds]);
+  const newlyCitedTargetIds: string[] = [];
+  const operations: TextOperation[] = [];
+  const ordered = mentions.toSorted(
+    (left, right) =>
+      left.start_utf16 - right.start_utf16 ||
+      right.end_utf16 - left.end_utf16 ||
+      left.statement_index - right.statement_index,
+  );
+  for (const mention of ordered) {
+    const start = mention.start_utf16;
+    const end = mention.end_utf16;
+    const targetId = `${documentId}:statement:${mention.statement_index}`;
+    if (selectedTargetIds.has(targetId)) continue;
+    if (
+      protectedSpans.some((span) => overlaps(start, end, span)) ||
+      explicitOperations.some((operation) => overlaps(start, end, operation))
+    ) {
+      continue;
+    }
+    if (
+      occupied.some(
+        (span) =>
+          overlaps(start, end, span) &&
+          !(
+            mention.overlap_group && mention.overlap_group === span.overlapGroup
+          ),
+      )
+    ) {
+      continue;
+    }
 
-  insertions.sort((left, right) => left.index - right.index);
+    const target = citationIndex.targetById(targetId);
+    const targetIndex = citationIndex.targetIndex(targetId);
+    if (
+      !target ||
+      target.kind !== "statement" ||
+      target.documentId !== documentId ||
+      target.statementIndex !== mention.statement_index ||
+      targetIndex === undefined
+    ) {
+      throw new Error(
+        "Statement mention target is missing from citation index",
+      );
+    }
+    occupied.push({ start, end, overlapGroup: mention.overlap_group });
+    selectedTargetIds.add(targetId);
+    newlyCitedTargetIds.push(targetId);
+    operations.push({
+      start: end,
+      end,
+      markdown: ` ${markerMarkdown(target, targetIndex)}`,
+      sequence: operations.length,
+    });
+  }
+  return { operations, citedTargetIds: newlyCitedTargetIds };
+}
+
+function applyTextOperations(
+  text: string,
+  operations: readonly TextOperation[],
+): string {
+  if (!operations.length) return text;
+  const ordered = operations.toSorted(
+    (left, right) =>
+      left.start - right.start ||
+      left.end - right.end ||
+      left.sequence - right.sequence,
+  );
   const output: string[] = [];
   let cursor = 0;
-  for (const insertion of insertions) {
-    output.push(text.slice(cursor, insertion.index), ` ${insertion.markdown}`);
-    cursor = insertion.index;
+  for (const operation of ordered) {
+    if (operation.start < cursor) {
+      throw new Error("Citation text operations overlap");
+    }
+    output.push(text.slice(cursor, operation.start), operation.markdown);
+    cursor = operation.end;
   }
   output.push(text.slice(cursor));
-  return {
-    text: output.join(""),
-    citedIds: insertions.map((item) => item.targetId),
-  };
+  return output.join("");
 }
 
 export function annotateMarkdownWithCitationIndexForProjection(
@@ -242,37 +311,52 @@ export function annotateMarkdownWithCitationIndexForProjection(
   citationIndex: CitationIndex,
   options: CitationAnnotationOptions = {},
 ): CitationMarkdownProjectionAnnotation {
-  if (!citationIndex.targets.length || !markdown) {
-    return { annotation: { markdown }, explicitChunkTargetIds: [] };
+  if (!markdown) {
+    return {
+      annotation: { markdown },
+      automaticStatementTargetIds: [],
+      explicitChunkTargetIds: [],
+    };
   }
 
-  const explicitChunkIds: string[] = [];
-  const cited = new Set<string>();
-
-  const rendered = splitProtectedMarkdown(markdown).map((segment) => {
-    if (segment.protected) return segment.text;
-    const sourceResult = replaceSourceTokens(segment.text, citationIndex);
-    sourceResult.citedTargets.forEach((target) => {
-      cited.add(target.id);
-      if (target.kind === "chunk") {
-        explicitChunkIds.push(target.id);
-      }
-    });
-
-    const statementResult = annotateStatementNames(
-      sourceResult.text,
-      citationIndex,
-      cited,
-      options.currentStatementDocumentId,
-    );
-    statementResult.citedIds.forEach((id) => {
-      cited.add(id);
-    });
-    return statementResult.text;
-  });
+  const protectedSpans = protectedMarkdownSpans(markdown);
+  const explicit = explicitSourceOperations(
+    markdown,
+    citationIndex,
+    protectedSpans,
+  );
+  const statementOperations = statementMentionOperations(
+    markdown,
+    citationIndex,
+    options.statementMentions ?? [],
+    options.currentStatementDocumentId,
+    protectedSpans,
+    explicit.operations,
+    explicit.citedTargetIds,
+    options.excludedStatementTargetIds ?? new Set<string>(),
+  );
 
   return {
-    annotation: { markdown: rendered.join("") },
-    explicitChunkTargetIds: Array.from(new Set(explicitChunkIds)),
+    annotation: {
+      markdown: applyTextOperations(markdown, [
+        ...explicit.operations,
+        ...statementOperations.operations,
+      ]),
+    },
+    automaticStatementTargetIds: statementOperations.citedTargetIds,
+    explicitChunkTargetIds: Array.from(
+      new Set(explicit.explicitChunkTargetIds),
+    ),
   };
+}
+
+export function explicitCitationTargetIds(
+  markdown: string,
+  citationIndex: CitationIndex,
+): ReadonlySet<string> {
+  return explicitSourceOperations(
+    markdown,
+    citationIndex,
+    protectedMarkdownSpans(markdown),
+  ).citedTargetIds;
 }

@@ -1172,7 +1172,7 @@ export type PublicChatMessageMetadata = {
     /**
      * Ui Parts
      */
-    ui_parts?: Array<PublicStepStartPart | PublicTextPart | PublicReasoningPart | PublicListProjectDocumentsPart | PublicRetrieveProjectContextPart | PublicReadFilePart | PublicStatementSearchPart | PublicStatementSearchSourcePart | PublicRagSourcesPart>;
+    ui_parts?: Array<PublicStepStartPart | PublicTextPart | PublicReasoningPart | PublicListProjectDocumentsPart | PublicRetrieveProjectContextPart | PublicReadFilePart | PublicStatementSearchPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicStatementMentionAnnotationsPart>;
 };
 
 /**
@@ -1813,6 +1813,112 @@ export type PublicStatementMarkdownLocation = {
 };
 
 /**
+ * PublicStatementMentionAnnotationsData
+ */
+export type PublicStatementMentionAnnotationsData = {
+    /**
+     * Occurrences
+     */
+    occurrences: Array<PublicStatementMentionOccurrence>;
+};
+
+/**
+ * PublicStatementMentionAnnotationsPart
+ */
+export type PublicStatementMentionAnnotationsPart = {
+    data: PublicStatementMentionAnnotationsData;
+    /**
+     * Type
+     */
+    type: 'data-statement-mention-annotations';
+};
+
+/**
+ * PublicStatementMentionOccurrence
+ */
+export type PublicStatementMentionOccurrence = {
+    /**
+     * End Utf16
+     */
+    end_utf16: number;
+    /**
+     * Overlap Group
+     */
+    overlap_group: string | null;
+    resolution: PublicStatementMentionResolution;
+    /**
+     * Start Utf16
+     */
+    start_utf16: number;
+    /**
+     * Statement Index
+     */
+    statement_index: number;
+    /**
+     * Statement Name
+     */
+    statement_name: string;
+    /**
+     * Text Part Index
+     */
+    text_part_index: number;
+};
+
+/**
+ * PublicStatementMentionResolution
+ */
+export type PublicStatementMentionResolution = {
+    /**
+     * Alternatives
+     */
+    alternatives: Array<number>;
+    /**
+     * Ambiguous
+     */
+    ambiguous: boolean;
+    /**
+     * Candidate Count
+     */
+    candidate_count: number;
+    /**
+     * Canonical Type
+     */
+    canonical_type: string | null;
+    /**
+     * Label Normalization Tier
+     */
+    label_normalization_tier: 'exact' | 'terminal_punctuation' | 'parent_subitem';
+    /**
+     * Matched Alias
+     */
+    matched_alias: string | null;
+    /**
+     * Matched Label Kind
+     */
+    matched_label_kind: 'author_label' | 'system_number' | 'declared_alias' | 'name';
+    /**
+     * Method
+     */
+    method: 'exact' | 'exact_alias' | 'exact_plural' | 'type_typo' | 'unique_label_fallback' | 'parent_label_fallback' | 'duplicate_fallback' | 'exact_untyped_name';
+    /**
+     * Tie Breaker
+     */
+    tie_breaker: 'none' | 'statement_index';
+    /**
+     * Tied Candidate Count
+     */
+    tied_candidate_count: number;
+    /**
+     * Type Edit Distance
+     */
+    type_edit_distance: number | null;
+    /**
+     * Type Match Method
+     */
+    type_match_method: 'exact' | 'exact_alias' | 'exact_plural' | 'type_typo' | null;
+};
+
+/**
  * PublicStatementSearchErrorPart
  */
 export type PublicStatementSearchErrorPart = {
@@ -1971,7 +2077,7 @@ export type PublicStatementSearchSourceData = {
     /**
      * Identifiers
      */
-    identifiers?: Array<StatementSearchSourceIdentifier>;
+    identifiers?: Array<PublicStatementSearchSourceIdentifier>;
     /**
      * Name
      */
@@ -1999,11 +2105,9 @@ export type PublicStatementSearchSourceData = {
 };
 
 /**
- * StatementSearchSourceIdentifier
- *
- * API boundary projection of a statement-name identifier.
+ * PublicStatementSearchSourceIdentifier
  */
-export type StatementSearchSourceIdentifier = {
+export type PublicStatementSearchSourceIdentifier = {
     /**
      * Display Value
      */

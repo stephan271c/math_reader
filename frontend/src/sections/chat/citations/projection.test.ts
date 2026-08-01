@@ -6,8 +6,27 @@ import {
   messageWithRagSources,
   multiChunkTargets,
 } from "@/sections/chat/citations/test-fixtures";
-import type { StatementCitationTarget } from "@/sections/chat/citations/targets";
 import type { AssistantChatMessage } from "@/lib/chat/types";
+import type {
+  ChatMessageRead,
+  PublicChatMessageMetadata,
+} from "@/lib/api-client/types.gen";
+import { citationContext, persistedUiParts } from "@/lib/chat/metadata";
+
+const exactResolution = {
+  method: "exact" as const,
+  matched_label_kind: "author_label" as const,
+  label_normalization_tier: "exact" as const,
+  canonical_type: "Lemma",
+  matched_alias: "Lemma",
+  type_edit_distance: 0,
+  type_match_method: "exact" as const,
+  candidate_count: 1,
+  tied_candidate_count: 1,
+  ambiguous: false,
+  tie_breaker: "none" as const,
+  alternatives: [],
+};
 
 test("assistant citation projection exposes render-ready citation and highlight models", () => {
   const message: AssistantChatMessage = {
@@ -63,6 +82,10 @@ test("assistant citation projection exposes render-ready citation and highlight 
         },
       },
       { type: "text", text: "Use [source:chunk_001].", state: "done" },
+      {
+        type: "data-statement-mention-annotations",
+        data: { occurrences: [] },
+      },
     ],
   };
 
@@ -131,6 +154,35 @@ test("assistant citation projection consumes typed source parts without decoding
   });
 });
 
+test("completed current-document projection distinguishes absent from explicit empty annotations", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-empty-annotations",
+    role: "assistant",
+    metadata: {
+      citation_context: { current_pdf_document_id: "doc-1" },
+    },
+    parts: [{ type: "text", text: "No statement mention.", state: "done" }],
+  };
+
+  assert.throws(
+    () => buildAssistantCitationProjection(message),
+    /missing statement annotations/,
+  );
+  assert.equal(
+    buildAssistantCitationProjection({
+      ...message,
+      parts: [
+        ...message.parts,
+        {
+          type: "data-statement-mention-annotations",
+          data: { occurrences: [] },
+        },
+      ],
+    }).annotations[0]?.markdown,
+    "No statement mention.",
+  );
+});
+
 test("assistant citation projection renders a read-file source marker inside a block quote", () => {
   const message = messageWithRagSources(
     [
@@ -157,7 +209,7 @@ test("assistant citation projection renders a read-file source marker inside a b
   );
 });
 
-test("assistant citation projection prefers loaded statement targets over message duplicates", () => {
+test("backend mention annotations reuse a richer tool-derived statement target", () => {
   const message: AssistantChatMessage = {
     id: "assistant-1",
     role: "assistant",
@@ -185,35 +237,392 @@ test("assistant citation projection prefers loaded statement targets over messag
           ],
         },
       },
+      { type: "text", text: "Use Lemma 4.4.", state: "done" },
+      {
+        type: "data-statement-mention-annotations",
+        data: {
+          occurrences: [
+            {
+              text_part_index: 1,
+              start_utf16: 4,
+              end_utf16: 13,
+              overlap_group: null,
+              statement_index: 4,
+              statement_name: "Lemma 4.4",
+              resolution: exactResolution,
+            },
+          ],
+        },
+      },
     ],
   };
-  const loadedStatementTarget: StatementCitationTarget = {
-    id: "doc-1:statement:4",
-    kind: "statement",
-    label: "Lemma 4.4",
-    documentId: "doc-1",
-    documentTitle: "Alpha Notes",
-    statementIndex: 4,
-    name: "Lemma 4.4",
-    statementType: "Lemma",
-    authorLabel: "4.4",
-    systemNumber: "L4.4",
-    aliases: ["Lemma 4.4", "L4.4"],
-    pageIndices: [7],
-    markdownStartLine: 20,
-    markdownEndLine: 22,
-    regions: [],
-    snippet: null,
-  };
 
-  const projection = buildAssistantCitationProjection(message, {
-    "doc-1": [loadedStatementTarget],
-  });
+  const projection = buildAssistantCitationProjection(message);
   const matchingTargets = projection.citationTargets.filter(
     (target) => target.id === "doc-1:statement:4",
   );
 
-  assert.deepEqual(matchingTargets, [loadedStatementTarget]);
+  assert.equal(matchingTargets.length, 1);
+  assert.deepEqual(matchingTargets[0]?.pageIndices, [2]);
+  assert.equal(
+    projection.annotations[1]?.markdown,
+    "Use Lemma 4.4 [1](citation:doc-1%3Astatement%3A4).",
+  );
+});
+
+test("backend mention annotations create minimal unlocated targets without a catalog", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-mention",
+    role: "assistant",
+    metadata: {
+      citation_context: { current_pdf_document_id: "doc-1" },
+    },
+    parts: [
+      { type: "text", text: "😀 Use Theorem 4.5.", state: "done" },
+      {
+        type: "data-statement-mention-annotations",
+        data: {
+          occurrences: [
+            {
+              text_part_index: 0,
+              start_utf16: 7,
+              end_utf16: 18,
+              overlap_group: null,
+              statement_index: 4,
+              statement_name: "Theorem 4.5",
+              resolution: { ...exactResolution, canonical_type: "Theorem" },
+            },
+          ],
+        },
+      },
+    ],
+  };
+
+  const projection = buildAssistantCitationProjection(message);
+
+  assert.equal(
+    projection.annotations[0]?.markdown,
+    "😀 Use Theorem 4.5 [1](citation:doc-1%3Astatement%3A4).",
+  );
+  assert.deepEqual(projection.citationTargets, [
+    {
+      id: "doc-1:statement:4",
+      kind: "statement",
+      label: "Theorem 4.5",
+      documentId: "doc-1",
+      documentTitle: undefined,
+      statementIndex: 4,
+      name: "Theorem 4.5",
+      statementType: null,
+      authorLabel: null,
+      systemNumber: null,
+      aliases: [],
+      pageIndices: [],
+      markdownStartLine: null,
+      markdownEndLine: null,
+      regions: [],
+      snippet: null,
+    },
+  ]);
+});
+
+test("once-per-target and explicit suppression apply across text parts", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-multipart-mention",
+    role: "assistant",
+    metadata: {
+      citation_context: { current_pdf_document_id: "doc-1" },
+    },
+    parts: [
+      { type: "text", text: "First Theorem 4.5.", state: "done" },
+      {
+        type: "text",
+        text: "Again Theorem 4.5 [source:doc-1:statement:4].",
+        state: "done",
+      },
+      {
+        type: "data-statement-mention-annotations",
+        data: {
+          occurrences: [
+            {
+              text_part_index: 0,
+              start_utf16: 6,
+              end_utf16: 17,
+              overlap_group: null,
+              statement_index: 4,
+              statement_name: "Theorem 4.5",
+              resolution: exactResolution,
+            },
+            {
+              text_part_index: 1,
+              start_utf16: 6,
+              end_utf16: 17,
+              overlap_group: null,
+              statement_index: 4,
+              statement_name: "Theorem 4.5",
+              resolution: exactResolution,
+            },
+          ],
+        },
+      },
+    ],
+  };
+
+  const projection = buildAssistantCitationProjection(message);
+
+  assert.equal(projection.annotations[0]?.markdown, "First Theorem 4.5.");
+  assert.equal(
+    projection.annotations[1]?.markdown,
+    "Again Theorem 4.5 [D1: Theorem 4.5](citation:doc-1%3Astatement%3A4).",
+  );
+});
+
+test("image alt and reference-style links stay protected during projection", () => {
+  const text =
+    "![Theorem 4.5](figure.png), [Theorem 4.5][result], then Theorem 4.5.";
+  const starts = [2, 29, 56];
+  const message: AssistantChatMessage = {
+    id: "assistant-protected-mentions",
+    role: "assistant",
+    metadata: {
+      citation_context: { current_pdf_document_id: "doc-1" },
+    },
+    parts: [
+      { type: "text", text, state: "done" },
+      {
+        type: "data-statement-mention-annotations",
+        data: {
+          occurrences: starts.map((start) => ({
+            text_part_index: 0,
+            start_utf16: start,
+            end_utf16: start + "Theorem 4.5".length,
+            overlap_group: null,
+            statement_index: 4,
+            statement_name: "Theorem 4.5",
+            resolution: exactResolution,
+          })),
+        },
+      },
+    ],
+  };
+
+  assert.equal(
+    buildAssistantCitationProjection(message).annotations[0]?.markdown,
+    "![Theorem 4.5](figure.png), [Theorem 4.5][result], then Theorem 4.5 [1](citation:doc-1%3Astatement%3A4).",
+  );
+});
+
+test("ambiguous explicit chunk tokens remain literal during projection", () => {
+  const source = (documentId: string, documentTitle: string) => ({
+    sourceId: `${documentId}:chunk:shared`,
+    sourceRef: "shared",
+    documentId,
+    documentRef: documentId,
+    documentTitle,
+    chunkId: "shared",
+    citationId: `${documentId}:chunk:shared`,
+    title: documentTitle,
+    pageIndices: [0],
+    markdownStartLine: null,
+    markdownEndLine: null,
+    line_regions: [],
+    pdf_regions: [],
+    snippet: null,
+  });
+  const message: AssistantChatMessage = {
+    id: "assistant-ambiguous-chunk",
+    role: "assistant",
+    metadata: {},
+    parts: [
+      {
+        type: "data-rag-sources",
+        data: {
+          toolCallId: "retrieve-shared",
+          sources: [
+            source("doc-1", "First Notes"),
+            source("doc-2", "Second Notes"),
+          ],
+        },
+      },
+      { type: "text", text: "Use [source:shared].", state: "done" },
+    ],
+  };
+
+  assert.equal(
+    buildAssistantCitationProjection(message).annotations[1]?.markdown,
+    "Use [source:shared].",
+  );
+});
+
+test("live final delivery and history reload produce the same projection", () => {
+  const completedParts = [
+    { type: "text", text: "Use Theorem 4.5.", state: "done" },
+    {
+      type: "data-statement-mention-annotations",
+      data: {
+        occurrences: [
+          {
+            text_part_index: 0,
+            start_utf16: 4,
+            end_utf16: 15,
+            overlap_group: null,
+            statement_index: 4,
+            statement_name: "Theorem 4.5",
+            resolution: exactResolution,
+          },
+        ],
+      },
+    },
+  ] satisfies NonNullable<PublicChatMessageMetadata["ui_parts"]>;
+  const liveMessage: AssistantChatMessage = {
+    id: "assistant-live",
+    role: "assistant",
+    metadata: {
+      citation_context: { current_pdf_document_id: "doc-1" },
+    },
+    parts: completedParts,
+  };
+  const historyRow: ChatMessageRead = {
+    id: "assistant-history",
+    thread_id: "thread-1",
+    role: "ai",
+    content: "Use Theorem 4.5.",
+    metadata_json: {
+      citation_context: { current_pdf_document_id: "doc-1" },
+      ui_parts: completedParts,
+    },
+    created_at: "2026-08-01T00:00:00Z",
+    updated_at: "2026-08-01T00:00:00Z",
+  };
+  const historyMessage: AssistantChatMessage = {
+    id: historyRow.id,
+    role: "assistant",
+    metadata: { citation_context: citationContext(historyRow) },
+    parts: persistedUiParts(historyRow),
+  };
+
+  assert.deepEqual(
+    buildAssistantCitationProjection(historyMessage),
+    buildAssistantCitationProjection(liveMessage),
+  );
+});
+
+test("malformed annotation part indices and bounds fail at projection", () => {
+  const base: AssistantChatMessage = {
+    id: "assistant-malformed-mention",
+    role: "assistant",
+    metadata: {
+      citation_context: { current_pdf_document_id: "doc-1" },
+    },
+    parts: [
+      { type: "text", text: "Theorem 4.5", state: "done" },
+      {
+        type: "data-statement-mention-annotations",
+        data: {
+          occurrences: [
+            {
+              text_part_index: 0,
+              start_utf16: 0,
+              end_utf16: 11,
+              overlap_group: null,
+              statement_index: 4,
+              statement_name: "Theorem 4.5",
+              resolution: exactResolution,
+            },
+          ],
+        },
+      },
+    ],
+  };
+
+  const annotationPart = base.parts[1];
+  assert.equal(annotationPart?.type, "data-statement-mention-annotations");
+  if (annotationPart?.type !== "data-statement-mention-annotations") return;
+  assert.throws(
+    () =>
+      buildAssistantCitationProjection({
+        ...base,
+        parts: [
+          base.parts[0]!,
+          {
+            ...annotationPart,
+            data: {
+              occurrences: [
+                {
+                  ...annotationPart.data.occurrences[0]!,
+                  text_part_index: 9,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    /unknown text part/,
+  );
+  assert.throws(
+    () =>
+      buildAssistantCitationProjection({
+        ...base,
+        parts: [
+          base.parts[0]!,
+          {
+            ...annotationPart,
+            data: {
+              occurrences: [
+                {
+                  ...annotationPart.data.occurrences[0]!,
+                  end_utf16: 99,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    /Invalid statement mention UTF-16 bounds/,
+  );
+
+  const occurrence = annotationPart.data.occurrences[0]!;
+  for (const [mutatedOccurrence, expectedMessage] of [
+    [
+      { ...occurrence, end_utf16: occurrence.start_utf16 },
+      /Statement mention span must be non-empty/,
+    ],
+    [{ ...occurrence, overlap_group: " " }, /Expected a non-empty string/],
+    [
+      {
+        ...occurrence,
+        resolution: { ...occurrence.resolution, candidate_count: 0 },
+      },
+      /Expected a positive integer/,
+    ],
+    [
+      {
+        ...occurrence,
+        resolution: {
+          ...occurrence.resolution,
+          candidate_count: 2,
+          tied_candidate_count: 2,
+          ambiguous: false,
+        },
+      },
+      /Ambiguity must match tied candidate count/,
+    ],
+  ] as const) {
+    assert.throws(
+      () =>
+        buildAssistantCitationProjection({
+          ...base,
+          parts: [
+            base.parts[0]!,
+            {
+              ...annotationPart,
+              data: { occurrences: [mutatedOccurrence] },
+            },
+          ],
+        }),
+      expectedMessage,
+    );
+  }
 });
 
 test("assistant citation projection ignores raw retrieve_project_context output without decoded data parts", () => {

@@ -20,6 +20,7 @@ from pydantic import (
 from app.chat.assistant_payloads import (
     AssistantRagCitationSource as RagCitationSource,
     AssistantRagSourcesData as RagSourcesData,
+    AssistantStatementMentionAnnotationsData as StatementMentionAnnotationsData,
     AssistantStatementSearchSourceData as StatementSearchSourceData,
     AssistantStatementSearchSourceIdentifier as StatementSearchSourceIdentifier,
     AssistantStatementSearchSourceTarget as StatementSearchSourceTarget,
@@ -178,6 +179,15 @@ class DataRagSourcesChunk(StreamChunkModel):
         return {"toolCallId": tool_call_id, **payload}
 
 
+class DataStatementMentionAnnotationsChunk(StreamChunkModel):
+    """Post-commit application data for resolved assistant text occurrences."""
+
+    type: Literal["data-statement-mention-annotations"] = (
+        "data-statement-mention-annotations"
+    )
+    data: StatementMentionAnnotationsData
+
+
 StreamChunk = Annotated[
     StartChunk
     | TextStartChunk
@@ -195,7 +205,8 @@ StreamChunk = Annotated[
     | ErrorChunk
     | FinishChunk
     | DataStatementSearchSourceChunk
-    | DataRagSourcesChunk,
+    | DataRagSourcesChunk
+    | DataStatementMentionAnnotationsChunk,
     Field(discriminator="type"),
 ]
 

@@ -30,6 +30,7 @@ from pydantic import (
     StrictFloat,
     StrictInt,
     StrictStr,
+    field_validator,
     model_validator,
 )
 
@@ -41,9 +42,17 @@ from app.documents.regions import (
     normalize_pdf_regions_for_app,
     pdf_regions_to_payload,
 )
+from app.statement_index.normalization import StatementTypeMatchMethod
+from app.statement_index.resolution import (
+    StatementLabelNormalizationTier,
+    StatementNameMatchedLabelKind,
+    StatementNameResolutionMethod,
+    StatementNameTieBreaker,
+)
 
 
 PositiveStrictInt = Annotated[StrictInt, Field(ge=1)]
+NonNegativeStrictInt = Annotated[StrictInt, Field(ge=0)]
 RetrievalTarget = Literal["project", "current_pdf", "document"]
 
 
@@ -164,6 +173,88 @@ class AssistantStatementSearchNameResolution(AssistantPayload):
     type_match_method: StrictStr | None
     ambiguous: StrictBool
     candidate_count: StrictInt
+
+
+class AssistantStatementMentionResolution(AssistantPayload):
+    """Categorical backend evidence for one resolved prose occurrence."""
+
+    method: StatementNameResolutionMethod
+    matched_label_kind: StatementNameMatchedLabelKind
+    label_normalization_tier: StatementLabelNormalizationTier
+    canonical_type: StrictStr | None
+    matched_alias: StrictStr | None
+    type_edit_distance: NonNegativeStrictInt | None
+    type_match_method: StatementTypeMatchMethod | None
+    candidate_count: PositiveStrictInt
+    tied_candidate_count: PositiveStrictInt
+    ambiguous: StrictBool
+    tie_breaker: StatementNameTieBreaker
+    alternatives: tuple[NonNegativeStrictInt, ...]
+
+    @model_validator(mode="after")
+    def require_consistent_tie_projection(self) -> AssistantStatementMentionResolution:
+        ambiguous = self.tied_candidate_count > 1
+        if self.tied_candidate_count > self.candidate_count:
+            raise ValueError("tied candidates cannot exceed retained candidates")
+        if self.ambiguous is not ambiguous:
+            raise ValueError("ambiguous must match tied_candidate_count")
+        expected_tie_breaker = "statement_index" if ambiguous else "none"
+        if self.tie_breaker != expected_tie_breaker:
+            raise ValueError("tie_breaker must match the ambiguity state")
+        if bool(self.alternatives) is not ambiguous:
+            raise ValueError(
+                "alternatives must be present exactly for ambiguous matches"
+            )
+        if len(set(self.alternatives)) != len(self.alternatives):
+            raise ValueError("alternative statement indices must be unique")
+        if ambiguous and len(self.alternatives) != self.tied_candidate_count:
+            raise ValueError("alternatives must retain every tied candidate")
+        return self
+
+
+class AssistantStatementMentionOccurrence(AssistantPayload):
+    """One resolved, part-relative interval in browser UTF-16 coordinates."""
+
+    text_part_index: NonNegativeStrictInt
+    start_utf16: NonNegativeStrictInt
+    end_utf16: PositiveStrictInt
+    overlap_group: StrictStr | None
+    statement_index: NonNegativeStrictInt
+    statement_name: Annotated[StrictStr, Field(min_length=1)]
+    resolution: AssistantStatementMentionResolution
+
+    @field_validator("statement_name")
+    @classmethod
+    def require_canonical_statement_name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("statement mention name must not be blank")
+        if value != value.strip():
+            raise ValueError("statement mention name must be stripped")
+        return value
+
+    @model_validator(mode="after")
+    def require_nonempty_half_open_interval(
+        self,
+    ) -> AssistantStatementMentionOccurrence:
+        if self.start_utf16 >= self.end_utf16:
+            raise ValueError("statement mention interval must be nonempty")
+        if self.overlap_group is not None and not self.overlap_group:
+            raise ValueError("statement mention overlap group must not be empty")
+        if self.resolution.ambiguous and (
+            not self.resolution.alternatives
+            or self.resolution.alternatives[0] != self.statement_index
+        ):
+            raise ValueError(
+                "ambiguous statement mention alternatives must begin with the "
+                "selected statement index"
+            )
+        return self
+
+
+class AssistantStatementMentionAnnotationsData(AssistantPayload):
+    """Completed backend resolution result, including a confirmed empty result."""
+
+    occurrences: tuple[AssistantStatementMentionOccurrence, ...]
 
 
 class AssistantStatementSearchResult(AssistantPayload):

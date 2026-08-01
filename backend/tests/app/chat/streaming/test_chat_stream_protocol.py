@@ -5,11 +5,29 @@ from pydantic import ValidationError
 
 from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
+    DataStatementMentionAnnotationsChunk,
     DataStatementSearchSourceChunk,
     RagCitationSource,
     StatementSearchSourceTarget,
     encode_ui_sse_chunk,
 )
+
+
+def _statement_mention_resolution() -> dict[str, object]:
+    return {
+        "method": "exact",
+        "matched_label_kind": "author_label",
+        "label_normalization_tier": "exact",
+        "canonical_type": "theorem",
+        "matched_alias": None,
+        "type_edit_distance": None,
+        "type_match_method": "exact",
+        "candidate_count": 1,
+        "tied_candidate_count": 1,
+        "ambiguous": False,
+        "tie_breaker": "none",
+        "alternatives": [],
+    }
 
 
 def _rag_source_payload(**overrides: object) -> dict[str, object]:
@@ -107,6 +125,41 @@ def test_statement_search_source_chunk_serializes_application_schema() -> None:
     assert dumped["type"] == "data-statement-search-source"
     assert dumped["data"]["toolCallId"] == "call-statement"
     assert dumped["data"]["targets"][0]["page_indices"] == [2]
+
+
+def test_statement_mention_chunk_serializes_durable_application_part() -> None:
+    chunk = DataStatementMentionAnnotationsChunk(
+        data={
+            "occurrences": [
+                {
+                    "text_part_index": 3,
+                    "start_utf16": 2,
+                    "end_utf16": 13,
+                    "overlap_group": "2:13",
+                    "statement_index": 4,
+                    "statement_name": "Theorem 4.5",
+                    "resolution": _statement_mention_resolution(),
+                }
+            ]
+        }
+    )
+
+    assert chunk.model_dump(mode="json", by_alias=True) == {
+        "type": "data-statement-mention-annotations",
+        "data": {
+            "occurrences": [
+                {
+                    "text_part_index": 3,
+                    "start_utf16": 2,
+                    "end_utf16": 13,
+                    "overlap_group": "2:13",
+                    "statement_index": 4,
+                    "statement_name": "Theorem 4.5",
+                    "resolution": _statement_mention_resolution(),
+                }
+            ]
+        },
+    }
 
 
 def test_rag_sources_sse_omits_nested_nulls_at_transport_boundary() -> None:

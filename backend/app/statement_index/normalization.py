@@ -5,9 +5,10 @@ from __future__ import annotations
 from collections.abc import Collection
 from dataclasses import dataclass
 import re
-from typing import Literal
+from typing import Literal, TypeAlias
 
 from doc_processing.latex_utils.references.normalization import (
+    VisibleLocatorKind,
     VisibleLocatorVariant,
     VisibleStatementNameKey,
     normalize_label_canonical,
@@ -24,6 +25,7 @@ StatementTypeMatchMethod = Literal[
     "exact_plural",
     "type_typo",
 ]
+StatementLabelNormalizationTier: TypeAlias = VisibleLocatorKind
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +41,7 @@ class StatementTypeMatch:
 __all__ = [
     "StatementTypeMatch",
     "StatementTypeMatchMethod",
+    "StatementLabelNormalizationTier",
     "is_plausible_statement_type_surface",
     "match_statement_type",
     "normalize_statement_label_variants",

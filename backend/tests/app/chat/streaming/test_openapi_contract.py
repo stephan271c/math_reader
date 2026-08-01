@@ -213,6 +213,7 @@ def test_openapi_chat_message_metadata_is_typed_and_allowlisted(
         "tool-statement_search",
         "data-statement-search-source",
         "data-rag-sources",
+        "data-statement-mention-annotations",
     }
     assert ui_parts["discriminator"]["propertyName"] == "type"
     assert set(ui_parts["discriminator"]["mapping"]) == expected_part_types
@@ -283,6 +284,62 @@ def test_openapi_chat_message_metadata_is_typed_and_allowlisted(
     for content_part_name in ("PublicTextPart", "PublicReasoningPart"):
         assert "state" in components[content_part_name]["required"]
     assert "snippet" in components["PublicRagCitationSource"]["required"]
+
+    mention = components["PublicStatementMentionOccurrence"]
+    assert set(mention["required"]) == {
+        "text_part_index",
+        "start_utf16",
+        "end_utf16",
+        "overlap_group",
+        "statement_index",
+        "statement_name",
+        "resolution",
+    }
+    resolution = components["PublicStatementMentionResolution"]
+    assert resolution["properties"]["method"] == {
+        "enum": [
+            "exact",
+            "exact_alias",
+            "exact_plural",
+            "type_typo",
+            "unique_label_fallback",
+            "parent_label_fallback",
+            "duplicate_fallback",
+            "exact_untyped_name",
+        ],
+        "title": "Method",
+        "type": "string",
+    }
+    assert resolution["properties"]["matched_label_kind"] == {
+        "anyOf": [
+            {
+                "enum": ["author_label", "system_number", "declared_alias"],
+                "type": "string",
+            },
+            {"const": "name", "type": "string"},
+        ],
+        "title": "Matched Label Kind",
+    }
+    assert resolution["properties"]["label_normalization_tier"] == {
+        "enum": ["exact", "terminal_punctuation", "parent_subitem"],
+        "title": "Label Normalization Tier",
+        "type": "string",
+    }
+    assert resolution["properties"]["type_match_method"] == {
+        "anyOf": [
+            {
+                "enum": ["exact", "exact_alias", "exact_plural", "type_typo"],
+                "type": "string",
+            },
+            {"type": "null"},
+        ],
+        "title": "Type Match Method",
+    }
+    assert resolution["properties"]["tie_breaker"] == {
+        "enum": ["none", "statement_index"],
+        "title": "Tie Breaker",
+        "type": "string",
+    }
 
 
 def test_openapi_chat_history_exposes_only_visible_roles_and_no_private_snapshots(

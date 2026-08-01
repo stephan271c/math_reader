@@ -9,6 +9,7 @@ from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.context.assistant_metadata import (
     AssistantCitationContext,
     AssistantMessageMetadataV2,
+    AssistantStatementMentionAnnotationsPart,
     AssistantUiPartV2,
     assistant_metadata_v2,
 )
@@ -16,6 +17,7 @@ from app.chat.context.message_metadata_types import StreamMessageMetadata
 from app.chat.context.types import PreparedPdfChatContext
 from app.chat.runs.replacement import ChatReplacementPlan, apply_replacement_plan
 from app.chat.repository import ChatRepository
+from app.chat.statement_mention_annotations import append_statement_mention_annotations
 from app.db.session import get_session_factory
 
 __all__ = [
@@ -35,7 +37,7 @@ async def persist_assistant_message(
     citation_context: AssistantCitationContext | None = None,
     replacement_plan: ChatReplacementPlan | None = None,
     canonical_checkpoint: CanonicalCheckpointRef,
-) -> None:
+) -> AssistantStatementMentionAnnotationsPart | None:
     """Persist the assembled assistant text and replayable UI parts atomically."""
 
     canonical_checkpoint.validate()
@@ -53,13 +55,27 @@ async def persist_assistant_message(
             thread_id=thread_id,
             replacement_plan=replacement_plan,
         )
+        finalized_ui_parts = tuple(persisted_ui_parts)
+        annotation_part: AssistantStatementMentionAnnotationsPart | None = None
+        if (
+            citation_context is not None
+            and citation_context.current_pdf_document_id is not None
+        ):
+            (
+                finalized_ui_parts,
+                annotation_part,
+            ) = await append_statement_mention_annotations(
+                session=session,
+                document_id=UUID(citation_context.current_pdf_document_id),
+                ui_parts=finalized_ui_parts,
+            )
         await repository.create_assistant_message(
             thread_id=thread_id,
             content=emitted_text,
             message_id=assistant_message_id,
             metadata_json=_assistant_metadata(
                 emitted_text=emitted_text,
-                persisted_ui_parts=persisted_ui_parts,
+                persisted_ui_parts=finalized_ui_parts,
                 citation_context=citation_context,
                 canonical_checkpoint=canonical_checkpoint,
             ),
@@ -68,6 +84,7 @@ async def persist_assistant_message(
         await repository.advance_canonical_revision(thread_id)
         await repository.touch_thread(thread_id)
         await session.commit()
+        return annotation_part
 
 
 def _assistant_metadata(

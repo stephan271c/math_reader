@@ -10,19 +10,11 @@ import { isToolUIPart } from "ai";
 import { MarkdownText } from "../markdown-text";
 import { ToolResult } from "./tool-calls";
 import { toast } from "sonner";
-import type {
-  CitationTarget,
-  StatementCitationTarget,
-} from "@/sections/chat/citations/targets";
+import type { CitationTarget } from "@/sections/chat/citations/targets";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { CitationButton } from "@/sections/chat/citations/citation-button";
 import { useAssistantCitations } from "@/sections/chat/citations/use-assistant-citations";
 import { TooltipIconButton } from "../tooltip-icon-button";
-
-const emptyStatementCitationTargetsByDocument: Record<
-  string,
-  StatementCitationTarget[]
-> = {};
 
 interface AssistantMessageProps {
   canReload?: boolean;
@@ -33,20 +25,12 @@ interface AssistantMessageProps {
   onFork?: (assistantMessageId: string) => void;
   showReasoning?: boolean;
   hideToolCalls?: boolean;
-  statementCitationTargetsByDocument?: Record<
-    string,
-    StatementCitationTarget[]
-  >;
   hydrateCitationTarget?: (target: CitationTarget) => Promise<CitationTarget>;
 }
 
 type AssistantMessageContentProps = Pick<
   AssistantMessageProps,
-  | "message"
-  | "showReasoning"
-  | "hideToolCalls"
-  | "statementCitationTargetsByDocument"
-  | "hydrateCitationTarget"
+  "message" | "showReasoning" | "hideToolCalls" | "hydrateCitationTarget"
 > & {
   isLoading?: boolean;
 };
@@ -77,7 +61,6 @@ export function AssistantMessageContent({
   isLoading = false,
   showReasoning = false,
   hideToolCalls = false,
-  statementCitationTargetsByDocument = emptyStatementCitationTargetsByDocument,
   hydrateCitationTarget,
 }: AssistantMessageContentProps) {
   const { highlightBackendDocumentRegions, reserveDocumentHighlightFocus } =
@@ -90,11 +73,7 @@ export function AssistantMessageContent({
     citationTargets,
     sourceRow,
     statementSearchHighlightTargetsByToolCallId,
-  } = useAssistantCitations(
-    message,
-    statementCitationTargetsByDocument,
-    isLoading,
-  );
+  } = useAssistantCitations(message, isLoading);
 
   const handleCitationClick = useCallback(
     (target: CitationTarget) => {
@@ -197,7 +176,6 @@ export const AssistantMessage = memo(function AssistantMessage({
   onFork,
   showReasoning = false,
   hideToolCalls = false,
-  statementCitationTargetsByDocument = emptyStatementCitationTargetsByDocument,
   hydrateCitationTarget,
 }: AssistantMessageProps) {
   const handleFork = onFork ? () => onFork(messageId) : undefined;
@@ -226,9 +204,6 @@ export const AssistantMessage = memo(function AssistantMessage({
           isLoading={isLoading}
           showReasoning={showReasoning}
           hideToolCalls={hideToolCalls}
-          statementCitationTargetsByDocument={
-            statementCitationTargetsByDocument
-          }
           hydrateCitationTarget={hydrateCitationTarget}
         />
         <AssistantMessageError />

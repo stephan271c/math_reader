@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 
 import {
   citationHighlightTargetsFromStatementSearchSource,
+  citationTargetFromStatementMention,
   citationTargetFromStatementDetail,
   citationTargetsFromMessageParts,
-  citationTargetsFromStatementCatalog,
 } from "@/sections/chat/citations/targets";
 import type { DocumentStatementDetailRead } from "@/lib/api/backend";
 import type { AssistantChatMessage } from "@/lib/chat/types";
@@ -188,88 +188,35 @@ test("citationTargetsFromMessageParts keeps page anchors without drawable region
   );
 });
 
-test("catalog and detail statement sources share target mapping", () => {
-  const catalogTargets = citationTargetsFromStatementCatalog([
-    {
-      document_id: "doc-current",
-      document_title: "Current Notes",
-      statement_index: 4,
-      name: "Theorem 4.5",
-      statement_type: "Theorem",
-      author_label: "4.5",
-      system_number: "T4.5",
-      aliases: ["Theorem 4.5", "4.5", "T4.5"],
-      page_indices: [2],
-      line_regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
-      pdf_regions: [{ page_index: 2, bbox_2d: [5, 6, 7, 8] }],
-      markdown_start_line: 10,
-      markdown_end_line: 12,
-    },
-  ]);
-  const detailTarget = citationTargetFromStatementDetail(
-    statementDetailFixture({
-      document_id: "doc-current",
-      document_title: "Current Notes",
-      statement_index: 4,
-      name: "Theorem 4.5",
-      statement_type: "Theorem",
-      author_label: "4.5",
-      system_number: "T4.5",
-      aliases: ["Theorem 4.5", "4.5", "T4.5"],
-      page_indices: [2],
-      line_regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
-      pdf_regions: [{ page_index: 2, bbox_2d: [5, 6, 7, 8] }],
-      markdown_start_line: 10,
-      markdown_end_line: 12,
-    }),
-  );
-
-  assert.deepEqual(catalogTargets, [detailTarget]);
-});
-
-test("statement catalog preserves structured resolver identifiers", () => {
-  const [target] = citationTargetsFromStatementCatalog([
-    {
-      document_id: "doc-current",
-      document_title: "Current Notes",
-      statement_index: 4,
-      name: "Theorem 4.5",
-      statement_type: "Theorem",
-      author_label: "4.5",
-      system_number: "T4.5",
-      identifiers: [
-        {
-          kind: "declared_alias",
-          normalized_type: "theorem",
-          normalized_label: "thm:main",
-          display_value: "thm:main",
-        },
-      ],
-      aliases: ["Theorem 4.5", "4.5", "T4.5", "thm:main"],
-    },
-  ]);
-
-  assert.deepEqual(target.identifiers, [
-    {
-      kind: "declared_alias",
-      normalizedLabel: "thm:main",
-    },
-  ]);
-});
-
-test("statement catalog and detail adapters reject malformed identities", () => {
+test("statement mention targets are minimal until detail hydration", () => {
   assert.deepEqual(
-    citationTargetsFromStatementCatalog([
-      { document_id: " ", statement_index: 4, name: "Theorem 4.5" },
-      {
-        document_id: "doc-current",
-        statement_index: 4.5,
-        name: "Theorem 4.5",
-      },
-    ]),
-    [],
+    citationTargetFromStatementMention({
+      documentId: "doc-current",
+      statementIndex: 4,
+      statementName: "Theorem 4.5",
+    }),
+    {
+      id: "doc-current:statement:4",
+      kind: "statement",
+      label: "Theorem 4.5",
+      documentId: "doc-current",
+      documentTitle: undefined,
+      statementIndex: 4,
+      name: "Theorem 4.5",
+      statementType: null,
+      authorLabel: null,
+      systemNumber: null,
+      aliases: [],
+      pageIndices: [],
+      markdownStartLine: null,
+      markdownEndLine: null,
+      regions: [],
+      snippet: null,
+    },
   );
+});
 
+test("statement detail adapter rejects malformed identities", () => {
   assert.throws(
     () =>
       citationTargetFromStatementDetail({

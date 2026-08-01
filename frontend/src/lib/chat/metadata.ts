@@ -77,6 +77,8 @@ function toPdfChatPart(part: PublicUiPart): PdfChatPart {
           })),
         },
       };
+    case "data-statement-mention-annotations":
+      return part;
     case "tool-list_project_documents":
     case "tool-retrieve_project_context":
     case "tool-read_file":

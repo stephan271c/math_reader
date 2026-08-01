@@ -20,6 +20,10 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from sqlalchemy import select
 
 import app.chat.streaming.response as response_module
+from app.chat.context.assistant_metadata import (
+    AssistantStatementMentionAnnotationsPart,
+)
+from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.agent.chat_model import ProviderRetryChatLiteLLM
 from app.chat.agent.input_types import PdfTurnAgentInput
@@ -497,6 +501,54 @@ async def test_stream_chat_run_hands_agent_detached_typed_prepared_messages(
     assert recorded_human.response_metadata == {"usage": {"input_tokens": 2}}
     assert getattr(recorded_system, "custom_extension") == {"labels": ["system"]}
     assert getattr(recorded_human, "custom_extension") == {"labels": ["human"]}
+
+
+async def test_stream_emits_durable_application_annotations_before_finish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prepared = PreparedChatRun(
+        thread_id=uuid4(),
+        human_message_id=uuid4(),
+        turn_id=uuid4(),
+        agent_input={"messages": []},
+        context=_prepared_pdf_chat_context(
+            project_id=uuid4(),
+            current_pdf=CurrentPdfContext(document_id=str(uuid4())),
+        ),
+        canonical_base=CanonicalRunBase.initial(),
+    )
+    annotation_part = AssistantStatementMentionAnnotationsPart.model_validate(
+        {
+            "type": "data-statement-mention-annotations",
+            "data": {"occurrences": []},
+        }
+    )
+    observed: list[str] = []
+
+    async def persist_assistant(**_kwargs: Any):
+        observed.append("durable-commit")
+        return annotation_part
+
+    monkeypatch.setattr(response_module, "persist_assistant_message", persist_assistant)
+    stream = stream_chat_run(
+        agent=_RecordingAgent(_CompletedAgentStream("No mention.")),
+        observability_service=_TimingRecorder(),
+        request_id="req-annotation-order",
+        prepared=prepared,
+        checkpoint_history=_CheckpointHistoryRecorder(),
+        execution=RetainedChatRunExecution(),
+    )
+
+    async for chunk in stream:
+        observed.append(chunk.type)
+
+    assert observed[-5:] == [
+        "text-end",
+        "durable-commit",
+        "data-statement-mention-annotations",
+        "message-metadata",
+        "finish",
+    ]
 
 
 @pytest.fixture

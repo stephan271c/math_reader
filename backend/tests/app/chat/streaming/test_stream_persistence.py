@@ -31,6 +31,8 @@ from app.chat.streaming.persistence import (
 )
 from app.chat.streaming.protocol import ToolInputAvailableChunk
 from app.chat.streaming.tool_parts import ToolOutputResult
+from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.sanitization import AppResolvedStatements
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.factories import AppTestFactory
@@ -214,6 +216,152 @@ def test_stream_message_metadata_includes_backend_id_and_optional_citation() -> 
     ) == {
         "backend_message_id": str(assistant_message_id),
         "citation_context": {"current_pdf_document_id": "doc-active"},
+    }
+
+
+async def test_persistence_appends_part_relative_annotations_before_commit(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_ocr_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    (human_id,) = await app_factory.seed_messages(
+        thread_id,
+        [(ChatMessageRole.human, "question")],
+    )
+    async with session_factory() as session:
+        human = await ChatRepository(session).get_message(thread_id, human_id)
+        assert human is not None and human.turn_id is not None
+        turn_id = human.turn_id
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                {
+                    "statements": [
+                        {
+                            "index": 4,
+                            "type": "Theorem",
+                            "author_label": "4.5",
+                            "system_number": "5",
+                            "statement": "Theorem 4.5.",
+                        }
+                    ]
+                }
+            ),
+            ocr_markdown="Theorem 4.5.\n",
+        )
+        await session.commit()
+
+    assistant_id = uuid4()
+    annotation_part = await persist_assistant_message(
+        thread_id=thread_id,
+        assistant_message_id=assistant_id,
+        turn_id=turn_id,
+        emitted_text="😀 See Theorem 4.5",
+        persisted_ui_parts=[
+            AssistantReasoningPart(type="reasoning", text="trace", state="done"),
+            AssistantTextPart(
+                type="text",
+                text="😀 See Theorem 4.5",
+                state="done",
+            ),
+        ],
+        citation_context=AssistantCitationContext(
+            current_pdf_document_id=str(document_id)
+        ),
+        canonical_checkpoint=CanonicalCheckpointRef(
+            checkpoint_id="annotated-checkpoint",
+            turn_id=turn_id,
+            producer_assistant_run_id=assistant_id,
+        ),
+    )
+
+    assert annotation_part is not None
+    assert annotation_part.model_dump(mode="json") == {
+        "type": "data-statement-mention-annotations",
+        "data": {
+            "occurrences": [
+                {
+                    "text_part_index": 1,
+                    "start_utf16": 7,
+                    "end_utf16": 18,
+                    "overlap_group": None,
+                    "statement_index": 4,
+                    "statement_name": "Theorem 4.5",
+                    "resolution": {
+                        "method": "exact",
+                        "matched_label_kind": "author_label",
+                        "label_normalization_tier": "exact",
+                        "canonical_type": "theorem",
+                        "matched_alias": None,
+                        "type_edit_distance": None,
+                        "type_match_method": "exact",
+                        "candidate_count": 1,
+                        "tied_candidate_count": 1,
+                        "ambiguous": False,
+                        "tie_breaker": "none",
+                        "alternatives": [],
+                    },
+                }
+            ]
+        },
+    }
+
+    async with session_factory() as session:
+        stored = await ChatRepository(session).get_message(thread_id, assistant_id)
+    assert stored is not None and stored.metadata_json is not None
+    assert stored.metadata_json["ui_parts"][-1] == annotation_part.model_dump(
+        mode="json"
+    )
+
+
+async def test_persistence_records_confirmed_empty_annotations_without_statement_rows(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_ocr_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    (human_id,) = await app_factory.seed_messages(
+        thread_id,
+        [(ChatMessageRole.human, "question")],
+    )
+    async with session_factory() as session:
+        human = await ChatRepository(session).get_message(thread_id, human_id)
+        assert human is not None and human.turn_id is not None
+        turn_id = human.turn_id
+
+    assistant_id = uuid4()
+    annotation_part = await persist_assistant_message(
+        thread_id=thread_id,
+        assistant_message_id=assistant_id,
+        turn_id=turn_id,
+        emitted_text="Theorem 4.5 is unavailable.",
+        persisted_ui_parts=[
+            AssistantTextPart(
+                type="text",
+                text="Theorem 4.5 is unavailable.",
+                state="done",
+            )
+        ],
+        citation_context=AssistantCitationContext(
+            current_pdf_document_id=str(document_id)
+        ),
+        canonical_checkpoint=CanonicalCheckpointRef(
+            checkpoint_id="empty-annotations-checkpoint",
+            turn_id=turn_id,
+            producer_assistant_run_id=assistant_id,
+        ),
+    )
+
+    assert annotation_part is not None
+    assert annotation_part.data.occurrences == ()
+
+    async with session_factory() as session:
+        stored = await ChatRepository(session).get_message(thread_id, assistant_id)
+    assert stored is not None and stored.metadata_json is not None
+    assert stored.metadata_json["ui_parts"][-1] == {
+        "type": "data-statement-mention-annotations",
+        "data": {"occurrences": []},
     }
 
 

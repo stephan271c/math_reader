@@ -5,13 +5,10 @@ import type { CitationTarget } from "@/sections/chat/citations/targets";
 import {
   annotateMarkdownWithCitationIndexForProjection,
   type AnnotatedCitationMarkdown,
+  type CitationAnnotationOptions,
 } from "@/sections/chat/citations/markdown-internal";
 
 export type { AnnotatedCitationMarkdown };
-
-type CitationAnnotationOptions = {
-  currentStatementDocumentId?: string | null;
-};
 
 export function citationUrlTransform(url: string, key: string): string {
   if (key === "href" && url.startsWith("citation:")) {

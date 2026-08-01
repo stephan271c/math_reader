@@ -17,7 +17,6 @@ import { DefaultChatTransport } from "ai";
 import {
   chunkCitationTarget,
   messageWithRagSources,
-  statementCitationTarget,
 } from "@/sections/chat/citations/test-fixtures";
 import type { CitationTarget } from "@/sections/chat/citations/targets";
 import type { AssistantChatMessage, PdfChatMessage } from "@/lib/chat/types";
@@ -238,35 +237,62 @@ test("running prefixes keep explicit sources live and defer full citation annota
     pageIndices: [0],
     snippet: "Chunk source",
   });
-  const statementTarget = statementCitationTarget({
-    documentId: "doc-1",
-    documentTitle: "Alpha Notes",
-    statementIndex: 4,
-    name: "Theorem 4.5",
-    statementType: "Theorem",
-    authorLabel: "4.5",
-    pageIndices: [1],
-    snippet: "Statement source",
-  });
-  const targetsByDocument = { "doc-1": [statementTarget] };
   const highlightContext: HighlightContextValue = {
     clearTransientHighlightOwner: () => true,
     highlightBackendDocumentRegions: async () => true,
     reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
   };
-  const messageAt = (text: string): AssistantChatMessage => ({
-    ...messageWithRagSources(text, [chunkTarget]),
-    metadata: {
-      citation_context: { current_pdf_document_id: "doc-1" },
-    },
-  });
+  const messageAt = (text: string, settled: boolean): AssistantChatMessage => {
+    const message = messageWithRagSources(text, [chunkTarget]);
+    const mentionStart = text.indexOf("Theorem 4.5");
+    return {
+      ...message,
+      metadata: {
+        citation_context: { current_pdf_document_id: "doc-1" },
+      },
+      parts:
+        settled && mentionStart >= 0
+          ? [
+              ...message.parts,
+              {
+                type: "data-statement-mention-annotations",
+                data: {
+                  occurrences: [
+                    {
+                      text_part_index: 1,
+                      start_utf16: mentionStart,
+                      end_utf16: mentionStart + "Theorem 4.5".length,
+                      overlap_group: null,
+                      statement_index: 4,
+                      statement_name: "Theorem 4.5",
+                      resolution: {
+                        method: "exact",
+                        matched_label_kind: "author_label",
+                        label_normalization_tier: "exact",
+                        canonical_type: "Theorem",
+                        matched_alias: "Theorem",
+                        type_edit_distance: 0,
+                        type_match_method: "exact",
+                        candidate_count: 1,
+                        tied_candidate_count: 1,
+                        ambiguous: false,
+                        tie_breaker: "none",
+                        alternatives: [],
+                      },
+                    },
+                  ],
+                },
+              },
+            ]
+          : message.parts,
+    };
+  };
   const propsAt = (
     text: string,
     isLoading: boolean,
   ): AssistantMessageTestProps => ({
     isLoading,
-    message: messageAt(text),
-    statementCitationTargetsByDocument: targetsByDocument,
+    message: messageAt(text, !isLoading),
   });
   const view = render(
     assistantMessagesElement(highlightContext, [propsAt("Use Theorem", true)]),
@@ -282,7 +308,7 @@ test("running prefixes keep explicit sources live and defer full citation annota
     await waitFor(() => {
       assert.equal((view.container.textContent ?? "").includes(prefix), true);
     });
-    assert.equal(view.queryByTitle("Statement source"), null);
+    assert.equal(view.queryByTitle("Theorem 4.5"), null);
   }
 
   assert.ok(await view.findByTitle("Chunk source"));
@@ -294,7 +320,7 @@ test("running prefixes keep explicit sources live and defer full citation annota
     ]),
   );
 
-  assert.ok(await view.findByTitle("Statement source"));
+  assert.ok(await view.findByTitle("Theorem 4.5"));
   assert.ok(await view.findByTitle("Chunk source"));
   await waitFor(() => {
     assert.doesNotMatch(

@@ -31,6 +31,7 @@ from app.chat.assistant_payloads import (
     AssistantStatementSearchSourceData,
     AssistantStatementSearchSourceIdentifier,
     AssistantStatementSearchSourceTarget,
+    AssistantStatementMentionAnnotationsData,
     AssistantToolInput,
 )
 from app.chat.checkpoints import CanonicalCheckpointRef
@@ -45,6 +46,7 @@ __all__ = [
     "AssistantStatementSearchNameResolution",
     "AssistantStatementSearchSourceIdentifier",
     "AssistantStatementSearchSourceTarget",
+    "AssistantStatementMentionAnnotationsPart",
 ]
 
 
@@ -210,6 +212,13 @@ class AssistantRagSourcesPart(_AssistantDataPart):
     data: AssistantRagSourcesData
 
 
+class AssistantStatementMentionAnnotationsPart(_CanonicalAssistantValue):
+    """Application-owned finalization data, independent of tool call state."""
+
+    type: Literal["data-statement-mention-annotations"]
+    data: AssistantStatementMentionAnnotationsData
+
+
 type AssistantUiPartV2 = Annotated[
     AssistantStepStartPart
     | AssistantTextPart
@@ -219,7 +228,8 @@ type AssistantUiPartV2 = Annotated[
     | AssistantReadFilePart
     | AssistantStatementSearchPart
     | AssistantStatementSearchSourcePart
-    | AssistantRagSourcesPart,
+    | AssistantRagSourcesPart
+    | AssistantStatementMentionAnnotationsPart,
     Field(discriminator="type"),
 ]
 
@@ -247,6 +257,35 @@ class AssistantMessageMetadataV2(_CanonicalAssistantValue):
                 if name in value and value[name] is None:
                     raise ValueError(f"{name} must be omitted rather than null")
         return value
+
+    @model_validator(mode="after")
+    def validate_statement_mention_part_references(self) -> AssistantMessageMetadataV2:
+        annotation_indexes = [
+            index
+            for index, part in enumerate(self.ui_parts)
+            if isinstance(part, AssistantStatementMentionAnnotationsPart)
+        ]
+        if not annotation_indexes:
+            return self
+        if annotation_indexes != [len(self.ui_parts) - 1]:
+            raise ValueError(
+                "statement mention annotations must be the final unique UI part"
+            )
+        annotation_part = self.ui_parts[annotation_indexes[0]]
+        if not isinstance(annotation_part, AssistantStatementMentionAnnotationsPart):
+            raise RuntimeError("statement mention annotation dispatch is inconsistent")
+        text_utf16_lengths = {
+            index: len(part.text.encode("utf-16-le")) // 2
+            for index, part in enumerate(self.ui_parts[: annotation_indexes[0]])
+            if isinstance(part, AssistantTextPart)
+        }
+        for occurrence in annotation_part.data.occurrences:
+            text_utf16_length = text_utf16_lengths.get(occurrence.text_part_index)
+            if text_utf16_length is None:
+                raise ValueError("statement mention references a non-text UI part")
+            if occurrence.end_utf16 > text_utf16_length:
+                raise ValueError("statement mention interval exceeds its text part")
+        return self
 
 
 type AssistantMessageMetadata = AssistantMessageMetadataV2

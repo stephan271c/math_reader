@@ -15,8 +15,9 @@ from starlette.responses import StreamingResponse
 from app.api.dependencies import get_session
 from app.chat.exceptions import ChatStreamRequestInvalidError, ThreadNotFoundError
 from app.chat.forking import ChatForkService
+from app.chat.history_metadata_projection import project_chat_history_metadata
 from app.chat.models import ChatThread
-from app.chat.public_metadata import project_public_chat_message_metadata
+from app.chat.public_metadata import PublicChatMessageMetadata
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import (
     ChatCheckpointHistory,
@@ -320,7 +321,18 @@ async def list_chat_thread_messages(
     if history is None:
         raise ThreadNotFoundError()
     response.headers[CANONICAL_REVISION_HEADER] = str(history.canonical_revision)
-    return [_serialize_public_message(message) for message in history.messages]
+    public_metadata = await project_chat_history_metadata(
+        session=session,
+        messages=history.messages,
+    )
+    return [
+        _serialize_public_message(message, metadata_json=metadata)
+        for message, metadata in zip(
+            history.messages,
+            public_metadata,
+            strict=True,
+        )
+    ]
 
 
 @router.get(
@@ -676,17 +688,17 @@ def _serialize_workspace_state(
     )
 
 
-def _serialize_public_message(message: Any) -> ChatMessageRead:
+def _serialize_public_message(
+    message: Any,
+    *,
+    metadata_json: PublicChatMessageMetadata | None,
+) -> ChatMessageRead:
     return ChatMessageRead(
         id=message.id,
         thread_id=message.thread_id,
         role=message.role,
         content=message.content,
-        metadata_json=project_public_chat_message_metadata(
-            message_id=message.id,
-            role=message.role,
-            metadata=message.metadata_json,
-        ),
+        metadata_json=metadata_json,
         created_at=message.created_at,
         updated_at=message.updated_at,
     )

@@ -4,13 +4,14 @@ import type {
   ChatThreadRead,
   ChatThreadSummaryRead,
   PublicChatSelection,
+  PublicStatementMentionAnnotationsData,
+  PublicStatementSearchSourceIdentifier,
 } from "@/lib/api-client/types.gen";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type {
   DrawableHighlightRegion,
   SourceHighlightRegion,
 } from "@/lib/pdf/highlights";
-import type { StatementNameIdentifierKind } from "@/sections/chat/citations/statement-name-identifier.generated";
 
 export type { ChatMessageRead };
 export type ChatMessageSelection = PublicChatSelection;
@@ -119,12 +120,10 @@ export interface StatementSearchSourceTarget {
   pdf_regions: DrawableHighlightRegion[];
 }
 
-export interface StatementSearchSourceIdentifier {
-  kind: StatementNameIdentifierKind;
-  normalized_type?: string | null;
-  normalized_label: string;
-  display_value: string;
-}
+export type StatementNameIdentifierKind =
+  PublicStatementSearchSourceIdentifier["kind"];
+export type StatementSearchSourceIdentifier =
+  PublicStatementSearchSourceIdentifier;
 
 export interface StatementSearchSourceData {
   toolCallId: string;
@@ -164,6 +163,7 @@ export interface RagSourcesData {
 
 export type PdfChatDataParts = {
   sources: PublicCitationSource[];
+  "statement-mention-annotations": PublicStatementMentionAnnotationsData;
   "statement-search-source": StatementSearchSourceData;
   "rag-sources": RagSourcesData;
 };
