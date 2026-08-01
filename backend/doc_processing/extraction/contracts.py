@@ -12,14 +12,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, TypedDict
 
-from project_paths import PROMPTS_ROOT
-
 # ── Pipeline-specific defaults (owned here, not imported) ──────────────
 _DEFAULT_MODEL = "GLM-5"
 _DEFAULT_CHUNK_LIMIT = 30_000
 _DEFAULT_CONCURRENCY = 3
 _DEFAULT_DELAY_SECONDS = 15.0
 _DEFAULT_DELAY_AFTER_REQUEST = 5.0
+DEFAULT_EXTRACTION_PROMPT_FILE = (
+    Path(__file__).resolve().parents[1] / "prompts" / "extract_statements.md"
+)
 
 ReferenceKind = Literal["absolute", "relative", "semantic"]
 
@@ -74,7 +75,7 @@ class ExtractionConfig:
     base_url: str | None = None
     custom_llm_provider: str = "openai"
     reasoning_effort: str | None = None
-    prompt_file: Path = PROMPTS_ROOT / "extract_statements.md"
+    prompt_file: Path = DEFAULT_EXTRACTION_PROMPT_FILE
     concurrency: int = _DEFAULT_CONCURRENCY
     delay_seconds: float = _DEFAULT_DELAY_SECONDS
     delay_after_request: float = _DEFAULT_DELAY_AFTER_REQUEST

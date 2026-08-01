@@ -17,7 +17,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from project_paths import PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
+from ..workspace import (
+    DEFAULT_PROCESSED_OUTPUT_ROOT,
+    DEFAULT_REPORTS_ROOT,
+)
 
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit_config import (
     ReferenceFuzzyConfig,
@@ -70,17 +73,17 @@ REQUESTED_REFINED_LOCAL_STEP = 0.025
 REQUESTED_REFINED_LOCAL_MAX = 0.20
 
 DEFAULT_LABEL_PATHS = {
-    "1-100": REPORTS_ROOT
+    "1-100": DEFAULT_REPORTS_ROOT
     / "reference_audit"
     / "fuzzy_sweep"
     / "20260516T212922Z"
     / "review_labels.csv",
-    "101-200": REPORTS_ROOT
+    "101-200": DEFAULT_REPORTS_ROOT
     / "reference_audit"
     / "fuzzy_sweep"
     / "20260517T005839Z"
     / "review_labels.csv",
-    "201-300": REPORTS_ROOT
+    "201-300": DEFAULT_REPORTS_ROOT
     / "reference_audit"
     / "fuzzy_sweep"
     / "20260517T013057Z"
@@ -1371,16 +1374,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Train/validate reference fuzzy composite score weight profiles."
     )
-    parser.add_argument("--processed-root", type=Path, default=PROCESSED_OUTPUT_ROOT)
+    parser.add_argument(
+        "--processed-root", type=Path, default=DEFAULT_PROCESSED_OUTPUT_ROOT
+    )
     parser.add_argument(
         "--output-root",
         type=Path,
-        default=REPORTS_ROOT / "reference_audit" / "fuzzy_weight_sweep",
+        default=DEFAULT_REPORTS_ROOT / "reference_audit" / "fuzzy_weight_sweep",
     )
     parser.add_argument(
         "--report-path",
         type=Path,
-        default=REPORTS_ROOT / "reference_fuzzy_weight_sweep_refined.md",
+        default=DEFAULT_REPORTS_ROOT / "reference_fuzzy_weight_sweep_refined.md",
     )
     parser.add_argument(
         "--train-label-path",

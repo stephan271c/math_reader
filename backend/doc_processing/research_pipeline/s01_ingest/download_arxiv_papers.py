@@ -32,7 +32,7 @@ from doc_processing.arxiv.acquisition import (
 )
 from doc_processing.arxiv.contracts import HttpResult
 from doc_processing.arxiv.source_inspection import inspect_source_payload
-from project_paths import DATA_ROOT
+from ..workspace import DEFAULT_DATA_ROOT
 
 
 BUCKET_SIZE = 100
@@ -367,7 +367,7 @@ def main() -> None:
         description="Download exact arXiv PDF/source pairs"
     )
     parser.add_argument("csv_file")
-    parser.add_argument("--data-dir", default=str(DATA_ROOT))
+    parser.add_argument("--data-dir", default=str(DEFAULT_DATA_ROOT))
     parser.add_argument("--limit", type=int)
     parser.add_argument("--src-only", action="store_true")
     asyncio.run(_run(parser.parse_args()))

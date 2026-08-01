@@ -51,7 +51,7 @@ services:
     volumes:
       - ~/.cache/huggingface:/root/.cache/huggingface
       - ~/.cache/vllm:/root/.cache/vllm
-      - ./artifacts:/data
+      - ${OCR_ARTIFACTS_MOUNT_DIR:-./.runtime/ocr}:/data
     deploy:
       resources:
         reservations:

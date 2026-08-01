@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from doc_processing.extraction.contracts import DEFAULT_EXTRACTION_PROMPT_FILE
 from doc_processing.extraction.normalization import normalize_extraction_completion
 from doc_processing.llm_io.client_config import get_client
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
@@ -43,11 +44,10 @@ from .runner_helpers import (
     validate_input_paths,
 )
 from .shutdown import is_shutdown_requested
-from project_paths import PROMPTS_ROOT
 
 # ── Research-pipeline defaults ─────────────────────────────────────────
 DEFAULT_MODEL = "GLM-5"
-DEFAULT_PROMPT_FILE = PROMPTS_ROOT / "extract_statements.md"
+DEFAULT_PROMPT_FILE = DEFAULT_EXTRACTION_PROMPT_FILE
 DEFAULT_DELAY_SECONDS = 15.0
 DEFAULT_DELAY_AFTER_REQUEST = 5.0
 DEFAULT_CONCURRENCY = 3

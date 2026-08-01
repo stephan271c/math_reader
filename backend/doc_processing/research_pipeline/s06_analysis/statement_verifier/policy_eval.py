@@ -10,7 +10,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from project_paths import DATA_ROOT, PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
+from ...workspace import (
+    DEFAULT_DATA_ROOT,
+    DEFAULT_PROCESSED_OUTPUT_ROOT,
+    DEFAULT_REPORTS_ROOT,
+)
 
 from ...llm_artifacts.model_paths import find_llm_output_dir
 from .io import (
@@ -227,14 +231,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Evaluate statement_verifier policy on a dataset split."
     )
-    parser.add_argument("--data-dir", type=Path, default=DATA_ROOT / "1-100")
+    parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_ROOT / "1-100")
     parser.add_argument(
-        "--processed-dir", type=Path, default=PROCESSED_OUTPUT_ROOT / "1-100"
+        "--processed-dir", type=Path, default=DEFAULT_PROCESSED_OUTPUT_ROOT / "1-100"
     )
     parser.add_argument(
         "--output-json",
         type=Path,
-        default=REPORTS_ROOT
+        default=DEFAULT_REPORTS_ROOT
         / "statement_verifier"
         / "1-100"
         / "policy_evaluation.json",

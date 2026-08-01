@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+from pathlib import Path
 from time import perf_counter
 from typing import Any
 from uuid import uuid4
@@ -46,9 +47,9 @@ def _load_litellm_runtime():
     global _dotenv_loaded
     if not _dotenv_loaded:
         from dotenv import load_dotenv
-        from project_paths import WORKSPACE_ROOT
 
-        load_dotenv(WORKSPACE_ROOT / ".env")
+        repository_root = Path(__file__).resolve().parents[3]
+        load_dotenv(repository_root / ".env")
         _dotenv_loaded = True
 
     from litellm import acompletion

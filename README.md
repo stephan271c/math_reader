@@ -1,6 +1,6 @@
 # Math Reader
 
-Math Reader is a math-paper PDF reader and processing workspace. The repository still includes the arXiv-derived research dataset and evaluation pipeline that feed the reader experience.
+Math Reader is a math-paper PDF reader and processing workspace. The repository includes the manifests and offline evaluation pipeline used to build the arXiv-derived research corpus; the bulk corpus and generated results remain external.
 
 ## Snapshot Schema (`arxiv-metadata-oai-snapshot.json`)
 
@@ -30,6 +30,11 @@ Math Reader is a math-paper PDF reader and processing workspace. The repository 
 - `backend/doc_processing/research_pipeline/s05_postprocess`: parse/repair/resolve/migrate LLM outputs
 - `backend/doc_processing/research_pipeline/s06_analysis`: verification, comparison, reporting utilities
 
+The research pipeline uses the gitignored `data/`, `processed_data/`,
+`processed_output/`, and `reports/` directories as local defaults. These
+directories are not part of a source checkout. Pipeline commands either create
+their outputs or accept explicit input/output paths through their CLI options.
+
 ## Runtime Chat LLM Configuration
 
 The LangGraph PDF chat backend reads server-side LLM defaults from the root `.env`.
@@ -41,6 +46,9 @@ Advanced LiteLLM kwargs can be merged last with `LLM_MODEL_KWARGS_JSON`, for exa
 ```bash
 LLM_MODEL_KWARGS_JSON='{"reasoning":{"effort":"high","summary":"auto"}}'
 ```
+
+The managed GLM-OCR container uses `.runtime/ocr` as its ignored local mount by
+default. Set `OCR_ARTIFACTS_MOUNT_DIR` to use a different host directory.
 
 ## End-to-End Runbook
 

@@ -22,7 +22,7 @@ from doc_processing.tex_source import (
     compile_aux as compile_aux_source,
     extract_tex_directory,
 )
-from project_paths import DATA_ROOT
+from ..workspace import DEFAULT_DATA_ROOT
 from .source_archive_utils import extract_source, get_paper_directory
 from .legacy_serialization import LegacyPayload, legacy_payload_from_result
 
@@ -138,7 +138,7 @@ def main() -> int:
     parser.add_argument(
         "--data-dir",
         type=Path,
-        default=DATA_ROOT,
+        default=DEFAULT_DATA_ROOT,
         help="Path to the data directory (default: ./data)",
     )
     parser.add_argument(

@@ -52,7 +52,7 @@ Recent commits and working-tree changes materially shifted the system in these w
 
 11. Reference analysis tooling expanded. Reference sweeps now surface one-sided structured/programmatic mismatches with nearest counterpart diagnostics, and new stage-6 utilities build gold review queues, aggregate reference verifier reports, build balanced eval sets, and inventory benchmark refactors.
 
-12. Domain package roots are intentionally narrow. Tests enforce imports from concrete modules instead of broad package-root re-exports.
+12. Domain package roots are intentionally narrow, and callers import concrete modules instead of broad package-root re-exports.
 
 ## 2. Core Components
 
@@ -437,9 +437,6 @@ Generated data directories, caches, dependency folders, and large experiment out
 │   ├── pyproject.toml                             # Python dependencies/tooling
 │   ├── uv.lock
 │   ├── alembic.ini
-│   ├── project_paths.py                           # canonical repository/data roots
-│   ├── script.py                                  # ad hoc local script
-│   ├── diagnose_unmapped.py                       # alignment/debug helper
 │   ├── alembic/
 │   │   ├── env.py
 │   │   └── versions/                              # DB schema migrations
@@ -528,7 +525,7 @@ Generated data directories, caches, dependency folders, and large experiment out
 │   │   ├── latex_utils/                           # reference/label/citation utilities
 │   │   ├── llm_io/                                # LLM client/payload/path helpers
 │   │   ├── matching/                              # shared matching/scoring primitives
-│   │   ├── research_pipeline/                     # s01-s06 offline workflow
+│   │   ├── research_pipeline/                     # s01-s06 offline workflow + workspace defaults
 │   ├── ocr_runtime/
 │   │   └── Dockerfile                             # vLLM/GLM-OCR runtime image
 │   └── tests/
@@ -580,7 +577,8 @@ Generated data directories, caches, dependency folders, and large experiment out
 ├── processed_data/                                # OCR chunks/intermediate outputs
 ├── processed_output/                              # normalized/resolved model outputs
 ├── reports/                                       # verification and analysis reports
-└── artifacts/                                     # OCR runtime mount/cache; may be absent locally
+├── artifacts/                                     # local experiment outputs
+└── .runtime/ocr/                                  # configurable GLM-OCR runtime mount
 ```
 
 ## 4. Data Flow & Interactions

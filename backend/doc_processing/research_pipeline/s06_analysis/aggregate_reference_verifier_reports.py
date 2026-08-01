@@ -11,7 +11,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from project_paths import PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
+from ..workspace import (
+    DEFAULT_PROCESSED_OUTPUT_ROOT,
+    DEFAULT_REPORTS_ROOT,
+)
 
 METRIC_KEYS = (
     "statements_total",
@@ -191,7 +194,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--processed-root",
         type=Path,
-        default=PROCESSED_OUTPUT_ROOT,
+        default=DEFAULT_PROCESSED_OUTPUT_ROOT,
         help="Root processed_output directory",
     )
     parser.add_argument(
@@ -205,7 +208,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output-root",
         type=Path,
-        default=REPORTS_ROOT / "reference_gold_verifier",
+        default=DEFAULT_REPORTS_ROOT / "reference_gold_verifier",
         help="Directory where run output directories are written",
     )
     parser.add_argument("--run-id", default=None, help="Output run id")

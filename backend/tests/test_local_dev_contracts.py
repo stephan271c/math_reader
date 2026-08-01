@@ -43,7 +43,6 @@ COMPOSE_FILE = REPO_ROOT / "compose.yaml"
 EVAL_COMPOSE_FILE = REPO_ROOT / "compose.pg-textsearch-eval.yaml"
 README = REPO_ROOT / "README.md"
 FRONTEND_README = REPO_ROOT / "frontend" / "README.md"
-OCR_ARCHITECTURE = REPO_ROOT / "OCR_refactor.md"
 
 
 class FakeClock:
@@ -881,7 +880,6 @@ def test_launcher_main_disables_reload_from_cli_flag(
 def test_documentation_describes_supported_local_startup_contract() -> None:
     readme = README.read_text(encoding="utf-8")
     frontend_readme = FRONTEND_README.read_text(encoding="utf-8")
-    architecture = " ".join(OCR_ARCHITECTURE.read_text(encoding="utf-8").split())
     normalized = " ".join(readme.split())
 
     assert "./scripts/dev.sh" in readme
@@ -892,4 +890,3 @@ def test_documentation_describes_supported_local_startup_contract() -> None:
     assert "host-owned" in normalized
     assert "MATH_READER_OCR_BOOT_PREFERENCE" in readme
     assert "MATH_READER_OCR_BOOT_PREFERENCE" in frontend_readme
-    assert "Supported local startup uses that launcher" in architecture

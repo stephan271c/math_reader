@@ -11,7 +11,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from project_paths import DATA_ROOT, PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
+from ..workspace import (
+    DEFAULT_DATA_ROOT,
+    DEFAULT_PROCESSED_OUTPUT_ROOT,
+    DEFAULT_REPORTS_ROOT,
+)
 
 from .sweep_statement_fuzzy_params import (
     ACCEPTED_RESULTS,
@@ -434,12 +438,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Build a balanced held-out statement fuzzy-match eval set."
     )
-    parser.add_argument("--data-root", type=Path, default=DATA_ROOT)
-    parser.add_argument("--processed-root", type=Path, default=PROCESSED_OUTPUT_ROOT)
+    parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT)
+    parser.add_argument(
+        "--processed-root", type=Path, default=DEFAULT_PROCESSED_OUTPUT_ROOT
+    )
     parser.add_argument(
         "--output-root",
         type=Path,
-        default=REPORTS_ROOT / "statement_verifier" / "balanced_eval_sets",
+        default=DEFAULT_REPORTS_ROOT / "statement_verifier" / "balanced_eval_sets",
     )
     parser.add_argument("--run-id", default=DEFAULT_RUN_ID)
     parser.add_argument("--model", default=DEFAULT_MODEL)

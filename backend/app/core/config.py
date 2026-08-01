@@ -7,11 +7,9 @@ from typing import Any, Literal, Self
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from project_paths import ARTIFACTS_ROOT, WORKSPACE_ROOT
-
-
 DOCUMENT_PIPELINE_QUEUE_NAME = "math_reader.ocr"
 EmbeddingBackend = Literal["torch", "onnx", "openvino"]
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 
 
 class Settings(BaseSettings):
@@ -104,11 +102,14 @@ class Settings(BaseSettings):
     ocr_vllm_cache_dir: Path = Field(
         default_factory=lambda: Path.home() / ".cache" / "vllm"
     )
+    ocr_artifacts_mount_dir: Path = Field(
+        default_factory=lambda: _REPOSITORY_ROOT / ".runtime" / "ocr"
+    )
     ocr_hf_token: str | None = None
     ocr_docker_gpus: str | None = "all"
 
     model_config = SettingsConfigDict(
-        env_file=str(WORKSPACE_ROOT / ".env"),
+        env_file=str(_REPOSITORY_ROOT / ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -138,14 +139,8 @@ class Settings(BaseSettings):
         return self.celery_broker_url or self.redis_url
 
     @property
-    def ocr_artifacts_mount_dir(self) -> Path:
-        """Host artifact root mounted into the OCR container."""
-
-        return ARTIFACTS_ROOT
-
-    @property
     def ocr_build_script_path(self) -> Path:
-        return WORKSPACE_ROOT / "scripts" / "build_glmocr_image.sh"
+        return _REPOSITORY_ROOT / "scripts" / "build_glmocr_image.sh"
 
     @field_validator("observability_log_retention_days", mode="before")
     @classmethod

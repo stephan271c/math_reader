@@ -18,7 +18,11 @@ import random
 from typing import Any
 
 from core.digests import canonical_json_bytes, canonical_json_sha256
-from project_paths import DATA_ROOT, PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
+from ...workspace import (
+    DEFAULT_DATA_ROOT,
+    DEFAULT_PROCESSED_OUTPUT_ROOT,
+    DEFAULT_REPORTS_ROOT,
+)
 
 from ...llm_artifacts.model_paths import find_llm_output_dir, sanitize_model_name
 from .io import find_all_statements_files, load_candidates, load_gold_statements
@@ -997,8 +1001,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Run labeled legacy-2026 versus evidence-v2 verifier evaluation."
     )
-    parser.add_argument("--data-dir", type=Path, default=DATA_ROOT)
-    parser.add_argument("--processed-dir", type=Path, default=PROCESSED_OUTPUT_ROOT)
+    parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_ROOT)
+    parser.add_argument(
+        "--processed-dir", type=Path, default=DEFAULT_PROCESSED_OUTPUT_ROOT
+    )
     parser.add_argument("--model", default="GLM-5")
     parser.add_argument("--labels-csv", type=Path, required=True)
     parser.add_argument(
@@ -1018,7 +1024,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output-json",
         type=Path,
-        default=REPORTS_ROOT
+        default=DEFAULT_REPORTS_ROOT
         / "statement_verifier"
         / "evidence-v2"
         / "labeled_side_by_side.json",

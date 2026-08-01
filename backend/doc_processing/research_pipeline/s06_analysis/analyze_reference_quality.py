@@ -15,7 +15,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from project_paths import DATA_ROOT
+from ..workspace import DEFAULT_DATA_ROOT
 
 
 def _infer_resolution_status(ref: dict[str, Any]) -> str:
@@ -97,7 +97,7 @@ def main() -> int:
     parser.add_argument(
         "--data-dir",
         type=Path,
-        default=DATA_ROOT,
+        default=DEFAULT_DATA_ROOT,
         help="Root data dir containing bucket folders",
     )
     parser.add_argument(

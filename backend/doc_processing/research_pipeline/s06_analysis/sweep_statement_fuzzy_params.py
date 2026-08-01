@@ -18,7 +18,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from project_paths import DATA_ROOT, PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
+from ..workspace import (
+    DEFAULT_DATA_ROOT,
+    DEFAULT_PROCESSED_OUTPUT_ROOT,
+    DEFAULT_REPORTS_ROOT,
+)
 
 from ..llm_artifacts.model_paths import find_llm_output_dir, sanitize_model_name
 from .confusion_metrics import ConfusionMetrics as LabeledMetrics
@@ -836,14 +840,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Sweep statement verifier fuzzy-match parameters."
     )
-    parser.add_argument("--data-dir", type=Path, default=DATA_ROOT / "1-100")
+    parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_ROOT / "1-100")
     parser.add_argument(
-        "--processed-dir", type=Path, default=PROCESSED_OUTPUT_ROOT / "1-100"
+        "--processed-dir", type=Path, default=DEFAULT_PROCESSED_OUTPUT_ROOT / "1-100"
     )
     parser.add_argument(
         "--output-root",
         type=Path,
-        default=REPORTS_ROOT / "statement_verifier" / "fuzzy_sweep",
+        default=DEFAULT_REPORTS_ROOT / "statement_verifier" / "fuzzy_sweep",
     )
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--labels-csv", type=Path, default=None)

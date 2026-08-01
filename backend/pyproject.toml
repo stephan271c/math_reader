@@ -78,7 +78,6 @@ markers = [
 include = [
     "app",
     "doc_processing",
-    "project_paths.py",
 ]
 exclude = [
     "**/__pycache__",

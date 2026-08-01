@@ -19,7 +19,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from project_paths import DATA_ROOT, PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
+from ..workspace import (
+    DEFAULT_DATA_ROOT,
+    DEFAULT_PROCESSED_OUTPUT_ROOT,
+    DEFAULT_REPORTS_ROOT,
+)
 
 from .sweep_statement_fuzzy_params import (
     DEFAULT_MIN_COMPOSITE_VALUES,
@@ -50,17 +54,17 @@ CURRENT_FIXED_CONFIG = {
 }
 
 DEFAULT_LABEL_PATHS = {
-    "1-100": REPORTS_ROOT
+    "1-100": DEFAULT_REPORTS_ROOT
     / "statement_verifier"
     / "fuzzy_sweep"
     / "20260516T162909Z"
     / "review_labels.csv",
-    "101-200": REPORTS_ROOT
+    "101-200": DEFAULT_REPORTS_ROOT
     / "statement_verifier"
     / "fuzzy_sweep"
     / "101-200_20260517T035921Z"
     / "review_labels.csv",
-    "201-300": REPORTS_ROOT
+    "201-300": DEFAULT_REPORTS_ROOT
     / "statement_verifier"
     / "fuzzy_sweep"
     / "201-300_20260517T041904Z"
@@ -560,17 +564,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Train/validate statement composite score weight profiles."
     )
-    parser.add_argument("--data-root", type=Path, default=DATA_ROOT)
-    parser.add_argument("--processed-root", type=Path, default=PROCESSED_OUTPUT_ROOT)
+    parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT)
+    parser.add_argument(
+        "--processed-root", type=Path, default=DEFAULT_PROCESSED_OUTPUT_ROOT
+    )
     parser.add_argument(
         "--output-root",
         type=Path,
-        default=REPORTS_ROOT / "statement_verifier" / "composite_sweep",
+        default=DEFAULT_REPORTS_ROOT / "statement_verifier" / "composite_sweep",
     )
     parser.add_argument(
         "--report-path",
         type=Path,
-        default=REPORTS_ROOT / "statement_composite_sweep.md",
+        default=DEFAULT_REPORTS_ROOT / "statement_composite_sweep.md",
     )
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--model", default=DEFAULT_MODEL)

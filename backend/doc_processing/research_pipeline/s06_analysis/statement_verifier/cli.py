@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-from project_paths import DATA_ROOT
+from ...workspace import DEFAULT_DATA_ROOT
 
 from .engine import verify_paper
 from .io import find_all_statements_files, find_statements_file
@@ -19,7 +19,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--all", action="store_true", help="Verify all papers in data dir"
     )
-    parser.add_argument("--data-dir", type=Path, default=DATA_ROOT)
+    parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_ROOT)
     parser.add_argument(
         "--processed-dir",
         type=Path,

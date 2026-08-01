@@ -9,7 +9,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from project_paths import DATA_ROOT, PROCESSED_OUTPUT_ROOT
+from ..workspace import (
+    DEFAULT_DATA_ROOT,
+    DEFAULT_PROCESSED_OUTPUT_ROOT,
+)
 
 NUMERIC_COUNT_KEYS = (
     "statement_file_count",
@@ -140,13 +143,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--data-dir",
         type=Path,
-        default=DATA_ROOT,
+        default=DEFAULT_DATA_ROOT,
         help="Path to the data directory.",
     )
     parser.add_argument(
         "--processed-dir",
         type=Path,
-        default=PROCESSED_OUTPUT_ROOT,
+        default=DEFAULT_PROCESSED_OUTPUT_ROOT,
         help="Path to processed_output.",
     )
     parser.add_argument(

@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
 from app.core.config import Settings
+
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 
 
 @pytest.mark.parametrize(
@@ -51,6 +56,28 @@ def test_valid_ocr_task_time_limits_are_preserved() -> None:
 
     assert settings.ocr_task_soft_time_limit_seconds == 10
     assert settings.ocr_task_time_limit_seconds == 11
+
+
+def test_ocr_artifact_mount_uses_private_runtime_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("OCR_ARTIFACTS_MOUNT_DIR", raising=False)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.ocr_artifacts_mount_dir == REPOSITORY_ROOT / ".runtime" / "ocr"
+
+
+def test_ocr_artifact_mount_can_be_configured_from_environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mount_dir = tmp_path / "ocr-mount"
+    monkeypatch.setenv("OCR_ARTIFACTS_MOUNT_DIR", str(mount_dir))
+
+    settings = Settings(_env_file=None)
+
+    assert settings.ocr_artifacts_mount_dir == mount_dir
 
 
 def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:

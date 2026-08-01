@@ -18,7 +18,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from project_paths import PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
+from ..workspace import (
+    DEFAULT_PROCESSED_OUTPUT_ROOT,
+    DEFAULT_REPORTS_ROOT,
+)
 
 from ..llm_artifacts.model_paths import sanitize_model_name
 from .confusion_metrics import ConfusionMetrics as LabeledMetrics
@@ -1186,12 +1189,12 @@ def build_parser() -> argparse.ArgumentParser:
         description="Sweep reference-audit fuzzy locator parameters."
     )
     parser.add_argument(
-        "--processed-dir", type=Path, default=PROCESSED_OUTPUT_ROOT / "1-100"
+        "--processed-dir", type=Path, default=DEFAULT_PROCESSED_OUTPUT_ROOT / "1-100"
     )
     parser.add_argument(
         "--output-root",
         type=Path,
-        default=REPORTS_ROOT / "reference_audit" / "fuzzy_sweep",
+        default=DEFAULT_REPORTS_ROOT / "reference_audit" / "fuzzy_sweep",
     )
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--labels-csv", type=Path, default=None)

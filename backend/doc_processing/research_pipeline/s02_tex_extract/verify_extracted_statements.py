@@ -18,7 +18,7 @@ from doc_processing.tex_source import extract_tex_directory
 from doc_processing.tex_source.latex_parser.statement_extraction import (
     parse_statement_facts,
 )
-from project_paths import DATA_ROOT
+from ..workspace import DEFAULT_DATA_ROOT
 
 
 def count_environments_in_tex(
@@ -301,7 +301,10 @@ def main():
         "--all", action="store_true", help="Verify all papers with statements.json"
     )
     parser.add_argument(
-        "--data-dir", type=Path, default=DATA_ROOT, help="Path to the data directory"
+        "--data-dir",
+        type=Path,
+        default=DEFAULT_DATA_ROOT,
+        help="Path to the data directory",
     )
 
     args = parser.parse_args()

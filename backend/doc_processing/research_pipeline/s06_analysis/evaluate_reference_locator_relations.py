@@ -16,7 +16,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from project_paths import PROCESSED_OUTPUT_ROOT, REPORTS_ROOT
+from ..workspace import (
+    DEFAULT_PROCESSED_OUTPUT_ROOT,
+    DEFAULT_REPORTS_ROOT,
+)
 
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit import (
     audit_references_for_statement,
@@ -42,7 +45,7 @@ from .sweep_reference_fuzzy_params import (
 
 EVALUATION_SCHEMA_VERSION = "reference-locator-policy-evaluation-v2.0"
 DEFAULT_LABEL_ROOT = (
-    REPORTS_ROOT / "reference_audit/fuzzy_weight_sweep/20260518T223113Z"
+    DEFAULT_REPORTS_ROOT / "reference_audit/fuzzy_weight_sweep/20260518T223113Z"
 )
 DEFAULT_LABEL_PATHS = (
     DEFAULT_LABEL_ROOT / "train_review_labels.csv",
@@ -851,7 +854,9 @@ Changed-decision review rows: {len(payload["changed_decision_review_queue"])}.
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--processed-root", type=Path, default=PROCESSED_OUTPUT_ROOT)
+    parser.add_argument(
+        "--processed-root", type=Path, default=DEFAULT_PROCESSED_OUTPUT_ROOT
+    )
     parser.add_argument("--buckets", default="1-100,101-200,201-300")
     parser.add_argument("--model", default="GLM-5")
     parser.add_argument("--report-name", default="resolved_statements.json")
@@ -861,7 +866,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--output-json",
         type=Path,
         default=(
-            REPORTS_ROOT / "reference_audit/named_relations_v2/"
+            DEFAULT_REPORTS_ROOT / "reference_audit/named_relations_v2/"
             "train_1_300_side_by_side_20260724.json"
         ),
     )
@@ -869,7 +874,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--output-markdown",
         type=Path,
         default=(
-            REPORTS_ROOT / "reference_audit/named_relations_v2/"
+            DEFAULT_REPORTS_ROOT / "reference_audit/named_relations_v2/"
             "train_1_300_side_by_side_20260724.md"
         ),
     )

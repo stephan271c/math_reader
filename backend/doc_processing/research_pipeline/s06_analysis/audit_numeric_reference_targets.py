@@ -20,7 +20,7 @@ from typing import Any
 
 from ..llm_artifacts.discovery import iter_llm_part_json_files
 from doc_processing.llm_io.payloads import parse_response_entries
-from project_paths import PROCESSED_OUTPUT_ROOT
+from ..workspace import DEFAULT_PROCESSED_OUTPUT_ROOT
 
 DEFAULT_TRACKED_TYPES = ("theorem", "example")
 NUMERIC_LABEL_RE = re.compile(r"\d+(?:\.\d+)*")
@@ -400,7 +400,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--input",
         type=Path,
-        default=PROCESSED_OUTPUT_ROOT,
+        default=DEFAULT_PROCESSED_OUTPUT_ROOT,
         help="Root input path or single file",
     )
     parser.add_argument(

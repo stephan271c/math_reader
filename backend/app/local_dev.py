@@ -25,8 +25,6 @@ from urllib.request import urlopen
 
 from dotenv import dotenv_values
 
-from project_paths import WORKSPACE_ROOT
-
 from app.settings.ocr import (
     OCR_BOOT_PREFERENCE_ENV,
     OcrConfigRepository,
@@ -38,6 +36,7 @@ from app.settings.ocr import (
 
 
 ProviderName = Literal["glmocr", "mineru"]
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
 
 class LocalDevError(RuntimeError):
@@ -876,7 +875,7 @@ class LocalDevLauncher:
             returncode = self._processes.poll(child)
             if returncode is not None:
                 raise LaunchCommandError(
-                    Command((child.name,), WORKSPACE_ROOT),
+                    Command((child.name,), REPOSITORY_ROOT),
                     returncode if returncode != 0 else 1,
                 )
 
@@ -990,7 +989,7 @@ def main(argv: Sequence[str] = ()) -> int:
         preference = repository.read()
         plan = build_launch_plan(
             preference,
-            root=WORKSPACE_ROOT,
+            root=REPOSITORY_ROOT,
             platform_name=platform_name,
             environ=environment,
             reload_enabled=not args.no_reload,
