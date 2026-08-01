@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
@@ -209,6 +210,82 @@ def _sequence_sort_key(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _AnchorSelectionState:
+    anchor_count: int
+    total_score: float
+    contained_anchor_count: int
+    first_start: int | None
+    last_end: int | None
+    candidate: AnchorCandidate | None
+    next_start: int
+
+    @property
+    def covered_span(self) -> int:
+        if self.first_start is None or self.last_end is None:
+            return 0
+        return self.last_end - self.first_start + 1
+
+
+def _select_anchor_candidates(
+    candidates_by_unit: Sequence[Sequence[AnchorCandidate]],
+) -> list[AnchorCandidate]:
+    def sort_key(state: _AnchorSelectionState) -> tuple[int, float, int, int]:
+        return _sequence_sort_key(
+            anchor_count=state.anchor_count,
+            total_score=state.total_score,
+            contained_anchor_count=state.contained_anchor_count,
+            covered_span=state.covered_span,
+        )
+
+    @lru_cache(maxsize=None)
+    def solve(unit_index: int, next_start: int) -> _AnchorSelectionState:
+        if unit_index >= len(candidates_by_unit):
+            return _AnchorSelectionState(0, 0.0, 0, None, None, None, next_start)
+
+        skip_suffix = solve(unit_index + 1, next_start)
+        best = _AnchorSelectionState(
+            skip_suffix.anchor_count,
+            skip_suffix.total_score,
+            skip_suffix.contained_anchor_count,
+            skip_suffix.first_start,
+            skip_suffix.last_end,
+            None,
+            next_start,
+        )
+        best_key = sort_key(best)
+
+        for candidate in candidates_by_unit[unit_index]:
+            if candidate.start_index < next_start:
+                continue
+            suffix = solve(unit_index + 1, candidate.end_index + 1)
+            alternative = _AnchorSelectionState(
+                suffix.anchor_count + 1,
+                candidate.anchor_score + suffix.total_score,
+                suffix.contained_anchor_count
+                + (1 if candidate.contained_line_count > 0 else 0),
+                candidate.start_index,
+                suffix.last_end if suffix.last_end is not None else candidate.end_index,
+                candidate,
+                candidate.end_index + 1,
+            )
+            key = sort_key(alternative)
+            if key > best_key:
+                best = alternative
+                best_key = key
+
+        return best
+
+    selected: list[AnchorCandidate] = []
+    next_start = 0
+    for unit_index in range(len(candidates_by_unit)):
+        state = solve(unit_index, next_start)
+        if state.candidate is not None:
+            selected.append(state.candidate)
+        next_start = state.next_start
+    return selected
+
+
 def _select_anchor_sequence(
     group: list[CandidateLine], query_units: list[QueryUnit]
 ) -> list[AnchorCandidate]:
@@ -232,45 +309,7 @@ def _select_anchor_sequence(
         ]
         candidates_by_unit.append(unit_candidates)
 
-    @lru_cache(maxsize=None)
-    def solve(unit_index: int, next_start: int) -> tuple[AnchorCandidate, ...]:
-        if unit_index >= len(candidates_by_unit):
-            return ()
-
-        best_sequence = solve(unit_index + 1, next_start)
-        best_key = _sequence_sort_key(
-            anchor_count=len(best_sequence),
-            total_score=sum(anchor.anchor_score for anchor in best_sequence),
-            contained_anchor_count=sum(
-                1 for anchor in best_sequence if anchor.contained_line_count > 0
-            ),
-            covered_span=(
-                best_sequence[-1].end_index - best_sequence[0].start_index + 1
-            )
-            if best_sequence
-            else 0,
-        )
-
-        for candidate in candidates_by_unit[unit_index]:
-            if candidate.start_index < next_start:
-                continue
-            suffix = solve(unit_index + 1, candidate.end_index + 1)
-            sequence = (candidate,) + suffix
-            key = _sequence_sort_key(
-                anchor_count=len(sequence),
-                total_score=sum(anchor.anchor_score for anchor in sequence),
-                contained_anchor_count=sum(
-                    1 for anchor in sequence if anchor.contained_line_count > 0
-                ),
-                covered_span=sequence[-1].end_index - sequence[0].start_index + 1,
-            )
-            if key > best_key:
-                best_sequence = sequence
-                best_key = key
-
-        return best_sequence
-
-    return list(solve(0, 0))
+    return _select_anchor_candidates(candidates_by_unit)
 
 
 def _regions_for_anchor_sequence(
@@ -317,19 +356,14 @@ def _regions_for_anchor_sequence(
 
 def _match_text_to_line_regions_direct(
     text: str,
-    pdf_line_index: PdfLineIndex,
     *,
-    bbox_regions: Sequence[PdfRegion],
+    candidate_groups: Sequence[list[CandidateLine]],
     topk: int,
 ) -> list[LineRegion]:
-    if not bbox_regions:
-        return []
-
     query_norm = normalize_geometry_match_text(text)
     if not query_norm:
         return []
 
-    candidate_groups = candidate_line_groups(pdf_line_index, bbox_regions)
     if not candidate_groups:
         return []
 
@@ -448,8 +482,7 @@ def match_text_to_line_regions(
 
     return _match_text_to_line_regions_direct(
         text,
-        pdf_line_index,
-        bbox_regions=bbox_regions,
+        candidate_groups=candidate_groups,
         topk=topk,
     )
 

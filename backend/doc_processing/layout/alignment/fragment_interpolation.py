@@ -3,9 +3,14 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from ..artifacts.bbox_index import IndexedOcrBlock
+from ..layout_region_helpers import (
+    sorted_top_line_span_candidates,
+    upsert_best_line_span_candidate,
+)
 from ..layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
+    LineAssignmentEvidence,
     LineRegion,
     LineRegionSourceMode,
     MarkdownBlockSpan,
@@ -15,7 +20,10 @@ from ..layout_region_types import (
 )
 from .line_match_modes import line_match_kind_from_region_source_mode
 from .line_candidate_selection import select_monotonic_line_candidates
-from .line_span_candidates import line_span_candidates_for_window
+from .line_span_candidates import (
+    gapped_edge_line_span_candidates,
+    line_span_candidates_for_lines,
+)
 from doc_processing.matching.tokens import TokenWindow
 
 
@@ -61,6 +69,7 @@ def interpolated_fragment_spans(
     unresolved_line_indices: list[int],
     selected: list[LineSpanCandidate | None],
     token_window: TokenWindow,
+    token_source_start: int,
     pdf_region_for_block: Callable[[IndexedOcrBlock], PdfBlockRegion],
 ) -> list[DocumentFragmentSpan]:
     """Assign unresolved PDF lines to bounded markdown spans between anchors."""
@@ -88,7 +97,10 @@ def interpolated_fragment_spans(
     )
 
     if left_boundary >= right_boundary and token_window.has_tokens:
-        left_boundary = max(0, min(left_boundary, token_window.end_token - 1))
+        left_boundary = max(
+            token_window.start_token,
+            min(left_boundary, token_window.end_token - 1),
+        )
         right_boundary = max(
             left_boundary + 1,
             min(token_window.end_token, right_boundary),
@@ -118,8 +130,8 @@ def interpolated_fragment_spans(
                 raw_start = block_start
                 raw_end = block_end
             else:
-                raw_start = block_start + raw_span[0]
-                raw_end = block_start + raw_span[1]
+                raw_start = token_source_start + raw_span[0]
+                raw_end = token_source_start + raw_span[1]
         else:
             raw_start = block_start
             raw_end = block_end
@@ -141,6 +153,18 @@ def interpolated_fragment_spans(
                 ),
                 ocr_block_region=None,
                 line_regions=(line_region,),
+                evidence_kind="authoritative_line_slices",
+                line_assignments=(
+                    LineAssignmentEvidence(
+                        global_line_index=lines[
+                            unresolved_index
+                        ].line.global_line_index,
+                        start=raw_start,
+                        end=raw_end,
+                        core_start=raw_start,
+                        core_end=raw_end,
+                    ),
+                ),
             )
         )
 
@@ -149,8 +173,9 @@ def interpolated_fragment_spans(
 
 def resolve_unanchored_segment(
     *,
-    lines: list[CandidateLine],
     segment_indices: list[int],
+    lines: list[CandidateLine],
+    ordinary_candidates_by_line: list[list[LineSpanCandidate]],
     token_window: TokenWindow,
     left_boundary: int,
     right_boundary: int,
@@ -159,13 +184,25 @@ def resolve_unanchored_segment(
     if not segment_indices or left_boundary >= right_boundary:
         return [None] * len(segment_indices)
 
-    candidates_by_line = [
-        line_span_candidates_for_window(
-            lines[line_index],
-            line_offset=line_index,
-            token_window=token_window.slice_absolute(left_boundary, right_boundary),
+    retry_window = token_window.slice_absolute(left_boundary, right_boundary)
+    if retry_window.absolute_token_range == token_window.absolute_token_range:
+        candidates_by_line: list[list[LineSpanCandidate]] = []
+        for line_index in segment_indices:
+            by_span: dict[tuple[int, int], LineSpanCandidate] = {}
+            for candidate in ordinary_candidates_by_line[line_index]:
+                upsert_best_line_span_candidate(by_span, candidate)
+            for candidate in gapped_edge_line_span_candidates(
+                line=lines[line_index],
+                line_offset=line_index,
+                token_window=retry_window,
+            ):
+                upsert_best_line_span_candidate(by_span, candidate)
+            candidates_by_line.append(sorted_top_line_span_candidates(by_span.values()))
+    else:
+        candidates_by_line = line_span_candidates_for_lines(
+            [lines[line_index] for line_index in segment_indices],
+            line_offsets=segment_indices,
+            token_window=retry_window,
             include_gapped_edge=True,
         )
-        for line_index in segment_indices
-    ]
     return select_monotonic_line_candidates(candidates_by_line)

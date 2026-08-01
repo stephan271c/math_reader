@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+import doc_processing.selection.resolution as resolution_module
 from doc_processing.selection.resolution import (
     SelectionGeometry,
     SelectionGeometryError,
@@ -158,6 +159,84 @@ def test_resolve_from_alignment_index_returns_none_when_no_line_matches() -> Non
     )
 
     assert result is None
+
+
+@pytest.mark.parametrize(
+    ("selection_rect", "expected_selected"),
+    [
+        (_rect(x0=49, y0=-100, x1=51, y1=100), True),
+        (_rect(x0=84, y0=1, x1=184, y1=21), True),
+        (_rect(x0=85, y0=0, x1=185, y1=20), False),
+    ],
+    ids=["center_inside_low_overlap", "overlap_above_threshold", "exact_threshold"],
+)
+def test_selection_geometry_admission_preserves_center_and_strict_overlap_threshold(
+    selection_rect: SelectionRectGeometry,
+    expected_selected: bool,
+) -> None:
+    alignment = alignment_page([alignment_line("Selected line.", global_line_index=0)])
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=_geometry(_page(rects=(selection_rect,))),
+        raw_text="Selected line.",
+    )
+
+    assert (result is not None) is expected_selected
+    if result is not None:
+        assert result.text == "Selected line."
+        assert [region.global_line_index for region in result.line_regions] == [0]
+
+
+def test_duplicate_rectangles_emit_selected_line_once() -> None:
+    alignment = alignment_page([alignment_line("Selected line.", global_line_index=0)])
+    duplicate = _rect(x0=0, y0=0, x1=100, y1=20)
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=_geometry(_page(rects=(duplicate, duplicate))),
+        raw_text="Selected line.",
+    )
+
+    assert result is not None
+    assert result.text == "Selected line."
+    assert result.debug_metrics.selected_line_count == 1
+    assert [region.global_line_index for region in result.line_regions] == [0]
+
+
+def test_line_rectangle_membership_is_computed_once_during_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alignment = alignment_page([alignment_line("Selected line.", global_line_index=0)])
+    overlap_checks = 0
+    original = resolution_module._line_overlap_ratio
+
+    def counted_overlap(
+        line_bbox: list[float],
+        selection_rect: tuple[float, float, float, float],
+    ) -> float:
+        nonlocal overlap_checks
+        overlap_checks += 1
+        return original(line_bbox, selection_rect)
+
+    monkeypatch.setattr(resolution_module, "_line_overlap_ratio", counted_overlap)
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=_geometry(
+            _page(
+                rects=(
+                    _rect(x0=84, y0=1, x1=184, y1=21),
+                    _rect(x0=85, y0=0, x1=185, y1=20),
+                )
+            )
+        ),
+        raw_text="Selected line.",
+    )
+
+    assert result is not None
+    assert result.text == "Selected line."
+    assert overlap_checks == 2
 
 
 def test_resolve_from_alignment_index_accepts_selection_alignment_index() -> None:

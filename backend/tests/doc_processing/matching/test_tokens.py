@@ -84,6 +84,11 @@ def test_find_token_sequence_matches_respects_search_bounds() -> None:
         haystack, ["a", "b"], start_token=1, end_token=4
     ) == [(2, 4)]
     assert find_token_sequence_matches(haystack, []) == []
+    assert find_token_sequence_matches(haystack, ["b", "b"]) == []
+    assert find_token_sequence_matches(haystack, haystack + ["b"]) == []
+    assert (
+        find_token_sequence_matches(haystack, ["a"], start_token=4, end_token=4) == []
+    )
 
 
 def test_prefix_suffix_token_variants_preserves_line_matching_order() -> None:

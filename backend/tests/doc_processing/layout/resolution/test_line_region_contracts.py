@@ -132,6 +132,46 @@ def test_resolve_line_region_rejects_invalid_region_classifiers(
         )
 
 
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        (
+            {"inference_reason": "anchor_interpolation"},
+            r"anchor_interpolation requires interpolation_anchor_status",
+        ),
+        (
+            {
+                "match_mode": "direct",
+                "inference_reason": "anchor_interpolation",
+                "interpolation_anchor_status": "anchored",
+            },
+            r"anchor_interpolation requires match_mode 'inferred'",
+        ),
+        (
+            {
+                "inference_reason": "fuzzy_anchor",
+                "interpolation_anchor_status": "anchored",
+            },
+            r"interpolation_anchor_status requires inference_reason "
+            r"'anchor_interpolation'",
+        ),
+    ],
+)
+def test_resolve_line_region_rejects_inconsistent_interpolation_provenance(
+    overrides: dict[str, object],
+    match: str,
+) -> None:
+    region = _line_region(0)
+    region.update(overrides)
+
+    with pytest.raises(LineRegionContractError, match=match):
+        resolve_line_region(
+            region,
+            page_index=0,
+            pdf_lines_by_index={0: _pdf_line(text="Known line.")},
+        )
+
+
 def test_resolve_line_region_rejects_malformed_text_excerpt() -> None:
     line = _pdf_line(text="Known line.", bbox_2d=[0, 20, 100, 40])
     region = {

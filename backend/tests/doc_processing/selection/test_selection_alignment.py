@@ -312,6 +312,7 @@ def test_page_shard_summary_ignores_zero_length_markdown_fragment() -> None:
                 },
             ),
         ),
+        evidence_kind="coarse",
     )
 
     shard = build_alignment_page_shard_from_fragments(
@@ -359,6 +360,7 @@ def test_duplicate_fragment_offsets_merge_provenance_without_duplicate_truth() -
             line_regions=(
                 cast(LineRegion, {**common_region, "inference_reason": reason}),
             ),
+            evidence_kind="coarse",
         )
         for reason in ("fuzzy_anchor", "gapped_edge")
     ]
@@ -475,6 +477,7 @@ def _build_page_alignment_for_fragment_lines(
         pdf_block_region=None,
         ocr_block_region=None,
         line_regions=line_regions,
+        evidence_kind="coarse",
     )
     shard = build_alignment_page_shard_from_fragments(
         document_id="test-doc",
@@ -833,7 +836,7 @@ class TestIterAlignmentPageShards:
     ) -> None:
         source_fixture = alignment_source_fixture("Alpha beta gamma.")
         observed: list[dict[str, object]] = []
-        original = fragment_builder_module.line_span_candidates_for_window
+        original = fragment_builder_module.line_span_candidates_for_lines
 
         def recording_candidates(*args: object, **kwargs: object) -> object:
             observed.append(kwargs)
@@ -841,7 +844,7 @@ class TestIterAlignmentPageShards:
 
         monkeypatch.setattr(
             fragment_builder_module,
-            "line_span_candidates_for_window",
+            "line_span_candidates_for_lines",
             recording_candidates,
         )
 
@@ -888,7 +891,7 @@ class TestIterAlignmentPageShards:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         observed: list[dict[str, object]] = []
-        original = alignment_module.line_span_candidates_for_window
+        original = alignment_module.line_span_candidates_for_lines
 
         def recording_candidates(*args: object, **kwargs: object) -> object:
             observed.append(kwargs)
@@ -896,7 +899,7 @@ class TestIterAlignmentPageShards:
 
         monkeypatch.setattr(
             alignment_module,
-            "line_span_candidates_for_window",
+            "line_span_candidates_for_lines",
             recording_candidates,
         )
 
@@ -1075,6 +1078,177 @@ class TestIterAlignmentPageShards:
             ],
             "unanchored_interpolation": False,
         }
+
+    def test_production_interpolation_reaches_serializer_as_authoritative_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        line_texts = [
+            "Leading outside.",
+            "Start anchor.",
+            "@@@@",
+            "End anchor.",
+            "Trailing outside.",
+        ]
+        md = "Start anchor.\n$$\na^2 + b^2 = c^2\n$$\nEnd anchor."
+        pdf_bytes = _build_pdf_bytes(line_texts)
+        pdf_line_index = build_pdf_line_index(pdf_bytes)
+        covered_lines = pdf_line_index.lines[1:4]
+        blocks: OcrBlocksPayload = [
+            [
+                _ocr_block(
+                    index=0,
+                    content=md,
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
+                        pdf_line_index,
+                        _union_bbox(*(line.bbox_2d for line in covered_lines)),
+                    ),
+                )
+            ]
+        ]
+        produced_fragments: list[DocumentFragmentSpan] = []
+        original_builder = alignment_module.build_pdf_backed_page_fragment_spans
+
+        def recording_builder(*args: object, **kwargs: object) -> object:
+            fragments, next_cursor = original_builder(*args, **kwargs)
+            produced_fragments.extend(fragments)
+            return fragments, next_cursor
+
+        monkeypatch.setattr(
+            alignment_module,
+            "build_pdf_backed_page_fragment_spans",
+            recording_builder,
+        )
+        monkeypatch.setattr(
+            alignment_module,
+            "line_span_candidates_for_lines",
+            lambda *_args, **_kwargs: pytest.fail(
+                "authoritative production fragment was rematched"
+            ),
+        )
+        monkeypatch.setattr(
+            alignment_module,
+            "_split_multiline_fragment_by_pdf_lines",
+            lambda *_args, **_kwargs: pytest.fail(
+                "authoritative production fragment reached the final multiline "
+                "rematcher"
+            ),
+        )
+
+        [shard] = list(
+            iter_alignment_page_shards(
+                document_id="test-doc",
+                source=AlignmentSourceSnapshot(
+                    content=CanonicalOcrContent(markdown=md, blocks=blocks),
+                    source_pdf=pdf_bytes,
+                ),
+                pdf_line_index=pdf_line_index,
+            )
+        )
+
+        authoritative = [
+            fragment
+            for fragment in produced_fragments
+            if fragment.evidence_kind == "authoritative_line_slices"
+        ]
+        assert len(authoritative) == 1
+        [middle_fragment] = authoritative
+        [assignment] = middle_fragment.line_assignments
+        assert (
+            assignment.global_line_index,
+            assignment.start,
+            assignment.end,
+            assignment.core_start,
+            assignment.core_end,
+        ) == (2, 17, 32, 17, 32)
+        assert middle_fragment.line_regions == (
+            {
+                "page_index": 0,
+                "block_index": covered_lines[1].block_index,
+                "line_index": covered_lines[1].line_index,
+                "global_line_index": 2,
+                "bbox_2d": covered_lines[1].bbox_2d.to_list(),
+                "text_excerpt": "@@@@",
+                "match_mode": "inferred",
+                "inference_reason": "anchor_interpolation",
+                "geometry_relation": "contained",
+                "interpolation_anchor_status": "anchored",
+            },
+        )
+
+        expected_fragments = [
+            [],
+            [
+                {
+                    "markdown_offsets": {"start": 0, "end": 13},
+                    "provenance": {
+                        "stages": ["direct_or_compact_evidence"],
+                        "unanchored_interpolation": False,
+                    },
+                    "context": {
+                        "core_markdown_offsets": {"start": 0, "end": 13},
+                        "envelope_kind": "containing_sentence",
+                    },
+                }
+            ],
+            [
+                {
+                    "markdown_offsets": {"start": 17, "end": 32},
+                    "provenance": {
+                        "stages": ["anchored_interpolation"],
+                        "unanchored_interpolation": False,
+                    },
+                    "context": {
+                        "core_markdown_offsets": {"start": 17, "end": 32},
+                        "envelope_kind": "core",
+                    },
+                }
+            ],
+            [
+                {
+                    "markdown_offsets": {"start": 14, "end": 47},
+                    "provenance": {
+                        "stages": ["direct_or_compact_evidence"],
+                        "unanchored_interpolation": False,
+                    },
+                    "context": {
+                        "core_markdown_offsets": {"start": 36, "end": 47},
+                        "envelope_kind": "containing_sentence",
+                    },
+                }
+            ],
+            [],
+        ]
+        assert [
+            {
+                "global_line_index": line["global_line_index"],
+                "page_index": line["page_index"],
+                "block_index": line["block_index"],
+                "line_index": line["line_index"],
+                "bbox_2d": line["bbox_2d"],
+                "text": line["text"],
+                "markdown_fragments": line["markdown_fragments"],
+                "match_modes": line["match_modes"],
+            }
+            for line in shard.alignment_json["lines"]
+        ] == [
+            {
+                "global_line_index": line.global_line_index,
+                "page_index": line.page_index,
+                "block_index": line.block_index,
+                "line_index": line.line_index,
+                "bbox_2d": line.bbox_2d.to_list(),
+                "text": line.text,
+                "markdown_fragments": expected_fragments[index],
+                "match_modes": (
+                    []
+                    if index in {0, 4}
+                    else ["inferred"]
+                    if index == 2
+                    else ["direct"]
+                ),
+            }
+            for index, line in enumerate(pdf_line_index.lines)
+        ]
 
     def test_unbounded_unmatched_line_remains_unmapped(self) -> None:
         md = "$$\na^2 + b^2 = c^2\n$$\nEnd anchor."

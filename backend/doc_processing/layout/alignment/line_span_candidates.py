@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 
 from ..layout_region_config import BLOCK_ALIGN_FUZZY_THRESHOLDS
 from ..layout_region_helpers import (
     accepted_score_match,
+    line_span_candidate_sort_key,
     sorted_top_line_span_candidates,
-    upsert_best_line_span_candidate,
 )
 from ..layout_region_types import (
     CandidateLine,
@@ -71,6 +73,30 @@ _FUZZY_CANDIDATE_MODE_BY_VARIANT: dict[TokenVariantMode, LineFuzzyCandidateMode]
 }
 
 
+def _upsert_bounded_line_span_candidate(
+    by_span: dict[tuple[int, int], LineSpanCandidate],
+    candidate: LineSpanCandidate,
+) -> None:
+    """Keep best-per-span semantics while retaining only the canonical top eight."""
+    span = (candidate.token_start, candidate.token_end)
+    previous = by_span.get(span)
+    if previous is not None:
+        if candidate.score > previous.score:
+            by_span[span] = candidate
+        return
+    if len(by_span) < 8:
+        by_span[span] = candidate
+        return
+
+    worst_span, worst = max(
+        by_span.items(),
+        key=lambda item: line_span_candidate_sort_key(item[1]),
+    )
+    if line_span_candidate_sort_key(candidate) < line_span_candidate_sort_key(worst):
+        del by_span[worst_span]
+        by_span[span] = candidate
+
+
 def _window_length_bounds(expected_len: int, available_len: int) -> range:
     expected_len = max(1, expected_len)
     slack = max(_FUZZY_WINDOW_MIN_SLACK, expected_len // 2)
@@ -86,13 +112,12 @@ def _fuzzy_line_span_candidates(
     variant_tokens: list[str],
     mode: TokenVariantMode,
     token_window: TokenWindow,
-) -> list[LineSpanCandidate]:
+) -> Iterator[LineSpanCandidate]:
     available_len = token_window.token_count
     if not variant_tokens or available_len <= 0:
-        return []
+        return
 
     query_norm = " ".join(variant_tokens)
-    candidates: list[LineSpanCandidate] = []
     for span_len in _window_length_bounds(len(variant_tokens), available_len):
         max_start = token_window.end_token - span_len
         for token_start in range(token_window.start_token, max_start + 1):
@@ -121,18 +146,15 @@ def _fuzzy_line_span_candidates(
                 - _FUZZY_SPAN_PENALTY_WEIGHT * span_penalty,
                 4,
             )
-            candidates.append(
-                LineSpanCandidate(
-                    line_offset=line_offset,
-                    token_start=token_start,
-                    token_end=token_end,
-                    raw_start=raw_span[0],
-                    raw_end=raw_span[1],
-                    score=score,
-                    mode=_FUZZY_CANDIDATE_MODE_BY_VARIANT[mode],
-                )
+            yield LineSpanCandidate(
+                line_offset=line_offset,
+                token_start=token_start,
+                token_end=token_end,
+                raw_start=raw_span[0],
+                raw_end=raw_span[1],
+                score=score,
+                mode=_FUZZY_CANDIDATE_MODE_BY_VARIANT[mode],
             )
-    return candidates
 
 
 def gapped_edge_line_span_candidates(
@@ -152,30 +174,36 @@ def gapped_edge_line_span_candidates(
     if not edge_counts:
         return []
 
-    by_span: dict[tuple[int, int], LineSpanCandidate] = {}
-    for prefix_count in edge_counts:
-        prefix_tokens = full_tokens[:prefix_count]
-        prefix_candidates = _variant_span_candidates(
+    prefix_candidates_by_count = {
+        prefix_count: _variant_span_candidates(
             line=line,
             line_offset=line_offset,
-            variant_tokens=prefix_tokens,
+            variant_tokens=full_tokens[:prefix_count],
             mode="prefix",
             token_window=token_window,
         )
+        for prefix_count in edge_counts
+    }
+    suffix_candidates_by_count = {
+        suffix_count: _variant_span_candidates(
+            line=line,
+            line_offset=line_offset,
+            variant_tokens=full_tokens[-suffix_count:],
+            mode="suffix",
+            token_window=token_window,
+        )
+        for suffix_count in edge_counts
+    }
+
+    by_span: dict[tuple[int, int], LineSpanCandidate] = {}
+    for prefix_count in edge_counts:
+        prefix_candidates = prefix_candidates_by_count[prefix_count]
         if not prefix_candidates:
             continue
-
         for suffix_count in edge_counts:
             if prefix_count + suffix_count >= len(full_tokens):
                 continue
-            suffix_tokens = full_tokens[-suffix_count:]
-            suffix_candidates = _variant_span_candidates(
-                line=line,
-                line_offset=line_offset,
-                variant_tokens=suffix_tokens,
-                mode="suffix",
-                token_window=token_window,
-            )
+            suffix_candidates = suffix_candidates_by_count[suffix_count]
             if not suffix_candidates:
                 continue
 
@@ -209,9 +237,105 @@ def gapped_edge_line_span_candidates(
                         score=score,
                         mode="gapped_edge",
                     )
-                    upsert_best_line_span_candidate(by_span, candidate)
+                    _upsert_bounded_line_span_candidate(by_span, candidate)
 
     return sorted_top_line_span_candidates(by_span.values())
+
+
+def _compact_line_value(line: CandidateLine) -> str | None:
+    if not line.line_tokens:
+        return None
+    line_text = line.line.text
+    line_has_rendered_spaces = bool(re.search(r"\s", line_text.strip()))
+    has_long_compact_token = any(
+        len(token) >= _COMPACT_LONG_TOKEN_MIN_CHARS for token in line.line_tokens
+    )
+    if line_has_rendered_spaces and not has_long_compact_token:
+        return None
+
+    compact_line = "".join(token.replace("-", "") for token in line.line_tokens)
+    if len(compact_line) < _COMPACT_LINE_MIN_CHARS:
+        return None
+    return compact_line
+
+
+@dataclass(frozen=True, slots=True)
+class _CompactWindowEvidence:
+    compact_block: str
+    compact_char_to_token: tuple[int, ...]
+    compact_token_starts: tuple[int, ...]
+
+
+def _build_compact_window_evidence(
+    token_window: TokenWindow,
+) -> _CompactWindowEvidence | None:
+    if not token_window.has_tokens:
+        return None
+
+    compact_block_parts: list[str] = []
+    compact_char_to_token: list[int] = []
+    compact_token_starts: list[int] = []
+    for token_index, value in token_window.iter_indexed_values():
+        compact_value = value.replace("-", "")
+        compact_token_starts.append(len(compact_char_to_token))
+        if not compact_value:
+            continue
+        compact_block_parts.append(compact_value)
+        compact_char_to_token.extend([token_index] * len(compact_value))
+
+    compact_block = "".join(compact_block_parts)
+    if not compact_block or not compact_char_to_token:
+        return None
+    return _CompactWindowEvidence(
+        compact_block=compact_block,
+        compact_char_to_token=tuple(compact_char_to_token),
+        compact_token_starts=tuple(compact_token_starts),
+    )
+
+
+def _compact_line_span_candidates(
+    *,
+    line: CandidateLine,
+    line_offset: int,
+    token_window: TokenWindow,
+    compact_line: str,
+    evidence: _CompactWindowEvidence,
+) -> Iterator[LineSpanCandidate]:
+    compact_block = evidence.compact_block
+    compact_char_to_token = evidence.compact_char_to_token
+
+    cursor = 0
+    while True:
+        compact_start = compact_block.find(compact_line, cursor)
+        if compact_start < 0:
+            break
+        compact_end = compact_start + len(compact_line)
+        token_start = compact_char_to_token[compact_start]
+        token_end = compact_char_to_token[compact_end - 1] + 1
+        token_start_in_window = token_start - token_window.start_token
+        if compact_start > evidence.compact_token_starts[token_start_in_window]:
+            token_start += 1
+        if token_start >= token_end:
+            cursor = compact_start + 1
+            continue
+        raw_span = token_window.raw_span_for_absolute_strict(token_start, token_end)
+        if raw_span is not None:
+            coverage_ratio = len(compact_line) / max(1, len(compact_block))
+            yield LineSpanCandidate(
+                line_offset=line_offset,
+                token_start=token_start,
+                token_end=token_end,
+                raw_start=raw_span[0],
+                raw_end=raw_span[1],
+                score=round(
+                    _COMPACT_BASE_SCORE
+                    + _COMPACT_COVERAGE_WEIGHT * coverage_ratio
+                    + _COMPACT_SPATIAL_WEIGHT * line.spatial_score,
+                    4,
+                ),
+                mode="compact_full",
+            )
+        cursor = compact_start + 1
 
 
 def compact_line_span_candidates(
@@ -221,72 +345,21 @@ def compact_line_span_candidates(
     token_window: TokenWindow,
 ) -> list[LineSpanCandidate]:
     """Match rendered PDF lines that lost all inter-word spacing."""
-    if not line.line_tokens or not token_window.has_tokens:
+    compact_line = _compact_line_value(line)
+    if compact_line is None:
         return []
-
-    line_text = line.line.text
-    line_has_rendered_spaces = bool(re.search(r"\s", line_text.strip()))
-    has_long_compact_token = any(
-        len(token) >= _COMPACT_LONG_TOKEN_MIN_CHARS for token in line.line_tokens
+    evidence = _build_compact_window_evidence(token_window)
+    if evidence is None:
+        return []
+    return list(
+        _compact_line_span_candidates(
+            line=line,
+            line_offset=line_offset,
+            token_window=token_window,
+            compact_line=compact_line,
+            evidence=evidence,
+        )
     )
-    if line_has_rendered_spaces and not has_long_compact_token:
-        return []
-
-    compact_line = "".join(token.replace("-", "") for token in line.line_tokens)
-    if len(compact_line) < _COMPACT_LINE_MIN_CHARS:
-        return []
-
-    compact_block_parts: list[str] = []
-    compact_char_to_token: list[int] = []
-    compact_token_starts: dict[int, int] = {}
-    for token_index, value in token_window.iter_indexed_values():
-        compact_value = value.replace("-", "")
-        if not compact_value:
-            continue
-        compact_token_starts[token_index] = len(compact_char_to_token)
-        compact_block_parts.append(compact_value)
-        compact_char_to_token.extend([token_index] * len(compact_value))
-
-    compact_block = "".join(compact_block_parts)
-    if not compact_block or not compact_char_to_token:
-        return []
-
-    candidates: list[LineSpanCandidate] = []
-    cursor = 0
-    while True:
-        compact_start = compact_block.find(compact_line, cursor)
-        if compact_start < 0:
-            break
-        compact_end = compact_start + len(compact_line)
-        token_start = compact_char_to_token[compact_start]
-        token_end = compact_char_to_token[compact_end - 1] + 1
-        if compact_start > compact_token_starts.get(token_start, compact_start):
-            token_start += 1
-        if token_start >= token_end:
-            cursor = compact_start + 1
-            continue
-        raw_span = token_window.raw_span_for_absolute_strict(token_start, token_end)
-        if raw_span is not None:
-            coverage_ratio = len(compact_line) / max(1, len(compact_block))
-            candidates.append(
-                LineSpanCandidate(
-                    line_offset=line_offset,
-                    token_start=token_start,
-                    token_end=token_end,
-                    raw_start=raw_span[0],
-                    raw_end=raw_span[1],
-                    score=round(
-                        _COMPACT_BASE_SCORE
-                        + _COMPACT_COVERAGE_WEIGHT * coverage_ratio
-                        + _COMPACT_SPATIAL_WEIGHT * line.spatial_score,
-                        4,
-                    ),
-                    mode="compact_full",
-                )
-            )
-        cursor = compact_start + 1
-
-    return candidates
 
 
 def _variant_span_candidates(
@@ -326,7 +399,7 @@ def _variant_span_candidates(
             ),
             mode=mode,
         )
-        upsert_best_line_span_candidate(by_span, candidate)
+        _upsert_bounded_line_span_candidate(by_span, candidate)
 
     for candidate in _fuzzy_line_span_candidates(
         line=line,
@@ -335,52 +408,65 @@ def _variant_span_candidates(
         mode=mode,
         token_window=token_window,
     ):
-        upsert_best_line_span_candidate(by_span, candidate)
+        _upsert_bounded_line_span_candidate(by_span, candidate)
 
     return sorted_top_line_span_candidates(by_span.values())
 
 
-def _line_candidates(
-    line: CandidateLine,
+def line_span_candidates_for_lines(
+    lines: Sequence[CandidateLine],
     *,
-    line_offset: int,
+    line_offsets: Sequence[int],
     token_window: TokenWindow,
-    include_gapped_edge: bool,
-) -> list[LineSpanCandidate]:
-    if not token_window.has_tokens:
-        return []
+    include_gapped_edge: bool = False,
+) -> list[list[LineSpanCandidate]]:
+    """Generate line candidates while sharing evidence local to one token window."""
+    if len(lines) != len(line_offsets):
+        raise ValueError("lines and line_offsets must have equal lengths")
 
-    variants = prefix_suffix_token_variants(line.line_tokens)
-    if not variants:
-        return []
-
-    by_span: dict[tuple[int, int], LineSpanCandidate] = {}
-    for mode, variant_tokens, _token_count in variants:
-        for candidate in _variant_span_candidates(
-            line=line,
-            line_offset=line_offset,
-            variant_tokens=variant_tokens,
-            mode=mode,
-            token_window=token_window,
-        ):
-            upsert_best_line_span_candidate(by_span, candidate)
-
-    for candidate in compact_line_span_candidates(
-        line=line,
-        line_offset=line_offset,
-        token_window=token_window,
+    compact_lines = [_compact_line_value(line) for line in lines]
+    compact_window_evidence = (
+        _build_compact_window_evidence(token_window)
+        if any(value is not None for value in compact_lines)
+        else None
+    )
+    candidates_by_line: list[list[LineSpanCandidate]] = []
+    for line, line_offset, compact_line in zip(
+        lines, line_offsets, compact_lines, strict=True
     ):
-        upsert_best_line_span_candidate(by_span, candidate)
-
-    if include_gapped_edge:
-        for candidate in gapped_edge_line_span_candidates(
-            line=line,
-            line_offset=line_offset,
-            token_window=token_window,
+        by_span: dict[tuple[int, int], LineSpanCandidate] = {}
+        for mode, variant_tokens, _token_count in prefix_suffix_token_variants(
+            line.line_tokens
         ):
-            upsert_best_line_span_candidate(by_span, candidate)
+            for candidate in _variant_span_candidates(
+                line=line,
+                line_offset=line_offset,
+                variant_tokens=variant_tokens,
+                mode=mode,
+                token_window=token_window,
+            ):
+                _upsert_bounded_line_span_candidate(by_span, candidate)
 
-    return sorted_top_line_span_candidates(by_span.values())
+        if compact_line is not None and compact_window_evidence is not None:
+            for candidate in _compact_line_span_candidates(
+                line=line,
+                line_offset=line_offset,
+                token_window=token_window,
+                compact_line=compact_line,
+                evidence=compact_window_evidence,
+            ):
+                _upsert_bounded_line_span_candidate(by_span, candidate)
+
+        if include_gapped_edge:
+            for candidate in gapped_edge_line_span_candidates(
+                line=line,
+                line_offset=line_offset,
+                token_window=token_window,
+            ):
+                _upsert_bounded_line_span_candidate(by_span, candidate)
+        candidates_by_line.append(sorted_top_line_span_candidates(by_span.values()))
+
+    return candidates_by_line
 
 
 def line_span_candidates_for_window(
@@ -391,16 +477,17 @@ def line_span_candidates_for_window(
     include_gapped_edge: bool = False,
 ) -> list[LineSpanCandidate]:
     """Generate scored line-to-Markdown candidates for a bounded token window."""
-    return _line_candidates(
-        line,
-        line_offset=line_offset,
+    return line_span_candidates_for_lines(
+        [line],
+        line_offsets=[line_offset],
         token_window=token_window,
         include_gapped_edge=include_gapped_edge,
-    )
+    )[0]
 
 
 __all__ = [
     "compact_line_span_candidates",
     "gapped_edge_line_span_candidates",
+    "line_span_candidates_for_lines",
     "line_span_candidates_for_window",
 ]

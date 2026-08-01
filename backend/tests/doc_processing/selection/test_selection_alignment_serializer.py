@@ -6,8 +6,13 @@ from typing import Any, cast
 
 import pytest
 
+import doc_processing.selection.alignment as alignment_module
 from doc_processing.layout.geometry_types import PdfRect
-from doc_processing.layout.layout_region_types import DocumentFragmentSpan, LineRegion
+from doc_processing.layout.layout_region_types import (
+    DocumentFragmentSpan,
+    LineAssignmentEvidence,
+    LineRegion,
+)
 from doc_processing.layout.artifacts.pdf_line_index import (
     PdfLine,
     PdfLineIndex,
@@ -81,9 +86,14 @@ def test_markdown_line_number_index_matches_prefix_scan_semantics(
             )
 
 
-def _line_region(global_line_index: Any, text: str) -> LineRegion:
+def _line_region(
+    global_line_index: Any,
+    text: str,
+    *,
+    page_index: int = 0,
+) -> LineRegion:
     region = {
-        "page_index": 0,
+        "page_index": page_index,
         "block_index": 0,
         "line_index": 0,
         "bbox_2d": [0, 20, 100, 40],
@@ -101,13 +111,19 @@ def _fragment_for_line(global_line_index: Any, text: str) -> DocumentFragmentSpa
         pdf_block_region=None,
         ocr_block_region=None,
         line_regions=(_line_region(global_line_index, text),),
+        evidence_kind="coarse",
     )
 
 
-def _pdf_line(global_line_index: Any, text: str = "Known line.") -> PdfLine:
+def _pdf_line(
+    global_line_index: Any,
+    text: str = "Known line.",
+    *,
+    page_index: int = 0,
+) -> PdfLine:
     return PdfLine(
         global_line_index=global_line_index,
-        page_index=0,
+        page_index=page_index,
         block_index=0,
         line_index=0,
         bbox_2d=PdfRect.from_bbox([0, 20, 100, 40]),
@@ -375,6 +391,7 @@ def test_pdf_backed_serializer_rejects_non_mapping_line_region() -> None:
         pdf_block_region=None,
         ocr_block_region=None,
         line_regions=(cast(LineRegion, "bad"),),
+        evidence_kind="coarse",
     )
 
     with pytest.raises(
@@ -391,7 +408,337 @@ def test_pdf_backed_serializer_rejects_non_mapping_line_region() -> None:
         )
 
 
-def test_pdf_backed_serializer_orders_regions_by_resolved_pdf_line_identity() -> None:
+def test_authoritative_line_slice_serializes_without_final_candidate_generation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    md = "Known line."
+    region = _line_region(0, md)
+    region["inference_reason"] = "anchor_interpolation"
+    region["interpolation_anchor_status"] = "anchored"
+    fragment = DocumentFragmentSpan(
+        start=0,
+        end=len(md),
+        pdf_block_region=None,
+        ocr_block_region=None,
+        line_regions=(region,),
+        evidence_kind="authoritative_line_slices",
+        line_assignments=(
+            LineAssignmentEvidence(
+                global_line_index=0,
+                start=0,
+                end=len(md),
+                core_start=0,
+                core_end=len(md),
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        alignment_module,
+        "line_span_candidates_for_lines",
+        lambda *_args, **_kwargs: pytest.fail("authoritative slice was rematched"),
+    )
+
+    shard = build_alignment_page_shard_from_fragments(
+        document_id="test-doc",
+        page_index=0,
+        source_hashes=_SYNTHETIC_SOURCE_HASHES,
+        markdown_text=md,
+        pdf_line_index=_pdf_line_index(_pdf_line(0, md)),
+        fragment_spans=[fragment],
+    )
+
+    [serialized] = shard.alignment_json["lines"][0]["markdown_fragments"]
+    assert serialized == {
+        "markdown_offsets": {"start": 0, "end": len(md)},
+        "provenance": {
+            "stages": ["anchored_interpolation"],
+            "unanchored_interpolation": False,
+        },
+        "context": {
+            "core_markdown_offsets": {"start": 0, "end": len(md)},
+            "envelope_kind": "core",
+        },
+    }
+
+
+def test_authoritative_line_slice_rejects_out_of_range_markdown_span() -> None:
+    md = "Known line."
+    fragment = DocumentFragmentSpan(
+        start=0,
+        end=len(md) + 1,
+        pdf_block_region=None,
+        ocr_block_region=None,
+        line_regions=(_line_region(0, md),),
+        evidence_kind="authoritative_line_slices",
+        line_assignments=(
+            LineAssignmentEvidence(
+                global_line_index=0,
+                start=0,
+                end=len(md) + 1,
+                core_start=0,
+                core_end=len(md),
+            ),
+        ),
+    )
+
+    with pytest.raises(AlignmentBuildInvariantError, match="out of range"):
+        build_alignment_page_shard_from_fragments(
+            document_id="test-doc",
+            page_index=0,
+            source_hashes=_SYNTHETIC_SOURCE_HASHES,
+            markdown_text=md,
+            pdf_line_index=_pdf_line_index(_pdf_line(0, md)),
+            fragment_spans=[fragment],
+        )
+
+
+def test_authoritative_line_slices_reject_missing_assignment() -> None:
+    md = "First.\nSecond."
+    fragment = DocumentFragmentSpan(
+        start=0,
+        end=len(md),
+        pdf_block_region=None,
+        ocr_block_region=None,
+        line_regions=(_line_region(0, "First."), _line_region(1, "Second.")),
+        evidence_kind="authoritative_line_slices",
+        line_assignments=(
+            LineAssignmentEvidence(
+                global_line_index=0,
+                start=0,
+                end=6,
+                core_start=0,
+                core_end=6,
+            ),
+        ),
+    )
+
+    with pytest.raises(
+        AlignmentBuildInvariantError, match=r"missing assignments=\[1\]"
+    ):
+        build_alignment_page_shard_from_fragments(
+            document_id="test-doc",
+            page_index=0,
+            source_hashes=_SYNTHETIC_SOURCE_HASHES,
+            markdown_text=md,
+            pdf_line_index=_pdf_line_index(
+                _pdf_line(0, "First."),
+                _pdf_line(1, "Second."),
+            ),
+            fragment_spans=[fragment],
+        )
+
+
+def test_authoritative_line_slices_reject_duplicate_assignments() -> None:
+    md = "Known line."
+    assignment = LineAssignmentEvidence(
+        global_line_index=0,
+        start=0,
+        end=len(md),
+        core_start=0,
+        core_end=len(md),
+    )
+    fragment = DocumentFragmentSpan(
+        start=0,
+        end=len(md),
+        pdf_block_region=None,
+        ocr_block_region=None,
+        line_regions=(_line_region(0, md),),
+        evidence_kind="authoritative_line_slices",
+        line_assignments=(assignment, assignment),
+    )
+
+    with pytest.raises(AlignmentBuildInvariantError, match="duplicate line identities"):
+        build_alignment_page_shard_from_fragments(
+            document_id="test-doc",
+            page_index=0,
+            source_hashes=_SYNTHETIC_SOURCE_HASHES,
+            markdown_text=md,
+            pdf_line_index=_pdf_line_index(_pdf_line(0, md)),
+            fragment_spans=[fragment],
+        )
+
+
+def test_authoritative_line_slices_reject_duplicate_resolved_regions() -> None:
+    md = "Known line."
+    region = _line_region(0, md)
+    fragment = DocumentFragmentSpan(
+        start=0,
+        end=len(md),
+        pdf_block_region=None,
+        ocr_block_region=None,
+        line_regions=(region, region),
+        evidence_kind="authoritative_line_slices",
+        line_assignments=(
+            LineAssignmentEvidence(
+                global_line_index=0,
+                start=0,
+                end=len(md),
+                core_start=0,
+                core_end=len(md),
+            ),
+        ),
+    )
+
+    with pytest.raises(AlignmentBuildInvariantError, match="duplicate line identities"):
+        build_alignment_page_shard_from_fragments(
+            document_id="test-doc",
+            page_index=0,
+            source_hashes=_SYNTHETIC_SOURCE_HASHES,
+            markdown_text=md,
+            pdf_line_index=_pdf_line_index(_pdf_line(0, md)),
+            fragment_spans=[fragment],
+        )
+
+
+def test_authoritative_line_slices_reject_unknown_assignment_identity() -> None:
+    md = "Known line."
+    fragment = DocumentFragmentSpan(
+        start=0,
+        end=len(md),
+        pdf_block_region=None,
+        ocr_block_region=None,
+        line_regions=(_line_region(0, md),),
+        evidence_kind="authoritative_line_slices",
+        line_assignments=(
+            LineAssignmentEvidence(
+                global_line_index=7,
+                start=0,
+                end=len(md),
+                core_start=0,
+                core_end=len(md),
+            ),
+        ),
+    )
+
+    with pytest.raises(
+        AlignmentBuildInvariantError, match=r"unknown assignments=\[7\]"
+    ):
+        build_alignment_page_shard_from_fragments(
+            document_id="test-doc",
+            page_index=0,
+            source_hashes=_SYNTHETIC_SOURCE_HASHES,
+            markdown_text=md,
+            pdf_line_index=_pdf_line_index(_pdf_line(0, md)),
+            fragment_spans=[fragment],
+        )
+
+
+def test_authoritative_line_slices_reject_cross_page_line() -> None:
+    md = "Known line."
+    fragment = DocumentFragmentSpan(
+        start=0,
+        end=len(md),
+        pdf_block_region=None,
+        ocr_block_region=None,
+        line_regions=(_line_region(0, md, page_index=1),),
+        evidence_kind="authoritative_line_slices",
+        line_assignments=(
+            LineAssignmentEvidence(
+                global_line_index=0,
+                start=0,
+                end=len(md),
+                core_start=0,
+                core_end=len(md),
+            ),
+        ),
+    )
+
+    with pytest.raises(AlignmentBuildInvariantError, match="line from another page"):
+        build_alignment_page_shard_from_fragments(
+            document_id="test-doc",
+            page_index=0,
+            source_hashes=_SYNTHETIC_SOURCE_HASHES,
+            markdown_text=md,
+            pdf_line_index=PdfLineIndex(
+                pages=[
+                    PdfPageMeta(page_index=0, width=100.0, height=100.0),
+                    PdfPageMeta(page_index=1, width=100.0, height=100.0),
+                ],
+                lines=[_pdf_line(0, md, page_index=1)],
+            ),
+            fragment_spans=[fragment],
+        )
+
+
+def test_authoritative_line_slices_sort_assignments_by_resolved_line_identity() -> None:
+    md = "First.\nSecond."
+    fragment = DocumentFragmentSpan(
+        start=0,
+        end=len(md),
+        pdf_block_region=None,
+        ocr_block_region=None,
+        line_regions=(_line_region(1, "Second."), _line_region(0, "First.")),
+        evidence_kind="authoritative_line_slices",
+        line_assignments=(
+            LineAssignmentEvidence(
+                global_line_index=0,
+                start=0,
+                end=6,
+                core_start=0,
+                core_end=6,
+            ),
+            LineAssignmentEvidence(
+                global_line_index=1,
+                start=7,
+                end=len(md),
+                core_start=7,
+                core_end=len(md),
+            ),
+        ),
+    )
+
+    shard = build_alignment_page_shard_from_fragments(
+        document_id="test-doc",
+        page_index=0,
+        source_hashes=_SYNTHETIC_SOURCE_HASHES,
+        markdown_text=md,
+        pdf_line_index=_pdf_line_index(
+            _pdf_line(0, "First."),
+            _pdf_line(1, "Second."),
+        ),
+        fragment_spans=[fragment],
+    )
+
+    assert [
+        line["markdown_fragments"][0]["markdown_offsets"]
+        for line in shard.alignment_json["lines"]
+    ] == [{"start": 0, "end": 6}, {"start": 7, "end": len(md)}]
+
+
+def test_authoritative_line_slice_rejects_core_removed_by_trimming() -> None:
+    md = "   Known line."
+    fragment = DocumentFragmentSpan(
+        start=0,
+        end=len(md),
+        pdf_block_region=None,
+        ocr_block_region=None,
+        line_regions=(_line_region(0, "Known line."),),
+        evidence_kind="authoritative_line_slices",
+        line_assignments=(
+            LineAssignmentEvidence(
+                global_line_index=0,
+                start=0,
+                end=len(md),
+                core_start=0,
+                core_end=3,
+            ),
+        ),
+    )
+
+    with pytest.raises(AlignmentBuildInvariantError, match="core became empty"):
+        build_alignment_page_shard_from_fragments(
+            document_id="test-doc",
+            page_index=0,
+            source_hashes=_SYNTHETIC_SOURCE_HASHES,
+            markdown_text=md,
+            pdf_line_index=_pdf_line_index(_pdf_line(0, "Known line.")),
+            fragment_spans=[fragment],
+        )
+
+
+def test_pdf_backed_serializer_orders_regions_by_resolved_pdf_line_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     md = "First line.\nSecond line."
     first_region = _line_region(0, "First line.")
     second_region = _line_region(1, "Second line.")
@@ -401,6 +748,18 @@ def test_pdf_backed_serializer_orders_regions_by_resolved_pdf_line_identity() ->
         pdf_block_region=None,
         ocr_block_region=None,
         line_regions=(first_region, second_region),
+        evidence_kind="coarse",
+    )
+    candidate_generation_calls = 0
+    original = alignment_module.line_span_candidates_for_lines
+
+    def counted_candidates(*args: object, **kwargs: object) -> object:
+        nonlocal candidate_generation_calls
+        candidate_generation_calls += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        alignment_module, "line_span_candidates_for_lines", counted_candidates
     )
 
     shard = build_alignment_page_shard_from_fragments(
@@ -423,3 +782,4 @@ def test_pdf_backed_serializer_orders_regions_by_resolved_pdf_line_identity() ->
     ]
     assert md[first_offsets["start"] : first_offsets["end"]] == "First line."
     assert md[second_offsets["start"] : second_offsets["end"]] == "Second line."
+    assert candidate_generation_calls == 1

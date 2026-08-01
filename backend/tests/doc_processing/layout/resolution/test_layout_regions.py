@@ -9,12 +9,20 @@ Scenario map:
 
 from __future__ import annotations
 
+import ast
+from collections.abc import Callable, Sequence
+from dataclasses import fields
+import inspect
 import math
+import textwrap
+from typing import Any, get_type_hints
 
 import pymupdf
 import pytest
 
+import doc_processing.layout.alignment.fragment_span_builder as fragment_builder_module
 import doc_processing.layout.resolution.resolver as layout_regions_module
+import doc_processing.layout.resolution.matching as matching_module
 from doc_processing.layout.alignment.fragment_interpolation import (
     line_region_from_candidate,
 )
@@ -37,9 +45,16 @@ from doc_processing.layout.alignment.line_match_modes import (
     parse_line_candidate_mode,
 )
 from doc_processing.layout.layout_region_types import (
+    AnchorCandidate,
     CandidateLine,
+    DocumentFragmentSpan,
+    PdfRegion,
+    QueryUnit,
 )
 from doc_processing.layout.resolution.matching import (
+    _AnchorSelectionState,
+    _select_anchor_candidates,
+    _select_anchor_sequence,
     _split_query_units,
     match_text_to_line_regions,
 )
@@ -142,6 +157,196 @@ def _pdf_line(
         text=text,
         norm=normalize_geometry_match_text(text),
     )
+
+
+def _anchor(
+    start: int,
+    end: int,
+    score: float,
+    *,
+    contained: int = 0,
+) -> AnchorCandidate:
+    return AnchorCandidate(
+        query_unit_index=-1,
+        start_index=start,
+        end_index=end,
+        anchor_score=score,
+        match_score={"composite": score},
+        contained_line_count=contained,
+        spatial_score=1.0,
+    )
+
+
+def test_anchor_selection_prefers_a_monotonic_multi_anchor_sequence() -> None:
+    single_hull = _anchor(0, 2, 100.0)
+    first = _anchor(0, 0, 1.0)
+    overlapping = _anchor(0, 1, 90.0)
+    second = _anchor(1, 1, 1.0)
+
+    selected = _select_anchor_candidates([[single_hull, first], [overlapping, second]])
+
+    assert selected == [first, second]
+
+
+def test_anchor_selection_uses_score_containment_span_and_stable_ties() -> None:
+    lower_score = _anchor(0, 0, 1.0)
+    higher_score = _anchor(1, 1, 2.0)
+    selected = _select_anchor_candidates([[lower_score, higher_score]])
+    assert selected == [higher_score]
+
+    uncontained = _anchor(0, 0, 2.0)
+    contained = _anchor(1, 1, 2.0, contained=1)
+    selected = _select_anchor_candidates([[uncontained, contained]])
+    assert selected == [contained]
+
+    narrow = _anchor(0, 0, 2.0, contained=1)
+    wide = _anchor(0, 2, 2.0, contained=1)
+    selected = _select_anchor_candidates([[narrow, wide]])
+    assert selected == [wide]
+
+    tied_first = _anchor(0, 1, 2.0, contained=1)
+    tied_second = _anchor(0, 1, 2.0, contained=1)
+    selected = _select_anchor_candidates([[tied_first, tied_second]])
+    assert selected[0] is tied_first
+
+
+def test_anchor_sequence_delegates_prepared_candidates_to_compact_selector(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tree = ast.parse(textwrap.dedent(inspect.getsource(_select_anchor_sequence)))
+    entry_point = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "_select_anchor_sequence"
+    )
+
+    # A local cached solver would let the active entry point bypass the compact
+    # helper while leaving that helper (and its structural test) untouched.
+    assert not any(
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for node in ast.walk(entry_point)
+        if node is not entry_point
+    )
+
+    group = [
+        CandidateLine(
+            line=_pdf_line(text=f"line {index}", global_line_index=index),
+            group_index=0,
+            line_index_in_group=index,
+            spatial_score=1.0,
+            geometry_relation="contained",
+        )
+        for index in range(3)
+    ]
+    query_units = [
+        QueryUnit(text="first", norm="first"),
+        QueryUnit(text="second", norm="second"),
+    ]
+    generated = {
+        "first": [_anchor(0, 0, 1.0)],
+        "second": [_anchor(1, 1, 1.0)],
+    }
+    monkeypatch.setattr(
+        matching_module,
+        "_line_anchor_candidates_for_unit",
+        lambda unit, _group: generated[unit.text],
+    )
+    delegated_candidates: list[list[AnchorCandidate]] = []
+
+    def select_prepared_candidates(
+        candidates_by_unit: Sequence[Sequence[AnchorCandidate]],
+    ) -> list[AnchorCandidate]:
+        delegated_candidates.extend(
+            list(candidates) for candidates in candidates_by_unit
+        )
+        return [delegated_candidates[1][0], delegated_candidates[0][0]]
+
+    monkeypatch.setattr(
+        matching_module,
+        "_select_anchor_candidates",
+        select_prepared_candidates,
+    )
+
+    selected = _select_anchor_sequence(group, query_units)
+
+    assert [
+        [
+            (item.query_unit_index, item.start_index, item.end_index)
+            for item in candidates
+        ]
+        for candidates in delegated_candidates
+    ] == [
+        [(0, 0, 0)],
+        [(1, 1, 1)],
+    ]
+    assert selected[0] is delegated_candidates[1][0]
+    assert selected[1] is delegated_candidates[0][0]
+
+
+def test_cached_anchor_states_do_not_retain_or_rescan_suffix_paths() -> None:
+    tree = ast.parse(textwrap.dedent(inspect.getsource(_select_anchor_candidates)))
+    solve = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "solve"
+    )
+
+    # Exact cached fields reject complete suffixes even when their construction or
+    # rescanning is hidden in a helper rather than spelled as a tuple inside solve.
+    assert tuple(field.name for field in fields(_AnchorSelectionState)) == (
+        "anchor_count",
+        "total_score",
+        "contained_anchor_count",
+        "first_start",
+        "last_end",
+        "candidate",
+        "next_start",
+    )
+    assert get_type_hints(_AnchorSelectionState) == {
+        "anchor_count": int,
+        "total_score": float,
+        "contained_anchor_count": int,
+        "first_start": int | None,
+        "last_end": int | None,
+        "candidate": AnchorCandidate | None,
+        "next_start": int,
+    }
+    assert ast.unparse(solve.returns) == "_AnchorSelectionState"
+
+
+def test_zero_anchor_direct_fallback_reuses_candidate_groups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = "Direct fallback sentence."
+    line_index = _build_pdf([text])
+    line = line_index.lines[0]
+    bbox_regions: list[PdfRegion] = [
+        {
+            "page_index": 0,
+            "bbox_2d": line.bbox_2d.to_list(),
+            "coordinate_space": "pdf_page",
+        }
+    ]
+    geometry_scans = 0
+    original = matching_module.candidate_line_groups
+
+    def counted_groups(*args: object, **kwargs: object) -> object:
+        nonlocal geometry_scans
+        geometry_scans += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(matching_module, "candidate_line_groups", counted_groups)
+    monkeypatch.setattr(matching_module, "_select_anchor_sequence", lambda *_args: [])
+
+    regions = match_text_to_line_regions(
+        text,
+        line_index,
+        bbox_regions=bbox_regions,
+        topk=1,
+    )
+
+    assert geometry_scans == 1
+    assert [region["global_line_index"] for region in regions] == [0]
 
 
 def test_candidate_line_matches_markdown_using_normalized_pdf_text() -> None:
@@ -1022,3 +1227,207 @@ def test_page_fragment_builder_uses_same_expanded_window_alignment() -> None:
     ]
     assert spanning
     assert next_cursor == len(markdown)
+
+
+def test_fragment_builder_can_choose_a_three_block_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    blocks = ["For every $n > 0$", "the sequence", "converges rapidly."]
+    markdown = "\n".join(blocks)
+    line_index = _build_pdf(["For every n the sequence converges rapidly."])
+    line = line_index.lines[0]
+    width = line.bbox_2d.x1 - line.bbox_2d.x0
+    third = width / 3.0
+    block_bboxes = [
+        [
+            line.bbox_2d.x0 + index * third,
+            line.bbox_2d.y0,
+            line.bbox_2d.x0 + (index + 1) * third,
+            line.bbox_2d.y1,
+        ]
+        for index in range(3)
+    ]
+    bbox_index = build_document_statement_bbox_index(
+        "doc-1",
+        [
+            [
+                _ocr_block(
+                    index=30 + index,
+                    content=content,
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
+                        line_index, block_bboxes[index]
+                    ),
+                )
+                for index, content in enumerate(blocks)
+            ]
+        ],
+    )
+    tokenized_texts: list[str] = []
+    alignment_window_sizes: list[int] = []
+    original_from_text = TokenizedText.from_text
+    original_alignment = fragment_builder_module._align_block_line_fragments
+
+    def tracked_from_text(
+        cls: type[TokenizedText],
+        text: str,
+        normalizer: Callable[[str], str],
+    ) -> TokenizedText:
+        del cls
+        tokenized_texts.append(text)
+        return original_from_text(text, normalizer)
+
+    monkeypatch.setattr(
+        TokenizedText,
+        "from_text",
+        classmethod(tracked_from_text),
+    )
+
+    def tracked_alignment(**kwargs: Any) -> list[DocumentFragmentSpan]:
+        block_spans = kwargs["block_spans"]
+        assert isinstance(block_spans, list)
+        alignment_window_sizes.append(len(block_spans))
+        return original_alignment(**kwargs)
+
+    monkeypatch.setattr(
+        fragment_builder_module,
+        "_align_block_line_fragments",
+        tracked_alignment,
+    )
+
+    fragments = build_pdf_backed_document_fragment_spans(
+        markdown, bbox_index, line_index
+    )
+
+    mapped = [
+        fragment
+        for fragment in fragments
+        if any(region.get("global_line_index") == 0 for region in fragment.line_regions)
+    ]
+    assert len(mapped) == 1
+    assert mapped[0].occurrence_core is not None
+    first_boundary = len(blocks[0])
+    second_boundary = first_boundary + 1 + len(blocks[1])
+    assert mapped[0].occurrence_core.start < first_boundary
+    assert mapped[0].occurrence_core.end > second_boundary
+    assert alignment_window_sizes == [1, 2, 3]
+    assert tokenized_texts == [markdown]
+
+
+def test_strong_single_block_skips_retry_and_expansion_source_preparation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    markdown = "Strong single block alignment."
+    line_index = _build_pdf([markdown])
+    line = line_index.lines[0]
+    bbox_index = build_document_statement_bbox_index(
+        "doc-1",
+        [
+            [
+                _ocr_block(
+                    index=40,
+                    content=markdown,
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
+                        line_index,
+                        line.bbox_2d,
+                    ),
+                )
+            ]
+        ],
+    )
+    tokenized_texts: list[str] = []
+    original_from_text = TokenizedText.from_text
+
+    def tracked_from_text(
+        cls: type[TokenizedText],
+        text: str,
+        normalizer: Callable[[str], str],
+    ) -> TokenizedText:
+        del cls
+        tokenized_texts.append(text)
+        return original_from_text(text, normalizer)
+
+    monkeypatch.setattr(
+        TokenizedText,
+        "from_text",
+        classmethod(tracked_from_text),
+    )
+    monkeypatch.setattr(
+        fragment_builder_module,
+        "resolve_unanchored_segment",
+        lambda **_kwargs: pytest.fail("resolved alignment built retry evidence"),
+    )
+    monkeypatch.setattr(
+        fragment_builder_module._PageTokenSource,
+        "build",
+        classmethod(
+            lambda *_args, **_kwargs: pytest.fail(
+                "strong alignment prepared an expansion token source"
+            )
+        ),
+    )
+
+    fragments = build_pdf_backed_document_fragment_spans(
+        markdown,
+        bbox_index,
+        line_index,
+    )
+
+    assert any(
+        region.get("global_line_index") == 0
+        for fragment in fragments
+        for region in fragment.line_regions
+    )
+    assert tokenized_texts == [markdown]
+
+
+def test_page_token_source_slices_later_windows_with_exact_raw_projection() -> None:
+    page_text = "prefix ignored.\n$\\alpha+\\beta$; alpha-\nbeta omega."
+    source_origin = 73
+    tokenized = TokenizedText.from_text(page_text, normalize_geometry_match_text)
+    source = fragment_builder_module._PageTokenSource(
+        raw_start=source_origin,
+        tokenized=tokenized,
+        token_starts=tuple(token.raw_start for token in tokenized.tokens),
+        token_ends=tuple(token.raw_end for token in tokenized.tokens),
+    )
+    local_start = page_text.index("$")
+    local_end = len(page_text)
+
+    shared = source.window_for(
+        source_origin + local_start,
+        source_origin + local_end,
+    )
+    standalone = TokenizedText.from_text(
+        page_text[local_start:local_end],
+        normalize_geometry_match_text,
+    ).full_window
+
+    assert shared is not None
+    assert [
+        (
+            token.value,
+            token.raw_start,
+            token.raw_end,
+        )
+        for token in shared.source.tokens[shared.start_token : shared.end_token]
+    ] == [
+        (
+            token.value,
+            local_start + token.raw_start,
+            local_start + token.raw_end,
+        )
+        for token in standalone.source.tokens
+    ]
+    shared_raw_span = shared.raw_span_for()
+    standalone_raw_span = standalone.raw_span_for()
+    assert shared_raw_span is not None
+    assert standalone_raw_span is not None
+    assert tuple(source_origin + value for value in shared_raw_span) == tuple(
+        source_origin + local_start + value for value in standalone_raw_span
+    )
+
+    inside_alpha = page_text.index("alpha-") + 2
+    assert (
+        source.window_for(source_origin + inside_alpha, source_origin + local_end)
+        is None
+    )

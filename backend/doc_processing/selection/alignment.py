@@ -53,7 +53,7 @@ from doc_processing.layout.alignment.line_candidate_selection import (
     select_monotonic_line_candidates,
 )
 from doc_processing.layout.alignment.line_span_candidates import (
-    line_span_candidates_for_window,
+    line_span_candidates_for_lines,
 )
 from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
@@ -266,33 +266,6 @@ def _ordered_unique_line_regions(
     return ordered_regions
 
 
-def _line_span_candidates_for_selection(
-    candidate_line: CandidateLine,
-    *,
-    line_offset: int,
-    token_window: TokenWindow,
-) -> list[LineSpanCandidate]:
-    """Generate candidates for splitting a shard fragment back onto PDF lines.
-
-    This second pass is stricter than block-window alignment for fuzzy matches
-    and allows gapped-edge candidates because the fragment is already bounded by
-    an earlier page/block alignment decision.
-    """
-    candidates = line_span_candidates_for_window(
-        candidate_line,
-        line_offset=line_offset,
-        token_window=token_window,
-        include_gapped_edge=True,
-    )
-    min_fuzzy_tokens = max(2, len(candidate_line.line_tokens) - 1)
-    return [
-        candidate
-        for candidate in candidates
-        if not candidate.mode.startswith("fuzzy_")
-        or candidate.token_end - candidate.token_start >= min_fuzzy_tokens
-    ]
-
-
 def _markdown_slice_for_relative_span(
     *,
     fragment: TextSlice,
@@ -455,13 +428,23 @@ def _split_multiline_fragment_by_pdf_lines(
                 geometry_relation=region.geometry_relation,
             )
         )
+    candidates_by_line = line_span_candidates_for_lines(
+        candidate_lines,
+        line_offsets=range(len(candidate_lines)),
+        token_window=token_window,
+        include_gapped_edge=True,
+    )
     candidates_by_line = [
-        _line_span_candidates_for_selection(
-            candidate_line,
-            line_offset=index,
-            token_window=token_window,
+        [
+            candidate
+            for candidate in candidates
+            if not candidate.mode.startswith("fuzzy_")
+            or candidate.token_end - candidate.token_start
+            >= max(2, len(candidate_line.line_tokens) - 1)
+        ]
+        for candidate_line, candidates in zip(
+            candidate_lines, candidates_by_line, strict=True
         )
-        for index, candidate_line in enumerate(candidate_lines)
     ]
     monotonic_mapping = select_monotonic_line_candidates(candidates_by_line)
     slices: list[_LineMarkdownSlice] = []
@@ -531,6 +514,94 @@ def _line_record_from_pdf_line(line: PdfLine) -> _BuiltAlignmentLineJson:
     }
 
 
+def _line_slices_from_authoritative_evidence(
+    *,
+    markdown_text: str,
+    fragment: DocumentFragmentSpan,
+    line_regions: Sequence[ResolvedLineRegion],
+    page_index: int,
+) -> list[_LineMarkdownSlice]:
+    assignment_indices = [
+        assignment.global_line_index for assignment in fragment.line_assignments
+    ]
+    if len(set(assignment_indices)) != len(assignment_indices):
+        raise AlignmentBuildInvariantError(
+            "Authoritative line assignments contain duplicate line identities."
+        )
+
+    region_indices = [region.line.global_line_index for region in line_regions]
+    if len(set(region_indices)) != len(region_indices):
+        raise AlignmentBuildInvariantError(
+            "Authoritative line regions contain duplicate line identities."
+        )
+    if any(region.line.page_index != page_index for region in line_regions):
+        raise AlignmentBuildInvariantError(
+            "Authoritative line assignment references a line from another page."
+        )
+
+    assignment_index_set = set(assignment_indices)
+    region_index_set = set(region_indices)
+    if assignment_index_set != region_index_set:
+        missing = sorted(region_index_set - assignment_index_set)
+        unknown = sorted(assignment_index_set - region_index_set)
+        raise AlignmentBuildInvariantError(
+            "Authoritative line assignment identities must exactly match resolved "
+            f"line regions; missing assignments={missing}, unknown assignments={unknown}."
+        )
+
+    assignments_by_line_index = {
+        assignment.global_line_index: assignment
+        for assignment in fragment.line_assignments
+    }
+    slices: list[_LineMarkdownSlice] = []
+    for region in sorted(line_regions, key=lambda item: item.sort_key):
+        assignment = assignments_by_line_index[region.line.global_line_index]
+        if (
+            assignment.start < fragment.start
+            or assignment.end > fragment.end
+            or assignment.start < 0
+            or assignment.end > len(markdown_text)
+        ):
+            raise AlignmentBuildInvariantError(
+                "Authoritative line assignment Markdown span is out of range."
+            )
+        if not (
+            assignment.start
+            <= assignment.core_start
+            < assignment.core_end
+            <= assignment.end
+        ):
+            raise AlignmentBuildInvariantError(
+                "Authoritative line assignment core is outside its Markdown span."
+            )
+        markdown_slice = _trimmed_markdown_slice(
+            markdown_text, assignment.start, assignment.end
+        )
+        if markdown_slice is None:
+            raise AlignmentBuildInvariantError(
+                "Authoritative line assignment became empty after trimming."
+            )
+        core_start = max(markdown_slice.start, assignment.core_start)
+        core_end = min(markdown_slice.end, assignment.core_end)
+        if core_start >= core_end:
+            raise AlignmentBuildInvariantError(
+                "Authoritative line assignment core became empty after trimming."
+            )
+        slices.append(
+            _LineMarkdownSlice(
+                line=region.line,
+                slice=markdown_slice,
+                match_mode=region.match_mode,
+                sort_key=region.sort_key,
+                provenance_stages=_provenance_stages_from_region(region),
+                core_start=core_start,
+                core_end=core_end,
+                envelope_kind=assignment.envelope_kind,
+            )
+        )
+    return slices
+
+
 def _attach_fragment_spans_to_pdf_line_records(
     *,
     markdown_text: str,
@@ -564,10 +635,22 @@ def _attach_fragment_spans_to_pdf_line_records(
                 )
             except LineRegionContractError as exc:
                 raise AlignmentBuildInvariantError(str(exc)) from exc
-        fragment = _trimmed_markdown_slice(markdown_text, frag.start, frag.end)
-        if fragment is None:
-            continue
-        if frag.occurrence_core is not None:
+        if frag.evidence_kind == "authoritative_line_slices":
+            split_fragments = _line_slices_from_authoritative_evidence(
+                markdown_text=markdown_text,
+                fragment=frag,
+                line_regions=line_regions,
+                page_index=page_index,
+            )
+            fragment = None
+        else:
+            fragment = _trimmed_markdown_slice(markdown_text, frag.start, frag.end)
+            if fragment is None:
+                continue
+
+        if frag.evidence_kind == "hybrid_core_envelope":
+            assert fragment is not None
+            assert frag.occurrence_core is not None
             core_start = max(fragment.start, frag.occurrence_core.start)
             core_end = min(fragment.end, frag.occurrence_core.end)
             if core_start >= core_end:
@@ -587,7 +670,8 @@ def _attach_fragment_spans_to_pdf_line_records(
                 )
                 for region in _ordered_unique_line_regions(line_regions)
             ]
-        else:
+        elif frag.evidence_kind == "coarse":
+            assert fragment is not None
             split_fragments = _split_multiline_fragment_by_pdf_lines(
                 fragment=fragment,
                 line_regions=line_regions,

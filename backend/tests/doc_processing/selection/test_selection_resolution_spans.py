@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import pytest
+
+import doc_processing.selection.resolution as resolution_module
 from doc_processing.selection.resolution import (
     SelectionOffsets,
     resolve_from_alignment_index,
@@ -440,7 +443,9 @@ def test_resolve_from_alignment_index_orders_overlapping_envelopes_by_core() -> 
     assert result.debug_metrics.alignment_context_widened is True
 
 
-def test_resolve_from_alignment_index_retries_rejected_envelope_core() -> None:
+def test_resolve_from_alignment_index_retries_rejected_envelope_core(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     raw_text = "selected core"
     prefix = "Context " * 20
     suffix = " suffix" * 20
@@ -461,6 +466,18 @@ def test_resolve_from_alignment_index_retries_rejected_envelope_core() -> None:
             )
         ]
     )
+    geometry_checks = 0
+    original = resolution_module._center_inside_rect
+
+    def counted_center(
+        line_bbox: list[float],
+        selection_rect: tuple[float, float, float, float],
+    ) -> bool:
+        nonlocal geometry_checks
+        geometry_checks += 1
+        return original(line_bbox, selection_rect)
+
+    monkeypatch.setattr(resolution_module, "_center_inside_rect", counted_center)
 
     result = resolve_from_alignment_index(
         alignment=alignment,
@@ -475,6 +492,7 @@ def test_resolve_from_alignment_index_retries_rejected_envelope_core() -> None:
     assert result.source_offsets == SelectionOffsets(start=core_start, end=core_end)
     assert result.debug_metrics.fell_back_to_raw is False
     assert result.debug_metrics.alignment_context_widened is False
+    assert geometry_checks == 1
 
 
 def test_resolve_from_alignment_index_inpaints_long_selected_multiline_block() -> None:
@@ -654,6 +672,85 @@ def test_resolve_from_alignment_index_inpaints_each_rectangle_without_bridging()
     assert result.debug_metrics.inpainting_rejected_gap_count == 0
     assert result.debug_metrics.mapped_line_count == 6
     assert result.debug_metrics.raw_line_count == 0
+
+
+def test_overlapping_rectangles_assign_shared_line_to_first_canonical_owner() -> None:
+    markdown = "First.\nINPAINTED.\nShared.\nSecond."
+    shared_start = markdown.index("Shared.")
+    second_start = markdown.index("Second.")
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "First.",
+                global_line_index=0,
+                bbox_2d=(0, 0, 100, 20),
+                markdown_fragments=[mapped_fragment("First.", start=0, end=6)],
+            ),
+            alignment_line(
+                "Shared.",
+                global_line_index=1,
+                line_index=1,
+                bbox_2d=(0, 20, 100, 40),
+                markdown_fragments=[
+                    mapped_fragment(
+                        markdown[shared_start:second_start],
+                        start=shared_start,
+                        end=second_start,
+                    )
+                ],
+            ),
+            alignment_line(
+                "Second.",
+                global_line_index=2,
+                line_index=2,
+                bbox_2d=(0, 40, 100, 60),
+                markdown_fragments=[
+                    mapped_fragment(
+                        "Second.",
+                        start=second_start,
+                        end=len(markdown),
+                    )
+                ],
+            ),
+        ]
+    )
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=selection_geometry(
+            selection_page(
+                # Deliberately reversed: geometry, not input order, owns precedence.
+                rects=[
+                    rect(x1=100, y0=21, y1=60),
+                    rect(x1=100, y0=0, y1=39),
+                ]
+            )
+        ),
+        raw_text="First. Shared. Second.",
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result.text == "First.\nINPAINTED.\nShared. Second."
+    assert result.source_offsets == SelectionOffsets(start=None, end=None)
+    assert result.matched_page_indices == (0,)
+    assert [
+        (region.global_line_index, region.bbox_2d) for region in result.line_regions
+    ] == [
+        (0, (0.0, 0.0, 100.0, 20.0)),
+        (1, (0.0, 20.0, 100.0, 40.0)),
+        (2, (0.0, 40.0, 100.0, 60.0)),
+    ]
+    assert result.resolution_method == "alignment"
+    assert result.debug_metrics.selected_line_count == 3
+    assert result.debug_metrics.mapped_line_count == 3
+    assert result.debug_metrics.raw_line_count == 0
+    assert result.debug_metrics.inpainting_accepted_gap_count == 1
+    assert result.debug_metrics.inpainting_rejected_gap_count == 0
+    assert result.debug_metrics.inpainting_crossing_gap_count == 0
+    assert result.debug_metrics.raw_edge_outcome_reason == (
+        "inpainted_markdown_preserved"
+    )
 
 
 def test_resolve_from_alignment_index_deduplicates_context_raw_overlap() -> None:

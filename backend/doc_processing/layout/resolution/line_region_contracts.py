@@ -299,6 +299,43 @@ def resolve_line_region(
         page_index=page_index,
         global_line_index=global_line_index,
     )
+    match_mode = _validated_match_mode(
+        region_mapping,
+        page_index=page_index,
+        global_line_index=global_line_index,
+    )
+    inference_reason = _validated_inference_reason(
+        region_mapping,
+        page_index=page_index,
+        global_line_index=global_line_index,
+    )
+    interpolation_anchor_status = _validated_interpolation_anchor_status(
+        region_mapping,
+        page_index=page_index,
+        global_line_index=global_line_index,
+    )
+    if inference_reason == "anchor_interpolation":
+        if match_mode != "inferred":
+            raise LineRegionContractError(
+                "PDF-backed alignment shard for page "
+                f"{page_index} line region {global_line_index} has inconsistent "
+                "interpolation provenance: anchor_interpolation requires "
+                "match_mode 'inferred'."
+            )
+        if interpolation_anchor_status is None:
+            raise LineRegionContractError(
+                "PDF-backed alignment shard for page "
+                f"{page_index} line region {global_line_index} has inconsistent "
+                "interpolation provenance: anchor_interpolation requires "
+                "interpolation_anchor_status."
+            )
+    elif interpolation_anchor_status is not None:
+        raise LineRegionContractError(
+            "PDF-backed alignment shard for page "
+            f"{page_index} line region {global_line_index} has inconsistent "
+            "interpolation provenance: interpolation_anchor_status requires "
+            "inference_reason 'anchor_interpolation'."
+        )
     return ResolvedLineRegion(
         line=line,
         effective_line=_effective_line_for_region(
@@ -307,21 +344,9 @@ def resolve_line_region(
             page_index=page_index,
             global_line_index=global_line_index,
         ),
-        match_mode=_validated_match_mode(
-            region_mapping,
-            page_index=page_index,
-            global_line_index=global_line_index,
-        ),
-        inference_reason=_validated_inference_reason(
-            region_mapping,
-            page_index=page_index,
-            global_line_index=global_line_index,
-        ),
-        interpolation_anchor_status=_validated_interpolation_anchor_status(
-            region_mapping,
-            page_index=page_index,
-            global_line_index=global_line_index,
-        ),
+        match_mode=match_mode,
+        inference_reason=inference_reason,
+        interpolation_anchor_status=interpolation_anchor_status,
         geometry_relation=_validated_geometry_relation(
             region_mapping,
             page_index=page_index,

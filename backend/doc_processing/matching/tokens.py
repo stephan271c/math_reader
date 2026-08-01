@@ -214,15 +214,16 @@ def find_token_sequence_matches(
         end_token = len(haystack)
     start_token = max(0, min(start_token, len(haystack)))
     end_token = max(start_token, min(end_token, len(haystack)))
-    needle_values = tuple(needle)
-    needle_len = len(needle_values)
+    needle_len = len(needle)
     max_start = end_token - needle_len
     if max_start < start_token:
         return []
 
+    haystack_values = tuple(haystack)
+    needle_values = tuple(needle)
     matches: list[tuple[int, int]] = []
     for index in range(start_token, max_start + 1):
-        if tuple(haystack[index : index + needle_len]) == needle_values:
+        if haystack_values[index : index + needle_len] == needle_values:
             matches.append((index, index + needle_len))
     return matches
 

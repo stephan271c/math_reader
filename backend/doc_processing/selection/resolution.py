@@ -422,6 +422,50 @@ class SelectionGeometry:
 
 
 @dataclass(frozen=True, slots=True)
+class _OwnedRectangleLines:
+    page_index: int
+    original_rect_index: int
+    canonical_rect_order: int
+    lines: tuple[AlignmentLineReadModel, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _SelectionGeometryResult:
+    selected_lines: tuple[AlignmentLineReadModel, ...]
+    rectangle_groups: tuple[_OwnedRectangleLines, ...]
+    selected_page_indices: tuple[int, ...]
+
+    def with_selected_lines(
+        self,
+        selected_lines: tuple[AlignmentLineReadModel, ...],
+    ) -> _SelectionGeometryResult:
+        replacements = {
+            (line.page_index, line.global_line_index): line for line in selected_lines
+        }
+        expected_identities = {
+            (line.page_index, line.global_line_index) for line in self.selected_lines
+        }
+        if replacements.keys() != expected_identities:
+            raise SelectionAlignmentInvariantError(
+                "Selection geometry line replacement changed line identities"
+            )
+        return _SelectionGeometryResult(
+            selected_lines=selected_lines,
+            rectangle_groups=tuple(
+                replace(
+                    group,
+                    lines=tuple(
+                        replacements[(line.page_index, line.global_line_index)]
+                        for line in group.lines
+                    ),
+                )
+                for group in self.rectangle_groups
+            ),
+            selected_page_indices=self.selected_page_indices,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class _MappedLineSpan:
     line_index: int
     start: int
@@ -736,12 +780,13 @@ def resolve_from_alignment_index(
         if markdown_text
         else ()
     )
-    selected_lines = _select_alignment_lines(lines, page_rects)
+    selection_geometry = _select_alignment_geometry(lines, page_rects)
+    selected_lines = selection_geometry.selected_lines
     if not selected_lines:
         return None
 
     resolved_parts = _resolve_selection_parts(
-        selected_lines=selected_lines,
+        selection_geometry=selection_geometry,
         raw_text=raw_text,
         markdown_text=markdown_text,
         sentence_spans=resolved_sentence_spans,
@@ -762,7 +807,7 @@ def resolve_from_alignment_index(
         )
         if core_lines is not None:
             core_parts = _resolve_selection_parts(
-                selected_lines=core_lines,
+                selection_geometry=selection_geometry.with_selected_lines(core_lines),
                 raw_text=raw_text,
                 markdown_text=markdown_text,
                 sentence_spans=resolved_sentence_spans,
@@ -790,7 +835,7 @@ def resolve_from_alignment_index(
         raw_text=raw_text,
         resolved_text=raw_edge_policy.text,
         selected_line_count=len(selected_lines),
-        selected_page_indices=tuple(sorted(page_rects)),
+        selected_page_indices=selection_geometry.selected_page_indices,
         resolved_parts=resolved_parts,
         raw_edge_policy=raw_edge_policy,
     )
@@ -822,17 +867,33 @@ def _resolver_alignment_lines(
     )
 
 
-def _select_alignment_lines(
+def _select_alignment_geometry(
     lines: tuple[AlignmentLineReadModel, ...],
     page_rects: Mapping[int, tuple[_SelectionRect, ...]],
-) -> tuple[AlignmentLineReadModel, ...]:
+) -> _SelectionGeometryResult:
+    ordered_rects_by_page = {
+        page_index: tuple(
+            sorted(
+                enumerate(rects),
+                key=lambda item: (
+                    item[1].y0,
+                    item[1].x0,
+                    item[1].y1,
+                    item[1].x1,
+                    item[0],
+                ),
+            )
+        )
+        for page_index, rects in page_rects.items()
+    }
     selected_lines: list[AlignmentLineReadModel] = []
+    lines_by_owner: dict[tuple[int, int], list[AlignmentLineReadModel]] = {}
     for line in lines:
-        rects = page_rects.get(line.page_index)
+        rects = ordered_rects_by_page.get(line.page_index)
         if rects is None:
             continue
         bbox = list(line.bbox_2d)
-        for sel_rect in rects:
+        for canonical_order, (original_rect_index, sel_rect) in enumerate(rects):
             rect = sel_rect.as_tuple
             # EmbedPDF selections can clip line ascenders or descenders, so the
             # center-point test is paired with a small overlap threshold.
@@ -841,6 +902,9 @@ def _select_alignment_lines(
                 or _line_overlap_ratio(bbox, rect) > _LINE_OVERLAP_THRESHOLD
             ):
                 selected_lines.append(line)
+                lines_by_owner.setdefault(
+                    (line.page_index, original_rect_index), []
+                ).append(line)
                 break
     selected_lines.sort(
         key=lambda line: (
@@ -848,7 +912,33 @@ def _select_alignment_lines(
             line.global_line_index,
         )
     )
-    return tuple(selected_lines)
+    rectangle_groups = [
+        _OwnedRectangleLines(
+            page_index=page_index,
+            original_rect_index=original_rect_index,
+            canonical_rect_order=canonical_order,
+            lines=tuple(
+                sorted(
+                    lines_by_owner[(page_index, original_rect_index)],
+                    key=lambda line: (line.page_index, line.global_line_index),
+                )
+            ),
+        )
+        for page_index, ordered_rects in sorted(ordered_rects_by_page.items())
+        for canonical_order, (original_rect_index, _rect) in enumerate(ordered_rects)
+        if (page_index, original_rect_index) in lines_by_owner
+    ]
+    rectangle_groups.sort(
+        key=lambda group: (
+            group.lines[0].page_index,
+            group.lines[0].global_line_index,
+        )
+    )
+    return _SelectionGeometryResult(
+        selected_lines=tuple(selected_lines),
+        rectangle_groups=tuple(rectangle_groups),
+        selected_page_indices=tuple(sorted(page_rects)),
+    )
 
 
 def _context_core_retry_lines(
@@ -896,12 +986,13 @@ def _context_core_retry_lines(
 
 def _resolve_selection_parts(
     *,
-    selected_lines: tuple[AlignmentLineReadModel, ...],
+    selection_geometry: _SelectionGeometryResult,
     raw_text: str,
     markdown_text: str | None,
     sentence_spans: Sequence[MarkdownSentenceSpan],
     page_rects: Mapping[int, tuple[_SelectionRect, ...]],
 ) -> _ResolvedSelectionParts:
+    selected_lines = selection_geometry.selected_lines
     accumulator = _PartsAccumulator(sentence_spans)
     partial_decision = _partial_line_decision(
         selected_lines=selected_lines,
@@ -947,10 +1038,8 @@ def _resolve_selection_parts(
         accumulator.raw_line_count += 1
         accumulator.add_text_part(raw_text)
     else:
-        for group in _selected_rectangle_line_groups(
-            selected_lines,
-            page_rects=page_rects,
-        ):
+        for owned_group in selection_geometry.rectangle_groups:
+            group = owned_group.lines
             accumulator.begin_rectangle()
             for line in group:
                 accumulator.add_line_metadata(line)
@@ -1058,49 +1147,6 @@ def _is_genuinely_partial_width(
     selected_x1 = max(rect.x1 for rect in relevant_rects)
     epsilon = max(1e-6, (line_x1 - line_x0) * 1e-6)
     return selected_x0 > line_x0 + epsilon or selected_x1 < line_x1 - epsilon
-
-
-def _selected_rectangle_line_groups(
-    selected_lines: tuple[AlignmentLineReadModel, ...],
-    *,
-    page_rects: Mapping[int, tuple[_SelectionRect, ...]],
-) -> tuple[tuple[AlignmentLineReadModel, ...], ...]:
-    groups: list[tuple[AlignmentLineReadModel, ...]] = []
-    assigned_lines: set[tuple[int, int]] = set()
-    for page_index, rects in sorted(page_rects.items()):
-        ordered_rects = sorted(
-            enumerate(rects),
-            key=lambda item: (
-                item[1].y0,
-                item[1].x0,
-                item[1].y1,
-                item[1].x1,
-                item[0],
-            ),
-        )
-        for _rect_index, selection_rect in ordered_rects:
-            rect = selection_rect.as_tuple
-            group: list[AlignmentLineReadModel] = []
-            for line in selected_lines:
-                identity = (line.page_index, line.global_line_index)
-                if line.page_index != page_index or identity in assigned_lines:
-                    continue
-                bbox = list(line.bbox_2d)
-                if (
-                    _center_inside_rect(bbox, rect)
-                    or _line_overlap_ratio(bbox, rect) > _LINE_OVERLAP_THRESHOLD
-                ):
-                    group.append(line)
-                    assigned_lines.add(identity)
-            if group:
-                groups.append(tuple(group))
-    groups.sort(
-        key=lambda group: (
-            group[0].page_index,
-            group[0].global_line_index,
-        )
-    )
-    return tuple(groups)
 
 
 def _append_group_parts(

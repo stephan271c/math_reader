@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Sequence
-from functools import partial
+from dataclasses import dataclass
 
 from ..artifacts.bbox_index import (
     DocumentBboxIndex,
@@ -9,7 +10,7 @@ from ..artifacts.bbox_index import (
     PageLocalBboxIndex,
     block_positions_for_page,
 )
-from .candidate_lines import candidate_line_groups
+from .candidate_lines import PageLineGeometryEvidence
 from .fragment_interpolation import (
     fragment_owner_region,
     interpolated_fragment_spans,
@@ -18,6 +19,7 @@ from .fragment_interpolation import (
 )
 from ..geometry import block_to_pdf_region, required_page_meta_by_index
 from ..layout_region_types import (
+    CandidateLine,
     DocumentFragmentSpan,
     LineRegion,
     MarkdownBlockSpan,
@@ -29,40 +31,68 @@ from ..layout_region_types import (
 )
 from .line_match_modes import is_fuzzy_line_anchor, is_strong_line_anchor
 from .line_candidate_selection import select_monotonic_line_candidates
-from .line_span_candidates import line_span_candidates_for_window
+from .line_span_candidates import (
+    line_span_candidates_for_lines,
+)
 from ..artifacts.pdf_line_index import PdfLineIndex, normalize_geometry_match_text
 from .ordered_context import project_candidate_context
 from doc_processing.matching.text_spans import find_strict_full_text_span
-from doc_processing.matching.tokens import TokenizedText
+from doc_processing.matching.tokens import TokenRange, TokenWindow, TokenizedText
 
 
-# ---------------------------------------------------------------------------
-# Page-local OCR block windows
-# ---------------------------------------------------------------------------
+@dataclass(frozen=True, slots=True)
+class _PageTokenSource:
+    """One safely sliceable token source for overlapping block windows."""
 
+    raw_start: int
+    tokenized: TokenizedText
+    token_starts: tuple[int, ...]
+    token_ends: tuple[int, ...]
 
-def _window_block_regions(
-    block_spans: list[MarkdownBlockSpan],
-    page_meta: dict[int, dict[str, float]],
-) -> list[PdfBlockRegion] | None:
-    regions: list[PdfBlockRegion] = []
-    for block_span in block_spans:
-        region = block_to_pdf_region(block_span.block, page_meta)
-        if region is None:
+    @classmethod
+    def build(
+        cls,
+        document_markdown: str,
+        block_spans: Sequence[MarkdownBlockSpan],
+    ) -> _PageTokenSource:
+        raw_start = block_spans[0].start
+        raw_end = block_spans[-1].end
+        tokenized = TokenizedText.from_text(
+            document_markdown[raw_start:raw_end],
+            normalize_geometry_match_text,
+        )
+        return cls(
+            raw_start=raw_start,
+            tokenized=tokenized,
+            token_starts=tuple(token.raw_start for token in tokenized.tokens),
+            token_ends=tuple(token.raw_end for token in tokenized.tokens),
+        )
+
+    def window_for(self, raw_start: int, raw_end: int) -> TokenWindow | None:
+        local_start = raw_start - self.raw_start
+        local_end = raw_end - self.raw_start
+        text = self.tokenized.text
+        if not (0 <= local_start <= local_end <= len(text)):
             return None
-        regions.append(region)
-    return regions
 
+        def splits_non_whitespace_run(offset: int) -> bool:
+            return (
+                0 < offset < len(text)
+                and not text[offset - 1].isspace()
+                and not text[offset].isspace()
+            )
 
-def _required_pdf_region_for_block(
-    block: IndexedOcrBlock,
-    *,
-    page_meta: dict[int, dict[str, float]],
-) -> PdfBlockRegion:
-    region = block_to_pdf_region(block, page_meta)
-    if region is None:
-        raise ValueError("PDF block region requested without PDF page geometry")
-    return region
+        if splits_non_whitespace_run(local_start) or splits_non_whitespace_run(
+            local_end
+        ):
+            return None
+
+        token_start = bisect_left(self.token_starts, local_start)
+        token_end = bisect_right(self.token_ends, local_end)
+        return TokenWindow(
+            source=self.tokenized,
+            token_range=TokenRange(token_start, token_end),
+        )
 
 
 def _window_alignment_is_weak(fragments: list[DocumentFragmentSpan]) -> bool:
@@ -91,37 +121,40 @@ def _align_block_line_fragments(
     *,
     document_markdown: str,
     block_spans: list[MarkdownBlockSpan],
-    pdf_line_index: PdfLineIndex,
-    page_meta: dict[int, dict[str, float]],
+    candidate_groups: list[list[CandidateLine]],
+    pdf_region_for_block: Callable[[IndexedOcrBlock], PdfBlockRegion],
+    page_token_source: _PageTokenSource | None = None,
 ) -> list[DocumentFragmentSpan]:
     if not block_spans:
         return []
 
     window_start = block_spans[0].start
     window_end = block_spans[-1].end
-    block_text = document_markdown[window_start:window_end]
-    block_regions = _window_block_regions(block_spans, page_meta)
-    if block_regions is None:
-        return []
-    candidate_groups = candidate_line_groups(pdf_line_index, block_regions)
     lines = [line for group in candidate_groups for line in group]
     if not lines:
         return []
-    pdf_region_for_block = partial(_required_pdf_region_for_block, page_meta=page_meta)
 
-    tokenized_block = TokenizedText.from_text(block_text, normalize_geometry_match_text)
-    token_window = tokenized_block.full_window
+    if page_token_source is None:
+        token_window = None
+        token_source_start = window_start
+    else:
+        token_window = page_token_source.window_for(window_start, window_end)
+        token_source_start = page_token_source.raw_start
+    if token_window is None:
+        tokenized_block = TokenizedText.from_text(
+            document_markdown[window_start:window_end],
+            normalize_geometry_match_text,
+        )
+        token_window = tokenized_block.full_window
+        token_source_start = window_start
     if not token_window.has_tokens:
         return []
 
-    candidates_by_line = [
-        line_span_candidates_for_window(
-            line,
-            line_offset=line_index,
-            token_window=token_window,
-        )
-        for line_index, line in enumerate(lines)
-    ]
+    candidates_by_line = line_span_candidates_for_lines(
+        lines,
+        line_offsets=range(len(lines)),
+        token_window=token_window,
+    )
     monotonic_mapping = select_monotonic_line_candidates(candidates_by_line)
 
     segment_start = 0
@@ -136,7 +169,7 @@ def _align_block_line_fragments(
         ):
             segment_end += 1
 
-        left_boundary = 0
+        left_boundary = token_window.start_token
         right_boundary = token_window.end_token
         if segment_start > 0:
             previous_candidate = monotonic_mapping[segment_start - 1]
@@ -151,8 +184,9 @@ def _align_block_line_fragments(
         # This is the block-window interpolation layer: unresolved lines are
         # retried only inside the token bounds supplied by neighboring anchors.
         resolved_segment = resolve_unanchored_segment(
-            lines=lines,
             segment_indices=list(range(segment_start, segment_end)),
+            lines=lines,
+            ordinary_candidates_by_line=candidates_by_line,
             token_window=token_window,
             left_boundary=left_boundary,
             right_boundary=right_boundary,
@@ -182,13 +216,14 @@ def _align_block_line_fragments(
                     unresolved_line_indices=unresolved,
                     selected=monotonic_mapping,
                     token_window=token_window,
+                    token_source_start=token_source_start,
                     pdf_region_for_block=pdf_region_for_block,
                 )
             )
             unresolved = []
 
-        candidate_start = window_start + candidate.raw_start
-        candidate_end = window_start + candidate.raw_end
+        candidate_start = token_source_start + candidate.raw_start
+        candidate_end = token_source_start + candidate.raw_end
         context = project_candidate_context(
             document_markdown=document_markdown,
             block_spans=block_spans,
@@ -215,6 +250,7 @@ def _align_block_line_fragments(
                         mode=candidate.mode,
                     ),
                 ),
+                evidence_kind="hybrid_core_envelope",
                 occurrence_core=context.core,
                 envelope_kind=context.envelope_kind,
             )
@@ -230,6 +266,7 @@ def _align_block_line_fragments(
                 unresolved_line_indices=unresolved,
                 selected=monotonic_mapping,
                 token_window=token_window,
+                token_source_start=token_source_start,
                 pdf_region_for_block=pdf_region_for_block,
             )
         )
@@ -425,6 +462,50 @@ def align_ordered_block_spans(
     | None = None,
 ) -> list[DocumentFragmentSpan]:
     """Align ordered OCR block spans to PDF line fragments without crossing pages."""
+    block_regions = tuple(
+        block_to_pdf_region(block_span.block, page_meta) for block_span in block_spans
+    )
+    geometry_evidence = (
+        PageLineGeometryEvidence.build(
+            pdf_line_index,
+            [region for region in block_regions if region is not None],
+        )
+        if all(region is not None for region in block_regions)
+        else None
+    )
+    region_by_block_key = {
+        (
+            int(block_span.block["page_index"]),
+            int(block_span.block["global_block_index"]),
+        ): region
+        for block_span, region in zip(block_spans, block_regions, strict=True)
+        if region is not None
+    }
+
+    def pdf_region_for_block(block: IndexedOcrBlock) -> PdfBlockRegion:
+        block_key = (int(block["page_index"]), int(block["global_block_index"]))
+        try:
+            return region_by_block_key[block_key]
+        except KeyError as exc:
+            raise ValueError("PDF block region was not precomputed") from exc
+
+    page_token_source: _PageTokenSource | None = None
+
+    def align_positions(
+        positions: Sequence[int],
+        *,
+        shared_source: _PageTokenSource | None = None,
+    ) -> list[DocumentFragmentSpan]:
+        if geometry_evidence is None:
+            return []
+        return _align_block_line_fragments(
+            document_markdown=document_markdown,
+            block_spans=[block_spans[position] for position in positions],
+            candidate_groups=geometry_evidence.candidate_line_groups(positions),
+            pdf_region_for_block=pdf_region_for_block,
+            page_token_source=shared_source,
+        )
+
     fragments: list[DocumentFragmentSpan] = []
     consumed_positions: set[int] = set()
     local_index = 0
@@ -435,15 +516,9 @@ def align_ordered_block_spans(
             local_index += 1
             continue
 
-        single_window = [block_spans[position]]
         best_positions = [position]
-        best_window = single_window
-        best_fragments = _align_block_line_fragments(
-            document_markdown=document_markdown,
-            block_spans=single_window,
-            pdf_line_index=pdf_line_index,
-            page_meta=page_meta,
-        )
+        best_window = [block_spans[position]]
+        best_fragments = align_positions(best_positions)
         best_score = _window_alignment_score(best_fragments)
         single_score = best_score
 
@@ -475,12 +550,15 @@ def align_ordered_block_spans(
                         )
                     )
 
+            if candidate_windows and page_token_source is None:
+                page_token_source = _PageTokenSource.build(
+                    document_markdown,
+                    block_spans,
+                )
             for candidate_positions, candidate_window in candidate_windows:
-                candidate_fragments = _align_block_line_fragments(
-                    document_markdown=document_markdown,
-                    block_spans=candidate_window,
-                    pdf_line_index=pdf_line_index,
-                    page_meta=page_meta,
+                candidate_fragments = align_positions(
+                    candidate_positions,
+                    shared_source=page_token_source,
                 )
                 candidate_score = _window_alignment_score(candidate_fragments)
                 if candidate_score > best_score:
@@ -502,7 +580,7 @@ def align_ordered_block_spans(
             continue
 
         block_span = block_spans[position]
-        pdf_block_region = block_to_pdf_region(block_span.block, page_meta)
+        pdf_block_region = block_regions[position]
         ocr_block_region: OcrBlockRegion | None = None
         if pdf_block_region is None:
             ocr_block_region = block_to_ocr_region(block_span.block)
@@ -519,6 +597,7 @@ def align_ordered_block_spans(
                 pdf_block_region=pdf_block_region,
                 ocr_block_region=ocr_block_region,
                 line_regions=line_regions,
+                evidence_kind="coarse",
             )
         )
         consumed_positions.add(position)

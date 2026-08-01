@@ -36,6 +36,11 @@ ContextEnvelopeKind = Literal[
     "formula_environment",
     "ocr_block",
 ]
+FragmentEvidenceKind = Literal[
+    "authoritative_line_slices",
+    "hybrid_core_envelope",
+    "coarse",
+]
 GEOMETRY_RELATIONS: tuple[GeometryRelation, ...] = (
     "contained",
     "overlap",
@@ -93,6 +98,28 @@ class LineMatchKind(NamedTuple):
 
 
 @dataclass(frozen=True, slots=True)
+class LineAssignmentEvidence:
+    """Authoritative absolute Markdown ownership for one canonical PDF line."""
+
+    global_line_index: int
+    start: int
+    end: int
+    core_start: int
+    core_end: int
+    envelope_kind: ContextEnvelopeKind = "core"
+
+    def __post_init__(self) -> None:
+        if self.global_line_index < 0:
+            raise ValueError("LineAssignmentEvidence requires a nonnegative line index")
+        if self.start < 0 or self.start >= self.end:
+            raise ValueError("LineAssignmentEvidence requires 0 <= start < end")
+        if not (self.start <= self.core_start < self.core_end <= self.end):
+            raise ValueError(
+                "LineAssignmentEvidence core must be contained by its envelope"
+            )
+
+
+@dataclass(frozen=True, slots=True)
 class DocumentFragmentSpan:
     """Markdown character span with OCR/PDF regions that explain its page geometry."""
 
@@ -101,10 +128,31 @@ class DocumentFragmentSpan:
     pdf_block_region: PdfBlockRegion | None
     ocr_block_region: OcrBlockRegion | None
     line_regions: tuple[LineRegion, ...]
+    evidence_kind: FragmentEvidenceKind
+    line_assignments: tuple[LineAssignmentEvidence, ...] = ()
     occurrence_core: TextSpanBounds | None = None
     envelope_kind: ContextEnvelopeKind = "core"
 
     def __post_init__(self) -> None:
+        if self.evidence_kind == "authoritative_line_slices":
+            if not self.line_assignments or self.occurrence_core is not None:
+                raise ValueError(
+                    "Authoritative fragments require line assignments and no shared core"
+                )
+            if any(
+                assignment.start < self.start or assignment.end > self.end
+                for assignment in self.line_assignments
+            ):
+                raise ValueError(
+                    "Authoritative line assignments must be contained by the fragment"
+                )
+        elif self.evidence_kind == "hybrid_core_envelope":
+            if self.occurrence_core is None or self.line_assignments:
+                raise ValueError(
+                    "Hybrid fragments require a shared occurrence core only"
+                )
+        elif self.line_assignments or self.occurrence_core is not None:
+            raise ValueError("Coarse fragments cannot claim line-level evidence")
         if self.occurrence_core is not None and not (
             self.start
             <= self.occurrence_core.start

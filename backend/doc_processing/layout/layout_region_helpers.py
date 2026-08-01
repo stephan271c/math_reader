@@ -41,6 +41,16 @@ def upsert_best_line_span_candidate(
         by_span[key] = candidate
 
 
+def line_span_candidate_sort_key(
+    candidate: LineSpanCandidate,
+) -> tuple[float, int, int]:
+    return (
+        -candidate.score,
+        candidate.token_end - candidate.token_start,
+        candidate.token_start,
+    )
+
+
 def sorted_top_line_span_candidates(
     candidates: Iterable[LineSpanCandidate],
     *,
@@ -48,9 +58,5 @@ def sorted_top_line_span_candidates(
 ) -> list[LineSpanCandidate]:
     return sorted(
         candidates,
-        key=lambda candidate: (
-            -candidate.score,
-            candidate.token_end - candidate.token_start,
-            candidate.token_start,
-        ),
+        key=line_span_candidate_sort_key,
     )[:limit]
