@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -60,6 +61,7 @@ def test_pipeline_result_serializes_one_typed_reconciliation_authority() -> None
         reference_projection_totals=TexReferenceProjectionTotals(
             14, 15, 16, 17, 18, 19, 20, 21
         ),
+        reference_projection_outcome="full_tex_projection",
     )
     result = StatementPipelineResult.from_pipeline_data(
         chunking={"chunk_count": 1},
@@ -570,21 +572,50 @@ async def test_changed_matcher_policy_reuses_llm_cache_and_reruns_enrichment(
         async def store_part(self, *, run_key, chunk, payload):
             raise AssertionError("cache hit must not be rewritten")
 
-    def fake_run_enrichment(**kwargs):
+    def fake_structural_reconciliation(**kwargs):
         policy = kwargs["reconciliation_policy"]
         enrichment_recovery_settings.append(policy.automatic_recovery_enabled)
         enrichment_diagnostics_settings.append(
             kwargs["statement_matcher_diagnostics_enabled"]
         )
-        return (
-            {"statements": [], "summary": {}},
-            {"automatic_recovery_enabled": policy.automatic_recovery_enabled},
-            _empty_reconciliation_summary(),
+        return SimpleNamespace(
+            statements=(),
+            automatic_recovery_enabled=policy.automatic_recovery_enabled,
         )
 
     monkeypatch.setattr(
-        "doc_processing.extraction.statement_pipeline.run_enrichment",
-        fake_run_enrichment,
+        "doc_processing.extraction.statement_pipeline."
+        "run_structural_reconciliation_stage",
+        fake_structural_reconciliation,
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.statement_pipeline.run_geometry_enrichment_stage",
+        lambda structural, **kwargs: SimpleNamespace(
+            statements=(),
+            structural=structural,
+        ),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.statement_pipeline.run_base_reference_graph_stage",
+        lambda *args, **kwargs: SimpleNamespace(),
+    )
+    monkeypatch.setattr(
+        "doc_processing.extraction.statement_pipeline."
+        "run_tex_reference_projection_stage",
+        lambda *args, **kwargs: SimpleNamespace(outcome="no_tex"),
+    )
+
+    def fake_publication(projection, **kwargs):
+        del projection, kwargs
+        return SimpleNamespace(
+            resolved_statements={"statements": [], "summary": {}},
+            enrichment={"automatic_recovery_enabled": enrichment_recovery_settings[-1]},
+            reconciliation_summary=_empty_reconciliation_summary(),
+        )
+
+    monkeypatch.setattr(
+        "doc_processing.extraction.statement_pipeline.run_statement_publication_stage",
+        fake_publication,
     )
     layout = _pdf_backed_layout_context(
         document_id="doc",

@@ -12,7 +12,7 @@ from doc_processing.tex_source.contracts import TexStatement
 
 from .location import OcrLocationDecision
 from .statement_body_repair import StatementBodyRepairDecision
-from .statement_linker import StatementLinkDecision
+from .statement_linker import StatementLinkDecision, StatementLinkIdentityConflict
 
 
 @dataclass(slots=True)
@@ -43,14 +43,17 @@ class _TexRow:
     normalized: PreparedStatementContent
     decision: _StatementState
     link_decision: StatementLinkDecision | None = None
+    rejected_identity_conflicts: tuple[StatementLinkIdentityConflict, ...] = ()
     recovery_span: TextSpan | None = None
     canonical_location: CanonicalStatementLocation | None = None
     insertion_slot: int | None = None
     body_repair_decision: StatementBodyRepairDecision | None = None
+    complete_ocr_evidence: _RecoveryEvidence | None = None
     accepted_recovery_evidence: _RecoveryEvidence | None = None
     approximate_recovery_evidence: _RecoveryEvidence | None = None
     recovery_location_reason: str | None = None
     recovery_uses_tex: bool = False
+    merged_recovery_llm_id: str | None = None
     location_decision: OcrLocationDecision | None = None
 
 

@@ -44,11 +44,20 @@ def _degraded_summary() -> ReconciliationObservabilitySummary:
         expected_identity=StatementTargetIdentity(statement_type="example"),
         observed_identity=StatementTargetIdentity(statement_type="remark"),
     )
+    accepted = TexEdgeDecision(
+        mention_id="tex-mention-valid",
+        owner_kind="statement",
+        decision="projected",
+        source_final_index=147,
+        target_final_index=143,
+        target_kind="statement",
+    )
     return replace(
         _reconciliation_summary(),
         reference_projection_totals=TexReferenceProjectionTotals.from_decisions(
-            (decision,)
+            (decision, accepted)
         ),
+        reference_projection_outcome="degraded_tex_projection",
         reference_projection_conflict_examples=(
             TexReferenceProjectionConflictExample.from_decision(decision),
         ),
@@ -71,7 +80,7 @@ async def test_degraded_projection_records_completed_warning_with_bounded_exampl
     assert projection["status"] == "completed"
     assert projection["level"] == "warning"
     assert "skipped conflicts" in projection["message"]
-    assert projection["payload_json"]["projection_outcome"] == "degraded"
+    assert projection["payload_json"]["projection_outcome"] == "degraded_tex_projection"
     assert projection["payload_json"]["reference_skipped_conflict_count"] == 1
     assert projection["payload_json"]["reference_conflict_examples"] == [
         {
@@ -106,3 +115,18 @@ async def test_fatal_projection_is_failed_error_and_never_degraded() -> None:
         }
     ]
     assert "degraded" not in str(recorder.records)
+
+
+async def test_no_tex_projection_records_explicit_no_tex_outcome() -> None:
+    recorder = _RecordingStageRecorder()
+
+    await record_tex_resolution_outcomes(
+        cast(PipelineStageRecorder, recorder),
+        tex_result=None,
+        reconciliation=_reconciliation_summary(projection=False),
+    )
+
+    projection = recorder.records[-1]
+    assert projection["stage"] == "tex_reference_projection"
+    assert projection["status"] == "skipped"
+    assert projection["payload_json"] == {"projection_outcome": "no_tex"}

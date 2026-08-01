@@ -78,6 +78,19 @@ def _proof_owner_from_visible_claim(
             else:
                 wrong_type_evidence = True
 
+        identity_conflict = (
+            row.link_decision.identity_conflict
+            if row.link_decision is not None
+            else None
+        )
+        if (
+            identity_conflict is not None
+            and identity_conflict.llm_label == claim_number
+            and display_number is not None
+            and display_number != claim_number
+        ):
+            conflicting_evidence = True
+
         if row.decision.llm_index is not None:
             llm = llm_by_index[row.decision.llm_index]
             llm_number = normalize_label_canonical(llm.payload.author_label)

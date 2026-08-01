@@ -10,15 +10,19 @@ from doc_processing.matching.content import ContentGateThresholds
 from doc_processing.tex_source.contracts import ProofOwnershipResolution
 
 from .statement_body_repair import StatementBodyRepairDecision
-from .statement_linker import StatementLinkDecision, StatementLinkDiagnostics
+from .statement_linker import (
+    StatementLinkDecision,
+    StatementLinkDiagnostics,
+    StatementLinkIdentityConflict,
+)
 
 if TYPE_CHECKING:
     from doc_processing.extraction.contracts import ExtractedReferencePayload
     from doc_processing.extraction.statement_location import CanonicalStatementLocation
 
 
-RECONCILIATION_SCHEMA_VERSION = 4
-RECONCILIATION_POLICY_VERSION = "reference-backed-recovery-v2"
+RECONCILIATION_SCHEMA_VERSION = 5
+RECONCILIATION_POLICY_VERSION = "merged-row-recovery-v1"
 
 ProofDecisionKind = Literal[
     "attached",
@@ -37,6 +41,8 @@ ReferenceRecoveryAction = Literal[
     "type_corrected",
     "abstained",
 ]
+MergedRowRecoveryAction = Literal["split_recovered", "abstained"]
+MergedRowSegmentRole = Literal["owner", "recovered", "candidate"]
 
 
 class ReconciledStatementPayload(TypedDict):
@@ -53,6 +59,138 @@ class ReconciledStatementPayload(TypedDict):
     index: int
     part_file: str
     part_statement_index: int
+
+
+@dataclass(frozen=True, slots=True)
+class MergedRowSegmentEvidence:
+    """Body-free identity and geometry for one potential merged-row segment."""
+
+    tex_id: str
+    tex_label: str | None
+    tex_type: str | None
+    start_offset: int
+    end_offset: int
+    role: MergedRowSegmentRole
+
+    def __post_init__(self) -> None:
+        if not self.tex_id or self.tex_id.strip() != self.tex_id:
+            raise ValueError("merged-row segment requires a stable TeX identity")
+        if (
+            isinstance(self.start_offset, bool)
+            or isinstance(self.end_offset, bool)
+            or not isinstance(self.start_offset, int)
+            or not isinstance(self.end_offset, int)
+            or self.start_offset < 0
+            or self.start_offset >= self.end_offset
+        ):
+            raise ValueError("merged-row segment offsets are invalid")
+        if self.role not in {"owner", "recovered", "candidate"}:
+            raise ValueError("merged-row segment role is invalid")
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "tex_id": self.tex_id,
+            "tex_label": self.tex_label,
+            "tex_type": self.tex_type,
+            "start_offset": self.start_offset,
+            "end_offset": self.end_offset,
+            "role": self.role,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class MergedRowRecoveryDecision:
+    """One deterministic split or bounded abstention for a merged LLM row."""
+
+    llm_stable_id: str
+    llm_label: str | None
+    llm_type: str | None
+    llm_start_offset: int
+    llm_end_offset: int
+    action: MergedRowRecoveryAction
+    evidence: str
+    reason: str
+    segments: tuple[MergedRowSegmentEvidence, ...]
+    owner_start_offset: int | None = None
+    owner_end_offset: int | None = None
+
+    def __post_init__(self) -> None:
+        if not self.llm_stable_id or self.llm_stable_id.strip() != self.llm_stable_id:
+            raise ValueError("merged-row decision requires a stable LLM identity")
+        if (
+            isinstance(self.llm_start_offset, bool)
+            or isinstance(self.llm_end_offset, bool)
+            or not isinstance(self.llm_start_offset, int)
+            or not isinstance(self.llm_end_offset, int)
+            or self.llm_start_offset < 0
+            or self.llm_start_offset >= self.llm_end_offset
+        ):
+            raise ValueError("merged-row decision offsets are invalid")
+        if self.action not in {"split_recovered", "abstained"}:
+            raise ValueError("merged-row decision action is invalid")
+        if (self.owner_start_offset is None) != (self.owner_end_offset is None):
+            raise ValueError("merged-row owner offsets must occur together")
+        if self.owner_start_offset is not None and (
+            isinstance(self.owner_start_offset, bool)
+            or isinstance(self.owner_end_offset, bool)
+            or not isinstance(self.owner_start_offset, int)
+            or not isinstance(self.owner_end_offset, int)
+            or self.owner_start_offset < self.llm_start_offset
+            or self.owner_end_offset is None
+            or self.owner_start_offset >= self.owner_end_offset
+            or self.owner_end_offset > self.llm_end_offset
+        ):
+            raise ValueError("merged-row owner offsets are invalid")
+        if not self.evidence or not self.reason or not self.segments:
+            raise ValueError("merged-row decision requires bounded evidence")
+        if len({row.tex_id for row in self.segments}) != len(self.segments):
+            raise ValueError("merged-row segment identities must be unique")
+        if any(
+            row.start_offset < self.llm_start_offset
+            or row.end_offset > self.llm_end_offset
+            for row in self.segments
+        ):
+            raise ValueError("merged-row segments must stay inside the LLM row")
+        owner_count = sum(row.role == "owner" for row in self.segments)
+        recovered_count = sum(row.role == "recovered" for row in self.segments)
+        if self.action == "abstained":
+            if recovered_count or owner_count > 1:
+                raise ValueError("abstained merged-row evidence has invalid roles")
+            return
+        ordered = tuple(
+            sorted(self.segments, key=lambda row: (row.start_offset, row.end_offset))
+        )
+        if ordered != self.segments or any(
+            left.end_offset > right.start_offset
+            for left, right in zip(ordered, ordered[1:], strict=False)
+        ):
+            raise ValueError(
+                "recovered merged-row segments must be ordered and disjoint"
+            )
+        if len(self.segments) == 1:
+            if recovered_count != 1 or owner_count or self.owner_start_offset is None:
+                raise ValueError("single-subspan recovery requires an external owner")
+        elif (
+            owner_count != 1
+            or recovered_count != len(self.segments) - 1
+            or self.owner_start_offset is not None
+        ):
+            raise ValueError("multi-segment recovery requires exactly one typed owner")
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "llm_stable_id": self.llm_stable_id,
+            "llm_label": self.llm_label,
+            "llm_type": self.llm_type,
+            "llm_start_offset": self.llm_start_offset,
+            "llm_end_offset": self.llm_end_offset,
+            "owner_start_offset": self.owner_start_offset,
+            "owner_end_offset": self.owner_end_offset,
+            "action": self.action,
+            "evidence": self.evidence,
+            "reason": self.reason,
+            "segments": [row.to_payload() for row in self.segments],
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,6 +417,12 @@ class ReconciliationResult:
     link_decisions: tuple[StatementLinkDecision, ...]
     body_repair_decisions: tuple[StatementBodyRepairDecision, ...]
     proof_decisions: tuple[ProofDecision, ...]
+    statement_link_identity_conflicts: tuple[StatementLinkIdentityConflict, ...] = (
+        field(default_factory=tuple)
+    )
+    merged_row_recovery_decisions: tuple[MergedRowRecoveryDecision, ...] = field(
+        default_factory=tuple
+    )
     statement_link_diagnostics: StatementLinkDiagnostics | None = field(
         default=None,
         repr=False,
@@ -318,6 +462,31 @@ class ReconciliationResult:
             )
         if len({row.tex_id for row in self.link_decisions}) != len(self.link_decisions):
             raise ValueError("statement link TeX identities must be unique")
+        conflict_pairs = tuple(
+            (row.tex_id, row.llm_stable_id)
+            for row in self.statement_link_identity_conflicts
+        )
+        if len(set(conflict_pairs)) != len(conflict_pairs):
+            raise ValueError("statement identity conflicts must name unique pairs")
+        decision_by_tex = {row.tex_id: row for row in self.link_decisions}
+        if any(
+            row.tex_id not in decision_by_tex
+            for row in self.statement_link_identity_conflicts
+        ):
+            raise ValueError("statement identity conflicts must name a TeX decision")
+        if any(
+            row.identity_conflict is not None
+            and (row.tex_id, row.identity_conflict.llm_stable_id) not in conflict_pairs
+            for row in self.link_decisions
+        ):
+            raise ValueError(
+                "unlinked identity conflict is absent from result evidence"
+            )
+        merged_llm_ids = tuple(
+            row.llm_stable_id for row in self.merged_row_recovery_decisions
+        )
+        if len(set(merged_llm_ids)) != len(merged_llm_ids):
+            raise ValueError("merged-row decisions must have unique LLM identities")
         linked = [row for row in self.link_decisions if row.outcome == "linked"]
         linked_llm_ids = [row.llm_stable_id for row in linked]
         if len(linked_llm_ids) != len(set(linked_llm_ids)):
@@ -405,6 +574,17 @@ class ReconciliationResult:
             index < 0 or index >= len(self.statements) for index in location_indices
         ):
             raise ValueError("canonical statement location index is outside the union")
+        ordered_locations = sorted(
+            (location.span for _, location in self.statement_locations),
+            key=lambda span: (span.start, span.end),
+        )
+        if any(
+            left.end > right.start
+            for left, right in zip(
+                ordered_locations, ordered_locations[1:], strict=False
+            )
+        ):
+            raise ValueError("canonical statement locations must not overlap")
         link_index_by_tex_id = {
             row.tex_id: index for index, row in enumerate(self.link_decisions)
         }
@@ -444,6 +624,10 @@ class ReconciliationResult:
 
 
 __all__ = [
+    "MergedRowRecoveryAction",
+    "MergedRowRecoveryDecision",
+    "MergedRowSegmentEvidence",
+    "MergedRowSegmentRole",
     "ProofDecision",
     "ProofDecisionKind",
     "RECONCILIATION_POLICY_VERSION",

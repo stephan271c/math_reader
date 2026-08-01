@@ -13,6 +13,10 @@ from doc_processing.matching.statement_identity import (
     STATEMENT_PAIR_EVIDENCE_VERSION,
 )
 from doc_processing.reconciliation.contracts import ReconciliationResult
+from doc_processing.reconciliation.contracts import (
+    MergedRowRecoveryDecision,
+    MergedRowSegmentEvidence,
+)
 from doc_processing.reconciliation.observability import (
     ReconciliationObservabilitySummary,
 )
@@ -111,6 +115,7 @@ def test_observability_counts_only_production_link_and_body_decisions() -> None:
             "linked": 1,
             "unlinked": 1,
             "command_conflicted": 0,
+            "identity_conflicted": 0,
             "by_no_link_reason": {"no_admissible_pair": 1},
         },
         "proof_counts": {
@@ -129,6 +134,12 @@ def test_observability_counts_only_production_link_and_body_decisions() -> None:
             "replaced_from_ocr": 0,
             "replaced_from_tex": 0,
         },
+        "merged_row_recovery_counts": {
+            "detected": 0,
+            "split_recovered": 0,
+            "abstained": 0,
+        },
+        "reference_projection_outcome": "no_tex",
     }
     assert isinstance(diagnostics, dict)
     assert diagnostics["order_disposition"] == "trusted_monotonic"
@@ -141,6 +152,8 @@ def test_observability_counts_only_production_link_and_body_decisions() -> None:
     assert "statement_alignment_algorithm_version" not in event
     assert event["linked_statement_count"] == 1
     assert event["statement_body_ocr_replacement_count"] == 0
+    assert event["label_identity_conflict_count"] == 0
+    assert event["merged_row_detected_count"] == 0
     assert event["statement_matcher_diagnostics"] == diagnostics
     assert diagnostics["algorithm_version"] == STATEMENT_ALIGNMENT_ALGORITHM_VERSION
     assert not any(
@@ -160,7 +173,88 @@ def test_observability_counts_only_production_link_and_body_decisions() -> None:
     )
 
 
-def test_projection_observability_is_degraded_and_bounds_conflict_examples() -> None:
+def test_observability_reports_split_abstention_and_label_conflict_examples() -> None:
+    body = PreparedStatementContent.from_text(
+        "Every compact alpha space admits one finite beta cover."
+    )
+    run = link_statements(
+        (
+            StatementLinkTexRow(
+                "tex-7.8",
+                body,
+                author_label="7.8",
+                canonical_type="example",
+            ),
+        ),
+        (
+            StatementLinkLlmRow(
+                "part.json#0",
+                body,
+                author_label="7.7",
+                canonical_type="remark",
+                start_offset=10,
+                end_offset=90,
+            ),
+        ),
+    )
+    split = MergedRowRecoveryDecision(
+        llm_stable_id="part.json#split",
+        llm_label="7.7",
+        llm_type="remark",
+        llm_start_offset=100,
+        llm_end_offset=300,
+        action="split_recovered",
+        evidence="ordered_complete_ocr_subspans",
+        reason="unique_ordered_partition",
+        segments=(
+            MergedRowSegmentEvidence("tex-owner", "7.7", "remark", 110, 180, "owner"),
+            MergedRowSegmentEvidence(
+                "tex-recovered", "7.8", "example", 190, 280, "recovered"
+            ),
+        ),
+    )
+    abstained = MergedRowRecoveryDecision(
+        llm_stable_id="part.json#abstained",
+        llm_label="8.1",
+        llm_type="theorem",
+        llm_start_offset=400,
+        llm_end_offset=600,
+        action="abstained",
+        evidence="strict_differently_labeled_subspan",
+        reason="proof_overlap",
+        segments=(
+            MergedRowSegmentEvidence(
+                "tex-candidate", "8.2", "lemma", 450, 550, "candidate"
+            ),
+        ),
+    )
+    result = ReconciliationResult(
+        statements=(),
+        statement_text_origins=(),
+        tex_to_final_index=(),
+        link_decisions=run.decisions,
+        statement_link_identity_conflicts=run.identity_conflicts,
+        body_repair_decisions=(),
+        proof_decisions=(),
+        merged_row_recovery_decisions=(split, abstained),
+    )
+
+    summary = ReconciliationObservabilitySummary.from_results(result, projection=None)
+    event = summary.reconciliation_event_payload()
+
+    assert event["label_identity_conflict_count"] == 1
+    assert event["merged_row_detected_count"] == 2
+    assert event["merged_row_split_recovered_count"] == 1
+    assert event["merged_row_abstained_count"] == 1
+    assert event["label_identity_conflict_examples"][0]["tex_id"] == "tex-7.8"
+    assert event["merged_row_recovery_examples"][0]["action"] == "split_recovered"
+    assert event["merged_row_recovery_examples"][1]["reason"] == "proof_overlap"
+    assert "statement body" not in str(event)
+
+
+def test_projection_observability_reports_fallback_and_bounds_conflict_examples() -> (
+    None
+):
     expected = StatementTargetIdentity(
         statement_type="example",
         source_label="wmex",
@@ -206,7 +300,7 @@ def test_projection_observability_is_degraded_and_bounds_conflict_examples() -> 
     )
     event = summary.reference_projection_event_payload()
 
-    assert event["projection_outcome"] == "degraded"
+    assert event["projection_outcome"] == "base_graph_fallback"
     assert event["reference_mention_count"] == 7
     assert event["reference_valid_count"] == 0
     assert event["reference_skipped_conflict_count"] == 7

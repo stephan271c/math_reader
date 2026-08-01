@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, replace
 import hashlib
 import json
@@ -58,6 +58,7 @@ AbstentionReason = Literal[
     "unordered_component_ambiguous",
 ]
 StatementEvidenceByPair = Mapping[tuple[str, str], StatementPairEvidence]
+ExcludedStatementPairs = Set[tuple[str, str]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -500,6 +501,7 @@ def _longest_monotonic_exact_edges(
 def _unique_exact_edges(
     sources: Sequence[OrderedStatementRow],
     candidates: Sequence[OrderedStatementRow],
+    excluded_pairs: ExcludedStatementPairs,
 ) -> tuple[tuple[int, int], ...]:
     source_exact = _exact_positions(sources)
     candidate_exact = _exact_positions(candidates)
@@ -507,7 +509,13 @@ def _unique_exact_edges(
         sorted(
             (source_positions[0], candidate_exact[key][0])
             for key, source_positions in source_exact.items()
-            if len(source_positions) == 1 and len(candidate_exact.get(key, ())) == 1
+            if len(source_positions) == 1
+            and len(candidate_exact.get(key, ())) == 1
+            and (
+                sources[source_positions[0]].stable_id,
+                candidates[candidate_exact[key][0]].stable_id,
+            )
+            not in excluded_pairs
         )
     )
 
@@ -624,6 +632,7 @@ def _retrieve_and_score(
     candidate_offset: int,
     policy: StatementAlignmentPolicy,
     evidence_by_pair: StatementEvidenceByPair | None,
+    excluded_pairs: ExcludedStatementPairs,
     measure_timings: bool,
 ) -> tuple[
     tuple[_AdmissibleEdge, ...],
@@ -642,6 +651,8 @@ def _retrieve_and_score(
     for (source_position, candidate_position), overlap in sorted(local_pairs.items()):
         source = sources[source_position]
         candidate = candidates[candidate_position]
+        if (source.stable_id, candidate.stable_id) in excluded_pairs:
+            continue
         evidence = _collect_evidence(
             source,
             candidate,
@@ -995,6 +1006,7 @@ def _trusted_alignment(
     anchors: tuple[tuple[int, int], ...],
     policy: StatementAlignmentPolicy,
     evidence_by_pair: StatementEvidenceByPair | None,
+    excluded_pairs: ExcludedStatementPairs,
     anchor_seconds: float,
     measure_timings: bool,
     collect_diagnostics: bool,
@@ -1029,6 +1041,7 @@ def _trusted_alignment(
             candidate_offset=candidate_start,
             policy=policy,
             evidence_by_pair=evidence_by_pair,
+            excluded_pairs=excluded_pairs,
             measure_timings=measure_timings,
         )
         retrieved_pair_count += gap_retrieved_pair_count
@@ -1128,6 +1141,7 @@ def _order_independent_alignment(
     policy: StatementAlignmentPolicy,
     config: StatementAlignmentConfig,
     evidence_by_pair: StatementEvidenceByPair | None,
+    excluded_pairs: ExcludedStatementPairs,
     anchor_seconds: float,
     measure_timings: bool,
     collect_diagnostics: bool,
@@ -1144,6 +1158,7 @@ def _order_independent_alignment(
         candidate_offset=0,
         policy=policy,
         evidence_by_pair=evidence_by_pair,
+        excluded_pairs=excluded_pairs,
         measure_timings=measure_timings,
     )
     admitted_pairs = {(edge.source_position, edge.candidate_position) for edge in edges}
@@ -1258,6 +1273,7 @@ def align_statements(
     policy: StatementAlignmentPolicy = DEFINITIVE_STATEMENT_ALIGNMENT_POLICY,
     config: StatementAlignmentConfig = StatementAlignmentConfig(),
     evidence_by_pair: StatementEvidenceByPair | None = None,
+    excluded_pairs: ExcludedStatementPairs = frozenset(),
     collect_diagnostics: bool = True,
     measure_memory: bool = True,
     measure_timings: bool = True,
@@ -1276,6 +1292,13 @@ def align_statements(
         raise TypeError("statement alignment memory measurement must be boolean")
     if not isinstance(measure_timings, bool):
         raise TypeError("statement alignment timing measurement must be boolean")
+    if not isinstance(excluded_pairs, Set) or any(
+        not isinstance(pair, tuple)
+        or len(pair) != 2
+        or any(not isinstance(identity, str) or not identity for identity in pair)
+        for pair in excluded_pairs
+    ):
+        raise TypeError("excluded statement pairs must contain stable identity pairs")
 
     measure_memory = collect_diagnostics and measure_memory
     measure_timings = collect_diagnostics and measure_timings
@@ -1287,7 +1310,7 @@ def align_statements(
         anchor_started = perf_counter() if measure_timings else None
         sources = _ordered_rows(source_rows, "source")
         candidates = _ordered_rows(candidate_rows, "candidate")
-        unique_exact_edges = _unique_exact_edges(sources, candidates)
+        unique_exact_edges = _unique_exact_edges(sources, candidates, excluded_pairs)
         monotonic_exact_edges = _longest_monotonic_exact_edges(unique_exact_edges)
         crossing_count = len(unique_exact_edges) - len(monotonic_exact_edges)
         anchor_seconds = (
@@ -1300,6 +1323,7 @@ def align_statements(
                 anchors=unique_exact_edges,
                 policy=policy,
                 evidence_by_pair=evidence_by_pair,
+                excluded_pairs=excluded_pairs,
                 anchor_seconds=anchor_seconds,
                 measure_timings=measure_timings,
                 collect_diagnostics=collect_diagnostics,
@@ -1314,6 +1338,7 @@ def align_statements(
                 policy=policy,
                 config=config,
                 evidence_by_pair=evidence_by_pair,
+                excluded_pairs=excluded_pairs,
                 anchor_seconds=anchor_seconds,
                 measure_timings=measure_timings,
                 collect_diagnostics=collect_diagnostics,
@@ -1341,6 +1366,7 @@ __all__ = [
     "AbstentionReason",
     "AssignmentMethod",
     "DEFINITIVE_STATEMENT_ALIGNMENT_POLICY",
+    "ExcludedStatementPairs",
     "InputOrderContract",
     "NoLinkReason",
     "OrderDisposition",

@@ -30,7 +30,13 @@ from .observability import (
     observe_statement_stage,
 )
 from .progress import ProgressCallback, report_required_progress
-from .region_enrichment import run_enrichment
+from .region_enrichment import (
+    run_base_reference_graph_stage,
+    run_geometry_enrichment_stage,
+    run_statement_publication_stage,
+    run_structural_reconciliation_stage,
+    run_tex_reference_projection_stage,
+)
 
 
 @dataclass(frozen=True, slots=True, init=False)
@@ -186,19 +192,72 @@ async def run_statement_pipeline_async(
             observer=observer,
             usage_observer=usage_observer,
         )
-        resolved_statements, enrichment, reconciliation_summary = run_enrichment(
-            document_id=document_id,
-            markdown_text=markdown_text,
-            layout_context=layout_context,
-            parts=parts,
-            config=config.enrichment,
-            tex_result=tex_result,
-            reconciliation_policy=reconciliation_policy,
-            statement_matcher_diagnostics_enabled=(
-                statement_matcher_diagnostics_enabled
+        structural = await observe_statement_stage(
+            observer,
+            stage=StatementTelemetryStage.STRUCTURAL_RECONCILIATION,
+            payload_json={"part_count": len(parts)},
+            operation=lambda: run_structural_reconciliation_stage(
+                markdown_text=markdown_text,
+                parts=parts,
+                tex_result=tex_result,
+                reconciliation_policy=reconciliation_policy,
+                statement_matcher_diagnostics_enabled=(
+                    statement_matcher_diagnostics_enabled
+                ),
             ),
         )
-        return extraction, enrichment, resolved_statements, reconciliation_summary
+        geometry = await observe_statement_stage(
+            observer,
+            stage=StatementTelemetryStage.GEOMETRY_ENRICHMENT,
+            payload_json={"statement_count": len(structural.statements)},
+            operation=lambda: run_geometry_enrichment_stage(
+                structural,
+                markdown_text=markdown_text,
+                layout_context=layout_context,
+                config=config.enrichment,
+            ),
+        )
+        base = await observe_statement_stage(
+            observer,
+            stage=StatementTelemetryStage.BASE_REFERENCE_GRAPH,
+            payload_json={"statement_count": len(geometry.statements)},
+            operation=lambda: run_base_reference_graph_stage(
+                geometry,
+                layout_context=layout_context,
+                config=config.enrichment,
+                tex_result=tex_result,
+            ),
+        )
+        projection = await observe_statement_stage(
+            observer,
+            stage=StatementTelemetryStage.TEX_REFERENCE_PROJECTION,
+            payload_json={
+                "tex_available": (
+                    tex_result is not None
+                    and tex_result.status in {"available", "partial"}
+                )
+            },
+            operation=lambda: run_tex_reference_projection_stage(
+                base,
+                tex_result=tex_result,
+            ),
+            emit_completed=False,
+        )
+        publication = await observe_statement_stage(
+            observer,
+            stage=StatementTelemetryStage.STATEMENT_PUBLICATION,
+            payload_json={"publication_outcome": projection.outcome},
+            operation=lambda: run_statement_publication_stage(
+                projection,
+                document_id=document_id,
+            ),
+        )
+        return (
+            extraction,
+            publication.enrichment,
+            publication.resolved_statements,
+            publication.reconciliation_summary,
+        )
 
     (
         extraction,

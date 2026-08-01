@@ -6,17 +6,28 @@ from collections import Counter
 from dataclasses import dataclass, field, fields
 
 from doc_processing.references.tex_overlay import (
+    TEX_REFERENCE_PROJECTION_OUTCOMES,
     TexReferenceProjectionConflictExample,
+    TexReferenceProjectionOutcome,
     TexReferenceProjectionResult,
     TexReferenceProjectionTotals,
+    classify_tex_reference_projection_outcome,
 )
 from doc_processing.matching.content import STATEMENT_PREPARATION_VERSION
 from doc_processing.matching.statement_identity import (
     STATEMENT_PAIR_EVIDENCE_VERSION,
 )
 
-from .contracts import RECONCILIATION_POLICY_VERSION, ReconciliationResult
-from .statement_linker import STATEMENT_LINKER_VERSION, StatementLinkDiagnostics
+from .contracts import (
+    RECONCILIATION_POLICY_VERSION,
+    MergedRowRecoveryDecision,
+    ReconciliationResult,
+)
+from .statement_linker import (
+    STATEMENT_LINKER_VERSION,
+    StatementLinkDiagnostics,
+    StatementLinkIdentityConflict,
+)
 
 
 def _validate_counts(value: object, *, context: str) -> None:
@@ -48,6 +59,7 @@ class StatementLinkCounts:
     linked: int = 0
     unlinked: int = 0
     command_conflicted: int = 0
+    identity_conflicted: int = 0
     by_no_link_reason: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
@@ -66,6 +78,7 @@ class StatementLinkCounts:
             "linked": self.linked,
             "unlinked": self.unlinked,
             "command_conflicted": self.command_conflicted,
+            "identity_conflicted": self.identity_conflicted,
             "by_no_link_reason": dict(self.by_no_link_reason),
         }
 
@@ -99,6 +112,21 @@ class StatementBodyRepairCounts:
 
 
 @dataclass(frozen=True, slots=True)
+class MergedRowRecoveryCounts:
+    detected: int = 0
+    split_recovered: int = 0
+    abstained: int = 0
+
+    def __post_init__(self) -> None:
+        _validate_counts(self, context="merged-row recovery count")
+        if self.split_recovered + self.abstained != self.detected:
+            raise ValueError("merged-row recovery outcomes must reconcile to detected")
+
+    def to_payload(self) -> dict[str, int]:
+        return {item.name: getattr(self, item.name) for item in fields(self)}
+
+
+@dataclass(frozen=True, slots=True)
 class ProofDecisionCounts:
     owned: int
     located: int
@@ -126,10 +154,16 @@ class ReconciliationObservabilitySummary:
     body_repair_counts: StatementBodyRepairCounts = field(
         default_factory=StatementBodyRepairCounts
     )
+    merged_row_recovery_counts: MergedRowRecoveryCounts = field(
+        default_factory=MergedRowRecoveryCounts
+    )
+    label_identity_conflict_examples: tuple[StatementLinkIdentityConflict, ...] = ()
+    merged_row_recovery_examples: tuple[MergedRowRecoveryDecision, ...] = ()
     reference_projection_totals: TexReferenceProjectionTotals | None = None
     reference_projection_conflict_examples: tuple[
         TexReferenceProjectionConflictExample, ...
     ] = ()
+    reference_projection_outcome: TexReferenceProjectionOutcome = "no_tex"
     statement_link_provenance: StatementLinkProvenance = field(
         default_factory=StatementLinkProvenance
     )
@@ -144,6 +178,18 @@ class ReconciliationObservabilitySummary:
             raise ValueError("proof counts must use the typed count contract")
         if not isinstance(self.body_repair_counts, StatementBodyRepairCounts):
             raise ValueError("body repair counts must use the typed count contract")
+        if not isinstance(self.merged_row_recovery_counts, MergedRowRecoveryCounts):
+            raise ValueError("merged-row counts must use the typed count contract")
+        if len(self.label_identity_conflict_examples) > 5 or any(
+            not isinstance(row, StatementLinkIdentityConflict)
+            for row in self.label_identity_conflict_examples
+        ):
+            raise ValueError("statement identity conflict examples are invalid")
+        if len(self.merged_row_recovery_examples) > 5 or any(
+            not isinstance(row, MergedRowRecoveryDecision)
+            for row in self.merged_row_recovery_examples
+        ):
+            raise ValueError("merged-row recovery examples are invalid")
         if not isinstance(self.statement_link_provenance, StatementLinkProvenance):
             raise ValueError("statement linking must use typed version provenance")
         totals = self.reference_projection_totals
@@ -157,6 +203,10 @@ class ReconciliationObservabilitySummary:
             raise ValueError("reference projection conflict examples are invalid")
         if examples and (totals is None or totals.skipped_conflicts == 0):
             raise ValueError("reference projection conflict examples require conflicts")
+        if self.reference_projection_outcome not in TEX_REFERENCE_PROJECTION_OUTCOMES:
+            raise ValueError("reference projection outcome is invalid")
+        if (totals is None) != (self.reference_projection_outcome == "no_tex"):
+            raise ValueError("reference projection outcome disagrees with totals")
 
     @classmethod
     def from_results(
@@ -178,6 +228,9 @@ class ReconciliationObservabilitySummary:
                     row.command_evidence is not None
                     and row.command_evidence.conflicting
                     for row in links
+                ),
+                identity_conflicted=len(
+                    reconciliation.statement_link_identity_conflicts
                 ),
                 by_no_link_reason=tuple(
                     sorted(
@@ -215,8 +268,28 @@ class ReconciliationObservabilitySummary:
                     row.action == "replace_from_tex" for row in repairs
                 ),
             ),
+            merged_row_recovery_counts=MergedRowRecoveryCounts(
+                detected=len(reconciliation.merged_row_recovery_decisions),
+                split_recovered=sum(
+                    row.action == "split_recovered"
+                    for row in reconciliation.merged_row_recovery_decisions
+                ),
+                abstained=sum(
+                    row.action == "abstained"
+                    for row in reconciliation.merged_row_recovery_decisions
+                ),
+            ),
+            label_identity_conflict_examples=(
+                reconciliation.statement_link_identity_conflicts[:5]
+            ),
+            merged_row_recovery_examples=(
+                reconciliation.merged_row_recovery_decisions[:5]
+            ),
             reference_projection_totals=(
                 projection.totals if projection is not None else None
+            ),
+            reference_projection_outcome=classify_tex_reference_projection_outcome(
+                projection.decisions if projection is not None else None
             ),
             reference_projection_conflict_examples=(
                 tuple(
@@ -238,6 +311,9 @@ class ReconciliationObservabilitySummary:
             "link_counts": self.link_counts.to_payload(),
             "proof_counts": self.proof_counts.to_payload(),
             "body_repair_counts": self.body_repair_counts.to_payload(),
+            "merged_row_recovery_counts": (
+                self.merged_row_recovery_counts.to_payload()
+            ),
         }
         if self.reference_projection_totals is not None:
             payload["reference_projection_totals"] = (
@@ -248,6 +324,15 @@ class ReconciliationObservabilitySummary:
                 example.to_payload()
                 for example in self.reference_projection_conflict_examples
             ]
+        if self.label_identity_conflict_examples:
+            payload["label_identity_conflict_examples"] = [
+                row.to_payload() for row in self.label_identity_conflict_examples
+            ]
+        if self.merged_row_recovery_examples:
+            payload["merged_row_recovery_examples"] = [
+                row.to_payload() for row in self.merged_row_recovery_examples
+            ]
+        payload["reference_projection_outcome"] = self.reference_projection_outcome
         if self.statement_link_diagnostics is not None:
             payload["statement_link_diagnostics"] = (
                 self.statement_link_diagnostics.to_payload()
@@ -258,6 +343,7 @@ class ReconciliationObservabilitySummary:
         links = self.link_counts
         repairs = self.body_repair_counts
         proofs = self.proof_counts
+        merged = self.merged_row_recovery_counts
         payload: dict[str, object] = {
             "reconciliation_version": self.policy_version,
             "statement_linker_version": self.statement_link_provenance.linker_version,
@@ -272,6 +358,16 @@ class ReconciliationObservabilitySummary:
             "unlinked_statement_count": links.unlinked,
             "link_command_conflict_count": links.command_conflicted,
             "statement_no_link_reason_counts": dict(links.by_no_link_reason),
+            "label_identity_conflict_count": links.identity_conflicted,
+            "label_identity_conflict_examples": [
+                row.to_payload() for row in self.label_identity_conflict_examples
+            ],
+            "merged_row_detected_count": merged.detected,
+            "merged_row_split_recovered_count": merged.split_recovered,
+            "merged_row_abstained_count": merged.abstained,
+            "merged_row_recovery_examples": [
+                row.to_payload() for row in self.merged_row_recovery_examples
+            ],
             "statement_body_repair_count": repairs.total,
             "statement_body_kept_count": repairs.kept,
             "statement_body_ocr_replacement_count": repairs.replaced_from_ocr,
@@ -296,7 +392,7 @@ class ReconciliationObservabilitySummary:
                 "reconciliation summary has no reference projection totals"
             )
         return {
-            "projection_outcome": ("degraded" if totals.skipped_conflicts else "full"),
+            "projection_outcome": self.reference_projection_outcome,
             "reference_mention_count": totals.mentions_considered,
             "reference_eligible_count": totals.eligible_statement_edges,
             "reference_valid_count": totals.valid_statement_edges,
@@ -316,6 +412,7 @@ class ReconciliationObservabilitySummary:
 
 
 __all__ = [
+    "MergedRowRecoveryCounts",
     "ProofDecisionCounts",
     "ReconciliationObservabilitySummary",
     "StatementBodyRepairCounts",

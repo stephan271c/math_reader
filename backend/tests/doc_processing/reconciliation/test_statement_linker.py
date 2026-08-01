@@ -70,6 +70,138 @@ def test_exact_unique_statement_links_without_a_second_match_class() -> None:
     assert decision.linker_version == STATEMENT_LINKER_VERSION
 
 
+def test_canonical_unequal_author_labels_veto_selected_identity() -> None:
+    body = "Every compact alpha space admits one finite beta cover."
+    content = PreparedStatementContent.from_text(body)
+
+    [decision] = link_statements(
+        [
+            StatementLinkTexRow(
+                "tex-7.8",
+                content,
+                author_label="7.8",
+                canonical_type="example",
+            )
+        ],
+        [
+            StatementLinkLlmRow(
+                "part.json#77",
+                content,
+                author_label="7.7",
+                canonical_type="remark",
+                start_offset=100,
+                end_offset=200,
+            )
+        ],
+    )
+
+    assert decision.outcome == "unlinked"
+    assert decision.reason == "label_identity_conflict"
+    assert decision.identity_conflict is not None
+    assert decision.identity_conflict.to_payload() == {
+        "evidence": "canonical_unequal_author_labels",
+        "tex_id": "tex-7.8",
+        "llm_stable_id": "part.json#77",
+        "tex_label": "7.8",
+        "llm_label": "7.7",
+        "tex_type": "example",
+        "llm_type": "remark",
+        "llm_start_offset": 100,
+        "llm_end_offset": 200,
+        "exact_safe": True,
+        "scores": {
+            "overlap_count": 9,
+            "tex_recall": 1.0,
+            "llm_precision": 1.0,
+            "ordered_similarity": 1.0,
+        },
+        "command_evidence_category": "exact_semantic_agreement",
+    }
+
+
+@pytest.mark.parametrize(
+    ("tex_label", "llm_label", "tex_type", "llm_type"),
+    [
+        ("7.8", "(7.8)", "example", "remark"),
+        (None, "7.7", "example", "remark"),
+        (r"0.1{section}.1", "7.7", "example", "remark"),
+    ],
+)
+def test_label_veto_preserves_equal_missing_and_noncanonical_label_pairs(
+    tex_label: str | None,
+    llm_label: str,
+    tex_type: str,
+    llm_type: str,
+) -> None:
+    body = "Every compact alpha space admits one finite beta cover."
+    content = PreparedStatementContent.from_text(body)
+
+    [decision] = link_statements(
+        [
+            StatementLinkTexRow(
+                "tex-a",
+                content,
+                author_label=tex_label,
+                canonical_type=tex_type,
+            )
+        ],
+        [
+            StatementLinkLlmRow(
+                "part.json#0",
+                content,
+                author_label=llm_label,
+                canonical_type=llm_type,
+            )
+        ],
+    )
+
+    assert decision.outcome == "linked"
+    assert decision.identity_conflict is None
+
+
+def test_label_conflict_is_excluded_before_reassignment_to_valid_alternative() -> None:
+    complete = PreparedStatementContent.from_text(
+        "Every compact alpha space admits one finite beta cover with stable data."
+    )
+    valid_alternative = PreparedStatementContent.from_text(
+        "Every compact alpha space admits one finite beta cover with stable."
+    )
+
+    run = _link_statements(
+        [
+            StatementLinkTexRow(
+                "tex-7.8",
+                complete,
+                author_label="7.8",
+                canonical_type="example",
+            )
+        ],
+        [
+            StatementLinkLlmRow(
+                "part.json#bad",
+                complete,
+                sequence_index=0,
+                author_label="7.7",
+                canonical_type="remark",
+            ),
+            StatementLinkLlmRow(
+                "part.json#valid",
+                valid_alternative,
+                sequence_index=1,
+                author_label="7.8",
+                canonical_type="example",
+            ),
+        ],
+    )
+
+    [decision] = run.decisions
+    assert decision.outcome == "linked"
+    assert decision.llm_stable_id == "part.json#valid"
+    assert decision.identity_conflict is None
+    [rejected] = run.identity_conflicts
+    assert rejected.llm_stable_id == "part.json#bad"
+
+
 def test_production_diagnostics_expose_bounded_work_and_order_disposition() -> None:
     alpha = "alpha unique statement body with several stable tokens"
     beta = "beta distinct statement body with several stable tokens"

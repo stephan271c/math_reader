@@ -16,6 +16,7 @@ from uuid import UUID
 PayloadPolicy = Callable[[Any], Any]
 
 _SAFE_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,127}$")
+_SAFE_DIAGNOSTIC_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@+#-]{0,191}$")
 _SAFE_HASH_PATTERN = re.compile(r"^[A-Fa-f0-9]{16,128}$")
 _SAFE_PATH_PATTERN = re.compile(r"^/[A-Za-z0-9._~!$&'()*+,;=:@%/{}/-]{0,511}$")
 _UNSAFE_VALUE = object()
@@ -78,6 +79,62 @@ def keep_token_list(value: Any) -> list[str] | object:
     return projected
 
 
+def keep_token_count_mapping(value: Any) -> dict[str, int] | object:
+    if not isinstance(value, dict) or len(value) > 32:
+        return _UNSAFE_VALUE
+    projected: dict[str, int] = {}
+    for raw_key, raw_count in value.items():
+        key = keep_token(raw_key)
+        count = keep_non_negative_number(raw_count)
+        if not isinstance(key, str) or not isinstance(count, int):
+            return _UNSAFE_VALUE
+        projected[key] = count
+    return projected
+
+
+def _keep_bounded_diagnostic_value(value: Any, *, depth: int) -> Any:
+    if depth > 5:
+        return _UNSAFE_VALUE
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int | float):
+        return keep_non_negative_number(value)
+    if isinstance(value, str):
+        return (
+            value
+            if _SAFE_DIAGNOSTIC_TOKEN_PATTERN.fullmatch(value) is not None
+            else _UNSAFE_VALUE
+        )
+    if isinstance(value, dict) and len(value) <= 24:
+        projected: dict[str, Any] = {}
+        for raw_key, raw_value in value.items():
+            key = keep_token(raw_key)
+            item = _keep_bounded_diagnostic_value(raw_value, depth=depth + 1)
+            if not isinstance(key, str) or item is _UNSAFE_VALUE:
+                return _UNSAFE_VALUE
+            projected[key] = item
+        return projected
+    if isinstance(value, list | tuple) and len(value) <= 16:
+        projected_items = [
+            _keep_bounded_diagnostic_value(item, depth=depth + 1) for item in value
+        ]
+        if any(item is _UNSAFE_VALUE for item in projected_items):
+            return _UNSAFE_VALUE
+        return projected_items
+    return _UNSAFE_VALUE
+
+
+def keep_bounded_diagnostic_records(value: Any) -> list[dict[str, Any]] | object:
+    if not isinstance(value, list | tuple) or len(value) > 5:
+        return _UNSAFE_VALUE
+    projected = _keep_bounded_diagnostic_value(value, depth=0)
+    if not isinstance(projected, list) or any(
+        not isinstance(item, dict) for item in projected
+    ):
+        return _UNSAFE_VALUE
+    return projected
+
+
 # Only include non-sensitive identifiers, counts, booleans, and status tokens.
 # Unknown payload keys stay stored for diagnostics but are hidden from API reads.
 SAFE_PAYLOAD_FIELDS: dict[str, PayloadPolicy] = {
@@ -120,11 +177,17 @@ SAFE_PAYLOAD_FIELDS: dict[str, PayloadPolicy] = {
     "file_hash": keep_hash,
     "invalid_mapping_count": keep_non_negative_number,
     "invalid_statement_count": keep_non_negative_number,
+    "label_identity_conflict_count": keep_non_negative_number,
+    "label_identity_conflict_examples": keep_bounded_diagnostic_records,
     "llm_call_id": keep_token,
     "method": keep_token,
     "missing_document": keep_boolean,
     "model": keep_token,
     "matched_statement_count": keep_non_negative_number,
+    "merged_row_abstained_count": keep_non_negative_number,
+    "merged_row_detected_count": keep_non_negative_number,
+    "merged_row_recovery_examples": keep_bounded_diagnostic_records,
+    "merged_row_split_recovered_count": keep_non_negative_number,
     "matcher_version": keep_token,
     "missing_or_excluded_target_count": keep_non_negative_number,
     "non_statement_target_count": keep_non_negative_number,
@@ -168,6 +231,7 @@ SAFE_PAYLOAD_FIELDS: dict[str, PayloadPolicy] = {
     "status": keep_token,
     "status_code": keep_non_negative_number,
     "statement_count": keep_non_negative_number,
+    "statement_no_link_reason_counts": keep_token_count_mapping,
     "tex_extractor_version": keep_token,
     "tex_source_byte_count": keep_non_negative_number,
     "tex_source_magic_type": keep_token,

@@ -7,11 +7,13 @@ import pytest
 
 from app.observability.safe_payload import (
     SAFE_PAYLOAD_FIELDS,
+    keep_bounded_diagnostic_records,
     keep_boolean,
     keep_hash,
     keep_non_negative_number,
     keep_path,
     keep_token,
+    keep_token_count_mapping,
     keep_token_list,
     project_safe_payload,
 )
@@ -21,11 +23,13 @@ _TOKEN_UUID = uuid4()
 
 def test_safe_payload_fields_use_named_policy_functions() -> None:
     allowed_policies = {
+        keep_bounded_diagnostic_records,
         keep_boolean,
         keep_hash,
         keep_non_negative_number,
         keep_path,
         keep_token,
+        keep_token_count_mapping,
         keep_token_list,
     }
 
@@ -144,6 +148,24 @@ def test_tex_pipeline_payload_allows_counts_and_drops_raw_artifacts() -> None:
             "proof_before_owner_rejection_count": 2,
             "reference_projected_count": 3,
             "reference_corroborated_count": 4,
+            "label_identity_conflict_count": 1,
+            "statement_no_link_reason_counts": {"label_identity_conflict": 1},
+            "merged_row_detected_count": 1,
+            "merged_row_split_recovered_count": 1,
+            "merged_row_abstained_count": 0,
+            "merged_row_recovery_examples": [
+                {
+                    "llm_stable_id": "part.json#7",
+                    "action": "split_recovered",
+                    "segments": [
+                        {
+                            "tex_id": "statement:7.8",
+                            "start_offset": 100,
+                            "end_offset": 200,
+                        }
+                    ],
+                }
+            ],
             "raw_submitted_url": "https://arxiv.org/pdf/2012.40013",
             "raw_tex": "\\begin{theorem}secret source\\end{theorem}",
             "ocr_markdown": "# private OCR",
@@ -175,4 +197,22 @@ def test_tex_pipeline_payload_allows_counts_and_drops_raw_artifacts() -> None:
         "proof_before_owner_rejection_count": 2,
         "reference_projected_count": 3,
         "reference_corroborated_count": 4,
+        "label_identity_conflict_count": 1,
+        "statement_no_link_reason_counts": {"label_identity_conflict": 1},
+        "merged_row_detected_count": 1,
+        "merged_row_split_recovered_count": 1,
+        "merged_row_abstained_count": 0,
+        "merged_row_recovery_examples": [
+            {
+                "llm_stable_id": "part.json#7",
+                "action": "split_recovered",
+                "segments": [
+                    {
+                        "tex_id": "statement:7.8",
+                        "start_offset": 100,
+                        "end_offset": 200,
+                    }
+                ],
+            }
+        ],
     }

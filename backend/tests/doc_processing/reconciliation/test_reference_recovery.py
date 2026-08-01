@@ -571,7 +571,11 @@ def test_reference_type_correction_requires_exact_number_and_near_identity(
     )
 
     assert result.statements[1]["type"] == "Theorem"
-    assert result.reference_recovery_decisions == ()
+    if author_label == "99":
+        [decision] = result.reference_recovery_decisions
+        assert decision.action == "abstained"
+    else:
+        assert result.reference_recovery_decisions == ()
 
 
 def test_reference_type_correction_rejects_operator_conflict() -> None:

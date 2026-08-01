@@ -13,6 +13,8 @@ from doc_processing.matching.content import (
 )
 from doc_processing.references.resolver import resolve_references
 from doc_processing.reconciliation import (
+    MergedRowRecoveryDecision,
+    MergedRowSegmentEvidence,
     ReconciliationPolicy,
     reconcile_statements,
 )
@@ -28,6 +30,43 @@ from tests.doc_processing.reconciliation.scenarios import (
     tex_result as _tex,
     tex_statement as _statement,
 )
+
+
+def _merged_segment(
+    tex_id: str,
+    start: int,
+    end: int,
+    role: str,
+) -> MergedRowSegmentEvidence:
+    return MergedRowSegmentEvidence(
+        tex_id=tex_id,
+        tex_label="7.7",
+        tex_type="remark",
+        start_offset=start,
+        end_offset=end,
+        role=role,  # type: ignore[arg-type]
+    )
+
+
+def _merged_decision(
+    segments: tuple[MergedRowSegmentEvidence, ...],
+    *,
+    action: str = "split_recovered",
+    owner_offsets: tuple[int, int] | None = None,
+) -> MergedRowRecoveryDecision:
+    return MergedRowRecoveryDecision(
+        llm_stable_id="part.json#0",
+        llm_label="7.7",
+        llm_type="remark",
+        llm_start_offset=0,
+        llm_end_offset=100,
+        action=action,  # type: ignore[arg-type]
+        evidence="fixture",
+        reason="fixture",
+        segments=segments,
+        owner_start_offset=owner_offsets[0] if owner_offsets else None,
+        owner_end_offset=owner_offsets[1] if owner_offsets else None,
+    )
 
 
 def test_recovery_insertion_renumbers_and_maps_every_final_row() -> None:
@@ -511,4 +550,87 @@ def test_result_rejects_statement_and_proof_owner_mutations() -> None:
             proof_decisions=(
                 replace(result.proof_decisions[0], owner_final_index=None),
             ),
+        )
+
+
+def test_merged_row_decision_accepts_typed_multi_and_single_partitions() -> None:
+    multi = _merged_decision(
+        (
+            _merged_segment("owner", 10, 30, "owner"),
+            _merged_segment("recovered", 40, 70, "recovered"),
+        )
+    )
+    single = _merged_decision(
+        (_merged_segment("recovered", 40, 70, "recovered"),),
+        owner_offsets=(5, 35),
+    )
+
+    assert multi.action == "split_recovered"
+    assert single.owner_start_offset == 5
+
+
+@pytest.mark.parametrize(
+    ("segments", "action", "owner_offsets", "message"),
+    [
+        (
+            (
+                _merged_segment("recovered", 40, 70, "recovered"),
+                _merged_segment("owner", 10, 30, "owner"),
+            ),
+            "split_recovered",
+            None,
+            "ordered and disjoint",
+        ),
+        (
+            (
+                _merged_segment("owner", 10, 50, "owner"),
+                _merged_segment("recovered", 40, 70, "recovered"),
+            ),
+            "split_recovered",
+            None,
+            "ordered and disjoint",
+        ),
+        (
+            (
+                _merged_segment("first", 10, 30, "recovered"),
+                _merged_segment("second", 40, 70, "recovered"),
+            ),
+            "split_recovered",
+            None,
+            "exactly one typed owner",
+        ),
+        (
+            (
+                _merged_segment("first", 10, 30, "owner"),
+                _merged_segment("second", 40, 70, "owner"),
+            ),
+            "split_recovered",
+            None,
+            "exactly one typed owner",
+        ),
+        (
+            (_merged_segment("only", 40, 70, "owner"),),
+            "split_recovered",
+            (5, 35),
+            "external owner",
+        ),
+        (
+            (_merged_segment("candidate", 40, 70, "recovered"),),
+            "abstained",
+            None,
+            "invalid roles",
+        ),
+    ],
+)
+def test_merged_row_decision_rejects_invalid_partition_contracts(
+    segments: tuple[MergedRowSegmentEvidence, ...],
+    action: str,
+    owner_offsets: tuple[int, int] | None,
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        _merged_decision(
+            segments,
+            action=action,
+            owner_offsets=owner_offsets,
         )

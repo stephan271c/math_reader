@@ -9,7 +9,8 @@ accepted.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from copy import deepcopy
+from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from doc_processing.layout.document_layout import (
@@ -23,9 +24,15 @@ from doc_processing.references.contracts import (
     InternalReferenceResolverStatementPayload,
 )
 from doc_processing.references.resolver import resolve_reference_graph
+from doc_processing.references.resolved_graph import ResolvedReferenceGraph
+from doc_processing.references.stats import ResolutionStats
 from doc_processing.references.summary import build_reference_resolution_summary
 from doc_processing.references.tex_overlay import (
+    TexEdgeDecision,
     TexReferenceProjectionResult,
+    TexReferenceProjectionOutcome,
+    TexReferenceProjectionTotals,
+    classify_tex_reference_projection_outcome,
     project_reconciled_tex_equation_evidence,
     project_reconciled_tex_statement_reference_graph,
 )
@@ -36,6 +43,9 @@ from doc_processing.reconciliation.contracts import (
 from doc_processing.reconciliation.reconciler import _reconcile_admitted_statements
 from doc_processing.reconciliation.observability import (
     ReconciliationObservabilitySummary,
+)
+from doc_processing.reconciliation.statement_body_repair import (
+    StatementBodyRepairDecision,
 )
 from doc_processing.statement_location_contracts import STRUCTURAL_PAGE_GAP_ANOMALY
 from doc_processing.statement_span_validation import (
@@ -67,7 +77,52 @@ from .statement_spans import (
 
 RegionEnrichmentStatement = InternalReferenceResolverStatementPayload
 StatementSpanCounts = dict[str, int]
+StatementPublicationOutcome = TexReferenceProjectionOutcome
 _LARGE_STATEMENT_PAGE_RATIO = 0.50
+
+
+@dataclass(frozen=True, slots=True)
+class StructuralReconciliationStageResult:
+    reconciliation: ReconciliationResult
+    statements: tuple[ReconciledStatementPayload, ...]
+    statement_part_contexts: Mapping[int, ExtractionPart]
+    parts_processed: int
+    parts_skipped: int
+    provenance_by_final_index: Mapping[int, StatementBodyRepairDecision]
+
+
+@dataclass(frozen=True, slots=True)
+class GeometryEnrichmentStageResult:
+    structural: StructuralReconciliationStageResult
+    statements: tuple[InternalReferenceResolverStatementPayload, ...]
+    highlighted_statements: int
+    statement_span_counts: Mapping[str, int]
+
+
+@dataclass(frozen=True, slots=True)
+class BaseReferenceGraphStageResult:
+    geometry: GeometryEnrichmentStageResult
+    graph: ResolvedReferenceGraph
+    stats: ResolutionStats
+    location_evidence_by_index: Mapping[int, tuple[object, object]]
+    bbox_index_loaded: bool
+
+
+@dataclass(frozen=True, slots=True)
+class TexReferenceProjectionStageResult:
+    base: BaseReferenceGraphStageResult
+    publication_graph: ResolvedReferenceGraph
+    decisions: tuple[TexEdgeDecision, ...]
+    totals: TexReferenceProjectionTotals | None
+    outcome: StatementPublicationOutcome
+
+
+@dataclass(frozen=True, slots=True)
+class StatementPublicationStageResult:
+    resolved_statements: dict[str, Any]
+    enrichment: dict[str, Any]
+    reconciliation_summary: ReconciliationObservabilitySummary
+    outcome: StatementPublicationOutcome
 
 
 def _empty_span_counts() -> StatementSpanCounts:
@@ -697,23 +752,15 @@ def _attach_statement_regions(
     return highlighted_count, span_counts
 
 
-def run_enrichment(
+def run_structural_reconciliation_stage(
     *,
-    document_id: str,
     markdown_text: str,
-    layout_context: PdfBackedDocumentLayoutContext,
     parts: list[ExtractionPart],
-    config: EnrichmentConfig,
     tex_result: TexExtractionResult | None = None,
     reconciliation_policy: ReconciliationPolicy | None = None,
     statement_matcher_diagnostics_enabled: bool = False,
-) -> tuple[
-    dict[str, Any],
-    dict[str, Any],
-    ReconciliationObservabilitySummary,
-]:
-    """Resolve references, canonical offsets, and regions for extraction parts."""
-
+) -> StructuralReconciliationStageResult:
+    """Own flattened parts through structural TeX/LLM/OCR reconciliation."""
     statements, statement_part_contexts, parts_skipped = _flatten_extraction_parts(
         parts
     )
@@ -730,15 +777,15 @@ def run_enrichment(
         policy=reconciliation_policy,
         statement_matcher_diagnostics_enabled=(statement_matcher_diagnostics_enabled),
     )
-    statements = list(reconciliation_result.statements)
-    statement_part_contexts = _reconciled_part_contexts(
-        statements,
+    reconciled_statements = tuple(deepcopy(reconciliation_result.statements))
+    reconciled_part_contexts = _reconciled_part_contexts(
+        list(reconciled_statements),
         parts=parts,
         reconciliation_result=reconciliation_result,
     )
 
     tex_mapping = dict(reconciliation_result.tex_to_final_index)
-    provenance_by_final_index = {}
+    provenance_by_final_index: dict[int, StatementBodyRepairDecision] = {}
     tex_index_by_id = {
         decision.tex_id: tex_index
         for tex_index, decision in enumerate(reconciliation_result.link_decisions)
@@ -749,14 +796,28 @@ def run_enrichment(
         tex_index = tex_index_by_id[decision.tex_id]
         final_index = tex_mapping[tex_index]
         provenance_by_final_index[final_index] = decision
-    for final_index, statement in enumerate(statements):
-        published = cast(dict[str, Any], statement)
-        body_repair = provenance_by_final_index.get(final_index)
-        published["statement_text_origin"] = (
-            reconciliation_result.statement_text_origins[final_index]
-        )
-        if body_repair is not None:
-            published["body_repair"] = body_repair.to_ocr_provenance_payload()
+
+    return StructuralReconciliationStageResult(
+        reconciliation=reconciliation_result,
+        statements=reconciled_statements,
+        statement_part_contexts=dict(reconciled_part_contexts),
+        parts_processed=len(parts) - parts_skipped,
+        parts_skipped=parts_skipped,
+        provenance_by_final_index=provenance_by_final_index,
+    )
+
+
+def run_geometry_enrichment_stage(
+    structural: StructuralReconciliationStageResult,
+    *,
+    markdown_text: str,
+    layout_context: PdfBackedDocumentLayoutContext,
+    config: EnrichmentConfig,
+) -> GeometryEnrichmentStageResult:
+    """Attach geometry to an owned copy of structurally reconciled statements."""
+
+    reconciliation_result = structural.reconciliation
+    statements = list(deepcopy(structural.statements))
 
     trusted_statement_locations = dict(reconciliation_result.statement_locations)
     trusted_proof_spans = {
@@ -774,12 +835,32 @@ def run_enrichment(
     highlighted_statements, statement_span_counts = _attach_statement_regions(
         region_statements,
         document_markdown=markdown_text,
-        statement_part_contexts=statement_part_contexts,
+        statement_part_contexts=dict(structural.statement_part_contexts),
         layout_context=layout_context,
         config=config,
         trusted_statement_locations=trusted_statement_locations,
         trusted_proof_spans=trusted_proof_spans,
     )
+
+    return GeometryEnrichmentStageResult(
+        structural=structural,
+        statements=tuple(region_statements),
+        highlighted_statements=highlighted_statements,
+        statement_span_counts=dict(statement_span_counts),
+    )
+
+
+def run_base_reference_graph_stage(
+    geometry: GeometryEnrichmentStageResult,
+    *,
+    layout_context: PdfBackedDocumentLayoutContext,
+    config: EnrichmentConfig,
+    tex_result: TexExtractionResult | None,
+) -> BaseReferenceGraphStageResult:
+    """Resolve the untouched base graph before optional TeX statement edges."""
+
+    reconciliation_result = geometry.structural.reconciliation
+    region_statements = list(deepcopy(geometry.statements))
 
     if tex_result is not None and tex_result.status in {"available", "partial"}:
         project_reconciled_tex_equation_evidence(
@@ -804,7 +885,7 @@ def run_enrichment(
     }
 
     resolution_result = resolve_reference_graph(
-        statements,
+        region_statements,
         bbox_index=layout_context.bbox_index,
         link_equation_bboxes=config.link_equation_bboxes,
         bbox_near_window=config.bbox_near_window,
@@ -814,22 +895,61 @@ def run_enrichment(
             layout_context.region_resolver.pdf_line_index
         ),
     )
-    reference_graph = resolution_result.graph
-    projection_result: TexReferenceProjectionResult | None = None
+    return BaseReferenceGraphStageResult(
+        geometry=geometry,
+        graph=resolution_result.graph,
+        stats=resolution_result.stats,
+        location_evidence_by_index=location_evidence_by_index,
+        bbox_index_loaded=bool(layout_context.bbox_index),
+    )
+
+
+def run_tex_reference_projection_stage(
+    base: BaseReferenceGraphStageResult,
+    *,
+    tex_result: TexExtractionResult | None,
+) -> TexReferenceProjectionStageResult:
+    """Project optional TeX edges while retaining the completed base graph."""
+
     if tex_result is not None and tex_result.status in {"available", "partial"}:
+        publication_graph = base.graph.owned_copy()
         projection = project_reconciled_tex_statement_reference_graph(
-            reference_graph,
+            publication_graph,
             tex_result=tex_result,
-            reconciliation=reconciliation_result,
+            reconciliation=base.geometry.structural.reconciliation,
         )
-        resolved_statements = reference_graph.publish()
-        projection_result = TexReferenceProjectionResult(
-            statements=tuple(resolved_statements),
+        outcome = classify_tex_reference_projection_outcome(projection.decisions)
+        return TexReferenceProjectionStageResult(
+            base=base,
+            publication_graph=(
+                base.graph if outcome == "base_graph_fallback" else publication_graph
+            ),
             decisions=projection.decisions,
             totals=projection.totals,
+            outcome=outcome,
         )
-    else:
-        resolved_statements = reference_graph.publish()
+
+    return TexReferenceProjectionStageResult(
+        base=base,
+        publication_graph=base.graph,
+        decisions=(),
+        totals=None,
+        outcome="no_tex",
+    )
+
+
+def run_statement_publication_stage(
+    projection: TexReferenceProjectionStageResult,
+    *,
+    document_id: str,
+) -> StatementPublicationStageResult:
+    """Publish exactly one graph after every preceding stage has succeeded."""
+
+    base = projection.base
+    geometry = base.geometry
+    structural = geometry.structural
+    reconciliation_result = structural.reconciliation
+    resolved_statements = projection.publication_graph.publish()
     for final_index, statement in enumerate(resolved_statements):
         published = cast(dict[str, Any], statement)
         statement_index = _required_int_field(
@@ -838,40 +958,102 @@ def run_enrichment(
             field_name="index",
             context="resolved statement",
         )
-        statement_location, proof_location = location_evidence_by_index.get(
+        statement_location, proof_location = base.location_evidence_by_index.get(
             statement_index, (None, None)
         )
         if statement_location is not None:
             published["statement_location"] = statement_location
         if proof_location is not None:
             published["proof_location"] = proof_location
-        body_repair = provenance_by_final_index.get(final_index)
+        body_repair = structural.provenance_by_final_index.get(final_index)
         published["statement_text_origin"] = (
             reconciliation_result.statement_text_origins[final_index]
         )
         if body_repair is not None:
             published["body_repair"] = body_repair.to_ocr_provenance_payload()
+    projection_result = (
+        TexReferenceProjectionResult(
+            statements=tuple(resolved_statements),
+            decisions=projection.decisions,
+            totals=projection.totals,
+        )
+        if projection.totals is not None
+        else None
+    )
     reconciliation_summary = ReconciliationObservabilitySummary.from_results(
         reconciliation_result,
         projection=projection_result,
     )
+    if reconciliation_summary.reference_projection_outcome != projection.outcome:
+        raise ValueError("publication outcome disagrees with projection decisions")
     result = {
         "statements": resolved_statements,
         "summary": build_reference_resolution_summary(
-            stats=resolution_result.stats,
+            stats=base.stats,
             statements_total=len(resolved_statements),
-            bbox_index_loaded=bool(layout_context.bbox_index),
+            bbox_index_loaded=base.bbox_index_loaded,
             extra_fields={
                 "document_id": document_id,
-                "parts_processed": len(parts) - parts_skipped,
-                "parts_skipped": parts_skipped,
-                "statement_span_counts": statement_span_counts,
+                "parts_processed": structural.parts_processed,
+                "parts_skipped": structural.parts_skipped,
+                "statement_span_counts": dict(geometry.statement_span_counts),
+                "publication_outcome": projection.outcome,
             },
         ),
     }
     details = {
         "statements_total": len(result.get("statements", [])),
-        "highlighted_statements": highlighted_statements,
-        "statement_span_counts": statement_span_counts,
+        "highlighted_statements": geometry.highlighted_statements,
+        "statement_span_counts": dict(geometry.statement_span_counts),
+        "publication_outcome": projection.outcome,
     }
-    return result, details, reconciliation_summary
+    return StatementPublicationStageResult(
+        resolved_statements=result,
+        enrichment=details,
+        reconciliation_summary=reconciliation_summary,
+        outcome=projection.outcome,
+    )
+
+
+def run_enrichment(
+    *,
+    document_id: str,
+    markdown_text: str,
+    layout_context: PdfBackedDocumentLayoutContext,
+    parts: list[ExtractionPart],
+    config: EnrichmentConfig,
+    tex_result: TexExtractionResult | None = None,
+    reconciliation_policy: ReconciliationPolicy | None = None,
+    statement_matcher_diagnostics_enabled: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any], ReconciliationObservabilitySummary]:
+    """Compatibility composition for callers that do not need stage telemetry."""
+
+    structural = run_structural_reconciliation_stage(
+        markdown_text=markdown_text,
+        parts=parts,
+        tex_result=tex_result,
+        reconciliation_policy=reconciliation_policy,
+        statement_matcher_diagnostics_enabled=statement_matcher_diagnostics_enabled,
+    )
+    geometry = run_geometry_enrichment_stage(
+        structural,
+        markdown_text=markdown_text,
+        layout_context=layout_context,
+        config=config,
+    )
+    base = run_base_reference_graph_stage(
+        geometry,
+        layout_context=layout_context,
+        config=config,
+        tex_result=tex_result,
+    )
+    projection = run_tex_reference_projection_stage(base, tex_result=tex_result)
+    publication = run_statement_publication_stage(
+        projection,
+        document_id=document_id,
+    )
+    return (
+        publication.resolved_statements,
+        publication.enrichment,
+        publication.reconciliation_summary,
+    )

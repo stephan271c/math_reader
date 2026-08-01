@@ -32,6 +32,9 @@ def _reconciliation_summary(
         reference_projection_totals=(
             TexReferenceProjectionTotals(0, 0, 0, 0, 0, 0, 0, 0) if projection else None
         ),
+        reference_projection_outcome=(
+            "full_tex_projection" if projection else "no_tex"
+        ),
     )
 
 

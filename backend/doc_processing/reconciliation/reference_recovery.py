@@ -541,6 +541,7 @@ def plan_reference_recoveries(
                 tie_break_id=f"{row.statement.tex_id}|{llm.stable_id}",
                 command_evidence=commands,
                 reason=None,
+                link_method="reference_recovery",
             )
             llm.tex_index = row.position
             row.canonical_location = canonical_location

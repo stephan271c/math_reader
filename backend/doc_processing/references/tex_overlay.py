@@ -49,6 +49,18 @@ TexEdgeDecisionKind = Literal[
     "proof_not_accepted",
     "target_identity_conflict",
 ]
+TexReferenceProjectionOutcome = Literal[
+    "full_tex_projection",
+    "degraded_tex_projection",
+    "base_graph_fallback",
+    "no_tex",
+]
+TEX_REFERENCE_PROJECTION_OUTCOMES = {
+    "full_tex_projection",
+    "degraded_tex_projection",
+    "base_graph_fallback",
+    "no_tex",
+}
 
 _TEX_EDGE_DECISION_KINDS = {
     "corroborated",
@@ -82,6 +94,16 @@ _TARGET_IDENTITY_CONFLICT_FIELDS = {
     "source_label",
     "display_number",
     "target_presence",
+}
+_ACCEPTED_TEX_EDGE_DECISIONS = {
+    "corroborated",
+    "corrected",
+    "projected",
+    "ambiguous_locator_appended",
+}
+_BOUNDED_TEX_CONFLICT_DECISIONS = {
+    "target_identity_conflict",
+    "target_absent",
 }
 
 
@@ -240,6 +262,26 @@ class TexEdgeDecision:
 
 
 TexEdgeBuildItem = TexReferenceEdge | TexEdgeDecision
+
+
+def classify_tex_reference_projection_outcome(
+    decisions: Sequence[TexEdgeDecision] | None,
+) -> TexReferenceProjectionOutcome:
+    """Classify publication mode from final per-mention decisions once."""
+
+    if decisions is None:
+        return "no_tex"
+    accepted = any(
+        decision.decision in _ACCEPTED_TEX_EDGE_DECISIONS for decision in decisions
+    )
+    bounded_conflict = any(
+        decision.decision in _BOUNDED_TEX_CONFLICT_DECISIONS for decision in decisions
+    )
+    if bounded_conflict and accepted:
+        return "degraded_tex_projection"
+    if bounded_conflict:
+        return "base_graph_fallback"
+    return "full_tex_projection"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1082,8 +1124,11 @@ __all__ = [
     "TexReferenceEdge",
     "TexReferenceProjectionResult",
     "TexReferenceProjectionConflictExample",
+    "TexReferenceProjectionOutcome",
+    "TEX_REFERENCE_PROJECTION_OUTCOMES",
     "TexReferenceProjectionTotals",
     "build_tex_edges",
+    "classify_tex_reference_projection_outcome",
     "merge_reference_edges",
     "merge_reference_graph_edges",
     "project_reconciled_tex_statement_reference_graph",

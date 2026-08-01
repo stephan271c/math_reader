@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence, Set
 from dataclasses import dataclass
+import re
 from time import perf_counter
 from typing import Literal
 
+from doc_processing.latex_utils.references.normalization import (
+    normalize_label_canonical,
+    normalize_type,
+)
 from doc_processing.matching.command_evidence import (
     CommandEvidence,
     CommandEvidenceSignature,
@@ -26,16 +31,142 @@ from doc_processing.matching.statement_alignment import (
 )
 
 
-STATEMENT_LINKER_VERSION = "statement-linker-v4"
+STATEMENT_LINKER_VERSION = "statement-linker-v6"
 STATEMENT_LINK_GATE = DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.admission_gates[0]
 STATEMENT_PARTIAL_LINK_GATE = DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.admission_gates[1]
 MAX_LINK_COMMAND_OBSERVATIONS = 16
 
 StatementLinkOutcome = Literal["linked", "unlinked"]
+StatementLinkMethod = Literal[
+    "definitive_alignment",
+    "merged_row_recovery",
+    "reference_recovery",
+]
 StatementNoLinkReason = Literal[
     "no_admissible_pair",
     "admissible_pair_assigned_elsewhere",
+    "label_identity_conflict",
 ]
+
+_CANONICAL_AUTHOR_LABEL_RE = re.compile(r"^(?:[A-Za-z]?\d+(?:\.\d+)*|[A-Za-z]+)$")
+
+
+def canonical_author_label(raw_label: object) -> str | None:
+    """Return a clean author-facing statement label suitable for identity policy."""
+
+    label = normalize_label_canonical(raw_label)
+    if label is None or _CANONICAL_AUTHOR_LABEL_RE.fullmatch(label) is None:
+        return None
+    return label
+
+
+class _CanonicalLabelConflictPairs(Set[tuple[str, str]]):
+    """Lazy pair set used only when a selected conflict requires reassignment."""
+
+    def __init__(
+        self,
+        tex_rows: Sequence[StatementLinkTexRow],
+        llm_rows: Sequence[StatementLinkLlmRow],
+    ) -> None:
+        self._tex_labels = {
+            row.tex_id: label
+            for row in tex_rows
+            if (label := canonical_author_label(row.author_label)) is not None
+        }
+        self._llm_labels = {
+            row.llm_stable_id: label
+            for row in llm_rows
+            if (label := canonical_author_label(row.author_label)) is not None
+        }
+
+    def __contains__(self, value: object) -> bool:
+        if not isinstance(value, tuple) or len(value) != 2:
+            return False
+        tex_label = self._tex_labels.get(value[0])
+        llm_label = self._llm_labels.get(value[1])
+        return (
+            tex_label is not None and llm_label is not None and tex_label != llm_label
+        )
+
+    def __iter__(self) -> Iterator[tuple[str, str]]:
+        return (
+            (tex_id, llm_id)
+            for tex_id, tex_label in self._tex_labels.items()
+            for llm_id, llm_label in self._llm_labels.items()
+            if tex_label != llm_label
+        )
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
+
+
+@dataclass(frozen=True, slots=True)
+class StatementLinkIdentityConflict:
+    """Bounded, body-free evidence for a rejected statement identity."""
+
+    tex_id: str
+    llm_stable_id: str
+    tex_label: str
+    llm_label: str
+    tex_type: str | None
+    llm_type: str | None
+    llm_start_offset: int | None
+    llm_end_offset: int | None
+    exact_safe: bool
+    scores: ContentMatchScores
+    command_evidence_category: str
+    evidence: Literal["canonical_unequal_author_labels"] = (
+        "canonical_unequal_author_labels"
+    )
+
+    def __post_init__(self) -> None:
+        if not self.tex_id or self.tex_id.strip() != self.tex_id:
+            raise ValueError(
+                "statement identity conflict requires a stable TeX identity"
+            )
+        if not self.llm_stable_id or self.llm_stable_id.strip() != self.llm_stable_id:
+            raise ValueError(
+                "statement identity conflict requires a stable LLM identity"
+            )
+        if (
+            not isinstance(self.exact_safe, bool)
+            or not isinstance(self.scores, ContentMatchScores)
+            or not self.command_evidence_category
+        ):
+            raise ValueError("statement identity conflict requires selected-edge facts")
+        if (
+            canonical_author_label(self.tex_label) != self.tex_label
+            or canonical_author_label(self.llm_label) != self.llm_label
+            or self.tex_label == self.llm_label
+        ):
+            raise ValueError("statement identity conflict requires unequal labels")
+        if (self.llm_start_offset is None) != (self.llm_end_offset is None):
+            raise ValueError("statement identity conflict offsets must occur together")
+        if self.llm_start_offset is not None and (
+            isinstance(self.llm_start_offset, bool)
+            or isinstance(self.llm_end_offset, bool)
+            or not isinstance(self.llm_start_offset, int)
+            or not isinstance(self.llm_end_offset, int)
+            or self.llm_start_offset < 0
+            or self.llm_start_offset >= self.llm_end_offset
+        ):
+            raise ValueError("statement identity conflict offsets are invalid")
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "evidence": self.evidence,
+            "tex_id": self.tex_id,
+            "llm_stable_id": self.llm_stable_id,
+            "tex_label": self.tex_label,
+            "llm_label": self.llm_label,
+            "tex_type": self.tex_type,
+            "llm_type": self.llm_type,
+            "llm_start_offset": self.llm_start_offset,
+            "llm_end_offset": self.llm_end_offset,
+            "exact_safe": self.exact_safe,
+            "scores": _scores_payload(self.scores),
+            "command_evidence_category": self.command_evidence_category,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +229,7 @@ class StatementLinkRun:
     """Production decisions paired with non-authoritative matcher diagnostics."""
 
     decisions: tuple[StatementLinkDecision, ...]
+    identity_conflicts: tuple[StatementLinkIdentityConflict, ...]
     diagnostics: StatementLinkDiagnostics | None
 
 
@@ -110,6 +242,8 @@ class StatementLinkTexRow:
     command_content: PreparedStatementContent | None = None
     raw_command_content: PreparedStatementContent | None = None
     sequence_index: int | None = None
+    author_label: str | None = None
+    canonical_type: str | None = None
 
     def __post_init__(self) -> None:
         if not self.tex_id or self.tex_id.strip() != self.tex_id:
@@ -134,6 +268,10 @@ class StatementLinkLlmRow:
     llm_stable_id: str
     content: PreparedStatementContent
     sequence_index: int | None = None
+    author_label: str | None = None
+    canonical_type: str | None = None
+    start_offset: int | None = None
+    end_offset: int | None = None
 
     def __post_init__(self) -> None:
         if not self.llm_stable_id or self.llm_stable_id.strip() != self.llm_stable_id:
@@ -146,6 +284,17 @@ class StatementLinkLlmRow:
             or self.sequence_index < 0
         ):
             raise ValueError("statement-link LLM sequence index must be non-negative")
+        if (self.start_offset is None) != (self.end_offset is None):
+            raise ValueError("statement-link LLM offsets must occur together")
+        if self.start_offset is not None and (
+            isinstance(self.start_offset, bool)
+            or isinstance(self.end_offset, bool)
+            or not isinstance(self.start_offset, int)
+            or not isinstance(self.end_offset, int)
+            or self.start_offset < 0
+            or self.start_offset >= self.end_offset
+        ):
+            raise ValueError("statement-link LLM offsets are invalid")
 
 
 def _bounded_signature(
@@ -180,6 +329,8 @@ class StatementLinkDecision:
     tie_break_id: str | None
     command_evidence: CommandEvidence | None
     reason: StatementNoLinkReason | None
+    identity_conflict: StatementLinkIdentityConflict | None = None
+    link_method: StatementLinkMethod = "definitive_alignment"
     linker_version: str = STATEMENT_LINKER_VERSION
 
     def __post_init__(self) -> None:
@@ -187,6 +338,14 @@ class StatementLinkDecision:
             raise ValueError("statement link requires a stable TeX identity")
         if self.linker_version != STATEMENT_LINKER_VERSION:
             raise ValueError("unsupported statement linker version")
+        if self.link_method not in {
+            "definitive_alignment",
+            "merged_row_recovery",
+            "reference_recovery",
+        }:
+            raise ValueError("unsupported statement link method")
+        if self.outcome == "unlinked" and self.link_method != "definitive_alignment":
+            raise ValueError("only linked statements can use recovery link provenance")
         if self.outcome == "linked":
             if (
                 not self.llm_stable_id
@@ -196,6 +355,7 @@ class StatementLinkDecision:
                 or self.tie_break_id != f"{self.tex_id}|{self.llm_stable_id}"
                 or not isinstance(self.command_evidence, CommandEvidence)
                 or self.reason is not None
+                or self.identity_conflict is not None
             ):
                 raise ValueError("linked statement decision has incomplete evidence")
             return
@@ -211,15 +371,21 @@ class StatementLinkDecision:
             not in {
                 "no_admissible_pair",
                 "admissible_pair_assigned_elsewhere",
+                "label_identity_conflict",
             }
         ):
             raise ValueError("unlinked statement decision has contradictory evidence")
+        if (self.reason == "label_identity_conflict") != isinstance(
+            self.identity_conflict, StatementLinkIdentityConflict
+        ):
+            raise ValueError("label-conflicted decisions require bounded evidence")
 
     def to_payload(self) -> dict[str, object]:
         """Serialize the fixed link schema without statement bodies."""
 
         return {
             "linker_version": self.linker_version,
+            "link_method": self.link_method,
             "outcome": self.outcome,
             "tex_id": self.tex_id,
             "llm_stable_id": self.llm_stable_id,
@@ -232,6 +398,11 @@ class StatementLinkDecision:
                 else None
             ),
             "reason": self.reason,
+            "identity_conflict": (
+                self.identity_conflict.to_payload()
+                if self.identity_conflict is not None
+                else None
+            ),
         }
 
 
@@ -302,6 +473,33 @@ def _production_no_link_reason(
     return "admissible_pair_assigned_elsewhere"
 
 
+def _identity_conflict(
+    tex: StatementLinkTexRow,
+    llm: StatementLinkLlmRow,
+    *,
+    exact_safe: bool,
+    scores: ContentMatchScores,
+    command_evidence: CommandEvidence,
+) -> StatementLinkIdentityConflict | None:
+    tex_label = canonical_author_label(tex.author_label)
+    llm_label = canonical_author_label(llm.author_label)
+    if tex_label is None or llm_label is None or tex_label == llm_label:
+        return None
+    return StatementLinkIdentityConflict(
+        tex_id=tex.tex_id,
+        llm_stable_id=llm.llm_stable_id,
+        tex_label=tex_label,
+        llm_label=llm_label,
+        tex_type=normalize_type(tex.canonical_type),
+        llm_type=normalize_type(llm.canonical_type),
+        llm_start_offset=llm.start_offset,
+        llm_end_offset=llm.end_offset,
+        exact_safe=exact_safe,
+        scores=scores,
+        command_evidence_category=command_evidence.category,
+    )
+
+
 def link_statements(
     tex_rows: Sequence[StatementLinkTexRow],
     llm_rows: Sequence[StatementLinkLlmRow],
@@ -309,7 +507,7 @@ def link_statements(
     order_contract: InputOrderContract = "trusted",
     diagnostics_enabled: bool = False,
 ) -> StatementLinkRun:
-    """Link production rows once with optional non-authoritative diagnostics."""
+    """Link rows, rerunning assignment when label conflicts shadow valid edges."""
 
     if order_contract not in ("trusted", "untrusted"):
         raise ValueError("statement linker requires an explicit order contract")
@@ -343,6 +541,8 @@ def link_statements(
         )
         for row in ordered_llm
     )
+    tex_by_id = {row.tex_id: row for row in ordered_tex}
+    llm_by_id = {row.llm_stable_id: row for row in ordered_llm}
     started = perf_counter() if diagnostics_enabled else None
     alignment = align_statements(
         source_rows,
@@ -353,8 +553,34 @@ def link_statements(
         measure_memory=False,
         measure_timings=diagnostics_enabled,
     )
+    identity_conflicts = tuple(
+        conflict
+        for edge in alignment.selected_edges
+        if (
+            conflict := _identity_conflict(
+                tex_by_id[edge.source_id],
+                llm_by_id[edge.candidate_id],
+                exact_safe=edge.evidence.exact_safe_equal,
+                scores=edge.evidence.scores,
+                command_evidence=edge.evidence.command_evidence,
+            )
+        )
+        is not None
+    )
+    if identity_conflicts:
+        alignment = align_statements(
+            source_rows,
+            candidate_rows,
+            order_contract=order_contract,
+            policy=DEFINITIVE_STATEMENT_ALIGNMENT_POLICY,
+            excluded_pairs=_CanonicalLabelConflictPairs(ordered_tex, ordered_llm),
+            collect_diagnostics=diagnostics_enabled,
+            measure_memory=False,
+            measure_timings=diagnostics_enabled,
+        )
     elapsed_seconds = perf_counter() - started if started is not None else 0.0
     edge_by_tex = {edge.source_id: edge for edge in alignment.selected_edges}
+    conflict_by_tex = {row.tex_id: row for row in identity_conflicts}
     unlinked_by_tex = {
         row.stable_id: row for row in alignment.unlinked_rows if row.side == "source"
     }
@@ -363,6 +589,7 @@ def link_statements(
         edge = edge_by_tex.get(tex.tex_id)
         if edge is None:
             unlinked = unlinked_by_tex[tex.tex_id]
+            conflict = conflict_by_tex.get(tex.tex_id)
             decisions.append(
                 StatementLinkDecision(
                     tex_id=tex.tex_id,
@@ -372,7 +599,12 @@ def link_statements(
                     scores=None,
                     tie_break_id=None,
                     command_evidence=None,
-                    reason=_production_no_link_reason(unlinked),
+                    reason=(
+                        "label_identity_conflict"
+                        if conflict is not None
+                        else _production_no_link_reason(unlinked)
+                    ),
+                    identity_conflict=conflict,
                 )
             )
             continue
@@ -400,17 +632,24 @@ def link_statements(
         if diagnostics_enabled
         else None
     )
-    return StatementLinkRun(decisions=decision_rows, diagnostics=diagnostics)
+    return StatementLinkRun(
+        decisions=decision_rows,
+        identity_conflicts=identity_conflicts,
+        diagnostics=diagnostics,
+    )
 
 
 __all__ = [
     "MAX_LINK_COMMAND_OBSERVATIONS",
     "STATEMENT_LINKER_VERSION",
     "STATEMENT_LINK_GATE",
+    "StatementLinkIdentityConflict",
     "StatementLinkDecision",
     "StatementLinkDiagnostics",
     "StatementLinkLlmRow",
+    "StatementLinkMethod",
     "StatementLinkRun",
     "StatementLinkTexRow",
+    "canonical_author_label",
     "link_statements",
 ]

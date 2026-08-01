@@ -172,43 +172,29 @@ class StatementExtractionService:
 
         # The extraction runner is framework-neutral. Cache, progress, and
         # observability adapters are the only app side effects during the run.
-        try:
-            result = await run_statement_pipeline_async(
-                document_id=str(document_id),
-                markdown_text=source_ocr.ocr_source.content.markdown,
-                layout_context=source_ocr.layout_context,
-                config=config,
-                extraction_cache=DocumentStatementExtractionCache(
-                    self.session_factory,
-                    document_id=document_id,
+        result = await run_statement_pipeline_async(
+            document_id=str(document_id),
+            markdown_text=source_ocr.ocr_source.content.markdown,
+            layout_context=source_ocr.layout_context,
+            config=config,
+            extraction_cache=DocumentStatementExtractionCache(
+                self.session_factory,
+                document_id=document_id,
+            ),
+            force_refresh=force_refresh,
+            progress_callback=report_progress,
+            observer=StatementPipelineTelemetryAdapter(stage_recorder),
+            usage_observer=usage_recorder,
+            tex_result=tex_result,
+            reconciliation_policy=ReconciliationPolicy(
+                automatic_recovery_enabled=(
+                    self.settings.tex_automatic_recovery_enabled
                 ),
-                force_refresh=force_refresh,
-                progress_callback=report_progress,
-                observer=StatementPipelineTelemetryAdapter(stage_recorder),
-                usage_observer=usage_recorder,
-                tex_result=tex_result,
-                reconciliation_policy=ReconciliationPolicy(
-                    automatic_recovery_enabled=(
-                        self.settings.tex_automatic_recovery_enabled
-                    ),
-                ),
-                statement_matcher_diagnostics_enabled=(
-                    self.settings.statement_matcher_diagnostics_enabled
-                ),
-            )
-        except Exception as exc:
-            if tex_result is not None and tex_result.status in {"available", "partial"}:
-                await record_tex_pipeline_failure(
-                    stage_recorder,
-                    stage="tex_reconcile",
-                    exc=exc,
-                )
-                await record_tex_pipeline_failure(
-                    stage_recorder,
-                    stage="tex_reference_projection",
-                    exc=exc,
-                )
-            raise
+            ),
+            statement_matcher_diagnostics_enabled=(
+                self.settings.statement_matcher_diagnostics_enabled
+            ),
+        )
         await record_tex_resolution_outcomes(
             stage_recorder,
             tex_result=tex_result,

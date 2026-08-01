@@ -27,6 +27,7 @@ from doc_processing.references.resolver import resolve_reference_graph
 from doc_processing.references.tex_overlay import (
     TexReferenceEdge,
     build_tex_edges,
+    classify_tex_reference_projection_outcome,
     merge_reference_edges,
     project_reconciled_tex_equation_evidence,
     project_reconciled_tex_statement_reference_graph,
@@ -343,6 +344,65 @@ def test_tex_edge_decision_runtime_contract_rejects_invalid_conflict_shapes() ->
             identity_conflict_fields=("statement_type",),
             expected_identity=identity,
             observed_identity=resolved_graph.StatementTargetIdentity(),
+        )
+
+
+def test_projection_outcome_classifier_covers_every_decision_category() -> None:
+    accepted_kinds = (
+        "corroborated",
+        "corrected",
+        "projected",
+        "ambiguous_locator_appended",
+    )
+    neutral_kinds = (
+        "self_target",
+        "non_statement_target",
+        "equation_target_retained",
+        "source_absent",
+        "orphaned",
+        "ambiguous",
+        "proof_not_accepted",
+    )
+    identity = resolved_graph.StatementTargetIdentity(statement_type="theorem")
+    identity_conflict = replace(
+        _entry_decision(),
+        decision="target_identity_conflict",
+        identity_conflict_fields=("statement_type",),
+        expected_identity=identity,
+        observed_identity=resolved_graph.StatementTargetIdentity(
+            statement_type="remark"
+        ),
+    )
+    target_absent = replace(
+        _entry_decision(),
+        decision="target_absent",
+        identity_conflict_fields=("target_presence",),
+        expected_identity=identity,
+        observed_identity=resolved_graph.StatementTargetIdentity(),
+    )
+
+    assert classify_tex_reference_projection_outcome(None) == "no_tex"
+    assert classify_tex_reference_projection_outcome(()) == "full_tex_projection"
+    for kind in accepted_kinds:
+        accepted = replace(_entry_decision(), decision=kind)
+        assert (
+            classify_tex_reference_projection_outcome((accepted,))
+            == "full_tex_projection"
+        )
+    for kind in neutral_kinds:
+        neutral = replace(_entry_decision(), decision=kind)
+        assert (
+            classify_tex_reference_projection_outcome((neutral,))
+            == "full_tex_projection"
+        )
+    for conflict in (identity_conflict, target_absent):
+        assert (
+            classify_tex_reference_projection_outcome((conflict,))
+            == "base_graph_fallback"
+        )
+        assert (
+            classify_tex_reference_projection_outcome((_entry_decision(), conflict))
+            == "degraded_tex_projection"
         )
 
 

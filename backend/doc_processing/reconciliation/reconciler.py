@@ -45,6 +45,7 @@ from .location import (
     build_ocr_location_index,
     locate_ocr_content,
 )
+from .merged_row_recovery import recover_merged_llm_rows
 from ._recovery_support import _monotone_statement_bounds, _template_source
 from ._state import (
     _LlmRow,
@@ -72,6 +73,7 @@ from .statement_body_repair import (
 from .statement_linker import (
     StatementLinkDecision,
     StatementLinkDiagnostics,
+    StatementLinkIdentityConflict,
     StatementLinkLlmRow,
     StatementLinkTexRow,
     link_statements,
@@ -241,6 +243,8 @@ def _claim_links(
                     row.statement.raw_tex
                 ),
                 sequence_index=row.position,
+                author_label=row.statement.display_number,
+                canonical_type=row.statement.canonical_type,
             )
             for row in tex_rows
         ),
@@ -249,6 +253,10 @@ def _claim_links(
                 llm_stable_id=row.stable_id,
                 content=row.normalized,
                 sequence_index=row.position,
+                author_label=row.payload.author_label,
+                canonical_type=row.canonical_type,
+                start_offset=row.span.start if row.span is not None else None,
+                end_offset=row.span.end if row.span is not None else None,
             )
             for row in llm_rows
         ),
@@ -257,10 +265,14 @@ def _claim_links(
     )
     decisions = run.decisions
     decision_by_tex = {row.tex_id: row for row in decisions}
+    conflicts_by_tex: dict[str, list[StatementLinkIdentityConflict]] = defaultdict(list)
+    for conflict in run.identity_conflicts:
+        conflicts_by_tex[conflict.tex_id].append(conflict)
     llm_by_id = {row.stable_id: row for row in llm_rows}
     for tex in tex_rows:
         link = decision_by_tex[tex.statement.tex_id]
         tex.link_decision = link
+        tex.rejected_identity_conflicts = tuple(conflicts_by_tex[tex.statement.tex_id])
         if link.outcome != "linked":
             tex.decision = replace(tex.decision, reason=link.reason)
             continue
@@ -426,6 +438,25 @@ def _locate_statement_ocr_evidence(
         candidate = decision.accepted.candidate
         span = TextSpan(candidate.start, candidate.end)
         preceding_heading = location_index.preceding_heading(span.start)
+        complete_evidence = _RecoveryEvidence(
+            span,
+            candidate.method,
+            decision.accepted.scores,
+            (
+                decision.runner_up.scores.ordered_similarity
+                if decision.runner_up
+                else None
+            ),
+            candidate.heading_label
+            or (
+                preceding_heading.label
+                if preceding_heading is not None
+                and preceding_heading.kind == "statement"
+                else None
+            ),
+            preceding_heading.kind if preceding_heading is not None else None,
+        )
+        row.complete_ocr_evidence = complete_evidence
         if preceding_heading is not None and preceding_heading.kind == "proof":
             row.recovery_location_reason = "OCR recovery is under a proof heading"
             if not linked:
@@ -454,24 +485,7 @@ def _locate_statement_ocr_evidence(
                     reason="OCR recovery is under an incompatible statement heading",
                 )
             continue
-        row.accepted_recovery_evidence = _RecoveryEvidence(
-            span,
-            candidate.method,
-            decision.accepted.scores,
-            (
-                decision.runner_up.scores.ordered_similarity
-                if decision.runner_up
-                else None
-            ),
-            candidate.heading_label
-            or (
-                preceding_heading.label
-                if preceding_heading is not None
-                and preceding_heading.kind == "statement"
-                else None
-            ),
-            preceding_heading.kind if preceding_heading is not None else None,
-        )
+        row.accepted_recovery_evidence = complete_evidence
 
 
 def _plan_recoveries(
@@ -559,7 +573,9 @@ def _plan_recoveries(
             row.decision,
             decision="recovered",
             method=(
-                f"recovery:approximate:{evidence.method}"
+                f"merged_row_recovery:{evidence.method}"
+                if row.merged_recovery_llm_id is not None
+                else f"recovery:approximate:{evidence.method}"
                 if evidence.approximate
                 else f"recovery:{evidence.method}"
             ),
@@ -955,6 +971,12 @@ def _reconcile_statements(
         policy=selected_policy,
         location_index=location_index,
     )
+    merged_row_recovery_decisions = recover_merged_llm_rows(
+        tex_rows=tex_rows,
+        llm_rows=llm_rows,
+        markdown_text=markdown_text,
+        proof_spans=proof_spans,
+    )
     _plan_recoveries(tex_rows, llm_rows, markdown_text, selected_policy)
     pending_reference_recoveries = plan_reference_recoveries(
         tex_result=tex_result,
@@ -970,6 +992,9 @@ def _reconcile_statements(
     link_decisions = tuple(
         _require_link_decision(row, phase="reconciliation result assembly")
         for row in tex_rows
+    )
+    statement_link_identity_conflicts = tuple(
+        conflict for row in tex_rows for conflict in row.rejected_identity_conflicts
     )
     body_repair_decisions = _plan_body_repairs(
         tex_rows=tex_rows,
@@ -1014,8 +1039,10 @@ def _reconcile_statements(
         statement_text_origins=tuple(origins),
         tex_to_final_index=tuple(sorted(mapping.items())),
         link_decisions=link_decisions,
+        statement_link_identity_conflicts=statement_link_identity_conflicts,
         body_repair_decisions=body_repair_decisions,
         proof_decisions=tuple(proof_decisions),
+        merged_row_recovery_decisions=merged_row_recovery_decisions,
         statement_link_diagnostics=statement_link_diagnostics,
         reference_recovery_decisions=reference_recovery_decisions,
         diagnostics=tuple(diagnostics),

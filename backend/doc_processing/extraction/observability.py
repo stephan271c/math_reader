@@ -24,6 +24,11 @@ class StatementTelemetryStage(StrEnum):
     CHUNK_COMPLETED = "chunk_completed"
     CACHE_SUMMARY = "cache_summary"
     EXTRACTION_PIPELINE = "extraction_pipeline"
+    STRUCTURAL_RECONCILIATION = "structural_reconciliation"
+    GEOMETRY_ENRICHMENT = "geometry_enrichment"
+    BASE_REFERENCE_GRAPH = "base_reference_graph"
+    TEX_REFERENCE_PROJECTION = "tex_reference_projection"
+    STATEMENT_PUBLICATION = "statement_publication"
     PROGRESS = "progress"
 
 

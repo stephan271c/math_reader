@@ -136,6 +136,7 @@ async def record_tex_resolution_outcomes(
             status="skipped",
             message="TeX statement reference projection skipped.",
             level="warning",
+            payload_json={"projection_outcome": "no_tex"},
         )
         return
     if not isinstance(reconciliation, ReconciliationObservabilitySummary):

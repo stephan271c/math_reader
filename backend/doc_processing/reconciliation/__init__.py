@@ -3,6 +3,8 @@
 from doc_processing.matching.content import ContentGateThresholds, ContentMatchScores
 
 from .contracts import (
+    MergedRowRecoveryDecision,
+    MergedRowSegmentEvidence,
     ProofDecision,
     RECONCILIATION_POLICY_VERSION,
     RECONCILIATION_SCHEMA_VERSION,
@@ -27,6 +29,7 @@ from .statement_linker import (
     STATEMENT_LINKER_VERSION,
     StatementLinkDecision,
     StatementLinkDiagnostics,
+    StatementLinkIdentityConflict,
     StatementLinkLlmRow,
     StatementLinkRun,
     StatementLinkTexRow,
@@ -36,6 +39,8 @@ from .statement_linker import (
 __all__ = [
     "ContentGateThresholds",
     "ContentMatchScores",
+    "MergedRowRecoveryDecision",
+    "MergedRowSegmentEvidence",
     "ProofDecision",
     "RECONCILIATION_POLICY_VERSION",
     "RECONCILIATION_SCHEMA_VERSION",
@@ -51,6 +56,7 @@ __all__ = [
     "StatementBodyRepairLlmRow",
     "StatementLinkDecision",
     "StatementLinkDiagnostics",
+    "StatementLinkIdentityConflict",
     "StatementLinkLlmRow",
     "StatementLinkRun",
     "StatementLinkTexRow",
