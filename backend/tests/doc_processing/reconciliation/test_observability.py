@@ -25,6 +25,23 @@ from doc_processing.reconciliation.statement_linker import (
     StatementLinkTexRow,
     link_statements,
 )
+from doc_processing.references.resolved_graph import StatementTargetIdentity
+from doc_processing.references.tex_overlay import (
+    TexEdgeDecision,
+    TexReferenceProjectionResult,
+    TexReferenceProjectionTotals,
+)
+
+
+def _empty_reconciliation() -> ReconciliationResult:
+    return ReconciliationResult(
+        statements=(),
+        statement_text_origins=(),
+        tex_to_final_index=(),
+        link_decisions=(),
+        body_repair_decisions=(),
+        proof_decisions=(),
+    )
 
 
 def test_observability_counts_only_production_link_and_body_decisions() -> None:
@@ -141,3 +158,106 @@ def test_observability_counts_only_production_link_and_body_decisions() -> None:
         "statement_matcher_diagnostics"
         not in disabled_summary.reconciliation_event_payload()
     )
+
+
+def test_projection_observability_is_degraded_and_bounds_conflict_examples() -> None:
+    expected = StatementTargetIdentity(
+        statement_type="example",
+        source_label="wmex",
+        display_number="7.8",
+    )
+    observed = StatementTargetIdentity(statement_type="remark")
+    decisions = tuple(
+        TexEdgeDecision(
+            mention_id=("m" * 200) + str(index),
+            owner_kind="statement",
+            decision="target_identity_conflict",
+            source_final_index=147,
+            target_final_index=142,
+            target_kind="statement",
+            reason="target_identity_conflict",
+            identity_conflict_fields=("statement_type",),
+            expected_identity=expected,
+            observed_identity=observed,
+        )
+        for index in range(6)
+    ) + (
+        TexEdgeDecision(
+            mention_id="missing-target",
+            owner_kind="statement",
+            decision="target_absent",
+            source_final_index=147,
+            target_kind="statement",
+            reason="target_absent",
+            identity_conflict_fields=("target_presence",),
+            expected_identity=expected,
+            observed_identity=StatementTargetIdentity(),
+        ),
+    )
+    projection = TexReferenceProjectionResult(
+        statements=(),
+        decisions=decisions,
+        totals=TexReferenceProjectionTotals.from_decisions(decisions),
+    )
+
+    summary = ReconciliationObservabilitySummary.from_results(
+        _empty_reconciliation(),
+        projection=projection,
+    )
+    event = summary.reference_projection_event_payload()
+
+    assert event["projection_outcome"] == "degraded"
+    assert event["reference_mention_count"] == 7
+    assert event["reference_valid_count"] == 0
+    assert event["reference_skipped_conflict_count"] == 7
+    examples = event["reference_conflict_examples"]
+    assert isinstance(examples, list)
+    assert len(examples) == 5
+    assert len(examples[0]["mention_id"]) == 128
+    assert examples[0]["mention_id"].endswith("…")
+    assert "statement body" not in str(examples)
+
+
+def test_missing_target_conflict_has_a_bounded_presence_example() -> None:
+    decision = TexEdgeDecision(
+        mention_id="missing-target",
+        owner_kind="statement",
+        decision="target_absent",
+        source_final_index=3,
+        target_kind="statement",
+        reason="target_absent",
+        identity_conflict_fields=("target_presence",),
+        expected_identity=StatementTargetIdentity(
+            statement_type="lemma",
+            source_label="lem:key",
+            display_number="4.2",
+        ),
+        observed_identity=StatementTargetIdentity(),
+    )
+    projection = TexReferenceProjectionResult(
+        statements=(),
+        decisions=(decision,),
+        totals=TexReferenceProjectionTotals.from_decisions((decision,)),
+    )
+
+    summary = ReconciliationObservabilitySummary.from_results(
+        _empty_reconciliation(),
+        projection=projection,
+    )
+    example = summary.reference_projection_event_payload()[
+        "reference_conflict_examples"
+    ][0]
+
+    assert example == {
+        "mention_id": "missing-target",
+        "reason_code": "target_absent",
+        "conflict_fields": ["target_presence"],
+        "source_final_index": 3,
+        "target_final_index": None,
+        "expected_identity": {
+            "statement_type": "lemma",
+            "source_label": "lem:key",
+            "display_number": "4.2",
+        },
+        "observed_identity": {},
+    }

@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import dataclass, field, fields
 
 from doc_processing.references.tex_overlay import (
+    TexReferenceProjectionConflictExample,
     TexReferenceProjectionResult,
     TexReferenceProjectionTotals,
 )
@@ -126,6 +127,9 @@ class ReconciliationObservabilitySummary:
         default_factory=StatementBodyRepairCounts
     )
     reference_projection_totals: TexReferenceProjectionTotals | None = None
+    reference_projection_conflict_examples: tuple[
+        TexReferenceProjectionConflictExample, ...
+    ] = ()
     statement_link_provenance: StatementLinkProvenance = field(
         default_factory=StatementLinkProvenance
     )
@@ -145,6 +149,14 @@ class ReconciliationObservabilitySummary:
         totals = self.reference_projection_totals
         if totals is not None and not isinstance(totals, TexReferenceProjectionTotals):
             raise ValueError("reference projection totals use an invalid contract")
+        examples = self.reference_projection_conflict_examples
+        if len(examples) > 5 or any(
+            not isinstance(example, TexReferenceProjectionConflictExample)
+            for example in examples
+        ):
+            raise ValueError("reference projection conflict examples are invalid")
+        if examples and (totals is None or totals.skipped_conflicts == 0):
+            raise ValueError("reference projection conflict examples require conflicts")
 
     @classmethod
     def from_results(
@@ -206,6 +218,16 @@ class ReconciliationObservabilitySummary:
             reference_projection_totals=(
                 projection.totals if projection is not None else None
             ),
+            reference_projection_conflict_examples=(
+                tuple(
+                    TexReferenceProjectionConflictExample.from_decision(decision)
+                    for decision in projection.decisions
+                    if decision.decision
+                    in {"target_identity_conflict", "target_absent"}
+                )[:5]
+                if projection is not None
+                else ()
+            ),
             statement_link_diagnostics=reconciliation.statement_link_diagnostics,
         )
 
@@ -221,6 +243,11 @@ class ReconciliationObservabilitySummary:
             payload["reference_projection_totals"] = (
                 self.reference_projection_totals.to_payload()
             )
+        if self.reference_projection_conflict_examples:
+            payload["reference_projection_conflict_examples"] = [
+                example.to_payload()
+                for example in self.reference_projection_conflict_examples
+            ]
         if self.statement_link_diagnostics is not None:
             payload["statement_link_diagnostics"] = (
                 self.statement_link_diagnostics.to_payload()
@@ -269,14 +296,22 @@ class ReconciliationObservabilitySummary:
                 "reconciliation summary has no reference projection totals"
             )
         return {
+            "projection_outcome": ("degraded" if totals.skipped_conflicts else "full"),
             "reference_mention_count": totals.mentions_considered,
             "reference_eligible_count": totals.eligible_statement_edges,
+            "reference_valid_count": totals.valid_statement_edges,
             "reference_corroborated_count": totals.corroborated_existing_edges,
+            "reference_corrected_count": totals.corrected_existing_edges,
             "reference_projected_count": totals.newly_projected_edges,
             "reference_conflict_count": totals.conflicts,
+            "reference_skipped_conflict_count": totals.skipped_conflicts,
             "reference_self_target_count": totals.self_targets_dropped,
             "non_statement_target_count": totals.non_statement_targets_dropped,
             "missing_or_excluded_target_count": totals.missing_or_excluded_targets,
+            "reference_conflict_examples": [
+                example.to_payload()
+                for example in self.reference_projection_conflict_examples
+            ],
         }
 
 

@@ -28,6 +28,9 @@ from .resolved_graph import (
     CanonicalStatementTarget,
     ResolvedReferenceEntry,
     ResolvedReferenceGraph,
+    StatementTargetIdentity,
+    StatementTargetIdentityConflictError,
+    TargetIdentityConflictField,
 )
 
 
@@ -44,7 +47,54 @@ TexEdgeDecisionKind = Literal[
     "orphaned",
     "ambiguous",
     "proof_not_accepted",
+    "target_identity_conflict",
 ]
+
+_TEX_EDGE_DECISION_KINDS = {
+    "corroborated",
+    "corrected",
+    "projected",
+    "ambiguous_locator_appended",
+    "self_target",
+    "non_statement_target",
+    "equation_target_retained",
+    "source_absent",
+    "target_absent",
+    "orphaned",
+    "ambiguous",
+    "proof_not_accepted",
+    "target_identity_conflict",
+}
+_REFERENCE_OWNER_KINDS = {"statement", "proof"}
+_REFERENCE_TARGET_KINDS = {
+    "statement",
+    "equation",
+    "bibliography",
+    "label",
+    "non_math",
+    "figure",
+    "table",
+    "section",
+    "item",
+}
+_TARGET_IDENTITY_CONFLICT_FIELDS = {
+    "statement_type",
+    "source_label",
+    "display_number",
+    "target_presence",
+}
+
+
+def _require_non_empty_string(value: object, *, field: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{field} must be a non-empty string")
+    return value
+
+
+def _require_optional_index(value: object, *, field: str) -> int | None:
+    if value is None:
+        return None
+    return _require_index(value, field=field)
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +113,25 @@ class TexReferenceEdge:
     target_display_number: str | None
 
     def __post_init__(self) -> None:
+        _require_non_empty_string(self.mention_id, field="TeX edge mention_id")
+        if (
+            not isinstance(self.owner_kind, str)
+            or self.owner_kind not in _REFERENCE_OWNER_KINDS
+        ):
+            raise ValueError("TeX edge owner_kind is unknown")
+        for field_name in (
+            "source_tex_index",
+            "target_tex_index",
+            "source_final_index",
+            "target_final_index",
+        ):
+            _require_index(
+                getattr(self, field_name),
+                field=f"TeX edge {field_name}",
+            )
+        _require_non_empty_string(self.raw_tex, field="TeX edge raw_tex")
+        if not isinstance(self.target_type, str):
+            raise ValueError("TeX reference edge target type must be a string")
         canonical_type = normalize_type(self.target_type)
         if canonical_type is None:
             raise ValueError("TeX reference edge has unknown target statement type")
@@ -96,9 +165,129 @@ class TexEdgeDecision:
     target_final_index: int | None = None
     target_kind: str | None = None
     reason: str | None = None
+    identity_conflict_fields: tuple[TargetIdentityConflictField, ...] = ()
+    expected_identity: StatementTargetIdentity | None = None
+    observed_identity: StatementTargetIdentity | None = None
+
+    def __post_init__(self) -> None:
+        _require_non_empty_string(self.mention_id, field="TeX decision mention_id")
+        if (
+            not isinstance(self.owner_kind, str)
+            or self.owner_kind not in _REFERENCE_OWNER_KINDS
+        ):
+            raise ValueError("TeX decision owner_kind is unknown")
+        if (
+            not isinstance(self.decision, str)
+            or self.decision not in _TEX_EDGE_DECISION_KINDS
+        ):
+            raise ValueError("TeX edge decision kind is unknown")
+        for field_name in (
+            "source_tex_index",
+            "target_tex_index",
+            "source_final_index",
+            "target_final_index",
+        ):
+            _require_optional_index(
+                getattr(self, field_name),
+                field=f"TeX decision {field_name}",
+            )
+        if self.target_kind is not None and (
+            not isinstance(self.target_kind, str)
+            or self.target_kind not in _REFERENCE_TARGET_KINDS
+        ):
+            raise ValueError("TeX decision target_kind is unknown")
+        if self.reason is not None:
+            _require_non_empty_string(self.reason, field="TeX decision reason")
+        if not isinstance(self.identity_conflict_fields, tuple):
+            raise ValueError("target identity conflict fields must be a tuple")
+        invalid_conflict_field = any(
+            not isinstance(field, str) or field not in _TARGET_IDENTITY_CONFLICT_FIELDS
+            for field in self.identity_conflict_fields
+        )
+        if invalid_conflict_field or len(self.identity_conflict_fields) != len(
+            set(self.identity_conflict_fields)
+        ):
+            raise ValueError("target identity conflict fields are invalid")
+        for field_name, identity in (
+            ("expected_identity", self.expected_identity),
+            ("observed_identity", self.observed_identity),
+        ):
+            if identity is not None and not isinstance(
+                identity, StatementTargetIdentity
+            ):
+                raise ValueError(f"TeX decision {field_name} has an invalid type")
+        has_identity_conflict = self.decision == "target_identity_conflict"
+        target_absent = self.decision == "target_absent"
+        has_projection_conflict = has_identity_conflict or target_absent
+        if has_projection_conflict != bool(self.identity_conflict_fields):
+            raise ValueError(
+                "projection conflict decisions require typed conflict fields"
+            )
+        has_both_identities = (
+            self.expected_identity is not None and self.observed_identity is not None
+        )
+        has_any_identity = (
+            self.expected_identity is not None or self.observed_identity is not None
+        )
+        if (has_projection_conflict and not has_both_identities) or (
+            not has_projection_conflict and has_any_identity
+        ):
+            raise ValueError(
+                "projection conflict decisions require expected and observed identity"
+            )
+        if target_absent and self.identity_conflict_fields != ("target_presence",):
+            raise ValueError("target-absent decisions require target_presence conflict")
 
 
 TexEdgeBuildItem = TexReferenceEdge | TexEdgeDecision
+
+
+@dataclass(frozen=True, slots=True)
+class TexReferenceProjectionConflictExample:
+    """One bounded conflict example with no source or statement body text."""
+
+    mention_id: str
+    conflict_fields: tuple[TargetIdentityConflictField, ...]
+    source_final_index: int | None
+    target_final_index: int | None
+    expected_identity: StatementTargetIdentity
+    observed_identity: StatementTargetIdentity
+    reason_code: str = "target_identity_conflict"
+
+    @classmethod
+    def from_decision(
+        cls,
+        decision: TexEdgeDecision,
+    ) -> TexReferenceProjectionConflictExample:
+        if (
+            decision.decision not in {"target_identity_conflict", "target_absent"}
+            or decision.expected_identity is None
+            or decision.observed_identity is None
+        ):
+            raise ValueError("projection conflict example requires a conflict decision")
+        mention_id = decision.mention_id
+        if len(mention_id) > 128:
+            mention_id = mention_id[:127] + "…"
+        return cls(
+            mention_id=mention_id,
+            conflict_fields=decision.identity_conflict_fields,
+            source_final_index=decision.source_final_index,
+            target_final_index=decision.target_final_index,
+            expected_identity=decision.expected_identity,
+            observed_identity=decision.observed_identity,
+            reason_code=decision.decision,
+        )
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "mention_id": self.mention_id,
+            "reason_code": self.reason_code,
+            "conflict_fields": list(self.conflict_fields),
+            "source_final_index": self.source_final_index,
+            "target_final_index": self.target_final_index,
+            "expected_identity": self.expected_identity.to_payload(),
+            "observed_identity": self.observed_identity.to_payload(),
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +301,9 @@ class TexReferenceProjectionTotals:
     non_statement_targets_dropped: int
     missing_or_excluded_targets: int
     equation_targets_retained: int = 0
+    valid_statement_edges: int = 0
+    corrected_existing_edges: int = 0
+    skipped_conflicts: int = 0
 
     def __post_init__(self) -> None:
         for field_name, value in self.to_payload().items():
@@ -132,6 +324,9 @@ class TexReferenceProjectionTotals:
             "non_statement_targets_dropped": self.non_statement_targets_dropped,
             "missing_or_excluded_targets": self.missing_or_excluded_targets,
             "equation_targets_retained": self.equation_targets_retained,
+            "valid_statement_edges": self.valid_statement_edges,
+            "corrected_existing_edges": self.corrected_existing_edges,
+            "skipped_conflicts": self.skipped_conflicts,
         }
 
     @classmethod
@@ -139,26 +334,35 @@ class TexReferenceProjectionTotals:
         cls, decisions: Sequence[TexEdgeDecision]
     ) -> "TexReferenceProjectionTotals":
         counts = Counter(decision.decision for decision in decisions)
-        eligible = {
+        valid = {
             "corroborated",
             "corrected",
             "projected",
             "ambiguous_locator_appended",
         }
+        skipped_conflicts = {
+            "target_identity_conflict",
+            "target_absent",
+        }
+        valid_count = sum(counts[kind] for kind in valid)
+        skipped_count = sum(counts[kind] for kind in skipped_conflicts)
         return cls(
             mentions_considered=len(decisions),
-            eligible_statement_edges=sum(counts[kind] for kind in eligible),
+            eligible_statement_edges=valid_count + skipped_count,
             corroborated_existing_edges=counts["corroborated"],
             newly_projected_edges=(
                 counts["projected"] + counts["ambiguous_locator_appended"]
             ),
-            conflicts=counts["corrected"] + counts["ambiguous_locator_appended"],
+            conflicts=skipped_count,
             self_targets_dropped=counts["self_target"],
             non_statement_targets_dropped=counts["non_statement_target"],
             missing_or_excluded_targets=(
                 counts["source_absent"] + counts["target_absent"]
             ),
             equation_targets_retained=counts["equation_target_retained"],
+            valid_statement_edges=valid_count,
+            corrected_existing_edges=counts["corrected"],
+            skipped_conflicts=skipped_count,
         )
 
 
@@ -402,14 +606,13 @@ def _authoritative_edge_locators(
         if statement_label is not None and statement_label.strip()
         else None
     )
+    conflict_fields: list[TargetIdentityConflictField] = []
     if (
         projected_label is not None
         and authoritative_label is not None
         and projected_label != authoritative_label
     ):
-        raise ValueError(
-            "TeX reference target label disagrees with linked statement label"
-        )
+        conflict_fields.append("source_label")
 
     projected_display = normalize_label_canonical(target_display_number)
     authoritative_display = normalize_label_canonical(statement_display_number)
@@ -418,9 +621,18 @@ def _authoritative_edge_locators(
         and authoritative_display is not None
         and projected_display != authoritative_display
     ):
-        raise ValueError(
-            "TeX reference target display number disagrees with linked statement "
-            "display number"
+        conflict_fields.append("display_number")
+    if conflict_fields:
+        raise StatementTargetIdentityConflictError(
+            fields=tuple(conflict_fields),
+            expected=StatementTargetIdentity(
+                source_label=authoritative_label,
+                display_number=authoritative_display,
+            ),
+            observed=StatementTargetIdentity(
+                source_label=projected_label,
+                display_number=projected_display,
+            ),
         )
 
     return (
@@ -555,6 +767,10 @@ def build_tex_edges(
         target_tex_index = statement_index_by_id[cast(str, target.statement_id)]
         target_final_index = mapping.get(target_tex_index)
         if target_final_index is None:
+            linked_statement = tex_result.statements[target_tex_index]
+            linked_type = normalize_type(linked_statement.canonical_type)
+            if linked_type is None:
+                raise ValueError("TeX statement target has no canonical statement type")
             items.append(
                 TexEdgeDecision(
                     mention_id=mention.mention_id,
@@ -564,7 +780,18 @@ def build_tex_edges(
                     target_tex_index=target_tex_index,
                     source_final_index=source_final_index,
                     target_kind=target.target_kind,
-                    reason="target statement is absent from the final union",
+                    reason="target_absent",
+                    identity_conflict_fields=("target_presence",),
+                    expected_identity=StatementTargetIdentity(
+                        statement_type=linked_type,
+                        source_label=normalize_source_label_key(
+                            linked_statement.latex_label
+                        ),
+                        display_number=normalize_label_canonical(
+                            linked_statement.display_number
+                        ),
+                    ),
+                    observed_identity=StatementTargetIdentity(),
                 )
             )
             continue
@@ -588,12 +815,31 @@ def build_tex_edges(
         target_type = normalize_type(target_statement.canonical_type)
         if target_type is None:
             raise ValueError("TeX statement target has no canonical statement type")
-        target_label, target_display_number = _authoritative_edge_locators(
-            target_label=target.latex_label,
-            target_display_number=target.display_number,
-            statement_label=target_statement.latex_label,
-            statement_display_number=target_statement.display_number,
-        )
+        try:
+            target_label, target_display_number = _authoritative_edge_locators(
+                target_label=target.latex_label,
+                target_display_number=target.display_number,
+                statement_label=target_statement.latex_label,
+                statement_display_number=target_statement.display_number,
+            )
+        except StatementTargetIdentityConflictError as exc:
+            items.append(
+                TexEdgeDecision(
+                    mention_id=mention.mention_id,
+                    owner_kind=mention.owner_kind,
+                    decision="target_identity_conflict",
+                    source_tex_index=source_tex_index,
+                    target_tex_index=target_tex_index,
+                    source_final_index=source_final_index,
+                    target_final_index=target_final_index,
+                    target_kind="statement",
+                    reason="target_identity_conflict",
+                    identity_conflict_fields=exc.fields,
+                    expected_identity=exc.expected,
+                    observed_identity=exc.observed,
+                )
+            )
+            continue
         items.append(
             TexReferenceEdge(
                 mention_id=mention.mention_id,
@@ -630,6 +876,32 @@ def _edge_decision(
     )
 
 
+def _identity_conflict_decision(
+    edge: TexReferenceEdge,
+    conflict: StatementTargetIdentityConflictError,
+) -> TexEdgeDecision:
+    return TexEdgeDecision(
+        mention_id=edge.mention_id,
+        owner_kind=edge.owner_kind,
+        decision="target_identity_conflict",
+        source_tex_index=edge.source_tex_index,
+        target_tex_index=edge.target_tex_index,
+        source_final_index=edge.source_final_index,
+        target_final_index=edge.target_final_index,
+        target_kind="statement",
+        reason="target_identity_conflict",
+        identity_conflict_fields=conflict.fields,
+        expected_identity=conflict.expected,
+        observed_identity=conflict.observed,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _PreflightTexReferenceEdge:
+    edge: TexReferenceEdge
+    target_fact: CanonicalStatementTarget
+
+
 def merge_reference_graph_edges(
     graph: ResolvedReferenceGraph,
     built: Sequence[TexEdgeBuildItem],
@@ -639,8 +911,16 @@ def merge_reference_graph_edges(
     if graph.statement_indices != tuple(range(graph.statement_count)):
         raise ValueError("final statement indices must be contiguous and zero-based")
 
+    mention_ids: set[str] = set()
+    for item in built:
+        if not isinstance(item, (TexReferenceEdge, TexEdgeDecision)):
+            raise TypeError("TeX edge build items must use the typed edge contract")
+        if item.mention_id in mention_ids:
+            raise ValueError(f"TeX mention identity {item.mention_id!r} appears twice")
+        mention_ids.add(item.mention_id)
+
     decisions_by_mention: dict[str, TexEdgeDecision] = {}
-    edges_by_source: dict[int, list[TexReferenceEdge]] = {}
+    edges_by_source: dict[int, list[_PreflightTexReferenceEdge]] = {}
     for item in built:
         if isinstance(item, TexEdgeDecision):
             decisions_by_mention[item.mention_id] = item
@@ -656,16 +936,36 @@ def merge_reference_graph_edges(
             field="TeX edge target final index",
             upper_bound=graph.statement_count,
         )
-        edges_by_source.setdefault(edge.source_final_index, []).append(edge)
-
-    for position in range(graph.statement_count):
-        source = graph.source(position)
-        for edge in edges_by_source.get(position, ()):
-            target = graph.statement(edge.target_final_index)
+        target = graph.statement(edge.target_final_index)
+        try:
             target_fact = _CanonicalStatementTarget.from_edge_and_statement(
                 edge,
                 target,
             )
+        except StatementTargetIdentityConflictError as exc:
+            decisions_by_mention[edge.mention_id] = _identity_conflict_decision(
+                edge,
+                exc,
+            )
+            continue
+        edges_by_source.setdefault(edge.source_final_index, []).append(
+            _PreflightTexReferenceEdge(edge=edge, target_fact=target_fact)
+        )
+
+    valid_edge_count = sum(len(edges) for edges in edges_by_source.values())
+    if valid_edge_count == 0:
+        final_decisions = tuple(decisions_by_mention[item.mention_id] for item in built)
+        return _TexReferenceGraphProjection(
+            decisions=final_decisions,
+            totals=TexReferenceProjectionTotals.from_decisions(final_decisions),
+        )
+
+    working_graph = graph.owned_copy()
+    for position in range(graph.statement_count):
+        source = working_graph.source(position)
+        for prepared in edges_by_source.get(position, ()):
+            edge = prepared.edge
+            target_fact = prepared.target_fact
             if source.target_matches(edge.target_final_index):
                 decisions_by_mention[edge.mention_id] = _edge_decision(
                     edge, "corroborated"
@@ -722,12 +1022,14 @@ def merge_reference_graph_edges(
                     edge, "projected"
                 )
 
-    graph.retain_unique_forward_targets()
+    working_graph.retain_unique_forward_targets()
     final_decisions = tuple(decisions_by_mention[item.mention_id] for item in built)
-    return _TexReferenceGraphProjection(
+    projection = _TexReferenceGraphProjection(
         decisions=final_decisions,
         totals=TexReferenceProjectionTotals.from_decisions(final_decisions),
     )
+    graph.replace_with(working_graph)
+    return projection
 
 
 def merge_reference_edges(
@@ -779,6 +1081,7 @@ __all__ = [
     "TexEdgeDecisionKind",
     "TexReferenceEdge",
     "TexReferenceProjectionResult",
+    "TexReferenceProjectionConflictExample",
     "TexReferenceProjectionTotals",
     "build_tex_edges",
     "merge_reference_edges",

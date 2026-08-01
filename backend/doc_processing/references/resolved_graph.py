@@ -52,6 +52,71 @@ class StatementTargetEdge(Protocol):
     def target_display_number(self) -> str | None: ...
 
 
+TargetIdentityConflictField = Literal[
+    "statement_type",
+    "source_label",
+    "display_number",
+    "target_presence",
+]
+
+_TARGET_IDENTITY_VALUE_LIMIT = 128
+
+
+def _bounded_identity_value(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if len(value) <= _TARGET_IDENTITY_VALUE_LIMIT:
+        return value
+    return value[: _TARGET_IDENTITY_VALUE_LIMIT - 1] + "…"
+
+
+@dataclass(frozen=True, slots=True)
+class StatementTargetIdentity:
+    """Bounded statement identity evidence safe for internal observability."""
+
+    statement_type: str | None = None
+    source_label: str | None = None
+    display_number: str | None = None
+
+    def __post_init__(self) -> None:
+        for field_name in ("statement_type", "source_label", "display_number"):
+            value = getattr(self, field_name)
+            if value is not None and not isinstance(value, str):
+                raise TypeError(
+                    f"target identity {field_name} must be a string or null"
+                )
+            object.__setattr__(self, field_name, _bounded_identity_value(value))
+
+    def to_payload(self) -> dict[str, str]:
+        return {
+            field_name: value
+            for field_name in ("statement_type", "source_label", "display_number")
+            if (value := getattr(self, field_name)) is not None
+        }
+
+
+class StatementTargetIdentityConflictError(ValueError):
+    """Admissible evidence disagreed about one prospective target identity."""
+
+    def __init__(
+        self,
+        *,
+        fields: tuple[TargetIdentityConflictField, ...],
+        expected: StatementTargetIdentity,
+        observed: StatementTargetIdentity,
+    ) -> None:
+        if not fields or len(fields) != len(set(fields)):
+            raise ValueError(
+                "target identity conflict fields must be unique and non-empty"
+            )
+        self.fields = fields
+        self.expected = expected
+        self.observed = observed
+        super().__init__(
+            "TeX reference target identity conflicts with reconciled statement evidence"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class ReferenceSnapshot:
     payload: ResolverReferencePayload
@@ -88,10 +153,21 @@ class CanonicalStatementTarget:
         if edge.target_type != statement_type:
             raise ValueError("TeX reference edge target type must be canonical")
 
-        normalized_statement_type = normalize_type(statement.get("type"))
+        raw_statement_type = statement.get("type")
+        normalized_statement_type = normalize_type(raw_statement_type)
+        if normalized_statement_type is None:
+            raise ValueError("target statement has unknown statement type")
         if normalized_statement_type != statement_type:
-            raise ValueError(
-                "TeX reference edge target type disagrees with target statement"
+            raise StatementTargetIdentityConflictError(
+                fields=("statement_type",),
+                expected=StatementTargetIdentity(statement_type=statement_type),
+                observed=StatementTargetIdentity(
+                    statement_type=(
+                        raw_statement_type
+                        if isinstance(raw_statement_type, str)
+                        else None
+                    )
+                ),
             )
 
         index = require_index(
@@ -213,6 +289,11 @@ class ResolvedReferenceEntry:
         identity: AbsoluteReferenceIdentity | None,
     ) -> ResolvedReferenceEntry:
         return cls(payload, state=state, identity=identity, parsed=True)
+
+    def _owned_copy(self) -> ResolvedReferenceEntry:
+        entry = self.__class__.__new__(self.__class__)
+        entry.__snapshot = deepcopy(self.__snapshot)
+        return entry
 
     @classmethod
     def for_statement_target(
@@ -579,6 +660,29 @@ class ResolvedReferenceGraph:
     def source(self, index: int) -> SourceReferenceEntries:
         return self._sources[index]
 
+    def owned_copy(self) -> ResolvedReferenceGraph:
+        """Clone owned graph state without reparsing already admitted entries."""
+
+        return ResolvedReferenceGraph(
+            deepcopy(self._statement_by_index),
+            {
+                source_index: [entry._owned_copy() for entry in source.entries]
+                for source_index, source in self._sources.items()
+            },
+        )
+
+    def replace_with(self, replacement: ResolvedReferenceGraph) -> None:
+        """Install a fully prepared graph state after all mutation has succeeded."""
+
+        if replacement is self:
+            raise ValueError("replacement reference graph must have distinct ownership")
+        if replacement.statement_indices != self.statement_indices:
+            raise ValueError(
+                "replacement reference graph has different statement ownership"
+            )
+        self._statement_by_index = replacement._statement_by_index
+        self._sources = replacement._sources
+
     def retain_unique_forward_targets(self) -> None:
         """Apply overlay self/duplicate cleanup while keeping indexes coherent."""
 
@@ -740,6 +844,9 @@ __all__ = [
     "ResolvedReferenceGraph",
     "ResolvedReferencePair",
     "SourceReferenceEntries",
+    "StatementTargetIdentity",
+    "StatementTargetIdentityConflictError",
+    "TargetIdentityConflictField",
     "attach_used_by_resolved_links",
     "require_index",
     "require_statement_index",

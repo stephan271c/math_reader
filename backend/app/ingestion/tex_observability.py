@@ -155,7 +155,18 @@ async def record_tex_resolution_outcomes(
     await recorder.record(
         stage="tex_reference_projection",
         status="completed",
-        message="TeX statement reference projection completed.",
+        message=(
+            "TeX statement reference projection completed with skipped conflicts."
+            if reconciliation.reference_projection_totals is not None
+            and reconciliation.reference_projection_totals.skipped_conflicts
+            else "TeX statement reference projection completed."
+        ),
+        level=(
+            "warning"
+            if reconciliation.reference_projection_totals is not None
+            and reconciliation.reference_projection_totals.skipped_conflicts
+            else "info"
+        ),
         payload_json=projection_payload,
     )
 

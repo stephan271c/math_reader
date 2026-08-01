@@ -236,12 +236,114 @@ def _entry_edge(target_index: int) -> TexReferenceEdge:
     )
 
 
+def _entry_decision() -> tex_overlay.TexEdgeDecision:
+    return tex_overlay.TexEdgeDecision(
+        mention_id="mention-decision",
+        owner_kind="statement",
+        decision="projected",
+        source_tex_index=1,
+        target_tex_index=0,
+        source_final_index=1,
+        target_final_index=0,
+        target_kind="statement",
+        reason="projected",
+    )
+
+
 def test_tex_reference_edge_rejects_noncanonical_or_unknown_target_type() -> None:
     with pytest.raises(ValueError, match="must be canonical"):
         replace(_entry_edge(0), target_type="Theorem")
 
     with pytest.raises(ValueError, match="unknown target statement type"):
         replace(_entry_edge(0), target_type="widget")
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("mention_id", "", "mention_id must be a non-empty string"),
+        ("mention_id", 7, "mention_id must be a non-empty string"),
+        ("owner_kind", "chapter", "owner_kind is unknown"),
+        ("owner_kind", None, "owner_kind is unknown"),
+        ("owner_kind", [], "owner_kind is unknown"),
+        ("source_tex_index", True, "must be an integer"),
+        ("source_tex_index", -1, "outside its valid range"),
+        ("target_tex_index", "0", "must be an integer"),
+        ("source_final_index", None, "must be an integer"),
+        ("target_final_index", -1, "outside its valid range"),
+        ("raw_tex", "", "raw_tex must be a non-empty string"),
+        ("raw_tex", [], "raw_tex must be a non-empty string"),
+        ("target_type", [], "target type must be a string"),
+    ],
+)
+def test_tex_reference_edge_runtime_contract_rejects_malformed_fields(
+    field: str,
+    value: object,
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        replace(_entry_edge(0), **{field: value})  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("mention_id", "", "mention_id must be a non-empty string"),
+        ("mention_id", {}, "mention_id must be a non-empty string"),
+        ("owner_kind", "chapter", "owner_kind is unknown"),
+        ("owner_kind", None, "owner_kind is unknown"),
+        ("owner_kind", [], "owner_kind is unknown"),
+        ("decision", "ignored", "decision kind is unknown"),
+        ("decision", None, "decision kind is unknown"),
+        ("decision", [], "decision kind is unknown"),
+        ("source_tex_index", True, "must be an integer"),
+        ("target_tex_index", -1, "outside its valid range"),
+        ("source_final_index", "1", "must be an integer"),
+        ("target_final_index", [], "must be an integer"),
+        ("target_kind", "chapter", "target_kind is unknown"),
+        ("target_kind", 7, "target_kind is unknown"),
+        ("target_kind", [], "target_kind is unknown"),
+        ("reason", "", "reason must be a non-empty string"),
+        ("reason", [], "reason must be a non-empty string"),
+        ("identity_conflict_fields", [], "must be a tuple"),
+        ("identity_conflict_fields", ("unknown",), "fields are invalid"),
+        ("identity_conflict_fields", ([],), "fields are invalid"),
+        ("expected_identity", {}, "expected_identity has an invalid type"),
+        ("observed_identity", [], "observed_identity has an invalid type"),
+    ],
+)
+def test_tex_edge_decision_runtime_contract_rejects_malformed_fields(
+    field: str,
+    value: object,
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        replace(_entry_decision(), **{field: value})  # type: ignore[arg-type]
+
+
+def test_tex_edge_decision_runtime_contract_rejects_invalid_conflict_shapes() -> None:
+    identity = resolved_graph.StatementTargetIdentity(statement_type="theorem")
+    with pytest.raises(ValueError, match="require typed conflict fields"):
+        replace(
+            _entry_decision(),
+            decision="target_identity_conflict",
+            expected_identity=identity,
+            observed_identity=identity,
+        )
+    with pytest.raises(ValueError, match="expected and observed identity"):
+        replace(
+            _entry_decision(),
+            decision="target_identity_conflict",
+            identity_conflict_fields=("statement_type",),
+        )
+    with pytest.raises(ValueError, match="target_presence conflict"):
+        replace(
+            _entry_decision(),
+            decision="target_absent",
+            identity_conflict_fields=("statement_type",),
+            expected_identity=identity,
+            observed_identity=resolved_graph.StatementTargetIdentity(),
+        )
 
 
 def test_tex_reference_edge_requires_a_usable_target_locator() -> None:
@@ -337,24 +439,30 @@ def test_edge_builder_treats_whitespace_only_target_label_as_omitted(
 
 
 @pytest.mark.parametrize(
-    ("target_changes", "message"),
+    ("target_changes", "conflict_field"),
     [
-        ({"latex_label": "statement:other"}, "target label disagrees"),
-        ({"display_number": "99"}, "display number disagrees"),
+        ({"latex_label": "statement:other"}, "source_label"),
+        ({"display_number": "99"}, "display_number"),
     ],
 )
-def test_edge_builder_rejects_duplicate_locator_disagreement(
+def test_edge_builder_records_duplicate_locator_disagreement(
     target_changes: dict[str, str],
-    message: str,
+    conflict_field: str,
 ) -> None:
     target = replace(_target(0), **target_changes)  # type: ignore[arg-type]
     tex_result = _tex_result(_mention(source=1, target=target), targets=(target,))
 
-    with pytest.raises(ValueError, match=message):
-        build_tex_edges(
-            tex_result=tex_result,
-            reconciliation=_reconciliation(tex_result),
-        )
+    built = build_tex_edges(
+        tex_result=tex_result,
+        reconciliation=_reconciliation(tex_result),
+    )
+
+    decision = built[0]
+    assert isinstance(decision, tex_overlay.TexEdgeDecision)
+    assert decision.decision == "target_identity_conflict"
+    assert decision.identity_conflict_fields == (conflict_field,)
+    assert decision.expected_identity is not None
+    assert decision.observed_identity is not None
 
 
 @pytest.mark.parametrize(
@@ -366,7 +474,7 @@ def test_edge_builder_rejects_duplicate_locator_disagreement(
         ("thm:a(a)(i)", "thm:a(b)(ii)"),
     ],
 )
-def test_edge_builder_compares_authoritative_source_labels_exactly(
+def test_edge_builder_records_authoritative_source_label_conflicts_exactly(
     target_label: str,
     statement_label: str,
 ) -> None:
@@ -382,18 +490,22 @@ def test_edge_builder_compares_authoritative_source_labels_exactly(
         statements=statements,
     )
 
-    with pytest.raises(ValueError, match="target label disagrees"):
-        build_tex_edges(
-            tex_result=tex_result,
-            reconciliation=_reconciliation(tex_result),
-        )
+    built = build_tex_edges(
+        tex_result=tex_result,
+        reconciliation=_reconciliation(tex_result),
+    )
+
+    decision = built[0]
+    assert isinstance(decision, tex_overlay.TexEdgeDecision)
+    assert decision.decision == "target_identity_conflict"
+    assert decision.identity_conflict_fields == ("source_label",)
 
 
 @pytest.mark.parametrize(
     ("target_display", "statement_display"),
     [("1(a)", "1(b)"), ("1(a)(i)", "1(b)(ii)")],
 )
-def test_edge_builder_preserves_display_subitems_when_comparing_facts(
+def test_edge_builder_records_display_subitem_conflicts(
     target_display: str,
     statement_display: str,
 ) -> None:
@@ -409,11 +521,15 @@ def test_edge_builder_preserves_display_subitems_when_comparing_facts(
         statements=statements,
     )
 
-    with pytest.raises(ValueError, match="display number disagrees"):
-        build_tex_edges(
-            tex_result=tex_result,
-            reconciliation=_reconciliation(tex_result),
-        )
+    built = build_tex_edges(
+        tex_result=tex_result,
+        reconciliation=_reconciliation(tex_result),
+    )
+
+    decision = built[0]
+    assert isinstance(decision, tex_overlay.TexEdgeDecision)
+    assert decision.decision == "target_identity_conflict"
+    assert decision.identity_conflict_fields == ("display_number",)
 
 
 def test_edge_builder_accepts_equal_authoritative_facts() -> None:
@@ -448,7 +564,7 @@ def test_edge_builder_accepts_equal_authoritative_facts() -> None:
     assert edge.target_display_number == " 1 (A) "
 
 
-def test_authoritative_locator_failure_leaves_caller_payload_unchanged() -> None:
+def test_authoritative_locator_conflict_leaves_caller_payload_unchanged() -> None:
     target = replace(_target(0), latex_label="Thm:A")
     tex_result = _tex_result(
         _mention(source=1, target=target),
@@ -478,14 +594,15 @@ def test_authoritative_locator_failure_leaves_caller_payload_unchanged() -> None
     ]
     original_statements = deepcopy(statements)
 
-    with pytest.raises(ValueError, match="target label disagrees"):
-        project_reconciled_tex_statement_reference_edges(
-            statements,
-            tex_result=tex_result,
-            reconciliation=_reconciliation(tex_result),
-        )
+    result = project_reconciled_tex_statement_reference_edges(
+        statements,
+        tex_result=tex_result,
+        reconciliation=_reconciliation(tex_result),
+    )
 
     assert statements == original_statements
+    assert result.decisions[0].decision == "target_identity_conflict"
+    assert result.totals.skipped_conflicts == 1
 
 
 @pytest.mark.parametrize("malformed_locator", [[], {}, 7, True, (), object()])
@@ -888,6 +1005,228 @@ def test_merge_rejects_non_integer_edge_indices(field: str, value: object) -> No
             [_final_statement(0), _final_statement(1)],
             [replace(edge, **{field: value})],  # type: ignore[arg-type]
         )
+
+
+def test_weil_moore_target_type_conflict_skips_only_conflicting_edge() -> None:
+    conflicting_target = replace(
+        _target(0),
+        latex_label="wmex",
+        display_number="7.8",
+    )
+    valid_target = replace(
+        _target(2),
+        latex_label="valid-target",
+        display_number="7.9",
+    )
+    tex_statements = (
+        replace(
+            _tex_statement(0, "example"),
+            latex_label="wmex",
+            display_number="7.8",
+        ),
+        replace(_tex_statement(1, "example"), display_number="7.12"),
+        replace(
+            _tex_statement(2, "theorem"),
+            latex_label="valid-target",
+            display_number="7.9",
+        ),
+    )
+    conflicting_mention = replace(
+        _mention(
+            source=1,
+            target=conflicting_target,
+            mention_id="tex-mention-226",
+        ),
+        raw_tex=r"\ref{wmex}",
+    )
+    valid_mention = _mention(
+        source=1,
+        target=valid_target,
+        mention_id="tex-mention-valid",
+    )
+    tex_result = _tex_result(
+        conflicting_mention,
+        valid_mention,
+        targets=(conflicting_target, valid_target),
+        statements=tex_statements,
+    )
+    final_statements = (
+        _final_statement(0, statement_type="Remark", author_label="7.7"),
+        _final_statement(1, statement_type="Example", author_label="7.12"),
+        _final_statement(2, statement_type="Theorem", author_label="7.9"),
+    )
+
+    result = _project(
+        tex_result,
+        statements=list(final_statements),
+        reconciliation=_reconciliation(
+            tex_result,
+            final_statements=final_statements,
+        ),
+    )
+
+    assert [decision.mention_id for decision in result.decisions] == [
+        "tex-mention-226",
+        "tex-mention-valid",
+    ]
+    conflict = result.decisions[0]
+    assert conflict.decision == "target_identity_conflict"
+    assert conflict.identity_conflict_fields == ("statement_type",)
+    assert conflict.expected_identity is not None
+    assert conflict.expected_identity.statement_type == "example"
+    assert conflict.observed_identity is not None
+    assert conflict.observed_identity.statement_type == "Remark"
+    assert result.decisions[1].decision == "projected"
+    assert [
+        reference["resolved_index"] for reference in result.statements[1]["references"]
+    ] == [2]
+    assert result.statements[0]["used_by"] == []
+    assert result.statements[2]["used_by"][0]["statement_index"] == 1
+    assert result.totals.mentions_considered == 2
+    assert result.totals.valid_statement_edges == 1
+    assert result.totals.skipped_conflicts == 1
+
+
+def test_all_identity_conflicts_leave_live_base_graph_unchanged() -> None:
+    graph = resolved_graph.ResolvedReferenceGraph.from_payloads(
+        [
+            _final_statement(0, statement_type="Remark"),
+            _final_statement(
+                1,
+                statement_type="Example",
+                references=[
+                    {
+                        "raw": "Remark 1",
+                        "kind": "absolute",
+                        "resolved_index": 0,
+                    }
+                ],
+            ),
+        ]
+    )
+    baseline = graph.publish()
+    edge = replace(
+        _entry_edge(0),
+        target_type="example",
+        source_final_index=1,
+    )
+
+    projection = tex_overlay.merge_reference_graph_edges(graph, [edge])
+
+    assert projection.decisions[0].decision == "target_identity_conflict"
+    assert projection.totals.valid_statement_edges == 0
+    assert projection.totals.skipped_conflicts == 1
+    assert graph.publish() == baseline
+
+
+def test_fatal_preflight_failure_does_not_mutate_live_base_graph() -> None:
+    graph = resolved_graph.ResolvedReferenceGraph.from_payloads(
+        [_final_statement(0), _final_statement(1), _final_statement(2)]
+    )
+    baseline = graph.publish()
+
+    with pytest.raises(ValueError, match="outside its valid range"):
+        tex_overlay.merge_reference_graph_edges(
+            graph,
+            [_entry_edge(0), replace(_entry_edge(2), target_final_index=99)],
+        )
+
+    assert graph.publish() == baseline
+
+
+def test_fatal_application_failure_does_not_mutate_live_base_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    graph = resolved_graph.ResolvedReferenceGraph.from_payloads(
+        [
+            _final_statement(0, statement_type="Theorem"),
+            _final_statement(1, statement_type="Theorem"),
+            _final_statement(2, statement_type="Theorem"),
+        ]
+    )
+    baseline = graph.publish()
+    append_calls = 0
+    original_append = resolved_graph.SourceReferenceEntries.append
+
+    def fail_second_append(
+        source: resolved_graph.SourceReferenceEntries,
+        entry: tex_overlay._ReferenceEntry,
+    ) -> None:
+        nonlocal append_calls
+        append_calls += 1
+        if append_calls == 2:
+            raise RuntimeError("injected apply failure")
+        original_append(source, entry)
+
+    monkeypatch.setattr(
+        resolved_graph.SourceReferenceEntries,
+        "append",
+        fail_second_append,
+    )
+
+    with pytest.raises(RuntimeError, match="injected apply failure"):
+        tex_overlay.merge_reference_graph_edges(
+            graph,
+            [_entry_edge(0), _entry_edge(2)],
+        )
+
+    assert append_calls == 2
+    assert graph.publish() == baseline
+
+
+@pytest.mark.parametrize("failure_point", ["totals", "projection"])
+def test_result_construction_failure_precedes_live_graph_replacement(
+    monkeypatch: pytest.MonkeyPatch,
+    failure_point: str,
+) -> None:
+    graph = resolved_graph.ResolvedReferenceGraph.from_payloads(
+        [_final_statement(0), _final_statement(1)]
+    )
+    baseline = graph.publish()
+
+    if failure_point == "totals":
+
+        def fail_totals(
+            cls: type[tex_overlay.TexReferenceProjectionTotals],
+            decisions: object,
+        ) -> tex_overlay.TexReferenceProjectionTotals:
+            del cls, decisions
+            raise RuntimeError("injected totals failure")
+
+        monkeypatch.setattr(
+            tex_overlay.TexReferenceProjectionTotals,
+            "from_decisions",
+            classmethod(fail_totals),
+        )
+    else:
+
+        def fail_projection(**kwargs: object) -> object:
+            del kwargs
+            raise RuntimeError("injected projection failure")
+
+        monkeypatch.setattr(
+            tex_overlay,
+            "_TexReferenceGraphProjection",
+            fail_projection,
+        )
+
+    with pytest.raises(RuntimeError, match=f"injected {failure_point} failure"):
+        tex_overlay.merge_reference_graph_edges(graph, [_entry_edge(0)])
+
+    assert graph.publish() == baseline
+
+
+def test_duplicate_built_mention_identity_is_a_fatal_invariant() -> None:
+    graph = resolved_graph.ResolvedReferenceGraph.from_payloads(
+        [_final_statement(0), _final_statement(1)]
+    )
+    baseline = graph.publish()
+    edge = _entry_edge(0)
+
+    with pytest.raises(ValueError, match="appears twice"):
+        tex_overlay.merge_reference_graph_edges(graph, [edge, edge])
+
+    assert graph.publish() == baseline
 
 
 def test_unique_stable_locator_is_corrected_atomically() -> None:
