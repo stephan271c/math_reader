@@ -717,7 +717,6 @@ async def _seed_document(
         if include_pdf_line_index:
             artifact.pdf_line_index_json = build_pdf_line_index(source_pdf).to_payload()
             artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION
-            artifact.pdf_line_index_source_pdf_sha256 = stored_source_pdf_sha256
         session.add(artifact)
         await session.flush()
         if index_statements:

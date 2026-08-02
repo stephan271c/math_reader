@@ -24,6 +24,7 @@ from tests.app.factories import AppTestFactory
 async def test_retry_document_ocr_requeues_failed_document(
     client,
     app_factory: AppTestFactory,
+    session_factory,
     pdf_bytes: bytes,
     captured_document_tasks,
 ) -> None:
@@ -46,6 +47,12 @@ async def test_retry_document_ocr_requeues_failed_document(
     config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
     assert config_id is not None
     assert captured_document_tasks.ocr_calls[0].parent_request_id == "req_retry_parent"
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert captured_document_tasks.ocr_calls[
+            0
+        ].expected_pipeline_generation_id == str(document.pipeline_generation_id)
     assert captured_document_tasks.ocr_payloads() == [(str(document_id), config_id)]
 
 
@@ -63,6 +70,7 @@ async def test_retry_document_ocr_commits_pending_state_before_dispatch(
         dispatched_document_id,
         extraction_config_reference=None,
         *,
+        expected_pipeline_generation_id,
         parent_request_id,
     ) -> None:
         async with publisher.session_factory() as independent_session:
@@ -72,6 +80,9 @@ async def test_retry_document_ocr_commits_pending_state_before_dispatch(
             )
         assert dispatched_document is not None
         assert dispatched_document.status == DocumentStatus.ocr_pending
+        assert expected_pipeline_generation_id == (
+            dispatched_document.pipeline_generation_id
+        )
         observed_dispatches.append(
             (
                 str(dispatched_document_id),
@@ -210,7 +221,6 @@ async def test_retry_document_ocr_rejects_nonretryable_status(
     [
         "partial",
         "unsupported_version",
-        "digest_mismatch",
         "invalid_payload",
         "json_null",
     ],
@@ -233,8 +243,6 @@ async def test_retry_document_ocr_rejects_present_invalid_line_index(
             artifact.pdf_line_index_version = None
         elif invalid_kind == "unsupported_version":
             artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION + 1
-        elif invalid_kind == "digest_mismatch":
-            artifact.pdf_line_index_source_pdf_sha256 = "f" * 64
         elif invalid_kind == "invalid_payload":
             artifact.pdf_line_index_json = {  # type: ignore[assignment]
                 "pages": "invalid"
@@ -242,7 +250,6 @@ async def test_retry_document_ocr_rejects_present_invalid_line_index(
         else:
             artifact.pdf_line_index_json = JSON.NULL  # type: ignore[assignment]
             artifact.pdf_line_index_version = None
-            artifact.pdf_line_index_source_pdf_sha256 = None
         await session.commit()
 
     response = await client.post(

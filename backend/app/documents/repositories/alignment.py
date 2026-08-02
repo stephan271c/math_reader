@@ -11,10 +11,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.documents.models import DocumentAlignmentPage
+from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from doc_processing.selection.alignment import AlignmentPageShard
 
 
@@ -24,9 +24,7 @@ class PageSummaryRow:
 
     page_index: int
     alignment_version: int
-    source_ocr_markdown_sha256: str | None
-    source_ocr_blocks_sha256: str | None
-    source_pdf_sha256: str | None
+    pipeline_generation_id: UUID
     mapped_line_count: int
     markdown_start_offset: int | None
     markdown_end_offset: int | None
@@ -41,9 +39,7 @@ class AlignmentPageIdentityRow:
 
     page_index: int
     alignment_version: int
-    source_ocr_markdown_sha256: str | None
-    source_ocr_blocks_sha256: str | None
-    source_pdf_sha256: str | None
+    pipeline_generation_id: UUID
 
 
 def _alignment_page_from_shard(
@@ -53,14 +49,11 @@ def _alignment_page_from_shard(
 ) -> DocumentAlignmentPage:
     """Copy a validated shard into ORM fields without reinterpreting JSON."""
 
-    source_hashes = shard.source_hashes
     return DocumentAlignmentPage(
         document_id=document_id,
         page_index=shard.page_index,
         alignment_version=shard.alignment_version,
-        source_ocr_markdown_sha256=source_hashes.ocr_markdown_sha256,
-        source_ocr_blocks_sha256=source_hashes.ocr_blocks_sha256,
-        source_pdf_sha256=source_hashes.source_pdf_sha256,
+        pipeline_generation_id=shard.pipeline_generation_id,
         pdf_line_count=shard.pdf_line_count,
         mapped_line_count=shard.mapped_line_count,
         markdown_start_offset=shard.markdown_start_offset,
@@ -117,13 +110,30 @@ class DocumentAlignmentRepository:
         *,
         document_id: UUID,
         page_indices: Sequence[int],
+        expected_pipeline_generation_id: UUID,
+        expected_ocr_revision: int,
     ) -> list[DocumentAlignmentPage]:
         if not page_indices:
             return []
         statement = (
             select(DocumentAlignmentPage)
+            .join(
+                DocumentArtifact,
+                DocumentArtifact.document_id == DocumentAlignmentPage.document_id,
+            )
             .where(DocumentAlignmentPage.document_id == document_id)
             .where(DocumentAlignmentPage.page_index.in_(list(page_indices)))
+            .where(DocumentArtifact.ocr_revision == expected_ocr_revision)
+            .where(
+                exists(
+                    select(Document.id).where(
+                        Document.id == document_id,
+                        Document.pipeline_generation_id
+                        == expected_pipeline_generation_id,
+                    )
+                )
+            )
+            .execution_options(populate_existing=True)
         )
         result = await self.session.scalars(
             statement.order_by(DocumentAlignmentPage.page_index.asc())
@@ -134,6 +144,8 @@ class DocumentAlignmentRepository:
         self,
         *,
         document_id: UUID,
+        expected_pipeline_generation_id: UUID,
+        expected_ocr_revision: int,
     ) -> tuple[AlignmentPageIdentityRow, ...]:
         """Read deterministic page/source identities without shard hydration."""
 
@@ -141,11 +153,23 @@ class DocumentAlignmentRepository:
             select(
                 DocumentAlignmentPage.page_index,
                 DocumentAlignmentPage.alignment_version,
-                DocumentAlignmentPage.source_ocr_markdown_sha256,
-                DocumentAlignmentPage.source_ocr_blocks_sha256,
-                DocumentAlignmentPage.source_pdf_sha256,
+                DocumentAlignmentPage.pipeline_generation_id,
+            )
+            .join(
+                DocumentArtifact,
+                DocumentArtifact.document_id == DocumentAlignmentPage.document_id,
             )
             .where(DocumentAlignmentPage.document_id == document_id)
+            .where(DocumentArtifact.ocr_revision == expected_ocr_revision)
+            .where(
+                exists(
+                    select(Document.id).where(
+                        Document.id == document_id,
+                        Document.pipeline_generation_id
+                        == expected_pipeline_generation_id,
+                    )
+                )
+            )
             .order_by(DocumentAlignmentPage.page_index.asc())
         )
         return tuple(AlignmentPageIdentityRow(*row) for row in result.all())
@@ -166,6 +190,8 @@ class DocumentAlignmentRepository:
         *,
         document_id: UUID,
         page_index: int,
+        expected_pipeline_generation_id: UUID,
+        expected_ocr_revision: int,
     ) -> PageSummaryRow | None:
         """Read provenance and coverage columns without loading shard JSON."""
 
@@ -173,18 +199,29 @@ class DocumentAlignmentRepository:
             select(
                 DocumentAlignmentPage.page_index,
                 DocumentAlignmentPage.alignment_version,
-                DocumentAlignmentPage.source_ocr_markdown_sha256,
-                DocumentAlignmentPage.source_ocr_blocks_sha256,
-                DocumentAlignmentPage.source_pdf_sha256,
+                DocumentAlignmentPage.pipeline_generation_id,
                 DocumentAlignmentPage.mapped_line_count,
                 DocumentAlignmentPage.markdown_start_offset,
                 DocumentAlignmentPage.markdown_end_offset,
                 DocumentAlignmentPage.markdown_start_line,
                 DocumentAlignmentPage.markdown_end_line,
                 DocumentAlignmentPage.confidence,
-            ).where(
+            )
+            .join(
+                DocumentArtifact,
+                DocumentArtifact.document_id == DocumentAlignmentPage.document_id,
+            )
+            .where(
                 DocumentAlignmentPage.document_id == document_id,
                 DocumentAlignmentPage.page_index == page_index,
+                DocumentArtifact.ocr_revision == expected_ocr_revision,
+                exists(
+                    select(Document.id).where(
+                        Document.id == document_id,
+                        Document.pipeline_generation_id
+                        == expected_pipeline_generation_id,
+                    )
+                ),
             )
         )
         row = result.one_or_none()

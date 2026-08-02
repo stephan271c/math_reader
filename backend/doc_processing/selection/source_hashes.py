@@ -1,62 +1,13 @@
-"""Source digest contracts for alignment cache invalidation.
-
-Alignment source hashes identify the exact OCR markdown, OCR block payload, and
-source PDF bytes used to build persisted page shards.
-"""
+"""Legacy downstream source-digest contracts retained through TODO 1607."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import TypedDict
+from dataclasses import dataclass
 
 from core.digests import canonical_json_sha256, sha256_hex
 from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
-from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 
 _SHA256_HEX_LENGTH = 64
-
-
-class AlignmentSourceHashesJson(TypedDict):
-    ocr_markdown_sha256: str
-    ocr_blocks_sha256: str
-    source_pdf_sha256: str
-
-
-@dataclass(frozen=True, slots=True)
-class AlignmentSourceHashes:
-    """Required SHA-256 inputs for a fully buildable alignment snapshot."""
-
-    ocr_markdown_sha256: str
-    ocr_blocks_sha256: str
-    source_pdf_sha256: str
-
-    def __post_init__(self) -> None:
-        _require_sha256_hex(
-            self.ocr_markdown_sha256,
-            "AlignmentSourceHashes.ocr_markdown_sha256",
-        )
-        _require_sha256_hex(
-            self.ocr_blocks_sha256,
-            "AlignmentSourceHashes.ocr_blocks_sha256",
-        )
-        _require_sha256_hex(
-            self.source_pdf_sha256,
-            "AlignmentSourceHashes.source_pdf_sha256",
-        )
-
-    def as_alignment_json(self) -> AlignmentSourceHashesJson:
-        return {
-            "ocr_markdown_sha256": self.ocr_markdown_sha256,
-            "ocr_blocks_sha256": self.ocr_blocks_sha256,
-            "source_pdf_sha256": self.source_pdf_sha256,
-        }
-
-    def as_artifact_update(self) -> dict[str, str]:
-        return {
-            "ocr_markdown_sha256": self.ocr_markdown_sha256,
-            "ocr_blocks_sha256": self.ocr_blocks_sha256,
-            "source_pdf_sha256": self.source_pdf_sha256,
-        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,32 +33,6 @@ class ArtifactSourceDigests:
             "ocr_blocks_sha256": self.ocr_blocks_sha256,
             "source_pdf_sha256": self.source_pdf_sha256,
         }
-
-
-@dataclass(frozen=True, slots=True)
-class AlignmentSourceSnapshot:
-    """Canonical OCR content, source PDF, and their alignment digests."""
-
-    content: CanonicalOcrContent
-    source_pdf: bytes
-    source_pdf_sha256: str | None = None
-    source_hashes: AlignmentSourceHashes = field(init=False)
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.content, CanonicalOcrContent):
-            raise TypeError(
-                "AlignmentSourceSnapshot.content must be CanonicalOcrContent."
-            )
-        _require_source_pdf(self.source_pdf, "AlignmentSourceSnapshot.source_pdf")
-        object.__setattr__(
-            self,
-            "source_hashes",
-            _build_alignment_source_hashes_from_ready_material(
-                content=self.content,
-                source_pdf=self.source_pdf,
-                source_pdf_sha256=self.source_pdf_sha256,
-            ),
-        )
 
 
 def compute_ocr_markdown_sha256(markdown_text: str) -> str:
@@ -136,35 +61,6 @@ def _require_sha256_hex(value: object, context: str) -> None:
         raise ValueError(f"{context} must be a lowercase SHA-256 hex digest.")
     if any(character not in "0123456789abcdef" for character in value):
         raise ValueError(f"{context} must be a SHA-256 hex digest.")
-
-
-def build_alignment_source_hashes(
-    *,
-    content: CanonicalOcrContent,
-    source_pdf: bytes,
-) -> AlignmentSourceHashes:
-    if not isinstance(content, CanonicalOcrContent):
-        raise TypeError("Alignment source hashes require CanonicalOcrContent.")
-    _require_source_pdf(source_pdf, "Alignment source hashes source_pdf")
-    return _build_alignment_source_hashes_from_ready_material(
-        content=content,
-        source_pdf=source_pdf,
-    )
-
-
-def _build_alignment_source_hashes_from_ready_material(
-    *,
-    content: CanonicalOcrContent,
-    source_pdf: bytes,
-    source_pdf_sha256: str | None = None,
-) -> AlignmentSourceHashes:
-    return AlignmentSourceHashes(
-        ocr_markdown_sha256=sha256_hex(content.markdown),
-        ocr_blocks_sha256=canonical_json_sha256(content.borrow_blocks()),
-        source_pdf_sha256=(
-            sha256_hex(source_pdf) if source_pdf_sha256 is None else source_pdf_sha256
-        ),
-    )
 
 
 def build_artifact_source_digest_update(

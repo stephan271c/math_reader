@@ -16,18 +16,18 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.repositories.alignment import (
     DocumentAlignmentRepository,
     PageSummaryRow,
 )
 from app.documents.alignment.sources import (
-    AlignmentSourceOcrNotReadyError,
     AlignmentPageBuildSource,
     PageAlignmentSummaryReadSource,
     AlignmentReadSource,
 )
-from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.repositories.documents import DocumentsRepository
+from app.documents.repositories.artifacts import DocumentArtifactRepository
 from doc_processing.layout.artifacts.pdf_line_index import PdfLineIndex
 from doc_processing.selection.alignment import (
     ALIGNMENT_VERSION,
@@ -40,10 +40,7 @@ from doc_processing.selection.shards import (
     AlignmentPageShardJson,
     SelectionAlignmentIndex,
 )
-from doc_processing.selection.source_hashes import (
-    AlignmentSourceHashes,
-    AlignmentSourceSnapshot,
-)
+from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
 
 
 @dataclass(frozen=True)
@@ -103,18 +100,16 @@ class AlignmentInvariantError(ValueError):
     """Hash-compatible app-owned alignment cache data is malformed."""
 
 
+class AlignmentBuildSourceStaleError(RuntimeError):
+    """The OCR artifact changed after an alignment repair source was loaded."""
+
+
 class _AlignmentCurrentnessRow(Protocol):
     @property
     def alignment_version(self) -> int: ...
 
     @property
-    def source_ocr_markdown_sha256(self) -> str | None: ...
-
-    @property
-    def source_ocr_blocks_sha256(self) -> str | None: ...
-
-    @property
-    def source_pdf_sha256(self) -> str | None: ...
+    def pipeline_generation_id(self) -> UUID: ...
 
 
 class _StoredAlignmentPageRow(_AlignmentCurrentnessRow, Protocol):
@@ -204,6 +199,20 @@ class AlignmentIndexService:
         alignment_pages = DocumentAlignmentRepository(session)
 
         try:
+            await DocumentPipelineStateService(session).require_current_generation(
+                document_id=source.document_id,
+                expected_pipeline_generation_id=source.source.pipeline_generation_id,
+                lock=True,
+            )
+            current_ocr_revision = await DocumentArtifactRepository(
+                session
+            ).get_ocr_revision(source.document_id)
+            if current_ocr_revision != source.ocr_revision:
+                raise AlignmentBuildSourceStaleError(
+                    f"Alignment source for document {source.document_id} has OCR "
+                    f"revision {source.ocr_revision}, but the current revision is "
+                    f"{current_ocr_revision}."
+                )
             producer: _PageShardProducerHandle = _PageShardProducer(
                 document_id=str(source.document_id),
                 source=source.source,
@@ -274,20 +283,6 @@ class AlignmentIndexService:
 
         try:
             async with session.begin_nested():
-                # Store hashes computed from the exact source inputs before
-                # replacing rows that use the same compatibility tuple.
-                artifact = await DocumentArtifactRepository(
-                    session
-                ).update_artifact_source_hashes(
-                    document_id=source.document_id,
-                    source_hashes=source.source.source_hashes,
-                )
-                if artifact is None:
-                    raise AlignmentSourceOcrNotReadyError(
-                        "alignment page build source requires a document "
-                        f"artifact for {source.document_id}"
-                    )
-
                 result = await self._replace_alignment_pages(
                     source=source,
                     session=session,
@@ -401,6 +396,8 @@ class AlignmentIndexService:
             await alignment_pages.list_alignment_pages(
                 document_id=source.document_id,
                 page_indices=requested_page_indices,
+                expected_pipeline_generation_id=source.pipeline_generation_id,
+                expected_ocr_revision=source.ocr_revision,
             ),
         )
         # Classify each stored row once. Only version/hash-compatible rows are
@@ -410,7 +407,7 @@ class AlignmentIndexService:
         current_shards: list[AlignmentPageShard] = []
         for page in stored_pages:
             stored_page_indices.add(page.page_index)
-            if self._page_is_current(page, source.source_hashes):
+            if self._page_is_current(page, source.pipeline_generation_id):
                 current_shards.append(
                     _shard_from_page(page, markdown_text=source.ocr_markdown)
                 )
@@ -440,10 +437,12 @@ class AlignmentIndexService:
         summary_row = await DocumentAlignmentRepository(session).get_page_summary_row(
             document_id=source.document_id,
             page_index=page_index,
+            expected_pipeline_generation_id=source.pipeline_generation_id,
+            expected_ocr_revision=source.ocr_revision,
         )
         if summary_row is None:
             return None
-        if not self._page_is_current(summary_row, source.source_hashes):
+        if not self._page_is_current(summary_row, source.pipeline_generation_id):
             return None
         summary = _summary_from_row(summary_row)
         if not summary.is_mapped:
@@ -453,15 +452,13 @@ class AlignmentIndexService:
     def _page_is_current(
         self,
         page: _AlignmentCurrentnessRow,
-        source_hashes: AlignmentSourceHashes,
+        pipeline_generation_id: UUID,
     ) -> bool:
         """Check persisted compatibility against the shard format and artifacts."""
 
         return (
             page.alignment_version == ALIGNMENT_VERSION
-            and page.source_ocr_markdown_sha256 == source_hashes.ocr_markdown_sha256
-            and page.source_ocr_blocks_sha256 == source_hashes.ocr_blocks_sha256
-            and page.source_pdf_sha256 == source_hashes.source_pdf_sha256
+            and page.pipeline_generation_id == pipeline_generation_id
         )
 
 
@@ -476,9 +473,7 @@ def _shard_from_page(
         return AlignmentPageShard.from_stored_fields(
             page_index=page.page_index,
             alignment_version=page.alignment_version,
-            source_ocr_markdown_sha256=page.source_ocr_markdown_sha256,
-            source_ocr_blocks_sha256=page.source_ocr_blocks_sha256,
-            source_pdf_sha256=page.source_pdf_sha256,
+            pipeline_generation_id=page.pipeline_generation_id,
             pdf_line_count=page.pdf_line_count,
             mapped_line_count=page.mapped_line_count,
             markdown_start_offset=page.markdown_start_offset,

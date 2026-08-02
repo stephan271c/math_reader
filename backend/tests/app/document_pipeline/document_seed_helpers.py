@@ -42,7 +42,6 @@ async def seed_ocr_ready_document(
         set_artifact_source_hashes(artifact)
         artifact.pdf_line_index_json = build_pdf_line_index(source_pdf).to_payload()
         artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION
-        artifact.pdf_line_index_source_pdf_sha256 = artifact.source_pdf_sha256
         session.add(document)
         session.add(artifact)
         await session.flush()

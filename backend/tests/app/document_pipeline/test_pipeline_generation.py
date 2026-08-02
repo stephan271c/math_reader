@@ -223,6 +223,7 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
                     document_id=document_id,
                     page_index=0,
                     alignment_version=1,
+                    pipeline_generation_id=old_generation_id,
                     alignment_json={"page_index": 0},
                 ),
                 DocumentStatementExtractionPart(
@@ -298,7 +299,6 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
         assert artifact.ocr_blocks_sha256 is None
         assert artifact.pdf_line_index_json is None
         assert artifact.pdf_line_index_version is None
-        assert artifact.pdf_line_index_source_pdf_sha256 is None
         assert artifact.rag_manifest_json is None
         for model in (
             DocumentAlignmentPage,

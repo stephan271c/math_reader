@@ -213,8 +213,20 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         assert {
             "pdf_line_index_json",
             "pdf_line_index_version",
-            "pdf_line_index_source_pdf_sha256",
+            "ocr_revision",
         }.issubset(artifact_columns)
+        assert "pdf_line_index_source_pdf_sha256" not in artifact_columns
+
+        alignment_columns = {
+            column["name"]
+            for column in inspector.get_columns("document_alignment_pages")
+        }
+        assert "pipeline_generation_id" in alignment_columns
+        assert {
+            "source_ocr_markdown_sha256",
+            "source_ocr_blocks_sha256",
+            "source_pdf_sha256",
+        }.isdisjoint(alignment_columns)
 
         chat_message_turn_fks = [
             foreign_key

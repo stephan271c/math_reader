@@ -76,7 +76,6 @@ async def _seed_document(
             pdf_line_index = build_pdf_line_index(source_pdf)
             artifact.pdf_line_index_json = pdf_line_index.to_payload()
             artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION
-            artifact.pdf_line_index_source_pdf_sha256 = artifact.source_pdf_sha256
         session.add(document)
         session.add(artifact)
         await session.commit()

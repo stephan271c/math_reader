@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Final
+from uuid import UUID
 
 from app.documents.models import DocumentAlignmentPage
 from doc_processing.layout.alignment.alignment_policy import (
@@ -16,22 +17,12 @@ from doc_processing.selection.alignment import (
     ALIGNMENT_SHARD_VERSION,
     ALIGNMENT_VERSION,
 )
-from doc_processing.selection.source_hashes import (
-    AlignmentSourceHashes,
-    compute_ocr_markdown_sha256,
-)
 
 _OMITTED: Final = object()
 
 
-def current_alignment_source_hashes(
-    markdown_text: str = "Mapped markdown.",
-) -> AlignmentSourceHashes:
-    return AlignmentSourceHashes(
-        ocr_markdown_sha256=compute_ocr_markdown_sha256(markdown_text),
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256="c" * 64,
-    )
+def current_pipeline_generation_id() -> UUID:
+    return UUID("00000000-0000-4000-8000-000000000001")
 
 
 def valid_alignment_line_json(page_index: int = 0) -> dict[str, Any]:
@@ -55,7 +46,7 @@ def valid_alignment_shard_json(
     page_index: int = 0,
     *,
     alignment_version: int = ALIGNMENT_VERSION,
-    source_hashes: AlignmentSourceHashes,
+    pipeline_generation_id: UUID = current_pipeline_generation_id(),
     mapped: bool = True,
 ) -> dict[str, Any]:
     line = valid_alignment_line_json(page_index)
@@ -69,7 +60,7 @@ def valid_alignment_shard_json(
         "alignment_policy_implementation_version": ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
         "normalization_profile_id": ALIGNMENT_NORMALIZATION_PROFILE_ID,
         "pdf_line_index_version": PDF_LINE_INDEX_VERSION,
-        "source_hashes": source_hashes.as_alignment_json(),
+        "pipeline_generation_id": str(pipeline_generation_id),
         "page_index": page_index,
         "page": {"page_index": page_index, "width": 360.0, "height": 400.0},
         "lines": [line],
@@ -80,7 +71,7 @@ def current_alignment_page(
     *,
     document_id: Any,
     page_index: int = 0,
-    source_hashes: AlignmentSourceHashes,
+    pipeline_generation_id: UUID = current_pipeline_generation_id(),
     alignment_version: int = ALIGNMENT_VERSION,
     pdf_line_count: int = 1,
     mapped_line_count: int = 1,
@@ -95,9 +86,7 @@ def current_alignment_page(
         document_id=document_id,
         page_index=page_index,
         alignment_version=alignment_version,
-        source_ocr_markdown_sha256=source_hashes.ocr_markdown_sha256,
-        source_ocr_blocks_sha256=source_hashes.ocr_blocks_sha256,
-        source_pdf_sha256=source_hashes.source_pdf_sha256,
+        pipeline_generation_id=pipeline_generation_id,
         pdf_line_count=pdf_line_count,
         mapped_line_count=mapped_line_count,
         markdown_start_offset=markdown_start_offset,
@@ -109,7 +98,7 @@ def current_alignment_page(
             valid_alignment_shard_json(
                 page_index,
                 alignment_version=alignment_version,
-                source_hashes=source_hashes,
+                pipeline_generation_id=pipeline_generation_id,
                 mapped=mapped_line_count > 0,
             )
             if alignment_json is _OMITTED
@@ -117,7 +106,7 @@ def current_alignment_page(
                 alignment_json=alignment_json,
                 page_index=page_index,
                 alignment_version=alignment_version,
-                source_hashes=source_hashes,
+                pipeline_generation_id=pipeline_generation_id,
             )
         ),
     )
@@ -128,7 +117,7 @@ def _alignment_json_with_current_metadata(
     alignment_json: Any,
     page_index: int,
     alignment_version: int,
-    source_hashes: AlignmentSourceHashes,
+    pipeline_generation_id: UUID,
 ) -> Any:
     if not isinstance(alignment_json, dict):
         return alignment_json
@@ -140,7 +129,7 @@ def _alignment_json_with_current_metadata(
         "alignment_policy_implementation_version": ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
         "normalization_profile_id": ALIGNMENT_NORMALIZATION_PROFILE_ID,
         "pdf_line_index_version": PDF_LINE_INDEX_VERSION,
-        "source_hashes": source_hashes.as_alignment_json(),
+        "pipeline_generation_id": str(pipeline_generation_id),
         "page_index": page_index,
         "page": {"page_index": page_index, "width": 360.0, "height": 400.0},
         **alignment_json,

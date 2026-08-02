@@ -27,10 +27,8 @@ from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.layout.artifacts.pdf_line_index import PdfLineIndex
-from doc_processing.selection.source_hashes import (
-    AlignmentSourceSnapshot,
-    ArtifactSourceDigests,
-)
+from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
+from doc_processing.selection.source_hashes import ArtifactSourceDigests
 
 
 class DocumentPipelineDocumentMissing(ValueError):
@@ -243,7 +241,6 @@ class DocumentPipelineStateService:
             DocumentArtifact.document_id == document_id,
             DocumentArtifact.pdf_line_index_json.is_(None),
             DocumentArtifact.pdf_line_index_version.is_(None),
-            DocumentArtifact.pdf_line_index_source_pdf_sha256.is_(None),
         )
         result = await self.session.execute(
             update(Document)
@@ -312,7 +309,6 @@ class DocumentPipelineStateService:
         expected_pipeline_generation_id: UUID,
         source: AlignmentSourceSnapshot,
         pdf_line_index: PdfLineIndex,
-        expected_source_pdf_sha256: str | None = None,
         status: DocumentStatus = DocumentStatus.ocr_ready,
     ) -> Document:
         """Store OCR success and invalidate outputs derived from older OCR.
@@ -327,22 +323,17 @@ class DocumentPipelineStateService:
             lock=True,
         )
 
-        artifacts = DocumentArtifactRepository(self.session)
-        if expected_source_pdf_sha256 is None:
-            await artifacts.store_ocr_success_artifact(
-                document_id=document_id,
-                source=source,
-                pdf_line_index=pdf_line_index,
-            )
-        elif not await artifacts.store_ocr_success_artifact_if_source_current(
+        if not await DocumentArtifactRepository(
+            self.session
+        ).store_ocr_success_artifact_if_generation_current(
             document_id=document_id,
+            expected_pipeline_generation_id=expected_pipeline_generation_id,
             source=source,
             pdf_line_index=pdf_line_index,
-            expected_source_pdf_sha256=expected_source_pdf_sha256,
         ):
             raise OcrPublicationSourceStaleError(
-                f"OCR output for document {document_id} does not match the "
-                "current source PDF digest."
+                f"OCR output for document {document_id} could not claim its "
+                "current generation and immutable source PDF."
             )
         document.status = status
         document.processing_progress_json = None
@@ -354,6 +345,11 @@ class DocumentPipelineStateService:
         )
         await self.session.execute(
             delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
+        await self.session.execute(
+            delete(DocumentAlignmentPage).where(
+                DocumentAlignmentPage.document_id == document_id
+            )
         )
         await self.session.flush()
         await self.session.refresh(document)
@@ -428,7 +424,7 @@ class DocumentPipelineStateService:
             artifact.ocr_blocks_sha256 = None
             artifact.pdf_line_index_json = None
             artifact.pdf_line_index_version = None
-            artifact.pdf_line_index_source_pdf_sha256 = None
+            artifact.ocr_revision = 0
             artifact.rag_manifest_json = None
 
         await self.session.execute(

@@ -32,13 +32,9 @@ from doc_processing.selection.shards import (
     AlignmentShardInvariantError,
     SelectionAlignmentIndex,
 )
-from doc_processing.selection.source_hashes import AlignmentSourceHashes
+from uuid import UUID
 
-_SYNTHETIC_SOURCE_HASHES = AlignmentSourceHashes(
-    ocr_markdown_sha256="a" * 64,
-    ocr_blocks_sha256="b" * 64,
-    source_pdf_sha256="c" * 64,
-)
+_SYNTHETIC_GENERATION_ID = UUID("00000000-0000-4000-8000-000000000001")
 
 
 def _reference_markdown_line_number(
@@ -401,7 +397,7 @@ def test_pdf_backed_serializer_rejects_non_mapping_line_region() -> None:
         build_alignment_page_shard_from_fragments(
             document_id="test-doc",
             page_index=0,
-            source_hashes=_SYNTHETIC_SOURCE_HASHES,
+            pipeline_generation_id=_SYNTHETIC_GENERATION_ID,
             markdown_text="Malformed region.",
             pdf_line_index=_pdf_line_index(_pdf_line(0, "Known line.")),
             fragment_spans=[fragment],
@@ -441,7 +437,7 @@ def test_authoritative_line_slice_serializes_without_final_candidate_generation(
     shard = build_alignment_page_shard_from_fragments(
         document_id="test-doc",
         page_index=0,
-        source_hashes=_SYNTHETIC_SOURCE_HASHES,
+        pipeline_generation_id=_SYNTHETIC_GENERATION_ID,
         markdown_text=md,
         pdf_line_index=_pdf_line_index(_pdf_line(0, md)),
         fragment_spans=[fragment],
@@ -485,7 +481,7 @@ def test_authoritative_line_slice_rejects_out_of_range_markdown_span() -> None:
         build_alignment_page_shard_from_fragments(
             document_id="test-doc",
             page_index=0,
-            source_hashes=_SYNTHETIC_SOURCE_HASHES,
+            pipeline_generation_id=_SYNTHETIC_GENERATION_ID,
             markdown_text=md,
             pdf_line_index=_pdf_line_index(_pdf_line(0, md)),
             fragment_spans=[fragment],
@@ -518,7 +514,7 @@ def test_authoritative_line_slices_reject_missing_assignment() -> None:
         build_alignment_page_shard_from_fragments(
             document_id="test-doc",
             page_index=0,
-            source_hashes=_SYNTHETIC_SOURCE_HASHES,
+            pipeline_generation_id=_SYNTHETIC_GENERATION_ID,
             markdown_text=md,
             pdf_line_index=_pdf_line_index(
                 _pdf_line(0, "First."),
@@ -551,7 +547,7 @@ def test_authoritative_line_slices_reject_duplicate_assignments() -> None:
         build_alignment_page_shard_from_fragments(
             document_id="test-doc",
             page_index=0,
-            source_hashes=_SYNTHETIC_SOURCE_HASHES,
+            pipeline_generation_id=_SYNTHETIC_GENERATION_ID,
             markdown_text=md,
             pdf_line_index=_pdf_line_index(_pdf_line(0, md)),
             fragment_spans=[fragment],
@@ -583,7 +579,7 @@ def test_authoritative_line_slices_reject_duplicate_resolved_regions() -> None:
         build_alignment_page_shard_from_fragments(
             document_id="test-doc",
             page_index=0,
-            source_hashes=_SYNTHETIC_SOURCE_HASHES,
+            pipeline_generation_id=_SYNTHETIC_GENERATION_ID,
             markdown_text=md,
             pdf_line_index=_pdf_line_index(_pdf_line(0, md)),
             fragment_spans=[fragment],
@@ -616,7 +612,7 @@ def test_authoritative_line_slices_reject_unknown_assignment_identity() -> None:
         build_alignment_page_shard_from_fragments(
             document_id="test-doc",
             page_index=0,
-            source_hashes=_SYNTHETIC_SOURCE_HASHES,
+            pipeline_generation_id=_SYNTHETIC_GENERATION_ID,
             markdown_text=md,
             pdf_line_index=_pdf_line_index(_pdf_line(0, md)),
             fragment_spans=[fragment],
@@ -647,7 +643,7 @@ def test_authoritative_line_slices_reject_cross_page_line() -> None:
         build_alignment_page_shard_from_fragments(
             document_id="test-doc",
             page_index=0,
-            source_hashes=_SYNTHETIC_SOURCE_HASHES,
+            pipeline_generation_id=_SYNTHETIC_GENERATION_ID,
             markdown_text=md,
             pdf_line_index=PdfLineIndex(
                 pages=[
@@ -690,7 +686,7 @@ def test_authoritative_line_slices_sort_assignments_by_resolved_line_identity() 
     shard = build_alignment_page_shard_from_fragments(
         document_id="test-doc",
         page_index=0,
-        source_hashes=_SYNTHETIC_SOURCE_HASHES,
+        pipeline_generation_id=_SYNTHETIC_GENERATION_ID,
         markdown_text=md,
         pdf_line_index=_pdf_line_index(
             _pdf_line(0, "First."),
@@ -729,7 +725,7 @@ def test_authoritative_line_slice_rejects_core_removed_by_trimming() -> None:
         build_alignment_page_shard_from_fragments(
             document_id="test-doc",
             page_index=0,
-            source_hashes=_SYNTHETIC_SOURCE_HASHES,
+            pipeline_generation_id=_SYNTHETIC_GENERATION_ID,
             markdown_text=md,
             pdf_line_index=_pdf_line_index(_pdf_line(0, "Known line.")),
             fragment_spans=[fragment],
@@ -765,7 +761,7 @@ def test_pdf_backed_serializer_orders_regions_by_resolved_pdf_line_identity(
     shard = build_alignment_page_shard_from_fragments(
         document_id="test-doc",
         page_index=0,
-        source_hashes=_SYNTHETIC_SOURCE_HASHES,
+        pipeline_generation_id=_SYNTHETIC_GENERATION_ID,
         markdown_text=md,
         pdf_line_index=_pdf_line_index(
             _pdf_line(0, "First line."),

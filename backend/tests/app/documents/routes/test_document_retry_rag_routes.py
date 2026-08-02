@@ -72,6 +72,12 @@ async def test_retry_document_rag_requeues_failed_indexing_once(
     assert captured_document_tasks.rag_calls[0].parent_request_id == (
         "req_rag_retry_parent"
     )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert captured_document_tasks.rag_calls[
+            0
+        ].expected_pipeline_generation_id == str(document.pipeline_generation_id)
 
 
 async def test_retry_document_rag_joins_existing_admission_without_reenqueue(
@@ -361,7 +367,7 @@ async def test_retry_document_rag_rejects_ocr_incomplete_failed_document(
 
 @pytest.mark.parametrize(
     "stale_kind",
-    ["missing_payload", "unsupported_version", "digest_mismatch"],
+    ["missing_payload", "unsupported_version"],
 )
 async def test_retry_document_rag_rejects_stale_line_index(
     client,
@@ -381,8 +387,6 @@ async def test_retry_document_rag_rejects_stale_line_index(
             artifact.pdf_line_index_json = None
         elif stale_kind == "unsupported_version":
             artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION + 1
-        else:
-            artifact.pdf_line_index_source_pdf_sha256 = "f" * 64
         await session.commit()
 
     response = await client.post(f"/api/v1/documents/{document_id}/rag/retry")

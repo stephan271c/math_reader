@@ -32,6 +32,7 @@ def _database_config_id(
 @dataclass(frozen=True, slots=True)
 class OcrTaskCall:
     document_id: str
+    expected_pipeline_generation_id: str
     extraction_config_reference: (
         ExtractionConfigReferencePayload | ExtractionTaskReference | None
     )
@@ -46,6 +47,7 @@ class OcrTaskCall:
 @dataclass(frozen=True, slots=True)
 class StatementTaskCall:
     document_id: str
+    expected_pipeline_generation_id: str
     extraction_config_reference: (
         ExtractionConfigReferencePayload | ExtractionTaskReference | None
     )
@@ -61,6 +63,7 @@ class StatementTaskCall:
 @dataclass(frozen=True, slots=True)
 class RagTaskCall:
     document_id: str
+    expected_pipeline_generation_id: str
     parent_request_id: str | None
     thread_id: int
 
@@ -81,6 +84,7 @@ class CapturedDocumentTasks:
             ExtractionConfigReferencePayload | ExtractionTaskReference | None
         ) = None,
         *,
+        expected_pipeline_generation_id: object,
         parent_request_id: str | None,
         thread_id: int,
     ) -> None:
@@ -89,6 +93,7 @@ class CapturedDocumentTasks:
         self.ocr_calls.append(
             OcrTaskCall(
                 document_id=str(document_id),
+                expected_pipeline_generation_id=str(expected_pipeline_generation_id),
                 extraction_config_reference=extraction_config_reference,
                 parent_request_id=parent_request_id,
                 thread_id=thread_id,
@@ -103,6 +108,7 @@ class CapturedDocumentTasks:
         ) = None,
         force_refresh: bool = False,
         *,
+        expected_pipeline_generation_id: object,
         parent_request_id: str | None,
         thread_id: int,
     ) -> None:
@@ -111,6 +117,7 @@ class CapturedDocumentTasks:
         self.statement_calls.append(
             StatementTaskCall(
                 document_id=str(document_id),
+                expected_pipeline_generation_id=str(expected_pipeline_generation_id),
                 extraction_config_reference=extraction_config_reference,
                 force_refresh=force_refresh,
                 parent_request_id=parent_request_id,
@@ -128,6 +135,7 @@ class CapturedDocumentTasks:
         self,
         document_id: object,
         *,
+        expected_pipeline_generation_id: object,
         parent_request_id: str | None,
         thread_id: int,
     ) -> None:
@@ -136,6 +144,7 @@ class CapturedDocumentTasks:
         self.rag_calls.append(
             RagTaskCall(
                 document_id=str(document_id),
+                expected_pipeline_generation_id=str(expected_pipeline_generation_id),
                 parent_request_id=parent_request_id,
                 thread_id=thread_id,
             )

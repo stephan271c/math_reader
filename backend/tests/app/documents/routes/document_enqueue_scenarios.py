@@ -85,7 +85,6 @@ async def _legacy_ocr_document_for_retry(
             .values(
                 pdf_line_index_json=null(),
                 pdf_line_index_version=null(),
-                pdf_line_index_source_pdf_sha256=null(),
             )
         )
         await session.commit()

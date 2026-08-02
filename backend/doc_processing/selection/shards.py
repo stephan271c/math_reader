@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from dataclasses import InitVar, dataclass, field as dataclass_field
 import math
 from typing import Any, NotRequired, TypeGuard, TypedDict, cast
+from uuid import UUID
 
 from doc_processing.layout.alignment.alignment_policy import (
     ALIGNMENT_NORMALIZATION_PROFILE_ID,
@@ -26,14 +27,10 @@ from doc_processing.layout.layout_region_types import (
     LineRegion,
     PdfRegion,
 )
-from doc_processing.selection.source_hashes import (
-    AlignmentSourceHashes,
-    AlignmentSourceHashesJson,
-)
 from doc_processing.text_spans import SpanOverlapIndex
 
 ALIGNMENT_VERSION = 9
-ALIGNMENT_SHARD_VERSION = 4
+ALIGNMENT_SHARD_VERSION = 5
 
 _ALIGNMENT_FRAGMENT_PROVENANCE_STAGES = frozenset(
     {
@@ -107,7 +104,7 @@ class AlignmentPageShardJson(TypedDict):
     alignment_policy_implementation_version: str
     normalization_profile_id: str
     pdf_line_index_version: int
-    source_hashes: AlignmentSourceHashesJson
+    pipeline_generation_id: str
     page_index: int
     page: PdfPageMetaPayload
     lines: list[AlignmentLineJson]
@@ -458,14 +455,14 @@ class AlignmentPageSummary:
 class AlignmentPageShard:
     """Alignment page shard plus its mechanically hydrated immutable lines.
 
-    Row fields and JSON payload must agree on page, source hashes, alignment
+    Row fields and JSON payload must agree on page, pipeline generation, alignment
     version, and mapped-line counts. Stored shards hydrate each line exactly
     once, including markdown bounds, before the typed lines are exposed.
     """
 
     page_index: int
     alignment_json: AlignmentPageShardJson
-    source_hashes: AlignmentSourceHashes
+    pipeline_generation_id: UUID
     pdf_line_count: int
     mapped_line_count: int
     markdown_start_offset: int | None
@@ -481,10 +478,8 @@ class AlignmentPageShard:
 
     def __post_init__(self, markdown_text: str | None) -> None:
         _require_non_bool_int(self.page_index, "alignment page_index")
-        if not isinstance(self.source_hashes, AlignmentSourceHashes):
-            raise TypeError(
-                "AlignmentPageShard.source_hashes must be AlignmentSourceHashes."
-            )
+        if not isinstance(self.pipeline_generation_id, UUID):
+            raise TypeError("AlignmentPageShard.pipeline_generation_id must be UUID.")
         _require_non_bool_int(self.pdf_line_count, "alignment pdf_line_count")
         _require_non_bool_int(
             self.mapped_line_count,
@@ -505,7 +500,7 @@ class AlignmentPageShard:
             _hydrate_current_page_shard_lines(
                 self.alignment_json,
                 page_index=self.page_index,
-                source_hashes=self.source_hashes,
+                pipeline_generation_id=self.pipeline_generation_id,
                 pdf_line_count=self.pdf_line_count,
                 mapped_line_count=self.mapped_line_count,
                 markdown_text=markdown_text,
@@ -549,9 +544,7 @@ class AlignmentPageShard:
         *,
         page_index: int,
         alignment_version: int,
-        source_ocr_markdown_sha256: str | None,
-        source_ocr_blocks_sha256: str | None,
-        source_pdf_sha256: str | None,
+        pipeline_generation_id: UUID | None,
         pdf_line_count: int,
         mapped_line_count: int,
         markdown_start_offset: int | None,
@@ -562,30 +555,15 @@ class AlignmentPageShard:
         alignment_json: dict[str, Any],
         markdown_text: str | None = None,
     ) -> AlignmentPageShard:
-        try:
-            source_hashes = AlignmentSourceHashes(
-                ocr_markdown_sha256=_required_stored_source_hash(
-                    source_ocr_markdown_sha256,
-                    field_name="source_ocr_markdown_sha256",
-                    page_index=page_index,
-                ),
-                ocr_blocks_sha256=_required_stored_source_hash(
-                    source_ocr_blocks_sha256,
-                    field_name="source_ocr_blocks_sha256",
-                    page_index=page_index,
-                ),
-                source_pdf_sha256=_required_stored_source_hash(
-                    source_pdf_sha256,
-                    field_name="source_pdf_sha256",
-                    page_index=page_index,
-                ),
+        if not isinstance(pipeline_generation_id, UUID):
+            raise AlignmentShardInvariantError(
+                f"current alignment page {page_index} pipeline_generation_id "
+                "must be present"
             )
-        except ValueError as exc:
-            raise AlignmentShardInvariantError(str(exc)) from exc
         shard = cls(
             page_index=page_index,
             alignment_json=cast(AlignmentPageShardJson, alignment_json),
-            source_hashes=source_hashes,
+            pipeline_generation_id=pipeline_generation_id,
             pdf_line_count=pdf_line_count,
             mapped_line_count=mapped_line_count,
             markdown_start_offset=markdown_start_offset,
@@ -603,24 +581,11 @@ class AlignmentPageShard:
         return shard
 
 
-def _required_stored_source_hash(
-    value: str | None,
-    *,
-    field_name: str,
-    page_index: int,
-) -> str:
-    if value is None:
-        raise AlignmentShardInvariantError(
-            f"current alignment page {page_index} {field_name} must be present"
-        )
-    return value
-
-
 def _hydrate_current_page_shard_lines(
     shard: object,
     *,
     page_index: int,
-    source_hashes: AlignmentSourceHashes,
+    pipeline_generation_id: UUID,
     pdf_line_count: int,
     mapped_line_count: int,
     markdown_text: str | None,
@@ -689,11 +654,11 @@ def _hydrate_current_page_shard_lines(
             f"current alignment page {page_index} "
             f"alignment_json.pdf_line_index_version must be {PDF_LINE_INDEX_VERSION}"
         )
-    shard_hashes = shard.get("source_hashes")
-    if shard_hashes != source_hashes.as_alignment_json():
+    shard_generation = shard.get("pipeline_generation_id")
+    if shard_generation != str(pipeline_generation_id):
         raise AlignmentShardInvariantError(
-            f"current alignment page {page_index} alignment_json.source_hashes "
-            "must match row source hashes"
+            f"current alignment page {page_index} "
+            "alignment_json.pipeline_generation_id must match row generation"
         )
     lines = shard.get("lines")
     if not isinstance(lines, list):

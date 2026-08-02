@@ -78,17 +78,16 @@ async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
         markdown_text="Mapped markdown.",
     )
     async with session_factory() as session:
-        stale_source_hashes = {
-            "ocr_markdown_sha256": "0" * 64,
-            "ocr_blocks_sha256": "2" * 64,
-            "source_pdf_sha256": "3" * 64,
-        }
+        document = await session.get(Document, document_id)
+        assert document is not None
+        stale_generation_id = uuid4()
+        assert stale_generation_id != document.pipeline_generation_id
         stale_alignment_json = {
             "version": ALIGNMENT_SHARD_VERSION,
             "source_alignment_version": ALIGNMENT_VERSION,
             "document_id": str(document_id),
             "page_index": 0,
-            "source_hashes": stale_source_hashes,
+            "pipeline_generation_id": str(stale_generation_id),
             "lines": [
                 {
                     "global_line_index": 0,
@@ -112,9 +111,7 @@ async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
                 document_id=document_id,
                 page_index=0,
                 alignment_version=ALIGNMENT_VERSION,
-                source_ocr_markdown_sha256=stale_source_hashes["ocr_markdown_sha256"],
-                source_ocr_blocks_sha256=stale_source_hashes["ocr_blocks_sha256"],
-                source_pdf_sha256=stale_source_hashes["source_pdf_sha256"],
+                pipeline_generation_id=stale_generation_id,
                 pdf_line_count=1,
                 mapped_line_count=1,
                 markdown_start_offset=0,
@@ -168,9 +165,7 @@ async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
         )
         assert alignment_page is not None
         assert alignment_page.alignment_version == ALIGNMENT_VERSION
-        assert alignment_page.source_ocr_markdown_sha256 == "0" * 64
-        assert alignment_page.source_ocr_blocks_sha256 == "2" * 64
-        assert alignment_page.source_pdf_sha256 == "3" * 64
+        assert alignment_page.pipeline_generation_id == stale_generation_id
         assert alignment_page.pdf_line_count == 1
         assert alignment_page.mapped_line_count == 1
         assert alignment_page.markdown_start_offset == 0
@@ -241,8 +236,8 @@ async def test_selection_resolve_returns_alignment_unavailable_for_partial_shard
         markdown_text="Mapped markdown.",
     )
     async with session_factory() as session:
-        artifact = await session.get(DocumentArtifact, document_id)
-        assert artifact is not None
+        document = await session.get(Document, document_id)
+        assert document is not None
         current_alignment_json = {
             "version": ALIGNMENT_SHARD_VERSION,
             "source_alignment_version": ALIGNMENT_VERSION,
@@ -253,11 +248,7 @@ async def test_selection_resolve_returns_alignment_unavailable_for_partial_shard
             "pdf_line_index_version": PDF_LINE_INDEX_VERSION,
             "document_id": str(document_id),
             "page_index": 0,
-            "source_hashes": {
-                "ocr_markdown_sha256": artifact.ocr_markdown_sha256,
-                "ocr_blocks_sha256": artifact.ocr_blocks_sha256,
-                "source_pdf_sha256": artifact.source_pdf_sha256,
-            },
+            "pipeline_generation_id": str(document.pipeline_generation_id),
             "page": {"page_index": 0, "width": 360.0, "height": 400.0},
             "lines": [],
             "build_summary": {
@@ -270,9 +261,7 @@ async def test_selection_resolve_returns_alignment_unavailable_for_partial_shard
                 document_id=document_id,
                 page_index=0,
                 alignment_version=ALIGNMENT_VERSION,
-                source_ocr_markdown_sha256=artifact.ocr_markdown_sha256,
-                source_ocr_blocks_sha256=artifact.ocr_blocks_sha256,
-                source_pdf_sha256=artifact.source_pdf_sha256,
+                pipeline_generation_id=document.pipeline_generation_id,
                 pdf_line_count=0,
                 mapped_line_count=0,
                 alignment_json=current_alignment_json,

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -70,7 +69,7 @@ def _page_alignment_json(
     *,
     document_id: UUID,
     page_index: int,
-    source_hashes: Mapping[str, str | None],
+    pipeline_generation_id: UUID,
     lines: list[dict[str, Any]],
 ) -> dict[str, Any]:
     return {
@@ -83,8 +82,8 @@ def _page_alignment_json(
         "pdf_line_index_version": PDF_LINE_INDEX_VERSION,
         "document_id": str(document_id),
         "page_index": page_index,
+        "pipeline_generation_id": str(pipeline_generation_id),
         "page": {"page_index": page_index, "width": 360.0, "height": 400.0},
-        "source_hashes": dict(source_hashes),
         "lines": lines,
         "build_summary": {
             "line_count": len(lines),

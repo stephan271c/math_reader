@@ -9,7 +9,10 @@ import pytest
 from sqlalchemy import select
 
 from app.core.config import Settings, get_settings
-from app.document_pipeline.state import DocumentPipelineStateService
+from app.document_pipeline.state import (
+    DocumentPipelineStateService,
+    OcrPublicationSourceStaleError,
+)
 from app.documents.models import (
     Document,
     DocumentAlignmentPage,
@@ -39,10 +42,8 @@ from doc_processing.extraction.contracts import (
 from doc_processing.extraction.statement_pipeline import StatementPipelineResult
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
-from doc_processing.selection.source_hashes import (
-    AlignmentSourceSnapshot,
-    ArtifactSourceDigests,
-)
+from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
+from doc_processing.selection.source_hashes import ArtifactSourceDigests
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
 from tests.app.factories import default_ocr_source_pdf
 from tests.app.statement_pipeline_fakes import build_statement_pipeline_result
@@ -694,7 +695,9 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
         resolved_statements=resolved_statements,
     )
     async with session_factory() as session:
+        current_document = await session.get(Document, document_id)
         artifact = await session.get(DocumentArtifact, document_id)
+        assert current_document is not None
         assert artifact is not None
         artifact.rag_manifest_json = {"chunk_count": 1, "source": "old"}
         session.add(
@@ -711,6 +714,7 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
                 document_id=document_id,
                 page_index=0,
                 alignment_version=1,
+                pipeline_generation_id=(current_document.pipeline_generation_id),
                 alignment_json={"source_alignment_version": 1},
             )
         )
@@ -720,6 +724,7 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
         current_document = await session.get(Document, document_id)
         assert current_document is not None
         source = AlignmentSourceSnapshot(
+            pipeline_generation_id=current_document.pipeline_generation_id,
             content=CanonicalOcrContent(
                 markdown="new markdown",
                 blocks=canonical_ocr_payload("new", index=1),
@@ -774,19 +779,21 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
         assert artifact.rag_manifest_json is None
         assert artifact.ocr_markdown_sha256 is not None
         assert artifact.ocr_blocks_sha256 is not None
-        assert artifact.source_pdf_sha256 == source.source_hashes.source_pdf_sha256
+        assert artifact.source_pdf == source.source_pdf
         assert statements == []
         assert chunks == []
-        # The replacement operation owns the one delete; stale rows cannot be served.
-        assert len(alignment_pages) == 1
+        # OCR republication invalidates every alignment row before rebuilding.
+        assert alignment_pages == []
 
 
-async def test_pipeline_state_store_ocr_success_inserts_missing_artifact_with_pdf(
+async def test_pipeline_state_store_ocr_success_rejects_missing_immutable_pdf_artifact(
     session_factory,
 ) -> None:
     document_id = uuid4()
+    generation_id = uuid4()
     source_pdf = default_ocr_source_pdf()
     source = AlignmentSourceSnapshot(
+        pipeline_generation_id=generation_id,
         content=CanonicalOcrContent(
             markdown="inserted markdown",
             blocks=canonical_ocr_payload("inserted", index=1),
@@ -797,6 +804,7 @@ async def test_pipeline_state_store_ocr_success_inserts_missing_artifact_with_pd
         session.add(
             Document(
                 id=document_id,
+                pipeline_generation_id=generation_id,
                 title="Doc",
                 original_filename="doc.pdf",
                 file_size=len(source_pdf),
@@ -809,27 +817,20 @@ async def test_pipeline_state_store_ocr_success_inserts_missing_artifact_with_pd
     async with session_factory() as session:
         current_document = await session.get(Document, document_id)
         assert current_document is not None
-        await DocumentPipelineStateService(session).store_ocr_success(
-            document_id=document_id,
-            source=source,
-            pdf_line_index=build_pdf_line_index(source_pdf),
-            expected_pipeline_generation_id=(current_document.pipeline_generation_id),
-        )
-        await session.commit()
+        with pytest.raises(OcrPublicationSourceStaleError):
+            await DocumentPipelineStateService(session).store_ocr_success(
+                document_id=document_id,
+                source=source,
+                pdf_line_index=build_pdf_line_index(source_pdf),
+                expected_pipeline_generation_id=(
+                    current_document.pipeline_generation_id
+                ),
+            )
+        await session.rollback()
 
     async with session_factory() as session:
         artifact = await session.get(DocumentArtifact, document_id)
-        assert artifact is not None
-        assert artifact.source_pdf == source_pdf
-        assert artifact.ocr_markdown == source.content.markdown
-        assert artifact.ocr_blocks_json == source.content.copy_blocks()
-        assert artifact.source_pdf_sha256 == source.source_hashes.source_pdf_sha256
-        assert artifact.ocr_markdown_sha256 == source.source_hashes.ocr_markdown_sha256
-        assert artifact.ocr_blocks_sha256 == source.source_hashes.ocr_blocks_sha256
-        assert (
-            artifact.pdf_line_index_json
-            == build_pdf_line_index(source_pdf).to_payload()
-        )
+        assert artifact is None
 
 
 async def test_statement_rerun_clears_existing_rag_until_reindex(

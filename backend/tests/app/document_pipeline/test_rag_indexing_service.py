@@ -35,7 +35,7 @@ from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
-from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
+from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
 from doc_processing.retrieval.contracts import (
     RAGChunkingConfig,
     RagChunkerSnapshot,
@@ -1129,6 +1129,7 @@ async def test_source_replacement_rejects_stale_fence_before_rag_write(
         expected_dimensions=1024,
     )
     replacement_source = AlignmentSourceSnapshot(
+        pipeline_generation_id=fence.pipeline_generation_id,
         content=CanonicalOcrContent(
             markdown="New OCR source.",
             blocks=canonical_ocr_payload("New OCR source."),
@@ -1178,7 +1179,5 @@ async def test_source_replacement_rejects_stale_fence_before_rag_write(
     assert artifact is not None
     assert document.status == DocumentStatus.ocr_ready
     assert artifact.rag_manifest_json is None
-    assert artifact.ocr_markdown_sha256 == (
-        replacement_source.source_hashes.ocr_markdown_sha256
-    )
+    assert artifact.ocr_markdown == replacement_source.content.markdown
     assert chunks == []

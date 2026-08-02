@@ -1,8 +1,8 @@
 """Build alignment source DTOs from already-loaded document artifacts.
 
-Read sources carry persisted artifact hashes for cache currentness checks. Build
-sources require OCR markdown, OCR page blocks, and source PDF bytes so shard
-hashes describe the exact artifacts used to create the cache.
+Read sources carry the document pipeline generation for cache currentness.
+Build sources require OCR markdown, OCR page blocks, and immutable source PDF
+bytes from that same generation.
 """
 
 from __future__ import annotations
@@ -19,16 +19,7 @@ from app.documents.repositories.artifacts import (
 from app.documents.models import Document, DocumentArtifact
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.layout.artifacts.pdf_line_index import PdfLineIndex
-from doc_processing.selection.source_hashes import (
-    AlignmentSourceHashes,
-    AlignmentSourceSnapshot,
-)
-
-_SOURCE_HASH_FIELDS = (
-    "ocr_markdown_sha256",
-    "ocr_blocks_sha256",
-    "source_pdf_sha256",
-)
+from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
 
 
 class AlignmentSourceOcrNotReadyError(ValueError):
@@ -41,40 +32,44 @@ class AlignmentSourceInvariantError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class AlignmentReadSource:
-    """Read boundary for serving shards against current OCR markdown and hashes."""
+    """Read boundary for serving shards against current generation OCR."""
 
     document_id: UUID
+    pipeline_generation_id: UUID
+    ocr_revision: int
     ocr_markdown: str
-    source_hashes: AlignmentSourceHashes
 
     def __post_init__(self) -> None:
         if not isinstance(self.document_id, UUID):
             raise TypeError("AlignmentReadSource.document_id must be UUID.")
+        if not isinstance(self.pipeline_generation_id, UUID):
+            raise TypeError("AlignmentReadSource.pipeline_generation_id must be UUID.")
+        _require_ocr_revision(self.ocr_revision, context="AlignmentReadSource")
         if not isinstance(self.ocr_markdown, str) or not self.ocr_markdown.strip():
             raise AlignmentSourceOcrNotReadyError(
                 "Alignment read source requires non-empty OCR markdown."
-            )
-        if not isinstance(self.source_hashes, AlignmentSourceHashes):
-            raise TypeError(
-                "AlignmentReadSource.source_hashes must be AlignmentSourceHashes."
             )
 
 
 @dataclass(frozen=True, slots=True)
 class PageAlignmentSummaryReadSource:
-    """Minimal source-hash context for serving page alignment summaries."""
+    """Minimal generation context for serving page alignment summaries."""
 
     document_id: UUID
-    source_hashes: AlignmentSourceHashes
+    pipeline_generation_id: UUID
+    ocr_revision: int
 
     def __post_init__(self) -> None:
         if not isinstance(self.document_id, UUID):
             raise TypeError("PageAlignmentSummaryReadSource.document_id must be UUID.")
-        if not isinstance(self.source_hashes, AlignmentSourceHashes):
+        if not isinstance(self.pipeline_generation_id, UUID):
             raise TypeError(
-                "PageAlignmentSummaryReadSource.source_hashes must be "
-                "AlignmentSourceHashes."
+                "PageAlignmentSummaryReadSource.pipeline_generation_id must be UUID."
             )
+        _require_ocr_revision(
+            self.ocr_revision,
+            context="PageAlignmentSummaryReadSource",
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +79,7 @@ class AlignmentPageBuildSource:
     document_id: UUID
     source: AlignmentSourceSnapshot
     pdf_line_index: PdfLineIndex
+    ocr_revision: int
 
     def __post_init__(self) -> None:
         if not isinstance(self.document_id, UUID):
@@ -96,6 +92,7 @@ class AlignmentPageBuildSource:
             raise TypeError(
                 "AlignmentPageBuildSource.pdf_line_index must be PdfLineIndex."
             )
+        _require_ocr_revision(self.ocr_revision, context="AlignmentPageBuildSource")
 
 
 def alignment_read_source_from_document(
@@ -110,7 +107,7 @@ def alignment_read_source_from_document(
     )
     _require_loaded_fields(
         artifact,
-        ("ocr_markdown", *_SOURCE_HASH_FIELDS),
+        ("ocr_markdown", "ocr_revision"),
         context=context,
     )
     document_id = _document_id(document, context=context)
@@ -127,11 +124,9 @@ def alignment_read_source_from_document(
         )
     return AlignmentReadSource(
         document_id=document_id,
+        pipeline_generation_id=_pipeline_generation_id(document, context=context),
+        ocr_revision=artifact.ocr_revision,
         ocr_markdown=ocr_markdown,
-        source_hashes=_source_hashes_from_loaded_artifact(
-            artifact,
-            context=context,
-        ),
     )
 
 
@@ -151,10 +146,9 @@ def alignment_page_build_source_from_document(
             "ocr_markdown",
             "ocr_blocks_json",
             "source_pdf",
-            "source_pdf_sha256",
             "pdf_line_index_json",
             "pdf_line_index_version",
-            "pdf_line_index_source_pdf_sha256",
+            "ocr_revision",
         ),
         context=context,
     )
@@ -173,18 +167,17 @@ def alignment_page_build_source_from_document(
         return AlignmentPageBuildSource(
             document_id=document_id,
             source=AlignmentSourceSnapshot(
+                pipeline_generation_id=_pipeline_generation_id(
+                    document, context=context
+                ),
                 content=content,
                 source_pdf=artifact.source_pdf,
-                source_pdf_sha256=_required_source_hash(
-                    artifact.source_pdf_sha256,
-                    field_name="source_pdf_sha256",
-                    context=context,
-                ),
             ),
             pdf_line_index=require_pdf_line_index_artifact(
                 artifact,
                 document_id=document_id,
             ),
+            ocr_revision=artifact.ocr_revision,
         )
     except TypeError as exc:
         raise AlignmentSourceInvariantError(str(exc)) from exc
@@ -195,25 +188,24 @@ def alignment_page_build_source_from_document(
 def page_alignment_summary_read_source_from_document(
     document: Document,
 ) -> PageAlignmentSummaryReadSource:
-    """Project only source hashes needed to check summary-row currentness."""
+    """Project the generation needed to check summary-row currentness."""
 
     context = "page alignment summary read source"
     artifact = _loaded_artifact(
         document,
         context=context,
     )
-    _require_loaded_fields(
-        artifact,
-        _SOURCE_HASH_FIELDS,
-        context=context,
-    )
+    _require_loaded_fields(artifact, ("ocr_revision",), context=context)
     return PageAlignmentSummaryReadSource(
         document_id=_document_id(document, context=context),
-        source_hashes=_source_hashes_from_loaded_artifact(
-            artifact,
-            context=context,
-        ),
+        pipeline_generation_id=_pipeline_generation_id(document, context=context),
+        ocr_revision=artifact.ocr_revision,
     )
+
+
+def _require_ocr_revision(value: object, *, context: str) -> None:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise TypeError(f"{context}.ocr_revision must be a non-negative integer.")
 
 
 def _loaded_artifact(
@@ -254,49 +246,16 @@ def _require_loaded_fields(
         )
 
 
-def _source_hashes_from_loaded_artifact(
-    artifact: DocumentArtifact,
-    *,
-    context: str,
-) -> AlignmentSourceHashes:
-    """Validate persisted artifact digests before cache currentness comparisons."""
-
-    try:
-        return AlignmentSourceHashes(
-            ocr_markdown_sha256=_required_source_hash(
-                artifact.ocr_markdown_sha256,
-                field_name="ocr_markdown_sha256",
-                context=context,
-            ),
-            ocr_blocks_sha256=_required_source_hash(
-                artifact.ocr_blocks_sha256,
-                field_name="ocr_blocks_sha256",
-                context=context,
-            ),
-            source_pdf_sha256=_required_source_hash(
-                artifact.source_pdf_sha256,
-                field_name="source_pdf_sha256",
-                context=context,
-            ),
-        )
-    except ValueError as exc:
-        raise AlignmentSourceOcrNotReadyError(str(exc)) from exc
-
-
-def _required_source_hash(
-    value: str | None,
-    *,
-    field_name: str,
-    context: str,
-) -> str:
-    if value is None:
-        raise AlignmentSourceOcrNotReadyError(
-            f"{context} requires artifact.{field_name}"
-        )
-    return value
-
-
 def _document_id(document: Document, *, context: str) -> UUID:
     if document.id is None:
         raise AlignmentSourceInvariantError(f"{context} requires a document id")
     return document.id
+
+
+def _pipeline_generation_id(document: Document, *, context: str) -> UUID:
+    generation_id = document.pipeline_generation_id
+    if not isinstance(generation_id, UUID):
+        raise AlignmentSourceInvariantError(
+            f"{context} requires a document pipeline generation"
+        )
+    return generation_id

@@ -135,7 +135,6 @@ class AppTestFactory:
                 artifact.source_pdf
             ).to_payload()
             artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION
-            artifact.pdf_line_index_source_pdf_sha256 = artifact.source_pdf_sha256
 
     async def create_project(self, *, name: str | None = None) -> UUID:
         async with self._session_factory() as session:
@@ -580,7 +579,6 @@ class AppTestFactory:
                     artifact.source_pdf
                 ).to_payload()
                 artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION
-                artifact.pdf_line_index_source_pdf_sha256 = artifact.source_pdf_sha256
             await session.commit()
 
     async def mark_alignment_ready(

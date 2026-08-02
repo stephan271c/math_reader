@@ -43,7 +43,6 @@ async def _store_migration_shaped_absent_line_index(
             .values(
                 pdf_line_index_json=null(),
                 pdf_line_index_version=null(),
-                pdf_line_index_source_pdf_sha256=null(),
             )
         )
         await session.commit()
@@ -276,17 +275,12 @@ async def test_mark_ocr_pending_for_retry_updates_failed_document(
         if line_index_state == "current":
             assert artifact.pdf_line_index_json is not None
             assert artifact.pdf_line_index_version == PDF_LINE_INDEX_VERSION
-            assert (
-                artifact.pdf_line_index_source_pdf_sha256 == artifact.source_pdf_sha256
-            )
         elif line_index_state == "absent":
             assert artifact.pdf_line_index_json is None
             assert artifact.pdf_line_index_version is None
-            assert artifact.pdf_line_index_source_pdf_sha256 is None
         else:
             assert artifact.pdf_line_index_json is not None
             assert artifact.pdf_line_index_version is None
-            assert artifact.pdf_line_index_source_pdf_sha256 is not None
         preparation = await _ingest(
             session, session_factory
         ).mark_ocr_pending_for_retry(document_id)
@@ -614,7 +608,7 @@ async def test_mark_statement_extraction_pending_for_resume_starts_ocr_ready_doc
 
 @pytest.mark.parametrize(
     "metadata_state",
-    ["absent", "partial", "stale_version", "digest_mismatch"],
+    ["absent", "partial", "stale_version"],
 )
 async def test_mark_statement_extraction_pending_for_resume_rejects_stale_line_index(
     session_factory,
@@ -637,14 +631,11 @@ async def test_mark_statement_extraction_pending_for_resume_rejects_stale_line_i
         if metadata_state == "absent":
             artifact.pdf_line_index_json = None
             artifact.pdf_line_index_version = None
-            artifact.pdf_line_index_source_pdf_sha256 = None
         elif metadata_state == "partial":
             artifact.pdf_line_index_version = None
         elif metadata_state == "stale_version":
             assert artifact.pdf_line_index_version is not None
             artifact.pdf_line_index_version += 1
-        else:
-            artifact.pdf_line_index_source_pdf_sha256 = "f" * 64
         await session.commit()
 
     async with session_factory() as session:

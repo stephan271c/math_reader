@@ -816,8 +816,10 @@ async def test_project_delete_commit_failure_restores_complete_durable_graph(
 
 
 async def _add_document_with_metadata(session, document_id: UUID, title: str) -> None:
+    pipeline_generation_id = uuid4()
     document = Document(
         id=document_id,
+        pipeline_generation_id=pipeline_generation_id,
         title=title,
         original_filename=f"{title.lower()}.pdf",
         file_size=15,
@@ -841,6 +843,7 @@ async def _add_document_with_metadata(session, document_id: UUID, title: str) ->
             document_id=document_id,
             page_index=0,
             alignment_version=1,
+            pipeline_generation_id=pipeline_generation_id,
             pdf_line_count=1,
             mapped_line_count=1,
             alignment_json={"lines": []},

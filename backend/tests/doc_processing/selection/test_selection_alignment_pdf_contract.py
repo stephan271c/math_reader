@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from uuid import UUID
+
 import pymupdf
 import pytest
 
@@ -16,8 +18,10 @@ from doc_processing.selection.alignment import (
     AlignmentSourceUnsupportedError,
     iter_alignment_page_shards,
 )
-from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
+from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
 from tests.ocr_source_fixtures import ocr_1000_bbox_from_pdf_bbox, ocr_text_block
+
+_GENERATION_ID = UUID("00000000-0000-4000-8000-000000000001")
 
 
 def _build_multi_page_pdf_bytes(pages: list[list[str]]) -> bytes:
@@ -68,6 +72,7 @@ def test_pdf_page_without_ocr_page_fails_page_count_contract() -> None:
             iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
+                    pipeline_generation_id=_GENERATION_ID,
                     content=CanonicalOcrContent(
                         markdown=md,
                         blocks=blocks,
@@ -91,6 +96,7 @@ def test_unreadable_source_pdf_bytes_fail_fast() -> None:
             iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
+                    pipeline_generation_id=_GENERATION_ID,
                     content=CanonicalOcrContent(
                         markdown=md,
                         blocks=blocks,
@@ -114,6 +120,7 @@ def test_zero_page_source_pdf_fails_fast() -> None:
             iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
+                    pipeline_generation_id=_GENERATION_ID,
                     content=CanonicalOcrContent(
                         markdown=md,
                         blocks=blocks,
@@ -141,6 +148,7 @@ def test_blank_pdf_page_with_non_empty_ocr_page_fails_contract() -> None:
             iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
+                    pipeline_generation_id=_GENERATION_ID,
                     content=CanonicalOcrContent(
                         markdown=md,
                         blocks=blocks,
@@ -188,6 +196,7 @@ def test_blank_middle_pdf_page_uses_empty_ocr_page_without_fallback_records() ->
         iter_alignment_page_shards(
             document_id="test-doc",
             source=AlignmentSourceSnapshot(
+                pipeline_generation_id=_GENERATION_ID,
                 content=CanonicalOcrContent(
                     markdown=md,
                     blocks=blocks,

@@ -17,10 +17,8 @@ from app.projects.models import Project, ProjectDocument
 from app.statement_index.models import DocumentStatement
 from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
-from doc_processing.selection.source_hashes import (
-    AlignmentSourceSnapshot,
-    build_artifact_source_digest_update,
-)
+from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
+from doc_processing.selection.source_hashes import build_artifact_source_digest_update
 from tests.app.factories import (
     AppTestFactory,
     _UNSET,
@@ -332,18 +330,14 @@ async def test_app_factory_create_alignment_ready_document_creates_coherent_sour
     assert source is not None
     assert source.document_id == document_id
     assert source.source == AlignmentSourceSnapshot(
+        pipeline_generation_id=document.pipeline_generation_id,
         content=CanonicalOcrContent.from_persisted(
             markdown=artifact.ocr_markdown,
             blocks=artifact.ocr_blocks_json,
         ),
         source_pdf=artifact.source_pdf,
-        source_pdf_sha256=artifact.source_pdf_sha256,
     )
-    assert (
-        artifact.ocr_markdown_sha256 == source.source.source_hashes.ocr_markdown_sha256
-    )
-    assert artifact.ocr_blocks_sha256 == source.source.source_hashes.ocr_blocks_sha256
-    assert artifact.source_pdf_sha256 == source.source.source_hashes.source_pdf_sha256
+    assert source.ocr_revision == artifact.ocr_revision
 
 
 async def test_app_factory_create_project_with_alignment_ready_document_links_source(

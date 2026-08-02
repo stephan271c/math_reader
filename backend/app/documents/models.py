@@ -203,10 +203,7 @@ class DocumentArtifact(TimestampMixin, Base):
         Integer,
         nullable=True,
     )
-    pdf_line_index_source_pdf_sha256: Mapped[str | None] = mapped_column(
-        NulStrippingString(64),
-        nullable=True,
-    )
+    ocr_revision: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     rag_manifest_json: Mapped[dict[str, Any] | None] = mapped_column(
         NulStrippingJSON(),
         nullable=True,
@@ -265,8 +262,8 @@ class DocumentStatementExtractionPart(TimestampMixin, Base):
 class DocumentAlignmentPage(TimestampMixin, Base):
     """Persisted per-page alignment shard used by selection resolution.
 
-    ``alignment_json`` is a stable shard payload; source hashes identify the
-    OCR/PDF inputs used to build it.
+    ``alignment_json`` is a stable shard payload; the pipeline generation owns
+    the OCR/PDF inputs used to build it.
     """
 
     __tablename__ = "document_alignment_pages"
@@ -277,15 +274,7 @@ class DocumentAlignmentPage(TimestampMixin, Base):
     )
     page_index: Mapped[int] = mapped_column(Integer, primary_key=True)
     alignment_version: Mapped[int] = mapped_column(Integer, nullable=False)
-    source_ocr_markdown_sha256: Mapped[str | None] = mapped_column(
-        NulStrippingString(64), nullable=True
-    )
-    source_ocr_blocks_sha256: Mapped[str | None] = mapped_column(
-        NulStrippingString(64), nullable=True
-    )
-    source_pdf_sha256: Mapped[str | None] = mapped_column(
-        NulStrippingString(64), nullable=True
-    )
+    pipeline_generation_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
     pdf_line_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     mapped_line_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     markdown_start_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)

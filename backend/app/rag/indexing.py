@@ -182,12 +182,17 @@ class RAGIndexingService:
 
         stage = "chunking"
         ocr_source = ocr_layout_source.ocr_source
+        downstream_source = ocr_layout_source.downstream_publication_source
+        if downstream_source is None:
+            raise RAGAuthorityInvariantError(
+                "RAG indexing requires the persisted downstream publication source."
+            )
 
         def build_rag_result() -> RagIndexingResult:
             source = RagSourceSnapshot(
-                ocr_markdown_sha256=ocr_source.ocr_markdown_sha256,
-                ocr_blocks_sha256=ocr_source.ocr_blocks_sha256,
-                source_pdf_sha256=ocr_source.source_pdf_sha256,
+                ocr_markdown_sha256=downstream_source.ocr_markdown_sha256,
+                ocr_blocks_sha256=downstream_source.ocr_blocks_sha256,
+                source_pdf_sha256=downstream_source.source_pdf_sha256,
             )
             chunking_result = run_rag_chunking(
                 markdown_text=ocr_source.content.markdown,

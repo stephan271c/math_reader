@@ -498,6 +498,7 @@ async def test_postgres_ocr_alignment_failure_rolls_back_old_graph(
                     document_id=document_id,
                     page_index=0,
                     alignment_version=1,
+                    pipeline_generation_id=document.pipeline_generation_id,
                     alignment_json={"owner": "old"},
                 ),
             ]

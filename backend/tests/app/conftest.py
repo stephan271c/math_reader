@@ -118,6 +118,7 @@ def captured_document_tasks(
         document_id,
         extraction_config_reference=None,
         *,
+        expected_pipeline_generation_id,
         parent_request_id,
     ):
         from app.document_pipeline.publication import EnqueuedPipelineTask
@@ -125,6 +126,7 @@ def captured_document_tasks(
         captures.record_ocr(
             document_id,
             extraction_config_reference,
+            expected_pipeline_generation_id=expected_pipeline_generation_id,
             parent_request_id=parent_request_id,
             thread_id=threading.get_ident(),
         )
@@ -141,6 +143,7 @@ def captured_document_tasks(
         extraction_config_reference=None,
         force_refresh=False,
         *,
+        expected_pipeline_generation_id,
         parent_request_id,
     ):
         from app.document_pipeline.publication import EnqueuedPipelineTask
@@ -149,6 +152,7 @@ def captured_document_tasks(
             document_id,
             extraction_config_reference,
             force_refresh=force_refresh,
+            expected_pipeline_generation_id=expected_pipeline_generation_id,
             parent_request_id=parent_request_id,
             thread_id=threading.get_ident(),
         )
@@ -174,12 +178,14 @@ def captured_document_tasks(
         *,
         parent_request_id,
         run_token,
+        expected_pipeline_generation_id,
     ):
         from app.document_pipeline.publication import EnqueuedPipelineTask
 
         del run_token
         captures.record_rag(
             document_id,
+            expected_pipeline_generation_id=expected_pipeline_generation_id,
             parent_request_id=parent_request_id,
             thread_id=threading.get_ident(),
         )

@@ -8,6 +8,7 @@ current alignment index and builds an app response draft.
 from __future__ import annotations
 
 from collections import OrderedDict
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,9 +33,9 @@ from doc_processing.selection.resolution import (
 )
 
 _SENTENCE_SPAN_CACHE_MAX_ENTRIES = 8
-_sentence_spans_by_ocr_digest: OrderedDict[str, tuple[MarkdownSentenceSpan, ...]] = (
-    OrderedDict()
-)
+_sentence_spans_by_generation: OrderedDict[
+    tuple[UUID, UUID, int], tuple[MarkdownSentenceSpan, ...]
+] = OrderedDict()
 
 
 def _sentence_spans_for_source(
@@ -42,16 +43,20 @@ def _sentence_spans_for_source(
 ) -> tuple[MarkdownSentenceSpan, ...]:
     """Reuse sentence locations for a bounded set of canonical OCR revisions."""
 
-    digest = source.source_hashes.ocr_markdown_sha256
-    cached = _sentence_spans_by_ocr_digest.get(digest)
+    identity = (
+        source.document_id,
+        source.pipeline_generation_id,
+        source.ocr_revision,
+    )
+    cached = _sentence_spans_by_generation.get(identity)
     if cached is not None:
-        _sentence_spans_by_ocr_digest.move_to_end(digest)
+        _sentence_spans_by_generation.move_to_end(identity)
         return cached
 
     spans = tuple(split_markdown_sentences(source.ocr_markdown))
-    _sentence_spans_by_ocr_digest[digest] = spans
-    if len(_sentence_spans_by_ocr_digest) > _SENTENCE_SPAN_CACHE_MAX_ENTRIES:
-        _sentence_spans_by_ocr_digest.popitem(last=False)
+    _sentence_spans_by_generation[identity] = spans
+    if len(_sentence_spans_by_generation) > _SENTENCE_SPAN_CACHE_MAX_ENTRIES:
+        _sentence_spans_by_generation.popitem(last=False)
     return spans
 
 

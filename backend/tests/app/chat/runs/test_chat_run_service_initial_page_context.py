@@ -317,15 +317,12 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_bui
             session
         ).get_page_alignment_summary_read_source(document_id)
         assert source is not None
-        source_hashes = source.source_hashes.as_alignment_json()
         session.add(
             DocumentAlignmentPage(
                 document_id=document_id,
                 page_index=2,
                 alignment_version=ALIGNMENT_VERSION,
-                source_ocr_markdown_sha256=source_hashes["ocr_markdown_sha256"],
-                source_ocr_blocks_sha256=source_hashes["ocr_blocks_sha256"],
-                source_pdf_sha256=source_hashes["source_pdf_sha256"],
+                pipeline_generation_id=source.pipeline_generation_id,
                 pdf_line_count=2,
                 mapped_line_count=2,
                 markdown_start_offset=7,
@@ -336,7 +333,7 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_bui
                 alignment_json=_page_alignment_json(
                     document_id=document_id,
                     page_index=2,
-                    source_hashes=source_hashes,
+                    pipeline_generation_id=source.pipeline_generation_id,
                     lines=[
                         {
                             "page_index": 2,
@@ -421,9 +418,7 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
                 document_id=document_id,
                 page_index=2,
                 alignment_version=ALIGNMENT_VERSION,
-                source_ocr_markdown_sha256="stale",
-                source_ocr_blocks_sha256="stale",
-                source_pdf_sha256="stale",
+                pipeline_generation_id=UUID(int=0),
                 pdf_line_count=2,
                 mapped_line_count=2,
                 markdown_start_offset=0,
@@ -434,11 +429,7 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
                 alignment_json=_page_alignment_json(
                     document_id=document_id,
                     page_index=2,
-                    source_hashes={
-                        "ocr_markdown_sha256": "stale",
-                        "ocr_blocks_sha256": "stale",
-                        "source_pdf_sha256": "stale",
-                    },
+                    pipeline_generation_id=UUID(int=0),
                     lines=[],
                 ),
             )

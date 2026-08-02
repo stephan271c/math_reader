@@ -603,7 +603,6 @@ def _artifact_is_rag_ready(artifact: DocumentArtifact | None) -> bool:
         and artifact.ocr_blocks_sha256 is not None
         and artifact.pdf_line_index_json is not None
         and artifact.pdf_line_index_version == PDF_LINE_INDEX_VERSION
-        and artifact.pdf_line_index_source_pdf_sha256 == artifact.source_pdf_sha256
     )
 
 

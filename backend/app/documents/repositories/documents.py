@@ -43,12 +43,10 @@ class OcrLayoutSourceIdentityRow:
     """Scalar OCR/layout provenance used before hydrating large JSON artifacts."""
 
     document_id: UUID
+    pipeline_generation_id: UUID
     artifact_document_id: UUID | None
-    ocr_markdown_sha256: str | None
-    ocr_blocks_sha256: str | None
-    source_pdf_sha256: str | None
+    ocr_revision: int | None
     pdf_line_index_version: int | None
-    pdf_line_index_source_pdf_sha256: str | None
     has_ocr_markdown: bool
     has_ocr_blocks: bool
     has_pdf_line_index: bool
@@ -106,21 +104,23 @@ class DocumentsRepository:
         )
 
     async def get_for_ocr_source_load(self, document_id: UUID) -> Document | None:
-        """Load source payloads and hashes needed to inspect OCR provenance."""
+        """Load source payloads and version metadata for the current generation."""
 
         return await self.session.scalar(
             select(Document)
             .options(
-                load_only(Document.id, Document.file_size, raiseload=True),
+                load_only(
+                    Document.id,
+                    Document.file_size,
+                    Document.pipeline_generation_id,
+                    raiseload=True,
+                ),
                 selectinload(Document.artifact).load_only(
                     DocumentArtifact.ocr_markdown,
                     DocumentArtifact.ocr_blocks_json,
-                    DocumentArtifact.ocr_markdown_sha256,
-                    DocumentArtifact.ocr_blocks_sha256,
-                    DocumentArtifact.source_pdf_sha256,
+                    DocumentArtifact.ocr_revision,
                     DocumentArtifact.pdf_line_index_json,
                     DocumentArtifact.pdf_line_index_version,
-                    DocumentArtifact.pdf_line_index_source_pdf_sha256,
                     raiseload=True,
                 ),
             )
@@ -136,12 +136,10 @@ class DocumentsRepository:
         result = await self.session.execute(
             select(
                 Document.id,
+                Document.pipeline_generation_id,
                 DocumentArtifact.document_id,
-                DocumentArtifact.ocr_markdown_sha256,
-                DocumentArtifact.ocr_blocks_sha256,
-                DocumentArtifact.source_pdf_sha256,
+                DocumentArtifact.ocr_revision,
                 DocumentArtifact.pdf_line_index_version,
-                DocumentArtifact.pdf_line_index_source_pdf_sha256,
                 DocumentArtifact.ocr_markdown.is_not(None),
                 DocumentArtifact.ocr_blocks_json.is_not(None),
                 DocumentArtifact.pdf_line_index_json.is_not(None),
@@ -175,14 +173,12 @@ class DocumentsRepository:
         self,
         document_id: UUID,
     ) -> AlignmentReadSource | None:
-        """Return OCR markdown plus hashes for alignment-backed selection reads."""
+        """Return current-generation OCR Markdown for alignment-backed reads."""
 
         document = await self._get_with_artifact_fields(
             document_id,
             DocumentArtifact.ocr_markdown,
-            DocumentArtifact.ocr_markdown_sha256,
-            DocumentArtifact.ocr_blocks_sha256,
-            DocumentArtifact.source_pdf_sha256,
+            DocumentArtifact.ocr_revision,
         )
         if document is None:
             return None
@@ -199,10 +195,9 @@ class DocumentsRepository:
             DocumentArtifact.ocr_markdown,
             DocumentArtifact.ocr_blocks_json,
             DocumentArtifact.source_pdf,
-            DocumentArtifact.source_pdf_sha256,
             DocumentArtifact.pdf_line_index_json,
             DocumentArtifact.pdf_line_index_version,
-            DocumentArtifact.pdf_line_index_source_pdf_sha256,
+            DocumentArtifact.ocr_revision,
         )
         if document is None:
             return None
@@ -212,13 +207,11 @@ class DocumentsRepository:
         self,
         document_id: UUID,
     ) -> PageAlignmentSummaryReadSource | None:
-        """Return only current source hashes for page-summary freshness checks."""
+        """Return current generation for page-summary freshness checks."""
 
         document = await self._get_with_artifact_fields(
             document_id,
-            DocumentArtifact.ocr_markdown_sha256,
-            DocumentArtifact.ocr_blocks_sha256,
-            DocumentArtifact.source_pdf_sha256,
+            DocumentArtifact.ocr_revision,
         )
         if document is None:
             return None
@@ -238,12 +231,12 @@ class DocumentsRepository:
         )
 
     async def get_for_ocr_pdf_read(self, document_id: UUID) -> Document | None:
-        """Load source bytes with the canonical original-PDF document digest."""
+        """Load immutable source PDF bytes for OCR."""
 
         return await self.session.scalar(
             select(Document)
             .options(
-                load_only(Document.id, Document.checksum_sha256),
+                load_only(Document.id),
                 selectinload(Document.artifact).load_only(
                     DocumentArtifact.source_pdf,
                 ),

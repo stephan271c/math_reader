@@ -39,10 +39,6 @@ from doc_processing.selection.shards import (
     AlignmentLineReadModel,
     SelectionAlignmentIndex,
 )
-from doc_processing.selection.source_hashes import (
-    AlignmentSourceHashes,
-    compute_ocr_markdown_sha256,
-)
 
 
 def _selection_payload(result):
@@ -53,15 +49,18 @@ def _selection_payload(result):
     return result
 
 
-def _selection_source(document_id: UUID, markdown: str) -> AlignmentReadSource:
+def _selection_source(
+    document_id: UUID,
+    markdown: str,
+    *,
+    pipeline_generation_id: UUID | None = None,
+    ocr_revision: int = 0,
+) -> AlignmentReadSource:
     return AlignmentReadSource(
         document_id=document_id,
         ocr_markdown=markdown,
-        source_hashes=AlignmentSourceHashes(
-            ocr_markdown_sha256=compute_ocr_markdown_sha256(markdown),
-            ocr_blocks_sha256="c" * 64,
-            source_pdf_sha256="d" * 64,
-        ),
+        pipeline_generation_id=pipeline_generation_id or uuid4(),
+        ocr_revision=ocr_revision,
     )
 
 
@@ -574,7 +573,7 @@ async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_mat
 
 
 @pytest.mark.asyncio
-async def test_resolve_with_alignment_reuses_bounded_sentence_spans_by_ocr_digest(
+async def test_same_generation_ocr_republish_invalidates_bounded_sentence_span_cache(
     session_factory,
     monkeypatch,
 ) -> None:
@@ -598,7 +597,7 @@ async def test_resolve_with_alignment_reuses_bounded_sentence_spans_by_ocr_diges
             )
         )
 
-    selection_resolution_module._sentence_spans_by_ocr_digest.clear()
+    selection_resolution_module._sentence_spans_by_generation.clear()
     monkeypatch.setattr(
         selection_resolution_module,
         "split_markdown_sentences",
@@ -619,8 +618,16 @@ async def test_resolve_with_alignment_reuses_bounded_sentence_spans_by_ocr_diges
     try:
         async with session_factory() as session:
             service = SelectionResolutionService()
+            document_id = uuid4()
+            pipeline_generation_id = uuid4()
             sources = [
-                _selection_source(uuid4(), markdown) for markdown in markdown_revisions
+                _selection_source(
+                    document_id,
+                    markdown,
+                    pipeline_generation_id=pipeline_generation_id,
+                    ocr_revision=revision,
+                )
+                for revision, markdown in enumerate(markdown_revisions)
             ]
             for source in sources:
                 await service.resolve_with_alignment(
@@ -630,7 +637,8 @@ async def test_resolve_with_alignment_reuses_bounded_sentence_spans_by_ocr_diges
                     session=session,
                 )
 
-            # The newest of nine revisions remains cached, while the oldest was
+            # A same-generation OCR republish gets its own sentence spans. The
+            # newest of nine revisions remains cached, while the oldest was
             # evicted from the eight-entry cache and must be segmented again.
             await service.resolve_with_alignment(
                 source=sources[-1],
@@ -645,6 +653,6 @@ async def test_resolve_with_alignment_reuses_bounded_sentence_spans_by_ocr_diges
                 session=session,
             )
     finally:
-        selection_resolution_module._sentence_spans_by_ocr_digest.clear()
+        selection_resolution_module._sentence_spans_by_generation.clear()
 
     assert segmented_markdown == [*markdown_revisions, markdown_revisions[0]]

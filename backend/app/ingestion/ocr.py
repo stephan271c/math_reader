@@ -27,6 +27,7 @@ from app.documents.alignment.sources import (
 )
 from app.documents.enums import DocumentStatus
 from app.documents.repositories.documents import DocumentsRepository
+from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.ingestion.ocr_providers.contracts import OcrParseResult, OcrProvider
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.diagnostics import DiagnosticRecorder
@@ -39,7 +40,7 @@ from app.observability.stage_recorder import (
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from doc_processing.selection.alignment import AlignmentSourceUnsupportedError
-from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
+from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -50,10 +51,9 @@ class OcrSourcePdfMissingError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class OcrSourcePdf:
-    """Original PDF bytes paired with their canonical document identity."""
+    """Immutable original PDF bytes admitted for OCR."""
 
     payload: bytes
-    sha256: str
 
 
 class DocumentOcrService:
@@ -296,7 +296,6 @@ class DocumentOcrService:
                 )
             return OcrSourcePdf(
                 payload=document.artifact.source_pdf,
-                sha256=document.checksum_sha256,
             )
 
     async def _store_ocr_success_and_build_or_replace_alignment_pages(
@@ -314,20 +313,25 @@ class DocumentOcrService:
         alignment_observed = recorder.detail is not PipelineDiagnosticDetail.OFF
         alignment_start = 0.0
         async with self.session_factory() as session:
-            # This snapshot is the provenance boundary for OCR storage and
-            # alignment; downstream hashes refer to these exact inputs.
             source = AlignmentSourceSnapshot(
+                pipeline_generation_id=expected_pipeline_generation_id,
                 content=content,
                 source_pdf=source_pdf.payload,
-                source_pdf_sha256=source_pdf.sha256,
             )
             await DocumentPipelineStateService(session).store_ocr_success(
                 document_id=document_id,
                 expected_pipeline_generation_id=expected_pipeline_generation_id,
                 source=source,
                 pdf_line_index=pdf_line_index,
-                expected_source_pdf_sha256=source_pdf.sha256,
             )
+            ocr_revision = await DocumentArtifactRepository(session).get_ocr_revision(
+                document_id
+            )
+            if ocr_revision is None:
+                raise OcrPublicationSourceStaleError(
+                    f"OCR artifact for document {document_id} disappeared after "
+                    "publication."
+                )
             alignment_pages_available = False
             if alignment_observed:
                 alignment_start = perf_counter()
@@ -343,6 +347,7 @@ class DocumentOcrService:
                         document_id=document_id,
                         source=source,
                         pdf_line_index=pdf_line_index,
+                        ocr_revision=ocr_revision,
                     ),
                     session=session,
                     commit_on_success=False,

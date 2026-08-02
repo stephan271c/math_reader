@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -19,24 +19,25 @@ from app.documents.alignment.sources import (
 from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
-from doc_processing.selection.source_hashes import AlignmentSourceHashes
 from tests.alignment_fixtures import alignment_source_fixture
 from tests.app.documents.alignment.factories import (
     current_alignment_page,
-    current_alignment_source_hashes,
     valid_alignment_line_json,
 )
+
+_GENERATION_ID = UUID("00000000-0000-4000-8000-000000000002")
 
 
 def _selection_source(
     document_id: Any,
     *,
-    source_hashes: AlignmentSourceHashes | None = None,
+    pipeline_generation_id=None,
 ) -> AlignmentReadSource:
     return AlignmentReadSource(
+        ocr_revision=0,
         document_id=document_id,
         ocr_markdown="Mapped markdown.",
-        source_hashes=source_hashes or current_alignment_source_hashes(),
+        pipeline_generation_id=(pipeline_generation_id or _GENERATION_ID),
     )
 
 
@@ -163,6 +164,7 @@ async def test_get_current_page_shards_raises_for_malformed_current_shards(
 ) -> None:
     async with session_factory() as session:
         document = Document(
+            pipeline_generation_id=_GENERATION_ID,
             title="Malformed Alignment",
             original_filename="malformed-alignment.pdf",
             file_size=3,
@@ -171,12 +173,13 @@ async def test_get_current_page_shards_raises_for_malformed_current_shards(
         )
         session.add(document)
         await session.flush()
+        session.add(DocumentArtifact(document_id=document.id, ocr_revision=0))
         document_id = document.id
         source = _selection_source(document_id)
         session.add(
             current_alignment_page(
                 document_id=document_id,
-                source_hashes=source.source_hashes,
+                pipeline_generation_id=source.pipeline_generation_id,
                 alignment_json=alignment_json,
             )
         )
@@ -196,6 +199,7 @@ async def test_get_current_page_shards_does_not_validate_stale_malformed_shard(
 ) -> None:
     async with session_factory() as session:
         document = Document(
+            pipeline_generation_id=_GENERATION_ID,
             title="Stale Malformed Alignment",
             original_filename="stale-malformed-alignment.pdf",
             file_size=3,
@@ -204,12 +208,13 @@ async def test_get_current_page_shards_does_not_validate_stale_malformed_shard(
         )
         session.add(document)
         await session.flush()
+        session.add(DocumentArtifact(document_id=document.id, ocr_revision=0))
         document_id = document.id
         source = _selection_source(document_id)
         session.add(
             current_alignment_page(
                 document_id=document_id,
-                source_hashes=source.source_hashes,
+                pipeline_generation_id=source.pipeline_generation_id,
                 alignment_version=0,
                 alignment_json=[],
             )
@@ -231,6 +236,7 @@ async def test_get_current_page_shards_validates_current_rows_before_partial_mis
 ) -> None:
     async with session_factory() as session:
         document = Document(
+            pipeline_generation_id=_GENERATION_ID,
             title="Partial Corrupt Alignment",
             original_filename="partial-corrupt-alignment.pdf",
             file_size=3,
@@ -239,12 +245,13 @@ async def test_get_current_page_shards_validates_current_rows_before_partial_mis
         )
         session.add(document)
         await session.flush()
+        session.add(DocumentArtifact(document_id=document.id, ocr_revision=0))
         document_id = document.id
         source = _selection_source(document_id)
         session.add(
             current_alignment_page(
                 document_id=document_id,
-                source_hashes=source.source_hashes,
+                pipeline_generation_id=source.pipeline_generation_id,
                 alignment_json={
                     "page_index": 0,
                     "lines": [
@@ -272,6 +279,7 @@ async def test_get_current_page_shards_returns_valid_current_shard_unchanged(
 ) -> None:
     async with session_factory() as session:
         document = Document(
+            pipeline_generation_id=_GENERATION_ID,
             title="Valid Alignment",
             original_filename="valid-alignment.pdf",
             file_size=3,
@@ -280,11 +288,12 @@ async def test_get_current_page_shards_returns_valid_current_shard_unchanged(
         )
         session.add(document)
         await session.flush()
+        session.add(DocumentArtifact(document_id=document.id, ocr_revision=0))
         document_id = document.id
         source = _selection_source(document_id)
         page = current_alignment_page(
             document_id=document_id,
-            source_hashes=source.source_hashes,
+            pipeline_generation_id=source.pipeline_generation_id,
         )
         session.add(page)
         expected_json = page.alignment_json
@@ -321,6 +330,7 @@ async def test_get_current_page_shards_returns_empty_without_alignment_build_or_
     source_fixture = alignment_source_fixture("Mapped markdown.")
     document = Document(
         id=uuid4(),
+        pipeline_generation_id=_GENERATION_ID,
         title="Missing Shards",
         original_filename="missing-shards.pdf",
         file_size=3,
@@ -328,6 +338,7 @@ async def test_get_current_page_shards_returns_empty_without_alignment_build_or_
         status=DocumentStatus.ocr_ready,
     )
     document.artifact = DocumentArtifact(
+        ocr_revision=0,
         source_pdf=source_fixture.source_pdf,
         ocr_markdown=source_fixture.markdown_text,
         ocr_blocks_json=source_fixture.ocr_blocks,

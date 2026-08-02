@@ -14,6 +14,7 @@ import logging
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import TypeGuard, TypedDict
+from uuid import UUID
 
 from doc_processing.layout.artifacts.bbox_index import (
     build_selection_page_geometry_bbox_index,
@@ -66,10 +67,7 @@ from doc_processing.matching.tokens import (
     TokenWindow,
     TokenizedText,
 )
-from doc_processing.selection.source_hashes import (
-    AlignmentSourceHashes,
-    AlignmentSourceSnapshot,
-)
+from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
 from doc_processing.selection.shards import (
     ALIGNMENT_SHARD_VERSION,
     ALIGNMENT_VERSION,
@@ -913,7 +911,7 @@ def _build_alignment_shard_for_page(
     ocr_blocks: OcrBlocksView,
     page_index: int,
     global_block_start: int,
-    source_hashes: AlignmentSourceHashes,
+    pipeline_generation_id: UUID,
     pdf_line_index: PdfLineIndex,
     markdown_cursor: int,
     markdown_fallback_start: int | None,
@@ -954,7 +952,7 @@ def _build_alignment_shard_for_page(
         build_alignment_page_shard_from_fragments(
             document_id=document_id,
             page_index=page_index,
-            source_hashes=source_hashes,
+            pipeline_generation_id=pipeline_generation_id,
             markdown_text=markdown_text,
             line_number_index=line_number_index,
             pdf_line_index=pdf_line_index,
@@ -973,7 +971,7 @@ def iter_alignment_page_shards(
     """Yield canonical page-sharded alignment JSON payloads.
 
     Build-time flow:
-    1. hash source inputs for currentness validation;
+    1. retain the owning pipeline generation for currentness validation;
     2. derive page-local views from the canonical PDF line index;
     3. build a page-local OCR geometry index;
     4. align OCR markdown fragments to candidate PDF lines;
@@ -982,7 +980,6 @@ def iter_alignment_page_shards(
     markdown_text = source.content.markdown
     line_number_index = _MarkdownLineNumberIndex.build(markdown_text)
     ocr_blocks = source.content.borrow_blocks()
-    source_hashes = source.source_hashes
     retained_block_starts = retained_ocr_block_starts_by_page(ocr_blocks)
     pdf_page_count = len(pdf_line_index.pages)
     ocr_page_count = len(ocr_blocks)
@@ -1020,7 +1017,7 @@ def iter_alignment_page_shards(
                 retained_block_starts,
                 page_index,
             ),
-            source_hashes=source_hashes,
+            pipeline_generation_id=source.pipeline_generation_id,
             pdf_line_index=page_line_index,
             markdown_cursor=markdown_cursor,
             markdown_fallback_start=previous_page_markdown_start,
@@ -1033,7 +1030,7 @@ def build_alignment_page_shard_from_fragments(
     *,
     document_id: str,
     page_index: int,
-    source_hashes: AlignmentSourceHashes,
+    pipeline_generation_id: UUID,
     markdown_text: str,
     pdf_line_index: PdfLineIndex,
     fragment_spans: list[DocumentFragmentSpan],
@@ -1083,7 +1080,7 @@ def build_alignment_page_shard_from_fragments(
         "document_id": document_id,
         "page_index": page_index,
         "page": page_meta.to_dict(),
-        "source_hashes": source_hashes.as_alignment_json(),
+        "pipeline_generation_id": str(pipeline_generation_id),
         "lines": lines,
         "build_summary": {
             "line_count": len(lines),
@@ -1094,7 +1091,7 @@ def build_alignment_page_shard_from_fragments(
     return AlignmentPageShard(
         page_index=page_index,
         alignment_json=alignment_json,
-        source_hashes=source_hashes,
+        pipeline_generation_id=pipeline_generation_id,
         pdf_line_count=len(lines),
         mapped_line_count=page_summary.mapped_line_count,
         markdown_start_offset=page_summary.markdown_start_offset,

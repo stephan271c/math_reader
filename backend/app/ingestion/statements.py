@@ -51,6 +51,17 @@ from doc_processing.selection.source_hashes import ArtifactSourceDigests
 logger = logging.getLogger(__name__)
 
 
+def _require_downstream_publication_source(
+    source: PdfBackedOcrLayoutSource,
+) -> ArtifactSourceDigests:
+    publication_source = source.downstream_publication_source
+    if publication_source is None:
+        raise RuntimeError(
+            "Statement extraction requires the persisted downstream publication source."
+        )
+    return publication_source
+
+
 class StatementExtractionService:
     def __init__(
         self,
@@ -265,11 +276,7 @@ class StatementExtractionService:
                 expected_pipeline_generation_id=expected_pipeline_generation_id,
                 result=result,
                 ocr_markdown=source_ocr.ocr_source.content.markdown,
-                expected_source=ArtifactSourceDigests(
-                    ocr_markdown_sha256=(source_ocr.ocr_source.ocr_markdown_sha256),
-                    ocr_blocks_sha256=source_ocr.ocr_source.ocr_blocks_sha256,
-                    source_pdf_sha256=source_ocr.ocr_source.source_pdf_sha256,
-                ),
+                expected_source=_require_downstream_publication_source(source_ocr),
             ),
             completed_fields=lambda value: {"statement_count": value},
             failed_message="Statement extraction resolved statement storage failed.",

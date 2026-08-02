@@ -1,30 +1,24 @@
-"""Persistence boundary for document source artifacts and derived digests.
-
-Source hash columns identify the OCR markdown, OCR blocks JSON, and source PDF
-bytes used to build alignment pages. They must move with artifact replacement
-so alignment provenance can be checked without reading large payload columns.
-"""
+"""Persistence boundary for document source artifacts and derived digests."""
 
 from __future__ import annotations
 
 import hashlib
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import func, update
+from sqlalchemy import exists, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.results import dml_rowcount
-from app.db.upsert import dialect_upsert_insert
-from app.documents.models import DocumentArtifact
+from app.documents.models import Document, DocumentArtifact
 from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
 from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
     PdfLineIndex,
 )
+from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
 from doc_processing.selection.source_hashes import (
-    AlignmentSourceSnapshot,
-    AlignmentSourceHashes,
+    ArtifactSourceDigests,
     build_artifact_source_digest_update,
 )
 
@@ -40,17 +34,6 @@ def set_artifact_source_hashes(artifact: DocumentArtifact) -> None:
     artifact.ocr_markdown_sha256 = digests.ocr_markdown_sha256
     artifact.ocr_blocks_sha256 = digests.ocr_blocks_sha256
     artifact.source_pdf_sha256 = digests.source_pdf_sha256
-
-
-def apply_artifact_source_hashes(
-    artifact: DocumentArtifact,
-    source_hashes: AlignmentSourceHashes,
-) -> None:
-    """Copy validated alignment source hashes onto artifact provenance columns."""
-
-    artifact.ocr_markdown_sha256 = source_hashes.ocr_markdown_sha256
-    artifact.ocr_blocks_sha256 = source_hashes.ocr_blocks_sha256
-    artifact.source_pdf_sha256 = source_hashes.source_pdf_sha256
 
 
 def require_ocr_markdown_artifact(
@@ -121,11 +104,9 @@ def require_current_pdf_line_index_metadata(
 
     payload = artifact.pdf_line_index_json
     version = artifact.pdf_line_index_version
-    index_source_pdf_sha256 = artifact.pdf_line_index_source_pdf_sha256
     field_presence = (
         payload is not None,
         version is not None,
-        index_source_pdf_sha256 is not None,
     )
     if not any(field_presence):
         raise DocumentPdfLineIndexUnavailableError(
@@ -138,16 +119,10 @@ def require_current_pdf_line_index_metadata(
         )
     assert payload is not None
     assert version is not None
-    assert index_source_pdf_sha256 is not None
     if version != PDF_LINE_INDEX_VERSION:
         raise DocumentPdfLineIndexStaleError(
             f"Document {document_id} PDF line index version {version} is not "
             f"supported; expected {PDF_LINE_INDEX_VERSION}."
-        )
-    if index_source_pdf_sha256 != artifact.source_pdf_sha256:
-        raise DocumentPdfLineIndexStaleError(
-            f"Document {document_id} PDF line index does not match the current "
-            "source PDF digest."
         )
 
 
@@ -174,6 +149,43 @@ class DocumentArtifactRepository:
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
+
+    async def get_ocr_revision(self, document_id: UUID) -> int | None:
+        return await self.session.scalar(
+            select(DocumentArtifact.ocr_revision).where(
+                DocumentArtifact.document_id == document_id
+            )
+        )
+
+    async def get_source_digests_if_ocr_revision_current(
+        self,
+        *,
+        document_id: UUID,
+        expected_pipeline_generation_id: UUID,
+        expected_ocr_revision: int,
+    ) -> ArtifactSourceDigests | None:
+        row = (
+            await self.session.execute(
+                select(
+                    DocumentArtifact.ocr_markdown_sha256,
+                    DocumentArtifact.ocr_blocks_sha256,
+                    DocumentArtifact.source_pdf_sha256,
+                ).where(
+                    DocumentArtifact.document_id == document_id,
+                    DocumentArtifact.ocr_revision == expected_ocr_revision,
+                    exists(
+                        select(Document.id).where(
+                            Document.id == document_id,
+                            Document.pipeline_generation_id
+                            == expected_pipeline_generation_id,
+                        )
+                    ),
+                )
+            )
+        ).one_or_none()
+        if row is None:
+            return None
+        return ArtifactSourceDigests(*row)
 
     async def create_artifact(
         self,
@@ -240,81 +252,45 @@ class DocumentArtifactRepository:
             await self.session.refresh(artifact)
         return artifact
 
-    async def update_artifact_source_hashes(
+    async def store_ocr_success_artifact_if_generation_current(
         self,
         *,
         document_id: UUID,
-        source_hashes: AlignmentSourceHashes,
-    ) -> DocumentArtifact | None:
-        artifact = await self.get_artifact(document_id)
-        if artifact is None:
-            return None
-        apply_artifact_source_hashes(artifact, source_hashes)
-        await self.session.flush()
-        return artifact
-
-    async def store_ocr_success_artifact(
-        self,
-        *,
-        document_id: UUID,
+        expected_pipeline_generation_id: UUID,
         source: AlignmentSourceSnapshot,
         pdf_line_index: PdfLineIndex,
-    ) -> None:
-        """Upsert OCR source payloads and matching hashes from one snapshot."""
-
-        source_hashes = source.source_hashes
-        values = {
-            "source_pdf": source.source_pdf,
-            "ocr_markdown": source.content.markdown,
-            "ocr_blocks_json": source.content.borrow_blocks(),
-            "pdf_line_index_json": pdf_line_index.to_payload(),
-            "pdf_line_index_version": PDF_LINE_INDEX_VERSION,
-            "pdf_line_index_source_pdf_sha256": (source_hashes.source_pdf_sha256),
-            # OCR replacement invalidates manifests derived from previous text.
-            "rag_manifest_json": None,
-            **source_hashes.as_artifact_update(),
-        }
-        statement = dialect_upsert_insert(self.session, DocumentArtifact).values(
-            document_id=document_id,
-            **values,
-        )
-        await self.session.execute(
-            statement.on_conflict_do_update(
-                index_elements=[DocumentArtifact.__table__.c.document_id],
-                set_={
-                    **{key: getattr(statement.excluded, key) for key in values},
-                    "updated_at": func.now(),
-                },
-            )
-        )
-        await self.session.flush()
-
-    async def store_ocr_success_artifact_if_source_current(
-        self,
-        *,
-        document_id: UUID,
-        source: AlignmentSourceSnapshot,
-        pdf_line_index: PdfLineIndex,
-        expected_source_pdf_sha256: str,
     ) -> bool:
-        """Replace OCR payloads only while the parsed PDF is still current."""
+        """Publish one atomic OCR bundle under generation and PDF-presence fences."""
 
-        source_hashes = source.source_hashes
+        if source.pipeline_generation_id != expected_pipeline_generation_id:
+            return False
+        digests = build_artifact_source_digest_update(
+            markdown_text=source.content.markdown,
+            ocr_blocks=cast(OcrBlocksPayload, source.content.borrow_blocks()),
+            source_pdf=None,
+        )
         result = await self.session.execute(
             update(DocumentArtifact)
             .where(
                 DocumentArtifact.document_id == document_id,
-                DocumentArtifact.source_pdf_sha256 == expected_source_pdf_sha256,
+                DocumentArtifact.source_pdf.is_not(None),
+                exists(
+                    select(Document.id).where(
+                        Document.id == document_id,
+                        Document.pipeline_generation_id
+                        == expected_pipeline_generation_id,
+                    )
+                ),
             )
             .values(
-                source_pdf=source.source_pdf,
                 ocr_markdown=source.content.markdown,
                 ocr_blocks_json=source.content.borrow_blocks(),
+                ocr_markdown_sha256=digests.ocr_markdown_sha256,
+                ocr_blocks_sha256=digests.ocr_blocks_sha256,
                 pdf_line_index_json=pdf_line_index.to_payload(),
                 pdf_line_index_version=PDF_LINE_INDEX_VERSION,
-                pdf_line_index_source_pdf_sha256=source_hashes.source_pdf_sha256,
+                ocr_revision=DocumentArtifact.ocr_revision + 1,
                 rag_manifest_json=None,
-                **source_hashes.as_artifact_update(),
             )
         )
         if dml_rowcount(result) != 1:
