@@ -140,7 +140,7 @@ function statementMentionsFromMessage(
   const data = annotationParts[0]
     ? statementMentionAnnotationsDataSchema.parse(annotationParts[0].data)
     : { occurrences: [] };
-  if (data.occurrences.length && !documentId) {
+  if (annotationParts.length && !documentId) {
     throw new Error("Statement mention annotations require a current document");
   }
 

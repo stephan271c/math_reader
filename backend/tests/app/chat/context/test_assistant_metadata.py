@@ -261,7 +261,7 @@ def test_every_v2_ui_variant_and_tool_state_round_trips_exactly() -> None:
         "message_schema_version": 2,
         "ui_parts": raw_parts,
         "empty_response": True,
-        "citation_context": {"current_pdf_document_id": None},
+        "citation_context": {"current_pdf_document_id": "doc-1"},
         "canonical_checkpoint": {
             "checkpoint_id": "checkpoint-1",
             "turn_id": str(turn_id),
@@ -424,6 +424,7 @@ def test_statement_mention_annotations_reject_invalid_part_relative_intervals(
                     {"type": "text", "text": "Theorem 4.5", "state": "done"},
                     annotation,
                 ],
+                "citation_context": {"current_pdf_document_id": "doc-1"},
             }
         )
 
@@ -444,6 +445,7 @@ def test_statement_mention_storage_rejects_whitespace_only_statement_name() -> N
                     {"type": "text", "text": "Theorem 4.5", "state": "done"},
                     annotation,
                 ],
+                "citation_context": {"current_pdf_document_id": "doc-1"},
             },
             message_id=uuid4(),
         )
@@ -473,8 +475,45 @@ def test_statement_mention_storage_rejects_alternatives_without_selected_first(
                     {"type": "text", "text": "Theorem 4.5", "state": "done"},
                     annotation,
                 ],
+                "citation_context": {"current_pdf_document_id": "doc-1"},
             },
             message_id=uuid4(),
+        )
+
+
+def test_current_pdf_metadata_requires_finalized_statement_annotations() -> None:
+    with pytest.raises(
+        ValidationError,
+        match="current PDF assistant metadata requires statement mention annotations",
+    ):
+        AssistantMessageMetadataV2.model_validate(
+            {
+                "message_schema_version": 2,
+                "ui_parts": [{"type": "text", "text": "Theorem 4.5", "state": "done"}],
+                "citation_context": {"current_pdf_document_id": "doc-1"},
+            }
+        )
+
+
+def test_statement_annotations_require_current_pdf_metadata() -> None:
+    annotation = _annotation_part()
+    occurrence = annotation["data"]["occurrences"][0]  # type: ignore[index]
+    occurrence["text_part_index"] = 0  # type: ignore[index]
+    occurrence["start_utf16"] = 0  # type: ignore[index]
+    occurrence["end_utf16"] = 11  # type: ignore[index]
+
+    with pytest.raises(
+        ValidationError,
+        match="statement mention annotations require a current PDF document",
+    ):
+        AssistantMessageMetadataV2.model_validate(
+            {
+                "message_schema_version": 2,
+                "ui_parts": [
+                    {"type": "text", "text": "Theorem 4.5", "state": "done"},
+                    annotation,
+                ],
+            }
         )
 
 

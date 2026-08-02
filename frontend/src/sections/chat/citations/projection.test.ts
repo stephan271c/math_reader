@@ -181,6 +181,21 @@ test("completed current-document projection distinguishes absent from explicit e
     }).annotations[0]?.markdown,
     "No statement mention.",
   );
+  assert.throws(
+    () =>
+      buildAssistantCitationProjection({
+        ...message,
+        metadata: {},
+        parts: [
+          ...message.parts,
+          {
+            type: "data-statement-mention-annotations",
+            data: { occurrences: [] },
+          },
+        ],
+      }),
+    /require a current document/,
+  );
 });
 
 test("assistant citation projection renders a read-file source marker inside a block quote", () => {

@@ -265,8 +265,21 @@ class AssistantMessageMetadataV2(_CanonicalAssistantValue):
             for index, part in enumerate(self.ui_parts)
             if isinstance(part, AssistantStatementMentionAnnotationsPart)
         ]
+        current_pdf_document_id = (
+            self.citation_context.current_pdf_document_id
+            if self.citation_context is not None
+            else None
+        )
+        if not annotation_indexes and current_pdf_document_id is not None:
+            raise ValueError(
+                "current PDF assistant metadata requires statement mention annotations"
+            )
         if not annotation_indexes:
             return self
+        if current_pdf_document_id is None:
+            raise ValueError(
+                "statement mention annotations require a current PDF document"
+            )
         if annotation_indexes != [len(self.ui_parts) - 1]:
             raise ValueError(
                 "statement mention annotations must be the final unique UI part"
@@ -541,6 +554,22 @@ def assistant_metadata_v2(
     canonical_checkpoint: AssistantCheckpointRef,
 ) -> AssistantMessageMetadataV2:
     """Construct current canonical assistant metadata once before persistence."""
+
+    has_current_pdf = (
+        citation_context is not None
+        and citation_context.current_pdf_document_id is not None
+    )
+    annotation_indexes = [
+        index
+        for index, part in enumerate(ui_parts)
+        if isinstance(part, AssistantStatementMentionAnnotationsPart)
+    ]
+    if bool(annotation_indexes) != has_current_pdf or (
+        annotation_indexes and annotation_indexes != [len(ui_parts) - 1]
+    ):
+        raise ValueError(
+            "current PDF metadata and final statement annotations must be paired"
+        )
 
     fields_set = {"message_schema_version", "canonical_checkpoint"}
     if ui_parts:

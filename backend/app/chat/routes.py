@@ -15,9 +15,11 @@ from starlette.responses import StreamingResponse
 from app.api.dependencies import get_session
 from app.chat.exceptions import ChatStreamRequestInvalidError, ThreadNotFoundError
 from app.chat.forking import ChatForkService
-from app.chat.history_metadata_projection import project_chat_history_metadata
 from app.chat.models import ChatThread
-from app.chat.public_metadata import PublicChatMessageMetadata
+from app.chat.public_metadata import (
+    PublicChatMessageMetadata,
+    project_public_chat_message_metadata,
+)
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import (
     ChatCheckpointHistory,
@@ -321,9 +323,13 @@ async def list_chat_thread_messages(
     if history is None:
         raise ThreadNotFoundError()
     response.headers[CANONICAL_REVISION_HEADER] = str(history.canonical_revision)
-    public_metadata = await project_chat_history_metadata(
-        session=session,
-        messages=history.messages,
+    public_metadata = tuple(
+        project_public_chat_message_metadata(
+            message_id=message.id,
+            role=message.role,
+            metadata=message.metadata_json,
+        )
+        for message in history.messages
     )
     return [
         _serialize_public_message(message, metadata_json=metadata)

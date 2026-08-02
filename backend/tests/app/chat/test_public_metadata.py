@@ -286,6 +286,7 @@ def test_statement_mention_annotations_project_as_closed_public_contract() -> No
                     },
                 },
             ],
+            "citation_context": {"current_pdf_document_id": "doc-1"},
         }
     )
 

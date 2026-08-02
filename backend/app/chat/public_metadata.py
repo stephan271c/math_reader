@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
@@ -524,15 +524,12 @@ def project_public_chat_message_metadata(
 
 def project_public_assistant_metadata(
     metadata: assistant.AssistantMessageMetadata,
-    *,
-    ui_parts_override: Sequence[assistant.AssistantUiPartV2] | None = None,
 ) -> PublicChatMessageMetadata | None:
     """Project trusted typed assistant metadata without reparsing its structure."""
 
     values: dict[str, object] = {}
-    ui_parts = metadata.ui_parts if ui_parts_override is None else ui_parts_override
-    if ui_parts:
-        values["ui_parts"] = [_project_ui_part(part) for part in ui_parts]
+    if metadata.ui_parts:
+        values["ui_parts"] = [_project_ui_part(part) for part in metadata.ui_parts]
     if metadata.citation_context is not None:
         values["citation_context"] = PublicCitationContext.model_construct(
             current_pdf_document_id=(metadata.citation_context.current_pdf_document_id)
