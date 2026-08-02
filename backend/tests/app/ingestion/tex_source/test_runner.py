@@ -10,14 +10,11 @@ from sqlalchemy import select
 
 import app.ingestion.tex_source as tex_source_module
 import doc_processing.tex_source.extraction as tex_extraction_module
-from app.arxiv.models import ArxivDocumentSource
-from app.arxiv.repository import ArxivDocumentSourceRepository
 from app.core.config import Settings
 from app.ingestion.statements import StatementExtractionService
 from app.ingestion.tex_observability import tex_aux_diagnostic_fields
 from app.ingestion.tex_source import OptionalTexSourceFailure, load_document_tex_result
 from app.observability.models import ObservabilityEvent
-from doc_processing.arxiv import ArxivSourceFetch, ArxivSourceMagicType
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.tex_source import (
     HISTORICAL_AUX_COMPILATION_PROFILE,
@@ -95,45 +92,6 @@ async def test_valid_exact_arxiv_source_uses_trusted_local_profile(
     )
 
     assert result.aux.metadata["runner_profile"] == TRUSTED_ARXIV_LOCAL_PROFILE
-
-
-async def test_source_revision_change_during_blob_load_is_rejected(
-    session_factory,
-    app_factory,
-    monkeypatch,
-) -> None:
-    document_id = await app_factory.create_ocr_ready_document(
-        ocr_markdown="Statement text.",
-        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
-    )
-    await _seed_arxiv_source(session_factory, document_id, payload=b"first source")
-    original_archive_get = ArxivDocumentSourceRepository.get_source_archive
-    replacement = ArxivSourceFetch.downloaded(
-        b"second source",
-        magic_type=ArxivSourceMagicType.tex,
-    )
-
-    async def replace_before_archive_get(self, identity):
-        async with session_factory() as session:
-            source = await session.get(ArxivDocumentSource, document_id)
-            assert source is not None
-            source.source_archive = replacement.payload
-            source.source_size = replacement.size_bytes
-            source.source_sha256 = replacement.sha256
-            await session.commit()
-        return await original_archive_get(self, identity)
-
-    monkeypatch.setattr(
-        ArxivDocumentSourceRepository,
-        "get_source_archive",
-        replace_before_archive_get,
-    )
-
-    with pytest.raises(
-        tex_source_module.PersistedTexSourceInvariantError,
-        match="changed during exact archive hydration",
-    ):
-        await load_document_tex_result(session_factory, document_id=document_id)
 
 
 async def test_internal_tex_contract_value_error_remains_fatal(

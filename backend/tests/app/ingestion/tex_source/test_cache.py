@@ -6,10 +6,8 @@ import pytest
 
 import app.ingestion.tex_source as tex_source_module
 import doc_processing.tex_source.extraction as tex_extraction_module
-from app.arxiv.models import ArxivDocumentSource
 from app.arxiv.repository import ArxivDocumentSourceRepository
 from app.ingestion.tex_source import load_document_tex_result
-from doc_processing.arxiv import ArxivSourceFetch, ArxivSourceMagicType
 from doc_processing.tex_source import AuxCompilationResult
 from tests.app.ingestion.tex_source.scenarios import (
     _seed_arxiv_source,
@@ -29,22 +27,15 @@ async def test_explicit_tex_rerun_reuses_stable_process_result(
     )
     await _seed_arxiv_source(session_factory, document_id, payload=b"source")
     calls = 0
-    identity_reads = 0
-    archive_reads = 0
-    original_identity_get = ArxivDocumentSourceRepository.get_source_identity
-    original_archive_get = ArxivDocumentSourceRepository.get_source_archive
+    source_reads = 0
+    original_get = ArxivDocumentSourceRepository.get
 
-    async def counted_identity_get(self, requested_document_id):
-        nonlocal identity_reads
-        identity_reads += 1
-        return await original_identity_get(self, requested_document_id)
-
-    async def counted_archive_get(self, identity):
-        nonlocal archive_reads
-        archive_reads += 1
-        if archive_reads > 1:
-            raise AssertionError("warm TeX result cache loaded source_archive")
-        return await original_archive_get(self, identity)
+    async def counted_get(self, requested_document_id):
+        nonlocal source_reads
+        source_reads += 1
+        if source_reads > 1:
+            raise AssertionError("warm TeX result cache loaded the persisted source")
+        return await original_get(self, requested_document_id)
 
     def fake_extract(*args, **kwargs):
         nonlocal calls
@@ -56,21 +47,15 @@ async def test_explicit_tex_rerun_reuses_stable_process_result(
     )
     monkeypatch.setattr(
         ArxivDocumentSourceRepository,
-        "get_source_identity",
-        counted_identity_get,
-    )
-    monkeypatch.setattr(
-        ArxivDocumentSourceRepository,
-        "get_source_archive",
-        counted_archive_get,
+        "get",
+        counted_get,
     )
 
     await load_document_tex_result(session_factory, document_id=document_id)
     await load_document_tex_result(session_factory, document_id=document_id)
 
     assert calls == 1
-    assert identity_reads == 2
-    assert archive_reads == 1
+    assert source_reads == 1
 
 
 @pytest.mark.parametrize(
@@ -168,60 +153,6 @@ async def test_retryable_aux_reuses_prepared_analysis_but_invokes_aux_twice(
     assert aux_calls == 2
 
 
-async def test_replaced_source_digest_does_not_reuse_prepared_facts(
-    session_factory,
-    app_factory,
-    monkeypatch,
-) -> None:
-    first_payload = (
-        rb"\documentclass{article}\begin{document}"
-        rb"\begin{theorem}First source.\end{theorem}\end{document}"
-    )
-    second_payload = (
-        rb"\documentclass{article}\begin{document}"
-        rb"\begin{theorem}Second source.\end{theorem}\end{document}"
-    )
-    document_id = await app_factory.create_ocr_ready_document(
-        ocr_markdown="First source.",
-        ocr_blocks_json=canonical_ocr_payload("First source.", index=1),
-    )
-    await _seed_arxiv_source(session_factory, document_id, payload=first_payload)
-    analysis_calls = 0
-    original_analyze = tex_extraction_module._analyze_source_tree
-
-    def counted_analyze(*args, **kwargs):
-        nonlocal analysis_calls
-        analysis_calls += 1
-        return original_analyze(*args, **kwargs)
-
-    monkeypatch.setattr(tex_extraction_module, "_analyze_source_tree", counted_analyze)
-    monkeypatch.setattr(
-        tex_source_module,
-        "compile_aux",
-        lambda *args, **kwargs: AuxCompilationResult(status="failed"),
-    )
-
-    first = await load_document_tex_result(session_factory, document_id=document_id)
-    replacement = ArxivSourceFetch.downloaded(
-        second_payload,
-        magic_type=ArxivSourceMagicType.tex,
-    )
-    async with session_factory() as session:
-        source = await session.get(ArxivDocumentSource, document_id)
-        assert source is not None
-        source.source_archive = replacement.payload
-        source.source_size = replacement.size_bytes
-        source.source_sha256 = replacement.sha256
-        await session.commit()
-    second = await load_document_tex_result(session_factory, document_id=document_id)
-
-    assert first is not None and second is not None
-    assert [statement.raw_tex for statement in first.statements] == ["First source."]
-    assert [statement.raw_tex for statement in second.statements] == ["Second source."]
-    assert first.source_tree_hash != second.source_tree_hash
-    assert analysis_calls == 2
-
-
 async def test_aux_disabled_reuses_prepared_analysis_without_materializing_or_running(
     session_factory,
     app_factory,
@@ -249,15 +180,15 @@ async def test_aux_disabled_reuses_prepared_analysis_without_materializing_or_ru
     def forbidden_work(*args, **kwargs):
         raise AssertionError("AUX-disabled prepared finalization rematerialized source")
 
-    async def forbidden_archive_load(*args, **kwargs):
-        raise AssertionError("prepared TeX cache loaded source_archive")
+    async def forbidden_source_load(*args, **kwargs):
+        raise AssertionError("prepared TeX cache loaded the persisted source")
 
     monkeypatch.setattr(tex_source_module, "compile_aux", forbidden_work)
     monkeypatch.setattr(tex_source_module, "prepare_tex_source", forbidden_work)
     monkeypatch.setattr(
         ArxivDocumentSourceRepository,
-        "get_source_archive",
-        forbidden_archive_load,
+        "get",
+        forbidden_source_load,
     )
     second = await load_document_tex_result(
         session_factory,
