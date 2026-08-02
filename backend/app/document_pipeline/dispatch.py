@@ -1,7 +1,7 @@
 """Celery enqueue boundary for document pipeline phases.
 
-Helpers normalize document IDs and scrub extraction-config references into
-serializable task arguments before a payload leaves the application process.
+Helpers serialize typed document IDs and scrub extraction-config references
+before a payload leaves the application process.
 """
 
 from __future__ import annotations
@@ -81,10 +81,7 @@ class CeleryDocumentPipelinePublisher:
         dispatch = dispatch_pipeline_task(
             spec=self.ocr_dispatch,
             document_id=document_id,
-            args=[
-                str(document_id),
-                _extraction_config_reference_arg(extraction_config_reference),
-            ],
+            task_args=[_extraction_config_reference_arg(extraction_config_reference)],
             parent_request_id=parent_request_id,
         )
         await self.observe_enqueue_best_effort(dispatch)
@@ -110,7 +107,7 @@ class CeleryDocumentPipelinePublisher:
         dispatch = dispatch_pipeline_task(
             spec=self.statement_dispatch,
             document_id=document_id,
-            args=_document_statements_args(document_id, task_arg, force_refresh),
+            task_args=_statement_task_args(task_arg, force_refresh),
             parent_request_id=parent_request_id,
         )
         await self.observe_enqueue_best_effort(dispatch)
@@ -126,9 +123,8 @@ class CeleryDocumentPipelinePublisher:
         return dispatch_pipeline_task(
             spec=self.rag_dispatch,
             document_id=document_id,
-            args=[str(document_id)],
             parent_request_id=parent_request_id,
-            extra_headers={RAG_RUN_TOKEN_HEADER: str(run_token)},
+            task_headers={RAG_RUN_TOKEN_HEADER: run_token},
         )
 
     async def observe_enqueue_best_effort(
@@ -152,12 +148,11 @@ class CeleryDocumentPipelinePublisher:
             )
 
 
-def _document_statements_args(
-    document_id: UUID | str,
+def _statement_task_args(
     extraction_config_reference: ExtractionConfigReferencePayload,
     force_refresh: bool,
 ) -> list[Any]:
-    args: list[Any] = [str(document_id), extraction_config_reference]
+    args: list[Any] = [extraction_config_reference]
     # Ordinary queue payloads keep the two-argument shape; only forced reruns
     # need the third argument.
     if force_refresh:

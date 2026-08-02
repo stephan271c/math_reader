@@ -124,7 +124,7 @@ async def _mark_current_statement_phase_failed(
 # the required CorrelationSnapshot. Public service helpers below keep direct-call
 # correlation fallbacks where tests and callers intentionally use them.
 async def _run_document_ocr_task(
-    document_id: str,
+    document_id: UUID,
     extraction_config_reference: ExtractionConfigReferencePayload | None = None,
     *,
     correlation: CorrelationSnapshot,
@@ -132,10 +132,9 @@ async def _run_document_ocr_task(
     """Run OCR under task lifecycle and continue only after completed work."""
 
     async with task_session_factory_context() as session_factory:
-        document_uuid = UUID(document_id)
         task_correlation = _task_correlation(
             correlation,
-            document_id=document_uuid,
+            document_id=document_id,
             pipeline_phase=PipelinePhase.OCR,
         )
         service = DocumentOcrService(
@@ -147,7 +146,7 @@ async def _run_document_ocr_task(
             ),
         )
         outcome = await service.process_document(
-            document_uuid,
+            document_id,
             correlation=task_correlation,
         )
         if outcome == PipelineTaskOutcome.SKIPPED:
@@ -172,7 +171,7 @@ async def _run_document_ocr_task(
 )
 def process_document_ocr_task(
     self,
-    document_id: str,
+    document_id: UUID,
     extraction_config_reference: ExtractionConfigReferencePayload | None = None,
 ) -> None:
     asyncio.run(
@@ -215,7 +214,7 @@ def _build_statement_pipeline_config(
 
 
 async def process_document_statements(
-    document_id: UUID | str,
+    document_id: UUID,
     extraction_config_reference: ExtractionConfigReferencePayload | None = None,
     force_refresh: bool = False,
     parent_request_id: str | None = None,
@@ -232,10 +231,9 @@ async def process_document_statements(
     """
 
     # Public service helper: direct callers may provide correlation or a parent ID.
-    document_uuid = UUID(str(document_id))
     task_correlation = _task_correlation(
         correlation,
-        document_id=document_uuid,
+        document_id=document_id,
         pipeline_phase=PipelinePhase.STATEMENT_EXTRACTION,
         parent_request_id=parent_request_id,
     )
@@ -244,7 +242,7 @@ async def process_document_statements(
             # Pending is committed before config resolution so the UI reflects
             # task handoff even if worker-local setup fails.
             await DocumentPipelineStateService(session).update_status(
-                document_uuid,
+                document_id,
                 DocumentStatus.statements_pending,
             )
             await session.commit()
@@ -253,14 +251,14 @@ async def process_document_statements(
             settings=settings,
         ).resolve_task_reference(
             extraction_config_reference,
-            document_id=document_uuid,
+            document_id=document_id,
         )
         statement_service = StatementExtractionService(
             session_factory,
             settings=settings,
         )
         await statement_service.run_statement_extraction(
-            document_id=document_uuid,
+            document_id=document_id,
             config=_build_statement_pipeline_config(parsed_config, settings=settings),
             force_refresh=force_refresh,
             correlation=task_correlation,
@@ -274,7 +272,7 @@ async def process_document_statements(
         # document status records the user-visible statement failure.
         if not await _mark_current_statement_phase_failed(
             session_factory,
-            document_uuid,
+            document_id,
         ):
             return PipelineTaskOutcome.SKIPPED
         raise
@@ -283,13 +281,13 @@ async def process_document_statements(
         settings,
     ).continue_after(
         PipelinePhase.STATEMENT_EXTRACTION,
-        document_id=document_uuid,
+        document_id=document_id,
         correlation=task_correlation,
     )
 
 
 async def _run_document_statements_task(
-    document_id: str,
+    document_id: UUID,
     extraction_config_reference: ExtractionConfigReferencePayload | None = None,
     force_refresh: bool = False,
     *,
@@ -315,7 +313,7 @@ async def _run_document_statements_task(
 )
 def process_document_statements_task(
     self,
-    document_id: str,
+    document_id: UUID,
     extraction_config_reference: ExtractionConfigReferencePayload | None = None,
     force_refresh: bool = False,
 ) -> None:
@@ -336,14 +334,14 @@ def process_document_statements_task(
 
 
 async def process_document_rag(
-    document_id: UUID | str,
+    document_id: UUID,
     *,
     settings: Settings,
     lease_policy: RAGLeasePolicy,
     session_factory: async_sessionmaker[AsyncSession],
     embedding_runtime: EmbeddingRuntime,
     correlation: CorrelationSnapshot | None = None,
-    run_token: UUID | str | None = None,
+    run_token: UUID | None = None,
 ) -> PipelineTaskOutcome:
     """Run RAG indexing and mark authoritative failures before surfacing them.
 
@@ -353,18 +351,17 @@ async def process_document_rag(
     """
 
     # Public service helper: direct callers may omit lifecycle correlation.
-    document_uuid = UUID(str(document_id))
     task_correlation = (correlation or CorrelationSnapshot()).merge(
-        document_id=document_uuid,
+        document_id=document_id,
         pipeline_phase=PipelinePhase.RAG,
     )
     owner_task_id = task_correlation.celery_task_id or f"direct:{uuid4()}"
-    resolved_run_token = UUID(str(run_token)) if run_token is not None else None
+    resolved_run_token = run_token
     if resolved_run_token is None:
         # Header-less legacy/direct work may create an authority only when none
         # exists. A delayed old delivery must never attach to a newer run.
         async with session_factory() as session:
-            document = await session.get(Document, document_uuid)
+            document = await session.get(Document, document_id)
             if document is None:
                 return PipelineTaskOutcome.SKIPPED
             if document.rag_indexing_state in {
@@ -375,7 +372,7 @@ async def process_document_rag(
             if document.rag_indexing_state is not None:
                 return PipelineTaskOutcome.SKIPPED
             admission = await RAGWorkRepository(session, lease_policy).admit(
-                document_uuid,
+                document_id,
                 request_id=task_correlation.parent_request_id,
                 allow_prepared_handoff=True,
                 require_ready_artifact=(task_correlation.celery_task_id is not None),
@@ -387,7 +384,7 @@ async def process_document_rag(
 
     async with session_factory() as session:
         claimed = await RAGWorkRepository(session, lease_policy).claim(
-            document_uuid,
+            document_id,
             run_token=resolved_run_token,
             owner_task_id=owner_task_id,
             celery_task_id=task_correlation.celery_task_id,
@@ -396,7 +393,7 @@ async def process_document_rag(
     if not claimed:
         return PipelineTaskOutcome.SKIPPED
     fence = RAGExecutionFence(
-        document_id=document_uuid,
+        document_id=document_id,
         run_token=resolved_run_token,
         owner_task_id=owner_task_id,
     )
@@ -443,7 +440,7 @@ async def process_document_rag(
 
 
 async def _run_document_rag_task(
-    document_id: str,
+    document_id: UUID,
     *,
     correlation: CorrelationSnapshot,
     run_token: UUID | None = None,
@@ -467,10 +464,9 @@ async def _run_document_rag_task(
     time_limit=settings.rag_task_time_limit_seconds,
     lazy=False,
 )
-def process_document_rag_task(self, document_id: str) -> None:
+def process_document_rag_task(self, document_id: UUID) -> None:
     headers = getattr(self.request, "headers", None) or {}
-    raw_run_token = headers.get(RAG_RUN_TOKEN_HEADER)
-    run_token = UUID(str(raw_run_token)) if raw_run_token is not None else None
+    run_token: UUID | None = headers.get(RAG_RUN_TOKEN_HEADER)
     operation = (
         (
             lambda correlation: _run_document_rag_task(

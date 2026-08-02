@@ -212,17 +212,17 @@ async def test_celery_publisher_preserves_phase_payloads_when_observation_fails(
     )
 
     assert captured == {
-        "ocr_args": [str(document_id), extraction_config_reference],
+        "ocr_args": [document_id, extraction_config_reference],
         "ocr_queue": "math_reader.ocr",
         "ocr_headers": {"parent_request_id": "req_parent"},
-        "statement_args": [str(document_id), extraction_config_reference, True],
+        "statement_args": [document_id, extraction_config_reference, True],
         "statement_queue": "math_reader.ocr",
         "statement_headers": {"parent_request_id": "req_parent"},
-        "rag_args": [str(document_id)],
+        "rag_args": [document_id],
         "rag_queue": "math_reader.ocr",
         "rag_headers": {
             "parent_request_id": "req_parent",
-            RAG_RUN_TOKEN_HEADER: str(run_token),
+            RAG_RUN_TOKEN_HEADER: run_token,
         },
     }
     assert ocr_dispatch.pipeline_phase == PipelinePhase.OCR
@@ -230,7 +230,7 @@ async def test_celery_publisher_preserves_phase_payloads_when_observation_fails(
     assert rag_dispatch.pipeline_phase == PipelinePhase.RAG
     assert captured["rag_headers"] == {
         "parent_request_id": "req_parent",
-        RAG_RUN_TOKEN_HEADER: str(run_token),
+        RAG_RUN_TOKEN_HEADER: run_token,
     }
 
 
@@ -781,7 +781,7 @@ async def test_generic_rag_phase_admits_and_dispatches_the_durable_run_token(
     )
 
     assert dispatch is not None
-    assert captured["args"] == [str(document_id)]
+    assert captured["args"] == [document_id]
     assert captured["queue"] == "math_reader.ocr"
     headers = captured["headers"]
     assert isinstance(headers, dict)
@@ -794,7 +794,7 @@ async def test_generic_rag_phase_admits_and_dispatches_the_durable_run_token(
     assert document is not None
     assert document.status == DocumentStatus.chunks_pending
     assert document.rag_indexing_state == RAGIndexingState.queued
-    assert str(document.rag_indexing_run_token) == headers[RAG_RUN_TOKEN_HEADER]
+    assert document.rag_indexing_run_token == headers[RAG_RUN_TOKEN_HEADER]
     assert document.rag_indexing_celery_task_id == captured["task_id"]
     assert captured["observed_task"] is dispatch
     assert captured["settings"] is pipeline_tasks.settings
@@ -959,7 +959,7 @@ def test_process_document_task_wrappers_delegate_lifecycle_correlation_to_runner
     )
     monkeypatch.setattr(pipeline_tasks, runner_name, fake_runner)
 
-    document_id = str(uuid4())
+    document_id = uuid4()
     extraction_config_reference = {
         "kind": "database",
         "config_id": str(uuid4()),
@@ -980,7 +980,7 @@ def test_process_document_task_wrappers_delegate_lifecycle_correlation_to_runner
 
     assert captured["args"] == (document_id, *resolved_extra_args)
     assert captured["correlation"] == CorrelationSnapshot(
-        document_id=UUID(document_id),
+        document_id=document_id,
         pipeline_phase=phase,
         celery_task_id=celery_task_id,
         parent_request_id="req_parent",
@@ -1029,7 +1029,7 @@ async def test_run_document_rag_task_uses_task_scoped_session_factory(
     monkeypatch.setattr("app.document_pipeline.tasks.RAGIndexingService", _FakeService)
 
     await pipeline_tasks._run_document_rag_task(
-        str(document_id),
+        document_id,
         correlation=CorrelationSnapshot(document_id=document_id, pipeline_phase="rag"),
     )
 
@@ -1085,7 +1085,7 @@ async def test_run_document_ocr_task_skips_flow_when_document_was_deleted(
     document_id = uuid4()
     correlation = CorrelationSnapshot(document_id=document_id, pipeline_phase="ocr")
     outcome = await pipeline_tasks._run_document_ocr_task(
-        str(document_id),
+        document_id,
         ExtractionConfigReference.environment().to_task_arg(),
         correlation=correlation,
     )
@@ -1112,7 +1112,7 @@ async def test_process_document_statements_task_noops_when_document_was_deleted(
     )
 
     await process_document_statements(
-        str(uuid4()),
+        uuid4(),
         ExtractionConfigReference.database(uuid4()).to_task_arg(),
         settings=pipeline_tasks.settings,
         session_factory=session_factory,
@@ -1236,7 +1236,7 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
     monkeypatch.setattr("app.document_pipeline.tasks.RAGIndexingService", _FakeService)
 
     await process_document_rag(
-        str(document_id),
+        document_id,
         settings=pipeline_tasks.settings,
         lease_policy=pipeline_tasks.rag_lease_policy,
         session_factory=session_factory,
@@ -1380,7 +1380,7 @@ async def test_process_document_rag_task_marks_failed_on_exception(
 
     try:
         await process_document_rag(
-            str(document_id),
+            document_id,
             settings=pipeline_tasks.settings,
             lease_policy=pipeline_tasks.rag_lease_policy,
             session_factory=session_factory,
@@ -1436,7 +1436,7 @@ async def test_stale_rag_completion_does_not_overwrite_newer_document_status(
     monkeypatch.setattr("app.document_pipeline.tasks.RAGIndexingService", _StaleService)
 
     outcome = await process_document_rag(
-        str(document_id),
+        document_id,
         settings=pipeline_tasks.settings,
         lease_policy=pipeline_tasks.rag_lease_policy,
         session_factory=session_factory,
@@ -1471,7 +1471,7 @@ async def test_process_document_rag_task_noops_when_document_was_deleted(
     )
 
     await process_document_rag(
-        str(uuid4()),
+        uuid4(),
         settings=pipeline_tasks.settings,
         lease_policy=pipeline_tasks.rag_lease_policy,
         session_factory=session_factory,

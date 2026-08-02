@@ -85,7 +85,7 @@ async def test_continue_after_ocr_with_config_enqueues_statement_phase(
         rag_dispatcher,
     ).continue_after(
         PipelinePhase.OCR,
-        document_id=str(document_id),
+        document_id=document_id,
         extraction_config_reference=reference,
         correlation=CorrelationSnapshot(parent_request_id="req_parent"),
     )
@@ -142,7 +142,7 @@ async def test_continue_after_statement_success_uses_prepared_rag_dispatcher(
         session_factory, statement_publisher, rag_dispatcher
     ).continue_after(
         PipelinePhase.STATEMENT_EXTRACTION,
-        document_id=str(document_id),
+        document_id=document_id,
         correlation=CorrelationSnapshot(parent_request_id="req_parent"),
     )
 

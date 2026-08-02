@@ -99,7 +99,7 @@ def celery_parent_request_id(celery_request: object | None) -> str | None:
 
 async def run_pipeline_task_lifecycle(
     *,
-    document_id: UUID | str,
+    document_id: UUID,
     pipeline_phase: str,
     celery_request: object | None,
     operation: Callable[[CorrelationSnapshot], Awaitable[PipelineTaskOutcome]],
@@ -108,7 +108,7 @@ async def run_pipeline_task_lifecycle(
     """Record task started/final lifecycle events around a Celery operation."""
 
     correlation = CorrelationSnapshot(
-        document_id=pipeline_publication.parse_document_uuid(document_id),
+        document_id=document_id,
         celery_task_id=require_celery_request_id(celery_request),
         parent_request_id=celery_parent_request_id(celery_request),
         pipeline_phase=pipeline_phase,

@@ -64,7 +64,7 @@ def _patch_task_session_factory_context(monkeypatch, session_factory) -> None:
 
 
 def _run_process_document_ocr_task(
-    document_id: str,
+    document_id: UUID,
     extraction_config_reference: dict[str, str] | None,
     *,
     task_id: str = "ocr-test-task-id",
@@ -140,7 +140,7 @@ def test_process_document_ocr_task_invokes_service_and_continues_flow(
     document_id = uuid4()
     task_id = "ocr-service-flow-task-id"
     _run_process_document_ocr_task(
-        str(document_id),
+        document_id,
         extraction_config_reference,
         task_id=task_id,
     )
@@ -155,7 +155,7 @@ def test_process_document_ocr_task_invokes_service_and_continues_flow(
     assert captured["document_id"] == document_id
     assert isinstance(captured["provider"], GlmOcrProvider)
     assert captured["flow_phase"] == PipelinePhase.OCR
-    assert captured["flow_document_id"] == str(document_id)
+    assert captured["flow_document_id"] == document_id
     assert captured["flow_extraction_config_reference"] == extraction_config_reference
     assert captured["flow_correlation"] == expected_correlation
 
@@ -248,7 +248,7 @@ def test_existing_task_payload_uses_the_provider_selected_after_restart(
                 process_state,
             )
             _run_process_document_ocr_task(
-                str(uuid4()),
+                uuid4(),
                 queued_reference,
                 task_id=f"ocr-{preference.provider}-boot-task-id",
             )
@@ -292,7 +292,7 @@ def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(
 
     with pytest.raises(RuntimeError, match="ocr failed"):
         _run_process_document_ocr_task(
-            str(uuid4()),
+            uuid4(),
             None,
             task_id="ocr-failing-service-task-id",
         )
@@ -366,7 +366,7 @@ def test_unavailable_mineru_task_fails_inside_ocr_service_boundary(
         match="MinerU executable was not found on PATH",
     ):
         _run_process_document_ocr_task(
-            str(document_id),
+            document_id,
             None,
             task_id="ocr-unavailable-mineru-task-id",
         )
@@ -480,13 +480,13 @@ def test_ready_mineru_task_reaches_provider_boundary_and_continues(
     monkeypatch.setattr(document_pipeline_tasks, "DocumentPipelineFlow", _Flow)
 
     _run_process_document_ocr_task(
-        str(document_id),
+        document_id,
         None,
         task_id="ocr-ready-mineru-task-id",
     )
 
     assert parse_calls == [partial_non_alignment_ocr_source_pdf()]
-    assert continued == [(PipelinePhase.OCR, str(document_id), None)]
+    assert continued == [(PipelinePhase.OCR, document_id, None)]
 
     async def assert_success() -> None:
         async with session_factory() as session:
@@ -549,7 +549,7 @@ def test_process_document_ocr_task_marks_statement_failed_when_flow_enqueue_fail
 
     with pytest.raises(ConnectionError, match="Redis is unavailable."):
         _run_process_document_ocr_task(
-            str(document_id),
+            document_id,
             extraction_config_reference,
             task_id="ocr-flow-enqueue-failure-task-id",
         )

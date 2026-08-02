@@ -11,6 +11,7 @@ from app.document_pipeline.state import (
     statement_extraction_progress,
 )
 import app.document_pipeline.tasks as pipeline_tasks
+from app.document_pipeline.dispatch import CeleryDocumentPipelinePublisher
 from app.document_pipeline.flow import PipelinePhase
 from app.document_pipeline.tasks import process_document_statements
 from app.documents.enums import DocumentStatus
@@ -18,7 +19,6 @@ from app.documents.models import Document, DocumentArtifact
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import PipelineTaskOutcome
 from app.rag.models import DocumentChunk
-from app.rag.dispatch import DurableAdmittedRAGPhaseDispatcher
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.selection.source_hashes import ArtifactSourceDigests
 
@@ -105,7 +105,7 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
     )
 
     outcome = await pipeline_tasks._run_document_statements_task(
-        str(document_id),
+        document_id,
         app_factory.database_extraction_config_reference(extraction_config_id),
         correlation=CorrelationSnapshot(
             document_id=document_id,
@@ -217,7 +217,7 @@ async def test_process_document_statements_task_delegates_config_and_continues_f
         chunk_limit=10000,
     )
     outcome = await process_document_statements(
-        str(document_id),
+        document_id,
         app_factory.database_extraction_config_reference(extraction_config_id),
         settings=pipeline_tasks.settings,
         session_factory=session_factory,
@@ -290,7 +290,7 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
     )
     with pytest.raises(RuntimeError, match="statement extraction failed"):
         await process_document_statements(
-            str(document_id),
+            document_id,
             app_factory.database_extraction_config_reference(extraction_config_id),
             settings=pipeline_tasks.settings,
             session_factory=session_factory,
@@ -345,7 +345,7 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
     )
     with pytest.raises(RuntimeError, match="statement extraction failed"):
         await process_document_statements(
-            str(document_id),
+            document_id,
             app_factory.database_extraction_config_reference(extraction_config_id),
             settings=pipeline_tasks.settings,
             session_factory=session_factory,
@@ -372,7 +372,7 @@ async def test_process_document_statements_task_marks_failed_on_config_resolutio
     document_id = await app_factory.create_ocr_ready_document()
     with pytest.raises(ValueError, match="requires an extraction config reference"):
         await process_document_statements(
-            str(document_id),
+            document_id,
             None,
             settings=pipeline_tasks.settings,
             session_factory=session_factory,
@@ -439,24 +439,26 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
 
     captured: dict[str, object] = {}
 
-    async def fail_rag_handoff(
-        _dispatcher,
+    async def fail_rag_publication(
+        _publisher,
         document_id,
         *,
+        run_token,
         parent_request_id,
     ) -> None:
         captured["flow_phase"] = PipelinePhase.RAG
         captured["flow_document_id"] = document_id
         captured["flow_parent_request_id"] = parent_request_id
+        captured["flow_run_token"] = run_token
         raise ConnectionError("Redis is unavailable.")
 
     monkeypatch.setattr(
         "app.document_pipeline.tasks.StatementExtractionService", _FakeService
     )
     monkeypatch.setattr(
-        DurableAdmittedRAGPhaseDispatcher,
-        "admit_prepared_handoff_and_dispatch",
-        fail_rag_handoff,
+        CeleryDocumentPipelinePublisher,
+        "dispatch_rag",
+        fail_rag_publication,
     )
 
     extraction_config_id = await app_factory.request_extraction_config_record(
@@ -469,7 +471,7 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
     )
     try:
         await process_document_statements(
-            str(document_id),
+            document_id,
             app_factory.database_extraction_config_reference(extraction_config_id),
             settings=pipeline_tasks.settings,
             session_factory=session_factory,
@@ -482,6 +484,7 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
     assert captured["flow_phase"] == PipelinePhase.RAG
     assert captured["flow_document_id"] == document_id
     assert captured["flow_parent_request_id"] is None
+    assert isinstance(captured["flow_run_token"], UUID)
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)

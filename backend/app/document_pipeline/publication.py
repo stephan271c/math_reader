@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID, uuid4
@@ -14,6 +14,7 @@ from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 
 PARENT_REQUEST_ID_HEADER = "parent_request_id"
 RAG_RUN_TOKEN_HEADER = "rag_run_token"
+type PipelineTaskHeaderValue = str | UUID
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,26 +40,37 @@ class PipelineTaskDispatchSpec:
 def dispatch_pipeline_task(
     *,
     spec: PipelineTaskDispatchSpec,
-    document_id: UUID | str,
-    args: list[Any],
+    document_id: UUID,
+    task_args: Sequence[Any] = (),
     parent_request_id: str | None,
-    extra_headers: Mapping[str, str] | None = None,
+    task_headers: Mapping[str, PipelineTaskHeaderValue] | None = None,
 ) -> EnqueuedPipelineTask:
-    """Publish one task and return its preassigned document-pipeline identity."""
+    """Publish one document task with its UUID as the first argument."""
 
-    parsed_document_id = parse_document_uuid(document_id)
+    if not isinstance(document_id, UUID):
+        raise TypeError("document_id must be a UUID.")
     validated_parent_request_id = validate_optional_parent_request_id(parent_request_id)
-    headers: dict[str, str] = (
+    headers: dict[str, PipelineTaskHeaderValue] = (
         {}
         if validated_parent_request_id is None
         else {PARENT_REQUEST_ID_HEADER: validated_parent_request_id}
     )
-    if extra_headers is not None:
-        headers.update(extra_headers)
+    if task_headers is not None:
+        if PARENT_REQUEST_ID_HEADER in task_headers:
+            raise ValueError(
+                f"{PARENT_REQUEST_ID_HEADER!r} is owned by dispatch_pipeline_task."
+            )
+        for name, value in task_headers.items():
+            if not isinstance(name, str) or not isinstance(value, str | UUID):
+                raise TypeError(
+                    "Celery task header names must be strings and values must be "
+                    "strings or UUIDs."
+                )
+        headers.update(task_headers)
     task_id = str(uuid4())
     try:
         spec.task.apply_async(
-            args=args,
+            args=[document_id, *task_args],
             queue=spec.queue,
             headers=headers,
             task_id=task_id,
@@ -67,7 +79,7 @@ def dispatch_pipeline_task(
         raise DocumentPipelineDispatchError(spec.dispatch_error_message) from exc
     return EnqueuedPipelineTask(
         pipeline_phase=spec.pipeline_phase,
-        document_id=parsed_document_id,
+        document_id=document_id,
         celery_task_id=task_id,
         parent_request_id=validated_parent_request_id,
     )
@@ -81,12 +93,3 @@ def validate_optional_parent_request_id(parent_request_id: object) -> str | None
     if parent_request_id.strip() == "":
         raise ValueError("parent_request_id must be a non-empty string or None.")
     return parent_request_id
-
-
-def parse_document_uuid(document_id: UUID | str) -> UUID:
-    if isinstance(document_id, UUID):
-        return document_id
-    try:
-        return UUID(str(document_id))
-    except (TypeError, ValueError, AttributeError):
-        raise ValueError(f"Invalid document_id UUID: {document_id!r}.") from None

@@ -24,11 +24,17 @@ def _publisher(session_factory):
 def _dispatch_result(
     celery_result: object,
     *,
+    document_id: UUID | None = None,
+    task_args: list[object] | None = None,
+    task_headers: dict[str, str | UUID] | None = None,
+    captured_args: list[list[object]] | None = None,
     parent_request_id: object = None,
     captured_headers: list[dict[str, str]] | None = None,
     captured_task_ids: list[str] | None = None,
 ) -> EnqueuedPipelineTask:
     def apply_async(*, args, queue, headers, task_id):
+        if captured_args is not None:
+            captured_args.append(args)
         if captured_headers is not None:
             captured_headers.append(headers)
         if captured_task_ids is not None:
@@ -41,10 +47,53 @@ def _dispatch_result(
             task=SimpleNamespace(apply_async=apply_async),
             queue="document-pipeline",
         ),
-        document_id=uuid4(),
-        args=["document-id"],
+        document_id=document_id or uuid4(),
+        task_args=task_args or (),
         parent_request_id=parent_request_id,  # type: ignore[arg-type]
+        task_headers=task_headers,
     )
+
+
+def test_dispatch_uses_one_document_identity_for_payload_and_result() -> None:
+    document_id = uuid4()
+    captured_args: list[list[object]] = []
+
+    dispatch = _dispatch_result(
+        SimpleNamespace(id="task-id"),
+        document_id=document_id,
+        task_args=["phase-argument"],
+        captured_args=captured_args,
+    )
+
+    assert captured_args == [[document_id, "phase-argument"]]
+    assert dispatch.document_id == document_id
+
+
+def test_dispatch_rejects_untyped_document_identity_before_enqueue() -> None:
+    captured_args: list[list[object]] = []
+
+    with pytest.raises(TypeError, match="document_id must be a UUID"):
+        _dispatch_result(
+            SimpleNamespace(id="task-id"),
+            document_id="not-a-uuid",  # type: ignore[arg-type]
+            captured_args=captured_args,
+        )
+
+    assert captured_args == []
+
+
+def test_dispatch_rejects_task_header_that_overrides_parent_request_id() -> None:
+    captured_args: list[list[object]] = []
+
+    with pytest.raises(ValueError, match="owned by dispatch_pipeline_task"):
+        _dispatch_result(
+            SimpleNamespace(id="task-id"),
+            parent_request_id="req_canonical",
+            task_headers={publication.PARENT_REQUEST_ID_HEADER: "req_override"},
+            captured_args=captured_args,
+        )
+
+    assert captured_args == []
 
 
 @pytest.mark.parametrize(
@@ -138,7 +187,7 @@ def test_dispatch_translates_apply_async_transport_errors() -> None:
                 dispatch_error_message="custom dispatch failure",
             ),
             document_id=uuid4(),
-            args=["document-id"],
+            task_args=["phase-argument"],
             parent_request_id=None,
         )
 
@@ -158,7 +207,7 @@ def test_dispatch_does_not_translate_non_transport_apply_async_errors() -> None:
                 queue="document-pipeline",
             ),
             document_id=uuid4(),
-            args=["document-id"],
+            task_args=["phase-argument"],
             parent_request_id=None,
         )
 
@@ -248,60 +297,6 @@ async def test_enqueue_failure_does_not_record_enqueued_event(
     assert apply_async.calls + calls == ["apply_async"]
 
 
-@pytest.mark.parametrize(
-    ("phase", "task_path"),
-    [
-        ("ocr", pipeline_tasks.process_document_ocr_task),
-        (
-            "statement_extraction",
-            pipeline_tasks.process_document_statements_task,
-        ),
-        ("rag", pipeline_tasks.process_document_rag_task),
-    ],
-)
-async def test_malformed_document_id_fails_before_enqueue_dispatch(
-    session_factory,
-    monkeypatch,
-    phase,
-    task_path,
-) -> None:
-    calls: list[str] = []
-    apply_async = ApplyAsyncCapture()
-
-    async def fake_record_enqueue(**_kwargs):
-        calls.append("record_enqueue")
-
-    monkeypatch.setattr(task_path, "apply_async", apply_async)
-    monkeypatch.setattr(
-        pipeline_observability,
-        "async_record_pipeline_enqueue_event",
-        fake_record_enqueue,
-    )
-
-    with pytest.raises(ValueError, match="Invalid document_id UUID"):
-        if phase == "ocr":
-            await _publisher(session_factory).dispatch_ocr(
-                "not-a-uuid",
-                None,
-                parent_request_id=None,
-            )
-        elif phase == "statement_extraction":
-            await _publisher(session_factory).dispatch_statements(
-                "not-a-uuid",
-                {"kind": "database", "config_id": str(uuid4())},
-                force_refresh=False,
-                parent_request_id=None,
-            )
-        else:
-            await _publisher(session_factory).dispatch_rag(
-                "not-a-uuid",
-                run_token=uuid4(),
-                parent_request_id=None,
-            )
-
-    assert apply_async.calls + calls == []
-
-
 async def test_rag_publication_returns_before_enqueue_observation(
     session_factory,
     monkeypatch,
@@ -339,11 +334,11 @@ async def test_rag_publication_returns_before_enqueue_observation(
         parent_request_id="req_current",
     )
 
-    assert apply_async.args == [str(document_id)]
+    assert apply_async.args == [document_id]
     assert apply_async.queue == "math_reader.ocr"
     assert apply_async.headers == {
         publication.PARENT_REQUEST_ID_HEADER: "req_current",
-        publication.RAG_RUN_TOKEN_HEADER: str(run_token),
+        publication.RAG_RUN_TOKEN_HEADER: run_token,
     }
     assert isinstance(result, EnqueuedPipelineTask)
     assert result.document_id == document_id

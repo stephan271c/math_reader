@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -138,60 +137,6 @@ async def _events_for_document(session_factory, document_id: UUID):
                 )
             )
         ).all()
-
-
-@pytest.mark.parametrize(
-    ("task", "args", "phase"),
-    [
-        (
-            pipeline_tasks.process_document_ocr_task,
-            ("not-a-uuid", None),
-            "ocr",
-        ),
-        (
-            pipeline_tasks.process_document_statements_task,
-            ("not-a-uuid", None),
-            "statement_extraction",
-        ),
-        (
-            pipeline_tasks.process_document_rag_task,
-            ("not-a-uuid",),
-            "rag",
-        ),
-    ],
-)
-def test_malformed_document_id_task_fails_before_lifecycle_recording(
-    session_factory,
-    task,
-    args,
-    phase,
-) -> None:
-    celery_task_id = f"{phase}-bad-document-id-task"
-    task.push_request(
-        id=celery_task_id,
-        retries=3,
-        headers={PARENT_REQUEST_ID_HEADER: "req_parent"},
-    )
-    try:
-        with pytest.raises(ValueError):
-            task.run(*args)
-    finally:
-        task.pop_request()
-
-    async def load_events() -> list[ObservabilityEvent]:
-        async with session_factory() as session:
-            return (
-                await session.scalars(
-                    select(ObservabilityEvent).where(
-                        ObservabilityEvent.correlation_json[
-                            "celery_task_id"
-                        ].as_string()
-                        == celery_task_id
-                    )
-                )
-            ).all()
-
-    assert asyncio.run(load_events()) == []
 
 
 async def test_async_enqueue_event_records_inside_running_loop(
@@ -401,7 +346,7 @@ async def test_lifecycle_invalid_outcome_records_failed_and_propagates(
         (
             "ocr",
             lambda document_id, correlation: pipeline_tasks._run_document_ocr_task(
-                str(document_id),
+                document_id,
                 correlation=correlation,
             ),
         ),
@@ -409,7 +354,7 @@ async def test_lifecycle_invalid_outcome_records_failed_and_propagates(
             "statement_extraction",
             lambda document_id, correlation: (
                 pipeline_tasks._run_document_statements_task(
-                    str(document_id),
+                    document_id,
                     None,
                     correlation=correlation,
                 )
@@ -418,7 +363,7 @@ async def test_lifecycle_invalid_outcome_records_failed_and_propagates(
         (
             "rag",
             lambda document_id, correlation: pipeline_tasks._run_document_rag_task(
-                str(document_id),
+                document_id,
                 correlation=correlation,
             ),
         ),

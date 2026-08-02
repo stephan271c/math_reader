@@ -57,7 +57,7 @@ class DocumentPipelineFlow:
         self,
         phase: PipelinePhase | str,
         *,
-        document_id: UUID | str,
+        document_id: UUID,
         extraction_config_reference: ExtractionConfigReferencePayload | None = None,
         correlation: CorrelationSnapshot,
     ) -> PipelineTaskOutcome:
@@ -68,11 +68,10 @@ class DocumentPipelineFlow:
         """
 
         resolved_phase = PipelinePhase(phase)
-        resolved_document_id = UUID(str(document_id))
         if resolved_phase == PipelinePhase.STATEMENT_EXTRACTION:
             try:
                 await self.prepared_rag_dispatcher.admit_prepared_handoff_and_dispatch(
-                    resolved_document_id,
+                    document_id,
                     parent_request_id=correlation.parent_request_id,
                 )
             except DocumentPipelineDocumentMissing:
@@ -83,21 +82,19 @@ class DocumentPipelineFlow:
 
         try:
             await self.statement_publisher.dispatch_statements(
-                resolved_document_id,
+                document_id,
                 extraction_config_reference,
                 force_refresh=False,
                 parent_request_id=correlation.parent_request_id,
             )
         except Exception:
             try:
-                marked_failed = await self._mark_statement_handoff_failed(
-                    resolved_document_id
-                )
+                marked_failed = await self._mark_statement_handoff_failed(document_id)
             except Exception:
                 logger.warning(
                     "Failed to record %s handoff failure for document %s.",
                     PipelinePhase.STATEMENT_EXTRACTION.value,
-                    resolved_document_id,
+                    document_id,
                     exc_info=True,
                 )
             else:

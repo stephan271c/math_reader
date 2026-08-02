@@ -19,7 +19,7 @@ class ApplyAsyncCapture:
         self.calls: list[str] = []
         self.args: Any = None
         self.queue: str | None = None
-        self.headers: dict[str, str] | None = None
+        self.headers: dict[str, Any] | None = None
         self.task_id: str | None = None
 
     def __call__(
@@ -27,7 +27,7 @@ class ApplyAsyncCapture:
         *,
         args: Any,
         queue: str,
-        headers: dict[str, str],
+        headers: dict[str, Any],
         task_id: str,
     ) -> ApplyAsyncResult:
         self.calls.append("apply_async")
