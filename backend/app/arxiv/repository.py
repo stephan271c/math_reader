@@ -12,6 +12,7 @@ from app.arxiv.models import ArxivDocumentSource
 from doc_processing.arxiv import (
     ArxivReference,
     ArxivSourceFetch,
+    ArxivSourceMagicType,
     ResolvedArxivMetadata,
     is_compatible_exact_resolution,
 )
@@ -31,7 +32,7 @@ class ArxivSourceIdentity:
     source_url: str
     source_fetch_status: str
     source_size: int | None
-    source_magic_type: str | None
+    source_magic_type: ArxivSourceMagicType | None
     source_sha256: str | None
 
 
@@ -67,9 +68,7 @@ class ArxivDocumentSourceRepository:
             source_fetch_diagnostic=source.diagnostic,
             source_archive=source.payload,
             source_size=source.size_bytes,
-            source_magic_type=(
-                source.magic_type.value if source.magic_type is not None else None
-            ),
+            source_magic_type=source.magic_type,
             source_sha256=source.sha256,
         )
         self.session.add(record)

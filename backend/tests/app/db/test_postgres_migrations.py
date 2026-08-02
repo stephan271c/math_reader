@@ -108,7 +108,7 @@ def test_postgres_alembic_base_to_head_builds_types_and_search_indexes(
                 )
             ).one()
 
-        assert revision == "0059_simplify_diagnostics"
+        assert revision == "0060_native_arxiv_source_magic"
         assert artifact_columns["ocr_blocks_json"] == "JSONB"
         assert chunk_columns["embedding"].startswith("VECTOR")
         assert (
@@ -135,6 +135,134 @@ def test_postgres_alembic_base_to_head_builds_types_and_search_indexes(
             "ix_document_chunks_embedding_hnsw_ip",
             "ix_document_chunks_search_text_english_bm25",
         }
+
+
+def test_postgres_arxiv_source_magic_enum_upgrade_and_downgrade_preserve_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migrated_database(monkeypatch) as (config, engine):
+        command.upgrade(config, "0059_simplify_diagnostics")
+        document_id = uuid4()
+        payload = b"persisted TeX source"
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO documents (
+                        id, title, original_filename, file_size,
+                        checksum_sha256, status
+                    ) VALUES (
+                        :document_id, 'Native enum migration', 'source.pdf', 1,
+                        :checksum, 'uploaded'
+                    )
+                    """
+                ),
+                {"document_id": document_id, "checksum": "a" * 64},
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO arxiv_document_sources (
+                        document_id, base_id, requested_version,
+                        resolved_arxiv_id, resolved_version, abstract_url,
+                        pdf_url, source_url, source_fetch_status,
+                        source_fetch_diagnostic, source_archive, source_size,
+                        source_magic_type, source_sha256
+                    ) VALUES (
+                        :document_id, '2012.40013', NULL,
+                        '2012.40013v2', 2,
+                        'https://arxiv.org/abs/2012.40013v2',
+                        'https://arxiv.org/pdf/2012.40013v2.pdf',
+                        'https://arxiv.org/e-print/2012.40013v2',
+                        'downloaded', 'source_downloaded', :payload, :source_size,
+                        'tex', :source_sha256
+                    )
+                    """
+                ),
+                {
+                    "document_id": document_id,
+                    "payload": payload,
+                    "source_size": len(payload),
+                    "source_sha256": "b" * 64,
+                },
+            )
+            before = connection.execute(
+                text(
+                    "SELECT data_type, udt_name FROM information_schema.columns "
+                    "WHERE table_schema = current_schema() "
+                    "AND table_name = 'arxiv_document_sources' "
+                    "AND column_name = 'source_magic_type'"
+                )
+            ).one()
+        assert before == ("character varying", "varchar")
+
+        command.upgrade(config, "0060_native_arxiv_source_magic")
+
+        with engine.connect() as connection:
+            native_column = connection.execute(
+                text(
+                    "SELECT data_type, udt_name FROM information_schema.columns "
+                    "WHERE table_schema = current_schema() "
+                    "AND table_name = 'arxiv_document_sources' "
+                    "AND column_name = 'source_magic_type'"
+                )
+            ).one()
+            labels = tuple(
+                connection.scalars(
+                    text(
+                        "SELECT e.enumlabel FROM pg_type AS t "
+                        "JOIN pg_enum AS e ON e.enumtypid = t.oid "
+                        "JOIN pg_namespace AS n ON n.oid = t.typnamespace "
+                        "WHERE n.nspname = current_schema() "
+                        "AND t.typname = 'arxiv_source_magic_type' "
+                        "ORDER BY e.enumsortorder"
+                    )
+                )
+            )
+            stored_magic = connection.scalar(
+                text(
+                    "SELECT source_magic_type::text FROM arxiv_document_sources "
+                    "WHERE document_id = :document_id"
+                ),
+                {"document_id": document_id},
+            )
+
+        assert native_column == ("USER-DEFINED", "arxiv_source_magic_type")
+        assert labels == ("gzip_tar", "tar", "gzip_tex", "tex", "pdf", "unknown")
+        assert stored_magic == "tex"
+
+        command.downgrade(config, "0059_simplify_diagnostics")
+
+        with engine.connect() as connection:
+            downgraded_column = connection.execute(
+                text(
+                    "SELECT data_type, udt_name FROM information_schema.columns "
+                    "WHERE table_schema = current_schema() "
+                    "AND table_name = 'arxiv_document_sources' "
+                    "AND column_name = 'source_magic_type'"
+                )
+            ).one()
+            stored_magic = connection.scalar(
+                text(
+                    "SELECT source_magic_type FROM arxiv_document_sources "
+                    "WHERE document_id = :document_id"
+                ),
+                {"document_id": document_id},
+            )
+            enum_exists = connection.scalar(
+                text(
+                    "SELECT EXISTS ("
+                    "SELECT 1 FROM pg_type AS t "
+                    "JOIN pg_namespace AS n ON n.oid = t.typnamespace "
+                    "WHERE n.nspname = current_schema() "
+                    "AND t.typname = 'arxiv_source_magic_type'"
+                    ")"
+                )
+            )
+
+        assert downgraded_column == ("character varying", "varchar")
+        assert stored_magic == "tex"
+        assert enum_exists is False
 
 
 def test_postgres_rag_bm25_cutover_and_rollback_preserve_chunk_data(
@@ -511,7 +639,7 @@ def test_postgres_v2_chat_cutover_rolls_back_then_repairs_missing_resolution(
                     )
                 ).tuples()
             }
-        assert revision == "0059_simplify_diagnostics"
+        assert revision == "0060_native_arxiv_source_magic"
         assert stored[valid_id] == {**valid_metadata, "message_schema_version": 2}
         assert "name_resolution" not in stored[valid_id]["ui_parts"][0]["output"]
         assert stored[invalid_id] == {

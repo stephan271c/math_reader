@@ -204,6 +204,7 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
         assert provenance.source_url == "https://arxiv.org/e-print/2012.40013v2"
         assert provenance.source_fetch_status == "downloaded"
         assert provenance.source_archive == b"\\documentclass{article}"
+        assert provenance.source_magic_type is ArxivSourceMagicType.tex
         assert (
             provenance.source_sha256
             == hashlib.sha256(b"\\documentclass{article}").hexdigest()

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, ForeignKey, Integer, LargeBinary
+from sqlalchemy import CheckConstraint, Enum, ForeignKey, Integer, LargeBinary
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin
 from app.db.types import NulStrippingString, NulStrippingText
+from doc_processing.arxiv import ArxivSourceMagicType
 
 
 class ArxivDocumentSource(TimestampMixin, Base):
@@ -52,8 +53,16 @@ class ArxivDocumentSource(TimestampMixin, Base):
     )
     source_archive: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     source_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    source_magic_type: Mapped[str | None] = mapped_column(
-        NulStrippingString(32), nullable=True
+    source_magic_type: Mapped[ArxivSourceMagicType | None] = mapped_column(
+        Enum(
+            ArxivSourceMagicType,
+            name="arxiv_source_magic_type",
+            native_enum=True,
+            length=32,
+            values_callable=lambda enum_type: [member.value for member in enum_type],
+            validate_strings=True,
+        ),
+        nullable=True,
     )
     source_sha256: Mapped[str | None] = mapped_column(
         NulStrippingString(64), nullable=True

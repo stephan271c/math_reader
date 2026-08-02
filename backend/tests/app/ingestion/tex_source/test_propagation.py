@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 import app.ingestion.tex_source as tex_source_module
 from app.arxiv.models import ArxivDocumentSource
+from app.arxiv.repository import ArxivDocumentSourceRepository
 from app.core.config import PipelineDiagnosticDetail, Settings
 from app.ingestion.statement_observability import StatementPipelineTelemetryAdapter
 from app.ingestion.statements import StatementExtractionService
@@ -154,12 +155,18 @@ async def test_persisted_source_outcomes_round_trip_through_repository(
 
     async with session_factory() as session:
         persisted = await session.get(ArxivDocumentSource, document_id)
+        identity = await ArxivDocumentSourceRepository(session).get_source_identity(
+            document_id
+        )
 
     assert persisted is not None
+    assert identity is not None
     assert persisted.source_fetch_status == source.status.value
     assert persisted.source_fetch_diagnostic == source.diagnostic
     if pdf_only:
         assert persisted.source_archive is None
+        assert persisted.source_magic_type is None
+        assert identity.source_magic_type is None
         assert (
             await load_document_tex_result(session_factory, document_id=document_id)
             is None
@@ -169,7 +176,8 @@ async def test_persisted_source_outcomes_round_trip_through_repository(
         assert persisted.source_size == source.size_bytes
         assert persisted.source_sha256 == source.sha256
         assert source.magic_type is not None
-        assert persisted.source_magic_type == source.magic_type.value
+        assert persisted.source_magic_type is source.magic_type
+        assert identity.source_magic_type is source.magic_type
 
 
 async def test_noncanonical_downloaded_source_urls_are_mechanically_hydrated(
