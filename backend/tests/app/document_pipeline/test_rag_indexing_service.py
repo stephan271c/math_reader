@@ -165,6 +165,7 @@ async def _claim_fence(
         document_id=document_id,
         run_token=admission.run_token,
         owner_task_id=owner_task_id,
+        pipeline_generation_id=admission.pipeline_generation_id,
     )
 
 
@@ -637,6 +638,7 @@ async def test_explicit_service_fence_rejects_progress_after_ownership_is_lost(
 
     fence = RAGExecutionFence(
         document_id=document_id,
+        pipeline_generation_id=admission.pipeline_generation_id,
         run_token=admission.run_token,
         owner_task_id="original-owner",
     )
@@ -1136,8 +1138,11 @@ async def test_source_replacement_rejects_stale_fence_before_rag_write(
     service = _rag_service(session_factory)
 
     async with session_factory() as replacement_session:
+        document = await replacement_session.get(Document, document_id)
+        assert document is not None
         await DocumentPipelineStateService(replacement_session).store_ocr_success(
             document_id=document_id,
+            expected_pipeline_generation_id=document.pipeline_generation_id,
             source=replacement_source,
             pdf_line_index=build_pdf_line_index(replacement_source.source_pdf),
         )

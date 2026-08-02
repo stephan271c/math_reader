@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.document_pipeline.gateway import StatementPhasePublisher
 from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
+    DocumentPipelineGenerationStaleError,
     DocumentPipelineStateService,
 )
 from app.documents.enums import DocumentStatus
@@ -58,6 +59,7 @@ class DocumentPipelineFlow:
         phase: PipelinePhase | str,
         *,
         document_id: UUID,
+        expected_pipeline_generation_id: UUID | None = None,
         extraction_config_reference: ExtractionConfigReferencePayload | None = None,
         correlation: CorrelationSnapshot,
     ) -> PipelineTaskOutcome:
@@ -72,9 +74,13 @@ class DocumentPipelineFlow:
             try:
                 await self.prepared_rag_dispatcher.admit_prepared_handoff_and_dispatch(
                     document_id,
+                    expected_pipeline_generation_id=(expected_pipeline_generation_id),
                     parent_request_id=correlation.parent_request_id,
                 )
-            except DocumentPipelineDocumentMissing:
+            except (
+                DocumentPipelineDocumentMissing,
+                DocumentPipelineGenerationStaleError,
+            ):
                 return PipelineTaskOutcome.SKIPPED
             return PipelineTaskOutcome.COMPLETED
         if resolved_phase != PipelinePhase.OCR or extraction_config_reference is None:
@@ -85,11 +91,15 @@ class DocumentPipelineFlow:
                 document_id,
                 extraction_config_reference,
                 force_refresh=False,
+                expected_pipeline_generation_id=expected_pipeline_generation_id,
                 parent_request_id=correlation.parent_request_id,
             )
         except Exception:
             try:
-                marked_failed = await self._mark_statement_handoff_failed(document_id)
+                marked_failed = await self._mark_statement_handoff_failed(
+                    document_id,
+                    expected_pipeline_generation_id,
+                )
             except Exception:
                 logger.warning(
                     "Failed to record %s handoff failure for document %s.",
@@ -106,16 +116,26 @@ class DocumentPipelineFlow:
     async def _mark_statement_handoff_failed(
         self,
         document_id: UUID,
+        expected_pipeline_generation_id: UUID | None,
     ) -> bool:
         """Mark statement publication failure; False means the document is gone."""
 
         async with self.session_factory() as session:
             try:
+                if expected_pipeline_generation_id is None:
+                    document = await DocumentPipelineStateService(
+                        session
+                    )._get_document_or_raise(document_id)
+                    expected_pipeline_generation_id = document.pipeline_generation_id
                 await DocumentPipelineStateService(session).update_status(
                     document_id,
                     DocumentStatus.statement_failed,
+                    expected_pipeline_generation_id=(expected_pipeline_generation_id),
                 )
-            except DocumentPipelineDocumentMissing:
+            except (
+                DocumentPipelineDocumentMissing,
+                DocumentPipelineGenerationStaleError,
+            ):
                 return False
             await session.commit()
             return True

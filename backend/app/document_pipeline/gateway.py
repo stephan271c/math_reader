@@ -20,6 +20,7 @@ class ExtractionPhasePublisher(Protocol):
         document_id: UUID,
         extraction_config_reference: ExtractionTaskReference | None,
         *,
+        expected_pipeline_generation_id: UUID | None = None,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask: ...
 
@@ -31,6 +32,7 @@ class ExtractionPhasePublisher(Protocol):
         ),
         *,
         force_refresh: bool,
+        expected_pipeline_generation_id: UUID | None = None,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask: ...
 
@@ -46,6 +48,7 @@ class StatementPhasePublisher(Protocol):
         ),
         *,
         force_refresh: bool,
+        expected_pipeline_generation_id: UUID | None = None,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask: ...
 
@@ -58,6 +61,7 @@ class RAGPhasePublisher(Protocol):
         document_id: UUID,
         *,
         run_token: UUID,
+        expected_pipeline_generation_id: UUID | None = None,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask: ...
 

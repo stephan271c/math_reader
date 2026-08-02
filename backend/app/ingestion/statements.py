@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import PipelineDiagnosticDetail, Settings
 from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
+    DocumentPipelineGenerationStaleError,
     DocumentPipelineStateService,
     StatementPublicationSourceStaleError,
     statement_extraction_progress,
@@ -64,11 +65,23 @@ class StatementExtractionService:
         self,
         *,
         document_id: UUID,
+        expected_pipeline_generation_id: UUID | None = None,
         config: StatementPipelineConfig,
         force_refresh: bool = False,
         correlation: CorrelationSnapshot | None = None,
     ) -> int:
         """Run extraction from PDF-backed OCR and store app-valid statements."""
+
+        async with self.session_factory() as generation_session:
+            generation_state = DocumentPipelineStateService(generation_session)
+            if expected_pipeline_generation_id is None:
+                document = await generation_state._get_document_or_raise(document_id)
+            else:
+                document = await generation_state.require_current_generation(
+                    document_id=document_id,
+                    expected_pipeline_generation_id=(expected_pipeline_generation_id),
+                )
+            expected_pipeline_generation_id = document.pipeline_generation_id
 
         detail = self.settings.pipeline_diagnostic_detail
         verbose = detail is PipelineDiagnosticDetail.VERBOSE
@@ -179,10 +192,15 @@ class StatementExtractionService:
                         progress_session
                     ).update_processing_progress(
                         document_id=document_id,
+                        expected_pipeline_generation_id=(
+                            expected_pipeline_generation_id
+                        ),
                         progress=progress,
                     )
                     await progress_session.commit()
             except DocumentPipelineDocumentMissing:
+                raise
+            except DocumentPipelineGenerationStaleError:
                 raise
             except Exception:
                 logger.warning(
@@ -213,6 +231,7 @@ class StatementExtractionService:
             extraction_cache=DocumentStatementExtractionCache(
                 self.session_factory,
                 document_id=document_id,
+                expected_pipeline_generation_id=(expected_pipeline_generation_id),
             ),
             force_refresh=force_refresh,
             progress_callback=report_progress,
@@ -243,6 +262,7 @@ class StatementExtractionService:
             completed_message="Statement extraction resolved statements stored.",
             operation=lambda: self._store_resolved_statements(
                 document_id=document_id,
+                expected_pipeline_generation_id=expected_pipeline_generation_id,
                 result=result,
                 ocr_markdown=source_ocr.ocr_source.content.markdown,
                 expected_source=ArtifactSourceDigests(
@@ -270,6 +290,7 @@ class StatementExtractionService:
         self,
         *,
         document_id: UUID,
+        expected_pipeline_generation_id: UUID,
         result: StatementPipelineResult,
         ocr_markdown: str,
         expected_source: ArtifactSourceDigests,
@@ -280,6 +301,7 @@ class StatementExtractionService:
             )
             await DocumentPipelineStateService(session).store_statement_success(
                 document_id=document_id,
+                expected_pipeline_generation_id=expected_pipeline_generation_id,
                 app_resolved_statements=app_resolved_statements,
                 ocr_markdown=ocr_markdown,
                 expected_source=expected_source,

@@ -1848,6 +1848,7 @@ def test_extraction_pipeline_config_fk_cascades_on_document_delete(
                             original_filename,
                             file_size,
                             checksum_sha256,
+                            pipeline_generation_id,
                             status,
                             created_at,
                             updated_at
@@ -1858,6 +1859,7 @@ def test_extraction_pipeline_config_fk_cascades_on_document_delete(
                             'cascade.pdf',
                             10,
                             :checksum,
+                            :pipeline_generation_id,
                             'uploaded',
                             :now,
                             :now
@@ -1867,6 +1869,7 @@ def test_extraction_pipeline_config_fk_cascades_on_document_delete(
                     {
                         "document_id": document_id,
                         "checksum": "a" * 64,
+                        "pipeline_generation_id": uuid4().hex,
                         "now": "2026-06-08 12:00:00",
                     },
                 )

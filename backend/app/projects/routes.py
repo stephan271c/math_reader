@@ -283,12 +283,16 @@ async def upload_project_document(
             await handoff_dispatcher.dispatch_ocr(
                 document_id,
                 extraction_config=extraction_config,
+                expected_pipeline_generation_id=document.pipeline_generation_id,
                 parent_request_id=get_request_id(request),
             )
         except Exception:
             # The upload remains valid if queue dispatch fails; surface the
             # failure through document state rather than rolling back the file.
-            document = await ingest.record_ocr_enqueue_failure(document_id)
+            document = await ingest.record_ocr_enqueue_failure(
+                document_id,
+                expected_pipeline_generation_id=document.pipeline_generation_id,
+            )
             await session.commit()
     return serialize_document(document, project_ids=[project_id])
 
@@ -353,10 +357,14 @@ async def import_arxiv_project_document(
             await handoff_dispatcher.dispatch_ocr(
                 document_id,
                 extraction_config=extraction_config,
+                expected_pipeline_generation_id=document.pipeline_generation_id,
                 parent_request_id=get_request_id(request),
             )
         except Exception:
-            document = await ingest.record_ocr_enqueue_failure(document_id)
+            document = await ingest.record_ocr_enqueue_failure(
+                document_id,
+                expected_pipeline_generation_id=document.pipeline_generation_id,
+            )
             await session.commit()
     return serialize_document(document, project_ids=[project_id])
 

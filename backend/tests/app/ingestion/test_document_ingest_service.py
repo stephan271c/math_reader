@@ -497,8 +497,11 @@ async def test_record_ocr_enqueue_failure_marks_document_failed(
     document_id = await app_factory.create_document(status=DocumentStatus.ocr_pending)
 
     async with session_factory() as session:
+        stored = await session.get(Document, document_id)
+        assert stored is not None
         document = await _ingest(session, session_factory).record_ocr_enqueue_failure(
-            document_id
+            document_id,
+            expected_pipeline_generation_id=stored.pipeline_generation_id,
         )
         await session.commit()
 
@@ -688,9 +691,14 @@ async def test_record_statement_extraction_enqueue_failure_marks_statement_faile
     )
 
     async with session_factory() as session:
+        stored = await session.get(Document, document_id)
+        assert stored is not None
         document = await _ingest(
             session, session_factory
-        ).record_statement_extraction_enqueue_failure(document_id)
+        ).record_statement_extraction_enqueue_failure(
+            document_id,
+            expected_pipeline_generation_id=stored.pipeline_generation_id,
+        )
         await session.commit()
 
     assert document.status == DocumentStatus.statement_failed

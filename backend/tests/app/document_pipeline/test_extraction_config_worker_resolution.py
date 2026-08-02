@@ -49,11 +49,13 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
             self,
             *,
             document_id: UUID,
+            expected_pipeline_generation_id: UUID,
             config,
             force_refresh=False,
             correlation=None,
         ):
             captured["document_id"] = document_id
+            captured["pipeline_generation_id"] = expected_pipeline_generation_id
             captured["config_model"] = config.extraction.model
             captured["service_correlation"] = correlation
             async with self.session_factory() as session:
@@ -85,10 +87,12 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
             *,
             document_id,
             extraction_config_reference=None,
+            expected_pipeline_generation_id=None,
             correlation,
         ) -> PipelineTaskOutcome:
             captured["flow_phase"] = phase
             captured["flow_document_id"] = document_id
+            captured["flow_pipeline_generation_id"] = expected_pipeline_generation_id
             captured["flow_extraction_config_reference"] = extraction_config_reference
             captured["flow_correlation"] = correlation
             return PipelineTaskOutcome.COMPLETED
@@ -103,10 +107,14 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
         base_url="https://openrouter.ai/api/v1",
         chunk_limit=10000,
     )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
 
     outcome = await pipeline_tasks._run_document_statements_task(
         document_id,
         app_factory.database_extraction_config_reference(extraction_config_id),
+        expected_pipeline_generation_id=document.pipeline_generation_id,
         correlation=CorrelationSnapshot(
             document_id=document_id,
             pipeline_phase="statement_extraction",
@@ -159,11 +167,13 @@ async def test_process_document_statements_task_delegates_config_and_continues_f
             self,
             *,
             document_id: UUID,
+            expected_pipeline_generation_id: UUID,
             config,
             force_refresh=False,
             correlation=None,
         ):
             captured["document_id"] = document_id
+            captured["pipeline_generation_id"] = expected_pipeline_generation_id
             captured["chunk_limit"] = config.extraction_chunk_limit
             captured["api_key"] = config.extraction.api_key
             captured["model"] = config.extraction.model
@@ -173,7 +183,9 @@ async def test_process_document_statements_task_delegates_config_and_continues_f
                 captured["status_when_service_called"] = document.status
             async with self.session_factory() as session:
                 await DocumentPipelineStateService(session).update_status(
-                    document_id, DocumentStatus.chunks_pending
+                    document_id,
+                    DocumentStatus.chunks_pending,
+                    expected_pipeline_generation_id=expected_pipeline_generation_id,
                 )
                 await session.commit()
             return {"resolved_statements": {"statements": [], "summary": {}}}
@@ -198,10 +210,12 @@ async def test_process_document_statements_task_delegates_config_and_continues_f
             *,
             document_id,
             extraction_config_reference=None,
+            expected_pipeline_generation_id=None,
             correlation,
         ) -> PipelineTaskOutcome:
             captured["flow_phase"] = phase
             captured["flow_document_id"] = document_id
+            captured["flow_pipeline_generation_id"] = expected_pipeline_generation_id
             captured["flow_extraction_config_reference"] = extraction_config_reference
             captured["flow_correlation"] = correlation
             return PipelineTaskOutcome.SKIPPED
@@ -261,6 +275,7 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
             self,
             *,
             document_id: UUID,
+            expected_pipeline_generation_id: UUID,
             config,
             force_refresh=False,
             correlation=None,
@@ -319,6 +334,7 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
             self,
             *,
             document_id: UUID,
+            expected_pipeline_generation_id: UUID,
             config,
             force_refresh=False,
             correlation=None,
@@ -327,6 +343,7 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
                 await DocumentPipelineStateService(session).update_processing_progress(
                     document_id=document_id,
                     progress=statement_extraction_progress(completed=5, total=15),
+                    expected_pipeline_generation_id=expected_pipeline_generation_id,
                 )
                 await session.commit()
             raise RuntimeError("statement extraction failed")
@@ -414,6 +431,7 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
             self,
             *,
             document_id: UUID,
+            expected_pipeline_generation_id: UUID,
             config,
             force_refresh=False,
             correlation=None,
@@ -433,6 +451,7 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
                         ocr_blocks_sha256=artifact.ocr_blocks_sha256,
                         source_pdf_sha256=artifact.source_pdf_sha256,
                     ),
+                    expected_pipeline_generation_id=expected_pipeline_generation_id,
                 )
                 await session.commit()
             return {"resolved_statements": payload}
@@ -445,11 +464,13 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
         *,
         run_token,
         parent_request_id,
+        expected_pipeline_generation_id,
     ) -> None:
         captured["flow_phase"] = PipelinePhase.RAG
         captured["flow_document_id"] = document_id
         captured["flow_parent_request_id"] = parent_request_id
         captured["flow_run_token"] = run_token
+        captured["flow_pipeline_generation_id"] = expected_pipeline_generation_id
         raise ConnectionError("Redis is unavailable.")
 
     monkeypatch.setattr(

@@ -717,6 +717,8 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
         await session.commit()
 
     async with session_factory() as session:
+        current_document = await session.get(Document, document_id)
+        assert current_document is not None
         source = AlignmentSourceSnapshot(
             content=CanonicalOcrContent(
                 markdown="new markdown",
@@ -728,6 +730,7 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
             document_id=document_id,
             source=source,
             pdf_line_index=build_pdf_line_index(source.source_pdf),
+            expected_pipeline_generation_id=(current_document.pipeline_generation_id),
         )
         await session.commit()
         assert document.status == DocumentStatus.ocr_ready
@@ -804,10 +807,13 @@ async def test_pipeline_state_store_ocr_success_inserts_missing_artifact_with_pd
         await session.commit()
 
     async with session_factory() as session:
+        current_document = await session.get(Document, document_id)
+        assert current_document is not None
         await DocumentPipelineStateService(session).store_ocr_success(
             document_id=document_id,
             source=source,
             pdf_line_index=build_pdf_line_index(source_pdf),
+            expected_pipeline_generation_id=(current_document.pipeline_generation_id),
         )
         await session.commit()
 

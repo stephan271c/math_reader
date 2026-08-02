@@ -169,6 +169,7 @@ async def test_reservations_and_fences_are_document_scoped(
         )
         fence_a = RAGExecutionFence(
             document_id=document_a,
+            pipeline_generation_id=admission_a.pipeline_generation_id,
             run_token=admission_a.run_token,
             owner_task_id="owner-a",
         )
@@ -248,6 +249,7 @@ async def test_completed_worker_identity_makes_late_attachment_idempotent(
         await repository.complete(
             fence=RAGExecutionFence(
                 document_id=document_id,
+                pipeline_generation_id=admission.pipeline_generation_id,
                 run_token=admission.run_token,
                 owner_task_id="task-a",
             )
@@ -345,6 +347,7 @@ async def test_malformed_live_authority_fails_at_ownership_and_serialization(
             )
             fence = RAGExecutionFence(
                 document_id=document_id,
+                pipeline_generation_id=admission.pipeline_generation_id,
                 run_token=admission.run_token,
                 owner_task_id="owner",
             )
@@ -476,11 +479,13 @@ async def test_owner_success_wins_while_stale_failure_is_released_concurrently(
 
     winner_fence = RAGExecutionFence(
         document_id=document_id,
+        pipeline_generation_id=winner_admission.pipeline_generation_id,
         run_token=winner_admission.run_token,
         owner_task_id="winner",
     )
     stale_fence = RAGExecutionFence(
         document_id=document_id,
+        pipeline_generation_id=stale_admission.pipeline_generation_id,
         run_token=stale_admission.run_token,
         owner_task_id="stale-owner",
     )
@@ -538,6 +543,7 @@ async def test_delayed_broker_duplicate_skips_without_mutating_completed_documen
         )
         winner_fence = RAGExecutionFence(
             document_id=document_id,
+            pipeline_generation_id=admission.pipeline_generation_id,
             run_token=admission.run_token,
             owner_task_id="winner",
         )
@@ -631,6 +637,7 @@ async def test_expired_owner_is_resumed_with_new_fence(
 
     stale_fence = RAGExecutionFence(
         document_id=document_id,
+        pipeline_generation_id=first.pipeline_generation_id,
         run_token=first.run_token,
         owner_task_id="lost-worker",
     )
@@ -691,6 +698,7 @@ async def test_plan_mismatch_discards_checkpoint_before_next_resume(
         )
         fence = RAGExecutionFence(
             document_id=document_id,
+            pipeline_generation_id=admission.pipeline_generation_id,
             run_token=admission.run_token,
             owner_task_id="owner",
         )
@@ -748,6 +756,7 @@ async def test_first_authoritative_plan_clears_pre_authority_checkpoint(
         )
         fence = RAGExecutionFence(
             document_id=document_id,
+            pipeline_generation_id=admission.pipeline_generation_id,
             run_token=admission.run_token,
             owner_task_id="owner",
         )
@@ -812,6 +821,7 @@ async def test_worker_checkpoint_mismatch_executes_fenced_cleanup(
                 document_id=document_id,
                 run_token=admission.run_token,
                 owner_task_id="owner",
+                pipeline_generation_id=admission.pipeline_generation_id,
             )
             raise RAGIndexingCheckpointMismatchError("plan changed")
 

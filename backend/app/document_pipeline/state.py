@@ -6,7 +6,7 @@ remove downstream outputs when upstream artifacts are replaced.
 
 from __future__ import annotations
 
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import JSON, and_, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,9 +14,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.results import dml_rowcount
 from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document, DocumentArtifact
+from app.documents.models import (
+    Document,
+    DocumentAlignmentPage,
+    DocumentArtifact,
+    DocumentStatementExtractionPart,
+)
 from app.documents.progress import DocumentProcessingProgress
+from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.rag.models import DocumentChunk
+from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.layout.artifacts.pdf_line_index import PdfLineIndex
@@ -28,6 +35,10 @@ from doc_processing.selection.source_hashes import (
 
 class DocumentPipelineDocumentMissing(ValueError):
     """Raised when a queued pipeline task finds its document was deleted."""
+
+
+class DocumentPipelineGenerationStaleError(ValueError):
+    """Raised when work belongs to an older document pipeline generation."""
 
 
 class DocumentPipelineStateInvariantError(RuntimeError):
@@ -120,8 +131,41 @@ class DocumentPipelineStateService:
             )
         return document
 
+    async def require_current_generation(
+        self,
+        *,
+        document_id: UUID,
+        expected_pipeline_generation_id: UUID,
+        lock: bool = False,
+    ) -> Document:
+        """Load the document and distinguish missing from stale generation work."""
+
+        statement = (
+            select(Document)
+            .where(Document.id == document_id)
+            .execution_options(populate_existing=True)
+        )
+        if lock:
+            statement = statement.with_for_update()
+        document = await self.session.scalar(statement)
+        if document is None:
+            raise DocumentPipelineDocumentMissing(
+                f"Document {document_id} was not found."
+            )
+        if document.pipeline_generation_id != expected_pipeline_generation_id:
+            raise DocumentPipelineGenerationStaleError(
+                f"Pipeline generation {expected_pipeline_generation_id} for document "
+                f"{document_id} is stale; current generation is "
+                f"{document.pipeline_generation_id}."
+            )
+        return document
+
     async def update_status(
-        self, document_id: UUID, status: DocumentStatus
+        self,
+        document_id: UUID,
+        status: DocumentStatus,
+        *,
+        expected_pipeline_generation_id: UUID,
     ) -> Document:
         """Set visible document status and clear stale progress except on failure.
 
@@ -129,7 +173,11 @@ class DocumentPipelineStateService:
         users can see where processing stopped.
         """
 
-        document = await self._get_document_or_raise(document_id)
+        document = await self.require_current_generation(
+            document_id=document_id,
+            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            lock=True,
+        )
         document.status = status
         preserves_active_indexing_progress = (
             status == DocumentStatus.indexing_pending
@@ -230,13 +278,17 @@ class DocumentPipelineStateService:
         self,
         *,
         document_id: UUID,
+        expected_pipeline_generation_id: UUID,
         progress: DocumentProcessingProgress | None,
     ) -> None:
         """Update pipeline progress without hydrating an unused document."""
 
         result = await self.session.execute(
             update(Document)
-            .where(Document.id == document_id)
+            .where(
+                Document.id == document_id,
+                Document.pipeline_generation_id == expected_pipeline_generation_id,
+            )
             .values(
                 processing_progress_json=(
                     progress.model_dump(mode="json") if progress is not None else None
@@ -244,14 +296,20 @@ class DocumentPipelineStateService:
             )
         )
         if dml_rowcount(result) == 0:
-            raise DocumentPipelineDocumentMissing(
-                f"Document {document_id} was not found."
+            await self.require_current_generation(
+                document_id=document_id,
+                expected_pipeline_generation_id=expected_pipeline_generation_id,
+            )
+            raise DocumentPipelineStateInvariantError(
+                f"Document {document_id} generation-fenced progress update reported "
+                "no row after the generation was verified."
             )
 
     async def store_ocr_success(
         self,
         *,
         document_id: UUID,
+        expected_pipeline_generation_id: UUID,
         source: AlignmentSourceSnapshot,
         pdf_line_index: PdfLineIndex,
         expected_source_pdf_sha256: str | None = None,
@@ -263,11 +321,11 @@ class DocumentPipelineStateService:
         their offsets, geometry, and source hashes refer to the previous artifact.
         """
 
-        document = await self.session.get(Document, document_id)
-        if document is None:
-            raise DocumentPipelineDocumentMissing(
-                f"Document {document_id} was not found."
-            )
+        document = await self.require_current_generation(
+            document_id=document_id,
+            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            lock=True,
+        )
 
         artifacts = DocumentArtifactRepository(self.session)
         if expected_source_pdf_sha256 is None:
@@ -305,6 +363,7 @@ class DocumentPipelineStateService:
         self,
         *,
         document_id: UUID,
+        expected_pipeline_generation_id: UUID,
         app_resolved_statements: AppResolvedStatements,
         ocr_markdown: str,
         expected_source: ArtifactSourceDigests,
@@ -317,17 +376,16 @@ class DocumentPipelineStateService:
         caller's transaction.
         """
 
+        document = await self.require_current_generation(
+            document_id=document_id,
+            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            lock=True,
+        )
         if not await self._claim_statement_publication_source(
             document_id=document_id,
             expected_source=expected_source,
         ):
             await self._raise_statement_source_claim_failure(document_id)
-        document = await self.session.get(Document, document_id)
-        if document is None:
-            raise DocumentPipelineStateInvariantError(
-                f"Document {document_id} source row was claimed for statement "
-                "publication but its document could not be loaded."
-            )
         await StatementIndexRepository(self.session).replace_for_document(
             document_id=document_id,
             app_resolved_statements=app_resolved_statements,
@@ -342,6 +400,74 @@ class DocumentPipelineStateService:
         await self.session.flush()
         await self.session.refresh(document)
         return document
+
+    async def begin_fresh_pipeline_generation(self, document_id: UUID) -> UUID:
+        """Atomically clear pipeline-derived state and establish a fresh lineage.
+
+        The immutable source PDF, mutable annotated display copy, project links,
+        arXiv provenance, and historical chat anchors are outside the processing
+        lineage and are intentionally preserved.
+        """
+
+        document = await self.session.scalar(
+            select(Document)
+            .where(Document.id == document_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if document is None:
+            raise DocumentPipelineDocumentMissing(
+                f"Document {document_id} was not found."
+            )
+
+        artifact = await self.session.get(DocumentArtifact, document_id)
+        if artifact is not None:
+            artifact.ocr_markdown = None
+            artifact.ocr_markdown_sha256 = None
+            artifact.ocr_blocks_json = None
+            artifact.ocr_blocks_sha256 = None
+            artifact.pdf_line_index_json = None
+            artifact.pdf_line_index_version = None
+            artifact.pdf_line_index_source_pdf_sha256 = None
+            artifact.rag_manifest_json = None
+
+        await self.session.execute(
+            delete(DocumentAlignmentPage).where(
+                DocumentAlignmentPage.document_id == document_id
+            )
+        )
+        await self.session.execute(
+            delete(DocumentStatementExtractionPart).where(
+                DocumentStatementExtractionPart.document_id == document_id
+            )
+        )
+        await self.session.execute(
+            delete(DocumentStatementLabel).where(
+                DocumentStatementLabel.document_id == document_id
+            )
+        )
+        await self.session.execute(
+            delete(DocumentStatement).where(
+                DocumentStatement.document_id == document_id
+            )
+        )
+        await self.session.execute(
+            delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
+        await self.session.execute(
+            delete(ExtractionPipelineConfigRecord).where(
+                ExtractionPipelineConfigRecord.document_id == document_id
+            )
+        )
+
+        new_generation_id = uuid4()
+        document.pipeline_generation_id = new_generation_id
+        document.accepts_legacy_pipeline_tasks = False
+        document.status = DocumentStatus.uploaded
+        document.processing_progress_json = None
+        _clear_rag_generation(document)
+        await self.session.flush()
+        return new_generation_id
 
     async def _claim_statement_publication_source(
         self,
@@ -445,3 +571,14 @@ def _clear_rag_generation(document: Document) -> None:
     document.rag_indexing_source_pdf_sha256 = None
     document.rag_indexing_plan_sha256 = None
     document.rag_indexing_lease_expires_at = None
+
+
+async def begin_fresh_pipeline_generation(
+    session: AsyncSession,
+    document_id: UUID,
+) -> UUID:
+    """Internal transaction-scoped entry point for a destructive fresh lineage."""
+
+    return await DocumentPipelineStateService(session).begin_fresh_pipeline_generation(
+        document_id
+    )

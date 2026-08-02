@@ -29,6 +29,7 @@ class _StatementPublisher:
         extraction_config_reference,
         *,
         force_refresh,
+        expected_pipeline_generation_id=None,
         parent_request_id,
     ) -> EnqueuedPipelineTask:
         if self.fail:
@@ -58,6 +59,7 @@ class _PreparedRAGDispatcher:
         self,
         document_id,
         *,
+        expected_pipeline_generation_id=None,
         parent_request_id,
     ) -> EnqueuedPipelineTask:
         if self.fail:

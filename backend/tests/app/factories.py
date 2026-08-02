@@ -77,6 +77,7 @@ class AppTestFactory:
         status: DocumentStatus,
     ) -> UUID:
         document = await DocumentsRepository(session).create_document(
+            pipeline_generation_id=uuid4(),
             title=title,
             original_filename=original_filename,
             file_size=1,

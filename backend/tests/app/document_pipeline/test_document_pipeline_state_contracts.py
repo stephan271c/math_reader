@@ -151,11 +151,18 @@ async def test_indexing_failure_preserves_last_progress(
 
     async with session_factory() as session:
         state = DocumentPipelineStateService(session)
+        document = await session.get(Document, document_id)
+        assert document is not None
         await state.update_processing_progress(
             document_id=document_id,
+            expected_pipeline_generation_id=document.pipeline_generation_id,
             progress=progress,
         )
-        await state.update_status(document_id, DocumentStatus.indexing_failed)
+        await state.update_status(
+            document_id,
+            DocumentStatus.indexing_failed,
+            expected_pipeline_generation_id=document.pipeline_generation_id,
+        )
         await session.commit()
 
     async with session_factory() as session:
@@ -176,11 +183,18 @@ async def test_resumed_indexing_start_preserves_last_progress(
 
     async with session_factory() as session:
         state = DocumentPipelineStateService(session)
+        document = await session.get(Document, document_id)
+        assert document is not None
         await state.update_processing_progress(
             document_id=document_id,
+            expected_pipeline_generation_id=document.pipeline_generation_id,
             progress=progress,
         )
-        await state.update_status(document_id, DocumentStatus.indexing_pending)
+        await state.update_status(
+            document_id,
+            DocumentStatus.indexing_pending,
+            expected_pipeline_generation_id=document.pipeline_generation_id,
+        )
         await session.commit()
 
     async with session_factory() as session:

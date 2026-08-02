@@ -64,6 +64,7 @@ class DocumentsRepository:
         self,
         *,
         document_id: UUID | None = None,
+        pipeline_generation_id: UUID,
         title: str,
         original_filename: str,
         file_size: int,
@@ -71,6 +72,7 @@ class DocumentsRepository:
         status: DocumentStatus,
     ) -> Document:
         document = Document(
+            pipeline_generation_id=pipeline_generation_id,
             title=title,
             original_filename=original_filename,
             file_size=file_size,

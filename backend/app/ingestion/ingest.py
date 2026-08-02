@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -92,6 +92,7 @@ class DocumentIngestService:
         )
         document = await self.documents.create_document(
             document_id=document_id,
+            pipeline_generation_id=uuid4(),
             title=source_pdf.title,
             original_filename=source_pdf.filename,
             file_size=len(payload),
@@ -131,12 +132,18 @@ class DocumentIngestService:
             }
         )
 
-    async def record_ocr_enqueue_failure(self, document_id: UUID) -> Document:
+    async def record_ocr_enqueue_failure(
+        self,
+        document_id: UUID,
+        *,
+        expected_pipeline_generation_id: UUID,
+    ) -> Document:
         # Domain failure recording: update document state and write a normal log.
         # This does not create a diagnostic database row.
         document = await self.document_state.update_status(
             document_id,
             DocumentStatus.failed,
+            expected_pipeline_generation_id=expected_pipeline_generation_id,
         )
         logger.exception(
             "Document %s was saved, but OCR could not be queued.", document_id
@@ -256,13 +263,17 @@ class DocumentIngestService:
         return document
 
     async def record_statement_extraction_enqueue_failure(
-        self, document_id: UUID
+        self,
+        document_id: UUID,
+        *,
+        expected_pipeline_generation_id: UUID,
     ) -> Document:
         # Domain failure recording: update document state and write a normal log.
         # This does not create a diagnostic database row.
         document = await self.document_state.update_status(
             document_id,
             DocumentStatus.statement_failed,
+            expected_pipeline_generation_id=expected_pipeline_generation_id,
         )
         logger.exception(
             "Statement extraction for document %s could not be queued.",

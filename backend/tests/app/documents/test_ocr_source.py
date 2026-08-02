@@ -469,6 +469,8 @@ async def test_cached_layout_snapshot_cannot_bypass_statement_source_fence(
         await session.commit()
 
     async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
         with pytest.raises(StatementPublicationSourceStaleError):
             await DocumentPipelineStateService(session).store_statement_success(
                 document_id=document_id,
@@ -477,6 +479,7 @@ async def test_cached_layout_snapshot_cannot_bypass_statement_source_fence(
                 ),
                 ocr_markdown=cached.ocr_source.content.markdown,
                 expected_source=stale_source,
+                expected_pipeline_generation_id=document.pipeline_generation_id,
             )
 
     assert cached.ocr_source.content.markdown == "Document text."

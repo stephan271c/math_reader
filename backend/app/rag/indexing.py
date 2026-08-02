@@ -439,6 +439,7 @@ class RAGIndexingService:
                     progress_session
                 ).update_processing_progress(
                     document_id=fence.document_id,
+                    expected_pipeline_generation_id=fence.pipeline_generation_id,
                     progress=progress,
                 )
                 await progress_session.commit()

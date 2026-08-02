@@ -11,6 +11,7 @@ import app.document_pipeline.tasks as document_pipeline_tasks
 from app.core.config import PipelineDiagnosticDetail
 from app.document_pipeline.dispatch import CeleryDocumentPipelinePublisher
 from app.document_pipeline.flow import PipelinePhase
+from app.document_pipeline.publication import PIPELINE_GENERATION_ID_HEADER
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.document_pipeline.tasks import process_document_ocr_task
 from app.documents.enums import DocumentStatus
@@ -68,12 +69,27 @@ def _run_process_document_ocr_task(
     extraction_config_reference: dict[str, str] | None,
     *,
     task_id: str = "ocr-test-task-id",
+    pipeline_generation_id: UUID | None = None,
 ) -> None:
-    process_document_ocr_task.push_request(id=task_id, retries=0, headers={})
+    process_document_ocr_task.push_request(
+        id=task_id,
+        retries=0,
+        headers={PIPELINE_GENERATION_ID_HEADER: pipeline_generation_id or uuid4()},
+    )
     try:
         process_document_ocr_task.run(document_id, extraction_config_reference)
     finally:
         process_document_ocr_task.pop_request()
+
+
+def _pipeline_generation_id(session_factory, document_id: UUID) -> UUID:
+    async def load() -> UUID:
+        async with session_factory() as session:
+            document = await session.get(Document, document_id)
+            assert document is not None
+            return document.pipeline_generation_id
+
+    return asyncio.run(load())
 
 
 @pytest.mark.parametrize(
@@ -108,7 +124,9 @@ def test_process_document_ocr_task_invokes_service_and_continues_flow(
             captured["settings"] = settings
             captured["provider"] = provider
 
-        async def process_document(self, document_id: UUID, *, correlation) -> None:
+        async def process_document(
+            self, document_id: UUID, *, expected_pipeline_generation_id, correlation
+        ) -> None:
             captured["document_id"] = document_id
 
     monkeypatch.setattr("app.document_pipeline.tasks.DocumentOcrService", _FakeService)
@@ -126,6 +144,7 @@ def test_process_document_ocr_task_invokes_service_and_continues_flow(
             phase,
             *,
             document_id,
+            expected_pipeline_generation_id,
             extraction_config_reference,
             correlation,
         ) -> PipelineTaskOutcome:
@@ -182,7 +201,9 @@ def test_existing_task_payload_uses_the_provider_selected_after_restart(
             assert session_factory_arg is session_factory
             selected_providers.append(provider.identity.name)
 
-        async def process_document(self, document_id: UUID, *, correlation) -> None:
+        async def process_document(
+            self, document_id: UUID, *, expected_pipeline_generation_id, correlation
+        ) -> None:
             return None
 
     class _FakeFlow:
@@ -200,6 +221,7 @@ def test_existing_task_payload_uses_the_provider_selected_after_restart(
             phase,
             *,
             document_id,
+            expected_pipeline_generation_id,
             extraction_config_reference,
             correlation,
         ) -> PipelineTaskOutcome:
@@ -271,7 +293,9 @@ def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(
         def __init__(self, session_factory, *, settings, provider) -> None:
             pass
 
-        async def process_document(self, document_id: UUID, *, correlation) -> None:
+        async def process_document(
+            self, document_id: UUID, *, expected_pipeline_generation_id, correlation
+        ) -> None:
             raise RuntimeError("ocr failed")
 
     monkeypatch.setattr(
@@ -369,6 +393,9 @@ def test_unavailable_mineru_task_fails_inside_ocr_service_boundary(
             document_id,
             None,
             task_id="ocr-unavailable-mineru-task-id",
+            pipeline_generation_id=_pipeline_generation_id(
+                session_factory, document_id
+            ),
         )
 
     async def assert_failure() -> None:
@@ -450,6 +477,7 @@ def test_ready_mineru_task_reaches_provider_boundary_and_continues(
             phase,
             *,
             document_id,
+            expected_pipeline_generation_id,
             extraction_config_reference,
             correlation,
         ) -> PipelineTaskOutcome:
@@ -483,6 +511,7 @@ def test_ready_mineru_task_reaches_provider_boundary_and_continues(
         document_id,
         None,
         task_id="ocr-ready-mineru-task-id",
+        pipeline_generation_id=_pipeline_generation_id(session_factory, document_id),
     )
 
     assert parse_calls == [partial_non_alignment_ocr_source_pdf()]
@@ -512,10 +541,14 @@ def test_process_document_ocr_task_marks_statement_failed_when_flow_enqueue_fail
         def __init__(self, session_factory_arg, *, settings, provider) -> None:
             self.session_factory = session_factory_arg
 
-        async def process_document(self, document_id: UUID, *, correlation) -> None:
+        async def process_document(
+            self, document_id: UUID, *, expected_pipeline_generation_id, correlation
+        ) -> None:
             async with self.session_factory() as session:
                 await DocumentPipelineStateService(session).update_status(
-                    document_id, DocumentStatus.ocr_ready
+                    document_id,
+                    DocumentStatus.ocr_ready,
+                    expected_pipeline_generation_id=(expected_pipeline_generation_id),
                 )
                 await session.commit()
 
@@ -527,6 +560,7 @@ def test_process_document_ocr_task_marks_statement_failed_when_flow_enqueue_fail
         extraction_config_reference,
         *,
         force_refresh,
+        expected_pipeline_generation_id,
         parent_request_id,
     ) -> None:
         captured["flow_phase"] = PipelinePhase.STATEMENT_EXTRACTION
@@ -552,6 +586,9 @@ def test_process_document_ocr_task_marks_statement_failed_when_flow_enqueue_fail
             document_id,
             extraction_config_reference,
             task_id="ocr-flow-enqueue-failure-task-id",
+            pipeline_generation_id=_pipeline_generation_id(
+                session_factory, document_id
+            ),
         )
 
     assert captured["flow_phase"] == PipelinePhase.STATEMENT_EXTRACTION

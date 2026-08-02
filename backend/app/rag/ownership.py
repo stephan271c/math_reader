@@ -49,11 +49,13 @@ class RAGWorkAdmission:
     document: Document
     outcome: RAGAdmissionOutcome
     run_token: UUID
+    pipeline_generation_id: UUID
 
 
 @dataclass(frozen=True, slots=True)
 class RAGDispatchReservation:
     document_id: UUID
+    pipeline_generation_id: UUID
     run_token: UUID
     dispatch_token: UUID
     admitted_request_id: str | None
@@ -62,6 +64,7 @@ class RAGDispatchReservation:
 @dataclass(frozen=True, slots=True)
 class RAGExecutionFence:
     document_id: UUID
+    pipeline_generation_id: UUID
     run_token: UUID
     owner_task_id: str
 
@@ -125,13 +128,22 @@ class RAGWorkRepository:
         allow_prepared_handoff: bool = False,
         require_ready_artifact: bool = True,
         force_reindex: bool = False,
+        expected_pipeline_generation_id: UUID | None = None,
     ) -> RAGWorkAdmission | None:
         """Atomically admit, join, complete-fast-path, or resume current work."""
 
         document = await self.session.scalar(
-            select(Document).where(Document.id == document_id).with_for_update()
+            select(Document)
+            .where(Document.id == document_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if document is None:
+            return None
+        if (
+            expected_pipeline_generation_id is not None
+            and document.pipeline_generation_id != expected_pipeline_generation_id
+        ):
             return None
         if document.rag_indexing_state in {
             RAGIndexingState.queued,
@@ -156,6 +168,7 @@ class RAGWorkRepository:
                 document=document,
                 outcome=RAGAdmissionOutcome.already_complete,
                 run_token=_required_run_token(document),
+                pipeline_generation_id=document.pipeline_generation_id,
             )
 
         if source_matches and document.rag_indexing_state in {
@@ -168,6 +181,7 @@ class RAGWorkRepository:
                     document=document,
                     outcome=RAGAdmissionOutcome.joined,
                     run_token=_required_run_token(document),
+                    pipeline_generation_id=document.pipeline_generation_id,
                 )
 
         resumable = source_matches and document.rag_indexing_state in {
@@ -244,6 +258,7 @@ class RAGWorkRepository:
                 allow_prepared_handoff=allow_prepared_handoff,
                 require_ready_artifact=require_ready_artifact,
                 force_reindex=force_reindex,
+                expected_pipeline_generation_id=expected_pipeline_generation_id,
             )
         if not source_matches or force_reindex:
             # Checkpoints belong to the source/plan fence and cannot cross it.
@@ -259,6 +274,7 @@ class RAGWorkRepository:
                 else RAGAdmissionOutcome.admitted
             ),
             run_token=token,
+            pipeline_generation_id=document.pipeline_generation_id,
         )
 
     async def reserve_dispatch(
@@ -282,6 +298,7 @@ class RAGWorkRepository:
                     rag_indexing_lease_expires_at=self._lease_expiry(),
                 )
                 .returning(
+                    Document.pipeline_generation_id,
                     Document.rag_indexing_run_token,
                     Document.rag_indexing_request_id,
                 )
@@ -290,7 +307,8 @@ class RAGWorkRepository:
         if row is None:
             await self._raise_if_malformed_live_generation(document_id)
             return None
-        run_token = row[0]
+        pipeline_generation_id = row[0]
+        run_token = row[1]
         if run_token is None:
             raise RAGAuthorityInvariantError(
                 f"Document {document_id} dispatch reservation is missing "
@@ -298,9 +316,10 @@ class RAGWorkRepository:
             )
         return RAGDispatchReservation(
             document_id=document_id,
+            pipeline_generation_id=pipeline_generation_id,
             run_token=run_token,
             dispatch_token=dispatch_token,
-            admitted_request_id=row[1],
+            admitted_request_id=row[2],
         )
 
     async def attach_dispatched_task(
@@ -313,6 +332,7 @@ class RAGWorkRepository:
             update(Document)
             .where(
                 Document.id == reservation.document_id,
+                Document.pipeline_generation_id == reservation.pipeline_generation_id,
                 Document.rag_indexing_run_token == reservation.run_token,
                 Document.rag_indexing_dispatch_token == reservation.dispatch_token,
                 Document.rag_indexing_state.in_(
@@ -350,6 +370,7 @@ class RAGWorkRepository:
             update(Document)
             .where(
                 Document.id == reservation.document_id,
+                Document.pipeline_generation_id == reservation.pipeline_generation_id,
                 Document.rag_indexing_run_token == reservation.run_token,
                 Document.rag_indexing_dispatch_token == reservation.dispatch_token,
                 Document.rag_indexing_state == RAGIndexingState.queued,
@@ -372,6 +393,7 @@ class RAGWorkRepository:
         document_id: UUID,
         *,
         run_token: UUID,
+        expected_pipeline_generation_id: UUID | None = None,
         owner_task_id: str,
         celery_task_id: str | None = None,
     ) -> bool:
@@ -383,10 +405,16 @@ class RAGWorkRepository:
                 | (Document.rag_indexing_celery_task_id == celery_task_id),
             )
         )
+        generation_predicates = (
+            ()
+            if expected_pipeline_generation_id is None
+            else (Document.pipeline_generation_id == expected_pipeline_generation_id,)
+        )
         result = await self.session.execute(
             update(Document)
             .where(
                 Document.id == document_id,
+                *generation_predicates,
                 Document.rag_indexing_run_token == run_token,
                 Document.rag_indexing_state == RAGIndexingState.queued,
                 Document.rag_indexing_lease_expires_at.is_not(None),
@@ -556,6 +584,7 @@ class RAGWorkRepository:
 def _owner_predicates(fence: RAGExecutionFence):
     return (
         Document.id == fence.document_id,
+        Document.pipeline_generation_id == fence.pipeline_generation_id,
         Document.rag_indexing_run_token == fence.run_token,
         Document.rag_indexing_state == RAGIndexingState.active,
         Document.rag_indexing_owner_task_id == fence.owner_task_id,

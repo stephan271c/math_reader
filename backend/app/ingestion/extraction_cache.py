@@ -8,6 +8,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.upsert import dialect_upsert_insert
+from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.models import DocumentStatementExtractionPart
 from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import NormalizedExtractionPayload
@@ -62,9 +63,11 @@ class DocumentStatementExtractionCache:
         session_factory: async_sessionmaker[AsyncSession],
         *,
         document_id: UUID,
+        expected_pipeline_generation_id: UUID | None = None,
     ) -> None:
         self.session_factory = session_factory
         self.document_id = document_id
+        self.expected_pipeline_generation_id = expected_pipeline_generation_id
 
     async def load_parts(
         self,
@@ -77,6 +80,7 @@ class DocumentStatementExtractionCache:
 
         chunks_by_id = {chunk.chunk_id: chunk for chunk in chunks}
         async with self.session_factory() as session:
+            await self._require_generation(session)
             result = await session.scalars(
                 select(DocumentStatementExtractionPart).where(
                     DocumentStatementExtractionPart.document_id == self.document_id,
@@ -115,6 +119,7 @@ class DocumentStatementExtractionCache:
             return
 
         async with self.session_factory() as session:
+            await self._require_generation(session, lock=True)
             await session.execute(
                 delete(DocumentStatementExtractionPart).where(
                     DocumentStatementExtractionPart.document_id == self.document_id,
@@ -141,6 +146,7 @@ class DocumentStatementExtractionCache:
             "payload_json": _serialize_normalized_extraction_payload(payload),
         }
         async with self.session_factory() as session:
+            await self._require_generation(session, lock=True)
             statement = dialect_upsert_insert(
                 session,
                 DocumentStatementExtractionPart,
@@ -164,3 +170,19 @@ class DocumentStatementExtractionCache:
                 )
             )
             await session.commit()
+
+    async def _require_generation(
+        self,
+        session: AsyncSession,
+        *,
+        lock: bool = False,
+    ) -> None:
+        state = DocumentPipelineStateService(session)
+        if self.expected_pipeline_generation_id is None:
+            await state._get_document_or_raise(self.document_id)
+            return
+        await state.require_current_generation(
+            document_id=self.document_id,
+            expected_pipeline_generation_id=self.expected_pipeline_generation_id,
+            lock=lock,
+        )

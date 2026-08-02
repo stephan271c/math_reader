@@ -8,9 +8,10 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Enum,
     ForeignKey,
@@ -70,6 +71,20 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # not update this value because OCR/RAG provenance and duplicate detection
     # are tied to the original bytes only.
     checksum_sha256: Mapped[str] = mapped_column(NulStrippingString(64), nullable=False)
+    # Durable identity for one all-or-nothing processing lineage. Worker attempt
+    # IDs and stage-specific ownership tokens are subordinate to this boundary.
+    pipeline_generation_id: Mapped[UUID] = mapped_column(
+        Uuid, default=uuid4, nullable=False
+    )
+    # Deployments upgrading from pre-generation workers may still receive tasks
+    # that lack the generation header. Only the migration-backfilled generation
+    # accepts those deliveries; a fresh generation permanently closes the seam.
+    accepts_legacy_pipeline_tasks: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=text("false"),
+        nullable=False,
+    )
     status: Mapped[DocumentStatus] = mapped_column(
         Enum(DocumentStatus, native_enum=False),
         default=DocumentStatus.uploaded,

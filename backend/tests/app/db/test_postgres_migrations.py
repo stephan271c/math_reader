@@ -108,7 +108,7 @@ def test_postgres_alembic_base_to_head_builds_types_and_search_indexes(
                 )
             ).one()
 
-        assert revision == "0060_native_arxiv_source_magic"
+        assert revision == "0061_document_pipeline_generation"
         assert artifact_columns["ocr_blocks_json"] == "JSONB"
         assert chunk_columns["embedding"].startswith("VECTOR")
         assert (
@@ -639,7 +639,7 @@ def test_postgres_v2_chat_cutover_rolls_back_then_repairs_missing_resolution(
                     )
                 ).tuples()
             }
-        assert revision == "0060_native_arxiv_source_magic"
+        assert revision == "0061_document_pipeline_generation"
         assert stored[valid_id] == {**valid_metadata, "message_schema_version": 2}
         assert "name_resolution" not in stored[valid_id]["ui_parts"][0]["output"]
         assert stored[invalid_id] == {

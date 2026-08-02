@@ -107,6 +107,7 @@ async def run(
                 lease_policy=lease_policy,
                 session_factory=session_factory,
                 embedding_runtime=embedding_runtime,
+                expected_pipeline_generation_id=admission.pipeline_generation_id,
                 run_token=admission.run_token,
             )
     count = len(document_ids)

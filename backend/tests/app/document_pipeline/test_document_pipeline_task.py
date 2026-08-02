@@ -23,6 +23,7 @@ from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 from app.document_pipeline.publication import (
     EnqueuedPipelineTask,
     PARENT_REQUEST_ID_HEADER,
+    PIPELINE_GENERATION_ID_HEADER,
     RAG_RUN_TOKEN_HEADER,
 )
 from app.document_pipeline.state import StatementPublicationSourceStaleError
@@ -77,6 +78,7 @@ class _SuccessfulRAGPublisher:
         document_id: UUID,
         *,
         run_token: UUID,
+        expected_pipeline_generation_id: UUID | None = None,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask:
         self.published_run_token = run_token
@@ -189,6 +191,7 @@ async def test_celery_publisher_preserves_phase_payloads_when_observation_fails(
     document_id = uuid4()
     extraction_config_reference = ExtractionConfigReference.environment().to_task_arg()
     run_token = uuid4()
+    pipeline_generation_id = uuid4()
     publisher = build_celery_document_pipeline_publisher(
         session_factory, pipeline_tasks.settings
     )
@@ -196,32 +199,42 @@ async def test_celery_publisher_preserves_phase_payloads_when_observation_fails(
     ocr_dispatch = await publisher.dispatch_ocr(
         document_id,
         extraction_config_reference,
+        expected_pipeline_generation_id=pipeline_generation_id,
         parent_request_id="req_parent",
     )
     statement_dispatch = await publisher.dispatch_statements(
         document_id,
         extraction_config_reference,
         force_refresh=True,
+        expected_pipeline_generation_id=pipeline_generation_id,
         parent_request_id="req_parent",
     )
     monkeypatch.setattr(process_document_rag_task, "apply_async", capture_rag_task)
     rag_dispatch = await publisher.dispatch_rag(
         document_id,
         run_token=run_token,
+        expected_pipeline_generation_id=pipeline_generation_id,
         parent_request_id="req_parent",
     )
 
     assert captured == {
         "ocr_args": [document_id, extraction_config_reference],
         "ocr_queue": "math_reader.ocr",
-        "ocr_headers": {"parent_request_id": "req_parent"},
+        "ocr_headers": {
+            "parent_request_id": "req_parent",
+            PIPELINE_GENERATION_ID_HEADER: pipeline_generation_id,
+        },
         "statement_args": [document_id, extraction_config_reference, True],
         "statement_queue": "math_reader.ocr",
-        "statement_headers": {"parent_request_id": "req_parent"},
+        "statement_headers": {
+            "parent_request_id": "req_parent",
+            PIPELINE_GENERATION_ID_HEADER: pipeline_generation_id,
+        },
         "rag_args": [document_id],
         "rag_queue": "math_reader.ocr",
         "rag_headers": {
             "parent_request_id": "req_parent",
+            PIPELINE_GENERATION_ID_HEADER: pipeline_generation_id,
             RAG_RUN_TOKEN_HEADER: run_token,
         },
     }
@@ -230,6 +243,7 @@ async def test_celery_publisher_preserves_phase_payloads_when_observation_fails(
     assert rag_dispatch.pipeline_phase == PipelinePhase.RAG
     assert captured["rag_headers"] == {
         "parent_request_id": "req_parent",
+        PIPELINE_GENERATION_ID_HEADER: pipeline_generation_id,
         RAG_RUN_TOKEN_HEADER: run_token,
     }
 
@@ -707,7 +721,14 @@ async def test_rag_compensation_failure_preserves_publication_exception(
     compensation_attempts = 0
 
     class _FailingRAGPublisher:
-        async def dispatch_rag(self, document_id, *, run_token, parent_request_id):
+        async def dispatch_rag(
+            self,
+            document_id,
+            *,
+            run_token,
+            expected_pipeline_generation_id=None,
+            parent_request_id,
+        ):
             del document_id, run_token, parent_request_id
             raise publication_error
 
@@ -787,6 +808,7 @@ async def test_generic_rag_phase_admits_and_dispatches_the_durable_run_token(
     assert isinstance(headers, dict)
     assert headers == {
         "parent_request_id": "req_parent",
+        PIPELINE_GENERATION_ID_HEADER: headers[PIPELINE_GENERATION_ID_HEADER],
         RAG_RUN_TOKEN_HEADER: headers[RAG_RUN_TOKEN_HEADER],
     }
     async with session_factory() as session:
@@ -795,6 +817,7 @@ async def test_generic_rag_phase_admits_and_dispatches_the_durable_run_token(
     assert document.status == DocumentStatus.chunks_pending
     assert document.rag_indexing_state == RAGIndexingState.queued
     assert document.rag_indexing_run_token == headers[RAG_RUN_TOKEN_HEADER]
+    assert document.pipeline_generation_id == headers[PIPELINE_GENERATION_ID_HEADER]
     assert document.rag_indexing_celery_task_id == captured["task_id"]
     assert captured["observed_task"] is dispatch
     assert captured["settings"] is pipeline_tasks.settings
@@ -947,8 +970,13 @@ def test_process_document_task_wrappers_delegate_lifecycle_correlation_to_runner
     async def fake_record_pipeline_lifecycle_event(**kwargs) -> None:
         return None
 
-    async def fake_runner(*args, correlation: CorrelationSnapshot):
+    async def fake_runner(
+        *args,
+        expected_pipeline_generation_id: UUID | None,
+        correlation: CorrelationSnapshot,
+    ):
         captured["args"] = args
+        captured["pipeline_generation_id"] = expected_pipeline_generation_id
         captured["correlation"] = correlation
         return pipeline.PipelineTaskOutcome.COMPLETED
 
@@ -968,10 +996,14 @@ def test_process_document_task_wrappers_delegate_lifecycle_correlation_to_runner
         extraction_config_reference if arg == "reference" else arg for arg in extra_args
     )
     celery_task_id = f"{phase}-celery-task-id"
+    pipeline_generation_id = uuid4()
     task.push_request(
         id=celery_task_id,
         retries=1,
-        headers={PARENT_REQUEST_ID_HEADER: "req_parent"},
+        headers={
+            PARENT_REQUEST_ID_HEADER: "req_parent",
+            PIPELINE_GENERATION_ID_HEADER: pipeline_generation_id,
+        },
     )
     try:
         task.run(document_id, *resolved_extra_args)
@@ -979,6 +1011,7 @@ def test_process_document_task_wrappers_delegate_lifecycle_correlation_to_runner
         task.pop_request()
 
     assert captured["args"] == (document_id, *resolved_extra_args)
+    assert captured["pipeline_generation_id"] == pipeline_generation_id
     assert captured["correlation"] == CorrelationSnapshot(
         document_id=document_id,
         pipeline_phase=phase,
@@ -1028,8 +1061,13 @@ async def test_run_document_rag_task_uses_task_scoped_session_factory(
     )
     monkeypatch.setattr("app.document_pipeline.tasks.RAGIndexingService", _FakeService)
 
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        pipeline_generation_id = document.pipeline_generation_id
     await pipeline_tasks._run_document_rag_task(
         document_id,
+        expected_pipeline_generation_id=pipeline_generation_id,
         correlation=CorrelationSnapshot(document_id=document_id, pipeline_phase="rag"),
     )
 
@@ -1062,7 +1100,9 @@ async def test_run_document_ocr_task_skips_flow_when_document_was_deleted(
             del settings, provider
             captured["session_factory"] = session_factory_arg
 
-        async def process_document(self, document_id: UUID, *, correlation):
+        async def process_document(
+            self, document_id: UUID, *, expected_pipeline_generation_id, correlation
+        ):
             captured["document_id"] = document_id
             captured["correlation"] = correlation
             return pipeline.PipelineTaskOutcome.SKIPPED
@@ -1087,6 +1127,7 @@ async def test_run_document_ocr_task_skips_flow_when_document_was_deleted(
     outcome = await pipeline_tasks._run_document_ocr_task(
         document_id,
         ExtractionConfigReference.environment().to_task_arg(),
+        expected_pipeline_generation_id=uuid4(),
         correlation=correlation,
     )
 

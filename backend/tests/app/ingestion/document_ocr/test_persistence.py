@@ -598,14 +598,19 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
         _StateService,
     )
     provider = _MineruFixtureProvider()
+    expected_pipeline_generation_id = uuid4()
     service = DocumentOcrService(
         session_factory,
         settings=Settings(_env_file=None),
         provider=provider,
     )
 
-    async def load_source_pdf(loaded_document_id: UUID) -> OcrSourcePdf:
+    async def load_source_pdf(
+        loaded_document_id: UUID,
+        received_pipeline_generation_id: UUID,
+    ) -> OcrSourcePdf:
         assert loaded_document_id == document_id
+        assert received_pipeline_generation_id == expected_pipeline_generation_id
         return OcrSourcePdf(
             payload=source_pdf,
             sha256=hashlib.sha256(source_pdf).hexdigest(),
@@ -619,7 +624,10 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
     monkeypatch.setattr(service, "_load_source_pdf", load_source_pdf)
     monkeypatch.setattr(service, "_stage_recorder", stage_recorder)
 
-    outcome = await service.process_document(document_id)
+    outcome = await service.process_document(
+        document_id,
+        expected_pipeline_generation_id=expected_pipeline_generation_id,
+    )
 
     expected_source = AlignmentSourceSnapshot(
         content=CanonicalOcrContent(
@@ -638,6 +646,7 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
         "source": expected_source,
         "pdf_line_index": _use_readable_pdf_line_index_for_fake_pdf_bytes,
         "expected_source_pdf_sha256": hashlib.sha256(source_pdf).hexdigest(),
+        "expected_pipeline_generation_id": expected_pipeline_generation_id,
     }
     assert alignment_inputs == {
         "source": AlignmentPageBuildSource(
@@ -761,10 +770,13 @@ async def test_canonical_content_mutation_isolation_survives_ocr_persistence(
     with monkeypatch.context() as context:
         context.setattr(CanonicalOcrContent, "copy_blocks", unexpected_persistence_copy)
         async with session_factory() as session:
+            document = await session.get(Document, document_id)
+            assert document is not None
             await DocumentPipelineStateService(session).store_ocr_success(
                 document_id=document_id,
                 source=source,
                 pdf_line_index=_use_readable_pdf_line_index_for_fake_pdf_bytes,
+                expected_pipeline_generation_id=document.pipeline_generation_id,
             )
             await session.commit()
 

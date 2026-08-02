@@ -79,11 +79,13 @@ async def resume_document_statements(
                 document_id,
                 extraction_config=resolved_extraction_config,
                 force_refresh=force_refresh,
+                expected_pipeline_generation_id=document.pipeline_generation_id,
                 parent_request_id=get_request_id(request),
             )
         except DocumentPipelineDispatchError as exc:
             document = await ingest.record_statement_extraction_enqueue_failure(
-                document_id
+                document_id,
+                expected_pipeline_generation_id=document.pipeline_generation_id,
             )
             await session.commit()
             raise DocumentStatementExtractionEnqueueError(document_id) from exc

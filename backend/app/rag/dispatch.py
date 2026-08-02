@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.document_pipeline.gateway import RAGPhasePublisher
 from app.document_pipeline.publication import EnqueuedPipelineTask
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
+from app.document_pipeline.state import DocumentPipelineGenerationStaleError
 from app.documents.models import Document
 from app.rag.ownership import (
     RAGDispatchReservation,
@@ -36,6 +37,7 @@ class PreparedRAGPhaseDispatcher(Protocol):
         self,
         document_id: UUID,
         *,
+        expected_pipeline_generation_id: UUID | None = None,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask | None: ...
 
@@ -58,6 +60,7 @@ class DurableAdmittedRAGPhaseDispatcher:
         self,
         document_id: UUID,
         *,
+        expected_pipeline_generation_id: UUID | None = None,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask | None:
         """Durably admit an automatic statement-to-RAG handoff, then publish it."""
@@ -70,11 +73,22 @@ class DurableAdmittedRAGPhaseDispatcher:
                 document_id,
                 request_id=parent_request_id,
                 allow_prepared_handoff=True,
+                expected_pipeline_generation_id=(expected_pipeline_generation_id),
             )
             if admission is None:
-                if await session.get(Document, document_id) is None:
+                current = await session.get(Document, document_id)
+                if current is None:
                     raise DocumentPipelineDocumentMissing(
                         f"Document {document_id} was not found."
+                    )
+                if (
+                    expected_pipeline_generation_id is not None
+                    and current.pipeline_generation_id
+                    != expected_pipeline_generation_id
+                ):
+                    raise DocumentPipelineGenerationStaleError(
+                        f"Pipeline generation {expected_pipeline_generation_id} "
+                        f"for document {document_id} is stale."
                     )
                 raise RuntimeError(
                     f"Document {document_id} could not admit prepared RAG work."
@@ -96,6 +110,7 @@ class DurableAdmittedRAGPhaseDispatcher:
                 document_id,
                 parent_request_id=reservation.admitted_request_id,
                 run_token=reservation.run_token,
+                expected_pipeline_generation_id=(reservation.pipeline_generation_id),
             )
         except Exception:
             try:

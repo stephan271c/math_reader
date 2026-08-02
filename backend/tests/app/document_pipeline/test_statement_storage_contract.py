@@ -101,7 +101,8 @@ async def test_statement_state_storage_requires_existing_artifact(
 ) -> None:
     document_id = uuid4()
     async with session_factory() as session:
-        session.add(_pending_document(document_id))
+        document = _pending_document(document_id)
+        session.add(document)
         await session.flush()
 
         with pytest.raises(ValueError, match="OCR artifact available"):
@@ -110,6 +111,7 @@ async def test_statement_state_storage_requires_existing_artifact(
                 app_resolved_statements=_app_resolved({"statements": []}),
                 ocr_markdown=OCR_MARKDOWN,
                 expected_source=NULL_SOURCE,
+                expected_pipeline_generation_id=document.pipeline_generation_id,
             )
 
         artifact = await session.get(DocumentArtifact, document_id)
@@ -143,6 +145,7 @@ async def test_statement_state_storage_requires_ocr_artifact_before_writes(
                 app_resolved_statements=_app_resolved(_resolved_payload()),
                 ocr_markdown=OCR_MARKDOWN,
                 expected_source=NULL_SOURCE,
+                expected_pipeline_generation_id=document.pipeline_generation_id,
             )
 
         document = await session.get(Document, document_id)
@@ -174,7 +177,8 @@ async def test_statement_state_storage_rejects_markdown_mismatch_before_writes(
 ) -> None:
     document_id = uuid4()
     async with session_factory() as session:
-        session.add(_pending_document(document_id))
+        document = _pending_document(document_id)
+        session.add(document)
         artifact = DocumentArtifact(
             document_id=document_id,
             source_pdf=b"%PDF-1.4 source",
@@ -207,6 +211,7 @@ async def test_statement_state_storage_rejects_markdown_mismatch_before_writes(
                     ocr_blocks_sha256=artifact.ocr_blocks_sha256,
                     source_pdf_sha256=artifact.source_pdf_sha256,
                 ),
+                expected_pipeline_generation_id=document.pipeline_generation_id,
             )
 
         document = await session.get(Document, document_id)
@@ -237,7 +242,8 @@ async def test_statement_state_storage_rejects_source_pdf_mismatch_before_writes
 ) -> None:
     document_id = uuid4()
     async with session_factory() as session:
-        session.add(_pending_document(document_id))
+        document = _pending_document(document_id)
+        session.add(document)
         artifact = DocumentArtifact(
             document_id=document_id,
             source_pdf=b"%PDF-1.4 current",
@@ -267,6 +273,7 @@ async def test_statement_state_storage_rejects_source_pdf_mismatch_before_writes
                     ocr_blocks_sha256=artifact.ocr_blocks_sha256,
                     source_pdf_sha256="f" * 64,
                 ),
+                expected_pipeline_generation_id=document.pipeline_generation_id,
             )
 
         chunk_ids = list(
@@ -315,6 +322,7 @@ async def test_statement_state_storage_claims_matching_source_and_replaces_outpu
             app_resolved_statements=_app_resolved(_resolved_payload()),
             ocr_markdown=OCR_MARKDOWN,
             expected_source=_artifact_source(artifact),
+            expected_pipeline_generation_id=document.pipeline_generation_id,
         )
 
         statements = list(
@@ -387,6 +395,7 @@ async def test_stale_statement_publication_loses_to_same_markdown_new_geometry(
                     app_resolved_statements=_app_resolved(_resolved_payload()),
                     ocr_markdown=OCR_MARKDOWN,
                     expected_source=stale_source,
+                    expected_pipeline_generation_id=document.pipeline_generation_id,
                 )
 
     stale_publication = asyncio.create_task(publish_stale_result())

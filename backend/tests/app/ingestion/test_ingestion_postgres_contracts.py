@@ -292,6 +292,7 @@ async def test_postgres_checkpoint_hydrates_pgvector_as_builtin_floats(
         )
         fence = RAGExecutionFence(
             document_id=document_id,
+            pipeline_generation_id=admission.pipeline_generation_id,
             run_token=admission.run_token,
             owner_task_id="postgres-checkpoint-owner",
         )
