@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { getOcrSettings, updateOcrSettings } from "./ocr-settings";
+import { getOcrSettings, updateOcrSettings } from "@/lib/api-client/sdk.gen";
+import { backendClient, responseData } from "@/lib/api/client";
 
 const apiUrl = "http://ocr-settings.test";
 
@@ -21,7 +22,12 @@ test("getOcrSettings uses the typed route and forwards cancellation", async (t) 
   });
 
   const controller = new AbortController();
-  const status = await getOcrSettings(apiUrl, { signal: controller.signal });
+  const status = await responseData(
+    getOcrSettings({
+      client: backendClient(apiUrl),
+      signal: controller.signal,
+    }),
+  );
   const request = requests[0];
   assert.ok(request);
 
@@ -51,9 +57,12 @@ test("updateOcrSettings preserves an explicit POSIX path exactly", async (t) => 
   });
 
   const posixPath = "/opt/MinerU env/bin/mineru";
-  await updateOcrSettings(apiUrl, {
-    provider: "mineru",
-    mineru_executable: posixPath,
+  await updateOcrSettings({
+    body: {
+      provider: "mineru",
+      mineru_executable: posixPath,
+    },
+    client: backendClient(apiUrl),
   });
 
   assert.deepEqual(bodies, [
@@ -61,7 +70,7 @@ test("updateOcrSettings preserves an explicit POSIX path exactly", async (t) => 
   ]);
 });
 
-test("OCR adapter exposes backend error messages", async (t) => {
+test("configured client exposes backend OCR error messages", async (t) => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () =>
     Response.json(
@@ -79,7 +88,11 @@ test("OCR adapter exposes backend error messages", async (t) => {
   });
 
   await assert.rejects(
-    () => updateOcrSettings(apiUrl, { provider: "glmocr" }),
+    () =>
+      updateOcrSettings({
+        body: { provider: "glmocr" },
+        client: backendClient(apiUrl),
+      }),
     /OCR configuration could not be written/,
   );
 });

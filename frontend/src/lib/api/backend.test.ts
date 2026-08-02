@@ -2,20 +2,23 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  createDocumentChatAnchor,
-  deleteDocumentChatAnchor,
-  getDocumentStatementDetail,
   importArxivProjectDocument,
-  listDocumentChatAnchors,
-  listDocumentStatementCatalog,
-  resolveDocumentSelection,
   resumeDocumentStatements,
   retryDocumentOcr,
-  saveAnnotatedDocumentPdf,
-  updateProjectName,
   uploadProjectDocument,
   type ExtractionPipelineSettings,
 } from "@/lib/api/backend";
+import {
+  createDocumentChatAnchor,
+  deleteDocumentChatAnchor,
+  getDocumentStatementDetail,
+  listDocumentChatAnchors,
+  listDocumentStatementCatalog,
+  resolveDocumentSelection,
+  saveAnnotatedDocumentPdf,
+  updateProject,
+} from "@/lib/api-client/sdk.gen";
+import { backendClient, responseData } from "@/lib/api/client";
 import { ApiError as StructuredApiError } from "@/lib/api/errors";
 import {
   captureFetchRequest,
@@ -27,7 +30,7 @@ import {
 } from "@/test/fetch";
 import { apiRoutes, buildApiPath } from "../../../tests/fixtures/api-routes";
 
-test("updateProjectName sends project rename as JSON patch", async () => {
+test("generated updateProject sends project rename as JSON patch", async () => {
   const url = `http://api.test${buildApiPath(apiRoutes.updateProject, {
     project_id: "project-1",
   })}`;
@@ -44,10 +47,12 @@ test("updateProjectName sends project rename as JSON patch", async () => {
       },
     ],
     async () => {
-      const project = await updateProjectName(
-        "http://api.test",
-        "project-1",
-        "New Name",
+      const project = await responseData(
+        updateProject({
+          body: { name: "New Name" },
+          client: backendClient("http://api.test"),
+          path: { project_id: "project-1" },
+        }),
       );
 
       assert.equal(project.name, "New Name");
@@ -334,19 +339,21 @@ test("resolveDocumentSelection posts selection geometry to resolve endpoint", as
       });
     },
     async () => {
-      const result = await resolveDocumentSelection(
-        "http://api.test",
-        "doc-1",
-        {
-          pages: [
-            {
-              page_index: 0,
-              rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }],
-            },
-          ],
-          text: "raw text",
-        },
-        { signal: controller.signal },
+      const result = await responseData(
+        resolveDocumentSelection({
+          client: backendClient("http://api.test"),
+          body: {
+            pages: [
+              {
+                page_index: 0,
+                rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }],
+              },
+            ],
+            text: "raw text",
+          },
+          path: { document_id: "doc-1" },
+          signal: controller.signal,
+        }),
       );
 
       assert.equal(calls.length, 1);
@@ -395,11 +402,13 @@ test("saveAnnotatedDocumentPdf uploads a PDF multipart payload", async () => {
       const file = new File(["%PDF-1.4 annotated"], "paper.pdf", {
         type: "application/pdf",
       });
-      const metadata = await saveAnnotatedDocumentPdf(
-        "http://api.test",
-        "doc-1",
-        file,
-        { signal: controller.signal },
+      const metadata = await responseData(
+        saveAnnotatedDocumentPdf({
+          body: { file },
+          client: backendClient("http://api.test"),
+          path: { document_id: "doc-1" },
+          signal: controller.signal,
+        }),
       );
 
       assert.equal(calls.length, 1);
@@ -443,15 +452,22 @@ test("document chat anchor helpers create and list anchors", async () => {
       });
     },
     async () => {
-      await createDocumentChatAnchor("http://api.test", "doc-1", {
-        thread_id: "thread-1",
-        message_id: "message-1",
-        selected_text: "selected text",
-        pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
-        source_offsets: { start: 1, end: 4 },
-        sentence_indices: [0],
+      await createDocumentChatAnchor({
+        body: {
+          thread_id: "thread-1",
+          message_id: "message-1",
+          selected_text: "selected text",
+          pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
+          source_offsets: { start: 1, end: 4 },
+          sentence_indices: [0],
+        },
+        client: backendClient("http://api.test"),
+        path: { document_id: "doc-1" },
       });
-      await listDocumentChatAnchors("http://api.test", "doc-1");
+      await listDocumentChatAnchors({
+        client: backendClient("http://api.test"),
+        path: { document_id: "doc-1" },
+      });
 
       assert.equal(calls[0].method, "POST");
       assert.equal(
@@ -498,9 +514,11 @@ test("listDocumentStatementCatalog loads the document statement catalog", async 
       ]);
     },
     async () => {
-      const result = await listDocumentStatementCatalog(
-        "http://api.test",
-        "doc-1",
+      const result = await responseData(
+        listDocumentStatementCatalog({
+          client: backendClient("http://api.test"),
+          path: { document_id: "doc-1" },
+        }),
       );
 
       assert.equal(calls.length, 1);
@@ -547,10 +565,11 @@ test("getDocumentStatementDetail loads rich statement metadata", async () => {
       });
     },
     async () => {
-      const result = await getDocumentStatementDetail(
-        "http://api.test",
-        "doc-1",
-        4,
+      const result = await responseData(
+        getDocumentStatementDetail({
+          client: backendClient("http://api.test"),
+          path: { document_id: "doc-1", statement_index: 4 },
+        }),
       );
 
       assert.equal(calls.length, 1);
@@ -575,7 +594,10 @@ test("deleteDocumentChatAnchor sends document-scoped delete request", async () =
       return new Response(null, { status: 204 });
     },
     async () => {
-      await deleteDocumentChatAnchor("http://api.test", "doc-1", "anchor-1");
+      await deleteDocumentChatAnchor({
+        client: backendClient("http://api.test"),
+        path: { document_id: "doc-1", anchor_id: "anchor-1" },
+      });
 
       assert.equal(calls.length, 1);
       assert.equal(calls[0].method, "DELETE");
@@ -590,7 +612,7 @@ test("deleteDocumentChatAnchor sends document-scoped delete request", async () =
   );
 });
 
-test("backend api wrappers expose structured error responses", async () => {
+test("configured generated client exposes structured error responses", async () => {
   await withMockFetch(
     async () =>
       new Response(
@@ -609,7 +631,11 @@ test("backend api wrappers expose structured error responses", async () => {
       ),
     async () => {
       await assert.rejects(
-        updateProjectName("http://api.test", "project-1", "Duplicate"),
+        updateProject({
+          body: { name: "Duplicate" },
+          client: backendClient("http://api.test"),
+          path: { project_id: "project-1" },
+        }),
         (error) => {
           assert.equal(error instanceof StructuredApiError, true);
           assert.equal(
@@ -627,6 +653,7 @@ test("backend api wrappers expose structured error responses", async () => {
             (error as StructuredApiError).requestId,
             "req_project_conflict",
           );
+          assert.equal((error as StructuredApiError).status, 409);
           return true;
         },
       );

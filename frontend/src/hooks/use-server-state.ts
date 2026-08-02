@@ -11,15 +11,18 @@ import {
 } from "@tanstack/react-query";
 
 import {
-  getDocumentStatementDetail,
-  listDocumentChatAnchors,
-  listDocumentStatementCatalog,
   type DocumentChatAnchorRead,
   type DocumentRead,
   type DocumentStatementCatalogItem,
   type DocumentStatementDetailRead,
   type ProjectRead,
 } from "@/lib/api/backend";
+import {
+  getDocumentStatementDetail,
+  listDocumentChatAnchors,
+  listDocumentStatementCatalog,
+} from "@/lib/api-client/sdk.gen";
+import { backendClient, responseData } from "@/lib/api/client";
 import {
   getChatThreadForApi,
   listChatThreadMessagesForApi,
@@ -261,7 +264,13 @@ export function useDocumentChatAnchors(
     ...options,
     queryKey: queryKeys.documentChatAnchors(apiUrl, documentId),
     queryFn: ({ signal }) =>
-      listDocumentChatAnchors(apiUrl, documentId, { signal }),
+      responseData(
+        listDocumentChatAnchors({
+          client: backendClient(apiUrl),
+          path: { document_id: documentId },
+          signal,
+        }),
+      ),
     enabled: queryEnabled([apiUrl, documentId], options?.enabled),
   });
 }
@@ -285,7 +294,13 @@ export function documentStatementCatalogQueryOptions(
   return queryOptions<DocumentStatementCatalogItem[], Error>({
     queryKey: queryKeys.documentStatementCatalog(apiUrl, documentId),
     queryFn: ({ signal }) =>
-      listDocumentStatementCatalog(apiUrl, documentId, { signal }),
+      responseData(
+        listDocumentStatementCatalog({
+          client: backendClient(apiUrl),
+          path: { document_id: documentId },
+          signal,
+        }),
+      ),
   });
 }
 
@@ -301,9 +316,16 @@ export function documentStatementDetailQueryOptions(
       statementIndex,
     ),
     queryFn: ({ signal }) =>
-      getDocumentStatementDetail(apiUrl, documentId, statementIndex, {
-        signal,
-      }),
+      responseData(
+        getDocumentStatementDetail({
+          client: backendClient(apiUrl),
+          path: {
+            document_id: documentId,
+            statement_index: statementIndex,
+          },
+          signal,
+        }),
+      ),
     staleTime: STATEMENT_DETAIL_STALE_TIME_MS,
   });
 }

@@ -83,6 +83,25 @@ export function toApiError(error: unknown, fallback: string): Error {
   return new ApiError(unknownMessage(error, fallback), { cause: error });
 }
 
+export function toApiErrorWithStatus(
+  error: unknown,
+  fallback: string,
+  status?: number,
+): Error {
+  const apiError = toApiError(error, fallback);
+  if (status === undefined || apiError.name === "AbortError") {
+    return apiError;
+  }
+  if (apiError instanceof ApiError) {
+    apiError.status = status;
+    return apiError;
+  }
+  return new ApiError(apiError.message, {
+    cause: error,
+    status,
+  });
+}
+
 export function isApiErrorCode(error: unknown, code: string): boolean {
   if (error instanceof ApiError) {
     return error.code === code;

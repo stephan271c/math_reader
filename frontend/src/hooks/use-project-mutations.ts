@@ -8,12 +8,13 @@ import {
 } from "@tanstack/react-query";
 
 import { isApiErrorCode } from "@/lib/api/errors";
+import type { ProjectRead } from "@/lib/api/backend";
 import {
   createProject as createProjectRequest,
   deleteProject as deleteProjectRequest,
-  updateProjectName,
-  type ProjectRead,
-} from "@/lib/api/backend";
+  updateProject,
+} from "@/lib/api-client/sdk.gen";
+import { backendClient, responseData } from "@/lib/api/client";
 import { removeDeletedProjectFromCache } from "@/lib/chat/threads/destructive-cache";
 import { queryKeys } from "@/lib/query-keys";
 import { projectsQueryOptions } from "@/lib/workspace/query-options";
@@ -133,7 +134,12 @@ export function useProjectMutations({
     mutationKey: projectMutationKeys.create,
     mutationFn: async (variables) => {
       if (variables.kind === "create") {
-        return createProjectRequest(variables.apiUrl, variables.name);
+        return responseData(
+          createProjectRequest({
+            body: { name: variables.name },
+            client: backendClient(variables.apiUrl),
+          }),
+        );
       }
 
       const projectsKey = queryKeys.projects(variables.apiUrl);
@@ -150,7 +156,12 @@ export function useProjectMutations({
       }
 
       try {
-        return await createProjectRequest(variables.apiUrl, variables.name);
+        return await responseData(
+          createProjectRequest({
+            body: { name: variables.name },
+            client: backendClient(variables.apiUrl),
+          }),
+        );
       } catch (error) {
         if (!isApiErrorCode(error, "project_name_conflict")) {
           throw error;
@@ -191,7 +202,13 @@ export function useProjectMutations({
   >({
     mutationKey: projectMutationKeys.rename,
     mutationFn: (variables) =>
-      updateProjectName(variables.apiUrl, variables.projectId, variables.name),
+      responseData(
+        updateProject({
+          body: { name: variables.name },
+          client: backendClient(variables.apiUrl),
+          path: { project_id: variables.projectId },
+        }),
+      ),
   });
 
   const { mutateAsync: mutateDeleteProject } = useMutation<
@@ -201,7 +218,10 @@ export function useProjectMutations({
   >({
     mutationKey: projectMutationKeys.delete,
     mutationFn: async (variables) => {
-      await deleteProjectRequest(variables.apiUrl, variables.projectId);
+      await deleteProjectRequest({
+        client: backendClient(variables.apiUrl),
+        path: { project_id: variables.projectId },
+      });
       variables.afterDeleteConfirmed?.();
     },
     onSuccess: async (_result, variables) => {

@@ -3,10 +3,10 @@ import {
   deleteProjectChatThread,
   forkChatThreadAtMessage,
   getChatThread,
+  listChatThreadMessages,
   listProjectChatThreads,
   updateChatThread,
 } from "@/lib/api-client/sdk.gen";
-import { createClient } from "@/lib/api-client/client";
 import type {
   ChatForkRequest,
   ChatMessageRead,
@@ -30,6 +30,7 @@ import {
   canonicalThreadId,
   type CanonicalThreadId,
 } from "@/lib/chat/canonical-thread-id";
+import { backendClient } from "@/lib/api/client";
 import { ApiError, toApiError } from "@/lib/api/errors";
 import {
   citationContext,
@@ -139,13 +140,12 @@ export async function listProjectChatThreadsForApi(
   const { cache, signal } = requestOptions;
   const query = projectThreadListQuery(requestOptions);
   try {
-    const threads = await listProjectChatThreads({
-      baseUrl: apiUrl,
+    const { data: threads } = await listProjectChatThreads({
+      client: backendClient(apiUrl),
       path: { project_id: projectId },
       query,
       ...(cache ? { cache } : {}),
       ...(signal ? { signal } : {}),
-      throwOnError: true,
     });
     return threads.map(normalizeChatThreadSummary);
   } catch (error) {
@@ -159,10 +159,9 @@ export async function getChatThreadForApi(
   requestOptions: ChatThreadRequestOptions = {},
 ): Promise<ChatThread> {
   try {
-    const thread = await getChatThread({
-      baseUrl: apiUrl,
+    const { data: thread } = await getChatThread({
+      client: backendClient(apiUrl),
       path: { thread_id: threadId } satisfies GetChatThreadData["path"],
-      throwOnError: true,
       ...requestOptions,
     });
     return normalizeChatThread(thread);
@@ -187,9 +186,9 @@ export async function createProjectChatThreadForApi(
   } satisfies ChatThreadCreate;
 
   try {
-    const thread = await createProjectChatThread({
+    const { data: thread } = await createProjectChatThread({
       body,
-      client: commandClient(apiUrl, "Failed to create thread"),
+      client: backendClient(apiUrl),
       headers: {
         "Idempotency-Key": idempotencyKey,
       } satisfies CreateProjectChatThreadData["headers"],
@@ -197,7 +196,6 @@ export async function createProjectChatThreadForApi(
         project_id: projectId,
       } satisfies CreateProjectChatThreadData["path"],
       signal,
-      throwOnError: true,
     });
     if (thread.project_id !== projectId) {
       throw new ApiError("Thread creation returned a mismatched project.");
@@ -218,12 +216,11 @@ export async function updateChatThreadTitleForApi(
   signal?: AbortSignal,
 ): Promise<ChatThread> {
   try {
-    const thread = await updateChatThread({
-      baseUrl: apiUrl,
+    const { data: thread } = await updateChatThread({
+      client: backendClient(apiUrl),
       body: { title },
       path: { thread_id: threadId } satisfies UpdateChatThreadData["path"],
       signal,
-      throwOnError: true,
     });
     return normalizeChatThread(thread);
   } catch (error) {
@@ -238,9 +235,8 @@ export async function deleteProjectChatThreadForApi(
 ): Promise<void> {
   try {
     await deleteProjectChatThread({
-      baseUrl: apiUrl,
+      client: backendClient(apiUrl),
       path: { project_id: projectId, thread_id: threadId },
-      throwOnError: true,
     });
   } catch (error) {
     throw toApiError(error, "Failed to delete thread");
@@ -255,15 +251,14 @@ export async function forkChatThreadAtMessageForApi(
   signal?: AbortSignal,
 ): Promise<ChatThread> {
   try {
-    const thread = await forkChatThreadAtMessage({
-      baseUrl: apiUrl,
+    const { data: thread } = await forkChatThreadAtMessage({
+      client: backendClient(apiUrl),
       body: { workspaceState } satisfies ChatForkRequest,
       path: {
         thread_id: threadId,
         assistant_message_id: assistantMessageId,
       } satisfies ForkChatThreadAtMessageData["path"],
       signal,
-      throwOnError: true,
     });
     return normalizeChatThread(thread);
   } catch (error) {
@@ -284,18 +279,12 @@ export async function listChatThreadMessagesForApi(
   requestOptions: Pick<RequestInit, "cache" | "signal"> = {},
 ): Promise<CanonicalChatHistory> {
   try {
-    const response = await globalThis.fetch(
-      `${apiUrl}/api/v1/chat/threads/${threadId}/messages`,
-      {
-        ...requestOptions,
-        headers: { Accept: "application/json" },
-      },
-    );
-    if (!response.ok) {
-      throw new ApiError("Failed to load messages", {
-        status: response.status,
-      });
-    }
+    const { data: messages, response } = await listChatThreadMessages({
+      client: backendClient(apiUrl),
+      headers: { Accept: "application/json" },
+      path: { thread_id: threadId },
+      ...requestOptions,
+    });
     const revisionValue = response.headers.get(CANONICAL_REVISION_HEADER);
     const canonicalRevision = Number(revisionValue);
     if (
@@ -307,7 +296,6 @@ export async function listChatThreadMessagesForApi(
         "Failed to load messages: missing canonical revision.",
       );
     }
-    const messages = (await response.json()) as ChatMessageRead[];
     return {
       canonicalRevision,
       messages: messages.map(toMessage),
@@ -315,31 +303,4 @@ export async function listChatThreadMessagesForApi(
   } catch (error) {
     throw toApiError(error, "Failed to load messages");
   }
-}
-
-function toApiErrorWithStatus(
-  error: unknown,
-  fallback: string,
-  response?: Response,
-): Error {
-  const apiError = toApiError(error, fallback);
-  if (!response) {
-    return apiError;
-  }
-  if (apiError instanceof ApiError) {
-    apiError.status = response.status;
-    return apiError;
-  }
-  return new ApiError(apiError.message, {
-    cause: error,
-    status: response.status,
-  });
-}
-
-function commandClient(apiUrl: string, fallback: string) {
-  const client = createClient({ baseUrl: apiUrl });
-  client.interceptors.error.use((error, response) =>
-    toApiErrorWithStatus(error, fallback, response),
-  );
-  return client;
 }

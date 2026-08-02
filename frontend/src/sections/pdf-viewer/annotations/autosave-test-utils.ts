@@ -3,7 +3,8 @@ import type { RefObject } from "react";
 import { toast } from "sonner";
 import type { ToastT } from "sonner";
 
-import { saveAnnotatedDocumentPdf } from "@/lib/api/backend";
+import { saveAnnotatedDocumentPdf } from "@/lib/api-client/sdk.gen";
+import { backendClient, responseData } from "@/lib/api/client";
 import { logApiError } from "@/lib/frontend-logger";
 import {
   createLocalUploadViewerDocumentSnapshot,
@@ -178,9 +179,14 @@ export function createAutosaveHarness({
       file,
       signal,
     }) =>
-      saveAnnotatedDocumentPdf(requestApiUrl, backendDocumentId, file, {
-        signal,
-      }),
+      responseData(
+        saveAnnotatedDocumentPdf({
+          body: { file },
+          client: backendClient(requestApiUrl),
+          path: { document_id: backendDocumentId },
+          signal,
+        }),
+      ),
   });
   const reconcile = () => coordinator.reconcileContext(makeContext());
   const controls: AutosaveControls = {

@@ -9,12 +9,13 @@ import {
 import { toast } from "sonner";
 
 import {
-  requestDocumentRagIndexing,
   resumeDocumentStatements,
   retryDocumentOcr,
   type DocumentRead,
   type ExtractionPipelineSettings,
 } from "@/lib/api/backend";
+import { retryDocumentRag } from "@/lib/api-client/sdk.gen";
+import { backendClient } from "@/lib/api/client";
 import { documentStatusRetryCategory } from "@/lib/document-status";
 import { logApiError } from "@/lib/frontend-logger";
 import { mutationKeys, queryKeys } from "@/lib/query-keys";
@@ -217,7 +218,10 @@ async function dispatchRetryIntent(
       return;
     case "start-indexing":
     case "resume-indexing":
-      await requestDocumentRagIndexing(apiUrl, intent.documentId);
+      await retryDocumentRag({
+        client: backendClient(apiUrl),
+        path: { document_id: intent.documentId },
+      });
       return;
     default: {
       const exhaustiveIntent: never = intent;

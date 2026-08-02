@@ -10,11 +10,15 @@ export default defineConfig({
   plugins: [
     // The fetch client runtime is intentionally bundled into the generated
     // client/core folders, so @hey-api/client-fetch is not a package dependency.
-    "@hey-api/client-fetch",
+    {
+      name: "@hey-api/client-fetch",
+      baseUrl: false,
+      throwOnError: true,
+    },
     "@hey-api/typescript",
     {
       name: "@hey-api/sdk",
-      responseStyle: "data",
+      responseStyle: "fields",
     },
   ],
 });

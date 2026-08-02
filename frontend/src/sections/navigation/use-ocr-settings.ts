@@ -3,11 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import {
-  getOcrSettings,
-  updateOcrSettings,
-  type OcrPreference,
-} from "@/lib/api/ocr-settings";
+import type { OcrPreference } from "@/lib/api/ocr-settings";
+import { getOcrSettings, updateOcrSettings } from "@/lib/api-client/sdk.gen";
+import { backendClient, responseData } from "@/lib/api/client";
 import { mutationKeys, queryKeys } from "@/lib/query-keys";
 
 export type MineruExecutableMode = "discover" | "path";
@@ -70,7 +68,8 @@ export function useOcrSettings({ apiUrl }: { apiUrl: string }) {
 
   const ocrQuery = useQuery({
     queryKey: queryKeys.ocrSettings(apiUrl),
-    queryFn: ({ signal }) => getOcrSettings(apiUrl, { signal }),
+    queryFn: ({ signal }) =>
+      responseData(getOcrSettings({ client: backendClient(apiUrl), signal })),
     retry: false,
   });
   const mutation = useMutation({
@@ -83,7 +82,12 @@ export function useOcrSettings({ apiUrl }: { apiUrl: string }) {
       ) {
         throw new Error("Enter an absolute MinerU executable path.");
       }
-      return updateOcrSettings(apiUrl, preferenceFromDraft(submittedDraft));
+      return responseData(
+        updateOcrSettings({
+          body: preferenceFromDraft(submittedDraft),
+          client: backendClient(apiUrl),
+        }),
+      );
     },
     onSuccess: (status, submittedDraft) => {
       queryClient.setQueryData(queryKeys.ocrSettings(apiUrl), status);

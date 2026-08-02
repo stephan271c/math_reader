@@ -10,7 +10,8 @@ import {
 } from "react";
 import { toast } from "sonner";
 
-import { saveAnnotatedDocumentPdf } from "@/lib/api/backend";
+import { saveAnnotatedDocumentPdf } from "@/lib/api-client/sdk.gen";
+import { backendClient, responseData } from "@/lib/api/client";
 import { logApiError } from "@/lib/frontend-logger";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { usePdfAdapterAnnotation } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
@@ -31,7 +32,15 @@ const uploadAnnotatedPdf: AnnotationAutosaveUploadPort = ({
   backendDocumentId,
   file,
   signal,
-}) => saveAnnotatedDocumentPdf(apiUrl, backendDocumentId, file, { signal });
+}) =>
+  responseData(
+    saveAnnotatedDocumentPdf({
+      body: { file },
+      client: backendClient(apiUrl),
+      path: { document_id: backendDocumentId },
+      signal,
+    }),
+  );
 
 function reportAnnotationAutosaveFailure({
   error,
