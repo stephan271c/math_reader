@@ -210,3 +210,4 @@ def test_langchain_usage_metadata_from_raw_usage_requires_core_counts() -> None:
         "output_token_details": {"reasoning": 2},
     }
     assert langchain_usage_metadata_from_raw_usage({"prompt_tokens": 9}) is None
+    assert langchain_usage_metadata_from_raw_usage({"prompt_tokens": "invalid"}) is None

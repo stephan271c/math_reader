@@ -9,11 +9,12 @@ from app.document_pipeline.flow import (
     DocumentPipelineFlow,
     PipelinePhase,
 )
+from app.document_pipeline.publication import EnqueuedPipelineTask
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.ingestion.extraction_config_handoff import ExtractionConfigReference
 from app.observability.contracts import CorrelationSnapshot
-from app.observability.pipeline import EnqueuedPipelineTask, PipelineTaskOutcome
+from app.observability.pipeline import PipelineTaskOutcome
 from tests.app.observability.persistence_fakes import BrokenSessionFactory
 
 

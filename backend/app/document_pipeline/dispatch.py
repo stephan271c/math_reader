@@ -14,23 +14,22 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import DOCUMENT_PIPELINE_QUEUE_NAME, Settings
 from app.document_pipeline.flow import PipelinePhase
+from app.document_pipeline.publication import (
+    EnqueuedPipelineTask,
+    PipelineTaskDispatchSpec,
+    RAG_RUN_TOKEN_HEADER,
+    dispatch_pipeline_task,
+)
 from app.ingestion.extraction_config_handoff import (
     DatabaseExtractionConfigReference,
     EnvironmentExtractionConfigReference,
     ExtractionConfigReferencePayload,
     parse_extraction_config_reference,
 )
-from app.observability.pipeline import (
-    EnqueuedPipelineTask,
-    PipelineTaskDispatcher,
-    PipelineTaskDispatchSpec,
-    RAG_RUN_TOKEN_HEADER,
-)
 import app.observability.pipeline as pipeline_observability
 
 
 logger = logging.getLogger(__name__)
-pipeline_task_dispatcher = PipelineTaskDispatcher()
 
 
 class CeleryDocumentPipelinePublisher:
@@ -79,7 +78,7 @@ class CeleryDocumentPipelinePublisher:
         *,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask:
-        dispatch = pipeline_task_dispatcher.dispatch(
+        dispatch = dispatch_pipeline_task(
             spec=self.ocr_dispatch,
             document_id=document_id,
             args=[
@@ -108,7 +107,7 @@ class CeleryDocumentPipelinePublisher:
             raise ValueError(
                 "Statement extraction requires an extraction config reference."
             )
-        dispatch = pipeline_task_dispatcher.dispatch(
+        dispatch = dispatch_pipeline_task(
             spec=self.statement_dispatch,
             document_id=document_id,
             args=_document_statements_args(document_id, task_arg, force_refresh),
@@ -124,7 +123,7 @@ class CeleryDocumentPipelinePublisher:
         run_token: UUID,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask:
-        return pipeline_task_dispatcher.dispatch(
+        return dispatch_pipeline_task(
             spec=self.rag_dispatch,
             document_id=document_id,
             args=[str(document_id)],

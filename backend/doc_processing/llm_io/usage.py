@@ -45,13 +45,20 @@ class NormalizedLlmUsage:
 
 
 def normalize_llm_usage(usage: Any | None) -> NormalizedLlmUsage:
-    """Read known OpenAI/LangChain/LiteLLM usage shapes into one token contract."""
+    """Read known usage shapes, rejecting malformed recognized token values."""
 
-    input_tokens = _int_value(_first_present(usage, ("prompt_tokens", "input_tokens")))
-    output_tokens = _int_value(
-        _first_present(usage, ("completion_tokens", "output_tokens"))
+    input_tokens = _int_value(
+        _first_present(usage, ("prompt_tokens", "input_tokens")),
+        field_name="input tokens",
     )
-    total_tokens = _int_value(_first_present(usage, ("total_tokens",)))
+    output_tokens = _int_value(
+        _first_present(usage, ("completion_tokens", "output_tokens")),
+        field_name="output tokens",
+    )
+    total_tokens = _int_value(
+        _first_present(usage, ("total_tokens",)),
+        field_name="total tokens",
+    )
     cached_input_tokens = _int_value(
         _first_present(
             usage,
@@ -61,7 +68,8 @@ def normalize_llm_usage(usage: Any | None) -> NormalizedLlmUsage:
                 ("input_token_details", "cached_tokens"),
                 ("input_token_details", "cache_read"),
             ),
-        )
+        ),
+        field_name="cached input tokens",
     )
     reasoning_tokens = _int_value(
         _first_present(
@@ -72,7 +80,8 @@ def normalize_llm_usage(usage: Any | None) -> NormalizedLlmUsage:
                 ("output_token_details", "reasoning_tokens"),
                 ("output_token_details", "reasoning"),
             ),
-        )
+        ),
+        field_name="reasoning tokens",
     )
     if total_tokens is None and input_tokens is not None and output_tokens is not None:
         total_tokens = input_tokens + output_tokens
@@ -203,7 +212,7 @@ def response_metadata_cost(
             found = False
             break
         if found:
-            cost = _decimal_value(value)
+            cost = _decimal_value(value, field_name="response cost")
             if cost is not None:
                 return cost, "response_metadata"
     return None, "unavailable"
@@ -226,7 +235,8 @@ def litellm_completion_cost(
                 ("response_cost",),
                 ("cost",),
             ),
-        )
+        ),
+        field_name="LiteLLM response cost",
     )
     if response_cost is not None:
         return response_cost, "litellm_response"
@@ -245,7 +255,7 @@ def litellm_completion_cost(
     except Exception:  # noqa: BLE001
         return None, "unavailable"
 
-    calculated_cost = _decimal_value(calculated)
+    calculated_cost = _decimal_value(calculated, field_name="calculated LiteLLM cost")
     if calculated_cost is None:
         return None, "unavailable"
     return calculated_cost, "litellm_calculated"
@@ -254,7 +264,10 @@ def litellm_completion_cost(
 def langchain_usage_metadata_from_raw_usage(usage: Any) -> UsageMetadata | None:
     """Build LangChain ``UsageMetadata`` only when required token totals exist."""
 
-    normalized = normalize_llm_usage(usage)
+    try:
+        normalized = normalize_llm_usage(usage)
+    except (TypeError, ValueError):
+        return None
     if (
         normalized.input_tokens is None
         or normalized.output_tokens is None
@@ -342,20 +355,22 @@ def _attr(obj: Any, name: str) -> Any:
     return None
 
 
-def _int_value(value: Any) -> int | None:
-    if isinstance(value, bool) or value is None:
+def _int_value(value: Any, *, field_name: str) -> int | None:
+    if value is None:
         return None
-    if isinstance(value, int):
+    if isinstance(value, int) and not isinstance(value, bool):
         return value
     if isinstance(value, float) and value.is_integer():
         return int(value)
-    return None
+    raise TypeError(f"{field_name} must be an integer when present.")
 
 
-def _decimal_value(value: Any) -> Decimal | None:
-    if isinstance(value, bool) or value is None:
+def _decimal_value(value: Any, *, field_name: str) -> Decimal | None:
+    if value is None:
         return None
+    if isinstance(value, bool):
+        raise TypeError(f"{field_name} must be numeric when present.")
     try:
         return Decimal(str(value))
-    except (InvalidOperation, ValueError):
-        return None
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(f"{field_name} must be numeric when present.") from exc

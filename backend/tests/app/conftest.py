@@ -120,7 +120,7 @@ def captured_document_tasks(
         *,
         parent_request_id,
     ):
-        from app.observability.pipeline import EnqueuedPipelineTask
+        from app.document_pipeline.publication import EnqueuedPipelineTask
 
         captures.record_ocr(
             document_id,
@@ -143,7 +143,7 @@ def captured_document_tasks(
         *,
         parent_request_id,
     ):
-        from app.observability.pipeline import EnqueuedPipelineTask
+        from app.document_pipeline.publication import EnqueuedPipelineTask
 
         captures.record_statements(
             document_id,
@@ -175,7 +175,7 @@ def captured_document_tasks(
         parent_request_id,
         run_token,
     ):
-        from app.observability.pipeline import EnqueuedPipelineTask
+        from app.document_pipeline.publication import EnqueuedPipelineTask
 
         del run_token
         captures.record_rag(

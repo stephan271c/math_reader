@@ -1569,7 +1569,8 @@
             "default": "llm",
             "enum": [
               "llm",
-              "ocr"
+              "ocr",
+              "tex"
             ],
             "title": "Statement Text Origin",
             "type": "string"
@@ -2683,13 +2684,13 @@
           "sourceRef",
           "documentId",
           "documentRef",
-          "documentTitle",
           "chunkId",
           "citationId",
-          "title",
           "pageIndices",
           "markdownStartLine",
           "markdownEndLine",
+          "documentTitle",
+          "title",
           "line_regions",
           "pdf_regions",
           "snippet"

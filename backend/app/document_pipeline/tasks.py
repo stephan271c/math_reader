@@ -16,6 +16,7 @@ from app.core.config import Settings, get_settings
 from app.db.session import task_session_factory_context
 from app.document_pipeline.flow import DocumentPipelineFlow, PipelinePhase
 from app.document_pipeline.dispatch import CeleryDocumentPipelinePublisher
+from app.document_pipeline.publication import RAG_RUN_TOKEN_HEADER
 from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
@@ -39,7 +40,6 @@ from app.ingestion.statements import StatementExtractionService
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import (
     PipelineTaskOutcome,
-    RAG_RUN_TOKEN_HEADER,
     run_pipeline_task_lifecycle,
 )
 from app.rag.config import app_rag_chunking_config

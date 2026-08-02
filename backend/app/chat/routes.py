@@ -60,7 +60,6 @@ from app.chat.streaming.response import (
     ui_message_stream_headers,
     stream_headers,
 )
-from app.core.config import PipelineDiagnosticDetail
 from app.core.request_id import require_request_id
 from app.db.session import get_session_factory
 from app.observability.diagnostics import require_diagnostic_recorder
@@ -459,12 +458,7 @@ async def stream_chat_response(
 
     checkpoint_history = await get_pdf_chat_checkpoint_history(request)
     agent = await get_pdf_chat_agent(request)
-    diagnostic_recorder = (
-        None
-        if request.app.state.settings.pipeline_diagnostic_detail
-        is PipelineDiagnosticDetail.OFF
-        else require_diagnostic_recorder(request)
-    )
+    diagnostic_recorder = require_diagnostic_recorder(request)
     request_id = require_request_id(request)
     manager = get_retained_chat_run_manager(request)
     thread = await ChatRepository(session).get_thread_basic(thread_id)

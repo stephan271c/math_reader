@@ -10,9 +10,9 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.document_pipeline.gateway import RAGPhasePublisher
+from app.document_pipeline.publication import EnqueuedPipelineTask
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.models import Document
-from app.observability.pipeline import EnqueuedPipelineTask
 from app.rag.ownership import (
     RAGDispatchReservation,
     RAGLeasePolicy,

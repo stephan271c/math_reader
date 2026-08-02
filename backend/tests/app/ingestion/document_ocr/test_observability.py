@@ -443,11 +443,16 @@ async def test_document_ocr_service_records_storage_failure(
     assert failure.payload_json["stage"] == "storage"
 
 
+@pytest.mark.parametrize(
+    "diagnostic_detail",
+    (PipelineDiagnosticDetail.STANDARD, PipelineDiagnosticDetail.VERBOSE),
+)
 async def test_document_ocr_service_records_expected_unsupported_alignment_warning(
     session_factory,
     app_factory,
     monkeypatch,
     caplog,
+    diagnostic_detail: PipelineDiagnosticDetail,
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
 
@@ -460,9 +465,10 @@ async def test_document_ocr_service_records_expected_unsupported_alignment_warni
         session_factory,
         alignment_build_or_replace=reject_unsupported_source,
     )
+    service.settings.pipeline_diagnostic_detail = diagnostic_detail
     service.settings.diagnostic_event_persistence_enabled = True
 
-    with capture_app_logger(caplog, logging.WARNING, "app.ingestion.ocr"):
+    with capture_app_logger(caplog, logging.WARNING, "app"):
         await service.process_document(document_id)
 
     await _assert_document_status(
@@ -479,10 +485,16 @@ async def test_document_ocr_service_records_expected_unsupported_alignment_warni
     assert warning.duration_ms is not None
     assert warning.payload_json["alignment_pages_built_or_replaced"] is False
     warning_logs = [
-        record for record in caplog.records if record.name == "app.ingestion.ocr"
+        record
+        for record in caplog.records
+        if record.name in {"app.ingestion.ocr", "app.observability.diagnostics"}
+        and "support alignment" in record.message
     ]
-    assert warning_logs
-    assert all(record.ocr_provider == "fake-ocr" for record in warning_logs)
+    assert len(warning_logs) == 1
+    assert warning_logs[0].name == "app.observability.diagnostics"
+    assert warning_logs[0].exc_info is not None
+    assert warning_logs[0].exc_info[0] is AlignmentSourceUnsupportedError
+    assert '"ocr_provider":"fake-ocr"' in warning_logs[0].getMessage()
 
 
 async def test_document_ocr_service_off_retains_unsupported_alignment_warning(
@@ -519,7 +531,7 @@ async def test_document_ocr_service_off_retains_unsupported_alignment_warning(
         ),
     )
 
-    with capture_app_logger(caplog, logging.WARNING, "app.ingestion.ocr"):
+    with capture_app_logger(caplog, logging.WARNING, "app"):
         await service.process_document(document_id)
 
     await _assert_document_status(
@@ -529,9 +541,15 @@ async def test_document_ocr_service_off_retains_unsupported_alignment_warning(
     )
     assert await _events_for_document(session_factory, document_id) == []
     warning_logs = [
-        record for record in caplog.records if record.name == "app.ingestion.ocr"
+        record
+        for record in caplog.records
+        if record.name in {"app.ingestion.ocr", "app.observability.diagnostics"}
+        and "support alignment" in record.message
     ]
     assert [record.message for record in warning_logs] == [
         f"Source does not support alignment for document {document_id}; "
         "storing OCR without alignment."
     ]
+    assert warning_logs[0].name == "app.ingestion.ocr"
+    assert warning_logs[0].exc_info is not None
+    assert warning_logs[0].exc_info[0] is AlignmentSourceUnsupportedError

@@ -188,7 +188,7 @@ async def _close_agent_stream_best_effort(agent_stream: object) -> None:
 async def stream_chat_run(
     *,
     agent: Any,
-    diagnostic_recorder: ChatStreamTimingRecorder | None,
+    diagnostic_recorder: ChatStreamTimingRecorder,
     request_id: str,
     prepared: PreparedChatRun,
     checkpoint_history: _CompletedAssistantCheckpointHistory,
@@ -198,7 +198,7 @@ async def stream_chat_run(
 
     state = AssistantStreamState()
     correlation: CorrelationSnapshot | None = None
-    started_at = perf_counter() if diagnostic_recorder is not None else None
+    started_at = perf_counter()
     agent_stream: AsyncIterator[object] | None = None
     primary_failure_pending = False
     try:
@@ -352,16 +352,15 @@ async def stream_chat_run(
                             error_type="RuntimeError",
                         )
                     )
-                    if diagnostic_recorder is not None and started_at is not None:
-                        await _record_timing_bounded(
-                            record_chat_stream_timing(
-                                service=diagnostic_recorder,
-                                correlation=correlation,
-                                status=_timing_status(terminal.outcome),
-                                duration_ms=duration_ms(started_at, perf_counter()),
-                                error_type=terminal.error_type,
-                            )
+                    await _record_timing_bounded(
+                        record_chat_stream_timing(
+                            service=diagnostic_recorder,
+                            correlation=correlation,
+                            status=_timing_status(terminal.outcome),
+                            duration_ms=duration_ms(started_at, perf_counter()),
+                            error_type=terminal.error_type,
                         )
+                    )
         except asyncio.CancelledError:
             if not primary_failure_pending:
                 raise

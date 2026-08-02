@@ -432,7 +432,7 @@ Developer diagnostics and LLM accounting:
 
 - `PIPELINE_DIAGNOSTIC_DETAIL` defaults to `standard`. Use `off` for the optional
   pipeline-diagnostic fast path, or `verbose` for started-stage, per-chunk,
-  matcher, embedding-memory, and successful-request detail.
+  matcher, embedding-memory, and other document-pipeline detail.
 - `DIAGNOSTIC_EVENT_PERSISTENCE_ENABLED` defaults to `false`; every emitted
   diagnostic appears once in developer logs, and this switch optionally also
   stores generic rows.

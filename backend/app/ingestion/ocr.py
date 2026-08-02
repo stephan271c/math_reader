@@ -310,17 +310,13 @@ class DocumentOcrService:
                 )
                 alignment_pages_available = True
             except AlignmentSourceUnsupportedError as exc:
-                logger.warning(
-                    "Source does not support alignment for document %s; storing OCR without alignment.",
-                    document_id,
-                    extra=(
-                        self.provider.identity.diagnostic_fields()
-                        if alignment_observed
-                        else None
-                    ),
-                    exc_info=True,
-                )
-                if alignment_observed:
+                if not alignment_observed:
+                    logger.warning(
+                        "Source does not support alignment for document %s; storing OCR without alignment.",
+                        document_id,
+                        exc_info=True,
+                    )
+                else:
                     await recorder.record(
                         stage="alignment_build_or_replace",
                         status="warning",
@@ -333,6 +329,7 @@ class DocumentOcrService:
                         error_type=type(exc).__name__,
                         fields={"alignment_pages_built_or_replaced": False},
                         session=session,
+                        exception=exc,
                     )
             except Exception as exc:
                 # End the canonical transaction before persisting the failure event,

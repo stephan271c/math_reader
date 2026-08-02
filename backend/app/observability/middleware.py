@@ -13,7 +13,7 @@ from time import perf_counter
 
 from fastapi import Request, Response
 
-from app.core.config import PipelineDiagnosticDetail, Settings
+from app.core.config import Settings
 from app.core.request_id import get_request_id
 from app.observability.contracts import CorrelationSnapshot, DiagnosticEvent
 from app.observability.diagnostics import require_diagnostic_recorder
@@ -29,31 +29,24 @@ async def request_timing_middleware(
     call_next: Callable[[Request], Awaitable[Response]],
 ) -> Response:
     settings: Settings = request.app.state.settings
-    diagnostic_detail = settings.pipeline_diagnostic_detail
-    if diagnostic_detail is PipelineDiagnosticDetail.OFF:
-        return await call_next(request)
-
     started_at = perf_counter()
     status_code = 500
     error_type: str | None = None
-    caught_exception: BaseException | None = None
     try:
         response = await call_next(request)
         status_code = response.status_code
         return response
     except Exception as exc:
         error_type = exc.__class__.__name__
-        caught_exception = exc
         raise
     finally:
         duration_ms = int(round((perf_counter() - started_at) * 1000))
         response = locals().get("response")
-        if diagnostic_detail is PipelineDiagnosticDetail.VERBOSE:
-            # The exception handler reads this state after a re-raised route
-            # failure and adds the header to its synthesized response.
-            request.state.process_time_ms = duration_ms
-            if isinstance(response, Response):
-                response.headers[PROCESS_TIME_HEADER] = str(duration_ms)
+        # The exception handler reads this state after a re-raised route failure
+        # and adds the header to its synthesized response.
+        request.state.process_time_ms = duration_ms
+        if isinstance(response, Response):
+            response.headers[PROCESS_TIME_HEADER] = str(duration_ms)
 
         route_path = _route_path(request)
         route_label = route_path or "<unmatched>"
@@ -61,17 +54,8 @@ async def request_timing_middleware(
             error_type is not None
         )
         slow = duration_ms >= settings.slow_request_threshold_ms
-        if failed:
-            log_level = logging.ERROR
-        elif slow:
-            log_level = logging.WARNING
-        else:
-            log_level = logging.INFO
-        if diagnostic_detail is PipelineDiagnosticDetail.VERBOSE and not (
-            failed or slow
-        ):
-            logger.log(
-                log_level,
+        if not (failed or slow):
+            logger.debug(
                 "HTTP request completed method=%s path=%s status_code=%s duration_ms=%s",
                 request.method,
                 route_label,
@@ -79,8 +63,7 @@ async def request_timing_middleware(
                 duration_ms,
                 extra={"request_id": get_request_id(request)},
             )
-
-        if failed or slow:
+        else:
             recorder = require_diagnostic_recorder(request)
             await recorder.record(
                 DiagnosticEvent(
@@ -101,7 +84,6 @@ async def request_timing_middleware(
                         "slow": slow,
                     },
                 ),
-                exception=caught_exception,
             )
 
 

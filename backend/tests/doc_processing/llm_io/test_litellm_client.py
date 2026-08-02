@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 from decimal import Decimal
+import logging
 from typing import Any
 
 import pytest
@@ -336,6 +338,153 @@ async def test_send_llm_request_returns_completion_without_usage_observer_for_pa
     assert completion == completion_dump
 
 
+@pytest.mark.parametrize(
+    "completion_dump",
+    (
+        {
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 4,
+                "completion_tokens": 3,
+                "total_tokens": 2,
+            },
+        },
+        {
+            "choices": [],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            "_hidden_params": {"response_cost": -0.5},
+        },
+        {
+            "choices": [],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            "_hidden_params": {"response_cost": float("inf")},
+        },
+        {
+            "choices": [],
+            "usage": {
+                "prompt_tokens": "invalid",
+                "completion_tokens": 3,
+                "total_tokens": 3,
+            },
+        },
+        {
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 1.5,
+                "completion_tokens": 3,
+                "total_tokens": 4,
+            },
+        },
+        {
+            "choices": [],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            "_hidden_params": {"response_cost": "invalid"},
+        },
+    ),
+)
+async def test_send_llm_request_returns_success_when_accounting_metadata_is_invalid(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    completion_dump: dict[str, Any],
+) -> None:
+    observer = _UsageObserver()
+
+    async def fake_acompletion(**kwargs: Any):
+        return completion_dump
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (fake_acompletion, RuntimeError, RuntimeError, RuntimeError),
+    )
+    caplog.set_level(logging.WARNING, logger="doc_processing.llm_io.litellm_client")
+
+    result = await send_llm_request(
+        get_client(api_key="key", base_url="https://example.test"),
+        "content",
+        "system",
+        "model",
+        usage_observer=observer,
+    )
+
+    assert result == completion_dump
+    assert observer.records == []
+    warnings = [
+        record
+        for record in caplog.records
+        if record.message == "Failed to record LiteLLM usage accounting."
+    ]
+    assert len(warnings) == 1
+    assert warnings[0].exc_info is not None
+
+
+async def test_send_llm_request_returns_success_when_usage_observer_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class _BrokenUsageObserver:
+        operation = "statement_extraction"
+
+        async def record_llm_usage(self, telemetry: LlmUsageTelemetry) -> None:
+            del telemetry
+            raise RuntimeError("observer failed")
+
+    completion_dump = {"choices": [], "usage": {"prompt_tokens": 1}}
+
+    async def fake_acompletion(**kwargs: Any):
+        return completion_dump
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (fake_acompletion, RuntimeError, RuntimeError, RuntimeError),
+    )
+    caplog.set_level(logging.WARNING, logger="doc_processing.llm_io.litellm_client")
+
+    result = await send_llm_request(
+        get_client(api_key="key", base_url="https://example.test"),
+        "content",
+        "system",
+        "model",
+        usage_observer=_BrokenUsageObserver(),
+    )
+
+    assert result == completion_dump
+    assert (
+        sum(
+            record.message == "Failed to record LiteLLM usage accounting."
+            for record in caplog.records
+        )
+        == 1
+    )
+
+
+async def test_send_llm_request_does_not_swallow_accounting_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _CancelledUsageObserver:
+        operation = "statement_extraction"
+
+        async def record_llm_usage(self, telemetry: LlmUsageTelemetry) -> None:
+            del telemetry
+            raise asyncio.CancelledError
+
+    async def fake_acompletion(**kwargs: Any):
+        return {"choices": [], "usage": {"prompt_tokens": 1}}
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (fake_acompletion, RuntimeError, RuntimeError, RuntimeError),
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await send_llm_request(
+            get_client(api_key="key", base_url="https://example.test"),
+            "content",
+            "system",
+            "model",
+            usage_observer=_CancelledUsageObserver(),
+        )
+
+
 async def test_sync_usage_observer_is_rejected_without_retrying_provider(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -383,7 +532,7 @@ async def test_sync_usage_observer_is_rejected_without_retrying_provider(
             usage_observer=observer,
         )
 
-    assert calls == 1
+    assert calls == 0
     assert observer.records == []
 
 
@@ -432,6 +581,56 @@ async def test_send_llm_request_records_final_failure_without_changing_exception
     assert observer.records[0].error_type == "_FakeAPIConnectionError"
     assert observer.records[0].error_message is None
     assert observer.records[0].metrics.cost is None
+
+
+async def test_failure_accounting_does_not_replace_provider_exception(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class _ProviderError(Exception):
+        pass
+
+    class _OtherProviderError(Exception):
+        pass
+
+    class _BrokenUsageObserver:
+        operation = "statement_extraction"
+
+        async def record_llm_usage(self, telemetry: LlmUsageTelemetry) -> None:
+            del telemetry
+            raise RuntimeError("observer failed")
+
+    async def fake_acompletion(**kwargs: Any):
+        raise _ProviderError("provider failed")
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (
+            fake_acompletion,
+            _ProviderError,
+            _OtherProviderError,
+            _OtherProviderError,
+        ),
+    )
+    monkeypatch.setattr("doc_processing.llm_io.litellm_client.MAX_RETRIES", 1)
+    caplog.set_level(logging.WARNING, logger="doc_processing.llm_io.litellm_client")
+
+    with pytest.raises(_ProviderError, match="provider failed"):
+        await send_llm_request(
+            get_client(api_key="key", base_url="https://example.test"),
+            "content",
+            "system",
+            "model",
+            usage_observer=_BrokenUsageObserver(),
+        )
+
+    assert (
+        sum(
+            record.message == "Failed to record LiteLLM usage accounting."
+            for record in caplog.records
+        )
+        == 1
+    )
 
 
 async def test_send_llm_request_does_not_retry_local_completion_conversion_failure(

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from app.observability.pipeline import PARENT_REQUEST_ID_HEADER
+from app.document_pipeline.publication import PARENT_REQUEST_ID_HEADER
 
 
 def _request(

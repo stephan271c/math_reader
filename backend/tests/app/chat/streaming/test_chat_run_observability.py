@@ -51,10 +51,12 @@ from app.observability.contracts import (
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 from tests.app.chat_streaming_helpers import (
+    _FailingAgent,
     _create_chat_thread,
     _install_test_pdf_chat_agent,
     _message_stream_part,
 )
+from tests.app.observability.logging_helpers import capture_app_logger
 
 
 RAW_PROVIDER_USAGE = {
@@ -234,10 +236,17 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
 
 
 @pytest.mark.parametrize(
-    ("diagnostic_detail", "usage_enabled", "usage_count", "timing_count"),
     (
-        (PipelineDiagnosticDetail.OFF, True, 1, 0),
-        (PipelineDiagnosticDetail.VERBOSE, False, 0, 1),
+        "diagnostic_detail",
+        "usage_enabled",
+        "persistence_enabled",
+        "usage_count",
+        "timing_count",
+    ),
+    (
+        (PipelineDiagnosticDetail.OFF, True, True, 1, 1),
+        (PipelineDiagnosticDetail.VERBOSE, False, True, 0, 1),
+        (PipelineDiagnosticDetail.STANDARD, True, False, 1, 0),
     ),
 )
 async def test_retained_chat_usage_and_stream_observability_are_independent(
@@ -246,11 +255,12 @@ async def test_retained_chat_usage_and_stream_observability_are_independent(
     session_factory,
     diagnostic_detail: PipelineDiagnosticDetail,
     usage_enabled: bool,
+    persistence_enabled: bool,
     usage_count: int,
     timing_count: int,
 ) -> None:
     app.state.settings.pipeline_diagnostic_detail = diagnostic_detail
-    app.state.settings.diagnostic_event_persistence_enabled = True
+    app.state.settings.diagnostic_event_persistence_enabled = persistence_enabled
     app.state.settings.llm_usage_logging_enabled = usage_enabled
     _install_test_pdf_chat_agent(app, model=_UsageStreamingChatModel())
     project = (
@@ -293,6 +303,75 @@ async def test_retained_chat_usage_and_stream_observability_are_independent(
         ).all()
     assert len(usage_events) == usage_count
     assert len(timing_events) == timing_count
+
+
+@pytest.mark.parametrize("persistence_enabled", (False, True))
+async def test_pipeline_detail_off_preserves_failed_stream_diagnostic(
+    client,
+    app,
+    session_factory,
+    caplog,
+    persistence_enabled: bool,
+) -> None:
+    app.state.settings.pipeline_diagnostic_detail = PipelineDiagnosticDetail.OFF
+    app.state.settings.diagnostic_event_persistence_enabled = persistence_enabled
+    project = (
+        await client.post(
+            "/api/v1/projects",
+            json={"name": "Failed chat diagnostic with pipeline detail off"},
+        )
+    ).json()
+    thread = await _create_chat_thread(client, project["id"])
+    app.state.pdf_chat_agent = _FailingAgent("provider failed")
+
+    with capture_app_logger(caplog, logging.ERROR, "app.observability.diagnostics"):
+        streamed = await client.post(
+            f"/api/v1/chat/threads/{thread['id']}/stream",
+            json={
+                "id": thread["id"],
+                "trigger": "submit-message",
+                "message": {
+                    "id": str(uuid4()),
+                    "role": "user",
+                    "parts": [{"type": "text", "text": "Fail this run"}],
+                },
+                "selections": [],
+                "workspaceState": {
+                    "openDocumentIds": [],
+                    "activeDocumentId": None,
+                    "pageByDocumentId": {},
+                },
+            },
+            headers={"X-Request-ID": "req_chat_failed_diagnostic_off"},
+        )
+
+    assert streamed.status_code == 200
+    assert '"type":"error"' in streamed.text
+    logs = [
+        record
+        for record in caplog.records
+        if record.name == "app.observability.diagnostics"
+        and "PDF chat stream delivery failed" in record.message
+    ]
+    assert len(logs) == 1
+    async with session_factory() as session:
+        timings = (
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.event_type == "chat.stream"
+                )
+            )
+        ).all()
+        messages = (
+            await session.scalars(
+                select(ChatMessage).where(ChatMessage.thread_id == UUID(thread["id"]))
+            )
+        ).all()
+    assert len(timings) == int(persistence_enabled)
+    if timings:
+        assert timings[0].status == "failed"
+        assert timings[0].error_type == "RuntimeError"
+    assert [message.role.value for message in messages] == ["human"]
 
 
 async def test_model_repr_in_failure_observability_does_not_expose_credential(
@@ -448,27 +527,24 @@ class _CheckpointHistoryRecorder:
         )
 
 
-async def test_stream_observability_off_skips_clock_and_settlement_work(
+async def test_stream_timing_is_attempted_without_affecting_settlement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     persisted = 0
-
-    def fail_clock() -> float:
-        raise AssertionError("Off stream observability read the clock.")
 
     async def persist_assistant(**_kwargs: Any) -> None:
         nonlocal persisted
         persisted += 1
 
-    monkeypatch.setattr(response_module, "perf_counter", fail_clock)
     monkeypatch.setattr(response_module, "persist_assistant_message", persist_assistant)
     execution = RetainedChatRunExecution()
+    recorder = _TimingRecorder()
     chunks = [
         chunk
         async for chunk in stream_chat_run(
             agent=_ManagedAgent(_CompletedAgentStream()),
-            diagnostic_recorder=None,
-            request_id="req-observability-off",
+            diagnostic_recorder=recorder,
+            request_id="req-stream-timing",
             prepared=_managed_prepared(),
             checkpoint_history=_CheckpointHistoryRecorder(),
             execution=execution,
@@ -477,6 +553,8 @@ async def test_stream_observability_off_skips_clock_and_settlement_work(
 
     assert chunks[-1] == FinishChunk(finishReason="stop")
     assert persisted == 1
+    assert recorder.attempts == 1
+    assert recorder.records[0].status == "completed"
     assert execution.delivery_terminal is not None
     assert execution.delivery_terminal.outcome is RetainedChatRunOutcome.COMPLETED
 

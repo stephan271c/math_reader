@@ -7,7 +7,8 @@ with an optional database sink.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import logging
+from collections.abc import Callable, Mapping
 from typing import Any, Literal, Protocol
 from uuid import uuid4
 
@@ -33,6 +34,8 @@ from doc_processing.llm_io.usage import (
 CHAT_LLM_OPERATION = "pdf_chat"
 CHAT_STREAM_EVENT_TYPE = "chat.stream"
 type ChatStreamDeliveryStatus = Literal["completed", "failed", "cancelled"]
+
+logger = logging.getLogger(__name__)
 
 
 class ChatStreamTimingRecorder(Protocol):
@@ -73,15 +76,15 @@ class ChatObservabilityRecorder:
         if recorder is None:
             return
 
-        message = _response_ai_message(response)
-        raw_usage = _message_raw_usage(message)
-        normalized_usage = normalize_llm_usage(raw_usage)
-        raw_response_metadata = safe_chat_response_metadata(
-            getattr(message, "response_metadata", None)
-        )
-        cost, cost_source = response_metadata_cost(raw_response_metadata)
-        await recorder.record(
-            LlmUsageRecord(
+        def build_record() -> LlmUsageRecord:
+            message = _response_ai_message(response)
+            raw_usage = _message_raw_usage(message)
+            normalized_usage = normalize_llm_usage(raw_usage)
+            raw_response_metadata = safe_chat_response_metadata(
+                getattr(message, "response_metadata", None)
+            )
+            cost, cost_source = response_metadata_cost(raw_response_metadata)
+            return LlmUsageRecord(
                 operation=CHAT_LLM_OPERATION,
                 success=True,
                 correlation=self._llm_correlation(llm_call_id),
@@ -94,7 +97,8 @@ class ChatObservabilityRecorder:
                 model=_model_name(model, raw_response_metadata),
                 cost_source=cost_source,
             )
-        )
+
+        await self._attempt_usage_accounting(build_record)
 
     async def record_model_failure(
         self,
@@ -108,8 +112,8 @@ class ChatObservabilityRecorder:
         if recorder is None:
             return
 
-        await recorder.record(
-            LlmUsageRecord(
+        await self._attempt_usage_accounting(
+            lambda: LlmUsageRecord(
                 operation=CHAT_LLM_OPERATION,
                 success=False,
                 correlation=self._llm_correlation(llm_call_id),
@@ -120,6 +124,20 @@ class ChatObservabilityRecorder:
                 error_type=type(exc).__name__,
             )
         )
+
+    async def _attempt_usage_accounting(
+        self,
+        build_record: Callable[[], LlmUsageRecord],
+    ) -> None:
+        """Own provider-derived accounting construction, persistence, and logging."""
+
+        recorder = self._usage_recorder
+        if recorder is None:
+            return
+        try:
+            await recorder.record(build_record())
+        except Exception:  # noqa: BLE001
+            logger.warning("Failed to record chat LLM usage accounting.", exc_info=True)
 
     def _llm_correlation(self, llm_call_id: str) -> CorrelationSnapshot:
         """Attach the per-provider call id without mutating request correlation."""

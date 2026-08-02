@@ -835,7 +835,7 @@ export type DocumentStatementDetailRead = {
     /**
      * Statement Text Origin
      */
-    statement_text_origin?: 'llm' | 'ocr';
+    statement_text_origin?: 'llm' | 'ocr' | 'tex';
     /**
      * Statement Type
      */

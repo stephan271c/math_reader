@@ -12,16 +12,25 @@ from app.observability.models import ObservabilityEvent
 from tests.app.observability.logging_helpers import capture_app_logger
 
 
-async def test_standard_normal_request_has_no_timing_header_or_info_log(
+@pytest.mark.parametrize(
+    "diagnostic_detail",
+    tuple(PipelineDiagnosticDetail),
+)
+async def test_normal_request_timing_is_independent_of_pipeline_detail(
     app,
     client,
     caplog,
+    session_factory,
+    diagnostic_detail: PipelineDiagnosticDetail,
 ) -> None:
+    app.state.settings.pipeline_diagnostic_detail = diagnostic_detail
+    app.state.settings.diagnostic_event_persistence_enabled = True
+
     @app.get("/observability-ok")
     async def observability_ok() -> dict[str, bool]:
         return {"ok": True}
 
-    with capture_app_logger(caplog, logging.INFO, "app.observability.middleware"):
+    with capture_app_logger(caplog, logging.DEBUG, "app.observability.middleware"):
         response = await client.get(
             "/observability-ok",
             headers={"X-Request-ID": "req_existing"},
@@ -29,36 +38,8 @@ async def test_standard_normal_request_has_no_timing_header_or_info_log(
 
     assert response.status_code == 200
     assert response.headers["x-request-id"] == "req_existing"
-    assert "x-process-time-ms" not in response.headers
-
-    records = [
-        record
-        for record in caplog.records
-        if record.name == "app.observability.middleware"
-        and record.message.startswith("HTTP request completed")
-    ]
-    assert records == []
-
-
-async def test_verbose_normal_request_returns_timing_header_and_info_log(
-    app,
-    client,
-    caplog,
-) -> None:
-    app.state.settings.pipeline_diagnostic_detail = PipelineDiagnosticDetail.VERBOSE
-
-    @app.get("/observability-verbose-ok")
-    async def observability_verbose_ok() -> dict[str, bool]:
-        return {"ok": True}
-
-    with capture_app_logger(caplog, logging.INFO, "app.observability.middleware"):
-        response = await client.get(
-            "/observability-verbose-ok",
-            headers={"X-Request-ID": "req_verbose"},
-        )
-
-    assert response.status_code == 200
     assert int(response.headers["x-process-time-ms"]) >= 0
+
     records = [
         record
         for record in caplog.records
@@ -66,71 +47,66 @@ async def test_verbose_normal_request_returns_timing_header_and_info_log(
         and record.message.startswith("HTTP request completed")
     ]
     assert len(records) == 1
-    assert records[0].request_id == "req_verbose"
+    assert records[0].levelno == logging.DEBUG
+    assert records[0].request_id == "req_existing"
+    async with session_factory() as session:
+        events = (
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.correlation_json["request_id"].as_string()
+                    == "req_existing"
+                )
+            )
+        ).all()
+    assert events == []
 
 
-async def test_off_request_bypasses_timer_service_header_and_log(
-    app,
-    client,
-    caplog,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app.state.settings.pipeline_diagnostic_detail = PipelineDiagnosticDetail.OFF
-    delattr(app.state, "diagnostic_recorder")
-
-    def fail_timer() -> float:
-        raise AssertionError("timer must not run")
-
-    monkeypatch.setattr("app.observability.middleware.perf_counter", fail_timer)
-
-    @app.get("/observability-off")
-    async def observability_off() -> dict[str, bool]:
-        return {"ok": True}
-
-    with capture_app_logger(caplog, logging.INFO, "app.observability.middleware"):
-        response = await client.get(
-            "/observability-off",
-            headers={"X-Request-ID": "req_off"},
-        )
-
-    assert response.status_code == 200
-    assert "x-process-time-ms" not in response.headers
-    assert not [
-        record
-        for record in caplog.records
-        if record.name == "app.observability.middleware"
-        and record.message.startswith("HTTP request completed")
-    ]
-
-
+@pytest.mark.parametrize("persistence_enabled", (False, True))
 async def test_slow_request_writes_observability_event(
     app,
     client,
     session_factory,
+    caplog,
+    persistence_enabled: bool,
 ) -> None:
+    app.state.settings.pipeline_diagnostic_detail = PipelineDiagnosticDetail.OFF
     app.state.settings.slow_request_threshold_ms = 0
-    app.state.settings.diagnostic_event_persistence_enabled = True
+    app.state.settings.diagnostic_event_persistence_enabled = persistence_enabled
 
     @app.get("/observability-slow")
     async def observability_slow() -> Response:
         return Response(status_code=204)
 
-    response = await client.get(
-        "/observability-slow",
-        headers={"X-Request-ID": "req_slow"},
-    )
+    with capture_app_logger(caplog, logging.WARNING, "app.observability.diagnostics"):
+        response = await client.get(
+            "/observability-slow",
+            headers={"X-Request-ID": "req_slow"},
+        )
 
     assert response.status_code == 204
-    assert "x-process-time-ms" not in response.headers
+    assert int(response.headers["x-process-time-ms"]) >= 0
+    records = [
+        record
+        for record in caplog.records
+        if record.name == "app.observability.diagnostics"
+        and "diagnostic=" in record.getMessage()
+    ]
+    assert len(records) == 1
+    assert records[0].levelno == logging.WARNING
     async with session_factory() as session:
-        event = (
+        events = (
             await session.scalars(
                 select(ObservabilityEvent).where(
                     ObservabilityEvent.correlation_json["request_id"].as_string()
                     == "req_slow"
                 )
             )
-        ).one()
+        ).all()
+
+    assert len(events) == int(persistence_enabled)
+    if not persistence_enabled:
+        return
+    event = events[0]
 
     assert event.event_type == "http.request"
     assert event.level == "warning"
@@ -143,7 +119,9 @@ async def test_slow_request_writes_observability_event(
 async def test_failed_request_writes_observability_event_and_error_envelope(
     app,
     session_factory,
+    caplog,
 ) -> None:
+    app.state.settings.pipeline_diagnostic_detail = PipelineDiagnosticDetail.OFF
     app.state.settings.slow_request_threshold_ms = 60_000
     app.state.settings.diagnostic_event_persistence_enabled = True
 
@@ -151,20 +129,33 @@ async def test_failed_request_writes_observability_event_and_error_envelope(
     async def observability_unhandled() -> None:
         raise RuntimeError("provider secret leaked")
 
-    async with AsyncClient(
-        transport=ASGITransport(app=app, raise_app_exceptions=False),
-        base_url="http://testserver",
-    ) as client:
-        response = await client.get(
-            "/observability-unhandled",
-            headers={"X-Request-ID": "req_failed"},
-        )
+    with capture_app_logger(caplog, logging.ERROR, "app"):
+        async with AsyncClient(
+            transport=ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://testserver",
+        ) as client:
+            response = await client.get(
+                "/observability-unhandled",
+                headers={"X-Request-ID": "req_failed"},
+            )
 
     assert response.status_code == 500
-    assert "x-process-time-ms" not in response.headers
+    assert int(response.headers["x-process-time-ms"]) >= 0
     payload = response.json()
     assert payload["error"]["request_id"] == "req_failed"
     assert "provider secret leaked" not in response.text
+    records = [
+        record
+        for record in caplog.records
+        if record.name == "app.observability.diagnostics"
+        and "diagnostic=" in record.getMessage()
+    ]
+    assert len(records) == 1
+    assert records[0].exc_info is None
+    traceback_records = [record for record in caplog.records if record.exc_info]
+    assert len(traceback_records) == 1
+    assert traceback_records[0].name == "app.core.exception_handlers"
+    assert traceback_records[0].exc_info[0] is RuntimeError
 
     async with session_factory() as session:
         event = (
@@ -185,6 +176,58 @@ async def test_failed_request_writes_observability_event_and_error_envelope(
     assert "path" not in event.payload_json
     assert "client_host" not in event.payload_json
     assert "provider secret leaked" not in repr(event.payload_json)
+
+
+@pytest.mark.parametrize("persistence_enabled", (False, True))
+async def test_returned_5xx_is_visible_independently_of_pipeline_detail(
+    app,
+    client,
+    session_factory,
+    caplog,
+    persistence_enabled: bool,
+) -> None:
+    app.state.settings.pipeline_diagnostic_detail = PipelineDiagnosticDetail.OFF
+    app.state.settings.slow_request_threshold_ms = 60_000
+    app.state.settings.diagnostic_event_persistence_enabled = persistence_enabled
+
+    @app.get("/observability-returned-5xx")
+    async def observability_returned_5xx() -> Response:
+        return Response(status_code=500)
+
+    with capture_app_logger(caplog, logging.ERROR, "app.observability.diagnostics"):
+        response = await client.get(
+            "/observability-returned-5xx",
+            headers={"X-Request-ID": "req_returned_5xx"},
+        )
+
+    assert response.status_code == 500
+    assert int(response.headers["x-process-time-ms"]) >= 0
+    records = [
+        record
+        for record in caplog.records
+        if record.name == "app.observability.diagnostics"
+        and "diagnostic=" in record.getMessage()
+    ]
+    assert len(records) == 1
+    assert records[0].levelno == logging.ERROR
+    assert records[0].exc_info is None
+
+    async with session_factory() as session:
+        events = (
+            await session.scalars(
+                select(ObservabilityEvent).where(
+                    ObservabilityEvent.correlation_json["request_id"].as_string()
+                    == "req_returned_5xx"
+                )
+            )
+        ).all()
+
+    assert len(events) == int(persistence_enabled)
+    if events:
+        assert events[0].level == "error"
+        assert events[0].status == "500"
+        assert events[0].payload_json["failed"] is True
+        assert events[0].payload_json["slow"] is False
 
 
 async def test_failed_slow_request_uses_error_severity(
@@ -301,4 +344,4 @@ async def test_normal_request_does_not_require_diagnostic_recorder(
     )
 
     assert response.status_code == 204
-    assert "x-process-time-ms" not in response.headers
+    assert int(response.headers["x-process-time-ms"]) >= 0

@@ -9,7 +9,7 @@ from app.ingestion.extraction_config_handoff import (
     ExtractionConfigReferencePayload,
     ExtractionTaskReference,
 )
-from app.observability.pipeline import EnqueuedPipelineTask
+from app.document_pipeline.publication import EnqueuedPipelineTask
 
 
 class ExtractionPhasePublisher(Protocol):

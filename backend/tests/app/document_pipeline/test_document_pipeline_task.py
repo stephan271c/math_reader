@@ -20,6 +20,11 @@ from app.document_pipeline.task_names import (
     DOCUMENT_STATEMENTS_TASK_NAME,
 )
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
+from app.document_pipeline.publication import (
+    EnqueuedPipelineTask,
+    PARENT_REQUEST_ID_HEADER,
+    RAG_RUN_TOKEN_HEADER,
+)
 from app.document_pipeline.state import StatementPublicationSourceStaleError
 from app.documents.models import Document, DocumentArtifact
 from app.documents.enums import DocumentStatus, RAGIndexingState
@@ -36,7 +41,6 @@ from app.document_pipeline.tasks import (
 from app.ingestion.extraction_config_handoff import ExtractionConfigReference
 from app.observability.contracts import CorrelationSnapshot
 import app.observability.pipeline as pipeline
-from app.observability.pipeline import RAG_RUN_TOKEN_HEADER
 from app.rag.dispatch import DurableAdmittedRAGPhaseDispatcher
 from app.rag.models import DocumentChunk
 from app.rag.ownership import (
@@ -74,24 +78,22 @@ class _SuccessfulRAGPublisher:
         *,
         run_token: UUID,
         parent_request_id: str | None,
-    ) -> pipeline.EnqueuedPipelineTask:
+    ) -> EnqueuedPipelineTask:
         self.published_run_token = run_token
-        return pipeline.EnqueuedPipelineTask(
+        return EnqueuedPipelineTask(
             pipeline_phase=PipelinePhase.RAG,
             document_id=document_id,
             celery_task_id=self.celery_task_id,
             parent_request_id=parent_request_id,
         )
 
-    async def dispatch_statements(
-        self, *args, **kwargs
-    ) -> pipeline.EnqueuedPipelineTask:
+    async def dispatch_statements(self, *args, **kwargs) -> EnqueuedPipelineTask:
         del args, kwargs
         raise AssertionError("Statement publication is not part of this continuation.")
 
     async def observe_enqueue_best_effort(
         self,
-        dispatch: pipeline.EnqueuedPipelineTask,
+        dispatch: EnqueuedPipelineTask,
     ) -> None:
         del dispatch
         self.observed = True
@@ -969,7 +971,7 @@ def test_process_document_task_wrappers_delegate_lifecycle_correlation_to_runner
     task.push_request(
         id=celery_task_id,
         retries=1,
-        headers={pipeline.PARENT_REQUEST_ID_HEADER: "req_parent"},
+        headers={PARENT_REQUEST_ID_HEADER: "req_parent"},
     )
     try:
         task.run(document_id, *resolved_extra_args)

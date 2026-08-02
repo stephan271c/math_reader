@@ -7,6 +7,7 @@ not import app persistence recorders or directly persist database rows.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import inspect
 import logging
 from pathlib import Path
@@ -71,6 +72,8 @@ async def send_llm_request(
     backoff. Non-retryable failures and exhausted retries emit failure telemetry
     before the original exception is raised.
     """
+    if usage_observer is not None:
+        _validate_usage_observer(usage_observer)
     acompletion, APIConnectionError, APIError, RateLimitError = _load_litellm_runtime()
     retry_delay = INITIAL_RETRY_DELAY
     llm_call_id = llm_call_id or f"llm_{uuid4()}"
@@ -210,19 +213,19 @@ async def _record_litellm_usage(
     completion: Any,
     completion_dump: dict[str, Any],
 ) -> None:
-    """Emit successful LiteLLM usage telemetry without persisting it here."""
+    """Attempt successful usage accounting without changing provider success."""
 
     if usage_observer is None:
         return
-    normalized_usage = normalize_llm_usage(completion_dump.get("usage"))
-    cost, cost_source = litellm_completion_cost(
-        completion,
-        completion_dump,
-        normalized_usage=normalized_usage,
-    )
-    await _notify_usage_observer(
-        usage_observer,
-        LlmUsageTelemetry(
+
+    def build_telemetry() -> LlmUsageTelemetry:
+        normalized_usage = normalize_llm_usage(completion_dump.get("usage"))
+        cost, cost_source = litellm_completion_cost(
+            completion,
+            completion_dump,
+            normalized_usage=normalized_usage,
+        )
+        return LlmUsageTelemetry(
             operation=usage_observer.operation,
             llm_call_id=llm_call_id,
             success=success,
@@ -238,8 +241,9 @@ async def _record_litellm_usage(
             provider=provider,
             model=model,
             cost_source=cost_source,
-        ),
-    )
+        )
+
+    await _attempt_litellm_accounting(usage_observer, build_telemetry)
 
 
 async def _record_litellm_failure(
@@ -251,13 +255,14 @@ async def _record_litellm_failure(
     model: str | None,
     exc: BaseException,
 ) -> None:
-    """Emit failed LiteLLM call telemetry with duration and exception details."""
+    """Attempt failure accounting without replacing the provider exception."""
 
     if usage_observer is None:
         return
-    await _notify_usage_observer(
+
+    await _attempt_litellm_accounting(
         usage_observer,
-        LlmUsageTelemetry(
+        lambda: LlmUsageTelemetry(
             operation=usage_observer.operation,
             llm_call_id=llm_call_id,
             success=False,
@@ -270,26 +275,23 @@ async def _record_litellm_failure(
     )
 
 
-async def _notify_usage_observer(
+async def _attempt_litellm_accounting(
     usage_observer: LlmUsageObserver,
-    telemetry: LlmUsageTelemetry,
+    build_telemetry: Callable[[], LlmUsageTelemetry],
 ) -> None:
-    """Call the app-owned async observer and isolate observer runtime failures."""
+    """Own provider-derived accounting construction, observation, and logging."""
 
-    record_llm_usage = usage_observer.record_llm_usage
-    if not inspect.iscoroutinefunction(record_llm_usage):
-        raise LlmUsageObserverContractError("record_llm_usage must be async.")
     try:
-        maybe_awaitable = record_llm_usage(telemetry)
-        if not inspect.isawaitable(maybe_awaitable):
-            raise LlmUsageObserverContractError(
-                "record_llm_usage must return an awaitable."
-            )
-        await maybe_awaitable
-    except LlmUsageObserverContractError:
-        raise
+        await usage_observer.record_llm_usage(build_telemetry())
     except Exception:  # noqa: BLE001
         logger.warning("Failed to record LiteLLM usage accounting.", exc_info=True)
+
+
+def _validate_usage_observer(usage_observer: LlmUsageObserver) -> None:
+    """Validate the app-owned observer contract before paid provider work."""
+
+    if not inspect.iscoroutinefunction(usage_observer.record_llm_usage):
+        raise LlmUsageObserverContractError("record_llm_usage must be async.")
 
 
 def _completion_model_dump(completion: Any) -> dict[str, Any]:

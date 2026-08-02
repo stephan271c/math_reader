@@ -208,7 +208,7 @@ class StatementLinkDiagnostics:
             largest_work_unit_pair_count=statistics.largest_work_unit_pair_count,
         )
 
-    def to_payload(self) -> dict[str, object]:
+    def to_payload(self) -> dict[str, str | int | float]:
         return {
             "elapsed_ms": round(self.elapsed_seconds * 1000.0, 3),
             "algorithm_version": self.algorithm_version,

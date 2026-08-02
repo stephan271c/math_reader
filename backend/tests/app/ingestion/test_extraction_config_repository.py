@@ -12,6 +12,7 @@ from kombu.exceptions import OperationalError as KombuOperationalError
 from sqlalchemy import select
 
 from app.core.config import get_settings
+from app.document_pipeline.publication import EnqueuedPipelineTask
 from app.document_pipeline.tasks import build_celery_document_pipeline_publisher
 from app.documents.enums import DocumentStatus
 from app.core.daily_run import DailyRunGate
@@ -34,7 +35,6 @@ from app.ingestion.maintenance import (
 )
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig
-from app.observability.pipeline import EnqueuedPipelineTask
 import app.observability.pipeline as observability_pipeline
 from app.document_pipeline.tasks import process_document_ocr_task
 

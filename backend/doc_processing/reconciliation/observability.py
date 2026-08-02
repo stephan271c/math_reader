@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field, fields
-from typing import cast
 
 from app.observability.contracts import (
-    DiagnosticFields,
     JsonValue,
     snapshot_diagnostic_fields,
 )
@@ -423,7 +421,7 @@ class ReconciliationObservabilitySummary:
         repairs = self.body_repair_counts
         proofs = self.proof_counts
         merged = self.merged_row_recovery_counts
-        payload: dict[str, object] = {
+        payload: dict[str, JsonValue] = {
             "reconciliation_version": self.policy_version,
             "statement_linker_version": self.statement_link_provenance.linker_version,
             "statement_preparation_version": (
@@ -467,7 +465,7 @@ class ReconciliationObservabilitySummary:
                 payload["statement_matcher_diagnostics"] = diagnostics.to_payload()
         # Every nested value above comes from a typed, body-free reconciliation
         # summary. Validate and detach it at this owning diagnostic boundary.
-        return snapshot_diagnostic_fields(cast(DiagnosticFields, payload))
+        return snapshot_diagnostic_fields(payload)
 
     def reference_projection_diagnostic_fields(
         self,
@@ -479,7 +477,7 @@ class ReconciliationObservabilitySummary:
             raise ValueError(
                 "reconciliation summary has no reference projection totals"
             )
-        payload: dict[str, object] = {
+        payload: dict[str, JsonValue] = {
             "projection_outcome": self.reference_projection_outcome,
             "reference_mention_count": totals.mentions_considered,
             "reference_eligible_count": totals.eligible_statement_edges,
@@ -498,7 +496,7 @@ class ReconciliationObservabilitySummary:
                 _projection_conflict_diagnostic_fields(example)
                 for example in self.reference_projection_conflict_examples
             ]
-        return snapshot_diagnostic_fields(cast(DiagnosticFields, payload))
+        return snapshot_diagnostic_fields(payload)
 
 
 __all__ = [

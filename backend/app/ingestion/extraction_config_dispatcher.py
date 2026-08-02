@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.document_pipeline.gateway import ExtractionPhasePublisher
+from app.document_pipeline.publication import EnqueuedPipelineTask
 from app.ingestion.extraction_config_handoff import (
     DatabaseExtractionConfigReference,
     ExtractionConfigHandoffPlan,
@@ -24,7 +25,6 @@ from app.ingestion.extraction_config_repository import (
     ExtractionPipelineConfigRepository,
 )
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig
-from app.observability.pipeline import EnqueuedPipelineTask
 
 
 logger = logging.getLogger(__name__)
