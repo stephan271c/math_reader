@@ -33,11 +33,24 @@ from app.projects.repository import ProjectsRepository
 from app.projects.routes import delete_project
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
-from tests.app.chat_streaming_helpers import _start_test_retained_run
+from tests.app.chat_streaming_helpers import (
+    _create_chat_thread,
+    _start_test_retained_run,
+)
 
 
 def _route_request(app) -> Request:
     return Request({"type": "http", "app": app, "headers": []})
+
+
+async def _create_project_chat_thread_id(
+    client,
+    project_id: str,
+    *,
+    title: str,
+) -> UUID:
+    thread = await _create_chat_thread(client, project_id, title=title)
+    return UUID(thread["id"])
 
 
 async def test_create_list_and_update_projects(client) -> None:
@@ -350,19 +363,19 @@ async def test_project_delete_settles_all_owned_runs_before_sql_and_spares_other
     other_project = (
         await client.post("/api/v1/projects", json={"name": "Active survivor"})
     ).json()
-    target_thread_ids = (uuid4(), uuid4())
-    other_thread_id = uuid4()
-    for thread_id in target_thread_ids:
-        response = await client.put(
-            f"/api/v1/projects/{target_project['id']}/chat/threads/{thread_id}",
-            json={"title": "Delete active"},
+    target_thread_ids = [
+        await _create_project_chat_thread_id(
+            client,
+            target_project["id"],
+            title="Delete active",
         )
-        assert response.status_code == 200
-    response = await client.put(
-        f"/api/v1/projects/{other_project['id']}/chat/threads/{other_thread_id}",
-        json={"title": "Keep active"},
+        for _ in range(2)
+    ]
+    other_thread_id = await _create_project_chat_thread_id(
+        client,
+        other_project["id"],
+        title="Keep active",
     )
-    assert response.status_code == 200
 
     settled: set[UUID] = set()
     release_other = asyncio.Event()
@@ -429,19 +442,19 @@ async def test_delete_project_cleans_all_owned_checkpoint_histories_after_commit
     other_project = (
         await client.post("/api/v1/projects", json={"name": "Checkpoint survivor"})
     ).json()
-    target_thread_ids = [uuid4(), uuid4()]
-    other_thread_id = uuid4()
-    for index, thread_id in enumerate(target_thread_ids):
-        response = await client.put(
-            f"/api/v1/projects/{target_project['id']}/chat/threads/{thread_id}",
-            json={"title": f"Delete checkpoint {index}"},
+    target_thread_ids = [
+        await _create_project_chat_thread_id(
+            client,
+            target_project["id"],
+            title=f"Delete checkpoint {index}",
         )
-        assert response.status_code == 200
-    other_response = await client.put(
-        f"/api/v1/projects/{other_project['id']}/chat/threads/{other_thread_id}",
-        json={"title": "Keep checkpoint"},
+        for index in range(2)
+    ]
+    other_thread_id = await _create_project_chat_thread_id(
+        client,
+        other_project["id"],
+        title="Keep checkpoint",
     )
-    assert other_response.status_code == 200
     for thread_id in [*target_thread_ids, other_thread_id]:
         await _seed_checkpoint(app, thread_id)
 
@@ -476,13 +489,15 @@ async def test_project_checkpoint_cleanup_failure_isolated_per_thread(
     project = (
         await client.post("/api/v1/projects", json={"name": "Partial cleanup"})
     ).json()
-    thread_ids = [uuid4(), uuid4(), uuid4()]
-    for index, thread_id in enumerate(thread_ids):
-        response = await client.put(
-            f"/api/v1/projects/{project['id']}/chat/threads/{thread_id}",
-            json={"title": f"Thread {index}"},
+    thread_ids = [
+        await _create_project_chat_thread_id(
+            client,
+            project["id"],
+            title=f"Thread {index}",
         )
-        assert response.status_code == 200
+        for index in range(3)
+    ]
+    for thread_id in thread_ids:
         await _seed_checkpoint(app, thread_id)
 
     failed_thread_id = thread_ids[1]
@@ -588,12 +603,11 @@ async def test_project_delete_serializes_new_thread_and_fork_once(
             json={"name": "Membership deletion race"},
         )
     ).json()
-    source = (
-        await client.put(
-            f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
-            json={"title": "Source"},
-        )
-    ).json()
+    source = await _create_chat_thread(
+        client,
+        project["id"],
+        title="Source",
+    )
     assistant_message_id = uuid4()
     async with session_factory() as session:
         session.add(
@@ -639,8 +653,9 @@ async def test_project_delete_serializes_new_thread_and_fork_once(
     deletion = asyncio.create_task(client.delete(f"/api/v1/projects/{project['id']}"))
     await delete_started.wait()
     creation = asyncio.create_task(
-        client.put(
-            f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
+        client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            headers={"Idempotency-Key": f"delete-race-{uuid4()}"},
             json={"title": "Must not escape"},
         )
     )

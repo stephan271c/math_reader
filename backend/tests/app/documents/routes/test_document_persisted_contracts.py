@@ -13,6 +13,7 @@ from app.documents.enums import DocumentChatAnchorSource
 from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.models import DocumentArtifact, DocumentChatAnchor
 from app.documents.serialization.documents import serialize_chat_anchor
+from tests.app.chat_streaming_helpers import _create_chat_thread
 
 
 def _valid_pages_json() -> list[dict[str, object]]:
@@ -52,16 +53,23 @@ async def _uploaded_document_and_thread(client, pdf_bytes: bytes):
     upload = await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        data={"title": "paper.pdf"},
+        data={
+            "title": "paper.pdf",
+            "extraction_api_key": "persisted-contract-test-key",
+            "extraction_model": "openrouter/owl-alpha",
+            "extraction_provider": "openrouter",
+            "extraction_base_url": "https://openrouter.ai/api/v1",
+            "extraction_chunk_limit": "10000",
+        },
     )
-    assert upload.status_code == 201
+    assert upload.status_code == 201, upload.text
     document = upload.json()
-    thread_response = await client.put(
-        f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
-        json={"title": "First project chat"},
+    thread = await _create_chat_thread(
+        client,
+        project["id"],
+        title="First project chat",
     )
-    assert thread_response.status_code == 200
-    return document, thread_response.json()
+    return document, thread
 
 
 async def _insert_persisted_chat_anchor(
