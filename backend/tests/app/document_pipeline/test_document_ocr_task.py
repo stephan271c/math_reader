@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import select
 
 import app.document_pipeline.tasks as document_pipeline_tasks
+from app.core.config import PipelineDiagnosticDetail
 from app.document_pipeline.dispatch import CeleryDocumentPipelinePublisher
 from app.document_pipeline.flow import PipelinePhase
 from app.document_pipeline.state import DocumentPipelineStateService
@@ -94,7 +95,7 @@ def test_process_document_ocr_task_invokes_service_and_continues_flow(
         document_pipeline_tasks,
         "settings",
         document_pipeline_tasks.settings.model_copy(
-            update={"db_logging_enabled": False}
+            update={"pipeline_diagnostic_detail": PipelineDiagnosticDetail.OFF}
         ),
     )
     captured: dict[str, object] = {}
@@ -168,7 +169,7 @@ def test_existing_task_payload_uses_the_provider_selected_after_restart(
         document_pipeline_tasks,
         "settings",
         document_pipeline_tasks.settings.model_copy(
-            update={"db_logging_enabled": False}
+            update={"pipeline_diagnostic_detail": PipelineDiagnosticDetail.OFF}
         ),
     )
     session_factory = object()
@@ -304,6 +305,13 @@ def test_unavailable_mineru_task_fails_inside_ocr_service_boundary(
     app_factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(
+        document_pipeline_tasks,
+        "settings",
+        document_pipeline_tasks.settings.model_copy(
+            update={"diagnostic_event_persistence_enabled": True}
+        ),
+    )
     document_id = asyncio.run(app_factory.create_ocr_pending_document())
     preference = MineruOcrPreference(provider="mineru", mineru_executable=None)
     readiness = UnavailableMineruRuntime(
@@ -371,7 +379,8 @@ def test_unavailable_mineru_task_fails_inside_ocr_service_boundary(
             failures = (
                 await session.scalars(
                     select(ObservabilityEvent).where(
-                        ObservabilityEvent.document_id == document_id,
+                        ObservabilityEvent.correlation_json["document_id"].as_string()
+                        == str(document_id),
                         ObservabilityEvent.event_type
                         == "document_pipeline.ocr.runtime_ensure.failed",
                     )

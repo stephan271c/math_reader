@@ -4,6 +4,13 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field, fields
+from typing import cast
+
+from app.observability.contracts import (
+    DiagnosticFields,
+    JsonValue,
+    snapshot_diagnostic_fields,
+)
 
 from doc_processing.references.tex_overlay import (
     TEX_REFERENCE_PROJECTION_OUTCOMES,
@@ -28,6 +35,67 @@ from .statement_linker import (
     StatementLinkDiagnostics,
     StatementLinkIdentityConflict,
 )
+
+
+def _identity_conflict_diagnostic_fields(
+    row: StatementLinkIdentityConflict,
+) -> dict[str, JsonValue]:
+    scores = row.scores
+    return {
+        "evidence": row.evidence,
+        "tex_id": row.tex_id,
+        "llm_stable_id": row.llm_stable_id,
+        "tex_type": row.tex_type,
+        "llm_type": row.llm_type,
+        "llm_start_offset": row.llm_start_offset,
+        "llm_end_offset": row.llm_end_offset,
+        "exact_safe": row.exact_safe,
+        "scores": {
+            "overlap_count": scores.overlap_count,
+            "tex_recall": scores.multiset_recall,
+            "llm_precision": scores.multiset_precision,
+            "ordered_similarity": scores.ordered_similarity,
+        },
+        "command_evidence_category": row.command_evidence_category,
+    }
+
+
+def _merged_row_diagnostic_fields(
+    row: MergedRowRecoveryDecision,
+) -> dict[str, JsonValue]:
+    segments: list[JsonValue] = [
+        {
+            "tex_id": segment.tex_id,
+            "tex_type": segment.tex_type,
+            "start_offset": segment.start_offset,
+            "end_offset": segment.end_offset,
+            "role": segment.role,
+        }
+        for segment in row.segments
+    ]
+    return {
+        "llm_stable_id": row.llm_stable_id,
+        "llm_type": row.llm_type,
+        "llm_start_offset": row.llm_start_offset,
+        "llm_end_offset": row.llm_end_offset,
+        "owner_start_offset": row.owner_start_offset,
+        "owner_end_offset": row.owner_end_offset,
+        "action": row.action,
+        "evidence": row.evidence,
+        "reason": row.reason,
+        "segments": segments,
+    }
+
+
+def _projection_conflict_diagnostic_fields(
+    row: TexReferenceProjectionConflictExample,
+) -> dict[str, JsonValue]:
+    return {
+        "reason_code": row.reason_code,
+        "conflict_fields": list(row.conflict_fields),
+        "source_final_index": row.source_final_index,
+        "target_final_index": row.target_final_index,
+    }
 
 
 def _validate_counts(value: object, *, context: str) -> None:
@@ -214,6 +282,7 @@ class ReconciliationObservabilitySummary:
         reconciliation: ReconciliationResult,
         *,
         projection: TexReferenceProjectionResult | None,
+        include_details: bool = True,
     ) -> ReconciliationObservabilitySummary:
         links = reconciliation.link_decisions
         repairs = reconciliation.body_repair_decisions
@@ -281,9 +350,13 @@ class ReconciliationObservabilitySummary:
             ),
             label_identity_conflict_examples=(
                 reconciliation.statement_link_identity_conflicts[:5]
+                if include_details
+                else ()
             ),
             merged_row_recovery_examples=(
                 reconciliation.merged_row_recovery_decisions[:5]
+                if include_details
+                else ()
             ),
             reference_projection_totals=(
                 projection.totals if projection is not None else None
@@ -298,10 +371,12 @@ class ReconciliationObservabilitySummary:
                     if decision.decision
                     in {"target_identity_conflict", "target_absent"}
                 )[:5]
-                if projection is not None
+                if include_details and projection is not None
                 else ()
             ),
-            statement_link_diagnostics=reconciliation.statement_link_diagnostics,
+            statement_link_diagnostics=(
+                reconciliation.statement_link_diagnostics if include_details else None
+            ),
         )
 
     def to_payload(self) -> dict[str, object]:
@@ -339,7 +414,11 @@ class ReconciliationObservabilitySummary:
             )
         return payload
 
-    def reconciliation_event_payload(self) -> dict[str, object]:
+    def reconciliation_diagnostic_fields(
+        self,
+        *,
+        include_details: bool = True,
+    ) -> dict[str, JsonValue]:
         links = self.link_counts
         repairs = self.body_repair_counts
         proofs = self.proof_counts
@@ -359,15 +438,9 @@ class ReconciliationObservabilitySummary:
             "link_command_conflict_count": links.command_conflicted,
             "statement_no_link_reason_counts": dict(links.by_no_link_reason),
             "label_identity_conflict_count": links.identity_conflicted,
-            "label_identity_conflict_examples": [
-                row.to_payload() for row in self.label_identity_conflict_examples
-            ],
             "merged_row_detected_count": merged.detected,
             "merged_row_split_recovered_count": merged.split_recovered,
             "merged_row_abstained_count": merged.abstained,
-            "merged_row_recovery_examples": [
-                row.to_payload() for row in self.merged_row_recovery_examples
-            ],
             "statement_body_repair_count": repairs.total,
             "statement_body_kept_count": repairs.kept,
             "statement_body_ocr_replacement_count": repairs.replaced_from_ocr,
@@ -380,18 +453,33 @@ class ReconciliationObservabilitySummary:
             "proof_unowned_count": proofs.unowned,
             "proof_before_owner_rejection_count": proofs.before_owner,
         }
-        diagnostics = self.statement_link_diagnostics
-        if diagnostics is not None:
-            payload["statement_matcher_diagnostics"] = diagnostics.to_payload()
-        return payload
+        if include_details:
+            payload["label_identity_conflict_examples"] = [
+                _identity_conflict_diagnostic_fields(row)
+                for row in self.label_identity_conflict_examples
+            ]
+            payload["merged_row_recovery_examples"] = [
+                _merged_row_diagnostic_fields(row)
+                for row in self.merged_row_recovery_examples
+            ]
+            diagnostics = self.statement_link_diagnostics
+            if diagnostics is not None:
+                payload["statement_matcher_diagnostics"] = diagnostics.to_payload()
+        # Every nested value above comes from a typed, body-free reconciliation
+        # summary. Validate and detach it at this owning diagnostic boundary.
+        return snapshot_diagnostic_fields(cast(DiagnosticFields, payload))
 
-    def reference_projection_event_payload(self) -> dict[str, object]:
+    def reference_projection_diagnostic_fields(
+        self,
+        *,
+        include_details: bool = True,
+    ) -> dict[str, JsonValue]:
         totals = self.reference_projection_totals
         if totals is None:
             raise ValueError(
                 "reconciliation summary has no reference projection totals"
             )
-        return {
+        payload: dict[str, object] = {
             "projection_outcome": self.reference_projection_outcome,
             "reference_mention_count": totals.mentions_considered,
             "reference_eligible_count": totals.eligible_statement_edges,
@@ -404,11 +492,13 @@ class ReconciliationObservabilitySummary:
             "reference_self_target_count": totals.self_targets_dropped,
             "non_statement_target_count": totals.non_statement_targets_dropped,
             "missing_or_excluded_target_count": totals.missing_or_excluded_targets,
-            "reference_conflict_examples": [
-                example.to_payload()
-                for example in self.reference_projection_conflict_examples
-            ],
         }
+        if include_details:
+            payload["reference_conflict_examples"] = [
+                _projection_conflict_diagnostic_fields(example)
+                for example in self.reference_projection_conflict_examples
+            ]
+        return snapshot_diagnostic_fields(cast(DiagnosticFields, payload))
 
 
 __all__ = [

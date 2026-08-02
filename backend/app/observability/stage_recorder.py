@@ -1,27 +1,28 @@
-"""Pipeline stage observability helpers.
-
-PipelineStageRecorder.record() is the stage-level dual emitter: it writes a
-normal structured log line and stores an ObservabilityEvent row on a
-best-effort basis. Use it for user-visible pipeline timeline stages, not for
-ordinary process logs.
-"""
+"""Policy helpers for log-first document-pipeline stage diagnostics."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 import inspect
 import logging
 from time import perf_counter
-from typing import Any, TypeVar, cast, overload
+from typing import TypeVar, cast, overload
 from uuid import UUID
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import Settings
-from app.observability.contracts import CorrelationSnapshot
-from app.observability.event_factories import StageEventFactory
-from app.observability.service import ObservabilityService
+from app.core.config import PipelineDiagnosticDetail
+from app.observability.contracts import (
+    STAGE_EVENT_RESERVED_FIELD_KEYS,
+    CorrelationSnapshot,
+    DiagnosticFields,
+    DiagnosticEvent,
+    JsonValue,
+    snapshot_diagnostic_fields,
+    validate_diagnostic_event_token,
+)
+from app.observability.diagnostics import DiagnosticRecorder
 from app.observability.timing import duration_ms
 
 
@@ -34,64 +35,55 @@ _STAGE_LOG_LEVELS = {
 
 
 @dataclass(frozen=True, slots=True)
-class StageRecorderConfig:
-    """Static naming contract for a family of pipeline stage events."""
-
-    pipeline_phase: str
-    event_type_prefix: str
-    stage_log_extra_key: str
-    include_duration_and_error_in_payload: bool = False
-
-
-@dataclass(frozen=True, slots=True)
 class ObservedStageExceptionStatus:
     """Map a domain exception to an observed status while still re-raising it."""
 
     exception_type: type[Exception]
     status: str
-    message: str | Callable[[Exception], str]
+    message: str
     level: str = "info"
-    payload: (
-        Mapping[str, Any] | Callable[[Exception], Mapping[str, Any] | None] | None
-    ) = None
+    fields: DiagnosticFields | Callable[[Exception], DiagnosticFields | None] | None = (
+        None
+    )
 
 
 class PipelineStageRecorder:
-    """Dual emitter for user-visible stage logs and persisted event records."""
+    """Apply pipeline detail policy before forwarding a stage diagnostic."""
 
     def __init__(
         self,
-        session_factory: async_sessionmaker[AsyncSession],
-        settings: Settings,
+        diagnostic_recorder: DiagnosticRecorder,
         *,
+        detail: PipelineDiagnosticDetail,
         document_id: UUID,
         correlation: CorrelationSnapshot,
-        logger: logging.Logger,
-        logger_name: str,
-        config: StageRecorderConfig,
-        static_log_extra: Mapping[str, Any] | None = None,
-        static_payload_json: Mapping[str, Any] | None = None,
+        pipeline_phase: str,
+        event_name_prefix: str,
+        static_fields: DiagnosticFields | None = None,
     ) -> None:
-        self.session_factory = session_factory
-        self.settings = settings
+        self.detail = detail
         self.document_id = document_id
         self.correlation = correlation.merge(
             document_id=document_id,
-            pipeline_phase=config.pipeline_phase,
+            pipeline_phase=pipeline_phase,
         )
-        self.logger = logger
-        self.logger_name = logger_name
-        self.config = config
-        self.static_log_extra = dict(static_log_extra or {})
-        self.static_payload_json = dict(static_payload_json or {})
-        self.event_factory = StageEventFactory(
-            pipeline_phase=config.pipeline_phase,
-            event_type_prefix=config.event_type_prefix,
-            logger_name=logger_name,
-            include_duration_and_error_in_payload=(
-                config.include_duration_and_error_in_payload
-            ),
+        validate_diagnostic_event_token("event_name_prefix", event_name_prefix)
+        self.event_name_prefix = event_name_prefix
+        self.static_fields = (
+            snapshot_diagnostic_fields(static_fields)
+            if static_fields is not None
+            else {}
         )
+        self.diagnostic_recorder = diagnostic_recorder
+
+    def event_enabled(self, *, status: str) -> bool:
+        """Return whether this stage event belongs to the configured level."""
+
+        if self.detail is PipelineDiagnosticDetail.OFF:
+            return False
+        if self.detail is PipelineDiagnosticDetail.STANDARD:
+            return status not in {"attempted", "started"}
+        return True
 
     async def record(
         self,
@@ -103,46 +95,48 @@ class PipelineStageRecorder:
         duration_ms: int | None = None,
         error_type: str | None = None,
         error_message: str | None = None,
-        payload_json: dict[str, Any] | None = None,
+        fields: DiagnosticFields | None = None,
         session: AsyncSession | None = None,
+        exception: BaseException | None = None,
     ) -> None:
-        python_log_level = _log_level(level)
-        correlation = self.correlation
-        event_payload = _merge_static_fields(
-            self.static_payload_json,
-            payload_json,
-            destination="stage event payload",
+        if not self.event_enabled(status=status):
+            return
+
+        event_fields = _merge_static_fields(
+            self.static_fields,
+            fields,
+            destination="stage diagnostic fields",
         )
-        record = self.event_factory.record(
-            stage=stage,
-            status=status,
+        validate_diagnostic_event_token("stage", stage)
+        validate_diagnostic_event_token("status", status)
+        caller_fields = dict(event_fields or {})
+        reserved_collisions = STAGE_EVENT_RESERVED_FIELD_KEYS.intersection(
+            caller_fields
+        )
+        if reserved_collisions:
+            raise ValueError(
+                "Stage diagnostic fields cannot override reserved field(s): "
+                + ", ".join(sorted(reserved_collisions))
+            )
+        event = DiagnosticEvent(
+            event_name=f"{self.event_name_prefix}.{stage}.{status}",
             message=message,
+            correlation=self.correlation,
             level=level,
+            status=status,
             duration_ms=duration_ms,
             error_type=error_type,
             error_message=error_message,
-            payload_json=event_payload,
-            correlation=correlation,
+            fields={"stage": stage, **caller_fields},
         )
-        log_extra = {
-            **self.static_log_extra,
-            **correlation.to_logger_extra(),
-            self.config.stage_log_extra_key: stage,
-            "pipeline_status": status,
-            "duration_ms": duration_ms,
-            "error_type": error_type,
-            "error_message": error_message,
-        }
-        self.logger.log(python_log_level, message, extra=log_extra)
-
-        service = ObservabilityService(self.session_factory, self.settings)
         if session is not None:
-            await service.record_event_record_in_session(
+            await self.diagnostic_recorder.record_in_session(
                 session=session,
-                record=record,
+                event=event,
+                exception=exception,
             )
             return
-        await service.record_event_record(record)
+        await self.diagnostic_recorder.record(event, exception=exception)
 
 
 T = TypeVar("T")
@@ -158,12 +152,12 @@ async def run_observed_stage(
     operation: Callable[[], Awaitable[T]],
     completed_status: str = "completed",
     started_status: str = "started",
-    started_payload: Mapping[str, Any] | None = None,
-    completed_payload: Callable[[T], dict[str, Any] | None]
-    | Mapping[str, Any]
+    started_fields: DiagnosticFields | None = None,
+    completed_fields: Callable[[T], DiagnosticFields | None]
+    | DiagnosticFields
     | None = None,
     failed_message: str | None = None,
-    failed_payload: Mapping[str, Any] | None = None,
+    failed_fields: DiagnosticFields | None = None,
     exception_statuses: Sequence[ObservedStageExceptionStatus] = (),
 ) -> T: ...
 
@@ -178,12 +172,12 @@ async def run_observed_stage(
     operation: Callable[[], T],
     completed_status: str = "completed",
     started_status: str = "started",
-    started_payload: Mapping[str, Any] | None = None,
-    completed_payload: Callable[[T], dict[str, Any] | None]
-    | Mapping[str, Any]
+    started_fields: DiagnosticFields | None = None,
+    completed_fields: Callable[[T], DiagnosticFields | None]
+    | DiagnosticFields
     | None = None,
     failed_message: str | None = None,
-    failed_payload: Mapping[str, Any] | None = None,
+    failed_fields: DiagnosticFields | None = None,
     exception_statuses: Sequence[ObservedStageExceptionStatus] = (),
 ) -> T: ...
 
@@ -197,12 +191,12 @@ async def run_observed_stage(
     operation: Callable[[], Awaitable[T] | T],
     completed_status: str = "completed",
     started_status: str = "started",
-    started_payload: Mapping[str, Any] | None = None,
-    completed_payload: Callable[[T], dict[str, Any] | None]
-    | Mapping[str, Any]
+    started_fields: DiagnosticFields | None = None,
+    completed_fields: Callable[[T], DiagnosticFields | None]
+    | DiagnosticFields
     | None = None,
     failed_message: str | None = None,
-    failed_payload: Mapping[str, Any] | None = None,
+    failed_fields: DiagnosticFields | None = None,
     exception_statuses: Sequence[ObservedStageExceptionStatus] = (),
 ) -> T:
     """Emit lifecycle events around one pipeline operation.
@@ -211,12 +205,19 @@ async def run_observed_stage(
     exception policies may record configured statuses instead of ``failed``.
     """
 
-    await recorder.record(
-        stage=stage,
-        status=started_status,
-        message=started_message,
-        payload_json=_payload_snapshot(started_payload),
-    )
+    if recorder.detail is PipelineDiagnosticDetail.OFF:
+        maybe_result = operation()
+        if inspect.isawaitable(maybe_result):
+            return await cast(Awaitable[T], maybe_result)
+        return cast(T, maybe_result)
+
+    if recorder.event_enabled(status=started_status):
+        await recorder.record(
+            stage=stage,
+            status=started_status,
+            message=started_message,
+            fields=_fields_snapshot(started_fields),
+        )
     # The duration intentionally excludes the started event write so completed
     # and failed timings describe only the observed operation body.
     started_at = perf_counter()
@@ -230,52 +231,54 @@ async def run_observed_stage(
     except Exception as exc:
         policy = _exception_status(exception_statuses, exc)
         if policy is not None:
-            _log_level(policy.level)
-            message = _policy_message(policy, exc)
-            payload_json = _policy_payload(policy, exc)
-            elapsed_ms = duration_ms(started_at, perf_counter())
+            if recorder.event_enabled(status=policy.status):
+                _log_level(policy.level)
+                fields = _policy_fields(policy, exc)
+                elapsed_ms = duration_ms(started_at, perf_counter())
+                await recorder.record(
+                    stage=stage,
+                    status=policy.status,
+                    message=policy.message,
+                    level=policy.level,
+                    duration_ms=elapsed_ms,
+                    fields=fields,
+                )
+            raise
+        if recorder.event_enabled(status="failed"):
             await recorder.record(
                 stage=stage,
-                status=policy.status,
-                message=message,
-                level=policy.level,
-                duration_ms=elapsed_ms,
-                payload_json=payload_json,
+                status="failed",
+                message=failed_message
+                or f"{started_message.removesuffix(' started.')} failed.",
+                level="error",
+                duration_ms=duration_ms(started_at, perf_counter()),
+                error_type=type(exc).__name__,
+                fields=_fields_snapshot(failed_fields),
+                exception=exc,
             )
-            raise
-        await recorder.record(
-            stage=stage,
-            status="failed",
-            message=failed_message
-            or f"{started_message.removesuffix(' started.')} failed.",
-            level="error",
-            duration_ms=duration_ms(started_at, perf_counter()),
-            error_type=type(exc).__name__,
-            error_message=str(exc),
-            payload_json=_payload_snapshot(failed_payload),
-        )
         raise
 
-    payload = _completed_payload(completed_payload, result)
-    await recorder.record(
-        stage=stage,
-        status=completed_status,
-        message=completed_message,
-        duration_ms=duration_ms(started_at, perf_counter()),
-        payload_json=payload,
-    )
+    if recorder.event_enabled(status=completed_status):
+        fields = _completed_fields(completed_fields, result)
+        await recorder.record(
+            stage=stage,
+            status=completed_status,
+            message=completed_message,
+            duration_ms=duration_ms(started_at, perf_counter()),
+            fields=fields,
+        )
     return result
 
 
-def _completed_payload(
-    completed_payload: Callable[[T], dict[str, Any] | None] | Mapping[str, Any] | None,
+def _completed_fields(
+    completed_fields: Callable[[T], DiagnosticFields | None] | DiagnosticFields | None,
     result: T,
-) -> dict[str, Any] | None:
-    if completed_payload is None:
+) -> dict[str, JsonValue] | None:
+    if completed_fields is None:
         return None
-    if callable(completed_payload):
-        return _payload_snapshot(completed_payload(result))
-    return _payload_snapshot(completed_payload)
+    if callable(completed_fields):
+        return _fields_snapshot(completed_fields(result))
+    return _fields_snapshot(completed_fields)
 
 
 def _exception_status(
@@ -288,41 +291,38 @@ def _exception_status(
     return None
 
 
-def _policy_message(
+def _policy_fields(
     policy: ObservedStageExceptionStatus,
     exc: Exception,
-) -> str:
-    if callable(policy.message):
-        return policy.message(exc)
-    return policy.message
-
-
-def _policy_payload(
-    policy: ObservedStageExceptionStatus,
-    exc: Exception,
-) -> dict[str, Any] | None:
-    if policy.payload is None:
+) -> dict[str, JsonValue] | None:
+    if policy.fields is None:
         return None
-    if callable(policy.payload):
-        return _payload_snapshot(policy.payload(exc))
-    return _payload_snapshot(policy.payload)
+    if callable(policy.fields):
+        return _fields_snapshot(policy.fields(exc))
+    return _fields_snapshot(policy.fields)
 
 
-def _payload_snapshot(payload: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    if payload is None:
+def _fields_snapshot(
+    fields: DiagnosticFields | None,
+) -> dict[str, JsonValue] | None:
+    if fields is None:
         return None
-    return dict(payload)
+    return snapshot_diagnostic_fields(fields)
 
 
 def _merge_static_fields(
-    static_fields: Mapping[str, Any],
-    supplied_fields: Mapping[str, Any] | None,
+    static_fields: DiagnosticFields,
+    supplied_fields: DiagnosticFields | None,
     *,
     destination: str,
-) -> dict[str, Any] | None:
+) -> dict[str, JsonValue] | None:
     if not static_fields and supplied_fields is None:
         return None
-    supplied = dict(supplied_fields or {})
+    supplied = (
+        snapshot_diagnostic_fields(supplied_fields)
+        if supplied_fields is not None
+        else {}
+    )
     collisions = set(static_fields).intersection(supplied)
     if collisions:
         raise ValueError(

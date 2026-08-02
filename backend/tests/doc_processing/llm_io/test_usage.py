@@ -14,7 +14,6 @@ from doc_processing.llm_io.usage import (
     normalize_llm_usage,
     response_metadata_cost,
     safe_chat_response_metadata,
-    safe_litellm_response_metadata,
     safe_zai_response_metadata,
 )
 
@@ -121,33 +120,6 @@ def test_dict_or_none_and_json_safe_preserve_public_safe_payloads() -> None:
     assert json_safe({"items": (Decimal("1.2"), identifier)}) == {
         "items": ["1.2", str(identifier)]
     }
-
-
-def test_safe_litellm_response_metadata_excludes_choices_content() -> None:
-    metadata = safe_litellm_response_metadata(
-        {
-            "id": "completion-id",
-            "model": "provider/model",
-            "choices": [
-                {
-                    "finish_reason": "stop",
-                    "message": {"content": "do not persist"},
-                }
-            ],
-            "_hidden_params": {
-                "response_cost": Decimal("0.0012"),
-                "api_key": "secret",
-            },
-        }
-    )
-
-    assert metadata == {
-        "id": "completion-id",
-        "model": "provider/model",
-        "finish_reasons": ["stop"],
-        "hidden_params": {"response_cost": "0.0012"},
-    }
-    assert "choices" not in metadata
 
 
 def test_safe_chat_response_metadata_uses_chat_allowlist() -> None:

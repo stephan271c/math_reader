@@ -354,20 +354,24 @@ async def test_statement_and_rag_style_loads_reuse_one_context_then_invalidate_s
     )
 
     statement_load = await load_pdf_backed_ocr_layout_source(
-        session_factory, document_id=document_id
+        session_factory,
+        document_id=document_id,
+        collect_diagnostics=True,
     )
     rag_load = await load_pdf_backed_ocr_layout_source(
-        session_factory, document_id=document_id
+        session_factory,
+        document_id=document_id,
+        collect_diagnostics=True,
     )
 
     assert artifact_hydrations == 1
     assert context_builds == 1
-    assert statement_load.load_observability.cache_hit is False
-    assert rag_load.load_observability.cache_hit is True
-    assert rag_load.load_observability.alignment_hydration_ms == 0
-    assert rag_load.load_observability.layout_context_construction_ms == 0
-    assert rag_load.load_observability.cache_build_duration_ms == 0
-    assert rag_load.load_observability.cache_entry_count == 1
+    assert statement_load.load_metrics.cache_hit is False
+    assert rag_load.load_metrics.cache_hit is True
+    assert rag_load.load_metrics.alignment_hydration_ms == 0
+    assert rag_load.load_metrics.layout_context_construction_ms == 0
+    assert rag_load.load_metrics.cache_build_duration_ms == 0
+    assert rag_load.load_metrics.cache_entry_count == 1
     assert rag_load.layout_context is statement_load.layout_context
 
     async with session_factory() as session:
@@ -382,15 +386,52 @@ async def test_statement_and_rag_style_loads_reuse_one_context_then_invalidate_s
         await session.commit()
 
     replacement = await load_pdf_backed_ocr_layout_source(
-        session_factory, document_id=document_id
+        session_factory,
+        document_id=document_id,
+        collect_diagnostics=True,
     )
     assert artifact_hydrations == 2
     assert context_builds == 2
-    assert replacement.load_observability.cache_hit is False
+    assert replacement.load_metrics.cache_hit is False
     assert replacement.layout_context is not statement_load.layout_context
     assert replacement.ocr_source.content.copy_blocks()[0][0]["content"] == (
         "Replacement document text."
     )
+    clear_ocr_layout_source_cache()
+
+
+async def test_non_verbose_layout_cache_preserves_hits_without_detail_work(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_ocr_layout_source_cache()
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        ocr_markdown_sha256="a" * 64,
+        ocr_blocks_sha256="b" * 64,
+        source_pdf_sha256="c" * 64,
+        pdf_line_index_source_pdf_sha256="c" * 64,
+    )
+    monkeypatch.setattr(
+        ocr_source_module,
+        "perf_counter",
+        lambda: pytest.fail("non-verbose cache loads must not start detail timers"),
+    )
+
+    first = await load_pdf_backed_ocr_layout_source(
+        session_factory,
+        document_id=document_id,
+    )
+    cached = await load_pdf_backed_ocr_layout_source(
+        session_factory,
+        document_id=document_id,
+    )
+
+    assert first.load_metrics.to_fields() == {"ocr_layout_cache_hit": False}
+    assert cached.load_metrics.to_fields() == {"ocr_layout_cache_hit": True}
+    assert cached.layout_context is first.layout_context
     clear_ocr_layout_source_cache()
 
 
@@ -531,7 +572,7 @@ async def test_dynamic_layout_cache_misses_when_persisted_alignment_appears(
         session_factory, document_id=document_id
     )
 
-    assert persisted.load_observability.cache_hit is False
+    assert persisted.load_metrics.cache_hit is False
     assert persisted.alignment_mode == "persisted"
     assert persisted.layout_context is not dynamic.layout_context
     clear_ocr_layout_source_cache()
@@ -571,15 +612,17 @@ async def test_layout_source_cache_evicts_least_recently_used_entry(
         session_factory, document_id=document_ids[0]
     )
     rebuilt_second = await load_pdf_backed_ocr_layout_source(
-        session_factory, document_id=document_ids[1]
+        session_factory,
+        document_id=document_ids[1],
+        collect_diagnostics=True,
     )
 
-    assert refreshed_first.load_observability.cache_hit is True
-    assert retained_first.load_observability.cache_hit is True
+    assert refreshed_first.load_metrics.cache_hit is True
+    assert retained_first.load_metrics.cache_hit is True
     assert retained_first.layout_context is first.layout_context
-    assert rebuilt_second.load_observability.cache_hit is False
+    assert rebuilt_second.load_metrics.cache_hit is False
     assert rebuilt_second.layout_context is not second.layout_context
-    assert rebuilt_second.load_observability.cache_eviction_count == 2
+    assert rebuilt_second.load_metrics.cache_eviction_count == 2
     clear_ocr_layout_source_cache()
 
 
@@ -643,7 +686,7 @@ async def test_persisted_layout_cache_invalidates_alignment_version_and_source(
     stale_version = await load_pdf_backed_ocr_layout_source(
         session_factory, document_id=document_id
     )
-    assert stale_version.load_observability.cache_hit is False
+    assert stale_version.load_metrics.cache_hit is False
     assert stale_version.alignment_mode == "dynamic"
     assert stale_version.layout_context is not persisted.layout_context
 
@@ -661,7 +704,7 @@ async def test_persisted_layout_cache_invalidates_alignment_version_and_source(
     restored = await load_pdf_backed_ocr_layout_source(
         session_factory, document_id=document_id
     )
-    assert restored.load_observability.cache_hit is True
+    assert restored.load_metrics.cache_hit is True
     assert restored.alignment_mode == "persisted"
     assert restored.layout_context is persisted.layout_context
 
@@ -676,7 +719,7 @@ async def test_persisted_layout_cache_invalidates_alignment_version_and_source(
     stale_source = await load_pdf_backed_ocr_layout_source(
         session_factory, document_id=document_id
     )
-    assert stale_source.load_observability.cache_hit is False
+    assert stale_source.load_metrics.cache_hit is False
     assert stale_source.alignment_mode == "dynamic"
     assert stale_source.layout_context is not restored.layout_context
     clear_ocr_layout_source_cache()
@@ -728,7 +771,7 @@ async def test_cancelled_waiter_does_not_cancel_shared_layout_build(
     cached = await load_pdf_backed_ocr_layout_source(
         session_factory, document_id=document_id
     )
-    assert cached.load_observability.cache_hit is True
+    assert cached.load_metrics.cache_hit is True
     assert cached.layout_context is shared.layout_context
     clear_ocr_layout_source_cache()
 
@@ -772,8 +815,8 @@ async def test_failed_layout_build_is_not_cached(
         session_factory, document_id=document_id
     )
     assert build_calls == 2
-    assert recovered.load_observability.cache_hit is False
-    assert cached.load_observability.cache_hit is True
+    assert recovered.load_metrics.cache_hit is False
+    assert cached.load_metrics.cache_hit is True
     clear_ocr_layout_source_cache()
 
 
@@ -822,12 +865,12 @@ async def test_cache_clear_during_build_prevents_late_snapshot_promotion(
 
     assert len(ocr_source_module._OCR_LAYOUT_SOURCE_CACHE) == 1
     assert build_calls == 2
-    assert after_clear.load_observability.cache_hit is False
+    assert after_clear.load_metrics.cache_hit is False
     assert after_clear.layout_context is not before_clear.layout_context
     cached_after_clear = await load_pdf_backed_ocr_layout_source(
         session_factory, document_id=document_id
     )
-    assert cached_after_clear.load_observability.cache_hit is True
+    assert cached_after_clear.load_metrics.cache_hit is True
     assert cached_after_clear.layout_context is after_clear.layout_context
     clear_ocr_layout_source_cache()
 

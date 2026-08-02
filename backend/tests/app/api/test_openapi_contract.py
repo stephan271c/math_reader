@@ -102,11 +102,10 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
             "post",
             "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/fork",
         ): "forkChatThreadAtMessage",
-        ("get", "/api/v1/observability/events"): "listObservabilityEvents",
         (
             "get",
-            "/api/v1/observability/usage-summary",
-        ): "getObservabilityUsageSummary",
+            "/api/v1/chat/threads/{thread_id}/observation",
+        ): "observeChatThread",
         ("get", "/api/v1/settings/ocr"): "getOcrSettings",
         ("put", "/api/v1/settings/ocr"): "updateOcrSettings",
     }
@@ -117,7 +116,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 39
+    assert len(actual) == 38
 
 
 def test_openapi_discriminators_reference_their_declared_union_members(

@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import select
 
 import doc_processing.layout.resolution.resolver as layout_regions_module
-from app.core.config import get_settings
+from app.core.config import Settings
 from app.documents.alignment.service import AlignmentIndexService
 from app.documents.models import DocumentAlignmentPage
 from app.ingestion.statements import StatementExtractionService
@@ -48,6 +48,10 @@ async def test_persisted_alignment_is_reused_by_statements_and_rag(
         markdown=markdown,
         blocks=source.ocr_blocks,
         source_pdf=source.source_pdf,
+    )
+    settings = Settings(
+        _env_file=None,
+        diagnostic_event_persistence_enabled=True,
     )
 
     async with session_factory() as session:
@@ -95,13 +99,13 @@ async def test_persisted_alignment_is_reused_by_statements_and_rag(
     )
     statement_count = await StatementExtractionService(
         session_factory,
-        settings=get_settings(),
+        settings=settings,
     ).run_statement_extraction(
         document_id=document_id,
         config=StatementPipelineConfig(extraction=deterministic_extraction_config()),
     )
     async with session_factory() as session:
-        lease_policy = RAGLeasePolicy.from_settings(get_settings())
+        lease_policy = RAGLeasePolicy.from_settings(settings)
         repository = RAGWorkRepository(session, lease_policy)
         admission = await repository.admit(
             document_id,
@@ -122,7 +126,7 @@ async def test_persisted_alignment_is_reused_by_statements_and_rag(
     )
     rag_result = await RAGIndexingService(
         session_factory,
-        settings=get_settings(),
+        settings=settings,
         lease_policy=lease_policy,
         embedding_runtime=StubEmbeddingRuntime(),
     ).run_rag_chunking(
@@ -146,7 +150,8 @@ async def test_persisted_alignment_is_reused_by_statements_and_rag(
         events = list(
             await session.scalars(
                 select(ObservabilityEvent).where(
-                    ObservabilityEvent.document_id == document_id
+                    ObservabilityEvent.correlation_json["document_id"].as_string()
+                    == str(document_id)
                 )
             )
         )

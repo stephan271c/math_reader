@@ -12,7 +12,7 @@ from typing import Protocol, cast
 from app.core.config import Settings
 from app.db.sanitization import strip_nul_chars_from_string
 from app.ingestion.ocr_providers.contracts import (
-    OcrObservabilityValue,
+    OcrDiagnosticValue,
     OcrParseResult,
     OcrProviderIdentity,
     OcrProviderMetadata,
@@ -103,11 +103,11 @@ class GlmOcrProvider:
     async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
         return await asyncio.to_thread(self._parse_pdf_sync, source_pdf)
 
-    def runtime_observability_payload(
+    def runtime_diagnostic_fields(
         self,
         *,
         verify_generation: bool,
-    ) -> dict[str, OcrObservabilityValue]:
+    ) -> dict[str, OcrDiagnosticValue]:
         return {
             "ocr_api_host": self.settings.ocr_api_host,
             "ocr_api_port": self.settings.ocr_api_port,

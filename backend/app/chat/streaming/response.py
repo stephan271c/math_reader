@@ -61,7 +61,7 @@ __all__ = [
 ]
 
 AGENT_STREAM_CLOSE_TIMEOUT_SECONDS = 1.0
-OBSERVABILITY_SETTLEMENT_TIMEOUT_SECONDS = 1.0
+DIAGNOSTIC_SETTLEMENT_TIMEOUT_SECONDS = 1.0
 logger = logging.getLogger(__name__)
 
 
@@ -155,13 +155,13 @@ def _supports_async_close(value: object) -> TypeGuard[_AsyncClosable]:
 
 async def _record_timing_bounded(awaitable: Awaitable[None]) -> None:
     try:
-        async with asyncio.timeout(OBSERVABILITY_SETTLEMENT_TIMEOUT_SECONDS):
+        async with asyncio.timeout(DIAGNOSTIC_SETTLEMENT_TIMEOUT_SECONDS):
             await awaitable
     except TimeoutError:
-        logger.warning("Chat run observability settlement timed out.")
+        logger.warning("Chat run diagnostic settlement timed out.")
     except Exception:
         logger.warning(
-            "Chat run observability settlement failed.",
+            "Chat run diagnostic settlement failed.",
             exc_info=True,
         )
 
@@ -188,7 +188,7 @@ async def _close_agent_stream_best_effort(agent_stream: object) -> None:
 async def stream_chat_run(
     *,
     agent: Any,
-    observability_service: ChatStreamTimingRecorder,
+    diagnostic_recorder: ChatStreamTimingRecorder | None,
     request_id: str,
     prepared: PreparedChatRun,
     checkpoint_history: _CompletedAssistantCheckpointHistory,
@@ -198,7 +198,7 @@ async def stream_chat_run(
 
     state = AssistantStreamState()
     correlation: CorrelationSnapshot | None = None
-    started_at = perf_counter()
+    started_at = perf_counter() if diagnostic_recorder is not None else None
     agent_stream: AsyncIterator[object] | None = None
     primary_failure_pending = False
     try:
@@ -242,7 +242,7 @@ async def stream_chat_run(
                 turn_id=str(prepared.turn_id),
                 assistant_run_id=str(state.assistant_message_id),
             ),
-            context=_agent_context_with_observability(
+            context=_agent_context_with_correlation(
                 prepared=prepared,
                 correlation=correlation,
             ),
@@ -334,7 +334,6 @@ async def stream_chat_run(
         execution.select_delivery_terminal(
             RetainedChatRunOutcome.FAILED,
             error_type=type(exc).__name__,
-            error_message=str(exc) or None,
         )
         raise
     finally:
@@ -353,16 +352,16 @@ async def stream_chat_run(
                             error_type="RuntimeError",
                         )
                     )
-                    await _record_timing_bounded(
-                        record_chat_stream_timing(
-                            service=observability_service,
-                            correlation=correlation,
-                            status=_timing_status(terminal.outcome),
-                            duration_ms=duration_ms(started_at, perf_counter()),
-                            error_type=terminal.error_type,
-                            error_message=terminal.error_message,
+                    if diagnostic_recorder is not None and started_at is not None:
+                        await _record_timing_bounded(
+                            record_chat_stream_timing(
+                                service=diagnostic_recorder,
+                                correlation=correlation,
+                                status=_timing_status(terminal.outcome),
+                                duration_ms=duration_ms(started_at, perf_counter()),
+                                error_type=terminal.error_type,
+                            )
                         )
-                    )
         except asyncio.CancelledError:
             if not primary_failure_pending:
                 raise
@@ -406,37 +405,37 @@ def _stream_correlation(
     )
 
 
-def _agent_context_with_observability(
+def _agent_context_with_correlation(
     *,
     prepared: PreparedChatRun,
     correlation: CorrelationSnapshot,
 ) -> PdfChatModelCallContext:
     return {
         **project_pdf_chat_context(prepared.context),
-        "observabilityRequestId": _required_observability_request_id(correlation),
-        "observabilityThreadId": str(
-            _required_observability_uuid(correlation.thread_id, "thread_id")
+        "correlationRequestId": _required_correlation_request_id(correlation),
+        "correlationThreadId": str(
+            _required_correlation_uuid(correlation.thread_id, "thread_id")
         ),
-        "observabilityChatMessageId": str(
-            _required_observability_uuid(
+        "correlationChatMessageId": str(
+            _required_correlation_uuid(
                 correlation.chat_message_id,
                 "chat_message_id",
             )
         ),
-        "observabilityChatTurnId": str(
-            _required_observability_uuid(correlation.chat_turn_id, "chat_turn_id")
+        "correlationChatTurnId": str(
+            _required_correlation_uuid(correlation.chat_turn_id, "chat_turn_id")
         ),
     }
 
 
-def _required_observability_request_id(correlation: CorrelationSnapshot) -> str:
+def _required_correlation_request_id(correlation: CorrelationSnapshot) -> str:
     request_id = correlation.request_id
     if not isinstance(request_id, str) or not request_id.strip():
         raise RuntimeError("PDF chat model-call context is missing request id.")
     return request_id
 
 
-def _required_observability_uuid(value: UUID | None, field_name: str) -> UUID:
+def _required_correlation_uuid(value: UUID | None, field_name: str) -> UUID:
     if value is None:
         raise RuntimeError(f"PDF chat model-call context is missing {field_name}.")
     return value

@@ -1,7 +1,7 @@
 """LiteLLM request wrapper with framework-neutral usage callbacks.
 
 The _record_litellm_* helpers notify a usage observer callback only. They do
-not import app observability services or directly persist database rows.
+not import app persistence recorders or directly persist database rows.
 """
 
 from __future__ import annotations
@@ -22,10 +22,8 @@ from app.observability.contracts import (
 
 from .client_config import LiteLLMClientConfig, get_client
 from .usage import (
-    dict_or_none,
     litellm_completion_cost,
     normalize_llm_usage,
-    safe_litellm_response_metadata,
 )
 
 MAX_RETRIES = 5
@@ -65,7 +63,6 @@ async def send_llm_request(
     model: str,
     *,
     llm_call_id: str | None = None,
-    observability_metadata: dict[str, Any] | None = None,
     usage_observer: LlmUsageObserver | None = None,
 ) -> dict:
     """Send one LiteLLM request and notify the usage observer once per outcome.
@@ -121,7 +118,6 @@ async def send_llm_request(
                 provider=client.custom_llm_provider,
                 model=model,
                 exc=exc,
-                observability_metadata=observability_metadata,
             )
             raise
         except APIError as exc:
@@ -148,7 +144,6 @@ async def send_llm_request(
                 provider=client.custom_llm_provider,
                 model=model,
                 exc=exc,
-                observability_metadata=observability_metadata,
             )
             raise
         except APIConnectionError as exc:
@@ -170,7 +165,6 @@ async def send_llm_request(
                 provider=client.custom_llm_provider,
                 model=model,
                 exc=exc,
-                observability_metadata=observability_metadata,
             )
             raise
         else:
@@ -189,7 +183,6 @@ async def send_llm_request(
             provider=client.custom_llm_provider,
             model=model,
             exc=exc,
-            observability_metadata=observability_metadata,
         )
         raise
 
@@ -202,7 +195,6 @@ async def send_llm_request(
         model=model,
         completion=completion,
         completion_dump=completion_dump,
-        observability_metadata=observability_metadata,
     )
     return completion_dump
 
@@ -217,15 +209,12 @@ async def _record_litellm_usage(
     model: str | None,
     completion: Any,
     completion_dump: dict[str, Any],
-    observability_metadata: dict[str, Any] | None = None,
 ) -> None:
     """Emit successful LiteLLM usage telemetry without persisting it here."""
 
     if usage_observer is None:
         return
-    raw_usage_value = completion_dump.get("usage")
-    raw_usage = dict_or_none(raw_usage_value)
-    normalized_usage = normalize_llm_usage(raw_usage_value)
+    normalized_usage = normalize_llm_usage(completion_dump.get("usage"))
     cost, cost_source = litellm_completion_cost(
         completion,
         completion_dump,
@@ -249,9 +238,6 @@ async def _record_litellm_usage(
             provider=provider,
             model=model,
             cost_source=cost_source,
-            raw_usage_json=raw_usage,
-            raw_response_metadata_json=safe_litellm_response_metadata(completion_dump),
-            observability_metadata_json=observability_metadata,
         ),
     )
 
@@ -264,7 +250,6 @@ async def _record_litellm_failure(
     provider: str | None,
     model: str | None,
     exc: BaseException,
-    observability_metadata: dict[str, Any] | None = None,
 ) -> None:
     """Emit failed LiteLLM call telemetry with duration and exception details."""
 
@@ -280,11 +265,7 @@ async def _record_litellm_failure(
             provider=provider,
             model=model,
             cost_source="unavailable",
-            raw_usage_json=None,
-            raw_response_metadata_json=None,
-            observability_metadata_json=observability_metadata,
             error_type=type(exc).__name__,
-            error_message=str(exc),
         ),
     )
 
@@ -308,7 +289,7 @@ async def _notify_usage_observer(
     except LlmUsageObserverContractError:
         raise
     except Exception:  # noqa: BLE001
-        logger.warning("Failed to record LiteLLM usage observability.", exc_info=True)
+        logger.warning("Failed to record LiteLLM usage accounting.", exc_info=True)
 
 
 def _completion_model_dump(completion: Any) -> dict[str, Any]:

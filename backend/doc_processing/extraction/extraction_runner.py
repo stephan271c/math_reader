@@ -16,12 +16,12 @@ from time import perf_counter
 from typing import Any, Protocol, TypedDict
 from uuid import uuid4
 
-from app.observability.contracts import LlmUsageObserver
+from app.observability.contracts import JsonValue, LlmUsageObserver
 from core.digests import canonical_json_sha256, sha256_hex
 from doc_processing.llm_io.client_config import get_client
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.litellm_client import send_llm_request
-from doc_processing.llm_io.payloads import safe_provider_completion_summary
+from doc_processing.llm_io.payloads import extract_response_text
 
 from .chunks import MarkdownChunk
 from .contracts import ExtractionConfig, NormalizedExtractionPayload
@@ -188,13 +188,13 @@ def _normalized_fixture_payload(
         ) from exc
 
 
-def _chunk_observability_payload(
+def _chunk_diagnostic_fields(
     *,
     chunk: MarkdownChunk,
     idx: int,
     total: int,
-) -> dict[str, Any]:
-    """Small telemetry payload that avoids storing chunk text in events."""
+) -> dict[str, JsonValue]:
+    """Small diagnostic field set that avoids recording chunk text."""
 
     return {
         "chunk_id": chunk.chunk_id,
@@ -205,7 +205,7 @@ def _chunk_observability_payload(
     }
 
 
-def _llm_post_provider_payload(
+def _llm_post_provider_diagnostic_fields(
     *,
     chunk: MarkdownChunk,
     idx: int,
@@ -213,20 +213,20 @@ def _llm_post_provider_payload(
     llm_call_id: str,
     model: str,
     provider: str,
-    completion: dict[str, Any] | None = None,
+    response_char_count: int | None = None,
     run_key: str | None = None,
-) -> dict[str, Any]:
-    payload = {
-        **_chunk_observability_payload(chunk=chunk, idx=idx, total=total),
+) -> dict[str, JsonValue]:
+    fields: dict[str, JsonValue] = {
+        **_chunk_diagnostic_fields(chunk=chunk, idx=idx, total=total),
         "llm_call_id": llm_call_id,
         "model": model,
         "provider": provider,
     }
-    if completion is not None:
-        payload.update(safe_provider_completion_summary(completion))
+    if response_char_count is not None:
+        fields["raw_response_chars"] = response_char_count
     if run_key is not None:
-        payload["run_key_sha256"] = sha256_hex(run_key)
-    return payload
+        fields["run_key_sha256"] = sha256_hex(run_key)
+    return fields
 
 
 async def _extract_markdown_chunk(
@@ -242,11 +242,21 @@ async def _extract_markdown_chunk(
     run_key: str | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
+    include_diagnostic_details: bool = True,
 ) -> NormalizedExtractionPayload:
-    logger.info("[%d/%d] Extracting statements from %s", idx, total, chunk.chunk_id)
-    started_at = perf_counter()
+    detailed_diagnostics = observer is not None and include_diagnostic_details
+    if detailed_diagnostics:
+        logger.info("[%d/%d] Extracting statements from %s", idx, total, chunk.chunk_id)
+        started_at = perf_counter()
+        chunk_fields = _chunk_diagnostic_fields(
+            chunk=chunk,
+            idx=idx,
+            total=total,
+        )
+    else:
+        started_at = None
+        chunk_fields = None
     llm_call_id = f"llm_{uuid4()}"
-    chunk_payload = _chunk_observability_payload(chunk=chunk, idx=idx, total=total)
     try:
         completion = await send_llm_request(
             client,
@@ -254,7 +264,6 @@ async def _extract_markdown_chunk(
             system_prompt,
             model,
             llm_call_id=llm_call_id,
-            observability_metadata={"chunk": chunk_payload},
             usage_observer=usage_observer,
         )
         payload = normalize_extraction_completion(
@@ -275,7 +284,15 @@ async def _extract_markdown_chunk(
         logger.exception(
             "Statement extraction chunk failed.",
             extra={
-                **chunk_payload,
+                **(
+                    chunk_fields
+                    if chunk_fields is not None
+                    else {
+                        "chunk_id": chunk.chunk_id,
+                        "chunk_index": idx,
+                        "chunk_total": total,
+                    }
+                ),
                 "llm_call_id": llm_call_id,
                 "llm_model": model,
                 "llm_provider": provider,
@@ -283,15 +300,23 @@ async def _extract_markdown_chunk(
         )
         raise
 
-    completed_payload = {
-        **_llm_post_provider_payload(
+    if not detailed_diagnostics:
+        return payload
+
+    assert started_at is not None
+    assert chunk_fields is not None
+    response_text = extract_response_text(completion)
+    completed_fields = {
+        **_llm_post_provider_diagnostic_fields(
             chunk=chunk,
             idx=idx,
             total=total,
             llm_call_id=llm_call_id,
             model=model,
             provider=provider,
-            completion=completion,
+            response_char_count=(
+                len(response_text) if response_text is not None else None
+            ),
             run_key=run_key if cache_persisted else None,
         ),
         "cache_persisted": cache_persisted,
@@ -302,7 +327,7 @@ async def _extract_markdown_chunk(
             stage=StatementTelemetryStage.CHUNK_COMPLETED,
             status=StatementTelemetryStatus.COMPLETED,
             duration_ms=duration_ms(started_at),
-            payload_json=completed_payload,
+            fields=completed_fields,
         )
     except Exception:
         # Diagnostics are best effort after the paid call and durable cache
@@ -311,7 +336,7 @@ async def _extract_markdown_chunk(
             "Failed to record completed statement extraction chunk telemetry.",
             exc_info=True,
             extra={
-                **chunk_payload,
+                **chunk_fields,
                 "llm_call_id": llm_call_id,
             },
         )
@@ -329,6 +354,7 @@ async def _run_llm_extraction(
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
+    include_diagnostic_details: bool = True,
 ) -> list[ExtractionPart]:
     prompt_path = Path(config.prompt_file)
     system_prompt = load_prompt_file(prompt_path)
@@ -348,18 +374,23 @@ async def _run_llm_extraction(
                 chunks=chunks,
             )
     cached_count = len(cached_payloads)
-    await notify_statement_event(
-        observer,
-        stage=StatementTelemetryStage.CACHE_SUMMARY,
-        status=StatementTelemetryStatus.COMPLETED,
-        payload_json={
+    if observer is not None:
+        cache_fields: dict[str, JsonValue] = {
             "chunk_count": len(chunks),
             "cached_chunk_count": cached_count,
             "uncached_chunk_count": max(0, len(chunks) - cached_count),
             "force_refresh": force_refresh,
-            "cached_chunk_ids": sorted(cached_payloads),
-        },
-    )
+        }
+        if include_diagnostic_details:
+            cached_chunk_ids: list[JsonValue] = []
+            cached_chunk_ids.extend(sorted(cached_payloads))
+            cache_fields["cached_chunk_ids"] = cached_chunk_ids
+        await notify_statement_event(
+            observer,
+            stage=StatementTelemetryStage.CACHE_SUMMARY,
+            status=StatementTelemetryStatus.COMPLETED,
+            fields=cache_fields,
+        )
 
     client = get_client(
         api_key=config.api_key,
@@ -436,6 +467,7 @@ async def _run_llm_extraction(
                 run_key=run_key,
                 observer=observer,
                 usage_observer=usage_observer,
+                include_diagnostic_details=include_diagnostic_details,
             ),
             concurrency=config.concurrency,
             delay_between_starts=config.delay_seconds,
@@ -488,6 +520,7 @@ async def _run_extraction_async(
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
+    include_diagnostic_details: bool = True,
 ) -> ExtractionStageResult:
     if extraction_payloads is not None:
         if len(extraction_payloads) != len(chunks):
@@ -534,6 +567,7 @@ async def _run_extraction_async(
         progress_callback=progress_callback,
         observer=observer,
         usage_observer=usage_observer,
+        include_diagnostic_details=include_diagnostic_details,
     )
     return ExtractionStageResult(
         summary={

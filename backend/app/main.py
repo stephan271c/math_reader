@@ -37,10 +37,10 @@ from app.ingestion.maintenance import (
 )
 from app.observability.logging import configure_logging
 from app.observability.maintenance import (
-    best_effort_prune_observability_logs_once_per_day,
+    prune_expired_diagnostic_events,
 )
 from app.observability.middleware import request_timing_middleware
-from app.observability.service import ObservabilityService
+from app.observability.diagnostics import DiagnosticRecorder
 from app.rag.embeddings import EmbeddingModelCache
 from app.settings.ocr import (
     get_process_boot_ocr_preference,
@@ -57,11 +57,10 @@ async def _run_startup_maintenance(app: FastAPI, *, run_at: datetime) -> None:
 
     session_factory = app.state.session_factory
     await _run_startup_maintenance_step(
-        "observability log retention",
-        best_effort_prune_observability_logs_once_per_day(
+        "diagnostic event retention",
+        prune_expired_diagnostic_events(
             session_factory,
             app.state.settings,
-            gate=app.state.observability_prune_gate,
             run_at=run_at,
         ),
     )
@@ -103,7 +102,7 @@ async def _lifespan(app: FastAPI):
         arxiv_http_client,
         app.state.settings,
     )
-    # Retention cleanup is best effort; serving should not wait on daily
+    # Retention cleanup is best effort; serving should not wait on startup
     # maintenance once required chat startup checks have completed.
     startup_maintenance_task = asyncio.create_task(
         _run_startup_maintenance(app, run_at=datetime.now(UTC))
@@ -144,7 +143,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.session_factory = session_factory
     app.state.embedding_runtime = EmbeddingModelCache(settings)
-    app.state.observability_prune_gate = DailyRunGate()
     app.state.extraction_config_prune_gate = DailyRunGate()
     # Chat mutation correctness deliberately assumes one trusted local user and
     # exactly one chat-serving API process. Celery workers do not mutate
@@ -154,7 +152,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.retained_chat_run_manager = RetainedChatRunManager(
         app.state.chat_mutation_authority
     )
-    app.state.observability_service = ObservabilityService(
+    app.state.diagnostic_recorder = DiagnosticRecorder(
         session_factory,
         settings,
     )

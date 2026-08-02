@@ -73,6 +73,7 @@ async def test_degraded_projection_records_completed_warning_with_bounded_exampl
         cast(PipelineStageRecorder, recorder),
         tex_result=_tex_result(),
         reconciliation=_degraded_summary(),
+        verbose=True,
     )
 
     projection = recorder.records[-1]
@@ -80,19 +81,31 @@ async def test_degraded_projection_records_completed_warning_with_bounded_exampl
     assert projection["status"] == "completed"
     assert projection["level"] == "warning"
     assert "skipped conflicts" in projection["message"]
-    assert projection["payload_json"]["projection_outcome"] == "degraded_tex_projection"
-    assert projection["payload_json"]["reference_skipped_conflict_count"] == 1
-    assert projection["payload_json"]["reference_conflict_examples"] == [
+    assert projection["fields"]["projection_outcome"] == "degraded_tex_projection"
+    assert projection["fields"]["reference_skipped_conflict_count"] == 1
+    assert projection["fields"]["reference_conflict_examples"] == [
         {
-            "mention_id": "tex-mention-226",
             "reason_code": "target_identity_conflict",
             "conflict_fields": ["statement_type"],
             "source_final_index": 147,
             "target_final_index": 142,
-            "expected_identity": {"statement_type": "example"},
-            "observed_identity": {"statement_type": "remark"},
         }
     ]
+
+
+async def test_standard_projection_keeps_counts_without_conflict_examples() -> None:
+    recorder = _RecordingStageRecorder()
+
+    await record_tex_resolution_outcomes(
+        cast(PipelineStageRecorder, recorder),
+        tex_result=_tex_result(),
+        reconciliation=_degraded_summary(),
+        verbose=False,
+    )
+
+    projection = recorder.records[-1]
+    assert projection["fields"]["reference_skipped_conflict_count"] == 1
+    assert "reference_conflict_examples" not in projection["fields"]
 
 
 async def test_fatal_projection_is_failed_error_and_never_degraded() -> None:
@@ -124,9 +137,10 @@ async def test_no_tex_projection_records_explicit_no_tex_outcome() -> None:
         cast(PipelineStageRecorder, recorder),
         tex_result=None,
         reconciliation=_reconciliation_summary(projection=False),
+        verbose=True,
     )
 
     projection = recorder.records[-1]
     assert projection["stage"] == "tex_reference_projection"
     assert projection["status"] == "skipped"
-    assert projection["payload_json"] == {"projection_outcome": "no_tex"}
+    assert projection["fields"] == {"projection_outcome": "no_tex"}

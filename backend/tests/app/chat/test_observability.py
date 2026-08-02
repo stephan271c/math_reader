@@ -3,31 +3,22 @@ from __future__ import annotations
 from uuid import uuid4
 
 import pytest
-from langchain.agents.middleware import ModelResponse
+from langchain.agents.middleware import ModelRequest, ModelResponse
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatResult
+from langgraph.runtime import Runtime
 
+from app.chat.agent.pdf_chat import RecordPdfChatModelCallMiddleware
 from app.chat.observability import ChatObservabilityRecorder, record_chat_stream_timing
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
-from app.chat.streaming.response import _agent_context_with_observability
+from app.chat.streaming.response import _agent_context_with_correlation
 from app.core.config import Settings
 from app.observability.contracts import (
     CorrelationSnapshot,
-    LlmUsageRecord,
-    ObservabilityEventRecord,
+    DiagnosticEvent,
 )
-from app.observability.service import ObservabilityService
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
-
-
-RAW_PROVIDER_USAGE = {
-    "prompt_tokens": 10,
-    "completion_tokens": 4,
-    "total_tokens": 14,
-    "prompt_tokens_details": {"cached_tokens": 3},
-    "completion_tokens_details": {"reasoning_tokens": 2},
-}
 
 
 class _UsageChatModel(BaseChatModel):
@@ -43,7 +34,7 @@ class _UsageChatModel(BaseChatModel):
         return self
 
 
-def test_agent_context_with_observability_requires_routed_ids() -> None:
+def test_agent_context_with_correlation_requires_routed_ids() -> None:
     thread_id = uuid4()
     message_id = uuid4()
     turn_id = uuid4()
@@ -56,7 +47,7 @@ def test_agent_context_with_observability_requires_routed_ids() -> None:
         canonical_base=CanonicalRunBase.initial(),
     )
 
-    context = _agent_context_with_observability(
+    context = _agent_context_with_correlation(
         prepared=prepared,
         correlation=CorrelationSnapshot(
             request_id="req_agent_context",
@@ -67,10 +58,10 @@ def test_agent_context_with_observability_requires_routed_ids() -> None:
     )
 
     assert context["project_id"] == str(prepared.context.project_id)
-    assert context["observabilityRequestId"] == "req_agent_context"
-    assert context["observabilityThreadId"] == str(thread_id)
-    assert context["observabilityChatMessageId"] == str(message_id)
-    assert context["observabilityChatTurnId"] == str(turn_id)
+    assert context["correlationRequestId"] == "req_agent_context"
+    assert context["correlationThreadId"] == str(thread_id)
+    assert context["correlationChatMessageId"] == str(message_id)
+    assert context["correlationChatTurnId"] == str(turn_id)
 
 
 @pytest.mark.parametrize(
@@ -110,7 +101,7 @@ def test_agent_context_with_observability_requires_routed_ids() -> None:
         ),
     ),
 )
-def test_agent_context_with_observability_rejects_incomplete_correlation(
+def test_agent_context_with_correlation_rejects_incomplete_correlation(
     correlation: CorrelationSnapshot,
     field_label: str,
 ) -> None:
@@ -124,7 +115,7 @@ def test_agent_context_with_observability_rejects_incomplete_correlation(
     )
 
     with pytest.raises(RuntimeError, match=field_label):
-        _agent_context_with_observability(
+        _agent_context_with_correlation(
             prepared=prepared,
             correlation=correlation,
         )
@@ -133,11 +124,11 @@ def test_agent_context_with_observability_rejects_incomplete_correlation(
 async def test_chat_stream_timing_records_event_shape() -> None:
     class _FakeStreamTimingRecorder:
         def __init__(self) -> None:
-            self.records: list[ObservabilityEventRecord] = []
+            self.records: list[DiagnosticEvent] = []
 
-        async def record_event_record(
+        async def record(
             self,
-            record: ObservabilityEventRecord,
+            record: DiagnosticEvent,
         ) -> None:
             self.records.append(record)
 
@@ -150,178 +141,53 @@ async def test_chat_stream_timing_records_event_shape() -> None:
         status="failed",
         duration_ms=3,
         error_type="ChatStreamError",
-        error_message=("diagnostic sentinel api_key=private-key " + "x" * 2_000),
     )
 
     assert len(service.records) == 1
     record = service.records[0]
-    assert record.event_type == "chat.stream"
+    assert record.event_name == "chat.stream"
     assert record.message == "PDF chat stream delivery failed."
     assert record.correlation == correlation
     assert record.status == "failed"
     assert record.level == "error"
     assert record.duration_ms == 3
     assert record.error_type == "ChatStreamError"
-    assert record.error_message is not None
-    assert record.error_message.startswith("diagnostic sentinel api_key=private-key")
-    assert len(record.error_message) == 1_000
-    assert record.payload_json == {"status": "failed"}
+    assert record.error_message is None
 
 
-async def test_chat_stream_timing_db_failure_does_not_raise() -> None:
-    class BrokenSessionFactory:
-        def __call__(self):
-            raise RuntimeError("db unavailable")
-
-    await record_chat_stream_timing(
-        service=ObservabilityService(BrokenSessionFactory(), Settings(_env_file=None)),
-        correlation=CorrelationSnapshot(request_id="req_stream_timing"),
-        status="completed",
-        duration_ms=1,
-    )
-
-
-async def test_chat_stream_timing_propagates_mapping_errors(
-    session_factory,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class SentinelMappingError(RuntimeError):
-        pass
-
-    def fail_event_mapping(self: CorrelationSnapshot) -> dict[str, object]:
-        raise SentinelMappingError("chat stream mapping bug")
-
-    monkeypatch.setattr(
-        CorrelationSnapshot,
-        "to_event_db_kwargs",
-        fail_event_mapping,
-    )
-
-    with pytest.raises(SentinelMappingError, match="chat stream mapping bug"):
-        await record_chat_stream_timing(
-            service=ObservabilityService(session_factory, Settings(_env_file=None)),
-            correlation=CorrelationSnapshot(request_id="req_stream_timing"),
-            status="completed",
-            duration_ms=1,
-        )
-
-
-async def test_chat_llm_usage_recorder_maps_success_with_fakes(
+async def test_chat_llm_usage_middleware_disabled_invokes_provider_directly(
     monkeypatch: pytest.MonkeyPatch,
     session_factory,
 ) -> None:
-    records: list[LlmUsageRecord] = []
+    def fail_optional_work(*_args, **_kwargs):
+        raise AssertionError("Disabled usage logging performed optional work.")
 
-    class _FakeObservabilityService:
-        def __init__(self, *args, **kwargs) -> None:
-            pass
-
-        async def record_llm_usage_record(self, record: LlmUsageRecord) -> None:
-            records.append(record)
-
+    monkeypatch.setattr("app.chat.agent.pdf_chat.perf_counter", fail_optional_work)
+    monkeypatch.setattr("app.chat.agent.pdf_chat.new_llm_call_id", fail_optional_work)
     monkeypatch.setattr(
-        "app.chat.observability.ObservabilityService",
-        _FakeObservabilityService,
+        "app.chat.agent.pdf_chat.ChatObservabilityRecorder",
+        fail_optional_work,
     )
-    thread_id = uuid4()
-    message_id = uuid4()
-    turn_id = uuid4()
-    recorder = ChatObservabilityRecorder(
-        session_factory,
-        Settings(_env_file=None),
-        correlation=CorrelationSnapshot(
-            request_id="req_chat_usage",
-            thread_id=thread_id,
-            chat_message_id=message_id,
-            chat_turn_id=turn_id,
-        ),
+    middleware = RecordPdfChatModelCallMiddleware(
+        session_factory=session_factory,
+        settings=Settings(_env_file=None, llm_usage_logging_enabled=False),
     )
-
-    await recorder.record_model_success(
+    request = ModelRequest(
         model=_UsageChatModel(),
-        response=ModelResponse(
-            result=[
-                AIMessage(
-                    content="Observed usage.",
-                    usage_metadata={
-                        "input_tokens": 10,
-                        "output_tokens": 4,
-                        "total_tokens": 14,
-                        "input_token_details": {"cache_read": 3},
-                        "output_token_details": {"reasoning": 2},
-                    },
-                    response_metadata={
-                        "model_name": "usage-model",
-                        "token_usage": RAW_PROVIDER_USAGE,
-                    },
-                )
-            ]
-        ),
-        llm_call_id="llm_success",
-        duration_ms=5,
+        messages=[],
+        runtime=Runtime(context=None),
     )
+    expected = ModelResponse(result=[AIMessage(content="Provider response.")])
+    handled: list[ModelRequest] = []
 
-    assert len(records) == 1
-    record = records[0]
-    assert record.operation == "pdf_chat"
-    assert record.success is True
-    assert record.correlation.request_id == "req_chat_usage"
-    assert record.correlation.thread_id == thread_id
-    assert record.correlation.chat_message_id == message_id
-    assert record.correlation.chat_turn_id == turn_id
-    assert record.correlation.llm_call_id == "llm_success"
-    assert record.provider == "usage-test-model"
-    assert record.model == "usage-model"
-    assert record.input_tokens == 10
-    assert record.cached_input_tokens == 3
-    assert record.output_tokens == 4
-    assert record.reasoning_tokens == 2
-    assert record.total_tokens == 14
-    assert record.raw_usage_json == RAW_PROVIDER_USAGE
-    assert record.cost_source == "unavailable"
+    async def handle(actual: ModelRequest) -> ModelResponse:
+        handled.append(actual)
+        return expected
 
+    response = await middleware.awrap_model_call(request, handle)
 
-async def test_chat_llm_usage_recorder_maps_failed_model_call_with_fakes(
-    monkeypatch: pytest.MonkeyPatch,
-    session_factory,
-) -> None:
-    records: list[LlmUsageRecord] = []
-
-    class _FakeObservabilityService:
-        def __init__(self, *args, **kwargs) -> None:
-            pass
-
-        async def record_llm_usage_record(self, record: LlmUsageRecord) -> None:
-            records.append(record)
-
-    monkeypatch.setattr(
-        "app.chat.observability.ObservabilityService",
-        _FakeObservabilityService,
-    )
-    recorder = ChatObservabilityRecorder(
-        session_factory,
-        Settings(_env_file=None),
-        correlation=CorrelationSnapshot(request_id="req_chat_failure"),
-    )
-
-    await recorder.record_model_failure(
-        model=_UsageChatModel(),
-        llm_call_id="llm_failure",
-        duration_ms=7,
-        exc=RuntimeError("model unavailable"),
-    )
-
-    assert len(records) == 1
-    record = records[0]
-    assert record.operation == "pdf_chat"
-    assert record.success is False
-    assert record.correlation.request_id == "req_chat_failure"
-    assert record.correlation.llm_call_id == "llm_failure"
-    assert record.provider == "usage-test-model"
-    assert record.error_type == "RuntimeError"
-    assert record.error_message == "model unavailable"
-    assert record.input_tokens is None
-    assert record.cost_source == "unavailable"
+    assert response is expected
+    assert handled == [request]
 
 
 async def test_chat_llm_observability_db_failure_does_not_raise() -> None:
@@ -352,33 +218,3 @@ async def test_chat_llm_observability_db_failure_does_not_raise() -> None:
         llm_call_id="llm_failure_tolerance",
         duration_ms=1,
     )
-
-
-async def test_chat_llm_usage_recorder_propagates_mapping_errors(
-    session_factory,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class SentinelMappingError(RuntimeError):
-        pass
-
-    def fail_llm_usage_mapping(self: CorrelationSnapshot) -> dict[str, object]:
-        raise SentinelMappingError("chat llm usage mapping bug")
-
-    monkeypatch.setattr(
-        CorrelationSnapshot,
-        "to_llm_usage_db_kwargs",
-        fail_llm_usage_mapping,
-    )
-    recorder = ChatObservabilityRecorder(
-        session_factory,
-        Settings(_env_file=None),
-        correlation=CorrelationSnapshot(request_id="req_chat_failure"),
-    )
-
-    with pytest.raises(SentinelMappingError, match="chat llm usage mapping bug"):
-        await recorder.record_model_failure(
-            model=_UsageChatModel(),
-            llm_call_id="llm_mapping_failure",
-            duration_ms=1,
-            exc=RuntimeError("model unavailable"),
-        )

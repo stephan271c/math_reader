@@ -88,7 +88,7 @@ def _last_user_message_text(messages: Sequence[BaseMessage]) -> str:
     return ""
 
 
-_DEFAULT_OBSERVABILITY_UUID = object()
+_DEFAULT_CORRELATION_UUID = object()
 
 
 def create_test_pdf_chat_agent(
@@ -224,10 +224,10 @@ def _pdf_chat_model_call_context(
     agent_reasoning_effort: str | None = None,
     current_pdf: CurrentPdfContext = CurrentPdfContext(),
     context_baseline: PdfChatContextBaselineMetadata | None = None,
-    observability_request_id: str = "req_pdf_chat_test",
-    observability_thread_id: str | object = _DEFAULT_OBSERVABILITY_UUID,
-    observability_chat_message_id: str | object = _DEFAULT_OBSERVABILITY_UUID,
-    observability_chat_turn_id: str | object = _DEFAULT_OBSERVABILITY_UUID,
+    correlation_request_id: str = "req_pdf_chat_test",
+    correlation_thread_id: str | object = _DEFAULT_CORRELATION_UUID,
+    correlation_chat_message_id: str | object = _DEFAULT_CORRELATION_UUID,
+    correlation_chat_turn_id: str | object = _DEFAULT_CORRELATION_UUID,
 ) -> PdfChatModelCallContext:
     context: PdfChatModelCallContext = {
         **_pdf_chat_context(
@@ -241,25 +241,21 @@ def _pdf_chat_model_call_context(
             current_pdf=current_pdf,
             context_baseline=context_baseline,
         ),
-        "observabilityRequestId": observability_request_id,
-        "observabilityThreadId": _observability_uuid_or_default(
-            observability_thread_id
+        "correlationRequestId": correlation_request_id,
+        "correlationThreadId": _correlation_uuid_or_default(correlation_thread_id),
+        "correlationChatMessageId": _correlation_uuid_or_default(
+            correlation_chat_message_id
         ),
-        "observabilityChatMessageId": _observability_uuid_or_default(
-            observability_chat_message_id
-        ),
-        "observabilityChatTurnId": _observability_uuid_or_default(
-            observability_chat_turn_id
-        ),
+        "correlationChatTurnId": _correlation_uuid_or_default(correlation_chat_turn_id),
     }
     return context
 
 
-def _observability_uuid_or_default(value: str | object) -> str:
-    if value is _DEFAULT_OBSERVABILITY_UUID:
+def _correlation_uuid_or_default(value: str | object) -> str:
+    if value is _DEFAULT_CORRELATION_UUID:
         return str(uuid4())
     if not isinstance(value, str):
-        raise TypeError("Observability UUID test value must be a string.")
+        raise TypeError("Correlation UUID test value must be a string.")
     return value
 
 

@@ -14,7 +14,7 @@ from app.core.config import Settings
 import app.ingestion.ocr_providers.mineru_runtime as runtime_module
 from app.ingestion.ocr_providers.mineru_runtime import (
     AvailableMineruRuntime,
-    MINERU_DIAGNOSTIC_TAIL_BYTES,
+    MINERU_OUTPUT_TAIL_BYTES,
     MineruExecutionContext,
     MineruExecutableResolver,
     MineruProcessState,
@@ -412,7 +412,7 @@ async def test_direct_process_combines_output_and_returns_bounded_tail(
     assert kwargs["stderr"] is asyncio.subprocess.STDOUT
     assert process.wait_calls == 1
     assert result.returncode == 7
-    assert result.diagnostic_tail == "stdout api_key=[redacted]\nstderr detail"
+    assert result.output_tail == "stdout api_key=secret\nstderr detail"
 
 
 async def test_direct_process_reads_only_a_bounded_command_output_tail(
@@ -420,7 +420,7 @@ async def test_direct_process_reads_only_a_bounded_command_output_tail(
 ) -> None:
     process = _ImmediateProcess(returncode=1)
     output_stream = _TrackingBytesIO()
-    omitted_prefix = b"prefix-must-not-be-read-" + (b"x" * MINERU_DIAGNOSTIC_TAIL_BYTES)
+    omitted_prefix = b"prefix-must-not-be-read-" + (b"x" * MINERU_OUTPUT_TAIL_BYTES)
     expected_tail = b"tail"
 
     async def create_process(*argv: str, **kwargs: object):
@@ -438,20 +438,20 @@ async def test_direct_process_reads_only_a_bounded_command_output_tail(
         kill_grace_seconds=0.01,
     )
 
-    assert len(result.diagnostic_tail.encode()) <= MINERU_DIAGNOSTIC_TAIL_BYTES
-    assert "prefix-must-not-be-read" not in result.diagnostic_tail
-    assert result.diagnostic_tail.endswith("tail")
-    assert output_stream.read_sizes == [MINERU_DIAGNOSTIC_TAIL_BYTES]
+    assert len(result.output_tail.encode()) <= MINERU_OUTPUT_TAIL_BYTES
+    assert "prefix-must-not-be-read" not in result.output_tail
+    assert result.output_tail.endswith("tail")
+    assert output_stream.read_sizes == [MINERU_OUTPUT_TAIL_BYTES]
 
 
-def test_diagnostic_tail_remains_bounded_after_expanding_redaction() -> None:
-    tail = runtime_module._safe_tail_text(
-        ("api_key=x " * 100).encode(),
+def test_output_tail_remains_bounded_and_printable() -> None:
+    tail = runtime_module._bounded_printable_tail(
+        (("output " * 100) + "\x00").encode(),
         tail_bytes=64,
     )
 
     assert len(tail.encode()) <= 64
-    assert "[redacted]" in tail
+    assert "\x00" not in tail
 
 
 async def test_posix_cleanup_sends_term_once_and_reaps_cooperative_process(
@@ -1030,7 +1030,11 @@ async def test_runner_failure_still_cleans_job_directory(
         runtime_module,
         "_run_process",
         lambda *args, **kwargs: asyncio.sleep(
-            0, result=runtime_module._CommandResult(4, "failure detail")
+            0,
+            result=runtime_module._CommandResult(
+                4,
+                "document text authorization=provider-secret",
+            ),
         ),
     )
 
@@ -1041,9 +1045,7 @@ async def test_runner_failure_still_cleans_job_directory(
         ).run_pdf(b"pdf")
 
     assert not job_root.exists()
-    assert warnings == [
-        "MinerU execution failed with status 4. Output tail: failure detail"
-    ]
+    assert warnings == ["MinerU execution failed with status 4."]
 
 
 async def test_runner_spawn_failure_is_wrapped_and_cleans_job_directory(

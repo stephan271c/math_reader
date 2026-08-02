@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-from app.core.config import get_settings
+from app.core.config import PipelineDiagnosticDetail, Settings
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.documents.repositories.artifacts import (
@@ -16,11 +16,12 @@ from app.documents.repositories.artifacts import (
 from app.document_pipeline.state import StatementPublicationSourceStaleError
 from app.ingestion.statements import StatementExtractionService
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
-from app.observability.queries import ObservabilityQueryService
-from app.observability.read_models import ObservabilityUsageFilters
 from doc_processing.extraction.contracts import (
     ExtractionConfig,
     StatementPipelineConfig,
+)
+from doc_processing.reconciliation.observability import (
+    ReconciliationObservabilitySummary,
 )
 from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
 from doc_processing.layout.artifacts.pdf_line_index import (
@@ -33,6 +34,16 @@ from tests.app.statement_pipeline_fakes import (
     install_statement_litellm_transport,
 )
 from tests.ocr_fixtures import canonical_ocr_block, canonical_ocr_payload
+
+
+def _persistent_settings(
+    detail: PipelineDiagnosticDetail = PipelineDiagnosticDetail.STANDARD,
+) -> Settings:
+    return Settings(
+        _env_file=None,
+        pipeline_diagnostic_detail=detail,
+        diagnostic_event_persistence_enabled=True,
+    )
 
 
 async def _seed_document(
@@ -79,8 +90,10 @@ async def _statement_observability_events(
         return (
             await session.scalars(
                 select(ObservabilityEvent).where(
-                    ObservabilityEvent.document_id == document_id,
-                    ObservabilityEvent.pipeline_phase == "statement_extraction",
+                    ObservabilityEvent.correlation_json["document_id"].as_string()
+                    == str(document_id),
+                    ObservabilityEvent.correlation_json["pipeline_phase"].as_string()
+                    == "statement_extraction",
                 )
             )
         ).all()
@@ -123,14 +136,7 @@ def _persisted_payload_text(
 ) -> str:
     values = []
     for usage_event in usage_events:
-        values.extend(
-            [
-                usage_event.raw_usage_json,
-                usage_event.raw_response_metadata_json,
-                usage_event.observability_metadata_json,
-                usage_event.error_message,
-            ]
-        )
+        values.append(usage_event.error_message)
     values.extend(event.payload_json for event in stage_events)
     values.extend(event.error_message for event in stage_events)
     return " ".join(str(value) for value in values)
@@ -152,7 +158,7 @@ async def test_statement_extraction_trusts_application_written_persisted_ocr_blo
     calls = install_statement_litellm_transport(monkeypatch)
     await StatementExtractionService(
         session_factory,
-        settings=get_settings(),
+        settings=_persistent_settings(),
     ).run_statement_extraction(
         document_id=document_id,
         config=StatementPipelineConfig(extraction=deterministic_extraction_config()),
@@ -202,7 +208,7 @@ async def test_stale_statement_storage_is_observed_as_skipped(
     with pytest.raises(StatementPublicationSourceStaleError):
         await StatementExtractionService(
             session_factory,
-            settings=get_settings(),
+            settings=_persistent_settings(),
         ).run_statement_extraction(
             document_id=document_id,
             config=StatementPipelineConfig(
@@ -243,7 +249,11 @@ async def test_statement_extraction_service_persists_joinable_observability(
 
     await StatementExtractionService(
         session_factory,
-        settings=get_settings(),
+        settings=Settings(
+            _env_file=None,
+            pipeline_diagnostic_detail=PipelineDiagnosticDetail.VERBOSE,
+            diagnostic_event_persistence_enabled=True,
+        ),
     ).run_statement_extraction(
         document_id=document_id,
         config=StatementPipelineConfig(
@@ -262,7 +272,9 @@ async def test_statement_extraction_service_persists_joinable_observability(
     assert len(calls) == 1
     assert calls[0]["model"] == "provider/model"
 
-    usage_event = (await _llm_usage_events(session_factory, document_id))[0]
+    usage_events = await _llm_usage_events(session_factory, document_id)
+    assert len(usage_events) == 1
+    usage_event = usage_events[0]
     stage_events = await _statement_observability_events(session_factory, document_id)
 
     by_type = {event.event_type: event for event in stage_events}
@@ -328,27 +340,12 @@ async def test_statement_extraction_service_persists_joinable_observability(
     assert (
         "document_pipeline.statement_extraction.resolved_statements.stored" in by_type
     )
-    assert usage_event.observability_metadata_json == {
-        "chunk": {
-            "chunk_id": "chunk_001",
-            "chunk_index": 1,
-            "chunk_total": 1,
-            "chunk_char_count": len(source_text),
-            "source_offsets": {"start": 0, "end": len(source_text)},
-        }
-    }
-    async with session_factory() as session:
-        usage_summary = await ObservabilityQueryService(session).usage_summary(
-            ObservabilityUsageFilters(
-                document_id=document_id,
-                operation="statement_extraction",
-            )
-        )
-    assert usage_summary["totals"]["llm_call_count"] == 1
-    assert usage_summary["totals"]["successful_call_count"] == 1
-    assert usage_summary["totals"]["input_tokens"] == 10
-    assert usage_summary["totals"]["output_tokens"] == 6
-    assert usage_summary["totals"]["total_tokens"] == 16
+    assert not hasattr(usage_event, "raw_usage_json")
+    assert usage_event.operation == "statement_extraction"
+    assert usage_event.success is True
+    assert usage_event.input_tokens == 10
+    assert usage_event.output_tokens == 6
+    assert usage_event.total_tokens == 16
     persisted_json = _persisted_payload_text(
         usage_events=[usage_event],
         stage_events=stage_events,
@@ -356,6 +353,96 @@ async def test_statement_extraction_service_persists_joinable_observability(
     assert source_text not in persisted_json
     assert "api-key-should-not-persist" not in persisted_json
     assert '{"response": []}' not in persisted_json
+
+
+async def test_statement_extraction_off_keeps_llm_usage_without_stage_events(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = uuid4()
+    source_text = "Theorem 1. Every test document has a statement."
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown=source_text,
+        blocks=canonical_ocr_payload(source_text, index=1),
+    )
+    install_statement_litellm_transport(monkeypatch)
+
+    def forbidden_summary_work(*args, **kwargs):
+        del args, kwargs
+        raise AssertionError("off statement extraction built summary observability")
+
+    monkeypatch.setattr(
+        ReconciliationObservabilitySummary,
+        "from_results",
+        forbidden_summary_work,
+    )
+    monkeypatch.setattr(
+        ReconciliationObservabilitySummary,
+        "to_payload",
+        forbidden_summary_work,
+    )
+
+    await StatementExtractionService(
+        session_factory,
+        settings=Settings(
+            _env_file=None,
+            pipeline_diagnostic_detail=PipelineDiagnosticDetail.OFF,
+            llm_usage_logging_enabled=True,
+        ),
+    ).run_statement_extraction(
+        document_id=document_id,
+        config=StatementPipelineConfig(extraction=deterministic_extraction_config()),
+    )
+
+    assert await _statement_observability_events(session_factory, document_id) == []
+    usage_events = await _llm_usage_events(session_factory, document_id)
+    assert len(usage_events) == 1
+    assert usage_events[0].operation == "statement_extraction"
+
+
+async def test_statement_extraction_standard_keeps_coarse_events_without_chunks(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = uuid4()
+    source_text = "Theorem 1. Every test document has a statement."
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown=source_text,
+        blocks=canonical_ocr_payload(source_text, index=1),
+    )
+    install_statement_litellm_transport(monkeypatch)
+
+    await StatementExtractionService(
+        session_factory,
+        settings=Settings(
+            _env_file=None,
+            pipeline_diagnostic_detail=PipelineDiagnosticDetail.STANDARD,
+            diagnostic_event_persistence_enabled=True,
+        ),
+    ).run_statement_extraction(
+        document_id=document_id,
+        config=StatementPipelineConfig(extraction=deterministic_extraction_config()),
+    )
+
+    events = await _statement_observability_events(session_factory, document_id)
+    by_type = {event.event_type: event for event in events}
+    assert "document_pipeline.statement_extraction.source_ocr.loaded" in by_type
+    assert "document_pipeline.statement_extraction.chunks_planned.completed" in by_type
+    assert "document_pipeline.statement_extraction.cache_summary.completed" in by_type
+    assert (
+        "document_pipeline.statement_extraction.resolved_statements.stored" in by_type
+    )
+    assert _chunk_events(events) == []
+    assert not any(event.status == "started" for event in events)
+    cache_payload = by_type[
+        "document_pipeline.statement_extraction.cache_summary.completed"
+    ].payload_json
+    assert cache_payload["cached_chunk_count"] == 0
+    assert "cached_chunk_ids" not in cache_payload
 
 
 async def test_statement_extraction_requires_ocr_retry_for_preindex_artifact(
@@ -375,7 +462,7 @@ async def test_statement_extraction_requires_ocr_retry_for_preindex_artifact(
     with pytest.raises(DocumentPdfLineIndexUnavailableError, match="retry OCR"):
         await StatementExtractionService(
             session_factory,
-            settings=get_settings(),
+            settings=_persistent_settings(),
         ).run_statement_extraction(
             document_id=document_id,
             config=StatementPipelineConfig(),
@@ -385,8 +472,7 @@ async def test_statement_extraction_requires_ocr_retry_for_preindex_artifact(
     event_by_type = {event.event_type: event for event in events}
     failed = event_by_type["document_pipeline.statement_extraction.source_ocr.failed"]
     assert failed.error_type == "DocumentPdfLineIndexUnavailableError"
-    assert failed.error_message is not None
-    assert "retry OCR" in failed.error_message
+    assert failed.error_message is None
     assert (
         "document_pipeline.statement_extraction.extraction_pipeline.started"
         not in event_by_type

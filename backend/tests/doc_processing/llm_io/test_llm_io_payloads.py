@@ -9,7 +9,6 @@ from doc_processing.llm_io.payloads import (
     extract_json_from_text,
     normalize_llm_payload,
     parse_response_entries,
-    safe_provider_completion_summary,
 )
 
 
@@ -262,103 +261,6 @@ class PayloadNormalizationTests(unittest.TestCase):
                     ]
                 }
             )
-
-
-@pytest.mark.parametrize(
-    ("completion", "expected", "forbidden_substrings"),
-    [
-        pytest.param(
-            {
-                "choices": [
-                    {
-                        "finish_reason": "stop",
-                        "message": {"content": "abc"},
-                    }
-                ]
-            },
-            {"finish_reason": "stop", "raw_response_chars": 3},
-            (),
-            id="string-content",
-        ),
-        pytest.param(
-            {
-                "choices": [
-                    {
-                        "finish_reason": "stop",
-                        "message": {"content": [{"text": "ab"}, {"text": "cd"}]},
-                    }
-                ]
-            },
-            {"finish_reason": "stop", "raw_response_chars": len("ab\ncd")},
-            (),
-            id="multipart-text-content",
-        ),
-        pytest.param(
-            {
-                "choices": [
-                    {
-                        "message": {
-                            "content": [
-                                "a",
-                                {"text": "bc"},
-                                {"content": "de"},
-                                {"ignored": "x"},
-                            ]
-                        },
-                    }
-                ]
-            },
-            {"raw_response_chars": len("a\nbc\nde")},
-            (),
-            id="mixed-multipart-content",
-        ),
-        pytest.param(None, {}, (), id="malformed-none"),
-        pytest.param(["not", "a", "dict"], {}, (), id="malformed-list"),
-        pytest.param({}, {}, (), id="malformed-empty-dict"),
-        pytest.param({"choices": "invalid"}, {}, (), id="malformed-choices"),
-        pytest.param({"choices": [None]}, {}, (), id="malformed-choice-item"),
-        pytest.param(
-            {
-                "choices": [
-                    {
-                        "finish_reason": {"not": "a string"},
-                        "message": {"content": "abc"},
-                    }
-                ]
-            },
-            {"raw_response_chars": 3},
-            (),
-            id="malformed-finish-reason",
-        ),
-        pytest.param(
-            {
-                "choices": [
-                    {
-                        "finish_reason": "stop",
-                        "message": {"content": "secret response text"},
-                    }
-                ]
-            },
-            {
-                "finish_reason": "stop",
-                "raw_response_chars": len("secret response text"),
-            },
-            ("secret response text", "message", "content"),
-            id="content-redaction",
-        ),
-    ],
-)
-def test_safe_provider_completion_summary_returns_only_safe_metadata(
-    completion: object,
-    expected: dict[str, object],
-    forbidden_substrings: tuple[str, ...],
-) -> None:
-    summary = safe_provider_completion_summary(completion)
-
-    assert summary == expected
-    for forbidden in forbidden_substrings:
-        assert forbidden not in str(summary)
-        assert forbidden not in summary
 
 
 @pytest.mark.parametrize(

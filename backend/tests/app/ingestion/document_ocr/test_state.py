@@ -104,7 +104,9 @@ async def test_document_ocr_service_suppresses_stale_source_publication(
         DocumentOcrService(
             session_factory,
             provider=provider,
-            settings=get_settings(),
+            settings=get_settings().model_copy(
+                update={"diagnostic_event_persistence_enabled": True}
+            ),
         ).process_document(document_id)
     )
     await provider.parse_started.wait()

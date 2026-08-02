@@ -1,4 +1,4 @@
-"""Typed observability contracts shared by emitters, storage, and queries.
+"""Typed diagnostic and LLM-accounting contracts shared by emitters and storage.
 
 These records carry correlation and telemetry metadata only. Domain state stays
 with the owning domain service or repository and is referenced here by stable IDs.
@@ -6,15 +6,22 @@ with the owning domain service or repository and is referenced here by stable ID
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from math import isfinite
 import re
-from typing import Any, Protocol, cast
+from typing import Any, Protocol
 from uuid import UUID
 
 
-# Correlation fields are the shared vocabulary copied into logs, DB rows, and
-# payload metadata. Additions here become cross-boundary observability contract.
+type JsonScalar = str | int | float | bool | None
+type JsonValue = JsonScalar | list[JsonValue] | Mapping[str, JsonValue]
+type DiagnosticFields = Mapping[str, JsonValue]
+
+
+# Correlation fields are the shared vocabulary copied into logs and DB rows.
+# Additions here become a cross-boundary diagnostic/accounting contract.
 CORRELATION_FIELDS = (
     "request_id",
     "parent_request_id",
@@ -28,21 +35,19 @@ CORRELATION_FIELDS = (
     "llm_call_id",
 )
 
-EVENT_CORRELATION_FIELDS = tuple(
-    field for field in CORRELATION_FIELDS if field != "llm_call_id"
-)
-# Stage payloads own these keys so callers cannot desynchronize event identity
-# from the persisted payload shown in timeline views.
-STAGE_EVENT_RESERVED_PAYLOAD_KEYS = frozenset(
+# Stage diagnostics own these keys so callers cannot desynchronize event identity
+# from the fields used for manual diagnostics.
+STAGE_EVENT_RESERVED_FIELD_KEYS = frozenset(
     ("stage", "status", "duration_ms", "error_type", "error_message")
 )
 
-_STAGE_EVENT_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,127}$")
+_DIAGNOSTIC_EVENT_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,127}$")
+_DIAGNOSTIC_LEVELS = frozenset(("debug", "info", "warning", "error"))
 
 
 @dataclass(frozen=True, slots=True)
 class CorrelationSnapshot:
-    """Immutable observability correlation context propagated across boundaries."""
+    """Immutable diagnostic correlation context propagated across boundaries."""
 
     request_id: str | None = None
     parent_request_id: str | None = None
@@ -110,14 +115,6 @@ class CorrelationSnapshot:
         }
         return values
 
-    def to_event_db_kwargs(self) -> dict[str, Any]:
-        """Return correlation fields supported by generic event rows."""
-
-        return self.to_mapping(
-            allowed_fields=EVENT_CORRELATION_FIELDS,
-            include_none=True,
-        )
-
     def to_llm_usage_db_kwargs(self) -> dict[str, Any]:
         return self.to_mapping(allowed_fields=CORRELATION_FIELDS, include_none=True)
 
@@ -128,77 +125,78 @@ class CorrelationSnapshot:
     ) -> dict[str, Any]:
         return self.to_mapping(allowed_fields=allowed_fields)
 
-    def to_payload_fields(
-        self,
-        *,
-        allowed_fields: tuple[str, ...] = CORRELATION_FIELDS,
-    ) -> dict[str, Any]:
-        return self.to_mapping(allowed_fields=allowed_fields)
-
 
 @dataclass(frozen=True, slots=True)
-class ObservabilityEventRecord:
-    """Generic event row intent before service-level redaction and persistence."""
+class DiagnosticEvent:
+    """One generic diagnostic intent shared by developer logs and persistence."""
 
-    event_type: str
+    event_name: str
     message: str
     correlation: CorrelationSnapshot
     level: str = "info"
-    logger_name: str | None = None
     status: str | None = None
     duration_ms: int | None = None
     error_type: str | None = None
     error_message: str | None = None
-    payload_json: dict[str, Any] | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class ObservedStageEvent:
-    """Canonical stage/status pair used in event types, payloads, and logs."""
-
-    stage: str
-    status: str
+    fields: DiagnosticFields | None = None
 
     def __post_init__(self) -> None:
-        _validate_stage_event_token("stage", self.stage)
-        _validate_stage_event_token("status", self.status)
-
-    def event_type(self, prefix: str) -> str:
-        if not isinstance(prefix, str):
-            raise TypeError("stage event type prefix must be a string.")
-        if prefix.strip() == "":
-            raise ValueError("stage event type prefix must be a non-empty string.")
-        return f"{prefix}.{self.stage}.{self.status}"
-
-    def payload(
-        self,
-        *,
-        include_duration_and_error: bool,
-        duration_ms: int | None,
-        error_type: str | None,
-        error_message: str | None,
-        payload_json: dict[str, Any] | None,
-    ) -> dict[str, Any]:
-        caller_payload = dict(payload_json or {})
-        reserved_collisions = STAGE_EVENT_RESERVED_PAYLOAD_KEYS.intersection(
-            caller_payload
-        )
-        if reserved_collisions:
-            raise ValueError(
-                "Stage event payload cannot override reserved field(s): "
-                + ", ".join(sorted(reserved_collisions))
+        validate_diagnostic_event_token("event_name", self.event_name)
+        if not isinstance(self.message, str):
+            raise TypeError("diagnostic event message must be a string.")
+        if self.level not in _DIAGNOSTIC_LEVELS:
+            supported = ", ".join(sorted(_DIAGNOSTIC_LEVELS))
+            raise ValueError(f"diagnostic event level must be one of: {supported}.")
+        if self.status is not None:
+            validate_diagnostic_event_token("status", self.status)
+        _validate_optional_non_negative_int("duration_ms", self.duration_ms)
+        _validate_optional_str("error_type", self.error_type)
+        if self.error_message is not None and not isinstance(self.error_message, str):
+            raise TypeError("error_message must be str or None.")
+        if self.fields is not None:
+            if not isinstance(self.fields, Mapping):
+                raise TypeError("diagnostic event fields must be a mapping or None.")
+            object.__setattr__(
+                self,
+                "fields",
+                snapshot_diagnostic_fields(self.fields),
             )
 
-        payload: dict[str, Any] = {"stage": self.stage, "status": self.status}
-        if include_duration_and_error:
-            if duration_ms is not None:
-                payload["duration_ms"] = duration_ms
-            if error_type is not None:
-                payload["error_type"] = error_type
-            if error_message is not None:
-                payload["error_message"] = error_message
-        payload.update(caller_payload)
-        return payload
+
+def snapshot_diagnostic_fields(fields: DiagnosticFields) -> dict[str, JsonValue]:
+    """Validate and detach the JSON-compatible diagnostic field tree."""
+
+    return _snapshot_json_mapping(fields, path="diagnostic event fields")
+
+
+def _snapshot_json_mapping(
+    value: Mapping[str, JsonValue],
+    *,
+    path: str,
+) -> dict[str, JsonValue]:
+    copied: dict[str, JsonValue] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            raise TypeError(f"{path} keys must be strings.")
+        copied[key] = _snapshot_json_value(item, path=f"{path}.{key}")
+    return copied
+
+
+def _snapshot_json_value(value: JsonValue, *, path: str) -> JsonValue:
+    if value is None or type(value) is str or type(value) is bool or type(value) is int:
+        return value
+    if type(value) is float:
+        if not isfinite(value):
+            raise ValueError(f"{path} must contain a finite JSON number.")
+        return value
+    if isinstance(value, list):
+        return [
+            _snapshot_json_value(item, path=f"{path}[{index}]")
+            for index, item in enumerate(value)
+        ]
+    if isinstance(value, Mapping):
+        return _snapshot_json_mapping(value, path=path)
+    raise TypeError(f"{path} must contain only JSON-compatible diagnostic values.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,42 +258,8 @@ class LlmUsageMetrics:
         }
 
 
-class _LlmUsageMetricsView:
-    __slots__ = ()
-
-    metrics: LlmUsageMetrics
-
-    @property
-    def input_tokens(self) -> int | None:
-        return self.metrics.input_tokens
-
-    @property
-    def cached_input_tokens(self) -> int | None:
-        return self.metrics.cached_input_tokens
-
-    @property
-    def output_tokens(self) -> int | None:
-        return self.metrics.output_tokens
-
-    @property
-    def reasoning_tokens(self) -> int | None:
-        return self.metrics.reasoning_tokens
-
-    @property
-    def total_tokens(self) -> int | None:
-        return self.metrics.total_tokens
-
-    @property
-    def duration_ms(self) -> int | None:
-        return self.metrics.duration_ms
-
-    @property
-    def cost(self) -> Decimal | None:
-        return cast(Decimal | None, self.metrics.cost)
-
-
 @dataclass(frozen=True, slots=True)
-class LlmUsageRecord(_LlmUsageMetricsView):
+class LlmUsageRecord:
     """Persistence-ready LLM usage event with normalized correlation context."""
 
     operation: str
@@ -307,13 +271,10 @@ class LlmUsageRecord(_LlmUsageMetricsView):
     cost_source: str | None = None
     error_type: str | None = None
     error_message: str | None = None
-    raw_usage_json: dict[str, Any] | None = None
-    raw_response_metadata_json: dict[str, Any] | None = None
-    observability_metadata_json: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
-class LlmUsageTelemetry(_LlmUsageMetricsView):
+class LlmUsageTelemetry:
     """Observer-facing LLM usage payload before correlation is attached."""
 
     operation: str
@@ -325,9 +286,6 @@ class LlmUsageTelemetry(_LlmUsageMetricsView):
     cost_source: str | None = None
     error_type: str | None = None
     error_message: str | None = None
-    raw_usage_json: dict[str, Any] | None = None
-    raw_response_metadata_json: dict[str, Any] | None = None
-    observability_metadata_json: dict[str, Any] | None = None
 
 
 class LlmUsageObserver(Protocol):
@@ -433,10 +391,10 @@ def _validate_optional_uuid(field_name: str, value: object) -> None:
         raise TypeError(f"{field_name} must be UUID or None.")
 
 
-def _validate_stage_event_token(field_name: str, value: object) -> None:
+def validate_diagnostic_event_token(field_name: str, value: object) -> None:
     if not isinstance(value, str):
-        raise TypeError(f"stage event {field_name} must be a string.")
-    if _STAGE_EVENT_TOKEN_PATTERN.fullmatch(value) is None:
+        raise TypeError(f"diagnostic event {field_name} must be a string.")
+    if _DIAGNOSTIC_EVENT_TOKEN_PATTERN.fullmatch(value) is None:
         raise ValueError(
-            f"stage event {field_name} must be a non-empty safe event-name token."
+            f"diagnostic event {field_name} must be a non-empty safe event-name token."
         )

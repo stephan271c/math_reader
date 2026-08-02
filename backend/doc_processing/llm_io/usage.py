@@ -1,4 +1,4 @@
-"""Normalize provider usage and cost metadata for app observability.
+"""Normalize provider usage and cost metadata for app LLM accounting.
 
 The functions in this module accept raw SDK/provider objects at the LLM
 boundary and return JSON-safe telemetry shapes. They keep fields as ``None``
@@ -26,7 +26,7 @@ class LlmUsageTokenRecordKwargs(TypedDict):
 
 @dataclass(frozen=True, slots=True)
 class NormalizedLlmUsage:
-    """Provider-neutral token counts recorded by observability adapters."""
+    """Provider-neutral token counts recorded by accounting adapters."""
 
     input_tokens: int | None
     cached_input_tokens: int | None
@@ -128,34 +128,8 @@ def json_safe(value: Any) -> Any:
     return str(value)
 
 
-def safe_litellm_response_metadata(
-    completion_dump: Mapping[str, Any],
-) -> dict[str, Any]:
-    """Keep LiteLLM response metadata that is useful and safe to serialize."""
-
-    metadata: dict[str, Any] = {}
-    for key in ("id", "object", "created", "model", "system_fingerprint"):
-        if key in completion_dump:
-            metadata[key] = json_safe(completion_dump[key])
-
-    choices = completion_dump.get("choices")
-    if isinstance(choices, list):
-        finish_reasons: list[Any] = []
-        for choice in choices:
-            if isinstance(choice, Mapping):
-                finish_reasons.append(json_safe(choice.get("finish_reason")))
-        if finish_reasons:
-            metadata["finish_reasons"] = finish_reasons
-
-    hidden_params = dict_or_none(
-        completion_dump.get("_hidden_params") or completion_dump.get("hidden_params")
-    )
-    _add_safe_hidden_params(metadata, hidden_params)
-    return metadata
-
-
 def safe_chat_response_metadata(metadata: Any) -> dict[str, Any] | None:
-    """Keep LangChain chat metadata in the same JSON-safe observability shape."""
+    """Keep LangChain chat metadata in the normalized accounting shape."""
 
     if not isinstance(metadata, Mapping):
         return None

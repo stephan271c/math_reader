@@ -9,7 +9,7 @@ from typing import Literal, Protocol, TypeAlias, cast
 
 from app.db.sanitization import strip_nul_chars_from_string
 from app.ingestion.ocr_providers.contracts import (
-    OcrObservabilityValue,
+    OcrDiagnosticValue,
     OcrParseResult,
     OcrProviderIdentity,
     OcrProviderMetadata,
@@ -605,14 +605,14 @@ class MineruProvider:
             invocation=context.invocation,
         )
 
-    def runtime_observability_payload(
+    def runtime_diagnostic_fields(
         self,
         *,
         verify_generation: bool,
-    ) -> dict[str, OcrObservabilityValue]:
+    ) -> dict[str, OcrDiagnosticValue]:
         context = self._runner.execution_context
         return {
-            **context.invocation.observability_fields(),
+            **context.invocation.diagnostic_fields(),
             "verify_generation": verify_generation,
         }
 
@@ -641,12 +641,12 @@ class UnavailableMineruProvider:
             f"MinerU OCR execution is unavailable: {self.readiness.reason}"
         )
 
-    def runtime_observability_payload(
+    def runtime_diagnostic_fields(
         self,
         *,
         verify_generation: bool,
-    ) -> dict[str, OcrObservabilityValue]:
+    ) -> dict[str, OcrDiagnosticValue]:
         return {
-            **self._invocation.observability_fields(),
+            **self._invocation.diagnostic_fields(),
             "verify_generation": verify_generation,
         }

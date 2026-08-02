@@ -147,7 +147,7 @@ def test_observability_counts_only_production_link_and_body_decisions() -> None:
     assert diagnostics["candidate_row_count"] == 1
     assert diagnostics["retrieved_pair_count"] >= 1
     assert diagnostics["elapsed_ms"] >= 0.0
-    event = summary.reconciliation_event_payload()
+    event = summary.reconciliation_diagnostic_fields()
     assert event["statement_linker_version"] == STATEMENT_LINKER_VERSION
     assert "statement_alignment_algorithm_version" not in event
     assert event["linked_statement_count"] == 1
@@ -169,7 +169,18 @@ def test_observability_counts_only_production_link_and_body_decisions() -> None:
     assert "statement_link_diagnostics" not in disabled_summary.to_payload()
     assert (
         "statement_matcher_diagnostics"
-        not in disabled_summary.reconciliation_event_payload()
+        not in disabled_summary.reconciliation_diagnostic_fields()
+    )
+    compact_summary = ReconciliationObservabilitySummary.from_results(
+        result,
+        projection=None,
+        include_details=False,
+    )
+    assert compact_summary.statement_link_diagnostics is None
+    assert "statement_link_diagnostics" not in compact_summary.to_payload()
+    assert (
+        "statement_matcher_diagnostics"
+        not in compact_summary.reconciliation_diagnostic_fields()
     )
 
 
@@ -240,7 +251,7 @@ def test_observability_reports_split_abstention_and_label_conflict_examples() ->
     )
 
     summary = ReconciliationObservabilitySummary.from_results(result, projection=None)
-    event = summary.reconciliation_event_payload()
+    event = summary.reconciliation_diagnostic_fields()
 
     assert event["label_identity_conflict_count"] == 1
     assert event["merged_row_detected_count"] == 2
@@ -250,6 +261,19 @@ def test_observability_reports_split_abstention_and_label_conflict_examples() ->
     assert event["merged_row_recovery_examples"][0]["action"] == "split_recovered"
     assert event["merged_row_recovery_examples"][1]["reason"] == "proof_overlap"
     assert "statement body" not in str(event)
+    assert "tex_label" not in event["label_identity_conflict_examples"][0]
+    assert "llm_label" not in event["label_identity_conflict_examples"][0]
+    for row in event["merged_row_recovery_examples"]:
+        assert "llm_label" not in row
+        assert all("tex_label" not in segment for segment in row["segments"])
+
+    compact = ReconciliationObservabilitySummary.from_results(
+        result,
+        projection=None,
+        include_details=False,
+    ).reconciliation_diagnostic_fields(include_details=False)
+    assert "label_identity_conflict_examples" not in compact
+    assert "merged_row_recovery_examples" not in compact
 
 
 def test_projection_observability_reports_fallback_and_bounds_conflict_examples() -> (
@@ -298,7 +322,7 @@ def test_projection_observability_reports_fallback_and_bounds_conflict_examples(
         _empty_reconciliation(),
         projection=projection,
     )
-    event = summary.reference_projection_event_payload()
+    event = summary.reference_projection_diagnostic_fields()
 
     assert event["projection_outcome"] == "base_graph_fallback"
     assert event["reference_mention_count"] == 7
@@ -307,8 +331,11 @@ def test_projection_observability_reports_fallback_and_bounds_conflict_examples(
     examples = event["reference_conflict_examples"]
     assert isinstance(examples, list)
     assert len(examples) == 5
-    assert len(examples[0]["mention_id"]) == 128
-    assert examples[0]["mention_id"].endswith("…")
+    assert "mention_id" not in examples[0]
+    assert "expected_identity" not in examples[0]
+    assert "observed_identity" not in examples[0]
+    assert "wmex" not in str(examples)
+    assert "7.8" not in str(examples)
     assert "statement body" not in str(examples)
 
 
@@ -338,20 +365,13 @@ def test_missing_target_conflict_has_a_bounded_presence_example() -> None:
         _empty_reconciliation(),
         projection=projection,
     )
-    example = summary.reference_projection_event_payload()[
+    example = summary.reference_projection_diagnostic_fields()[
         "reference_conflict_examples"
     ][0]
 
     assert example == {
-        "mention_id": "missing-target",
         "reason_code": "target_absent",
         "conflict_fields": ["target_presence"],
         "source_final_index": 3,
         "target_final_index": None,
-        "expected_identity": {
-            "statement_type": "lemma",
-            "source_label": "lem:key",
-            "display_number": "4.2",
-        },
-        "observed_identity": {},
     }

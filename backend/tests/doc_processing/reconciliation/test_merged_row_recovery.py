@@ -304,7 +304,116 @@ def test_single_differently_labeled_strict_subspan_recovers_with_contiguous_owne
     assert decision.owner_end_offset is not None
 
 
+def _eligible_single_subspan_fixture():
+    merged = f"{SHORT_OWNER_BODY}\n\n{EXAMPLE_BODY}"
+    markdown = f"{merged}\n\n# Proposition 7.9\n{PROPOSITION_BODY}"
+    proposition_start = markdown.index(PROPOSITION_BODY)
+    original = llm_statement(
+        merged,
+        0,
+        statement_type="Remark",
+        author_label="7.7",
+    )
+    source = tex_result(
+        (
+            tex_statement(
+                0,
+                EXAMPLE_BODY,
+                statement_type="example",
+                display_number="7.8",
+            ),
+            tex_statement(
+                1,
+                PROPOSITION_BODY,
+                statement_type="proposition",
+                display_number="7.9",
+            ),
+        )
+    )
+    return (
+        markdown,
+        [
+            original,
+            llm_statement(
+                PROPOSITION_BODY,
+                1,
+                statement_type="Proposition",
+                author_label="7.9",
+            ),
+        ],
+        source,
+        {
+            0: (0, len(merged)),
+            1: (proposition_start, proposition_start + len(PROPOSITION_BODY)),
+        },
+    )
+
+
+def test_enabled_recovery_applies_eligible_single_subspan_split() -> None:
+    markdown, llm_rows, source, spans = _eligible_single_subspan_fixture()
+
+    result = reconcile_statements(
+        llm_rows,
+        markdown_text=markdown,
+        tex_result=source,
+        llm_spans=spans,
+        policy=ReconciliationPolicy(automatic_recovery_enabled=True),
+    )
+
+    assert [row["author_label"] for row in result.statements] == ["7.7", "7.8", "7.9"]
+    assert [row["statement"] for row in result.statements] == [
+        SHORT_OWNER_BODY,
+        EXAMPLE_BODY,
+        PROPOSITION_BODY,
+    ]
+    assert result.statement_text_origins == ("llm", "ocr", "llm")
+    assert result.tex_to_final_index == ((0, 1), (1, 2))
+    assert result.statements[1]["part_file"] == "__tex_reconciliation__.json"
+    [decision] = result.merged_row_recovery_decisions
+    assert decision.action == "split_recovered"
+    assert decision.evidence == "strict_differently_labeled_subspan"
+    assert decision.reason == "unique_contiguous_owner_remainder"
+    assert [segment.role for segment in decision.segments] == ["recovered"]
+    assert (decision.owner_start_offset, decision.owner_end_offset) == (
+        0,
+        len(SHORT_OWNER_BODY),
+    )
+    assert result.link_decisions[1].llm_stable_id == "part.json#1"
+
+
 def test_disabled_recovery_preserves_the_original_single_subspan_llm_row() -> None:
+    markdown, llm_rows, source, spans = _eligible_single_subspan_fixture()
+    original_payload = llm_rows[0].to_payload()
+
+    result = reconcile_statements(
+        llm_rows,
+        markdown_text=markdown,
+        tex_result=source,
+        llm_spans=spans,
+        policy=ReconciliationPolicy(automatic_recovery_enabled=False),
+    )
+
+    assert result.statements[0] == original_payload
+    assert [row["author_label"] for row in result.statements] == ["7.7", "7.9"]
+    assert [row["statement"] for row in result.statements] == [
+        original_payload["statement"],
+        PROPOSITION_BODY,
+    ]
+    assert result.statement_text_origins == ("llm", "llm")
+    assert result.tex_to_final_index == ((1, 1),)
+    assert all(
+        row["part_file"] != "__tex_reconciliation__.json" for row in result.statements
+    )
+    assert result.merged_row_recovery_decisions == ()
+    example_link = result.link_decisions[0]
+    assert example_link.outcome == "unlinked"
+    assert example_link.reason == "label_identity_conflict"
+    assert example_link.identity_conflict is not None
+    assert example_link.identity_conflict.llm_stable_id == "part.json#0"
+    assert result.link_decisions[1].llm_stable_id == "part.json#1"
+
+
+def test_single_subspan_auxiliary_payload_abstains_without_mutation() -> None:
     merged = f"{SHORT_OWNER_BODY}\n\n{EXAMPLE_BODY}"
     original = llm_statement(
         merged,
@@ -338,15 +447,14 @@ def test_disabled_recovery_preserves_the_original_single_subspan_llm_row() -> No
         markdown_text=merged,
         tex_result=source,
         llm_spans={0: (0, len(merged))},
-        policy=ReconciliationPolicy(automatic_recovery_enabled=False),
+        policy=ReconciliationPolicy(automatic_recovery_enabled=True),
     )
 
     assert result.statements == (original.to_payload(),)
     assert result.tex_to_final_index == ()
-    assert result.merged_row_recovery_decisions == ()
-    [link] = result.link_decisions
-    assert link.outcome == "unlinked"
-    assert link.reason == "label_identity_conflict"
+    [decision] = result.merged_row_recovery_decisions
+    assert decision.action == "abstained"
+    assert decision.reason == "ambiguous_auxiliary_payload"
 
 
 def test_single_internal_subspan_abstains_when_owner_would_be_discontiguous() -> None:

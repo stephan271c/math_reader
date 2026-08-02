@@ -27,7 +27,7 @@ class StubEmbeddingRuntime:
         device: str | None = None,
         backend: EmbeddingBackend | None = None,
         batch_size: int | None = None,
-        verbose_diagnostics: bool | None = None,
+        collect_diagnostics: bool = False,
     ) -> list[list[float]]:
         return self._embed_texts(
             texts,
@@ -35,7 +35,7 @@ class StubEmbeddingRuntime:
             device=device,
             backend=backend,
             batch_size=batch_size,
-            verbose_diagnostics=verbose_diagnostics,
+            collect_diagnostics=collect_diagnostics,
         )
 
     def embed_query(self, query: str) -> list[float]:

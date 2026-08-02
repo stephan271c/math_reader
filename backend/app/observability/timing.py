@@ -1,4 +1,4 @@
-"""Canonical observability timing helpers."""
+"""Canonical diagnostic timing helpers."""
 
 from __future__ import annotations
 

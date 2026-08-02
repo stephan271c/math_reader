@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import Settings
+from app.core.config import PipelineDiagnosticDetail, Settings
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.enums import DocumentStatus
 from app.documents.exceptions import (
@@ -26,8 +26,8 @@ from app.documents.repositories.artifacts import (
     require_ocr_source_artifact,
 )
 from app.documents.repositories.documents import DocumentsRepository
-from app.observability.contracts import CorrelationSnapshot, ObservabilityEventRecord
-from app.observability.service import ObservabilityService
+from app.observability.contracts import CorrelationSnapshot, DiagnosticEvent
+from app.observability.diagnostics import DiagnosticRecorder
 from app.projects.repository import ProjectsRepository
 from app.rag.ownership import RAGLeasePolicy, RAGWorkAdmission, RAGWorkRepository
 
@@ -133,7 +133,7 @@ class DocumentIngestService:
 
     async def record_ocr_enqueue_failure(self, document_id: UUID) -> Document:
         # Domain failure recording: update document state and write a normal log.
-        # This does not create an observability database row.
+        # This does not create a diagnostic database row.
         document = await self.document_state.update_status(
             document_id,
             DocumentStatus.failed,
@@ -259,7 +259,7 @@ class DocumentIngestService:
         self, document_id: UUID
     ) -> Document:
         # Domain failure recording: update document state and write a normal log.
-        # This does not create an observability database row.
+        # This does not create a diagnostic database row.
         document = await self.document_state.update_status(
             document_id,
             DocumentStatus.statement_failed,
@@ -298,12 +298,14 @@ async def record_rag_admission(
 ) -> None:
     """Persist bounded, RAG-specific retry admission diagnostics."""
 
+    if settings.pipeline_diagnostic_detail is PipelineDiagnosticDetail.OFF:
+        return
+
     outcome = admission.outcome.value
-    await ObservabilityService(session_factory, settings).record_event_record(
-        ObservabilityEventRecord(
-            event_type=f"document_pipeline.rag.admission.{outcome}",
+    await DiagnosticRecorder(session_factory, settings).record(
+        DiagnosticEvent(
+            event_name=f"document_pipeline.rag.admission.{outcome}",
             message=f"RAG retry admission {outcome}.",
-            logger_name=__name__,
             status=outcome,
             correlation=CorrelationSnapshot(
                 request_id=request_id,
@@ -311,7 +313,7 @@ async def record_rag_admission(
                 celery_task_id=celery_task_id,
                 pipeline_phase="rag",
             ),
-            payload_json={
+            fields={
                 "admission_outcome": outcome,
                 "run_token": str(admission.run_token),
                 "celery_task_id": celery_task_id,

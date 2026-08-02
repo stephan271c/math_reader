@@ -37,7 +37,7 @@ async def test_observe_statement_stage_operation_failure_records_failed_event() 
         await observe_statement_stage(
             observer,
             stage=StatementTelemetryStage.EXTRACTION_PIPELINE,
-            payload_json=payload,
+            fields=payload,
             operation=operation,
             emit_started=False,
         )
@@ -50,7 +50,7 @@ async def test_observe_statement_stage_operation_failure_records_failed_event() 
     assert failed_event["level"] == "error"
     assert failed_event["error_type"] == "RuntimeError"
     assert failed_event["error_message"] == "operation failed"
-    assert failed_event["payload_json"] == payload
+    assert failed_event["fields"] == payload
     assert isinstance(failed_event["duration_ms"], int)
 
 
@@ -66,7 +66,7 @@ async def test_observe_statement_stage_failed_observer_failure_keeps_operation_e
         await observe_statement_stage(
             _FailingObserver(),
             stage=StatementTelemetryStage.EXTRACTION_PIPELINE,
-            payload_json={"chunk_id": "chunk_001"},
+            fields={"chunk_id": "chunk_001"},
             operation=operation,
             emit_started=False,
         )
@@ -93,7 +93,7 @@ async def test_observe_statement_stage_started_observer_failure_skips_operation(
         await observe_statement_stage(
             _FailingObserver(),
             stage=StatementTelemetryStage.EXTRACTION_PIPELINE,
-            payload_json={"chunk_id": "chunk_001"},
+            fields={"chunk_id": "chunk_001"},
             operation=operation,
             emit_started=True,
         )
@@ -113,7 +113,7 @@ async def test_observe_statement_stage_completed_observer_failure_propagates() -
         await observe_statement_stage(
             _FailingObserver(),
             stage=StatementTelemetryStage.EXTRACTION_PIPELINE,
-            payload_json={"chunk_id": "chunk_001"},
+            fields={"chunk_id": "chunk_001"},
             operation=operation,
             emit_started=False,
         )

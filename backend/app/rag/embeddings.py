@@ -35,7 +35,7 @@ class EmbeddingRuntime(Protocol):
         device: str | None = None,
         backend: EmbeddingBackend | None = None,
         batch_size: int | None = None,
-        verbose_diagnostics: bool | None = None,
+        collect_diagnostics: bool = False,
     ) -> list[list[float]]: ...
 
     def embed_query(self, query: str) -> list[float]: ...
@@ -48,17 +48,7 @@ def _create_sentence_transformer(
 ) -> SentenceTransformer:
     from sentence_transformers import SentenceTransformer
 
-    started_at = perf_counter()
-    model = SentenceTransformer(model_name, device=device, backend=backend)
-    logger.info(
-        "Embedding model loaded. pid=%d model=%s device=%s backend=%s duration_ms=%d",
-        getpid(),
-        model_name,
-        device,
-        backend,
-        _duration_ms(started_at),
-    )
-    return model
+    return SentenceTransformer(model_name, device=device, backend=backend)
 
 
 class EmbeddingModelCache:
@@ -83,7 +73,7 @@ class EmbeddingModelCache:
         *,
         device: str | None = None,
         backend: EmbeddingBackend | None = None,
-        verbose_diagnostics: bool | None = None,
+        collect_diagnostics: bool = False,
     ) -> SentenceTransformer:
         """Resolve one model/device/backend key through a bounded single-flight cache."""
 
@@ -94,25 +84,35 @@ class EmbeddingModelCache:
         resolved_backend = (
             self.settings.embedding_backend if backend is None else backend
         )
-        resolved_verbose = (
-            self.settings.embedding_verbose_diagnostics
-            if verbose_diagnostics is None
-            else verbose_diagnostics
-        )
         key = (resolved_model_name, resolved_device, resolved_backend)
         _log_memory_diagnostics(
-            enabled=resolved_verbose,
+            enabled=collect_diagnostics,
             message="Embedding model resolution started.",
         )
+        model_load_started_at: float | None = None
+        model_loaded = False
         with self._load_lock:
             if key != self._cached_key or self._cached_model is None:
+                if collect_diagnostics:
+                    model_load_started_at = perf_counter()
                 model = self._model_factory(*key)
                 self._cached_key = key
                 self._cached_model = model
+                model_loaded = True
             else:
                 model = self._cached_model
+        if model_loaded and model_load_started_at is not None:
+            logger.info(
+                "Embedding model loaded. pid=%d model=%s device=%s backend=%s "
+                "duration_ms=%d",
+                getpid(),
+                resolved_model_name,
+                resolved_device,
+                resolved_backend,
+                _duration_ms(model_load_started_at),
+            )
         _log_memory_diagnostics(
-            enabled=resolved_verbose,
+            enabled=collect_diagnostics,
             message="Embedding model resolution completed.",
         )
         return model
@@ -125,7 +125,7 @@ class EmbeddingModelCache:
         device: str | None = None,
         backend: EmbeddingBackend | None = None,
         batch_size: int | None = None,
-        verbose_diagnostics: bool | None = None,
+        collect_diagnostics: bool = False,
     ) -> list[list[float]]:
         """Embed persisted chunk text for vector storage."""
 
@@ -136,11 +136,6 @@ class EmbeddingModelCache:
         resolved_batch_size = (
             self.settings.embedding_batch_size if batch_size is None else batch_size
         )
-        resolved_verbose = (
-            self.settings.embedding_verbose_diagnostics
-            if verbose_diagnostics is None
-            else verbose_diagnostics
-        )
         resolved_model_name = (
             self.settings.embedding_model_name if model_name is None else model_name
         )
@@ -148,13 +143,13 @@ class EmbeddingModelCache:
             resolved_model_name,
             device=resolved_device,
             backend=resolved_backend,
-            verbose_diagnostics=resolved_verbose,
+            collect_diagnostics=collect_diagnostics,
         )
         _log_memory_diagnostics(
-            enabled=resolved_verbose,
+            enabled=collect_diagnostics,
             message="Embedding encode started.",
         )
-        started_at = perf_counter()
+        started_at = perf_counter() if collect_diagnostics else None
         with self._inference_lock:
             embeddings = model.encode(
                 texts,
@@ -162,18 +157,19 @@ class EmbeddingModelCache:
                 show_progress_bar=False,
                 convert_to_numpy=True,
             )
-        logger.info(
-            "Embedding encode completed. model=%s device=%s backend=%s "
-            "batch_size=%d text_count=%d duration_ms=%d",
-            resolved_model_name,
-            resolved_device,
-            resolved_backend,
-            resolved_batch_size,
-            len(texts),
-            _duration_ms(started_at),
-        )
+        if started_at is not None:
+            logger.info(
+                "Embedding encode completed. model=%s device=%s backend=%s "
+                "batch_size=%d text_count=%d duration_ms=%d",
+                resolved_model_name,
+                resolved_device,
+                resolved_backend,
+                resolved_batch_size,
+                len(texts),
+                _duration_ms(started_at),
+            )
         _log_memory_diagnostics(
-            enabled=resolved_verbose,
+            enabled=collect_diagnostics,
             message="Embedding encode completed.",
         )
         return embeddings.tolist()

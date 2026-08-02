@@ -17,14 +17,14 @@ from app.api.extraction_config import (
     resolve_upload_extraction_config,
 )
 from app.arxiv.observability import (
-    ArxivAcquisitionTelemetryAdapter,
-    arxiv_import_stage_recorder,
+    ArxivAcquisitionDiagnosticAdapter,
 )
 from app.arxiv.schemas import ArxivDocumentImportRequest
 from app.arxiv.service import ArxivImportService
 from app.chat.agent.runtime import get_pdf_chat_checkpoint_history
 from app.chat.runs.mutation import get_chat_mutation_authority
 from app.chat.runs.retained import get_retained_chat_run_manager
+from app.core.config import PipelineDiagnosticDetail
 from app.core.error_responses import error_response_metadata
 from app.core.request_id import get_request_id
 from app.document_pipeline.state import indexing_progress
@@ -35,7 +35,8 @@ from app.documents.schemas import DocumentRead
 from app.documents.serialization.documents import serialize_document
 from app.ingestion.ingest import DocumentIngestService
 from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDispatcher
-from app.observability.app_state import require_observability_service
+from app.observability.diagnostics import require_diagnostic_recorder
+from app.observability.contracts import CorrelationSnapshot
 from app.projects.exceptions import ProjectNameConflictError, ProjectNotFoundError
 from app.projects.repository import ProjectsRepository
 from app.projects.schemas import (
@@ -317,18 +318,18 @@ async def import_arxiv_project_document(
     )
     requested = payload.arxiv_reference
     document_id = uuid4()
-    observability = require_observability_service(request)
-    acquisition_observer = ArxivAcquisitionTelemetryAdapter(
-        arxiv_import_stage_recorder(
-            observability.session_factory,
-            request.app.state.settings,
-            document_id=document_id,
-            project_id=project_id,
-            request_id=get_request_id(request),
-        )
-    )
-    ingest = DocumentIngestService(session)
     settings = request.app.state.settings
+    acquisition_observer = None
+    if settings.pipeline_diagnostic_detail is not PipelineDiagnosticDetail.OFF:
+        acquisition_observer = ArxivAcquisitionDiagnosticAdapter(
+            require_diagnostic_recorder(request),
+            correlation=CorrelationSnapshot(
+                request_id=get_request_id(request),
+                document_id=document_id,
+                project_id=project_id,
+            ),
+        )
+    ingest = DocumentIngestService(session)
     service = ArxivImportService(
         session,
         request.app.state.arxiv_client,

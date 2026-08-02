@@ -405,6 +405,7 @@ async def test_post_header_failure_emits_error_then_done_and_retry_uses_sql(
     app,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
+    app.state.settings.diagnostic_event_persistence_enabled = True
     thread = await _new_thread(client, "Direct retry")
     diagnostic_failure = "diagnostic sentinel api_key=private-observability-key"
     original_agent = app.state.pdf_chat_agent
@@ -432,8 +433,8 @@ async def test_post_header_failure_emits_error_then_done_and_retry_uses_sql(
     assert timing.status == "failed"
     assert timing.message == "PDF chat stream delivery failed."
     assert timing.error_type == "RuntimeError"
-    assert timing.error_message == "diagnostic sentinel api_key=[redacted]"
-    assert timing.payload_json == {"status": "failed"}
+    assert timing.error_message is None
+    assert timing.payload_json == {}
     assert diagnostic_failure not in repr(vars(timing))
     failed_resume = await client.get(
         f"/api/v1/chat/threads/{thread['id']}/streams/"

@@ -173,7 +173,8 @@ async def _chat_stream_timing_events(
             await session.scalars(
                 select(ObservabilityEvent).where(
                     ObservabilityEvent.event_type == "chat.stream",
-                    ObservabilityEvent.thread_id == thread_id,
+                    ObservabilityEvent.correlation_json["thread_id"].as_string()
+                    == str(thread_id),
                 )
             )
         )

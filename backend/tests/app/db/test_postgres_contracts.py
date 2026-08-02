@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -18,10 +17,9 @@ from app.db.types import (
     NulStrippingStringList,
     NulStrippingText,
 )
-from app.observability.contracts import CorrelationSnapshot, ObservabilityEventRecord
+from app.observability.contracts import CorrelationSnapshot, DiagnosticEvent
+from app.observability.diagnostics import DiagnosticRecorder
 from app.observability.models import ObservabilityEvent
-from app.observability.repository import ObservabilityRepository
-from app.observability.service import ObservabilityService
 from app.projects.models import Project
 from tests.safety import test_settings as make_test_settings
 
@@ -171,31 +169,25 @@ async def test_observability_savepoint_failure_preserves_domain_transaction(
 ) -> None:
     project_id = uuid4()
 
-    async def fail_with_real_constraint_error(
-        repository: ObservabilityRepository,
-        **_kwargs: Any,
-    ) -> None:
-        await repository.session.execute(
-            sa.insert(Project).values(id=uuid4(), name=None)
-        )
+    def invalid_diagnostic_row(*_args, **_kwargs) -> Project:
+        return Project(id=uuid4(), name=None)  # type: ignore[arg-type]
 
     monkeypatch.setattr(
-        ObservabilityRepository,
-        "record_event",
-        fail_with_real_constraint_error,
+        "app.observability.diagnostics._event_row",
+        invalid_diagnostic_row,
     )
-    service = ObservabilityService(
+    recorder = DiagnosticRecorder(
         postgres_session_factory,
-        make_test_settings(db_logging_enabled=True),
+        make_test_settings(diagnostic_event_persistence_enabled=True),
     )
 
     async with postgres_session_factory() as session:
         session.add(Project(id=project_id, name="domain transaction survives"))
         await session.flush()
-        await service.record_event_record_in_session(
+        await recorder.record_in_session(
             session=session,
-            record=ObservabilityEventRecord(
-                event_type="test.savepoint",
+            event=DiagnosticEvent(
+                event_name="test.savepoint",
                 message="this insert fails inside the savepoint",
                 correlation=CorrelationSnapshot(project_id=project_id),
             ),

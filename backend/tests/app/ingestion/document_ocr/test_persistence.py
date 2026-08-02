@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import event, select
 
-from app.core.config import Settings, get_settings
+from app.core.config import PipelineDiagnosticDetail, Settings, get_settings
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.alignment.service import (
     AlignmentBuildOrReplaceResult,
@@ -54,7 +54,7 @@ from tests.ocr_fixtures import canonical_ocr_payload
 from tests.safety import TEST_SUBPROCESS_TIMEOUT_SECONDS, sanitized_subprocess_env
 
 
-def test_ocr_parse_result_exposes_summary_payload() -> None:
+def test_ocr_parse_result_exposes_diagnostic_summary_fields() -> None:
     parse_result = OcrParseResult(
         content=CanonicalOcrContent(
             markdown="# Parsed OCR",
@@ -63,7 +63,7 @@ def test_ocr_parse_result_exposes_summary_payload() -> None:
         provider_metadata=OcrProviderMetadata(model="fake-model"),
     )
 
-    assert parse_result.summary_payload() == {
+    assert parse_result.diagnostic_summary_fields() == {
         "markdown_char_count": len("# Parsed OCR"),
         "page_count": 1,
         "block_count": 1,
@@ -96,7 +96,7 @@ class BlockGlmImports(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, BlockGlmImports())
 
-from app.core.config import Settings
+from app.core.config import PipelineDiagnosticDetail, Settings
 from app.ingestion.ocr import DocumentOcrService
 from app.ingestion.ocr_providers.contracts import (
     OcrParseResult,
@@ -140,12 +140,18 @@ class FakeProvider:
             provider_metadata=OcrProviderMetadata(model="fake-model"),
         )
 
-    def runtime_observability_payload(self, *, verify_generation):
+    def runtime_diagnostic_fields(self, *, verify_generation):
         return {"verify_generation": verify_generation}
 
 class FakeRecorder:
+    detail = PipelineDiagnosticDetail.VERBOSE
+
     def __init__(self):
         self.events = []
+
+    def event_enabled(self, *, status):
+        del status
+        return True
 
     async def record(self, **kwargs):
         self.events.append((kwargs["stage"], kwargs["status"]))
@@ -401,7 +407,11 @@ async def test_glm_provider_service_preserves_artifact_hash_and_alignment_fixtur
             Settings(_env_file=None),
             runtime_manager=runtime_manager,
         ),
-        settings=get_settings(),
+        settings=Settings(
+            _env_file=None,
+            pipeline_diagnostic_detail=PipelineDiagnosticDetail.VERBOSE,
+            diagnostic_event_persistence_enabled=True,
+        ),
     )
 
     await service.process_document(document_id)
@@ -445,14 +455,12 @@ async def test_glm_provider_service_preserves_artifact_hash_and_alignment_fixtur
         "document_pipeline.ocr.runtime_ensure.started"
     ].payload_json == {
         "stage": "runtime_ensure",
-        "status": "started",
         **runtime_payload,
     }
     assert runtime_events[
         "document_pipeline.ocr.runtime_ensure.ready"
     ].payload_json == {
         "stage": "runtime_ensure",
-        "status": "ready",
         **runtime_payload,
     }
     assert runtime_manager.calls == 1
@@ -558,6 +566,12 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
             stored_inputs.update(kwargs)
 
     class _Recorder:
+        detail = PipelineDiagnosticDetail.VERBOSE
+
+        def event_enabled(self, *, status: str) -> bool:
+            del status
+            return True
+
         async def record(self, **kwargs) -> None:
             del kwargs
 

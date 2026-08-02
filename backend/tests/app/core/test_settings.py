@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from app.core.config import Settings
+from app.core.config import PipelineDiagnosticDetail, Settings
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
@@ -97,7 +97,6 @@ def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None
         "TEX_AUX_COMPILATION_ENABLED",
         "TEX_AUX_TIMEOUT_SECONDS",
         "TEX_AUTOMATIC_RECOVERY_ENABLED",
-        "STATEMENT_MATCHER_DIAGNOSTICS_ENABLED",
     ):
         monkeypatch.delenv(env_name, raising=False)
 
@@ -118,61 +117,105 @@ def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None
     assert settings.tex_aux_compilation_enabled is True
     assert settings.tex_aux_timeout_seconds == 45.0
     assert settings.tex_automatic_recovery_enabled is True
-    assert settings.statement_matcher_diagnostics_enabled is False
 
 
-def test_observability_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_diagnostic_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     for env_name in (
         "LOG_LEVEL",
-        "REQUEST_TIMING_ENABLED",
+        "PIPELINE_DIAGNOSTIC_DETAIL",
+        "DIAGNOSTIC_EVENT_PERSISTENCE_ENABLED",
+        "LLM_USAGE_LOGGING_ENABLED",
         "SLOW_REQUEST_THRESHOLD_MS",
-        "DB_LOGGING_ENABLED",
-        "OBSERVABILITY_LOG_RETENTION_DAYS",
+        "DIAGNOSTIC_EVENT_RETENTION_DAYS",
     ):
         monkeypatch.delenv(env_name, raising=False)
 
     settings = Settings(_env_file=None)
 
     assert settings.log_level == "INFO"
-    assert settings.request_timing_enabled is True
+    assert settings.pipeline_diagnostic_detail is PipelineDiagnosticDetail.STANDARD
+    assert settings.diagnostic_event_persistence_enabled is False
+    assert settings.llm_usage_logging_enabled is True
     assert settings.slow_request_threshold_ms == 1000
-    assert settings.db_logging_enabled is True
-    assert settings.observability_log_retention_days == 30
+    assert settings.diagnostic_event_retention_days == 30
 
 
-def test_observability_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_diagnostic_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LOG_LEVEL", "DEBUG")
-    monkeypatch.setenv("REQUEST_TIMING_ENABLED", "false")
+    monkeypatch.setenv("PIPELINE_DIAGNOSTIC_DETAIL", "verbose")
+    monkeypatch.setenv("DIAGNOSTIC_EVENT_PERSISTENCE_ENABLED", "true")
+    monkeypatch.setenv("LLM_USAGE_LOGGING_ENABLED", "false")
     monkeypatch.setenv("SLOW_REQUEST_THRESHOLD_MS", "250")
-    monkeypatch.setenv("DB_LOGGING_ENABLED", "false")
-    monkeypatch.setenv("OBSERVABILITY_LOG_RETENTION_DAYS", "14")
+    monkeypatch.setenv("DIAGNOSTIC_EVENT_RETENTION_DAYS", "14")
 
     settings = Settings(_env_file=None)
 
     assert settings.log_level == "DEBUG"
-    assert settings.request_timing_enabled is False
+    assert settings.pipeline_diagnostic_detail is PipelineDiagnosticDetail.VERBOSE
+    assert settings.diagnostic_event_persistence_enabled is True
+    assert settings.llm_usage_logging_enabled is False
     assert settings.slow_request_threshold_ms == 250
-    assert settings.db_logging_enabled is False
-    assert settings.observability_log_retention_days == 14
+    assert settings.diagnostic_event_retention_days == 14
 
 
-def test_statement_matcher_diagnostics_setting_uses_env(
+@pytest.mark.parametrize("env_value", ("off", "standard", "verbose"))
+def test_pipeline_diagnostic_detail_accepts_exact_env_values(
     monkeypatch: pytest.MonkeyPatch,
+    env_value: str,
 ) -> None:
-    monkeypatch.setenv("STATEMENT_MATCHER_DIAGNOSTICS_ENABLED", "true")
+    monkeypatch.setenv("PIPELINE_DIAGNOSTIC_DETAIL", env_value)
 
     settings = Settings(_env_file=None)
 
-    assert settings.statement_matcher_diagnostics_enabled is True
+    assert settings.pipeline_diagnostic_detail is PipelineDiagnosticDetail(env_value)
 
 
-def test_statement_matcher_diagnostics_rejects_invalid_env_text(
+@pytest.mark.parametrize(
+    "env_value",
+    ("", " ", "sometimes", "STANDARD", " verbose "),
+)
+def test_pipeline_diagnostic_detail_rejects_blank_or_unknown_values(
+    monkeypatch: pytest.MonkeyPatch,
+    env_value: str,
+) -> None:
+    monkeypatch.setenv("PIPELINE_DIAGNOSTIC_DETAIL", env_value)
+
+    with pytest.raises(ValidationError, match="pipeline_diagnostic_detail"):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize(
+    ("env_value", "expected"),
+    [("true", True), ("1", True), ("false", False), ("0", False)],
+)
+def test_llm_usage_logging_enabled_parses_boolean_env_values(
+    monkeypatch: pytest.MonkeyPatch,
+    env_value: str,
+    expected: bool,
+) -> None:
+    monkeypatch.setenv("LLM_USAGE_LOGGING_ENABLED", env_value)
+
+    assert Settings(_env_file=None).llm_usage_logging_enabled is expected
+
+
+def test_removed_observability_fields_and_env_names_do_not_participate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("STATEMENT_MATCHER_DIAGNOSTICS_ENABLED", "sometimes")
+    removed_names = (
+        "_".join(("request", "timing", "enabled")),
+        "_".join(("db", "logging", "enabled")),
+        "_".join(("statement", "matcher", "diagnostics", "enabled")),
+        "_".join(("embedding", "verbose", "diagnostics")),
+        "_".join(("observability", "level")),
+    )
+    for field_name in removed_names:
+        monkeypatch.setenv(field_name.upper(), "false")
 
-    with pytest.raises(ValidationError):
-        Settings(_env_file=None)
+    settings = Settings(_env_file=None, **dict.fromkeys(removed_names, True))
+
+    assert not (set(removed_names) & set(Settings.model_fields))
+    assert settings.pipeline_diagnostic_detail is PipelineDiagnosticDetail.STANDARD
+    assert settings.llm_usage_logging_enabled is True
 
 
 def test_embedding_execution_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -180,7 +223,6 @@ def test_embedding_execution_settings_defaults(monkeypatch: pytest.MonkeyPatch) 
         "EMBEDDING_DEVICE",
         "EMBEDDING_BACKEND",
         "EMBEDDING_BATCH_SIZE",
-        "EMBEDDING_VERBOSE_DIAGNOSTICS",
     ):
         monkeypatch.delenv(env_name, raising=False)
 
@@ -189,21 +231,18 @@ def test_embedding_execution_settings_defaults(monkeypatch: pytest.MonkeyPatch) 
     assert settings.embedding_device == "cpu"
     assert settings.embedding_backend == "torch"
     assert settings.embedding_batch_size == 32
-    assert settings.embedding_verbose_diagnostics is False
 
 
 def test_embedding_execution_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EMBEDDING_DEVICE", "cuda")
     monkeypatch.setenv("EMBEDDING_BACKEND", "onnx")
     monkeypatch.setenv("EMBEDDING_BATCH_SIZE", "16")
-    monkeypatch.setenv("EMBEDDING_VERBOSE_DIAGNOSTICS", "true")
 
     settings = Settings(_env_file=None)
 
     assert settings.embedding_device == "cuda"
     assert settings.embedding_backend == "onnx"
     assert settings.embedding_batch_size == 16
-    assert settings.embedding_verbose_diagnostics is True
 
 
 @pytest.mark.parametrize("batch_size", [0, -1])
@@ -213,15 +252,15 @@ def test_embedding_batch_size_must_be_positive(batch_size: int) -> None:
 
 
 @pytest.mark.parametrize("env_value", ["", "none", "null", "None", "NULL"])
-def test_observability_retention_can_be_disabled_from_env(
+def test_diagnostic_event_retention_can_be_disabled_from_env(
     monkeypatch: pytest.MonkeyPatch,
     env_value: str,
 ) -> None:
-    monkeypatch.setenv("OBSERVABILITY_LOG_RETENTION_DAYS", env_value)
+    monkeypatch.setenv("DIAGNOSTIC_EVENT_RETENTION_DAYS", env_value)
 
     settings = Settings(_env_file=None)
 
-    assert settings.observability_log_retention_days is None
+    assert settings.diagnostic_event_retention_days is None
 
 
 def test_app_pipeline_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -12,12 +12,6 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.observability.contracts import LlmUsageMetrics
 from app.observability.models import LlmUsageEvent
-from app.observability.queries import ObservabilityQueryService
-from app.observability.read_models import (
-    ObservabilityTimelineFilters,
-    ObservabilityUsageFilters,
-)
-from app.observability.repository import ObservabilityRepository
 from tests.app.db.migration_test_support import migration_database
 
 
@@ -74,7 +68,7 @@ def test_observability_cost_legacy_upgrade_preserves_exact_and_null_costs(
         exact_id = _insert_legacy_usage(engine, cost=Decimal("12.12345678"))
         null_id = _insert_legacy_usage(engine, cost=None)
 
-        command.upgrade(config, "head")
+        command.upgrade(config, REPAIR_REVISION)
 
         assert {"cost_usd", "currency"}.isdisjoint(_column_names(engine))
         assert "cost" in _column_names(engine)
@@ -108,7 +102,7 @@ def test_observability_cost_canonical_shape_upgrade_is_noop(
         event_id = _insert_legacy_usage(engine, cost=Decimal("0.00000001"))
         _rewrite_legacy_shape_to_canonical(engine)
 
-        command.upgrade(config, "head")
+        command.upgrade(config, REPAIR_REVISION)
 
         usage = _usage_table(engine)
         with engine.connect() as connection:
@@ -254,7 +248,7 @@ def test_observability_cost_downgrade_and_reupgrade_preserve_costs(
     with migration_database(
         tmp_path, monkeypatch, "observability-cost-round-trip.sqlite3"
     ) as (_, config, engine):
-        command.upgrade(config, "head")
+        command.upgrade(config, REPAIR_REVISION)
         usage = _usage_table(engine)
         event_id = uuid4().hex
         with engine.begin() as connection:
@@ -294,7 +288,7 @@ def test_observability_cost_downgrade_and_reupgrade_preserve_costs(
         }
 
 
-async def test_observability_repository_and_queries_work_after_cost_migration(
+async def test_normalized_llm_usage_model_works_after_cost_migration(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -306,32 +300,25 @@ async def test_observability_repository_and_queries_work_after_cost_migration(
         session_factory = async_sessionmaker(async_engine, expire_on_commit=False)
         try:
             async with session_factory() as session:
-                event = await ObservabilityRepository(session).record_llm_usage(
+                metrics = LlmUsageMetrics(
+                    input_tokens=2,
+                    output_tokens=3,
+                    cost=Decimal("0.01000001"),
+                )
+                event = LlmUsageEvent(
                     operation="post_migration_check",
                     success=True,
-                    metrics=LlmUsageMetrics(
-                        input_tokens=2,
-                        output_tokens=3,
-                        cost=Decimal("0.01000001"),
-                    ),
                     request_id="req_post_migration",
                     provider="test",
                     model="free-test-model",
+                    **metrics.to_db_kwargs(),
                 )
+                session.add(event)
+                await session.flush()
                 event_id = event.id
                 await session.commit()
 
             async with session_factory() as session:
-                query = ObservabilityQueryService(session)
-                timeline = await query.list_timeline(
-                    ObservabilityTimelineFilters(
-                        request_id="req_post_migration",
-                        kind="llm_usage",
-                    )
-                )
-                summary = await query.usage_summary(
-                    ObservabilityUsageFilters(request_id="req_post_migration")
-                )
                 stored = await session.scalar(
                     select(LlmUsageEvent).where(LlmUsageEvent.id == event_id)
                 )
@@ -340,5 +327,7 @@ async def test_observability_repository_and_queries_work_after_cost_migration(
 
     assert stored is not None
     assert stored.cost == Decimal("0.01000001")
-    assert timeline["items"][0]["cost"] == "0.01000001"
-    assert summary["totals"]["total_cost"] == "0.01000001"
+    assert stored.request_id == "req_post_migration"
+    assert stored.input_tokens == 2
+    assert stored.output_tokens == 3
+    assert stored.total_tokens == 5

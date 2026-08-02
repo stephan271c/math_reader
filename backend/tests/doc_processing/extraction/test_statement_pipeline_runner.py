@@ -642,9 +642,7 @@ async def test_changed_matcher_policy_reuses_llm_cache_and_reruns_enrichment(
         assert isinstance(extraction, ExtractionStageResult)
         policy = kwargs["reconciliation_policy"]
         enrichment_recovery_settings.append(policy.automatic_recovery_enabled)
-        enrichment_diagnostics_settings.append(
-            kwargs["statement_matcher_diagnostics_enabled"]
-        )
+        enrichment_diagnostics_settings.append(kwargs["collect_matcher_diagnostics"])
         return SimpleNamespace(
             statements=(),
             automatic_recovery_enabled=policy.automatic_recovery_enabled,
@@ -701,7 +699,7 @@ async def test_changed_matcher_policy_reuses_llm_cache_and_reruns_enrichment(
             reconciliation_policy=ReconciliationPolicy(
                 automatic_recovery_enabled=recovery_enabled
             ),
-            statement_matcher_diagnostics_enabled=recovery_enabled,
+            collect_matcher_diagnostics=recovery_enabled,
         )
 
     assert len(cache_run_keys) == 2

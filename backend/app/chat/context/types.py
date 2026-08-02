@@ -128,14 +128,14 @@ class PdfChatContext(TypedDict):
     agentRuntimeOverride: AgentRuntimeOverride
 
 
-class PdfChatObservabilityContext(TypedDict):
-    observabilityRequestId: str
-    observabilityThreadId: str
-    observabilityChatMessageId: str
-    observabilityChatTurnId: str
+class PdfChatCorrelationContext(TypedDict):
+    correlationRequestId: str
+    correlationThreadId: str
+    correlationChatMessageId: str
+    correlationChatTurnId: str
 
 
-class PdfChatModelCallContext(PdfChatContext, PdfChatObservabilityContext):
+class PdfChatModelCallContext(PdfChatContext, PdfChatCorrelationContext):
     # Installed once by the app-owned agent adapter for the lifetime of one graph
     # invocation. Runtime context is not graph state, so this process-owned model
     # is never serialized into SQL or a LangGraph checkpoint.

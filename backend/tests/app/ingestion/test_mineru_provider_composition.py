@@ -26,17 +26,17 @@ async def test_provider_normalizes_runner_output_and_carries_metadata() -> None:
 
     result = await provider.parse_pdf(b"pdf")
 
-    assert provider.identity.observability_fields() == {
+    assert provider.identity.diagnostic_fields() == {
         "ocr_provider": "mineru",
         "ocr_provider_version": "3.4.0",
     }
-    assert result.provider_metadata.observability_fields() == {
+    assert result.provider_metadata.diagnostic_fields() == {
         "ocr_method": "auto",
         "ocr_backend": "hybrid-engine",
         "ocr_effort": "medium",
         "ocr_content_list_version": "v2",
     }
-    assert result.summary_payload() == {
+    assert result.diagnostic_summary_fields() == {
         "markdown_char_count": 8,
         "page_count": 1,
         "block_count": 1,

@@ -1,8 +1,8 @@
-"""Chat-specific observability recorders.
+"""Chat-specific diagnostic and normalized usage recorders.
 
-These helpers build chat LLM usage and stream timing records, then ask
-ObservabilityService to persist them on a best-effort basis. They are database
-observability helpers, not replacements for ordinary process logging.
+These helpers build chat LLM usage and stream timing records. Usage accounting
+is persisted on a best-effort basis and stream diagnostics use ordinary logging
+with an optional database sink.
 """
 
 from __future__ import annotations
@@ -18,13 +18,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.observability.contracts import (
     CorrelationSnapshot,
+    DiagnosticEvent,
     LlmUsageMetrics,
     LlmUsageRecord,
-    ObservabilityEventRecord,
 )
-from app.observability.service import ObservabilityService
+from app.observability.llm_usage import NormalizedLlmUsageRecorder
 from doc_processing.llm_io.usage import (
-    dict_or_none,
     normalize_llm_usage,
     response_metadata_cost,
     safe_chat_response_metadata,
@@ -33,16 +32,15 @@ from doc_processing.llm_io.usage import (
 
 CHAT_LLM_OPERATION = "pdf_chat"
 CHAT_STREAM_EVENT_TYPE = "chat.stream"
-CHAT_STREAM_ERROR_MESSAGE_MAX_CHARS = 1_000
 type ChatStreamDeliveryStatus = Literal["completed", "failed", "cancelled"]
 
 
 class ChatStreamTimingRecorder(Protocol):
-    """Narrow ObservabilityService contract used by stream timing hooks."""
+    """Narrow diagnostic-recorder contract used by stream timing hooks."""
 
-    async def record_event_record(
+    async def record(
         self,
-        record: ObservabilityEventRecord,
+        event: DiagnosticEvent,
     ) -> None: ...
 
 
@@ -56,7 +54,11 @@ class ChatObservabilityRecorder:
         *,
         correlation: CorrelationSnapshot,
     ) -> None:
-        self.observability_service = ObservabilityService(session_factory, settings)
+        self._usage_recorder = (
+            NormalizedLlmUsageRecorder(session_factory, enabled=True)
+            if settings.llm_usage_logging_enabled
+            else None
+        )
         self.correlation = correlation
 
     async def record_model_success(
@@ -67,6 +69,10 @@ class ChatObservabilityRecorder:
         llm_call_id: str,
         duration_ms: int,
     ) -> None:
+        recorder = self._usage_recorder
+        if recorder is None:
+            return
+
         message = _response_ai_message(response)
         raw_usage = _message_raw_usage(message)
         normalized_usage = normalize_llm_usage(raw_usage)
@@ -74,7 +80,7 @@ class ChatObservabilityRecorder:
             getattr(message, "response_metadata", None)
         )
         cost, cost_source = response_metadata_cost(raw_response_metadata)
-        await self.observability_service.record_llm_usage_record(
+        await recorder.record(
             LlmUsageRecord(
                 operation=CHAT_LLM_OPERATION,
                 success=True,
@@ -87,8 +93,6 @@ class ChatObservabilityRecorder:
                 provider=_model_provider(model, raw_response_metadata),
                 model=_model_name(model, raw_response_metadata),
                 cost_source=cost_source,
-                raw_usage_json=dict_or_none(raw_usage),
-                raw_response_metadata_json=raw_response_metadata,
             )
         )
 
@@ -100,7 +104,11 @@ class ChatObservabilityRecorder:
         duration_ms: int,
         exc: BaseException,
     ) -> None:
-        await self.observability_service.record_llm_usage_record(
+        recorder = self._usage_recorder
+        if recorder is None:
+            return
+
+        await recorder.record(
             LlmUsageRecord(
                 operation=CHAT_LLM_OPERATION,
                 success=False,
@@ -110,9 +118,6 @@ class ChatObservabilityRecorder:
                 model=_model_name(model, None),
                 cost_source="unavailable",
                 error_type=type(exc).__name__,
-                error_message=str(exc),
-                raw_usage_json=None,
-                raw_response_metadata_json=None,
             )
         )
 
@@ -129,27 +134,19 @@ async def record_chat_stream_timing(
     status: ChatStreamDeliveryStatus,
     duration_ms: int,
     error_type: str | None = None,
-    error_message: str | None = None,
 ) -> None:
     """Record one minimal retained-delivery event, not canonical commit state."""
 
     level = "error" if status == "failed" else "info"
-    await service.record_event_record(
-        ObservabilityEventRecord(
-            event_type=CHAT_STREAM_EVENT_TYPE,
+    await service.record(
+        DiagnosticEvent(
+            event_name=CHAT_STREAM_EVENT_TYPE,
             message=f"PDF chat stream delivery {status}.",
             level=level,
-            logger_name=__name__,
             correlation=correlation,
             status=status,
             duration_ms=duration_ms,
             error_type=error_type,
-            error_message=(
-                error_message[:CHAT_STREAM_ERROR_MESSAGE_MAX_CHARS]
-                if error_message
-                else None
-            ),
-            payload_json={"status": status},
         )
     )
 

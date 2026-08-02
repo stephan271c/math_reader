@@ -75,8 +75,17 @@ def _checkpoint_repository(session) -> RAGCheckpointRepository:
     return RAGCheckpointRepository(session, _lease_policy())
 
 
-def _rag_service(session_factory, *, embed_texts=None) -> RAGIndexingService:
+def _rag_service(
+    session_factory,
+    *,
+    embed_texts=None,
+    persist_diagnostics: bool = False,
+) -> RAGIndexingService:
     settings = get_settings()
+    if persist_diagnostics:
+        settings = settings.model_copy(
+            update={"diagnostic_event_persistence_enabled": True}
+        )
     return RAGIndexingService(
         session_factory,
         settings=settings,
@@ -186,7 +195,7 @@ async def test_document_pipeline_service_stores_rag_chunks(
         source_pdf=source_fixture.source_pdf,
     )
 
-    service = _rag_service(session_factory)
+    service = _rag_service(session_factory, persist_diagnostics=True)
     config = RAGChunkingConfig(max_chars=120, min_chunk_chars=20)
     fence = await _claim_fence(session_factory, document_id)
     result = await service.run_rag_chunking(
@@ -280,7 +289,8 @@ async def test_document_pipeline_service_stores_rag_chunks(
         ]
         input_load_event = await session.scalar(
             select(ObservabilityEvent).where(
-                ObservabilityEvent.document_id == document_id,
+                ObservabilityEvent.correlation_json["document_id"].as_string()
+                == str(document_id),
                 ObservabilityEvent.event_type
                 == "document_pipeline.rag.input_load.completed",
             )
@@ -300,8 +310,7 @@ async def test_document_pipeline_service_stores_rag_chunks(
             "ocr_layout_cache_entry_count",
             "ocr_layout_cache_eviction_count",
         ):
-            assert isinstance(input_load_event.payload_json[field_name], int)
-            assert input_load_event.payload_json[field_name] >= 0
+            assert field_name not in input_load_event.payload_json
 
 
 async def test_rag_chunking_allows_empty_statement_rows(
@@ -579,7 +588,7 @@ async def test_rag_embedding_persists_progress_after_each_batch(
         embedding_device="cpu",
         embedding_backend="torch",
         embedding_batch_size=2,
-        embedding_verbose_diagnostics=False,
+        collect_diagnostics=False,
         fence=fence,
     )
 
@@ -691,7 +700,7 @@ async def test_explicit_service_fence_rejects_progress_after_ownership_is_lost(
             embedding_device="cpu",
             embedding_backend="torch",
             embedding_batch_size=2,
-            embedding_verbose_diagnostics=False,
+            collect_diagnostics=False,
             fence=fence,
         )
 
@@ -741,7 +750,7 @@ async def test_rag_embedding_resumes_from_persisted_chunk_vectors(
             embedding_device="cpu",
             embedding_backend="torch",
             embedding_batch_size=2,
-            embedding_verbose_diagnostics=False,
+            collect_diagnostics=False,
             fence=fence,
         )
 
@@ -791,7 +800,7 @@ async def test_rag_embedding_resumes_from_persisted_chunk_vectors(
         embedding_device="cpu",
         embedding_backend="torch",
         embedding_batch_size=2,
-        embedding_verbose_diagnostics=False,
+        collect_diagnostics=False,
         fence=fence,
     )
 
@@ -826,7 +835,7 @@ async def test_rag_embedding_resumes_from_persisted_chunk_vectors(
         embedding_device="cpu",
         embedding_backend="torch",
         embedding_batch_size=2,
-        embedding_verbose_diagnostics=False,
+        collect_diagnostics=False,
         fence=fence,
     )
     assert len(complete_result.chunks) == 5

@@ -267,33 +267,6 @@ def parse_provider_completion_payload(completion: dict[str, Any]) -> dict[str, A
     }
 
 
-def safe_provider_completion_summary(completion: Any) -> dict[str, Any]:
-    """Return safe non-content metadata from a live provider completion object."""
-    summary: dict[str, Any] = {}
-    try:
-        if not isinstance(completion, dict):
-            return {}
-
-        choices = completion.get("choices")
-        first_choice = (
-            choices[0]
-            if isinstance(choices, list) and choices and isinstance(choices[0], dict)
-            else None
-        )
-        if first_choice is not None:
-            finish_reason = first_choice.get("finish_reason")
-            if isinstance(finish_reason, str):
-                summary["finish_reason"] = finish_reason
-
-        response_text = extract_response_text(completion)
-        if isinstance(response_text, str):
-            summary["raw_response_chars"] = len(response_text)
-
-        return summary
-    except Exception:  # noqa: BLE001
-        return summary
-
-
 def parse_response_entries(value: Any) -> list[dict[str, Any]]:
     """Return object entries from a canonical ``response`` list."""
     if isinstance(value, list):

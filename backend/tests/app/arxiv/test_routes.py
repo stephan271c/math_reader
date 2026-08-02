@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import hashlib
+import json
+import logging
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
@@ -8,7 +12,7 @@ import httpx
 import pytest
 from sqlalchemy import func, select
 
-from app.core.config import get_settings
+from app.core.config import PipelineDiagnosticDetail, get_settings
 from app.arxiv.client import ArxivClient
 from app.arxiv.schemas import ArxivDocumentImportRequest
 from doc_processing.arxiv import (
@@ -47,13 +51,13 @@ class _FakeArxivClient:
                 stage="arxiv_metadata",
                 status="resolved",
                 message="arXiv metadata resolved to an exact version.",
-                payload_json={"canonical_arxiv_id": "2012.40013v2"},
+                fields={"canonical_arxiv_id": "2012.40013v2"},
             )
             await observer.record(
                 stage="arxiv_pdf",
                 status="downloaded",
                 message="arXiv PDF acquired.",
-                payload_json={
+                fields={
                     "remote_pdf_byte_count": self.acquired.pdf_byte_count,
                     "remote_pdf_sha256": self.acquired.pdf_sha256,
                 },
@@ -62,7 +66,7 @@ class _FakeArxivClient:
                 stage="tex_source",
                 status=self.acquired.source.status.value,
                 message="arXiv TeX source outcome recorded.",
-                payload_json={"tex_source_status": self.acquired.source.status.value},
+                fields={"tex_source_status": self.acquired.source.status.value},
             )
         return self.acquired
 
@@ -108,6 +112,24 @@ async def _count(session, model) -> int:
     return int(value or 0)
 
 
+def _captured_diagnostics(caplog) -> list[dict[str, object]]:
+    return [
+        json.loads(record.getMessage().split(" diagnostic=", 1)[1])
+        for record in caplog.records
+        if " diagnostic=" in record.getMessage()
+    ]
+
+
+@contextmanager
+def _capture_diagnostic_logger(caplog) -> Iterator[None]:
+    diagnostic_logger = logging.getLogger("app.observability.diagnostics")
+    diagnostic_logger.addHandler(caplog.handler)
+    try:
+        yield
+    finally:
+        diagnostic_logger.removeHandler(caplog.handler)
+
+
 async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
     app,
     client,
@@ -115,6 +137,7 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
     captured_document_tasks,
     pdf_bytes: bytes,
     monkeypatch,
+    caplog,
 ) -> None:
     project_id = await _create_project(client)
     fake = _FakeArxivClient(_acquired(pdf_bytes))
@@ -129,15 +152,21 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
         reject_generic_membership_path,
     )
 
-    response = await client.post(
-        f"/api/v1/projects/{project_id}/documents/arxiv",
-        headers={"X-Request-ID": "req_arxiv_import"},
-        json={
-            "arxiv_reference": "https://www.arxiv.org/pdf/2012.40013?download=1",
-            "title": "Caller fallback",
-            "extraction_config": {},
-        },
-    )
+    caplog.set_level(logging.INFO, logger="app.observability.diagnostics")
+    with _capture_diagnostic_logger(caplog):
+        response = await client.post(
+            f"/api/v1/projects/{project_id}/documents/arxiv",
+            headers={"X-Request-ID": "req_arxiv_import"},
+            json={
+                "arxiv_reference": "https://www.arxiv.org/pdf/2012.40013?download=1",
+                "title": "Caller fallback",
+                "extraction_config": {
+                    "api_key": "test-key",
+                    "model": "test-model",
+                    "base_url": "http://127.0.0.1:1/v1",
+                },
+            },
+        )
 
     assert response.status_code == 201
     body = response.json()
@@ -180,28 +209,6 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
             == hashlib.sha256(b"\\documentclass{article}").hexdigest()
         )
         assert await _count(session, ProjectDocument) == 1
-        events = list(
-            (
-                await session.scalars(
-                    select(ObservabilityEvent)
-                    .where(ObservabilityEvent.document_id == document_id)
-                    .order_by(ObservabilityEvent.created_at, ObservabilityEvent.id)
-                )
-            ).all()
-        )
-        events_by_stage = {
-            event.payload_json["stage"]: event
-            for event in events
-            if event.payload_json is not None
-        }
-        assert {stage: event.status for stage, event in events_by_stage.items()} == {
-            "arxiv_metadata": "resolved",
-            "arxiv_pdf": "downloaded",
-            "tex_source": "downloaded",
-        }
-        assert all(event.request_id == "req_arxiv_import" for event in events)
-        assert all(event.project_id == UUID(project_id) for event in events)
-        assert all(event.pipeline_phase == "arxiv_import" for event in events)
         submitted_url = "https://www.arxiv.org/pdf/2012.40013?download=1"
         assert submitted_url not in str(
             {
@@ -212,11 +219,74 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
                 "license_uri": provenance.license_uri,
             }
         )
-        assert all(
-            submitted_url
-            not in str((event.message, event.error_message, event.payload_json))
-            for event in events
+    diagnostics = _captured_diagnostics(caplog)
+    arxiv_diagnostics = [
+        diagnostic
+        for diagnostic in diagnostics
+        if str(diagnostic["event"]).startswith("document_pipeline.arxiv_import.")
+    ]
+    assert {
+        diagnostic["event"]: diagnostic["status"] for diagnostic in arxiv_diagnostics
+    } == {
+        "document_pipeline.arxiv_import.arxiv_metadata.resolved": "resolved",
+        "document_pipeline.arxiv_import.arxiv_pdf.downloaded": "downloaded",
+        "document_pipeline.arxiv_import.tex_source.downloaded": "downloaded",
+    }
+    assert all(
+        diagnostic["correlation"]
+        == {
+            "document_id": str(document_id),
+            "pipeline_phase": "arxiv_import",
+            "project_id": project_id,
+            "request_id": "req_arxiv_import",
+        }
+        for diagnostic in arxiv_diagnostics
+    )
+    assert submitted_url not in str(arxiv_diagnostics)
+
+
+async def test_arxiv_import_off_skips_observability_wiring(
+    app,
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app.state.settings.pipeline_diagnostic_detail = PipelineDiagnosticDetail.OFF
+    require_recorder = Mock(
+        side_effect=AssertionError("off mode must not resolve a diagnostic recorder")
+    )
+    monkeypatch.setattr(
+        "app.projects.routes.require_diagnostic_recorder", require_recorder
+    )
+    project_id = await _create_project(client)
+    fake = _FakeArxivClient(_acquired(pdf_bytes))
+    app.state.arxiv_client = fake
+    response = await client.post(
+        f"/api/v1/projects/{project_id}/documents/arxiv",
+        json={
+            "arxiv_reference": "2012.40013",
+            "extraction_config": {
+                "api_key": "test-key",
+                "model": "test-model",
+                "base_url": "http://127.0.0.1:1/v1",
+            },
+        },
+    )
+
+    assert response.status_code == 201
+    document_id = UUID(response.json()["id"])
+    async with session_factory() as session:
+        event_count = await session.scalar(
+            select(func.count())
+            .select_from(ObservabilityEvent)
+            .where(
+                ObservabilityEvent.correlation_json["document_id"].as_string()
+                == str(document_id)
+            )
         )
+    assert event_count == 0
+    require_recorder.assert_not_called()
 
 
 def test_arxiv_request_keeps_domain_value_and_serializes_as_string() -> None:
@@ -399,7 +469,7 @@ async def test_pdf_validation_failure_survives_observer_failure(
         Mock(side_effect=validation_error),
     )
     observer = Mock()
-    observer.record = AsyncMock(side_effect=RuntimeError("telemetry unavailable"))
+    observer.record = AsyncMock(side_effect=RuntimeError("diagnostics unavailable"))
     arxiv_client = Mock()
     arxiv_client.acquire = AsyncMock(return_value=_acquired(pdf_bytes))
     warning = Mock()
@@ -425,9 +495,48 @@ async def test_pdf_validation_failure_survives_observer_failure(
 
     assert exc_info.value is validation_error
     warning.assert_called_once_with(
-        "Failed to record arXiv acquisition telemetry.",
+        "Failed to record arXiv acquisition diagnostic.",
         exc_info=True,
     )
+
+
+async def test_pdf_validation_without_observer_skips_diagnostic_fields(
+    session_factory,
+    pdf_bytes: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    validation_error = ValueError("invalid PDF")
+    monkeypatch.setattr(
+        ValidatedSourcePdf,
+        "from_bytes",
+        Mock(side_effect=validation_error),
+    )
+    payload_factory = Mock(
+        side_effect=AssertionError("off mode must not construct diagnostic fields")
+    )
+    monkeypatch.setattr("app.arxiv.service.pdf_download_fields", payload_factory)
+    arxiv_client = Mock()
+    arxiv_client.acquire = AsyncMock(return_value=_acquired(pdf_bytes))
+
+    async with session_factory() as session:
+        service = ArxivImportService(
+            session,
+            arxiv_client,
+            _ingest(session, session_factory),
+            pdf_upload_max_bytes=get_settings().pdf_upload_max_bytes,
+            ocr_auto_process_on_upload=get_settings().ocr_auto_process_on_upload,
+        )
+
+        with pytest.raises(ValueError) as exc_info:
+            await service.create_record(
+                project_id=uuid4(),
+                document_id=uuid4(),
+                requested=ArxivReference("2012.40013", None),
+                requested_title=None,
+            )
+
+    assert exc_info.value is validation_error
+    payload_factory.assert_not_called()
 
 
 async def test_arxiv_import_network_retries_persist_and_dispatch_once(
@@ -560,14 +669,24 @@ async def test_invalid_arxiv_pdf_persists_nothing(
     app,
     client,
     session_factory,
+    caplog,
 ) -> None:
     project_id = await _create_project(client)
     app.state.arxiv_client = _FakeArxivClient(_acquired(b"<html>not a PDF</html>"))
 
-    response = await client.post(
-        f"/api/v1/projects/{project_id}/documents/arxiv",
-        json={"arxiv_reference": "2012.40013"},
-    )
+    caplog.set_level(logging.INFO, logger="app.observability.diagnostics")
+    with _capture_diagnostic_logger(caplog):
+        response = await client.post(
+            f"/api/v1/projects/{project_id}/documents/arxiv",
+            json={
+                "arxiv_reference": "2012.40013",
+                "extraction_config": {
+                    "api_key": "test-key",
+                    "model": "test-model",
+                    "base_url": "http://127.0.0.1:1/v1",
+                },
+            },
+        )
 
     assert response.status_code == 422
     async with session_factory() as session:
@@ -575,22 +694,22 @@ async def test_invalid_arxiv_pdf_persists_nothing(
         assert await _count(session, DocumentArtifact) == 0
         assert await _count(session, ArxivDocumentSource) == 0
         assert await _count(session, ProjectDocument) == 0
-        arxiv_events = list(
-            await session.scalars(
-                select(ObservabilityEvent).where(
-                    ObservabilityEvent.pipeline_phase == "arxiv_import"
-                )
-            )
+    pdf_diagnostics = [
+        diagnostic
+        for diagnostic in _captured_diagnostics(caplog)
+        if str(diagnostic["event"]).startswith(
+            "document_pipeline.arxiv_import.arxiv_pdf."
         )
-        pdf_events = [
-            event
-            for event in arxiv_events
-            if event.payload_json and event.payload_json.get("stage") == "arxiv_pdf"
-        ]
-        assert {event.status for event in pdf_events} == {"downloaded", "failed"}
-        failed = next(event for event in pdf_events if event.status == "failed")
-        assert failed.error_type == "InvalidPdfUploadError"
-        assert failed.error_message is None
+    ]
+    assert {diagnostic["status"] for diagnostic in pdf_diagnostics} == {
+        "downloaded",
+        "failed",
+    }
+    failed = next(
+        diagnostic for diagnostic in pdf_diagnostics if diagnostic["status"] == "failed"
+    )
+    assert failed["error_type"] == "InvalidPdfUploadError"
+    assert "error_message" not in failed
 
 
 async def test_arxiv_queue_failure_preserves_document_as_failed(

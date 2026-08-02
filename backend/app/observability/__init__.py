@@ -1,1 +1,1 @@
-"""Backend observability foundations."""
+"""Developer diagnostics and normalized LLM accounting."""

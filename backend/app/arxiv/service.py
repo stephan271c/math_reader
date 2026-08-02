@@ -10,7 +10,7 @@ from app.arxiv.client import ArxivClient
 from app.arxiv.observability import (
     ArxivAcquisitionObserver,
     observe_arxiv_acquisition_best_effort,
-    pdf_download_payload,
+    pdf_download_fields,
 )
 from app.arxiv.repository import ArxivDocumentSourceRepository
 from app.documents.models import Document
@@ -63,21 +63,23 @@ class ArxivImportService:
                 trusted_sha256=acquired.pdf_sha256,
             )
         except Exception as exc:
-            await observe_arxiv_acquisition_best_effort(
-                observer,
-                stage="arxiv_pdf",
-                status="failed",
-                message="Downloaded arXiv PDF failed validation.",
-                level="error",
-                error_type=type(exc).__name__,
-                payload_json={
-                    "canonical_arxiv_id": exact.requested_id,
-                    **pdf_download_payload(
-                        byte_count=acquired.pdf_byte_count,
-                        sha256=acquired.pdf_sha256,
-                    ),
-                },
-            )
+            if observer is not None:
+                await observe_arxiv_acquisition_best_effort(
+                    observer,
+                    stage="arxiv_pdf",
+                    status="failed",
+                    message="Downloaded arXiv PDF failed validation.",
+                    level="error",
+                    error_type=type(exc).__name__,
+                    fields={
+                        "canonical_arxiv_id": exact.requested_id,
+                        **pdf_download_fields(
+                            byte_count=acquired.pdf_byte_count,
+                            sha256=acquired.pdf_sha256,
+                        ),
+                    },
+                    exception=exc,
+                )
             raise
         document = await self.ingest.create_validated_document_record(
             project_id=project_id,

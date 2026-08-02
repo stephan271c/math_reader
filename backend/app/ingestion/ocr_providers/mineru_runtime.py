@@ -13,11 +13,9 @@ import shutil
 import signal
 from threading import Lock
 from tempfile import TemporaryDirectory, TemporaryFile
-from time import perf_counter
 from typing import BinaryIO, Literal
 
 from app.core.config import Settings
-from app.observability.redaction import sanitize_observability_text
 from app.settings.ocr import MineruOcrPreference
 
 
@@ -28,7 +26,7 @@ MINERU_CONTENT_LIST_VERSION: Literal["v2"] = "v2"
 MINERU_VERSION_PROBE_TIMEOUT_SECONDS = 5.0
 MINERU_TERMINATION_GRACE_SECONDS = 30.0
 MINERU_KILL_GRACE_SECONDS = 5.0
-MINERU_DIAGNOSTIC_TAIL_BYTES = 4096
+MINERU_OUTPUT_TAIL_BYTES = 4096
 _VERSION_PATTERN = re.compile(
     r"(?<![A-Za-z0-9])v?(\d+\.\d+(?:\.\d+)?(?:[-+._]?[A-Za-z0-9]+)*)",
     re.IGNORECASE,
@@ -92,7 +90,7 @@ class MineruInvocationSettings:
     backend: Literal["hybrid-engine"] = "hybrid-engine"
     effort: Literal["medium"] = "medium"
 
-    def observability_fields(self) -> dict[str, str]:
+    def diagnostic_fields(self) -> dict[str, str]:
         return {
             "ocr_method": self.method,
             "ocr_backend": self.backend,
@@ -117,38 +115,35 @@ class MineruRawOutput:
 @dataclass(frozen=True, slots=True)
 class _CommandResult:
     returncode: int
-    diagnostic_tail: str
+    output_tail: str
 
 
-def _safe_tail_text(payload: bytes, *, tail_bytes: int) -> str:
+def _bounded_printable_tail(payload: bytes, *, tail_bytes: int) -> str:
     text = payload[-tail_bytes:].decode("utf-8", errors="replace")
-    control_cleaned = "".join(
+    cleaned = "".join(
         character
         if character != "\ufffd"
         and (character in {"\n", "\r", "\t"} or character.isprintable())
         else "?"
         for character in text
     )
-    sanitized = sanitize_observability_text(control_cleaned)
-    final_tail = sanitized.encode("utf-8")[-tail_bytes:].decode(
-        "utf-8", errors="replace"
-    )
+    bounded = cleaned.encode("utf-8")[-tail_bytes:].decode("utf-8", errors="replace")
     return "".join(
         character
         if character != "\ufffd"
         and (character in {"\n", "\r", "\t"} or character.isprintable())
         else "?"
-        for character in final_tail
+        for character in bounded
     ).strip()
 
 
-def _read_diagnostic_tail(output_stream: BinaryIO) -> str:
+def _read_output_tail(output_stream: BinaryIO) -> str:
     output_stream.seek(0, os.SEEK_END)
     output_size = output_stream.tell()
-    output_stream.seek(max(0, output_size - MINERU_DIAGNOSTIC_TAIL_BYTES))
-    return _safe_tail_text(
-        output_stream.read(MINERU_DIAGNOSTIC_TAIL_BYTES),
-        tail_bytes=MINERU_DIAGNOSTIC_TAIL_BYTES,
+    output_stream.seek(max(0, output_size - MINERU_OUTPUT_TAIL_BYTES))
+    return _bounded_printable_tail(
+        output_stream.read(MINERU_OUTPUT_TAIL_BYTES),
+        tail_bytes=MINERU_OUTPUT_TAIL_BYTES,
     )
 
 
@@ -245,7 +240,7 @@ async def _run_process(
             raise
         return _CommandResult(
             returncode=returncode,
-            diagnostic_tail=_read_diagnostic_tail(output_stream),
+            output_tail=_read_output_tail(output_stream),
         )
 
 
@@ -299,7 +294,7 @@ class MineruExecutableResolver:
                 discovery_source=source,
                 attempted_executable=executable,
             )
-        version_match = _VERSION_PATTERN.search(result.diagnostic_tail)
+        version_match = _VERSION_PATTERN.search(result.output_tail)
         if version_match is None:
             return UnavailableMineruRuntime(
                 reason="MinerU version output was not recognized.",
@@ -424,13 +419,6 @@ class MineruRawRunner:
                 "--effort",
                 context.invocation.effort,
             )
-            fields = {
-                "ocr_provider": MINERU_PROVIDER_NAME,
-                **context.invocation.observability_fields(),
-                "ocr_provider_version": context.runtime.version,
-            }
-            started_at = perf_counter()
-            logger.info("MinerU execution started.", extra=fields)
             try:
                 result = await _run_process(
                     argv,
@@ -439,7 +427,14 @@ class MineruRawRunner:
                     kill_grace_seconds=self.kill_grace_seconds,
                 )
             except asyncio.CancelledError:
-                logger.info("MinerU execution cancelled.", extra=fields)
+                logger.info(
+                    "MinerU execution cancelled.",
+                    extra={
+                        "ocr_provider": MINERU_PROVIDER_NAME,
+                        **context.invocation.diagnostic_fields(),
+                        "ocr_provider_version": context.runtime.version,
+                    },
+                )
                 raise
             except OSError as exc:
                 raise MineruRuntimeError(
@@ -447,19 +442,18 @@ class MineruRawRunner:
                 ) from exc
 
             if result.returncode != 0:
-                if result.diagnostic_tail:
-                    logger.warning(
-                        "MinerU execution failed with status %d. Output tail: %s",
-                        result.returncode,
-                        result.diagnostic_tail,
-                        extra=fields,
-                    )
-                else:
-                    logger.warning(
-                        "MinerU execution failed with status %d.",
-                        result.returncode,
-                        extra=fields,
-                    )
+                fields = {
+                    "ocr_provider": MINERU_PROVIDER_NAME,
+                    **context.invocation.diagnostic_fields(),
+                    "ocr_provider_version": context.runtime.version,
+                }
+                # Provider output can contain document text or echoed credentials.
+                # Keep it out of both structured diagnostics and ordinary logs.
+                logger.warning(
+                    "MinerU execution failed with status %d.",
+                    result.returncode,
+                    extra=fields,
+                )
                 raise MineruRuntimeError(
                     f"MinerU exited with status {result.returncode}."
                 )
@@ -479,19 +473,7 @@ class MineruRawRunner:
             except (UnicodeError, json.JSONDecodeError) as exc:
                 raise MineruRuntimeError("MinerU produced malformed output.") from exc
 
-            output = MineruRawOutput(
+            return MineruRawOutput(
                 markdown=markdown,
                 content_list=content_list,
             )
-            logger.info(
-                "MinerU execution completed.",
-                extra={
-                    **fields,
-                    "ocr_content_list_version": MINERU_CONTENT_LIST_VERSION,
-                    "duration_ms": max(
-                        0,
-                        round((perf_counter() - started_at) * 1000),
-                    ),
-                },
-            )
-            return output

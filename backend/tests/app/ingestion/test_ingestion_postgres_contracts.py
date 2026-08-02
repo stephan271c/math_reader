@@ -85,7 +85,7 @@ class _CanonicalProvider:
             )
         )
 
-    def runtime_observability_payload(
+    def runtime_diagnostic_fields(
         self,
         *,
         verify_generation: bool,

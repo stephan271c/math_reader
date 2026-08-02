@@ -1,7 +1,7 @@
 """HTTP request timing middleware for logs and slow/failed event rows.
 
 Every timed request is logged with request correlation. Only slow or failed
-requests are persisted as observability events to keep the timeline actionable.
+requests are optionally persisted as diagnostic events for manual inspection.
 """
 
 from __future__ import annotations
@@ -13,10 +13,10 @@ from time import perf_counter
 
 from fastapi import Request, Response
 
-from app.core.config import Settings
+from app.core.config import PipelineDiagnosticDetail, Settings
 from app.core.request_id import get_request_id
-from app.observability.app_state import require_observability_service
-from app.observability.contracts import CorrelationSnapshot
+from app.observability.contracts import CorrelationSnapshot, DiagnosticEvent
+from app.observability.diagnostics import require_diagnostic_recorder
 
 
 PROCESS_TIME_HEADER = "X-Process-Time-Ms"
@@ -29,29 +29,34 @@ async def request_timing_middleware(
     call_next: Callable[[Request], Awaitable[Response]],
 ) -> Response:
     settings: Settings = request.app.state.settings
-    if not settings.request_timing_enabled:
+    diagnostic_detail = settings.pipeline_diagnostic_detail
+    if diagnostic_detail is PipelineDiagnosticDetail.OFF:
         return await call_next(request)
 
     started_at = perf_counter()
     status_code = 500
     error_type: str | None = None
-    error_message: str | None = None
+    caught_exception: BaseException | None = None
     try:
         response = await call_next(request)
         status_code = response.status_code
         return response
     except Exception as exc:
         error_type = exc.__class__.__name__
-        error_message = str(exc)
+        caught_exception = exc
         raise
     finally:
         duration_ms = int(round((perf_counter() - started_at) * 1000))
-        request.state.process_time_ms = duration_ms
         response = locals().get("response")
-        if isinstance(response, Response):
-            response.headers[PROCESS_TIME_HEADER] = str(duration_ms)
+        if diagnostic_detail is PipelineDiagnosticDetail.VERBOSE:
+            # The exception handler reads this state after a re-raised route
+            # failure and adds the header to its synthesized response.
+            request.state.process_time_ms = duration_ms
+            if isinstance(response, Response):
+                response.headers[PROCESS_TIME_HEADER] = str(duration_ms)
 
         route_path = _route_path(request)
+        route_label = route_path or "<unmatched>"
         failed = status_code >= int(HTTPStatus.INTERNAL_SERVER_ERROR) or (
             error_type is not None
         )
@@ -62,30 +67,41 @@ async def request_timing_middleware(
             log_level = logging.WARNING
         else:
             log_level = logging.INFO
-        logger.log(
-            log_level,
-            "HTTP request completed method=%s path=%s status_code=%s duration_ms=%s",
-            request.method,
-            route_path or request.url.path,
-            status_code,
-            duration_ms,
-            extra={"request_id": get_request_id(request)},
-        )
+        if diagnostic_detail is PipelineDiagnosticDetail.VERBOSE and not (
+            failed or slow
+        ):
+            logger.log(
+                log_level,
+                "HTTP request completed method=%s path=%s status_code=%s duration_ms=%s",
+                request.method,
+                route_label,
+                status_code,
+                duration_ms,
+                extra={"request_id": get_request_id(request)},
+            )
 
         if failed or slow:
-            service = require_observability_service(request)
-            await service.record_request_timing(
-                method=request.method,
-                path=request.url.path,
-                route_path=route_path,
-                status_code=status_code,
-                duration_ms=duration_ms,
-                failed=failed,
-                slow=slow,
-                correlation=CorrelationSnapshot(request_id=get_request_id(request)),
-                client_host=request.client.host if request.client else None,
-                error_type=error_type,
-                error_message=error_message,
+            recorder = require_diagnostic_recorder(request)
+            await recorder.record(
+                DiagnosticEvent(
+                    event_name="http.request",
+                    message=(
+                        f"{request.method} {route_label} completed with {status_code}"
+                    ),
+                    level="error" if failed else "warning",
+                    status=str(status_code),
+                    duration_ms=duration_ms,
+                    error_type=error_type,
+                    correlation=CorrelationSnapshot(request_id=get_request_id(request)),
+                    fields={
+                        "method": request.method,
+                        "route_path": route_label,
+                        "status_code": status_code,
+                        "failed": failed,
+                        "slow": slow,
+                    },
+                ),
+                exception=caught_exception,
             )
 
 

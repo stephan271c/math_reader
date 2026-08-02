@@ -70,7 +70,7 @@ class _CheckpointHistory:
 
 
 class _TimingRecorder:
-    async def record_event_record(self, _record: Any) -> None:
+    async def record(self, _record: Any) -> None:
         return None
 
 
@@ -131,7 +131,7 @@ async def _prepared_run(
 def _stream(prepared: PreparedChatRun, execution: RetainedChatRunExecution):
     return stream_chat_run(
         agent=_OneTextAgent("😀 See Theorem 4.5"),
-        observability_service=_TimingRecorder(),
+        diagnostic_recorder=_TimingRecorder(),
         request_id="req-statement-mention-completion",
         prepared=prepared,
         checkpoint_history=_CheckpointHistory(),

@@ -557,9 +557,9 @@ async def test_fork_and_next_submit_ignore_newer_raw_checkpoint_branches(
         ),
         context=_pdf_chat_model_call_context(
             project_id=project["id"],
-            observability_thread_id=source["id"],
-            observability_chat_message_id=str(rogue_source_assistant_id),
-            observability_chat_turn_id=second_ref["turn_id"],
+            correlation_thread_id=source["id"],
+            correlation_chat_message_id=str(rogue_source_assistant_id),
+            correlation_chat_turn_id=second_ref["turn_id"],
         ),
     )
 
@@ -593,9 +593,9 @@ async def test_fork_and_next_submit_ignore_newer_raw_checkpoint_branches(
         ),
         context=_pdf_chat_model_call_context(
             project_id=project["id"],
-            observability_thread_id=forked["id"],
-            observability_chat_message_id=str(rogue_fork_assistant_id),
-            observability_chat_turn_id=str(rogue_fork_turn_id),
+            correlation_thread_id=forked["id"],
+            correlation_chat_message_id=str(rogue_fork_assistant_id),
+            correlation_chat_turn_id=str(rogue_fork_turn_id),
         ),
     )
 

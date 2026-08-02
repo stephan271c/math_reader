@@ -232,65 +232,6 @@ async def test_celery_publisher_preserves_phase_payloads_when_observation_fails(
     }
 
 
-async def test_rag_enqueue_mapping_failure_preserves_claimable_publication(
-    session_factory,
-    app_factory,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    document_id = await app_factory.create_statement_ready_document()
-    captured_headers: dict[str, str] = {}
-    captured_task_id: str | None = None
-
-    def capture_rag_task(*, args, queue, headers, task_id):
-        nonlocal captured_task_id
-        del args, queue
-        captured_headers.update(headers)
-        captured_task_id = task_id
-        return SimpleNamespace(id=None)
-
-    def fail_event_mapping(self: CorrelationSnapshot) -> dict[str, object]:
-        raise RuntimeError("enqueue correlation mapping failed")
-
-    monkeypatch.setattr(process_document_rag_task, "apply_async", capture_rag_task)
-    monkeypatch.setattr(
-        CorrelationSnapshot,
-        "to_event_db_kwargs",
-        fail_event_mapping,
-    )
-    caplog.set_level(logging.WARNING, logger="app.document_pipeline.dispatch")
-
-    dispatch = await _rag_phase_dispatcher(
-        session_factory
-    ).admit_prepared_handoff_and_dispatch(
-        document_id,
-        parent_request_id="req_parent",
-    )
-
-    assert dispatch is not None
-    assert captured_task_id is not None
-    assert dispatch.celery_task_id == captured_task_id
-    run_token = UUID(captured_headers[RAG_RUN_TOKEN_HEADER])
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-        assert document is not None
-        assert document.rag_indexing_run_token == run_token
-        assert document.rag_indexing_celery_task_id == captured_task_id
-        assert await RAGWorkRepository(
-            session,
-            RAGLeasePolicy.from_settings(pipeline_tasks.settings),
-        ).claim(
-            document_id,
-            run_token=run_token,
-            owner_task_id=captured_task_id,
-        )
-    assert (
-        f"Failed to observe published rag task {captured_task_id} enqueue."
-        in caplog.text
-    )
-    assert "enqueue correlation mapping failed" in caplog.text
-
-
 async def test_rag_observability_session_failure_preserves_attached_task_id(
     session_factory,
     app_factory,

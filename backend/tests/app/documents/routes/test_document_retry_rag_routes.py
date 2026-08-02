@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
 
+from app.core.config import PipelineDiagnosticDetail
 from app.core.request_id import REQUEST_ID_HEADER
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document, DocumentArtifact
+from app.ingestion.ingest import record_rag_admission
 from app.observability.models import ObservabilityEvent
 from app.rag.dispatch import DurableAdmittedRAGPhaseDispatcher
 from app.rag.ownership import RAGWorkRepository
@@ -19,6 +22,31 @@ from tests.app.documents.routes.document_enqueue_scenarios import (
     _rag_failed_document_for_retry,
 )
 from tests.app.factories import AppTestFactory
+
+
+async def test_record_rag_admission_off_skips_event_construction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    event_factory = Mock(
+        side_effect=AssertionError("off mode must not construct a diagnostic event")
+    )
+    monkeypatch.setattr(
+        "app.ingestion.ingest.DiagnosticEvent",
+        event_factory,
+    )
+    session_factory = Mock()
+
+    await record_rag_admission(
+        session_factory,
+        Mock(pipeline_diagnostic_detail=PipelineDiagnosticDetail.OFF),
+        document_id=uuid4(),
+        request_id="req-off",
+        admission=Mock(),
+        celery_task_id="rag-task",
+    )
+
+    event_factory.assert_not_called()
+    session_factory.assert_not_called()
 
 
 async def test_retry_document_rag_requeues_failed_indexing_once(
@@ -47,12 +75,16 @@ async def test_retry_document_rag_requeues_failed_indexing_once(
 
 
 async def test_retry_document_rag_joins_existing_admission_without_reenqueue(
+    app,
     client,
     app_factory: AppTestFactory,
     session_factory,
     pdf_bytes: bytes,
     captured_document_tasks,
 ) -> None:
+    app.state.settings = app.state.settings.model_copy(
+        update={"diagnostic_event_persistence_enabled": True}
+    )
     _, document_id = await _rag_failed_document_for_retry(
         app_factory, session_factory, pdf_bytes
     )
@@ -74,7 +106,8 @@ async def test_retry_document_rag_joins_existing_admission_without_reenqueue(
             await session.scalars(
                 select(ObservabilityEvent)
                 .where(
-                    ObservabilityEvent.document_id == document_id,
+                    ObservabilityEvent.correlation_json["document_id"].as_string()
+                    == str(document_id),
                     ObservabilityEvent.event_type.like(
                         "document_pipeline.rag.admission.%"
                     ),
@@ -82,7 +115,9 @@ async def test_retry_document_rag_joins_existing_admission_without_reenqueue(
                 .order_by(ObservabilityEvent.created_at)
             )
         )
-    assert [(event.status, event.request_id) for event in events] == [
+    assert [
+        (event.status, event.correlation_json.get("request_id")) for event in events
+    ] == [
         ("resumed", "req-rag-resumed"),
         ("joined", "req-rag-joined"),
     ]

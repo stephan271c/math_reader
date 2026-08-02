@@ -122,7 +122,7 @@ class _FakeProvider:
             provider_metadata=OcrProviderMetadata(model="fake-model"),
         )
 
-    def runtime_observability_payload(
+    def runtime_diagnostic_fields(
         self,
         *,
         verify_generation: bool,
@@ -185,7 +185,8 @@ async def _events_for_document(session_factory, document_id: UUID):
         return (
             await session.scalars(
                 select(ObservabilityEvent).where(
-                    ObservabilityEvent.document_id == document_id
+                    ObservabilityEvent.correlation_json["document_id"].as_string()
+                    == str(document_id)
                 )
             )
         ).all()

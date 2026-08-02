@@ -7,11 +7,12 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import select
 
+from app.core.config import PipelineDiagnosticDetail
 from app.observability.models import ObservabilityEvent
 from tests.app.observability.logging_helpers import capture_app_logger
 
 
-async def test_normal_request_returns_request_id_and_timing_log(
+async def test_standard_normal_request_has_no_timing_header_or_info_log(
     app,
     client,
     caplog,
@@ -28,7 +29,7 @@ async def test_normal_request_returns_request_id_and_timing_log(
 
     assert response.status_code == 200
     assert response.headers["x-request-id"] == "req_existing"
-    assert int(response.headers["x-process-time-ms"]) >= 0
+    assert "x-process-time-ms" not in response.headers
 
     records = [
         record
@@ -36,8 +37,70 @@ async def test_normal_request_returns_request_id_and_timing_log(
         if record.name == "app.observability.middleware"
         and record.message.startswith("HTTP request completed")
     ]
+    assert records == []
+
+
+async def test_verbose_normal_request_returns_timing_header_and_info_log(
+    app,
+    client,
+    caplog,
+) -> None:
+    app.state.settings.pipeline_diagnostic_detail = PipelineDiagnosticDetail.VERBOSE
+
+    @app.get("/observability-verbose-ok")
+    async def observability_verbose_ok() -> dict[str, bool]:
+        return {"ok": True}
+
+    with capture_app_logger(caplog, logging.INFO, "app.observability.middleware"):
+        response = await client.get(
+            "/observability-verbose-ok",
+            headers={"X-Request-ID": "req_verbose"},
+        )
+
+    assert response.status_code == 200
+    assert int(response.headers["x-process-time-ms"]) >= 0
+    records = [
+        record
+        for record in caplog.records
+        if record.name == "app.observability.middleware"
+        and record.message.startswith("HTTP request completed")
+    ]
     assert len(records) == 1
-    assert records[0].request_id == "req_existing"
+    assert records[0].request_id == "req_verbose"
+
+
+async def test_off_request_bypasses_timer_service_header_and_log(
+    app,
+    client,
+    caplog,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app.state.settings.pipeline_diagnostic_detail = PipelineDiagnosticDetail.OFF
+    delattr(app.state, "diagnostic_recorder")
+
+    def fail_timer() -> float:
+        raise AssertionError("timer must not run")
+
+    monkeypatch.setattr("app.observability.middleware.perf_counter", fail_timer)
+
+    @app.get("/observability-off")
+    async def observability_off() -> dict[str, bool]:
+        return {"ok": True}
+
+    with capture_app_logger(caplog, logging.INFO, "app.observability.middleware"):
+        response = await client.get(
+            "/observability-off",
+            headers={"X-Request-ID": "req_off"},
+        )
+
+    assert response.status_code == 200
+    assert "x-process-time-ms" not in response.headers
+    assert not [
+        record
+        for record in caplog.records
+        if record.name == "app.observability.middleware"
+        and record.message.startswith("HTTP request completed")
+    ]
 
 
 async def test_slow_request_writes_observability_event(
@@ -46,6 +109,7 @@ async def test_slow_request_writes_observability_event(
     session_factory,
 ) -> None:
     app.state.settings.slow_request_threshold_ms = 0
+    app.state.settings.diagnostic_event_persistence_enabled = True
 
     @app.get("/observability-slow")
     async def observability_slow() -> Response:
@@ -57,11 +121,13 @@ async def test_slow_request_writes_observability_event(
     )
 
     assert response.status_code == 204
+    assert "x-process-time-ms" not in response.headers
     async with session_factory() as session:
         event = (
             await session.scalars(
                 select(ObservabilityEvent).where(
-                    ObservabilityEvent.request_id == "req_slow"
+                    ObservabilityEvent.correlation_json["request_id"].as_string()
+                    == "req_slow"
                 )
             )
         ).one()
@@ -79,6 +145,7 @@ async def test_failed_request_writes_observability_event_and_error_envelope(
     session_factory,
 ) -> None:
     app.state.settings.slow_request_threshold_ms = 60_000
+    app.state.settings.diagnostic_event_persistence_enabled = True
 
     @app.get("/observability-unhandled")
     async def observability_unhandled() -> None:
@@ -94,7 +161,7 @@ async def test_failed_request_writes_observability_event_and_error_envelope(
         )
 
     assert response.status_code == 500
-    assert int(response.headers["x-process-time-ms"]) >= 0
+    assert "x-process-time-ms" not in response.headers
     payload = response.json()
     assert payload["error"]["request_id"] == "req_failed"
     assert "provider secret leaked" not in response.text
@@ -103,7 +170,8 @@ async def test_failed_request_writes_observability_event_and_error_envelope(
         event = (
             await session.scalars(
                 select(ObservabilityEvent).where(
-                    ObservabilityEvent.request_id == "req_failed"
+                    ObservabilityEvent.correlation_json["request_id"].as_string()
+                    == "req_failed"
                 )
             )
         ).one()
@@ -112,6 +180,11 @@ async def test_failed_request_writes_observability_event_and_error_envelope(
     assert event.level == "error"
     assert event.status == "500"
     assert event.payload_json["failed"] is True
+    assert event.error_message is None
+    assert event.payload_json["route_path"] == "/observability-unhandled"
+    assert "path" not in event.payload_json
+    assert "client_host" not in event.payload_json
+    assert "provider secret leaked" not in repr(event.payload_json)
 
 
 async def test_failed_slow_request_uses_error_severity(
@@ -120,12 +193,13 @@ async def test_failed_slow_request_uses_error_severity(
     caplog,
 ) -> None:
     app.state.settings.slow_request_threshold_ms = 0
+    app.state.settings.diagnostic_event_persistence_enabled = True
 
     @app.get("/observability-failed-slow")
     async def observability_failed_slow() -> None:
         raise RuntimeError("slow failure")
 
-    with capture_app_logger(caplog, logging.ERROR, "app.observability.middleware"):
+    with capture_app_logger(caplog, logging.ERROR, "app.observability.diagnostics"):
         async with AsyncClient(
             transport=ASGITransport(app=app, raise_app_exceptions=False),
             base_url="http://testserver",
@@ -139,8 +213,8 @@ async def test_failed_slow_request_uses_error_severity(
     records = [
         record
         for record in caplog.records
-        if record.name == "app.observability.middleware"
-        and record.message.startswith("HTTP request completed")
+        if record.name == "app.observability.diagnostics"
+        and "diagnostic=" in record.getMessage()
     ]
     assert len(records) == 1
     assert records[0].levelno == logging.ERROR
@@ -149,7 +223,8 @@ async def test_failed_slow_request_uses_error_severity(
         event = (
             await session.scalars(
                 select(ObservabilityEvent).where(
-                    ObservabilityEvent.request_id == "req_failed_slow"
+                    ObservabilityEvent.correlation_json["request_id"].as_string()
+                    == "req_failed_slow"
                 )
             )
         ).one()
@@ -160,39 +235,39 @@ async def test_failed_slow_request_uses_error_severity(
     assert event.payload_json["slow"] is True
 
 
-async def test_slow_request_requires_observability_service(app, client) -> None:
+async def test_slow_request_requires_diagnostic_recorder(app, client) -> None:
     app.state.settings.slow_request_threshold_ms = 0
-    delattr(app.state, "observability_service")
+    delattr(app.state, "diagnostic_recorder")
 
     @app.get("/observability-slow-missing-service")
     async def observability_slow_missing_service() -> Response:
         return Response(status_code=204)
 
-    with pytest.raises(RuntimeError, match="observability_service"):
+    with pytest.raises(RuntimeError, match="diagnostic_recorder"):
         await client.get(
             "/observability-slow-missing-service",
             headers={"X-Request-ID": "req_slow_missing_service"},
         )
 
 
-async def test_slow_request_requires_valid_observability_service(app, client) -> None:
+async def test_slow_request_requires_valid_diagnostic_recorder(app, client) -> None:
     app.state.settings.slow_request_threshold_ms = 0
-    app.state.observability_service = object()
+    app.state.diagnostic_recorder = object()
 
     @app.get("/observability-slow-invalid-service")
     async def observability_slow_invalid_service() -> Response:
         return Response(status_code=204)
 
-    with pytest.raises(RuntimeError, match="observability_service"):
+    with pytest.raises(RuntimeError, match="diagnostic_recorder"):
         await client.get(
             "/observability-slow-invalid-service",
             headers={"X-Request-ID": "req_slow_invalid_service"},
         )
 
 
-async def test_failed_request_requires_observability_service(app) -> None:
+async def test_failed_request_requires_diagnostic_recorder(app) -> None:
     app.state.settings.slow_request_threshold_ms = 60_000
-    delattr(app.state, "observability_service")
+    delattr(app.state, "diagnostic_recorder")
 
     @app.get("/observability-failed-missing-service")
     async def observability_failed_missing_service() -> None:
@@ -202,19 +277,19 @@ async def test_failed_request_requires_observability_service(app) -> None:
         transport=ASGITransport(app=app, raise_app_exceptions=True),
         base_url="http://testserver",
     ) as client:
-        with pytest.raises(RuntimeError, match="observability_service"):
+        with pytest.raises(RuntimeError, match="diagnostic_recorder"):
             await client.get(
                 "/observability-failed-missing-service",
                 headers={"X-Request-ID": "req_failed_missing_service"},
             )
 
 
-async def test_normal_request_does_not_require_observability_service(
+async def test_normal_request_does_not_require_diagnostic_recorder(
     app,
     client,
 ) -> None:
     app.state.settings.slow_request_threshold_ms = 60_000
-    delattr(app.state, "observability_service")
+    delattr(app.state, "diagnostic_recorder")
 
     @app.get("/observability-fast-missing-service")
     async def observability_fast_missing_service() -> Response:
@@ -226,4 +301,4 @@ async def test_normal_request_does_not_require_observability_service(
     )
 
     assert response.status_code == 204
-    assert int(response.headers["x-process-time-ms"]) >= 0
+    assert "x-process-time-ms" not in response.headers

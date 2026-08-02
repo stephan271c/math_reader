@@ -9,7 +9,7 @@ from typing import Protocol, TypeAlias
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 
 
-OcrObservabilityValue: TypeAlias = str | int | bool | None
+OcrDiagnosticValue: TypeAlias = str | int | bool | None
 
 
 class OcrProviderUnavailableError(RuntimeError):
@@ -29,7 +29,7 @@ class OcrProviderIdentity:
         if self.version is not None and not self.version.strip():
             raise ValueError("OCR provider version must be non-empty when present.")
 
-    def observability_fields(self) -> dict[str, str]:
+    def diagnostic_fields(self) -> dict[str, str]:
         fields = {"ocr_provider": self.name}
         if self.version is not None:
             fields["ocr_provider_version"] = self.version
@@ -59,7 +59,7 @@ class OcrProviderMetadata:
                     f"OCR provider {field_name} must be non-empty when present."
                 )
 
-    def observability_fields(self) -> dict[str, str]:
+    def diagnostic_fields(self) -> dict[str, str]:
         return {
             key: value
             for key, value in (
@@ -84,12 +84,12 @@ class OcrParseResult:
         if not isinstance(self.content, CanonicalOcrContent):
             raise TypeError("OcrParseResult.content must be CanonicalOcrContent.")
 
-    def summary_payload(self) -> dict[str, int | str]:
+    def diagnostic_summary_fields(self) -> dict[str, int | str]:
         return {
             "markdown_char_count": len(self.content.markdown),
             "page_count": self.content.page_count,
             "block_count": self.content.block_count,
-            **self.provider_metadata.observability_fields(),
+            **self.provider_metadata.diagnostic_fields(),
         }
 
 
@@ -103,8 +103,8 @@ class OcrProvider(Protocol):
 
     async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult: ...
 
-    def runtime_observability_payload(
+    def runtime_diagnostic_fields(
         self,
         *,
         verify_generation: bool,
-    ) -> Mapping[str, OcrObservabilityValue]: ...
+    ) -> Mapping[str, OcrDiagnosticValue]: ...

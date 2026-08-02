@@ -1,8 +1,8 @@
-"""Task-level pipeline observability helpers.
+"""Task-level pipeline diagnostic helpers.
 
 run_pipeline_task_lifecycle() and enqueue recording helpers emit normal log
-lines and best-effort ObservabilityEvent rows for Celery task lifecycle
-events. Use PipelineStageRecorder for finer user-visible pipeline stages.
+lines and optional diagnostic rows for Celery task lifecycle events. Use
+PipelineStageRecorder for finer user-visible pipeline stages.
 """
 
 from __future__ import annotations
@@ -18,12 +18,11 @@ from uuid import UUID, uuid4
 from kombu.exceptions import OperationalError as KombuOperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import Settings
+from app.core.config import PipelineDiagnosticDetail, Settings
 from app.db.session import task_session_factory_context
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
-from app.observability.contracts import CorrelationSnapshot, ObservabilityEventRecord
-from app.observability.event_factories import PipelineEventFactory
-from app.observability.service import ObservabilityService
+from app.observability.contracts import CorrelationSnapshot, DiagnosticEvent
+from app.observability.diagnostics import DiagnosticRecorder
 from app.observability.timing import duration_ms
 
 
@@ -106,7 +105,7 @@ def require_celery_request_id(celery_request: object | None) -> str:
         getattr(celery_request, "id", None),
         field_label="Celery request id",
         empty_message=(
-            "Celery request id is required for pipeline lifecycle observability."
+            "Celery request id is required for pipeline lifecycle diagnostics."
         ),
     )
 
@@ -187,16 +186,29 @@ async def run_pipeline_task_lifecycle(
         parent_request_id=celery_parent_request_id(celery_request),
         pipeline_phase=pipeline_phase,
     )
+    if settings.pipeline_diagnostic_detail is PipelineDiagnosticDetail.OFF:
+        try:
+            outcome = await operation(correlation)
+            return _pipeline_task_outcome_status(outcome)
+        except Exception:
+            logger.exception(
+                "%s task failed.",
+                pipeline_phase,
+                extra=_log_correlation(correlation),
+            )
+            raise
+
     start = perf_counter()
     retry_attempt = celery_retry_attempt(celery_request)
-    await record_pipeline_lifecycle_event(
-        pipeline_phase=pipeline_phase,
-        status="started",
-        message=f"{pipeline_phase} task started.",
-        correlation=correlation,
-        retry_attempt=retry_attempt,
-        settings=settings,
-    )
+    if settings.pipeline_diagnostic_detail is PipelineDiagnosticDetail.VERBOSE:
+        await record_pipeline_lifecycle_event(
+            pipeline_phase=pipeline_phase,
+            status="started",
+            message=f"{pipeline_phase} task started.",
+            correlation=correlation,
+            retry_attempt=retry_attempt,
+            settings=settings,
+        )
     try:
         outcome = await operation(correlation)
         status = _pipeline_task_outcome_status(outcome)
@@ -209,9 +221,9 @@ async def run_pipeline_task_lifecycle(
             correlation=correlation,
             duration_ms=duration_ms(start, perf_counter()),
             error_type=type(exc).__name__,
-            error_message=str(exc),
             retry_attempt=retry_attempt,
             settings=settings,
+            exception=exc,
         )
         raise
 
@@ -235,41 +247,37 @@ async def record_pipeline_lifecycle_event(
     level: str = "info",
     duration_ms: int | None = None,
     error_type: str | None = None,
-    error_message: str | None = None,
     correlation: CorrelationSnapshot,
     retry_attempt: int | None = None,
     settings: Settings,
+    exception: BaseException | None = None,
 ) -> None:
-    factory = PipelineEventFactory(logger_name=__name__)
-    record = factory.lifecycle_record(
-        pipeline_phase=pipeline_phase,
-        status=status,
+    if settings.pipeline_diagnostic_detail is PipelineDiagnosticDetail.OFF:
+        return
+    if (
+        settings.pipeline_diagnostic_detail is PipelineDiagnosticDetail.STANDARD
+        and status == "started"
+    ):
+        return
+
+    event = DiagnosticEvent(
+        event_name=f"document_pipeline.{pipeline_phase}.{status}",
         message=message,
-        correlation=correlation,
+        correlation=correlation.merge(pipeline_phase=pipeline_phase),
         level=level,
+        status=status,
         duration_ms=duration_ms,
         error_type=error_type,
-        error_message=error_message,
-        retry_attempt=retry_attempt,
+        fields=(None if retry_attempt is None else {"retry_attempt": retry_attempt}),
     )
-    log_extra = {
-        "duration_ms": duration_ms,
-        "error_message": error_message,
-        "error_type": error_type,
-        "pipeline_status": status,
-        "retry_attempt": retry_attempt,
-    }
-    log_extra.update(_log_correlation(record.correlation))
-    logger.log(
-        logging.ERROR if level == "error" else logging.INFO,
-        _log_message(
-            message=message,
-            error_type=error_type,
-            error_message=error_message,
-        ),
-        extra=log_extra,
-    )
-    await _record_task_pipeline_event_record(record, settings=settings)
+    if settings.diagnostic_event_persistence_enabled:
+        await DiagnosticRecorder(
+            None,
+            settings,
+            session_factory_context=task_session_factory_context,
+        ).record(event, exception=exception)
+        return
+    await DiagnosticRecorder(None, settings).record(event, exception=exception)
 
 
 async def async_record_pipeline_enqueue_event(
@@ -279,6 +287,9 @@ async def async_record_pipeline_enqueue_event(
     settings: Settings,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
+    if settings.pipeline_diagnostic_detail is PipelineDiagnosticDetail.OFF:
+        return
+
     correlation = CorrelationSnapshot(
         document_id=enqueued_task.document_id,
         celery_task_id=enqueued_task.celery_task_id,
@@ -286,25 +297,14 @@ async def async_record_pipeline_enqueue_event(
         pipeline_phase=enqueued_task.pipeline_phase,
     )
     message = f"{enqueued_task.pipeline_phase} task enqueued."
-    logger.info(
-        message,
-        extra={
-            **_log_correlation(correlation),
-            "pipeline_status": "enqueued",
-            "retry_attempt": retry_attempt,
-        },
-    )
-    record = PipelineEventFactory(logger_name=__name__).enqueue_record(
-        pipeline_phase=enqueued_task.pipeline_phase,
+    event = DiagnosticEvent(
+        event_name=f"document_pipeline.{enqueued_task.pipeline_phase}.enqueued",
         message=message,
         correlation=correlation,
-        retry_attempt=retry_attempt,
+        status="enqueued",
+        fields=(None if retry_attempt is None else {"retry_attempt": retry_attempt}),
     )
-    await _record_pipeline_event_record_with_factory(
-        record,
-        settings=settings,
-        session_factory=session_factory,
-    )
+    await DiagnosticRecorder(session_factory, settings).record(event)
 
 
 def parse_document_uuid(document_id: UUID | str) -> UUID:
@@ -316,30 +316,6 @@ def parse_document_uuid(document_id: UUID | str) -> UUID:
         raise ValueError(f"Invalid document_id UUID: {document_id!r}.") from None
 
 
-async def _record_pipeline_event_record_with_factory(
-    record: ObservabilityEventRecord,
-    *,
-    settings: Settings,
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """Persist through a caller-owned application session factory."""
-
-    await ObservabilityService(session_factory, settings).record_event_record(record)
-
-
-async def _record_task_pipeline_event_record(
-    record: ObservabilityEventRecord,
-    *,
-    settings: Settings,
-) -> None:
-    """Persist through a disposable worker-owned engine and session factory."""
-
-    async with task_session_factory_context() as session_factory:
-        await ObservabilityService(session_factory, settings).record_event_record(
-            record
-        )
-
-
 def _log_correlation(correlation: CorrelationSnapshot) -> dict[str, Any]:
     return correlation.to_logger_extra(
         allowed_fields=(
@@ -349,15 +325,3 @@ def _log_correlation(correlation: CorrelationSnapshot) -> dict[str, Any]:
             "pipeline_phase",
         )
     )
-
-
-def _log_message(
-    *,
-    message: str,
-    error_type: str | None,
-    error_message: str | None,
-) -> str:
-    if error_type is None and error_message is None:
-        return message
-    detail = ": ".join(part for part in (error_type, error_message) if part)
-    return f"{message} {detail}"

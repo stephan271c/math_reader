@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import logging
 from threading import Event, Lock
 from typing import Any, cast
 
 import numpy as np
 import pytest
 
+import app.rag.embeddings as embeddings_module
 from app.core.config import Settings
 from app.rag.embeddings import EmbeddingModelCache, EmbeddingModelFactory
 
@@ -19,7 +21,6 @@ def _settings(**overrides: object) -> Settings:
         embedding_backend="torch",
         embedding_batch_size=32,
         embedding_query_prompt_name="web_search_query",
-        embedding_verbose_diagnostics=False,
     )
     return settings.model_copy(update=overrides)
 
@@ -77,6 +78,105 @@ def test_embed_texts_uses_configuration_and_preserves_model_output() -> None:
 
     assert runtime.embed_texts(["sample"]) == [[3.0, 4.0]]
     assert loaded_keys == [("configured-model", "cpu", "torch")]
+
+
+def test_embedding_memory_reads_require_detail_collection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeModel:
+        def encode(self, _value, **_kwargs):
+            return np.asarray([[3.0, 4.0]], dtype=np.float32)
+
+    monkeypatch.setattr(
+        embeddings_module,
+        "_proc_memory_mb",
+        lambda *_args: pytest.fail("non-verbose embeddings must not read /proc"),
+    )
+    runtime = EmbeddingModelCache(
+        _settings(),
+        model_factory=_factory(_FakeModel()),
+    )
+
+    assert runtime.embed_texts(["sample"]) == [[3.0, 4.0]]
+
+
+def test_off_embedding_path_skips_optional_timers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeModel:
+        def encode(self, _value, **_kwargs):
+            return np.asarray([[3.0, 4.0]], dtype=np.float32)
+
+    monkeypatch.setattr(
+        embeddings_module,
+        "perf_counter",
+        lambda: pytest.fail("off embeddings must not start optional timers"),
+    )
+    runtime = EmbeddingModelCache(
+        _settings(),
+        model_factory=_factory(_FakeModel()),
+    )
+
+    assert runtime.embed_texts(["sample"]) == [[3.0, 4.0]]
+
+
+def test_standard_embedding_batch_skips_timer_and_completion_info_log(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class _FakeModel:
+        def encode(self, _value, **_kwargs):
+            return np.asarray([[3.0, 4.0]], dtype=np.float32)
+
+    runtime = EmbeddingModelCache(
+        _settings(),
+        model_factory=_factory(_FakeModel()),
+    )
+    runtime.load_model()
+    monkeypatch.setattr(
+        embeddings_module,
+        "perf_counter",
+        lambda: pytest.fail("standard embedding batches must not start timers"),
+    )
+
+    with caplog.at_level(logging.INFO, logger=embeddings_module.__name__):
+        assert runtime.embed_texts(["sample"]) == [[3.0, 4.0]]
+
+    assert not [
+        record
+        for record in caplog.records
+        if record.message.startswith("Embedding encode completed.")
+    ]
+
+
+def test_verbose_embedding_path_reads_process_and_system_memory(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class _FakeModel:
+        def encode(self, _value, **_kwargs):
+            return np.asarray([[3.0, 4.0]], dtype=np.float32)
+
+    reads: list[tuple[str, str]] = []
+
+    def record_read(path, field):
+        reads.append((str(path), field))
+        return 1
+
+    monkeypatch.setattr(embeddings_module, "_proc_memory_mb", record_read)
+    runtime = EmbeddingModelCache(
+        _settings(),
+        model_factory=_factory(_FakeModel()),
+    )
+
+    with caplog.at_level(logging.INFO, logger=embeddings_module.__name__):
+        assert runtime.embed_texts(["sample"], collect_diagnostics=True) == [[3.0, 4.0]]
+    assert reads.count(("/proc/self/status", "VmRSS:")) == 4
+    assert reads.count(("/proc/meminfo", "MemAvailable:")) == 4
+    assert any(
+        record.message.startswith("Embedding encode completed.")
+        for record in caplog.records
+    )
 
 
 def test_load_model_reuses_same_resolved_key() -> None:

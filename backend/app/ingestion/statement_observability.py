@@ -1,13 +1,12 @@
-"""Adapters from statement extraction callbacks to app observability.
+"""Adapters from statement extraction callbacks to application diagnostics.
 
 doc_processing reports framework-neutral telemetry through observer callbacks.
-This module adapts those callbacks to PipelineStageRecorder and
-ObservabilityService so app code owns logging and database persistence.
+This module adapts those callbacks to the application recorder and preserves
+independent normalized LLM usage accounting.
 """
 
 from __future__ import annotations
 
-import logging
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -15,65 +14,41 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.observability.contracts import (
     CorrelationSnapshot,
+    DiagnosticFields,
+    JsonValue,
     LlmUsageRecord,
     LlmUsageTelemetry,
 )
-from app.observability.service import ObservabilityService
-from app.observability.stage_recorder import (
-    PipelineStageRecorder,
-    StageRecorderConfig,
-)
+from app.observability.llm_usage import NormalizedLlmUsageRecorder
+from app.observability.stage_recorder import PipelineStageRecorder
 from doc_processing.extraction.observability import StatementPipelineTelemetryRecord
 
 
-STATEMENT_STAGE_RECORDER = StageRecorderConfig(
-    pipeline_phase="statement_extraction",
-    event_type_prefix="document_pipeline.statement_extraction",
-    stage_log_extra_key="statement_stage",
-)
-
-
-def statement_stage_recorder(
-    session_factory: async_sessionmaker[AsyncSession],
-    settings: Settings,
-    *,
-    document_id: UUID,
-    correlation: CorrelationSnapshot | None = None,
-    logger: logging.Logger,
-    logger_name: str,
-) -> PipelineStageRecorder:
-    """Build the app recorder for statement extraction stage events."""
-
-    return PipelineStageRecorder(
-        session_factory,
-        settings,
-        document_id=document_id,
-        correlation=correlation
-        or CorrelationSnapshot(
-            document_id=document_id,
-            pipeline_phase=STATEMENT_STAGE_RECORDER.pipeline_phase,
-        ),
-        logger=logger,
-        logger_name=logger_name,
-        config=STATEMENT_STAGE_RECORDER,
-    )
-
-
 class StatementPipelineTelemetryAdapter:
-    """Persist the compact extraction event contract as app stage records.
+    """Translate framework-neutral extraction telemetry to app diagnostics.
 
     Per-chunk diagnostics consist of one best-effort ``chunk_completed`` event
     after the normalized cache part is durable. Provider request, local
     normalization, and cache-write failures remain structured process logs.
     """
 
-    def __init__(self, recorder: PipelineStageRecorder) -> None:
+    def __init__(
+        self,
+        recorder: PipelineStageRecorder,
+        *,
+        verbose: bool,
+    ) -> None:
         self.recorder = recorder
+        self.verbose = verbose
 
     async def record(
         self,
         record: StatementPipelineTelemetryRecord,
     ) -> None:
+        if not self.verbose and (
+            record.status.value == "started" or record.stage.value == "chunk_completed"
+        ):
+            return
         await self.recorder.record(
             stage=record.stage.value,
             status=record.status.value,
@@ -85,8 +60,24 @@ class StatementPipelineTelemetryAdapter:
             duration_ms=record.duration_ms,
             error_type=record.error_type,
             error_message=record.error_message,
-            payload_json=record.payload_json,
+            fields=self._fields(record),
         )
+
+    def _fields(
+        self,
+        record: StatementPipelineTelemetryRecord,
+    ) -> DiagnosticFields | None:
+        diagnostic_fields = record.fields
+        if diagnostic_fields is None or self.verbose:
+            return diagnostic_fields
+        filtered: dict[str, JsonValue] = {
+            key: value
+            for key, value in diagnostic_fields.items()
+            if key not in {"cached_chunk_ids", "chunk_ids"}
+            and not key.endswith("_examples")
+            and key not in {"statement_matcher_diagnostics"}
+        }
+        return filtered
 
 
 class StatementLlmUsageRecorder:
@@ -100,10 +91,12 @@ class StatementLlmUsageRecorder:
         document_id: UUID,
         operation: str,
         correlation: CorrelationSnapshot | None = None,
-        logger: logging.Logger,
     ) -> None:
-        self.session_factory = session_factory
-        self.settings = settings
+        self._usage_recorder = (
+            NormalizedLlmUsageRecorder(session_factory, enabled=True)
+            if settings.llm_usage_logging_enabled
+            else None
+        )
         self.document_id = document_id
         self._operation = operation
         self.correlation = (
@@ -116,31 +109,17 @@ class StatementLlmUsageRecorder:
             document_id=document_id,
             pipeline_phase="statement_extraction",
         )
-        self.logger = logger
 
     @property
     def operation(self) -> str:
         return self._operation
 
     async def record_llm_usage(self, telemetry: LlmUsageTelemetry) -> None:
+        recorder = self._usage_recorder
+        if recorder is None:
+            return
         correlation = self.correlation.merge(llm_call_id=telemetry.llm_call_id)
-        self.logger.info(
-            "Statement extraction LiteLLM call recorded.",
-            extra={
-                **correlation.to_logger_extra(),
-                "llm_operation": telemetry.operation,
-                "llm_provider": telemetry.provider,
-                "llm_model": telemetry.model,
-                "llm_success": telemetry.success,
-                "duration_ms": telemetry.duration_ms,
-                "error_type": telemetry.error_type,
-                "error_message": telemetry.error_message,
-            },
-        )
-        await ObservabilityService(
-            self.session_factory,
-            self.settings,
-        ).record_llm_usage_record(
+        await recorder.record(
             LlmUsageRecord(
                 operation=telemetry.operation,
                 success=telemetry.success,
@@ -151,9 +130,6 @@ class StatementLlmUsageRecorder:
                 cost_source=telemetry.cost_source,
                 error_type=telemetry.error_type,
                 error_message=telemetry.error_message,
-                raw_usage_json=telemetry.raw_usage_json,
-                raw_response_metadata_json=telemetry.raw_response_metadata_json,
-                observability_metadata_json=telemetry.observability_metadata_json,
             )
         )
 

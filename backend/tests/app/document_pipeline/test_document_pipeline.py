@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.models import (
     Document,
@@ -239,7 +239,13 @@ async def test_document_pipeline_service_stores_statement_outputs(
         fake_run_statement_pipeline_async,
     )
 
-    service = StatementExtractionService(session_factory, settings=get_settings())
+    service = StatementExtractionService(
+        session_factory,
+        settings=Settings(
+            _env_file=None,
+            diagnostic_event_persistence_enabled=True,
+        ),
+    )
     result = await service.run_statement_extraction(
         document_id=document_id,
         config=StatementPipelineConfig(),
@@ -293,7 +299,8 @@ async def test_document_pipeline_service_stores_statement_outputs(
         assert stored_statements[0].statement_text == "Statement text."
         stored_event = await session.scalar(
             select(ObservabilityEvent).where(
-                ObservabilityEvent.document_id == document_id,
+                ObservabilityEvent.correlation_json["document_id"].as_string()
+                == str(document_id),
                 ObservabilityEvent.event_type
                 == "document_pipeline.statement_extraction.resolved_statements.stored",
             )

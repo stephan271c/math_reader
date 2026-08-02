@@ -110,6 +110,6 @@ async def test_report_required_progress_records_failure_and_reraises_original() 
             "duration_ms": None,
             "error_type": "RuntimeError",
             "error_message": "progress backend unavailable",
-            "payload_json": {"completed": 4, "total": 9},
+            "fields": {"completed": 4, "total": 9},
         }
     ]

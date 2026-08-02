@@ -133,11 +133,11 @@ This package is the product backend.
 
 The REST surface is product-oriented. Public routes currently cover project/document management, PDF bytes, annotation bytes, chat anchors, selection resolution, and chat. Statement extraction and RAG indexing are app-domain services/tasks rather than standalone public API routes.
 
-#### Observability Strictness Decisions
+#### Diagnostic Strictness Decisions
 
 - Chat stream request ID: route-facing chat stream paths require `request.state.request_id` from request ID middleware. Exception-handler boundaries may still use `get_request_id()` fallback because they can run after early middleware or route failures.
 - Document pipeline task correlation: private Celery task runners are lifecycle-bound and require the `CorrelationSnapshot` supplied by `run_pipeline_task_lifecycle()`. Public service helpers may still accept direct non-Celery calls and synthesize or merge correlation for tests and app service callers.
-- Duration helpers: `app.observability.timing.duration_ms_since()` owns the scoped observability policy for rounded elapsed milliseconds from `perf_counter()` starts. The chat stream observability, pipeline lifecycle observability, stage recording, and statement extraction observability helpers delegate to it, so negative elapsed time is treated as an internal contract violation and raises `ValueError`. OCR and LiteLLM duration helpers remain out of scope for this decision and may still clamp impossible negative durations to zero.
+- Duration helpers: `app.observability.timing.duration_ms()` owns the scoped diagnostic policy for rounded elapsed milliseconds from `perf_counter()` starts. Chat stream diagnostics, pipeline lifecycle diagnostics, stage recording, and statement extraction diagnostics delegate to it, so negative elapsed time is treated as an internal contract violation and raises `ValueError`. OCR and LiteLLM duration helpers remain out of scope for this decision and may still clamp impossible negative durations to zero.
 
 ### 2.3 Domain Model and Persistence
 
@@ -338,7 +338,7 @@ The route layer is split between process-owned execution and canonical persisten
   stream-preparation authority; it does not own provider execution.
 - `runs/service.py`: validates thread/project scope, persists new human messages with private turn snapshots, resolves turn context, enforces latest-message edit/rerun rules, and prepares checkpoint replay.
 - `runs/replacement.py`: typed edit/rerun replacement plans applied only inside successful assistant persistence.
-- `streaming/response.py`: executes and assembles the agent stream consumed by the retained producer, with best-effort provider cleanup and observability.
+- `streaming/response.py`: executes and assembles the agent stream consumed by the retained producer, with best-effort provider cleanup and diagnostics.
 - `streaming/persistence.py`: atomically applies a successful replacement, persists the assistant/tool UI parts, and commits canonical message state.
 - `repository.py`: persistence helpers for threads, visible messages, private snapshot projections, previews, tail checks, and message replacement.
 

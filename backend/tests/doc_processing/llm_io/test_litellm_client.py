@@ -253,15 +253,6 @@ async def test_send_llm_request_records_success_usage_event(
         "system",
         "provider/model",
         llm_call_id="llm_test_chunk_001",
-        observability_metadata={
-            "chunk": {
-                "chunk_id": "chunk_001",
-                "chunk_index": 1,
-                "chunk_total": 1,
-                "chunk_char_count": 7,
-                "source_offsets": {"start": 0, "end": 7},
-            }
-        },
         usage_observer=observer,
     )
 
@@ -272,25 +263,13 @@ async def test_send_llm_request_records_success_usage_event(
     assert record.success is True
     assert record.provider == "openrouter"
     assert record.model == "provider/model"
-    assert record.input_tokens == 10
-    assert record.cached_input_tokens == 4
-    assert record.output_tokens == 6
-    assert record.reasoning_tokens == 2
-    assert record.total_tokens == 16
-    assert record.cost == Decimal("0.0012")
+    assert record.metrics.input_tokens == 10
+    assert record.metrics.cached_input_tokens == 4
+    assert record.metrics.output_tokens == 6
+    assert record.metrics.reasoning_tokens == 2
+    assert record.metrics.total_tokens == 16
+    assert record.metrics.cost == Decimal("0.0012")
     assert record.cost_source == "litellm_response"
-    assert record.raw_usage_json["prompt_tokens"] == 10
-    assert record.raw_response_metadata_json["finish_reasons"] == ["stop"]
-    assert record.observability_metadata_json == {
-        "chunk": {
-            "chunk_id": "chunk_001",
-            "chunk_index": 1,
-            "chunk_total": 1,
-            "chunk_char_count": 7,
-            "source_offsets": {"start": 0, "end": 7},
-        }
-    }
-    assert "choices" not in record.raw_response_metadata_json
 
 
 async def test_send_llm_request_records_nullable_cost_when_unavailable(
@@ -324,10 +303,9 @@ async def test_send_llm_request_records_nullable_cost_when_unavailable(
         usage_observer=observer,
     )
 
-    assert observer.records[0].input_tokens is None
-    assert observer.records[0].cost is None
+    assert observer.records[0].metrics.input_tokens is None
+    assert observer.records[0].metrics.cost is None
     assert observer.records[0].cost_source == "unavailable"
-    assert observer.records[0].raw_usage_json is None
 
 
 async def test_send_llm_request_returns_completion_without_usage_observer_for_partial_usage(
@@ -445,7 +423,6 @@ async def test_send_llm_request_records_final_failure_without_changing_exception
             "system",
             "model",
             llm_call_id="llm_test_failure",
-            observability_metadata={"chunk": {"chunk_id": "chunk_001"}},
             usage_observer=observer,
         )
 
@@ -453,11 +430,8 @@ async def test_send_llm_request_records_final_failure_without_changing_exception
     assert observer.records[0].llm_call_id == "llm_test_failure"
     assert observer.records[0].success is False
     assert observer.records[0].error_type == "_FakeAPIConnectionError"
-    assert observer.records[0].error_message == "provider failed"
-    assert observer.records[0].cost is None
-    assert observer.records[0].observability_metadata_json == {
-        "chunk": {"chunk_id": "chunk_001"}
-    }
+    assert observer.records[0].error_message is None
+    assert observer.records[0].metrics.cost is None
 
 
 async def test_send_llm_request_does_not_retry_local_completion_conversion_failure(
@@ -515,7 +489,7 @@ async def test_send_llm_request_does_not_retry_local_completion_conversion_failu
     assert observer.records[0].llm_call_id == "llm_bad_completion"
     assert observer.records[0].success is False
     assert observer.records[0].error_type == "TypeError"
-    assert "dictionary model dump" in (observer.records[0].error_message or "")
+    assert observer.records[0].error_message is None
 
 
 @pytest.mark.parametrize(

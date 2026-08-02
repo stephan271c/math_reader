@@ -896,7 +896,7 @@ def _reconcile_statements(
     llm_locations: Mapping[int, CanonicalStatementLocation | None],
     diagnostics: Sequence[str],
     policy: ReconciliationPolicy | None = None,
-    statement_matcher_diagnostics_enabled: bool = False,
+    collect_matcher_diagnostics: bool = False,
 ) -> ReconciliationResult:
     """Match admitted LLM locations, recover TeX, and attach proofs."""
 
@@ -947,7 +947,7 @@ def _reconcile_statements(
         tex_rows,
         llm_rows,
         tex_result,
-        diagnostics_enabled=statement_matcher_diagnostics_enabled,
+        diagnostics_enabled=collect_matcher_diagnostics,
     )
     _locate_statement_ocr_evidence(
         tex_rows,
@@ -1058,7 +1058,7 @@ def reconcile_statements(
     tex_result: TexExtractionResult | None,
     llm_spans: Mapping[int, tuple[int, int] | None] | None = None,
     policy: ReconciliationPolicy | None = None,
-    statement_matcher_diagnostics_enabled: bool = False,
+    collect_matcher_diagnostics: bool = False,
 ) -> ReconciliationResult:
     """Validate raw caller offsets, then reconcile in one deterministic pass."""
 
@@ -1074,7 +1074,7 @@ def reconcile_statements(
         llm_locations=locations,
         diagnostics=diagnostics,
         policy=policy,
-        statement_matcher_diagnostics_enabled=statement_matcher_diagnostics_enabled,
+        collect_matcher_diagnostics=collect_matcher_diagnostics,
     )
 
 
@@ -1085,7 +1085,7 @@ def _reconcile_admitted_statements(
     tex_result: TexExtractionResult | None,
     llm_locations: Mapping[int, CanonicalStatementLocation | None],
     policy: ReconciliationPolicy | None = None,
-    statement_matcher_diagnostics_enabled: bool = False,
+    collect_matcher_diagnostics: bool = False,
 ) -> ReconciliationResult:
     """Reconcile locations already admitted by the live extraction boundary."""
 
@@ -1096,7 +1096,7 @@ def _reconcile_admitted_statements(
         llm_locations=llm_locations,
         diagnostics=(),
         policy=policy,
-        statement_matcher_diagnostics_enabled=statement_matcher_diagnostics_enabled,
+        collect_matcher_diagnostics=collect_matcher_diagnostics,
     )
 
 

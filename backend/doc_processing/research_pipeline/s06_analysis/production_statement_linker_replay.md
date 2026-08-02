@@ -44,12 +44,12 @@ bounded sparse order-independent components. Oversized or ambiguous components
 abstain explicitly. No input disposition executes a dense solver, dense oracle,
 or fallback.
 
-Replay provenance must retain the linker and algorithm versions. When the
-production `statement_matcher_diagnostics_enabled` setting is enabled, retain
+Replay provenance must retain the linker and algorithm versions. When verbose
+production observability requests matcher diagnostics, retain
 only the diagnostics emitted by the current linker: `input_order_contract`,
 `order_disposition`, source and candidate row counts, retrieved-pair
 and admissible-edge counts, unordered- and abstained-component counts, and the
-largest work-unit pair count. When that setting is disabled, diagnostics are
+largest work-unit pair count. When collection is disabled, diagnostics are
 absent and the report does not require them.
 
 Historical research metrics used a different candidate universe and assignment

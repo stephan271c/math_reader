@@ -375,6 +375,9 @@ class RecordPdfChatModelCallMiddleware(
             Awaitable[ModelResponse[Any]],
         ],
     ) -> ModelResponse[Any]:
+        if not self._settings.llm_usage_logging_enabled:
+            return await handler(request)
+
         context = _require_model_call_context(request.runtime.context)
         model = request.model
         llm_call_id = new_llm_call_id()
@@ -421,15 +424,15 @@ def _require_run_model(context: PdfChatModelCallContext) -> BaseChatModel:
 def _model_call_correlation(
     context: PdfChatModelCallContext,
 ) -> CorrelationSnapshot:
-    """Build the observability snapshot carried across the model boundary."""
+    """Build the correlation snapshot carried across the model boundary."""
     try:
-        request_id = context["observabilityRequestId"]
-        thread_id = context["observabilityThreadId"]
-        chat_message_id = context["observabilityChatMessageId"]
-        chat_turn_id = context["observabilityChatTurnId"]
+        request_id = context["correlationRequestId"]
+        thread_id = context["correlationThreadId"]
+        chat_message_id = context["correlationChatMessageId"]
+        chat_turn_id = context["correlationChatTurnId"]
     except KeyError as exc:
         missing_key = str(exc.args[0])
-        field_label = _OBSERVABILITY_CONTEXT_FIELD_LABELS.get(
+        field_label = _CORRELATION_CONTEXT_FIELD_LABELS.get(
             missing_key,
             missing_key,
         )
@@ -459,11 +462,11 @@ def _model_call_correlation(
     )
 
 
-_OBSERVABILITY_CONTEXT_FIELD_LABELS = {
-    "observabilityRequestId": "request id",
-    "observabilityThreadId": "thread_id",
-    "observabilityChatMessageId": "chat_message_id",
-    "observabilityChatTurnId": "chat_turn_id",
+_CORRELATION_CONTEXT_FIELD_LABELS = {
+    "correlationRequestId": "request id",
+    "correlationThreadId": "thread_id",
+    "correlationChatMessageId": "chat_message_id",
+    "correlationChatTurnId": "chat_turn_id",
 }
 
 

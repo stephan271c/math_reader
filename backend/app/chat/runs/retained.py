@@ -81,7 +81,6 @@ class RetainedChatRunDeliveryTerminal:
 
     outcome: RetainedChatRunOutcome
     error_type: str | None = None
-    error_message: str | None = None
 
 
 @dataclass(slots=True)
@@ -107,13 +106,11 @@ class RetainedChatRunExecution:
         outcome: RetainedChatRunOutcome,
         *,
         error_type: str | None = None,
-        error_message: str | None = None,
     ) -> RetainedChatRunDeliveryTerminal:
         if self._delivery_terminal is None:
             self._delivery_terminal = RetainedChatRunDeliveryTerminal(
                 outcome=outcome,
                 error_type=error_type,
-                error_message=error_message,
             )
         return self._delivery_terminal
 
@@ -776,17 +773,11 @@ class RetainedChatRunManager:
                     if outcome is RetainedChatRunOutcome.COMPLETED
                     else type(exc).__name__
                 ),
-                error_message=(
-                    None
-                    if outcome is RetainedChatRunOutcome.COMPLETED
-                    else str(exc) or None
-                ),
             )
         except Exception as exc:
             run.execution.select_delivery_terminal(
                 RetainedChatRunOutcome.FAILED,
                 error_type=type(exc).__name__,
-                error_message=str(exc) or None,
             )
             logger.exception(
                 "Retained chat lifecycle failed. thread_id=%s project_id=%s "
@@ -801,7 +792,6 @@ class RetainedChatRunManager:
             run.execution.select_delivery_terminal(
                 RetainedChatRunOutcome.FAILED,
                 error_type=type(exc).__name__,
-                error_message=str(exc) or None,
             )
             fatal_failure = exc
 
@@ -924,18 +914,12 @@ class RetainedChatRunManager:
                         if outcome is RetainedChatRunOutcome.COMPLETED
                         else type(exc).__name__
                     ),
-                    error_message=(
-                        None
-                        if outcome is RetainedChatRunOutcome.COMPLETED
-                        else str(exc) or None
-                    ),
                 )
                 raise
             except Exception as exc:
                 run.execution.select_delivery_terminal(
                     RetainedChatRunOutcome.FAILED,
                     error_type=type(exc).__name__,
-                    error_message=str(exc) or None,
                 )
                 raise
             else:
@@ -979,7 +963,6 @@ class RetainedChatRunManager:
             run.execution.select_delivery_terminal(
                 RetainedChatRunOutcome.FAILED,
                 error_type=type(exc).__name__,
-                error_message=str(exc) or None,
             )
             logger.exception(
                 "Retained chat producer failed. thread_id=%s project_id=%s "

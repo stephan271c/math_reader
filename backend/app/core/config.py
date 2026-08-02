@@ -1,5 +1,6 @@
 """Environment-backed settings shared by the API, workers, and migrations."""
 
+from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, Self
@@ -10,6 +11,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 DOCUMENT_PIPELINE_QUEUE_NAME = "math_reader.ocr"
 EmbeddingBackend = Literal["torch", "onnx", "openvino"]
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
+
+
+class PipelineDiagnosticDetail(StrEnum):
+    """Optional detail collected for document-pipeline diagnostics."""
+
+    OFF = "off"
+    STANDARD = "standard"
+    VERBOSE = "verbose"
 
 
 class Settings(BaseSettings):
@@ -27,18 +36,19 @@ class Settings(BaseSettings):
     sync_database_url: str | None = None
     sql_echo: bool = False
     log_level: str = "INFO"
-    request_timing_enabled: bool = True
+    pipeline_diagnostic_detail: PipelineDiagnosticDetail = (
+        PipelineDiagnosticDetail.STANDARD
+    )
+    diagnostic_event_persistence_enabled: bool = False
+    llm_usage_logging_enabled: bool = True
     slow_request_threshold_ms: int = Field(default=1000, ge=0)
-    db_logging_enabled: bool = True
-    observability_log_retention_days: int | None = Field(default=30, ge=1)
+    diagnostic_event_retention_days: int | None = Field(default=30, ge=1)
     pgvector_dimensions: int = 1024
     embedding_model_name: str = "microsoft/harrier-oss-v1-0.6b"
     embedding_query_prompt_name: str | None = "web_search_query"
     embedding_device: str = "cpu"
     embedding_backend: EmbeddingBackend = "torch"
     embedding_batch_size: int = Field(default=32, ge=1)
-    embedding_verbose_diagnostics: bool = False
-    statement_matcher_diagnostics_enabled: bool = False
     llm_model: str | None = None
     llm_api_key: str | None = None
     llm_provider: str | None = None
@@ -142,10 +152,10 @@ class Settings(BaseSettings):
     def ocr_build_script_path(self) -> Path:
         return _REPOSITORY_ROOT / "scripts" / "build_glmocr_image.sh"
 
-    @field_validator("observability_log_retention_days", mode="before")
+    @field_validator("diagnostic_event_retention_days", mode="before")
     @classmethod
     def _parse_optional_retention_days(cls, value: Any) -> Any:
-        """Allow env files to disable observability log retention explicitly."""
+        """Allow env files to disable diagnostic-event retention explicitly."""
 
         if isinstance(value, str) and value.strip().lower() in {"", "none", "null"}:
             return None

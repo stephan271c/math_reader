@@ -50,7 +50,7 @@ async def report_required_progress(
             status=StatementTelemetryStatus.FAILED,
             level="error",
             error=exc,
-            payload_json={"completed": completed, "total": total},
+            fields={"completed": completed, "total": total},
         )
         raise
 

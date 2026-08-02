@@ -14,7 +14,7 @@ from app.arxiv.models import ArxivDocumentSource
 from app.arxiv.repository import ArxivDocumentSourceRepository
 from app.core.config import Settings
 from app.ingestion.statements import StatementExtractionService
-from app.ingestion.tex_observability import tex_aux_payload
+from app.ingestion.tex_observability import tex_aux_diagnostic_fields
 from app.ingestion.tex_source import OptionalTexSourceFailure, load_document_tex_result
 from app.observability.models import ObservabilityEvent
 from doc_processing.arxiv import ArxivSourceFetch, ArxivSourceMagicType
@@ -201,7 +201,7 @@ def test_public_aux_observability_exposes_only_safe_runner_tokens() -> None:
     metadata.update({"engine": "pdflatex", "host_path": "/private/source/main.tex"})
     result = replace(result, aux=replace(result.aux, metadata=metadata))
 
-    assert tex_aux_payload(result) == {
+    assert tex_aux_diagnostic_fields(result) == {
         "aux_status": "available",
         "aux_available": True,
         "aux_attempt_count": 1,
@@ -215,12 +215,12 @@ def test_public_aux_observability_exposes_only_safe_runner_tokens() -> None:
     }
     metadata["runner_profile"] = "/private/runner"
     metadata["runner_policy_version"] = "/private/policy"
-    assert tex_aux_payload(result)["aux_runner_profile"] == (
+    assert tex_aux_diagnostic_fields(result)["aux_runner_profile"] == (
         TRUSTED_ARXIV_LOCAL_PROFILE
     )
 
     unsafe_result = replace(result, aux=replace(result.aux, metadata=metadata))
-    assert tex_aux_payload(unsafe_result) == {
+    assert tex_aux_diagnostic_fields(unsafe_result) == {
         "aux_status": "available",
         "aux_available": True,
         "aux_attempt_count": 1,
@@ -383,7 +383,10 @@ async def test_tex_extraction_failure_is_bounded_and_fatal(
     with pytest.raises(RuntimeError, match="raw source path"):
         await StatementExtractionService(
             session_factory,
-            settings=Settings(_env_file=None),
+            settings=Settings(
+                _env_file=None,
+                diagnostic_event_persistence_enabled=True,
+            ),
         ).run_statement_extraction(
             document_id=document_id,
             config=StatementPipelineConfig(),
@@ -393,7 +396,8 @@ async def test_tex_extraction_failure_is_bounded_and_fatal(
         events = list(
             await session.scalars(
                 select(ObservabilityEvent).where(
-                    ObservabilityEvent.document_id == document_id,
+                    ObservabilityEvent.correlation_json["document_id"].as_string()
+                    == str(document_id),
                     ObservabilityEvent.event_type.in_(
                         [
                             "document_pipeline.statement_extraction.tex_extract.failed",
@@ -456,7 +460,11 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
     )
 
     statement_count = await StatementExtractionService(
-        session_factory, settings=Settings(_env_file=None)
+        session_factory,
+        settings=Settings(
+            _env_file=None,
+            diagnostic_event_persistence_enabled=True,
+        ),
     ).run_statement_extraction(
         document_id=document_id,
         config=StatementPipelineConfig(),
@@ -467,7 +475,8 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
         events = list(
             await session.scalars(
                 select(ObservabilityEvent).where(
-                    ObservabilityEvent.document_id == document_id,
+                    ObservabilityEvent.correlation_json["document_id"].as_string()
+                    == str(document_id),
                     ObservabilityEvent.event_type.in_(
                         [
                             "document_pipeline.statement_extraction.tex_extract.failed",

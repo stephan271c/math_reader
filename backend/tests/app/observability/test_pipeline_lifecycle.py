@@ -8,6 +8,7 @@ import pytest
 from kombu.exceptions import OperationalError as KombuOperationalError
 from sqlalchemy import select
 
+from app.core.config import PipelineDiagnosticDetail, Settings
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 import app.document_pipeline.tasks as pipeline_tasks
 from app.observability.contracts import CorrelationSnapshot
@@ -31,31 +32,13 @@ def _publisher(session_factory):
     )
 
 
-@pytest.mark.parametrize(
-    ("error_type", "error_message", "expected"),
-    [
-        (None, None, "rag task failed."),
-        ("RuntimeError", None, "rag task failed. RuntimeError"),
-        (None, "pipeline failed", "rag task failed. pipeline failed"),
-        (
-            "RuntimeError",
-            "pipeline failed",
-            "rag task failed. RuntimeError: pipeline failed",
-        ),
-    ],
-)
-def test_log_message_formats_error_detail_consistently(
-    error_type: str | None,
-    error_message: str | None,
-    expected: str,
-) -> None:
-    assert (
-        pipeline._log_message(
-            message="rag task failed.",
-            error_type=error_type,
-            error_message=error_message,
-        )
-        == expected
+def _persistent_settings(
+    detail: PipelineDiagnosticDetail = PipelineDiagnosticDetail.STANDARD,
+) -> Settings:
+    return Settings(
+        _env_file=None,
+        pipeline_diagnostic_detail=detail,
+        diagnostic_event_persistence_enabled=True,
     )
 
 
@@ -159,7 +142,8 @@ async def _events_for_document(session_factory, document_id: UUID):
         return (
             await session.scalars(
                 select(ObservabilityEvent).where(
-                    ObservabilityEvent.document_id == document_id
+                    ObservabilityEvent.correlation_json["document_id"].as_string()
+                    == str(document_id)
                 )
             )
         ).all()
@@ -345,7 +329,10 @@ def test_malformed_document_id_task_fails_before_lifecycle_recording(
             return (
                 await session.scalars(
                     select(ObservabilityEvent).where(
-                        ObservabilityEvent.celery_task_id == celery_task_id
+                        ObservabilityEvent.correlation_json[
+                            "celery_task_id"
+                        ].as_string()
+                        == celery_task_id
                     )
                 )
             ).all()
@@ -365,7 +352,7 @@ async def test_async_enqueue_event_records_inside_running_loop(
             celery_task_id="celery-result-id",
             parent_request_id="req_original",
         ),
-        settings=pipeline_tasks.settings,
+        settings=_persistent_settings(),
         session_factory=session_factory,
     )
 
@@ -374,10 +361,13 @@ async def test_async_enqueue_event_records_inside_running_loop(
     event = events[0]
     assert event.event_type == "document_pipeline.rag.enqueued"
     assert event.status == "enqueued"
-    assert event.parent_request_id == "req_original"
-    assert event.request_id is None
-    assert event.celery_task_id == "celery-result-id"
-    assert event.payload_json["parent_request_id"] == "req_original"
+    assert event.correlation_json == {
+        "celery_task_id": "celery-result-id",
+        "document_id": str(document_id),
+        "parent_request_id": "req_original",
+        "pipeline_phase": "rag",
+    }
+    assert event.payload_json == {}
 
 
 async def test_rag_publication_returns_before_enqueue_observation(
@@ -431,114 +421,7 @@ async def test_rag_publication_returns_before_enqueue_observation(
     assert captured == {}
 
 
-async def test_async_ocr_enqueue_helper_uses_async_recording_path(
-    session_factory,
-    monkeypatch,
-) -> None:
-    document_id = uuid4()
-    extraction_config_id = str(uuid4())
-    extraction_config_reference = {
-        "kind": "database",
-        "config_id": extraction_config_id,
-    }
-    apply_async = ApplyAsyncCapture()
-    captured: dict[str, object] = {}
-
-    async def fake_async_recording(
-        *,
-        enqueued_task,
-        settings,
-        retry_attempt=None,
-        session_factory=None,
-    ):
-        captured["enqueued_task"] = enqueued_task
-        captured["record_settings"] = settings
-        captured["retry_attempt"] = retry_attempt
-
-    monkeypatch.setattr(
-        pipeline_tasks.process_document_ocr_task,
-        "apply_async",
-        apply_async,
-    )
-    monkeypatch.setattr(
-        pipeline,
-        "async_record_pipeline_enqueue_event",
-        fake_async_recording,
-    )
-
-    result = await _publisher(session_factory).dispatch_ocr(
-        document_id,
-        extraction_config_reference,
-        parent_request_id="req_current",
-    )
-
-    assert apply_async.args == [str(document_id), extraction_config_reference]
-    assert "key" not in str(apply_async.args)
-    assert apply_async.queue == "math_reader.ocr"
-    assert apply_async.headers == {PARENT_REQUEST_ID_HEADER: "req_current"}
-    assert isinstance(result, EnqueuedPipelineTask)
-    assert result.document_id == document_id
-    assert result.celery_task_id == apply_async.task_id
-    assert result.parent_request_id == "req_current"
-    assert result.pipeline_phase == "ocr"
-    assert captured["enqueued_task"] is result
-
-
-async def test_async_statement_enqueue_helper_preserves_force_refresh(
-    session_factory,
-    monkeypatch,
-) -> None:
-    document_id = uuid4()
-    extraction_config_id = str(uuid4())
-    extraction_config_reference = {
-        "kind": "database",
-        "config_id": extraction_config_id,
-    }
-    apply_async = ApplyAsyncCapture()
-    captured: dict[str, object] = {}
-
-    async def fake_async_recording(
-        *,
-        enqueued_task,
-        settings,
-        retry_attempt=None,
-        session_factory=None,
-    ):
-        captured["enqueued_task"] = enqueued_task
-        captured["record_settings"] = settings
-        captured["retry_attempt"] = retry_attempt
-
-    monkeypatch.setattr(
-        pipeline_tasks.process_document_statements_task,
-        "apply_async",
-        apply_async,
-    )
-    monkeypatch.setattr(
-        pipeline,
-        "async_record_pipeline_enqueue_event",
-        fake_async_recording,
-    )
-
-    result = await _publisher(session_factory).dispatch_statements(
-        document_id,
-        extraction_config_reference,
-        force_refresh=True,
-        parent_request_id="req_current",
-    )
-
-    assert apply_async.args == [str(document_id), extraction_config_reference, True]
-    assert "key" not in str(apply_async.args)
-    assert apply_async.queue == "math_reader.ocr"
-    assert apply_async.headers == {PARENT_REQUEST_ID_HEADER: "req_current"}
-    assert isinstance(result, EnqueuedPipelineTask)
-    assert result.document_id == document_id
-    assert result.celery_task_id == apply_async.task_id
-    assert result.parent_request_id == "req_current"
-    assert result.pipeline_phase == "statement_extraction"
-    assert captured["enqueued_task"] is result
-
-
-async def test_lifecycle_records_started_and_completed_events(session_factory) -> None:
+async def test_standard_lifecycle_records_only_completed_event(session_factory) -> None:
     document_id = uuid4()
     request = _request(
         task_id="celery-task-id",
@@ -556,7 +439,7 @@ async def test_lifecycle_records_started_and_completed_events(session_factory) -
         pipeline_phase="ocr",
         celery_request=request,
         operation=operation,
-        settings=pipeline_tasks.settings,
+        settings=_persistent_settings(),
     )
 
     assert outcome == PipelineTaskOutcome.COMPLETED
@@ -568,20 +451,42 @@ async def test_lifecycle_records_started_and_completed_events(session_factory) -
     )
     events = await _events_for_document(session_factory, document_id)
     statuses = {event.status: event for event in events}
-    assert set(statuses) == {"started", "completed"}
-    assert statuses["started"].payload_json == {
-        "status": "started",
-        "retry_attempt": 2,
-    }
+    assert set(statuses) == {"completed"}
     assert statuses["completed"].duration_ms is not None
-    assert statuses["completed"].payload_json == {
-        "status": "completed",
-        "retry_attempt": 2,
-    }
+    assert statuses["completed"].payload_json == {"retry_attempt": 2}
     for event in events:
-        assert event.celery_task_id == "celery-task-id"
-        assert event.parent_request_id == "req_parent"
-        assert event.pipeline_phase == "ocr"
+        assert event.correlation_json["celery_task_id"] == "celery-task-id"
+        assert event.correlation_json["parent_request_id"] == "req_parent"
+        assert event.correlation_json["pipeline_phase"] == "ocr"
+
+
+async def test_verbose_lifecycle_records_started_and_completed_events(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+
+    async def operation(_correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
+        return PipelineTaskOutcome.COMPLETED
+
+    outcome = await run_pipeline_task_lifecycle(
+        document_id=document_id,
+        pipeline_phase="ocr",
+        celery_request=_request(
+            task_id="verbose-celery-task-id",
+            retries=2,
+            parent_request_id="req_parent",
+        ),
+        operation=operation,
+        settings=Settings(
+            _env_file=None,
+            pipeline_diagnostic_detail=PipelineDiagnosticDetail.VERBOSE,
+            diagnostic_event_persistence_enabled=True,
+        ),
+    )
+
+    assert outcome == PipelineTaskOutcome.COMPLETED
+    events = await _events_for_document(session_factory, document_id)
+    assert {event.status for event in events} == {"started", "completed"}
 
 
 @pytest.mark.parametrize(
@@ -627,7 +532,7 @@ async def test_lifecycle_requires_celery_request_id_before_operation(
     assert recorded_statuses == []
 
 
-async def test_lifecycle_records_started_and_skipped_events(session_factory) -> None:
+async def test_standard_lifecycle_records_skipped_event(session_factory) -> None:
     document_id = uuid4()
     request = _request(
         task_id="skipped-task",
@@ -643,18 +548,15 @@ async def test_lifecycle_records_started_and_skipped_events(session_factory) -> 
         pipeline_phase="rag",
         celery_request=request,
         operation=operation,
-        settings=pipeline_tasks.settings,
+        settings=_persistent_settings(),
     )
 
     assert outcome == PipelineTaskOutcome.SKIPPED
     events = await _events_for_document(session_factory, document_id)
     statuses = {event.status: event for event in events}
-    assert set(statuses) == {"started", "skipped"}
+    assert set(statuses) == {"skipped"}
     assert statuses["skipped"].event_type == "document_pipeline.rag.skipped"
-    assert statuses["skipped"].payload_json == {
-        "status": "skipped",
-        "retry_attempt": 0,
-    }
+    assert statuses["skipped"].payload_json == {"retry_attempt": 0}
 
 
 @pytest.mark.parametrize("invalid_outcome", (None, "skipped"))
@@ -679,52 +581,15 @@ async def test_lifecycle_invalid_outcome_records_failed_and_propagates(
             pipeline_phase="ocr",
             celery_request=request,
             operation=operation,
-            settings=pipeline_tasks.settings,
+            settings=_persistent_settings(),
         )
 
     events = await _events_for_document(session_factory, document_id)
     statuses = {event.status: event for event in events}
-    assert set(statuses) == {"started", "failed"}
+    assert set(statuses) == {"failed"}
     assert statuses["failed"].level == "error"
     assert statuses["failed"].error_type == "TypeError"
-    assert "Pipeline lifecycle operation" in statuses["failed"].error_message
-
-
-async def test_lifecycle_completed_duration_contract_failure_propagates(
-    monkeypatch,
-) -> None:
-    recorded_statuses: list[str] = []
-
-    async def capture_lifecycle_event(**kwargs) -> None:
-        recorded_statuses.append(kwargs["status"])
-
-    async def operation(_correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
-        return PipelineTaskOutcome.COMPLETED
-
-    def reject_duration(_started_at: float, _finished_at: float) -> int:
-        raise ValueError("Impossible negative duration_ms from perf_counter().")
-
-    monkeypatch.setattr(
-        pipeline,
-        "record_pipeline_lifecycle_event",
-        capture_lifecycle_event,
-    )
-    monkeypatch.setattr(pipeline, "duration_ms", reject_duration)
-
-    with pytest.raises(ValueError, match="Impossible negative duration_ms"):
-        await run_pipeline_task_lifecycle(
-            document_id=uuid4(),
-            pipeline_phase="ocr",
-            celery_request=_request(
-                task_id="completed-duration-task",
-                retries=0,
-                parent_request_id="req_parent",
-            ),
-            operation=operation,
-            settings=pipeline_tasks.settings,
-        )
-
-    assert recorded_statuses == ["started"]
+    assert statuses["failed"].error_message is None
 
 
 @pytest.mark.parametrize(
@@ -773,13 +638,13 @@ async def test_lifecycle_records_skipped_for_missing_documents(
         pipeline_phase=pipeline_phase,
         celery_request=request,
         operation=lambda correlation: operation(document_id, correlation),
-        settings=pipeline_tasks.settings,
+        settings=_persistent_settings(),
     )
 
     assert outcome == PipelineTaskOutcome.SKIPPED
     events = await _events_for_document(session_factory, document_id)
     statuses = {event.status: event for event in events}
-    assert set(statuses) == {"started", "skipped"}
+    assert set(statuses) == {"skipped"}
     assert statuses["skipped"].event_type == (
         f"document_pipeline.{pipeline_phase}.skipped"
     )
@@ -803,16 +668,13 @@ async def test_lifecycle_records_failure_and_propagates(session_factory) -> None
             pipeline_phase="rag",
             celery_request=request,
             operation=operation,
-            settings=pipeline_tasks.settings,
+            settings=_persistent_settings(),
         )
 
     events = await _events_for_document(session_factory, document_id)
     statuses = {event.status: event for event in events}
-    assert set(statuses) == {"started", "failed"}
+    assert set(statuses) == {"failed"}
     assert statuses["failed"].level == "error"
     assert statuses["failed"].error_type == "RuntimeError"
-    assert statuses["failed"].error_message == "pipeline failed"
-    assert statuses["failed"].payload_json == {
-        "status": "failed",
-        "retry_attempt": 1,
-    }
+    assert statuses["failed"].error_message is None
+    assert statuses["failed"].payload_json == {"retry_attempt": 1}

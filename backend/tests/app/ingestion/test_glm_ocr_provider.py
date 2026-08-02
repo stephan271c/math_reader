@@ -107,7 +107,7 @@ async def test_glm_provider_preserves_invocation_and_canonical_output(
     assert not parsed_path.exists()
     assert result.content.markdown == "# Parsed OCR"
     assert result.content.copy_blocks() == canonical_ocr_payload("Parsed OCR", index=7)
-    assert provider.identity.observability_fields() == {
+    assert provider.identity.diagnostic_fields() == {
         "ocr_provider": "glmocr",
         "ocr_provider_version": "0.1.5",
     }

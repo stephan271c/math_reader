@@ -14,7 +14,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import Settings
+from app.core.config import PipelineDiagnosticDetail, Settings
 from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
@@ -22,19 +22,17 @@ from app.document_pipeline.state import (
 )
 from app.documents.alignment.service import AlignmentIndexService
 from app.documents.alignment.sources import (
-    AlignmentSourceInvariantError,
-    AlignmentSourceOcrNotReadyError,
     AlignmentPageBuildSource,
 )
 from app.documents.enums import DocumentStatus
 from app.documents.repositories.documents import DocumentsRepository
-from app.ingestion.ocr_observability import ocr_stage_recorder
 from app.ingestion.ocr_providers.contracts import OcrParseResult, OcrProvider
 from app.observability.contracts import CorrelationSnapshot
+from app.observability.diagnostics import DiagnosticRecorder
 from app.observability.pipeline import PipelineTaskOutcome
 from app.observability.stage_recorder import (
-    ObservedStageExceptionStatus,
     PipelineStageRecorder,
+    ObservedStageExceptionStatus,
     run_observed_stage,
 )
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
@@ -117,8 +115,7 @@ class DocumentOcrService:
                 message="OCR precondition failed.",
                 level="error",
                 error_type=type(exc).__name__,
-                error_message=str(exc),
-                payload_json={"reason": "missing_source_pdf"},
+                fields={"reason": "missing_source_pdf"},
             )
             raise
         except Exception as exc:
@@ -128,7 +125,6 @@ class DocumentOcrService:
                 message="OCR source PDF load failed.",
                 level="error",
                 error_type=type(exc).__name__,
-                error_message=str(exc),
             )
             raise
 
@@ -137,22 +133,39 @@ class DocumentOcrService:
         document_id: UUID,
         correlation: CorrelationSnapshot | None,
     ) -> PipelineStageRecorder:
-        return ocr_stage_recorder(
-            self.session_factory,
-            self.settings,
+        detail = self.settings.pipeline_diagnostic_detail
+        provider_fields = (
+            {}
+            if detail is PipelineDiagnosticDetail.OFF
+            else self.provider.identity.diagnostic_fields()
+        )
+        return PipelineStageRecorder(
+            DiagnosticRecorder(self.session_factory, self.settings),
+            detail=detail,
             document_id=document_id,
-            provider_identity=self.provider.identity,
-            correlation=correlation,
-            logger=logger,
-            logger_name=__name__,
+            correlation=correlation
+            or CorrelationSnapshot(
+                document_id=document_id,
+                pipeline_phase="ocr",
+            ),
+            pipeline_phase="ocr",
+            event_name_prefix="document_pipeline.ocr",
+            static_fields=provider_fields,
         )
 
     async def _ensure_runtime_observed(
         self,
         recorder: PipelineStageRecorder,
     ) -> None:
+        if recorder.detail is PipelineDiagnosticDetail.OFF:
+            await self.provider.ensure_ready(verify_generation=False)
+            return
         stage = "runtime_ensure"
-        payload = self.provider.runtime_observability_payload(verify_generation=False)
+        fields = (
+            self.provider.runtime_diagnostic_fields(verify_generation=False)
+            if recorder.detail is PipelineDiagnosticDetail.VERBOSE
+            else None
+        )
         await run_observed_stage(
             recorder=recorder,
             stage=stage,
@@ -160,8 +173,8 @@ class DocumentOcrService:
             completed_status="ready",
             completed_message="OCR runtime ready.",
             operation=lambda: self.provider.ensure_ready(verify_generation=False),
-            started_payload=payload,
-            completed_payload=payload,
+            started_fields=fields,
+            completed_fields=fields,
             failed_message=f"OCR {stage} failed.",
         )
 
@@ -178,7 +191,7 @@ class DocumentOcrService:
             completed_status="succeeded",
             completed_message="OCR parse succeeded.",
             operation=lambda: self.provider.parse_pdf(source_pdf),
-            completed_payload=lambda result: result.summary_payload(),
+            completed_fields=lambda result: result.diagnostic_summary_fields(),
             failed_message=f"OCR {stage} failed.",
         )
 
@@ -190,8 +203,15 @@ class DocumentOcrService:
         source_pdf: OcrSourcePdf,
         recorder: PipelineStageRecorder,
     ) -> None:
+        if recorder.detail is PipelineDiagnosticDetail.OFF:
+            await self._store_ocr_success_and_build_or_replace_alignment_pages(
+                document_id,
+                parse_result.content,
+                source_pdf,
+                recorder,
+            )
+            return
         stage = "storage"
-        parse_payload = parse_result.summary_payload()
         await run_observed_stage(
             recorder=recorder,
             stage=stage,
@@ -205,9 +225,7 @@ class DocumentOcrService:
                     recorder,
                 )
             ),
-            started_payload=parse_payload,
-            completed_payload=lambda alignment_pages_available: {
-                **parse_payload,
+            completed_fields=lambda alignment_pages_available: {
                 "alignment_pages_built_or_replaced": alignment_pages_available,
             },
             failed_message=f"OCR {stage} failed.",
@@ -216,13 +234,13 @@ class DocumentOcrService:
                     exception_type=DocumentPipelineDocumentMissing,
                     status="skipped",
                     message="OCR storage skipped because the document is missing.",
-                    payload={"missing_document": True},
+                    fields={"missing_document": True},
                 ),
                 ObservedStageExceptionStatus(
                     exception_type=OcrPublicationSourceStaleError,
                     status="skipped",
                     message=("OCR storage skipped because its source PDF is stale."),
-                    payload={"stale_source": True},
+                    fields={"stale_source": True},
                 ),
             ),
         )
@@ -255,6 +273,8 @@ class DocumentOcrService:
             build_pdf_line_index,
             source_pdf.payload,
         )
+        alignment_observed = recorder.detail is not PipelineDiagnosticDetail.OFF
+        alignment_start = 0.0
         async with self.session_factory() as session:
             # This snapshot is the provenance boundary for OCR storage and
             # alignment; downstream hashes refer to these exact inputs.
@@ -270,13 +290,14 @@ class DocumentOcrService:
                 expected_source_pdf_sha256=source_pdf.sha256,
             )
             alignment_pages_available = False
-            alignment_start = perf_counter()
-            await recorder.record(
-                stage="alignment_build_or_replace",
-                status="started",
-                message="OCR alignment build-or-replace started.",
-                session=session,
-            )
+            if alignment_observed:
+                alignment_start = perf_counter()
+                await recorder.record(
+                    stage="alignment_build_or_replace",
+                    status="started",
+                    message="OCR alignment build-or-replace started.",
+                    session=session,
+                )
             try:
                 await AlignmentIndexService().build_or_replace_all_alignment_pages_from_source(
                     source=AlignmentPageBuildSource(
@@ -288,40 +309,56 @@ class DocumentOcrService:
                     commit_on_success=False,
                 )
                 alignment_pages_available = True
-            except (AlignmentSourceInvariantError, AlignmentSourceOcrNotReadyError):
-                # Source invariant failures mean the stored OCR/PDF bundle is
-                # not usable as provenance, so OCR should fail loudly.
-                raise
             except AlignmentSourceUnsupportedError as exc:
                 logger.warning(
                     "Source does not support alignment for document %s; storing OCR without alignment.",
                     document_id,
-                    extra=self.provider.identity.observability_fields(),
+                    extra=(
+                        self.provider.identity.diagnostic_fields()
+                        if alignment_observed
+                        else None
+                    ),
                     exc_info=True,
                 )
-                await recorder.record(
-                    stage="alignment_build_or_replace",
-                    status="warning",
-                    message=(
-                        "OCR source does not support alignment; "
-                        "storing OCR without alignment."
-                    ),
-                    level="warning",
-                    duration_ms=_duration_ms(alignment_start),
-                    error_type=type(exc).__name__,
-                    error_message=str(exc),
-                    payload_json={"alignment_pages_built_or_replaced": False},
-                    session=session,
-                )
+                if alignment_observed:
+                    await recorder.record(
+                        stage="alignment_build_or_replace",
+                        status="warning",
+                        message=(
+                            "OCR source does not support alignment; "
+                            "storing OCR without alignment."
+                        ),
+                        level="warning",
+                        duration_ms=_duration_ms(alignment_start),
+                        error_type=type(exc).__name__,
+                        fields={"alignment_pages_built_or_replaced": False},
+                        session=session,
+                    )
+            except Exception as exc:
+                # End the canonical transaction before persisting the failure event,
+                # otherwise the event would be rolled back with the OCR write.
+                await session.rollback()
+                if alignment_observed:
+                    await recorder.record(
+                        stage="alignment_build_or_replace",
+                        status="failed",
+                        message="OCR alignment build-or-replace failed.",
+                        level="error",
+                        duration_ms=_duration_ms(alignment_start),
+                        error_type=type(exc).__name__,
+                        fields={"alignment_pages_built_or_replaced": False},
+                    )
+                raise
             else:
-                await recorder.record(
-                    stage="alignment_build_or_replace",
-                    status="completed",
-                    message="OCR alignment build-or-replace completed.",
-                    duration_ms=_duration_ms(alignment_start),
-                    payload_json={"alignment_pages_built_or_replaced": True},
-                    session=session,
-                )
+                if alignment_observed:
+                    await recorder.record(
+                        stage="alignment_build_or_replace",
+                        status="completed",
+                        message="OCR alignment build-or-replace completed.",
+                        duration_ms=_duration_ms(alignment_start),
+                        fields={"alignment_pages_built_or_replaced": True},
+                        session=session,
+                    )
             await session.commit()
             return alignment_pages_available
 

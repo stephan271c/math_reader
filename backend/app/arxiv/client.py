@@ -18,8 +18,8 @@ from app.arxiv.exceptions import (
 from app.arxiv.observability import (
     ArxivAcquisitionObserver,
     observe_arxiv_acquisition_best_effort,
-    pdf_download_payload,
-    source_fetch_payload,
+    pdf_download_fields,
+    source_fetch_fields,
 )
 from app.core.config import Settings
 from app.observability.timing import duration_ms
@@ -72,29 +72,11 @@ class ArxivClient:
         *,
         observer: ArxivAcquisitionObserver | None = None,
     ) -> AcquiredArxivDocument:
-        metadata_started_at = perf_counter()
-        try:
+        if observer is None:
             metadata = await self.resolve_metadata(requested)
-        except Exception as exc:
-            await observe_arxiv_acquisition_best_effort(
-                observer,
-                stage="arxiv_metadata",
-                status="failed",
-                message="arXiv metadata resolution failed.",
-                level="error",
-                duration_ms=duration_ms(metadata_started_at, perf_counter()),
-                error_type=type(exc).__name__,
-            )
-            raise
+        else:
+            metadata = await self._resolve_observed_metadata(requested, observer)
         exact = metadata.reference
-        await observe_arxiv_acquisition_best_effort(
-            observer,
-            stage="arxiv_metadata",
-            status="resolved",
-            message="arXiv metadata resolved to an exact version.",
-            duration_ms=duration_ms(metadata_started_at, perf_counter()),
-            payload_json={"canonical_arxiv_id": exact.requested_id},
-        )
 
         pdf_task = asyncio.create_task(
             self._download_observed_pdf(exact, observer=observer)
@@ -123,6 +105,37 @@ class ArxivClient:
             source=source,
         )
 
+    async def _resolve_observed_metadata(
+        self,
+        requested: ArxivReference,
+        observer: ArxivAcquisitionObserver,
+    ) -> ResolvedArxivMetadata:
+        metadata_started_at = perf_counter()
+        try:
+            metadata = await self.resolve_metadata(requested)
+        except Exception as exc:
+            await observe_arxiv_acquisition_best_effort(
+                observer,
+                stage="arxiv_metadata",
+                status="failed",
+                message="arXiv metadata resolution failed.",
+                level="error",
+                duration_ms=duration_ms(metadata_started_at, perf_counter()),
+                error_type=type(exc).__name__,
+                exception=exc,
+            )
+            raise
+        exact = metadata.reference
+        await observe_arxiv_acquisition_best_effort(
+            observer,
+            stage="arxiv_metadata",
+            status="resolved",
+            message="arXiv metadata resolved to an exact version.",
+            duration_ms=duration_ms(metadata_started_at, perf_counter()),
+            fields={"canonical_arxiv_id": exact.requested_id},
+        )
+        return metadata
+
     async def _download_observed_pdf(
         self,
         exact: ArxivReference,
@@ -130,6 +143,10 @@ class ArxivClient:
         observer: ArxivAcquisitionObserver | None,
     ) -> tuple[bytes, int, str]:
         """Download and observe the required exact-version PDF."""
+
+        if observer is None:
+            pdf_bytes = await self._download_pdf(exact)
+            return pdf_bytes, len(pdf_bytes), sha256_hex(pdf_bytes)
 
         pdf_started_at = perf_counter()
         try:
@@ -143,7 +160,8 @@ class ArxivClient:
                 level="error",
                 duration_ms=duration_ms(pdf_started_at, perf_counter()),
                 error_type=type(exc).__name__,
-                payload_json={"canonical_arxiv_id": exact.requested_id},
+                fields={"canonical_arxiv_id": exact.requested_id},
+                exception=exc,
             )
             raise
         pdf_byte_count = len(pdf_bytes)
@@ -154,9 +172,9 @@ class ArxivClient:
             status="downloaded",
             message="arXiv PDF acquired.",
             duration_ms=duration_ms(pdf_started_at, perf_counter()),
-            payload_json={
+            fields={
                 "canonical_arxiv_id": exact.requested_id,
-                **pdf_download_payload(
+                **pdf_download_fields(
                     byte_count=pdf_byte_count,
                     sha256=pdf_sha256,
                 ),
@@ -172,6 +190,9 @@ class ArxivClient:
     ) -> ArxivSourceFetch:
         """Fetch and observe optional source without masking typed outcomes."""
 
+        if observer is None:
+            return await self._fetch_source(exact)
+
         source_started_at = perf_counter()
         try:
             source = await self._fetch_source(exact)
@@ -184,7 +205,8 @@ class ArxivClient:
                 level="error",
                 duration_ms=duration_ms(source_started_at, perf_counter()),
                 error_type=type(exc).__name__,
-                payload_json={"canonical_arxiv_id": exact.requested_id},
+                fields={"canonical_arxiv_id": exact.requested_id},
+                exception=exc,
             )
             raise
         source_status = source.status.value
@@ -195,9 +217,9 @@ class ArxivClient:
             message=f"arXiv TeX source {source_status.replace('_', ' ')}.",
             level="info" if source_status == "downloaded" else "warning",
             duration_ms=duration_ms(source_started_at, perf_counter()),
-            payload_json={
+            fields={
                 "canonical_arxiv_id": exact.requested_id,
-                **source_fetch_payload(source),
+                **source_fetch_fields(source),
             },
         )
         return source

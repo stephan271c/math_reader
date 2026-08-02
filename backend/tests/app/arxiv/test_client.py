@@ -27,7 +27,7 @@ from doc_processing.arxiv import (
 from doc_processing.arxiv.source_inspection import SourceInspection
 
 
-class _TelemetryRecorder:
+class _DiagnosticObserver:
     def __init__(self, *, fail: bool = False) -> None:
         self.fail = fail
         self.events: list[dict[str, object]] = []
@@ -338,7 +338,7 @@ async def test_acquire_reports_safe_terminal_stage_order() -> None:
             request=request,
         )
 
-    recorder = _TelemetryRecorder()
+    recorder = _DiagnosticObserver()
     client, http_client = _client(handler)
     try:
         acquired = await client.acquire(
@@ -354,11 +354,39 @@ async def test_acquire_reports_safe_terminal_stage_order() -> None:
         ("arxiv_pdf", "downloaded"),
         ("tex_source", "downloaded"),
     ]
-    payloads = [event.get("payload_json", {}) for event in recorder.events]
-    assert payloads[0] == {"canonical_arxiv_id": "2012.40013v2"}
-    assert payloads[1]["remote_pdf_byte_count"] == len(b"%PDF-1.7 exact")
-    assert payloads[1]["remote_pdf_sha256"] == acquired.pdf_sha256
-    assert payloads[2]["tex_source_status"] == "downloaded"
+    fields = [event.get("fields", {}) for event in recorder.events]
+    assert fields[0] == {"canonical_arxiv_id": "2012.40013v2"}
+    assert fields[1]["remote_pdf_byte_count"] == len(b"%PDF-1.7 exact")
+    assert fields[1]["remote_pdf_sha256"] == acquired.pdf_sha256
+    assert fields[2]["tex_source_status"] == "downloaded"
+
+
+async def test_acquire_without_observer_skips_observability_timers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "export.arxiv.org":
+            return httpx.Response(200, content=_atom(), request=request)
+        if request.url.path.startswith("/pdf/"):
+            return httpx.Response(200, content=b"%PDF-1.7 exact", request=request)
+        return httpx.Response(
+            200,
+            content=b"\\documentclass{article}",
+            request=request,
+        )
+
+    def reject_timer() -> float:
+        raise AssertionError("off-mode acquisition must not read the stage timer")
+
+    monkeypatch.setattr("app.arxiv.client.perf_counter", reject_timer)
+    client, http_client = _client(handler)
+    try:
+        acquired = await client.acquire(normalize_arxiv_reference("2012.40013"))
+    finally:
+        await http_client.aclose()
+
+    assert acquired.pdf_bytes == b"%PDF-1.7 exact"
+    assert acquired.source.status is ArxivSourceStatus.downloaded
 
 
 async def test_observability_failure_does_not_fail_acquisition() -> None:
@@ -373,7 +401,7 @@ async def test_observability_failure_does_not_fail_acquisition() -> None:
     try:
         acquired = await client.acquire(
             normalize_arxiv_reference("2012.40013"),
-            observer=_TelemetryRecorder(fail=True),
+            observer=_DiagnosticObserver(fail=True),
         )
     finally:
         await http_client.aclose()

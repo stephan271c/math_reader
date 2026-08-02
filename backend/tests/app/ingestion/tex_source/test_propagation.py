@@ -10,7 +10,8 @@ from sqlalchemy import select
 
 import app.ingestion.tex_source as tex_source_module
 from app.arxiv.models import ArxivDocumentSource
-from app.core.config import Settings
+from app.core.config import PipelineDiagnosticDetail, Settings
+from app.ingestion.statement_observability import StatementPipelineTelemetryAdapter
 from app.ingestion.statements import StatementExtractionService
 from app.ingestion.tex_source import load_document_tex_result
 from app.observability.models import ObservabilityEvent
@@ -36,6 +37,92 @@ from tests.app.statement_pipeline_fakes import (
     install_statement_litellm_transport,
 )
 from tests.ocr_fixtures import canonical_ocr_payload
+
+
+@pytest.mark.parametrize(
+    "pipeline_diagnostic_detail",
+    [
+        PipelineDiagnosticDetail.OFF,
+        PipelineDiagnosticDetail.STANDARD,
+        PipelineDiagnosticDetail.VERBOSE,
+    ],
+)
+async def test_statement_service_routes_diagnostic_detail_to_pipeline(
+    session_factory,
+    app_factory,
+    monkeypatch: pytest.MonkeyPatch,
+    pipeline_diagnostic_detail: PipelineDiagnosticDetail,
+) -> None:
+    markdown = "Statement text."
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown=markdown,
+        ocr_blocks_json=canonical_ocr_payload(markdown, index=1),
+    )
+    received: list[dict[str, object]] = []
+
+    async def fake_pipeline(**kwargs):
+        received.append(kwargs)
+        payload = {
+            "chunking": {"chunk_count": 1},
+            "extraction": {"processed": 1},
+            "enrichment": {"statements_total": 1},
+            "resolved_statements": {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Theorem",
+                        "author_label": "1",
+                        "system_number": "1",
+                        "statement": markdown,
+                    }
+                ],
+                "summary": {"statements_total": 1},
+            },
+        }
+        return StatementPipelineResult.from_pipeline_data(
+            chunking=payload["chunking"],
+            extraction=payload["extraction"],
+            enrichment=payload["enrichment"],
+            resolved_statements=payload["resolved_statements"],
+            reconciliation_summary=(
+                None
+                if pipeline_diagnostic_detail is PipelineDiagnosticDetail.OFF
+                else _reconciliation_summary()
+            ),
+        )
+
+    monkeypatch.setattr(
+        "app.ingestion.statements.run_statement_pipeline_async",
+        fake_pipeline,
+    )
+
+    await StatementExtractionService(
+        session_factory,
+        settings=Settings(
+            _env_file=None,
+            pipeline_diagnostic_detail=pipeline_diagnostic_detail,
+        ),
+    ).run_statement_extraction(
+        document_id=document_id,
+        config=StatementPipelineConfig(),
+    )
+
+    assert len(received) == 1
+    kwargs = received[0]
+    if pipeline_diagnostic_detail is PipelineDiagnosticDetail.OFF:
+        assert kwargs["observer"] is None
+    else:
+        observer = kwargs["observer"]
+        assert isinstance(observer, StatementPipelineTelemetryAdapter)
+        assert observer.verbose is (
+            pipeline_diagnostic_detail is PipelineDiagnosticDetail.VERBOSE
+        )
+    verbose = pipeline_diagnostic_detail is PipelineDiagnosticDetail.VERBOSE
+    assert kwargs["collect_matcher_diagnostics"] is verbose
+    assert kwargs["include_diagnostic_details"] is verbose
+    assert kwargs["build_diagnostic_summary"] is (
+        pipeline_diagnostic_detail is not PipelineDiagnosticDetail.OFF
+    )
 
 
 @pytest.mark.parametrize(
@@ -228,7 +315,7 @@ async def test_statement_service_keeps_tex_intermediates_transient(
     async def fake_pipeline(**kwargs):
         assert kwargs["tex_result"] == tex_result
         assert kwargs["reconciliation_policy"].automatic_recovery_enabled
-        assert kwargs["statement_matcher_diagnostics_enabled"] is True
+        assert kwargs["collect_matcher_diagnostics"] is True
         result = build_statement_pipeline_result(
             {
                 "chunking": {"chunk_count": 1},
@@ -263,7 +350,8 @@ async def test_statement_service_keeps_tex_intermediates_transient(
         settings=Settings(
             _env_file=None,
             tex_aux_compilation_enabled=False,
-            statement_matcher_diagnostics_enabled=True,
+            pipeline_diagnostic_detail=PipelineDiagnosticDetail.VERBOSE,
+            diagnostic_event_persistence_enabled=True,
         ),
     ).run_statement_extraction(
         document_id=document_id,
@@ -278,7 +366,8 @@ async def test_statement_service_keeps_tex_intermediates_transient(
         events = list(
             await session.scalars(
                 select(ObservabilityEvent).where(
-                    ObservabilityEvent.document_id == document_id,
+                    ObservabilityEvent.correlation_json["document_id"].as_string()
+                    == str(document_id),
                     ObservabilityEvent.event_type.in_(
                         [
                             "document_pipeline.statement_extraction.tex_extract.completed",
@@ -317,15 +406,13 @@ async def test_statement_service_keeps_tex_intermediates_transient(
             "document_pipeline.statement_extraction.tex_reconcile.completed"
         ].payload_json == {
             "stage": "tex_reconcile",
-            "status": "completed",
-            **reconciliation.reconciliation_event_payload(),
+            **reconciliation.reconciliation_diagnostic_fields(),
         }
         assert events_by_type[
             "document_pipeline.statement_extraction.tex_reference_projection.completed"
         ].payload_json == {
             "stage": "tex_reference_projection",
-            "status": "completed",
-            **reconciliation.reference_projection_event_payload(),
+            **reconciliation.reference_projection_diagnostic_fields(),
         }
 
     assert len(pipeline_results) == 1
@@ -428,7 +515,10 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
 
     statement_count = await StatementExtractionService(
         session_factory,
-        settings=Settings(_env_file=None),
+        settings=Settings(
+            _env_file=None,
+            diagnostic_event_persistence_enabled=True,
+        ),
     ).run_statement_extraction(
         document_id=document_id,
         config=StatementPipelineConfig(extraction=deterministic_extraction_config()),
@@ -443,7 +533,8 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
     async with session_factory() as session:
         reconciliation_event = await session.scalar(
             select(ObservabilityEvent).where(
-                ObservabilityEvent.document_id == document_id,
+                ObservabilityEvent.correlation_json["document_id"].as_string()
+                == str(document_id),
                 ObservabilityEvent.event_type
                 == "document_pipeline.statement_extraction.tex_reconcile.completed",
             )
@@ -502,7 +593,8 @@ async def test_missing_projection_summary_records_no_completed_resolution_event(
         completed = list(
             await session.scalars(
                 select(ObservabilityEvent).where(
-                    ObservabilityEvent.document_id == document_id,
+                    ObservabilityEvent.correlation_json["document_id"].as_string()
+                    == str(document_id),
                     ObservabilityEvent.event_type.in_(
                         [
                             "document_pipeline.statement_extraction.tex_reconcile.completed",

@@ -34,8 +34,8 @@ async def test_unavailable_provider_defers_stable_failure_to_readiness_boundary(
     )
     provider = UnavailableMineruProvider(readiness)
 
-    assert provider.identity.observability_fields() == {"ocr_provider": "mineru"}
-    assert provider.runtime_observability_payload(verify_generation=True) == {
+    assert provider.identity.diagnostic_fields() == {"ocr_provider": "mineru"}
+    assert provider.runtime_diagnostic_fields(verify_generation=True) == {
         "ocr_method": "auto",
         "ocr_backend": "hybrid-engine",
         "ocr_effort": "medium",
@@ -113,12 +113,12 @@ async def test_runner_returns_data_before_temporary_outputs_are_cleaned(
 
     assert result.content.markdown == "line one"
     assert provider.identity.version == context.runtime.version
-    assert provider.runtime_observability_payload(verify_generation=True) == {
-        **context.invocation.observability_fields(),
+    assert provider.runtime_diagnostic_fields(verify_generation=True) == {
+        **context.invocation.diagnostic_fields(),
         "verify_generation": True,
     }
-    assert result.provider_metadata.observability_fields() == {
-        **context.invocation.observability_fields(),
+    assert result.provider_metadata.diagnostic_fields() == {
+        **context.invocation.diagnostic_fields(),
         "ocr_content_list_version": "v2",
     }
     assert commands[0][0] == context.runtime.executable
@@ -131,14 +131,7 @@ async def test_runner_returns_data_before_temporary_outputs_are_cleaned(
         if record.name == runtime_module.__name__
         and record.message.startswith("MinerU execution")
     ]
-    assert len(execution_records) == 2
-    assert all(
-        record.ocr_provider_version == context.runtime.version
-        and record.ocr_method == context.invocation.method
-        and record.ocr_backend == context.invocation.backend
-        and record.ocr_effort == context.invocation.effort
-        for record in execution_records
-    )
+    assert execution_records == []
     assert selected_paths is not None
     assert not job_root.exists()
     assert all(not path.exists() for path in selected_paths)

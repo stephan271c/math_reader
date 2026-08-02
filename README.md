@@ -428,19 +428,40 @@ a shared execution/stream store plus distributed mutation fencing. Canonical
 messages and exact checkpoint references remain the only durable conversation
 history and are reloaded after each stream settles.
 
-Observability retention:
+Developer diagnostics and LLM accounting:
 
-- `OBSERVABILITY_LOG_RETENTION_DAYS` defaults to `30`.
-- Set `OBSERVABILITY_LOG_RETENTION_DAYS` to an empty value, `none`, or `null`
-  to disable pruning.
-- Pruning deletes old rows from `observability_events` and `llm_usage_events`;
-  rows exactly at the cutoff are kept.
-- Pruning still runs when `DB_LOGGING_ENABLED=false`; that flag only disables new
-  DB-backed log writes.
+- `PIPELINE_DIAGNOSTIC_DETAIL` defaults to `standard`. Use `off` for the optional
+  pipeline-diagnostic fast path, or `verbose` for started-stage, per-chunk,
+  matcher, embedding-memory, and successful-request detail.
+- `DIAGNOSTIC_EVENT_PERSISTENCE_ENABLED` defaults to `false`; every emitted
+  diagnostic appears once in developer logs, and this switch optionally also
+  stores generic rows.
+- `LLM_USAGE_LOGGING_ENABLED` defaults to `true` and controls LLM usage and cost
+  persistence independently of pipeline diagnostic detail.
+- `DIAGNOSTIC_EVENT_RETENTION_DAYS` defaults to `30`. Set it to an empty
+  value, `none`, or `null` to disable pruning.
+- Pruning runs only when diagnostic persistence is enabled and deletes
+  `observability_events` rows older than the cutoff. Rows exactly at the cutoff
+  are kept. Normalized `llm_usage_events` rows are retained indefinitely.
 - The app schedules best-effort pruning and extraction config cleanup in the
   background on startup, at most once per day per process, so API readiness does
   not wait on retention deletes.
-- Manual pruning can be run from `backend/` with
-  `uv run python -m app.observability.maintenance`.
-- Manual `--now` cutoffs must include a timezone offset, for example
-  `--now 2026-02-01T12:00:00+00:00`.
+- Inspect the optional diagnostic rows and normalized accounting directly with
+  read-only SQL, for example:
+
+  ```sql
+  SELECT created_at, level, event_type, message, correlation_json, payload_json
+  FROM observability_events ORDER BY created_at DESC LIMIT 50;
+
+  SELECT created_at, operation, provider, model, success,
+         input_tokens, output_tokens, total_tokens, duration_ms, cost, cost_source
+  FROM llm_usage_events ORDER BY created_at DESC LIMIT 50;
+  ```
+
+- Diagnostic fields are an allowlisted developer contract. Never put prompts,
+  model responses, HTTP headers, application settings, API keys, tokens, or
+  other credentials in messages or diagnostic fields. LLM accounting stores
+  normalized numbers and bounded, explicitly selected failure text only; it
+  does not store raw provider payloads or arbitrary metadata.
+- OpenTelemetry and Langfuse are possible future integrations. There is no
+  exporter, adapter, or compatibility contract for either today.

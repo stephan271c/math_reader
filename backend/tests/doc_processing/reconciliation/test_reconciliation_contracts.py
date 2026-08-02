@@ -186,7 +186,7 @@ def test_reconciliation_defaults_matcher_diagnostics_to_disabled() -> None:
         [_llm(text, 0)],
         markdown_text=text,
         tex_result=_tex((_statement(0, text),)),
-        statement_matcher_diagnostics_enabled=True,
+        collect_matcher_diagnostics=True,
     )
 
     assert result.statement_link_diagnostics is None
@@ -203,7 +203,7 @@ def test_reconciliation_routes_positioned_tex_to_trusted_assignment() -> None:
         [_llm(text, 0)],
         markdown_text=text,
         tex_result=_tex((_statement(0, text),)),
-        statement_matcher_diagnostics_enabled=True,
+        collect_matcher_diagnostics=True,
     )
 
     assert result.statement_link_diagnostics is not None
@@ -220,7 +220,7 @@ def test_reconciliation_routes_positionless_tex_to_order_independent_assignment(
         [_llm(text, 0)],
         markdown_text=text,
         tex_result=_tex((statement,)),
-        statement_matcher_diagnostics_enabled=True,
+        collect_matcher_diagnostics=True,
     )
 
     assert result.statement_link_diagnostics is not None
@@ -245,7 +245,7 @@ def test_reconciliation_routes_order_breaking_source_diagnostic_independently() 
         [_llm(text, 0)],
         markdown_text=text,
         tex_result=tex_result,
-        statement_matcher_diagnostics_enabled=True,
+        collect_matcher_diagnostics=True,
     )
 
     assert result.statement_link_diagnostics is not None

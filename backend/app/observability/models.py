@@ -1,13 +1,12 @@
-"""ORM storage shapes for persisted observability rows.
+"""ORM storage shapes for diagnostic and normalized LLM-accounting rows.
 
-Application code should write these tables through ObservabilityService so text
-and JSON payloads are redacted before they become durable diagnostics.
+Application code writes generic diagnostics through DiagnosticRecorder and LLM
+accounting through NormalizedLlmUsageRecorder.
 """
 
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any
 from uuid import UUID
 
 from sqlalchemy import Boolean, DateTime, Index, Integer, Numeric, Uuid, func
@@ -15,6 +14,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, UUIDPrimaryKeyMixin
 from app.db.types import NulStrippingJSON, NulStrippingString, NulStrippingText
+from app.observability.contracts import JsonScalar, JsonValue
 
 
 class CreatedAtMixin:
@@ -26,54 +26,32 @@ class CreatedAtMixin:
 
 
 class ObservabilityEvent(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
-    """Generic timeline event with correlation fields, not application state."""
+    """Ephemeral diagnostic event retained for optional local inspection."""
 
     __tablename__ = "observability_events"
     __table_args__ = (
         Index("ix_observability_events_created_at", "created_at"),
-        Index("ix_observability_events_event_type", "event_type"),
-        Index("ix_observability_events_request_id", "request_id"),
-        Index("ix_observability_events_parent_request_id", "parent_request_id"),
-        Index("ix_observability_events_celery_task_id", "celery_task_id"),
-        Index("ix_observability_events_document_id", "document_id"),
-        Index("ix_observability_events_project_id", "project_id"),
-        Index("ix_observability_events_thread_id", "thread_id"),
-        Index("ix_observability_events_chat_message_id", "chat_message_id"),
-        Index("ix_observability_events_chat_turn_id", "chat_turn_id"),
-        Index("ix_observability_events_pipeline_phase", "pipeline_phase"),
+        Index(
+            "ix_observability_events_event_type_created_at",
+            "event_type",
+            "created_at",
+        ),
     )
 
     level: Mapped[str] = mapped_column(NulStrippingString(16), nullable=False)
     event_type: Mapped[str] = mapped_column(NulStrippingString(128), nullable=False)
     message: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
-    logger_name: Mapped[str | None] = mapped_column(
-        NulStrippingString(255), nullable=True
-    )
-    request_id: Mapped[str | None] = mapped_column(
-        NulStrippingString(255), nullable=True
-    )
-    parent_request_id: Mapped[str | None] = mapped_column(
-        NulStrippingString(255), nullable=True
-    )
-    celery_task_id: Mapped[str | None] = mapped_column(
-        NulStrippingString(255), nullable=True
-    )
-    document_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
-    project_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
-    thread_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
-    chat_message_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
-    chat_turn_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
-    pipeline_phase: Mapped[str | None] = mapped_column(
-        NulStrippingString(128), nullable=True
-    )
     status: Mapped[str | None] = mapped_column(NulStrippingString(64), nullable=True)
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error_type: Mapped[str | None] = mapped_column(
         NulStrippingString(255), nullable=True
     )
     error_message: Mapped[str | None] = mapped_column(NulStrippingText(), nullable=True)
-    payload_json: Mapped[dict[str, Any] | None] = mapped_column(
-        NulStrippingJSON(), nullable=True
+    correlation_json: Mapped[dict[str, JsonScalar]] = mapped_column(
+        NulStrippingJSON(), nullable=False, default=dict
+    )
+    payload_json: Mapped[dict[str, JsonValue]] = mapped_column(
+        NulStrippingJSON(), nullable=False, default=dict
     )
 
 
@@ -83,17 +61,12 @@ class LlmUsageEvent(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     __tablename__ = "llm_usage_events"
     __table_args__ = (
         Index("ix_llm_usage_events_created_at", "created_at"),
-        Index("ix_llm_usage_events_request_id", "request_id"),
-        Index("ix_llm_usage_events_parent_request_id", "parent_request_id"),
-        Index("ix_llm_usage_events_celery_task_id", "celery_task_id"),
-        Index("ix_llm_usage_events_document_id", "document_id"),
-        Index("ix_llm_usage_events_project_id", "project_id"),
-        Index("ix_llm_usage_events_thread_id", "thread_id"),
-        Index("ix_llm_usage_events_chat_message_id", "chat_message_id"),
-        Index("ix_llm_usage_events_chat_turn_id", "chat_turn_id"),
-        Index("ix_llm_usage_events_pipeline_phase", "pipeline_phase"),
-        Index("ix_llm_usage_events_llm_call_id", "llm_call_id"),
-        Index("ix_llm_usage_events_model_created_at", "model", "created_at"),
+        Index(
+            "ix_llm_usage_events_provider_model_created_at",
+            "provider",
+            "model",
+            "created_at",
+        ),
     )
 
     request_id: Mapped[str | None] = mapped_column(
@@ -134,12 +107,3 @@ class LlmUsageEvent(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         NulStrippingString(255), nullable=True
     )
     error_message: Mapped[str | None] = mapped_column(NulStrippingText(), nullable=True)
-    raw_usage_json: Mapped[dict[str, Any] | None] = mapped_column(
-        NulStrippingJSON(), nullable=True
-    )
-    raw_response_metadata_json: Mapped[dict[str, Any] | None] = mapped_column(
-        NulStrippingJSON(), nullable=True
-    )
-    observability_metadata_json: Mapped[dict[str, Any] | None] = mapped_column(
-        NulStrippingJSON(), nullable=True
-    )

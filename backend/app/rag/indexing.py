@@ -12,7 +12,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.config import EmbeddingBackend, Settings
+from app.core.config import EmbeddingBackend, PipelineDiagnosticDetail, Settings
 from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
@@ -20,10 +20,11 @@ from app.document_pipeline.state import (
 )
 from app.documents.ocr_source import (
     PdfBackedOcrLayoutSource,
-    alignment_observability_payload,
+    alignment_diagnostic_fields,
     load_pdf_backed_ocr_layout_source,
 )
 from app.observability.contracts import CorrelationSnapshot
+from app.observability.diagnostics import DiagnosticRecorder
 from app.rag.embeddings import EmbeddingRuntime
 from app.rag.drafts import (
     RagChunkDraft,
@@ -36,7 +37,6 @@ from app.observability.stage_recorder import (
     PipelineStageRecorder,
     run_observed_stage,
 )
-from app.rag.observability import rag_stage_recorder
 from app.rag.repository import (
     RAGCheckpointRepository,
     RAGIndexingSourceStaleError,
@@ -85,13 +85,13 @@ class RAGIndexingService:
         """Build and persist RAG chunks, returning the pre-embedding result."""
 
         await self._heartbeat(fence=fence)
-        recorder = rag_stage_recorder(
-            self.session_factory,
-            self.settings,
+        recorder = PipelineStageRecorder(
+            DiagnosticRecorder(self.session_factory, self.settings),
+            detail=self.settings.pipeline_diagnostic_detail,
             document_id=fence.document_id,
-            correlation=correlation,
-            logger=logger,
-            logger_name=__name__,
+            correlation=correlation or CorrelationSnapshot(),
+            pipeline_phase="rag",
+            event_name_prefix="document_pipeline.rag",
         )
         ocr_layout_source, statement_records = await self._load_indexing_input_observed(
             document_id=fence.document_id,
@@ -140,6 +140,10 @@ class RAGIndexingService:
             ocr_layout_source = await load_pdf_backed_ocr_layout_source(
                 self.session_factory,
                 document_id=document_id,
+                collect_diagnostics=(
+                    self.settings.pipeline_diagnostic_detail
+                    is PipelineDiagnosticDetail.VERBOSE
+                ),
             )
             async with self.session_factory() as session:
                 statement_records = await StatementIndexRepository(
@@ -154,14 +158,14 @@ class RAGIndexingService:
             started_message="RAG input load started.",
             completed_message="RAG input load completed.",
             operation=load_indexing_input,
-            completed_payload=lambda value: alignment_observability_payload(value[0]),
+            completed_fields=lambda value: alignment_diagnostic_fields(value[0]),
             failed_message="RAG input load failed.",
             exception_statuses=(
                 ObservedStageExceptionStatus(
                     exception_type=DocumentPipelineDocumentMissing,
                     status="skipped",
                     message="RAG input load skipped because the document is missing.",
-                    payload={"missing_document": True},
+                    fields={"missing_document": True},
                 ),
             ),
         )
@@ -208,7 +212,7 @@ class RAGIndexingService:
             started_message="RAG chunking started.",
             completed_message="RAG chunking completed.",
             operation=build_rag_result,
-            completed_payload=_chunk_payload,
+            completed_fields=_chunk_fields,
             failed_message="RAG chunking failed.",
         )
 
@@ -227,15 +231,30 @@ class RAGIndexingService:
         embedding_device = self.settings.embedding_device
         embedding_backend = self.settings.embedding_backend
         embedding_batch_size = self.settings.embedding_batch_size
-        embedding_verbose_diagnostics = self.settings.embedding_verbose_diagnostics
-        started_payload = {
-            "chunk_count": chunk_count,
-            "embedding_model": embedding_model,
-            "embedding_device": embedding_device,
-            "embedding_backend": embedding_backend,
-            "embedding_batch_size": embedding_batch_size,
-            "embedding_verbose_diagnostics": embedding_verbose_diagnostics,
-        }
+        collect_diagnostics = recorder.detail is PipelineDiagnosticDetail.VERBOSE
+        detail_fields = (
+            {
+                "embedding_model": embedding_model,
+                "embedding_device": embedding_device,
+                "embedding_backend": embedding_backend,
+                "embedding_batch_size": embedding_batch_size,
+            }
+            if collect_diagnostics
+            else {}
+        )
+        started_fields = (
+            {"chunk_count": chunk_count, **detail_fields}
+            if recorder.event_enabled(status="started")
+            else None
+        )
+        terminal_fields = (
+            {
+                "chunk_count": chunk_count,
+                **detail_fields,
+            }
+            if recorder.event_enabled(status="completed")
+            else None
+        )
         return await run_observed_stage(
             recorder=recorder,
             stage=stage,
@@ -247,16 +266,16 @@ class RAGIndexingService:
                 embedding_device=embedding_device,
                 embedding_backend=embedding_backend,
                 embedding_batch_size=embedding_batch_size,
-                embedding_verbose_diagnostics=embedding_verbose_diagnostics,
+                collect_diagnostics=collect_diagnostics,
                 fence=fence,
             ),
-            started_payload=started_payload,
-            completed_payload=lambda embedded_result: {
-                **started_payload,
+            started_fields=started_fields,
+            completed_fields=lambda embedded_result: {
+                **(terminal_fields or {}),
                 "embedding_count": len(embedded_result.chunks),
             },
             failed_message="RAG embedding failed.",
-            failed_payload=started_payload,
+            failed_fields=terminal_fields,
         )
 
     async def _persist_chunks_mark_indexed_and_commit_observed(
@@ -269,12 +288,16 @@ class RAGIndexingService:
         """Write vectors and mark the document indexed in one observed commit."""
 
         stage = "vector_write"
-        payload = {
-            **_chunk_payload(result),
-            "embedding_count": len(result.chunks),
-            "vector_write_count": len(result.chunks),
-            "upsert_count": len(result.chunks),
-        }
+        fields = (
+            {
+                **_chunk_fields(result),
+                "embedding_count": len(result.chunks),
+                "vector_write_count": len(result.chunks),
+                "upsert_count": len(result.chunks),
+            }
+            if recorder.event_enabled(status="completed")
+            else None
+        )
         await run_observed_stage(
             recorder=recorder,
             stage=stage,
@@ -284,16 +307,19 @@ class RAGIndexingService:
                 result=result,
                 fence=fence,
             ),
-            started_payload=payload,
-            completed_payload=payload,
+            started_fields=fields,
+            completed_fields=fields,
             failed_message="RAG vector write failed.",
-            failed_payload=payload,
+            failed_fields=fields,
             exception_statuses=(
                 ObservedStageExceptionStatus(
                     exception_type=DocumentPipelineDocumentMissing,
                     status="skipped",
                     message="RAG vector write skipped because the document is missing.",
-                    payload=lambda _exc: {**payload, "missing_document": True},
+                    fields=lambda _exc: {
+                        **(fields or {}),
+                        "missing_document": True,
+                    },
                 ),
                 ObservedStageExceptionStatus(
                     exception_type=RAGIndexingSourceStaleError,
@@ -301,7 +327,7 @@ class RAGIndexingService:
                     message=(
                         "RAG vector write skipped because its OCR source is stale."
                     ),
-                    payload=lambda _exc: {**payload, "stale_source": True},
+                    fields=lambda _exc: {**(fields or {}), "stale_source": True},
                 ),
             ),
         )
@@ -314,7 +340,7 @@ class RAGIndexingService:
         embedding_device: str,
         embedding_backend: EmbeddingBackend,
         embedding_batch_size: int,
-        embedding_verbose_diagnostics: bool,
+        collect_diagnostics: bool,
         fence: RAGExecutionFence,
     ) -> RagEmbeddedIndexingResult:
         """Attach embeddings without changing chunk ordering or metadata."""
@@ -352,7 +378,7 @@ class RAGIndexingService:
                 device=embedding_device,
                 backend=embedding_backend,
                 batch_size=embedding_batch_size,
-                verbose_diagnostics=embedding_verbose_diagnostics,
+                collect_diagnostics=collect_diagnostics,
             )
             checkpoint = {
                 result.chunks[index].chunk_id: embedding
@@ -458,7 +484,7 @@ class RAGIndexingService:
             await session.commit()
 
 
-def _chunk_payload(result: RagIndexingResult) -> dict[str, int]:
+def _chunk_fields(result: RagIndexingResult) -> dict[str, int]:
     return {
         "chunk_count": result.chunk_count,
         "oversized_chunk_count": result.oversized_chunk_count,

@@ -217,13 +217,13 @@ async def test_run_model_is_representation_safe_through_langgraph_request(
 @pytest.mark.parametrize(
     ("context_key", "field_label"),
     (
-        ("observabilityRequestId", "request id"),
-        ("observabilityThreadId", "thread_id"),
-        ("observabilityChatMessageId", "chat_message_id"),
-        ("observabilityChatTurnId", "chat_turn_id"),
+        ("correlationRequestId", "request id"),
+        ("correlationThreadId", "thread_id"),
+        ("correlationChatMessageId", "chat_message_id"),
+        ("correlationChatTurnId", "chat_turn_id"),
     ),
 )
-def test_pdf_chat_model_call_correlation_rejects_missing_observability_key(
+def test_pdf_chat_model_call_correlation_rejects_missing_correlation_key(
     context_key: str,
     field_label: str,
 ) -> None:
@@ -237,13 +237,13 @@ def test_pdf_chat_model_call_correlation_rejects_missing_observability_key(
 @pytest.mark.parametrize(
     ("context_key", "field_label"),
     (
-        ("observabilityRequestId", "request id"),
-        ("observabilityThreadId", "thread_id"),
-        ("observabilityChatMessageId", "chat_message_id"),
-        ("observabilityChatTurnId", "chat_turn_id"),
+        ("correlationRequestId", "request id"),
+        ("correlationThreadId", "thread_id"),
+        ("correlationChatMessageId", "chat_message_id"),
+        ("correlationChatTurnId", "chat_turn_id"),
     ),
 )
-def test_pdf_chat_model_call_correlation_rejects_none_observability_values(
+def test_pdf_chat_model_call_correlation_rejects_none_correlation_values(
     context_key: str,
     field_label: str,
 ) -> None:
@@ -258,9 +258,9 @@ def test_pdf_chat_model_call_correlation_rejects_none_observability_values(
     ("context_key", "field_name"),
     (
         ("project_id", "project_id"),
-        ("observabilityThreadId", "thread_id"),
-        ("observabilityChatMessageId", "chat_message_id"),
-        ("observabilityChatTurnId", "chat_turn_id"),
+        ("correlationThreadId", "thread_id"),
+        ("correlationChatMessageId", "chat_message_id"),
+        ("correlationChatTurnId", "chat_turn_id"),
     ),
 )
 @pytest.mark.parametrize("value", ("", "   "))
@@ -281,23 +281,23 @@ def test_pdf_chat_model_call_correlation_rejects_blank_request_id(
     value: str,
 ) -> None:
     context = _pdf_chat_model_call_context(project_id=str(uuid4()))
-    context["observabilityRequestId"] = value
+    context["correlationRequestId"] = value
 
     with pytest.raises(RuntimeError, match="request id"):
         _model_call_correlation(context)
 
 
-def test_pdf_chat_model_call_correlation_uses_routed_observability_context() -> None:
+def test_pdf_chat_model_call_correlation_uses_routed_correlation_context() -> None:
     project_id = uuid4()
     thread_id = uuid4()
     message_id = uuid4()
     turn_id = uuid4()
     context = _pdf_chat_model_call_context(
         project_id=str(project_id),
-        observability_request_id="req_pdf_chat_routed",
-        observability_thread_id=str(thread_id),
-        observability_chat_message_id=str(message_id),
-        observability_chat_turn_id=str(turn_id),
+        correlation_request_id="req_pdf_chat_routed",
+        correlation_thread_id=str(thread_id),
+        correlation_chat_message_id=str(message_id),
+        correlation_chat_turn_id=str(turn_id),
     )
 
     correlation = _model_call_correlation(context)

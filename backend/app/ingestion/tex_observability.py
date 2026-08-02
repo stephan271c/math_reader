@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from app.observability.contracts import JsonValue
 from app.observability.stage_recorder import PipelineStageRecorder
 from doc_processing.tex_source import (
     HISTORICAL_AUX_COMPILATION_PROFILE,
@@ -18,39 +19,59 @@ from doc_processing.tex_source.contracts import TexExtractionResult
 _SAFE_VERSION_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 
 
-def tex_extraction_payload(
+def tex_extraction_diagnostic_fields(
     result: TexExtractionResult | None,
-) -> dict[str, object]:
+    *,
+    include_details: bool = True,
+) -> dict[str, JsonValue]:
     if result is None:
         return {"tex_statement_count": 0}
-    return {
+    payload: dict[str, JsonValue] = {
         "tex_statement_count": len(result.statements),
-        "tex_extractor_version": f"schema-{result.schema_version}",
         "tex_source_status": result.status,
     }
+    if include_details:
+        payload["tex_extractor_version"] = f"schema-{result.schema_version}"
+    return payload
 
 
-def tex_aux_payload(result: TexExtractionResult | None) -> dict[str, object]:
+def tex_aux_diagnostic_fields(
+    result: TexExtractionResult | None,
+    *,
+    include_details: bool = True,
+) -> dict[str, JsonValue]:
     if result is None:
-        return {
+        payload: dict[str, JsonValue] = {
             "aux_status": "unavailable",
             "aux_available": False,
-            "aux_attempt_count": 0,
-            "aux_successful_engine": None,
             "aux_had_errors": False,
-            "aux_label_mapping_count": 0,
-            "aux_bibliography_mapping_count": 0,
         }
+        if include_details:
+            payload.update(
+                {
+                    "aux_attempt_count": 0,
+                    "aux_successful_engine": None,
+                    "aux_label_mapping_count": 0,
+                    "aux_bibliography_mapping_count": 0,
+                }
+            )
+        return payload
     aux = result.aux
-    payload: dict[str, object] = {
+    payload: dict[str, JsonValue] = {
         "aux_status": aux.status,
         "aux_available": aux.mappings_available,
-        "aux_attempt_count": aux.attempt_count,
-        "aux_successful_engine": aux.engine,
         "aux_had_errors": aux.had_errors,
-        "aux_label_mapping_count": len(aux.label_to_display_number),
-        "aux_bibliography_mapping_count": len(aux.bibliography_key_to_marker),
     }
+    if not include_details:
+        return payload
+    payload.update(
+        {
+            "aux_attempt_count": aux.attempt_count,
+            "aux_successful_engine": aux.engine,
+            "aux_label_mapping_count": len(aux.label_to_display_number),
+            "aux_bibliography_mapping_count": len(aux.bibliography_key_to_marker),
+        }
+    )
     runner_profile = aux.metadata.get("runner_profile")
     compilation_profile = aux.metadata.get("compilation_profile")
     policy_version = aux.metadata.get("runner_policy_version")
@@ -73,6 +94,7 @@ async def record_tex_source_outcomes(
     recorder: PipelineStageRecorder,
     *,
     tex_result: TexExtractionResult | None,
+    verbose: bool,
 ) -> None:
     """Record source parsing and AUX outcomes without source text or logs."""
 
@@ -82,7 +104,10 @@ async def record_tex_source_outcomes(
             status="skipped",
             message="TeX extraction skipped because source was unavailable.",
             level="warning",
-            payload_json=tex_extraction_payload(None),
+            fields=tex_extraction_diagnostic_fields(
+                None,
+                include_details=verbose,
+            ),
         )
     else:
         extract_status = (
@@ -103,7 +128,10 @@ async def record_tex_source_outcomes(
                 if tex_result.status in {"partial", "unavailable"}
                 else "info"
             ),
-            payload_json=tex_extraction_payload(tex_result),
+            fields=tex_extraction_diagnostic_fields(
+                tex_result,
+                include_details=verbose,
+            ),
         )
 
     aux_status = tex_result.aux.status if tex_result is not None else "unavailable"
@@ -112,7 +140,10 @@ async def record_tex_source_outcomes(
         status=aux_status,
         message=f"TeX AUX enrichment {aux_status.replace('_', ' ')}.",
         level="info" if aux_status == "available" else "warning",
-        payload_json=tex_aux_payload(tex_result),
+        fields=tex_aux_diagnostic_fields(
+            tex_result,
+            include_details=verbose,
+        ),
     )
 
 
@@ -121,6 +152,7 @@ async def record_tex_resolution_outcomes(
     *,
     tex_result: TexExtractionResult | None,
     reconciliation: ReconciliationObservabilitySummary,
+    verbose: bool,
 ) -> None:
     """Record reconciliation/projection terminal outcomes from typed counts."""
 
@@ -136,21 +168,25 @@ async def record_tex_resolution_outcomes(
             status="skipped",
             message="TeX statement reference projection skipped.",
             level="warning",
-            payload_json={"projection_outcome": "no_tex"},
+            fields={"projection_outcome": "no_tex"},
         )
         return
     if not isinstance(reconciliation, ReconciliationObservabilitySummary):
         raise ValueError(
             "TeX pipeline result is missing typed reconciliation provenance"
         )
-    reconciliation_payload = reconciliation.reconciliation_event_payload()
-    projection_payload = reconciliation.reference_projection_event_payload()
+    reconciliation_payload = reconciliation.reconciliation_diagnostic_fields(
+        include_details=verbose
+    )
+    projection_payload = reconciliation.reference_projection_diagnostic_fields(
+        include_details=verbose
+    )
 
     await recorder.record(
         stage="tex_reconcile",
         status="completed",
         message="TeX/OCR statement reconciliation completed.",
-        payload_json=reconciliation_payload,
+        fields=reconciliation_payload,
     )
 
     await recorder.record(
@@ -168,7 +204,7 @@ async def record_tex_resolution_outcomes(
             and reconciliation.reference_projection_totals.skipped_conflicts
             else "info"
         ),
-        payload_json=projection_payload,
+        fields=projection_payload,
     )
 
 
@@ -194,6 +230,6 @@ __all__ = [
     "record_tex_pipeline_failure",
     "record_tex_resolution_outcomes",
     "record_tex_source_outcomes",
-    "tex_aux_payload",
-    "tex_extraction_payload",
+    "tex_aux_diagnostic_fields",
+    "tex_extraction_diagnostic_fields",
 ]

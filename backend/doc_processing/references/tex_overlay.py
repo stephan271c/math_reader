@@ -364,17 +364,11 @@ class TexReferenceProjectionTotals:
         cls, decisions: Sequence[TexEdgeDecision]
     ) -> "TexReferenceProjectionTotals":
         counts = Counter(decision.decision for decision in decisions)
-        valid = {
-            "corroborated",
-            "corrected",
-            "projected",
-            "ambiguous_locator_appended",
-        }
         skipped_conflicts = {
             "target_identity_conflict",
             "target_absent",
         }
-        valid_count = sum(counts[kind] for kind in valid)
+        valid_count = sum(counts[kind] for kind in _APPLICATION_TEX_EDGE_DECISIONS)
         skipped_count = sum(counts[kind] for kind in skipped_conflicts)
         return cls(
             mentions_considered=len(decisions),

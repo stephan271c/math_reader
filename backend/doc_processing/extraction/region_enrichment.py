@@ -127,7 +127,7 @@ class TexReferenceProjectionStageResult:
 class StatementPublicationStageResult:
     resolved_statements: dict[str, Any]
     enrichment: dict[str, Any]
-    reconciliation_summary: ReconciliationObservabilitySummary
+    reconciliation_summary: ReconciliationObservabilitySummary | None
     outcome: StatementPublicationOutcome
 
 
@@ -764,7 +764,7 @@ def run_structural_reconciliation_stage(
     markdown_text: str,
     tex_result: TexExtractionResult | None = None,
     reconciliation_policy: ReconciliationPolicy | None = None,
-    statement_matcher_diagnostics_enabled: bool = False,
+    collect_matcher_diagnostics: bool = False,
 ) -> StructuralReconciliationStageResult:
     """Own flattened parts through structural TeX/LLM/OCR reconciliation."""
     parts = extraction.parts
@@ -782,7 +782,7 @@ def run_structural_reconciliation_stage(
         tex_result=tex_result,
         llm_locations=llm_locations,
         policy=reconciliation_policy,
-        statement_matcher_diagnostics_enabled=(statement_matcher_diagnostics_enabled),
+        collect_matcher_diagnostics=(collect_matcher_diagnostics),
     )
     reconciled_statements = tuple(deepcopy(reconciliation_result.statements))
     reconciled_part_contexts = _reconciled_part_contexts(
@@ -953,6 +953,8 @@ def run_statement_publication_stage(
     projection: TexReferenceProjectionStageResult,
     *,
     document_id: str,
+    include_diagnostic_details: bool = True,
+    build_diagnostic_summary: bool = True,
 ) -> StatementPublicationStageResult:
     """Publish exactly one graph after every preceding stage has succeeded."""
 
@@ -982,21 +984,27 @@ def run_statement_publication_stage(
         )
         if body_repair is not None:
             published["body_repair"] = body_repair.to_ocr_provenance_payload()
-    projection_result = (
-        TexReferenceProjectionResult(
-            statements=tuple(resolved_statements),
-            decisions=projection.decisions,
-            totals=projection.totals,
-        )
-        if projection.totals is not None
-        else None
+    expected_outcome = classify_tex_reference_projection_outcome(
+        projection.decisions if projection.totals is not None else None
     )
-    reconciliation_summary = ReconciliationObservabilitySummary.from_results(
-        reconciliation_result,
-        projection=projection_result,
-    )
-    if reconciliation_summary.reference_projection_outcome != projection.outcome:
+    if expected_outcome != projection.outcome:
         raise ValueError("publication outcome disagrees with projection decisions")
+    reconciliation_summary = None
+    if build_diagnostic_summary:
+        projection_result = (
+            TexReferenceProjectionResult(
+                statements=tuple(resolved_statements),
+                decisions=projection.decisions,
+                totals=projection.totals,
+            )
+            if projection.totals is not None
+            else None
+        )
+        reconciliation_summary = ReconciliationObservabilitySummary.from_results(
+            reconciliation_result,
+            projection=projection_result,
+            include_details=include_diagnostic_details,
+        )
     result = {
         "statements": resolved_statements,
         "summary": build_reference_resolution_summary(

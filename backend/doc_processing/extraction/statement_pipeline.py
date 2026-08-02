@@ -13,7 +13,7 @@ from doc_processing.reconciliation.observability import (
     ReconciliationObservabilitySummary,
 )
 from doc_processing.tex_source.contracts import TexExtractionResult
-from app.observability.contracts import LlmUsageObserver
+from app.observability.contracts import JsonValue, LlmUsageObserver
 
 from .chunks import build_markdown_chunks
 from .contracts import StatementPipelineConfig
@@ -42,10 +42,10 @@ from .region_enrichment import (
 
 @dataclass(frozen=True, slots=True, init=False)
 class StatementPipelineResult:
-    """Response-shaped pipeline payload with a typed observability side result."""
+    """Response-shaped pipeline payload with an optional diagnostic summary."""
 
     _payload: dict[str, Any]
-    reconciliation_summary: ReconciliationObservabilitySummary
+    reconciliation_summary: ReconciliationObservabilitySummary | None
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         del args, kwargs
@@ -59,11 +59,14 @@ class StatementPipelineResult:
         extraction: Mapping[str, Any],
         enrichment: Mapping[str, Any],
         resolved_statements: Mapping[str, Any],
-        reconciliation_summary: ReconciliationObservabilitySummary,
+        reconciliation_summary: ReconciliationObservabilitySummary | None,
     ) -> StatementPipelineResult:
-        """Serialize one typed reconciliation authority into response data."""
+        """Serialize an optional typed reconciliation side result."""
 
-        if not isinstance(reconciliation_summary, ReconciliationObservabilitySummary):
+        if reconciliation_summary is not None and not isinstance(
+            reconciliation_summary,
+            ReconciliationObservabilitySummary,
+        ):
             raise ValueError("pipeline reconciliation summary is not typed")
         resolved_payload = dict(resolved_statements)
         raw_resolved_summary = resolved_payload.get("summary")
@@ -71,15 +74,16 @@ class StatementPipelineResult:
             raise ValueError("resolved statement summary must be a concrete dictionary")
         resolved_summary = dict(raw_resolved_summary)
         enrichment_payload = dict(enrichment)
-        reconciliation_payload = reconciliation_summary.to_payload()
-        resolved_summary["reconciliation"] = deepcopy(reconciliation_payload)
+        if reconciliation_summary is not None:
+            reconciliation_payload = reconciliation_summary.to_payload()
+            resolved_summary["reconciliation"] = deepcopy(reconciliation_payload)
+            enrichment_payload["reconciliation_totals"] = deepcopy(
+                reconciliation_payload["link_counts"]
+            )
+            enrichment_payload["reference_projection_totals"] = deepcopy(
+                reconciliation_payload.get("reference_projection_totals")
+            )
         resolved_payload["summary"] = resolved_summary
-        enrichment_payload["reconciliation_totals"] = deepcopy(
-            reconciliation_payload["link_counts"]
-        )
-        enrichment_payload["reference_projection_totals"] = deepcopy(
-            reconciliation_payload.get("reference_projection_totals")
-        )
 
         instance = object.__new__(cls)
         object.__setattr__(
@@ -121,26 +125,33 @@ async def run_statement_pipeline_async(
     usage_observer: LlmUsageObserver | None = None,
     tex_result: TexExtractionResult | None = None,
     reconciliation_policy: ReconciliationPolicy | None = None,
-    statement_matcher_diagnostics_enabled: bool = False,
+    collect_matcher_diagnostics: bool = False,
+    include_diagnostic_details: bool = True,
+    build_diagnostic_summary: bool = True,
 ) -> StatementPipelineResult:
-    chunk_planning_start = perf_counter()
-    try:
+    if observer is None:
         chunks = build_markdown_chunks(
             markdown_text,
             limit=config.extraction_chunk_limit,
         )
-    except Exception as exc:
-        await notify_statement_event(
-            observer,
-            stage=StatementTelemetryStage.CHUNKS_PLANNED,
-            status=StatementTelemetryStatus.FAILED,
-            level="error",
-            duration_ms=duration_ms(chunk_planning_start),
-            error=exc,
-            payload_json={"chunk_limit": config.extraction_chunk_limit},
-        )
-        raise
-    chunk_char_counts = [len(chunk.source_text) for chunk in chunks]
+    else:
+        chunk_planning_start = perf_counter()
+        try:
+            chunks = build_markdown_chunks(
+                markdown_text,
+                limit=config.extraction_chunk_limit,
+            )
+        except Exception as exc:
+            await notify_statement_event(
+                observer,
+                stage=StatementTelemetryStage.CHUNKS_PLANNED,
+                status=StatementTelemetryStatus.FAILED,
+                level="error",
+                duration_ms=duration_ms(chunk_planning_start),
+                error=exc,
+                fields={"chunk_limit": config.extraction_chunk_limit},
+            )
+            raise
     chunking = {
         "limit": config.extraction_chunk_limit,
         "chunk_count": len(chunks),
@@ -154,19 +165,23 @@ async def run_statement_pipeline_async(
             for chunk in chunks
         ],
     }
-    await notify_statement_event(
-        observer,
-        stage=StatementTelemetryStage.CHUNKS_PLANNED,
-        status=StatementTelemetryStatus.COMPLETED,
-        payload_json={
+    if observer is not None:
+        chunk_char_counts = [len(chunk.source_text) for chunk in chunks]
+        chunk_planning_fields: dict[str, JsonValue] = {
             "chunk_count": len(chunks),
             "chunk_limit": config.extraction_chunk_limit,
             "total_chunk_chars": sum(chunk_char_counts),
             "min_chunk_chars": min(chunk_char_counts) if chunk_char_counts else 0,
             "max_chunk_chars": max(chunk_char_counts) if chunk_char_counts else 0,
-            "chunk_ids": [chunk.chunk_id for chunk in chunks],
-        },
-    )
+        }
+        if include_diagnostic_details:
+            chunk_planning_fields["chunk_ids"] = [chunk.chunk_id for chunk in chunks]
+        await notify_statement_event(
+            observer,
+            stage=StatementTelemetryStage.CHUNKS_PLANNED,
+            status=StatementTelemetryStatus.COMPLETED,
+            fields=chunk_planning_fields,
+        )
     if progress_callback is not None:
         await report_required_progress(
             progress_callback=progress_callback,
@@ -179,7 +194,7 @@ async def run_statement_pipeline_async(
         ExtractionStageResult,
         dict[str, Any],
         dict[str, Any],
-        ReconciliationObservabilitySummary,
+        ReconciliationObservabilitySummary | None,
     ]:
         extraction = await _run_extraction_async(
             chunks,
@@ -192,25 +207,24 @@ async def run_statement_pipeline_async(
             progress_callback=progress_callback,
             observer=observer,
             usage_observer=usage_observer,
+            include_diagnostic_details=include_diagnostic_details,
         )
         structural = await observe_statement_stage(
             observer,
             stage=StatementTelemetryStage.STRUCTURAL_RECONCILIATION,
-            payload_json={"part_count": len(extraction.parts)},
+            fields={"part_count": len(extraction.parts)},
             operation=lambda: run_structural_reconciliation_stage(
                 extraction,
                 markdown_text=markdown_text,
                 tex_result=tex_result,
                 reconciliation_policy=reconciliation_policy,
-                statement_matcher_diagnostics_enabled=(
-                    statement_matcher_diagnostics_enabled
-                ),
+                collect_matcher_diagnostics=(collect_matcher_diagnostics),
             ),
         )
         geometry = await observe_statement_stage(
             observer,
             stage=StatementTelemetryStage.GEOMETRY_ENRICHMENT,
-            payload_json={"statement_count": len(structural.statements)},
+            fields={"statement_count": len(structural.statements)},
             operation=lambda: run_geometry_enrichment_stage(
                 structural,
                 markdown_text=markdown_text,
@@ -221,7 +235,7 @@ async def run_statement_pipeline_async(
         base = await observe_statement_stage(
             observer,
             stage=StatementTelemetryStage.BASE_REFERENCE_GRAPH,
-            payload_json={"statement_count": len(geometry.statements)},
+            fields={"statement_count": len(geometry.statements)},
             operation=lambda: run_base_reference_graph_stage(
                 geometry,
                 layout_context=layout_context,
@@ -232,7 +246,7 @@ async def run_statement_pipeline_async(
         projection = await observe_statement_stage(
             observer,
             stage=StatementTelemetryStage.TEX_REFERENCE_PROJECTION,
-            payload_json={
+            fields={
                 "tex_available": (
                     tex_result is not None
                     and tex_result.status in {"available", "partial"}
@@ -247,10 +261,12 @@ async def run_statement_pipeline_async(
         publication = await observe_statement_stage(
             observer,
             stage=StatementTelemetryStage.STATEMENT_PUBLICATION,
-            payload_json={"publication_outcome": projection.outcome},
+            fields={"publication_outcome": projection.outcome},
             operation=lambda: run_statement_publication_stage(
                 projection,
                 document_id=document_id,
+                include_diagnostic_details=include_diagnostic_details,
+                build_diagnostic_summary=build_diagnostic_summary,
             ),
         )
         return (
@@ -268,7 +284,7 @@ async def run_statement_pipeline_async(
     ) = await observe_statement_stage(
         observer,
         stage=StatementTelemetryStage.EXTRACTION_PIPELINE,
-        payload_json={"chunk_count": len(chunks)},
+        fields={"chunk_count": len(chunks)},
         operation=extract_and_enrich,
         emit_started=False,
         emit_completed=False,
@@ -296,7 +312,9 @@ def run_statement_pipeline(
     usage_observer: LlmUsageObserver | None = None,
     tex_result: TexExtractionResult | None = None,
     reconciliation_policy: ReconciliationPolicy | None = None,
-    statement_matcher_diagnostics_enabled: bool = False,
+    collect_matcher_diagnostics: bool = False,
+    include_diagnostic_details: bool = True,
+    build_diagnostic_summary: bool = True,
 ) -> StatementPipelineResult:
     return asyncio.run(
         run_statement_pipeline_async(
@@ -312,8 +330,8 @@ def run_statement_pipeline(
             usage_observer=usage_observer,
             tex_result=tex_result,
             reconciliation_policy=reconciliation_policy,
-            statement_matcher_diagnostics_enabled=(
-                statement_matcher_diagnostics_enabled
-            ),
+            collect_matcher_diagnostics=(collect_matcher_diagnostics),
+            include_diagnostic_details=include_diagnostic_details,
+            build_diagnostic_summary=build_diagnostic_summary,
         )
     )
