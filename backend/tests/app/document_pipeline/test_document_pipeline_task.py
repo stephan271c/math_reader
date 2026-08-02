@@ -7,8 +7,8 @@ import logging
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
+from celery.exceptions import OperationalError as CeleryOperationalError
 import pytest
-from kombu.exceptions import OperationalError as KombuOperationalError
 from sqlalchemy import select
 
 from app.celery_app import celery_app
@@ -662,7 +662,7 @@ async def test_rag_publication_failure_compensates_and_revokes_claimability(
 
     def fail_rag_task(*, args, queue, headers, task_id):
         del args, queue, headers, task_id
-        raise KombuOperationalError("Redis is unavailable")
+        raise CeleryOperationalError("Redis is unavailable")
 
     monkeypatch.setattr(process_document_rag_task, "apply_async", fail_rag_task)
 

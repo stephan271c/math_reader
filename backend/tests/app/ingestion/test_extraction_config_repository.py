@@ -7,8 +7,8 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
+from celery.exceptions import OperationalError as CeleryOperationalError
 import pytest
-from kombu.exceptions import OperationalError as KombuOperationalError
 from sqlalchemy import select
 
 from app.core.config import get_settings
@@ -252,7 +252,7 @@ async def test_dispatch_failure_preserves_original_exception_when_cleanup_fails(
     async def fail_enqueue(
         document_id, extraction_config_reference=None, parent_request_id=None
     ) -> EnqueuedPipelineTask:
-        raise KombuOperationalError("Redis is unavailable.")
+        raise CeleryOperationalError("Redis is unavailable.")
 
     async def fail_delete(self, *, config_id) -> int:
         raise RuntimeError("cleanup failed")
@@ -268,7 +268,7 @@ async def test_dispatch_failure_preserves_original_exception_when_cleanup_fails(
             session_factory,
             _FakeDispatchGateway(ocr=fail_enqueue),
         )
-        with pytest.raises(KombuOperationalError, match="Redis is unavailable"):
+        with pytest.raises(CeleryOperationalError, match="Redis is unavailable"):
             await dispatcher.dispatch_ocr(
                 document_id,
                 extraction_config=ResolvedExtractionPipelineConfig(
@@ -314,7 +314,7 @@ async def test_dispatch_failure_deletes_new_handoff_row_and_reraises(
             extraction_config_reference,
             parent_request_id,
         )
-        raise KombuOperationalError("Redis is unavailable.")
+        raise CeleryOperationalError("Redis is unavailable.")
 
     async def fail_statement_dispatch(
         document_id, extraction_config_reference, force_refresh, parent_request_id
@@ -325,7 +325,7 @@ async def test_dispatch_failure_deletes_new_handoff_row_and_reraises(
             force_refresh,
             parent_request_id,
         )
-        raise KombuOperationalError("Redis is unavailable.")
+        raise CeleryOperationalError("Redis is unavailable.")
 
     settings = get_settings()
     dispatcher = ExtractionConfigHandoffDispatcher(
@@ -337,7 +337,7 @@ async def test_dispatch_failure_deletes_new_handoff_row_and_reraises(
         ),
     )
 
-    with pytest.raises(KombuOperationalError, match="Redis is unavailable"):
+    with pytest.raises(CeleryOperationalError, match="Redis is unavailable"):
         if phase == "ocr":
             await dispatcher.dispatch_ocr(
                 document_id,

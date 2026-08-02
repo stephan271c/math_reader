@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID, uuid4
 
-from kombu.exceptions import OperationalError as KombuOperationalError
+from celery.exceptions import OperationalError as CeleryOperationalError
 
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 
@@ -75,7 +75,7 @@ def dispatch_pipeline_task(
             headers=headers,
             task_id=task_id,
         )
-    except KombuOperationalError as exc:
+    except CeleryOperationalError as exc:
         raise DocumentPipelineDispatchError(spec.dispatch_error_message) from exc
     return EnqueuedPipelineTask(
         pipeline_phase=spec.pipeline_phase,

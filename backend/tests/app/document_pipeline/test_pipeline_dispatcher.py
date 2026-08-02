@@ -3,8 +3,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
+from celery.exceptions import OperationalError as CeleryOperationalError
 import pytest
-from kombu.exceptions import OperationalError as KombuOperationalError
 
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 import app.document_pipeline.publication as publication
@@ -173,7 +173,7 @@ def test_dispatch_uses_preassigned_task_id_independently_of_result(
 def test_dispatch_translates_apply_async_transport_errors() -> None:
     def apply_async(*, args, queue, headers, task_id):
         del args, queue, headers, task_id
-        raise KombuOperationalError("redis unavailable")
+        raise CeleryOperationalError("redis unavailable")
 
     with pytest.raises(
         DocumentPipelineDispatchError,
@@ -191,7 +191,7 @@ def test_dispatch_translates_apply_async_transport_errors() -> None:
             parent_request_id=None,
         )
 
-    assert isinstance(exc_info.value.__cause__, KombuOperationalError)
+    assert isinstance(exc_info.value.__cause__, CeleryOperationalError)
 
 
 def test_dispatch_does_not_translate_non_transport_apply_async_errors() -> None:
@@ -267,7 +267,7 @@ async def test_enqueue_failure_does_not_record_enqueued_event(
     monkeypatch,
 ) -> None:
     calls: list[str] = []
-    apply_async = ApplyAsyncCapture(error=KombuOperationalError("redis unavailable"))
+    apply_async = ApplyAsyncCapture(error=CeleryOperationalError("redis unavailable"))
 
     async def record_enqueue(**_kwargs):
         calls.append("record_enqueue")
@@ -293,7 +293,7 @@ async def test_enqueue_failure_does_not_record_enqueued_event(
             parent_request_id=None,
         )
 
-    assert isinstance(exc_info.value.__cause__, KombuOperationalError)
+    assert isinstance(exc_info.value.__cause__, CeleryOperationalError)
     assert apply_async.calls + calls == ["apply_async"]
 
 
