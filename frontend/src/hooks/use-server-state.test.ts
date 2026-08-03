@@ -27,9 +27,11 @@ import {
   isSelectedThreadQueryAuthoritative,
   mergeProjectDocumentPage,
   mergeDocumentChatAnchorPages,
+  mergeDocumentChatAnchorCollections,
   newestCanonicalHistory,
   useChatThread,
   useDocumentChatAnchors,
+  useDocumentChatAnchorsForRanges,
   useProjectDocuments,
   useProjects,
   useProjectThreadsInfinite,
@@ -159,6 +161,24 @@ function DocumentChatAnchorsProbe({
   return null;
 }
 
+function DocumentChatAnchorRangesProbe({
+  apiUrl,
+  documentId,
+  onAnchors,
+  ranges,
+}: {
+  apiUrl: string;
+  documentId: string;
+  onAnchors?: (anchors: ChatAnchorOverlayRead[]) => void;
+  ranges: readonly Readonly<{ pageEnd: number; pageStart: number }>[];
+}) {
+  const anchors = useDocumentChatAnchorsForRanges(apiUrl, documentId, ranges);
+  useEffect(() => {
+    onAnchors?.(anchors);
+  }, [anchors, onAnchors]);
+  return null;
+}
+
 test("chat anchor page projections merge repeated anchors across exact pages", () => {
   const shared = {
     id: "anchor-1",
@@ -196,6 +216,109 @@ test("chat anchor page projections merge repeated anchors across exact pages", (
       },
     ],
   );
+});
+
+test("chat anchor local range collections de-duplicate anchors without losing page targets", () => {
+  const shared = {
+    id: "anchor-1",
+    preview: "Selected theorem",
+    thread_id: "thread-1",
+  };
+  assert.deepEqual(
+    mergeDocumentChatAnchorCollections([
+      [
+        {
+          ...shared,
+          pages: [{ page_index: 0, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+        },
+      ],
+      [
+        {
+          ...shared,
+          pages: [{ page_index: 8, rect: { x0: 5, y0: 6, x1: 7, y1: 8 } }],
+        },
+      ],
+    ]),
+    [
+      {
+        ...shared,
+        pages: [
+          { page_index: 0, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } },
+          { page_index: 8, rect: { x0: 5, y0: 6, x1: 7, y1: 8 } },
+        ],
+      },
+    ],
+  );
+});
+
+test("sparse chat anchor ranges issue exact bounded requests and merge their collections", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const requestedRanges: string[] = [];
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    const pageStart = Number(url.searchParams.get("page_start"));
+    const pageEnd = Number(url.searchParams.get("page_end"));
+    requestedRanges.push(`${pageStart}-${pageEnd}`);
+    return Response.json({
+      items: [
+        {
+          id: "shared-anchor",
+          pages: [
+            {
+              page_index: pageStart,
+              rect: { x0: pageStart, y0: 1, x1: pageStart + 1, y1: 2 },
+            },
+          ],
+          preview: "shared",
+          thread_id: "thread-1",
+        },
+      ],
+      next_cursor: null,
+    });
+  };
+
+  const queryClient = createTestQueryClient();
+  let anchors: ChatAnchorOverlayRead[] = [];
+  render(
+    createElement(
+      QueryHarness,
+      { queryClient },
+      createElement(DocumentChatAnchorRangesProbe, {
+        apiUrl: "http://api.test",
+        documentId: "document-1",
+        onAnchors: (nextAnchors) => {
+          anchors = nextAnchors;
+        },
+        ranges: [
+          { pageStart: 0, pageEnd: 0 },
+          { pageStart: 2, pageEnd: 2 },
+          { pageStart: 8, pageEnd: 8 },
+        ],
+      }),
+    ),
+  );
+
+  await waitFor(() =>
+    assert.deepEqual(requestedRanges.sort(), ["0-0", "2-2", "8-8"]),
+  );
+  await waitFor(() =>
+    assert.deepEqual(
+      anchors[0]?.pages.map((target) => target.page_index),
+      [0, 2, 8],
+    ),
+  );
+  assert.equal(
+    requestedRanges.every((range) => {
+      const [start, end] = range.split("-").map(Number);
+      return end - start + 1 <= 8;
+    }),
+    true,
+  );
+  queryClient.clear();
 });
 
 test("chat anchor range changes issue one range request and reuse exact caches", async (t) => {

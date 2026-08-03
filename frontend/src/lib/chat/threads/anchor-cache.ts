@@ -1,4 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query";
+import type { QueryClient, QueryFilters } from "@tanstack/react-query";
 
 import type { ChatAnchorOverlayRead } from "@/lib/api/backend";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
@@ -42,11 +42,20 @@ export async function invalidateChatAnchorMutationScope(
   apiUrl: string,
   scope: ChatAnchorMutationScope,
 ): Promise<void> {
+  const queryFilter = chatAnchorMutationQueryFilter(apiUrl, scope);
+  if (!queryFilter) return;
+
+  await queryClient.cancelQueries(queryFilter);
+  await queryClient.invalidateQueries(queryFilter);
+}
+
+function chatAnchorMutationQueryFilter(
+  apiUrl: string,
+  scope: ChatAnchorMutationScope,
+): QueryFilters | null {
+  const queryKey = queryKeys.documentChatAnchorsRoot(apiUrl);
   if (scope.kind === "unknown") {
-    await queryClient.invalidateQueries({
-      queryKey: queryKeys.documentChatAnchorsRoot(apiUrl),
-    });
-    return;
+    return { queryKey };
   }
 
   const pageIndexesByDocument = new Map<string, Set<number>>();
@@ -56,11 +65,11 @@ export async function invalidateChatAnchorMutationScope(
     pageIndexesByDocument.set(documentId, pageIndexes);
   }
   if (pageIndexesByDocument.size === 0) {
-    return;
+    return null;
   }
 
-  await queryClient.invalidateQueries({
-    queryKey: queryKeys.documentChatAnchorsRoot(apiUrl),
+  return {
+    queryKey,
     predicate: ({ queryKey }) => {
       const documentId = queryKey[3];
       const pageStart = queryKey[5];
@@ -78,5 +87,5 @@ export async function invalidateChatAnchorMutationScope(
         )
       );
     },
-  });
+  };
 }

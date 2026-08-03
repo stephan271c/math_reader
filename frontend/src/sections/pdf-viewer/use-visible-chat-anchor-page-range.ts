@@ -9,58 +9,76 @@ export interface ChatAnchorVisiblePageRange {
   pageEnd: number;
 }
 
-export function normalizeChatAnchorVisiblePageRange(
+function splitIntoBoundedContiguousRanges(
+  pageIndexes: readonly number[],
+): ChatAnchorVisiblePageRange[] {
+  const ranges: ChatAnchorVisiblePageRange[] = [];
+  for (const pageIndex of pageIndexes) {
+    const currentRange = ranges.at(-1);
+    if (
+      currentRange &&
+      pageIndex === currentRange.pageEnd + 1 &&
+      pageIndex - currentRange.pageStart < CHAT_ANCHOR_VISIBLE_PAGE_RANGE_MAX
+    ) {
+      currentRange.pageEnd = pageIndex;
+    } else {
+      ranges.push({ pageStart: pageIndex, pageEnd: pageIndex });
+    }
+  }
+  return ranges;
+}
+
+export function normalizeChatAnchorVisiblePageRanges(
   visiblePageNumbers: readonly number[],
   currentPageNumber: number,
-): ChatAnchorVisiblePageRange | null {
-  const orderedPages = [
+): ChatAnchorVisiblePageRange[] {
+  const orderedPageIndexes = [
     ...new Set(
       visiblePageNumbers.filter(
         (pageNumber) => Number.isInteger(pageNumber) && pageNumber >= 1,
       ),
     ),
-  ].sort((left, right) => left - right);
-  if (orderedPages.length === 0) {
-    return null;
+  ]
+    .sort((left, right) => left - right)
+    .map((pageNumber) => pageNumber - 1);
+  if (orderedPageIndexes.length === 0) {
+    return [];
   }
 
-  const firstVisiblePage = orderedPages[0];
-  const lastVisiblePage = orderedPages.at(-1) ?? firstVisiblePage;
-  const visibleSpan = lastVisiblePage - firstVisiblePage + 1;
-  if (visibleSpan <= CHAT_ANCHOR_VISIBLE_PAGE_RANGE_MAX) {
-    return {
-      pageStart: firstVisiblePage - 1,
-      pageEnd: lastVisiblePage - 1,
-    };
+  let selectedPageIndexes = orderedPageIndexes;
+  if (orderedPageIndexes.length > CHAT_ANCHOR_VISIBLE_PAGE_RANGE_MAX) {
+    const currentPageIndex =
+      Number.isInteger(currentPageNumber) && currentPageNumber >= 1
+        ? currentPageNumber - 1
+        : orderedPageIndexes[0];
+    let activePageOffset = 0;
+    for (let offset = 1; offset < orderedPageIndexes.length; offset += 1) {
+      if (
+        Math.abs(orderedPageIndexes[offset] - currentPageIndex) <
+        Math.abs(orderedPageIndexes[activePageOffset] - currentPageIndex)
+      ) {
+        activePageOffset = offset;
+      }
+    }
+    // With an even-sized selection, keep the active page just left of center
+    // so one extra reported page remains in the forward reading direction.
+    const centeredStart =
+      activePageOffset -
+      Math.floor((CHAT_ANCHOR_VISIBLE_PAGE_RANGE_MAX - 1) / 2);
+    const selectionStart = Math.min(
+      orderedPageIndexes.length - CHAT_ANCHOR_VISIBLE_PAGE_RANGE_MAX,
+      Math.max(0, centeredStart),
+    );
+    selectedPageIndexes = orderedPageIndexes.slice(
+      selectionStart,
+      selectionStart + CHAT_ANCHOR_VISIBLE_PAGE_RANGE_MAX,
+    );
   }
 
-  const activePage = Math.min(
-    lastVisiblePage,
-    Math.max(
-      firstVisiblePage,
-      Number.isInteger(currentPageNumber)
-        ? currentPageNumber
-        : firstVisiblePage,
-    ),
-  );
-  const lastWindowStart =
-    lastVisiblePage - CHAT_ANCHOR_VISIBLE_PAGE_RANGE_MAX + 1;
-  // With an even-sized window, keep the active page just left of center so the
-  // range includes one extra page in the forward reading direction.
-  const centeredWindowStart =
-    activePage - Math.floor((CHAT_ANCHOR_VISIBLE_PAGE_RANGE_MAX - 1) / 2);
-  const windowStart = Math.min(
-    lastWindowStart,
-    Math.max(firstVisiblePage, centeredWindowStart),
-  );
-
-  return {
-    pageStart: windowStart - 1,
-    pageEnd: windowStart + CHAT_ANCHOR_VISIBLE_PAGE_RANGE_MAX - 2,
-  };
+  return splitIntoBoundedContiguousRanges(selectedPageIndexes);
 }
 
-export function useVisibleChatAnchorPageRange({
+export function useVisibleChatAnchorPageRanges({
   activeViewerDocumentId,
   currentPageNumber,
   getVisiblePageNumbers,
@@ -73,7 +91,7 @@ export function useVisibleChatAnchorPageRange({
     documentId: string,
     listener: () => void,
   ) => () => void;
-}): ChatAnchorVisiblePageRange | null {
+}): ChatAnchorVisiblePageRange[] {
   const [, setViewportRevision] = useState(0);
 
   useEffect(() => {
@@ -86,9 +104,9 @@ export function useVisibleChatAnchorPageRange({
   }, [activeViewerDocumentId, subscribeToPdfViewportChanges]);
 
   if (!activeViewerDocumentId) {
-    return null;
+    return [];
   }
-  return normalizeChatAnchorVisiblePageRange(
+  return normalizeChatAnchorVisiblePageRanges(
     getVisiblePageNumbers(activeViewerDocumentId),
     currentPageNumber,
   );

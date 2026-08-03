@@ -5,6 +5,7 @@ import {
   queryOptions,
   useInfiniteQuery,
   useQuery,
+  useQueries,
   useQueryClient,
   type QueryClient,
   type UseQueryOptions,
@@ -471,9 +472,15 @@ export function documentChatAnchorRangeQueryOptions(
 export function mergeDocumentChatAnchorPages(
   pages: readonly (ChatAnchorOverlayPageRead | undefined)[],
 ): ChatAnchorOverlayRead[] {
+  return mergeDocumentChatAnchorCollections(pages.map((page) => page?.items));
+}
+
+export function mergeDocumentChatAnchorCollections(
+  collections: readonly (readonly ChatAnchorOverlayRead[] | undefined)[],
+): ChatAnchorOverlayRead[] {
   const anchorsById = new Map<string, ChatAnchorOverlayRead>();
-  for (const page of pages) {
-    for (const anchor of page?.items ?? []) {
+  for (const collection of collections) {
+    for (const anchor of collection ?? []) {
       const existing = anchorsById.get(anchor.id);
       if (!existing) {
         anchorsById.set(anchor.id, anchor);
@@ -496,6 +503,14 @@ export function mergeDocumentChatAnchorPages(
   return [...anchorsById.values()];
 }
 
+function combineDocumentChatAnchorRangeQueries(
+  results: readonly Readonly<{ data?: ChatAnchorOverlayRead[] }>[],
+): ChatAnchorOverlayRead[] {
+  return mergeDocumentChatAnchorCollections(
+    results.map((result) => result.data),
+  );
+}
+
 export function useDocumentChatAnchors(
   apiUrl: string,
   documentId: string,
@@ -513,6 +528,26 @@ export function useDocumentChatAnchors(
     ),
   );
   return query.data ?? EMPTY_CHAT_ANCHOR_OVERLAYS;
+}
+
+export function useDocumentChatAnchorsForRanges(
+  apiUrl: string,
+  documentId: string,
+  ranges: readonly Readonly<{ pageStart: number; pageEnd: number }>[],
+  enabled = true,
+) {
+  return useQueries({
+    queries: ranges.map(({ pageEnd, pageStart }) =>
+      documentChatAnchorRangeQueryOptions(
+        apiUrl,
+        documentId,
+        pageStart,
+        pageEnd,
+        enabled,
+      ),
+    ),
+    combine: combineDocumentChatAnchorRangeQueries,
+  });
 }
 
 export function documentStatementCitationTargetQueryOptions(

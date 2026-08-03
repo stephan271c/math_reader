@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
@@ -10,6 +10,7 @@ import {
   removeChatAnchorsForThreadFromDocument,
 } from "@/lib/chat/threads/anchor-cache";
 import { queryKeys } from "@/lib/query-keys";
+import { documentChatAnchorRangeQueryOptions } from "@/hooks/use-server-state";
 
 function anchor(id: string, threadId: string): ChatAnchorOverlayRead {
   return {
@@ -18,6 +19,98 @@ function anchor(id: string, threadId: string): ChatAnchorOverlayRead {
     pages: [],
     preview: "Open conversation",
   };
+}
+
+function pageAnchor(id: string): ChatAnchorOverlayRead {
+  return {
+    ...anchor(id, `thread-${id}`),
+    pages: [{ page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+  };
+}
+
+function signalIsAborted(signal: AbortSignal | null): boolean {
+  return signal?.aborted ?? false;
+}
+
+async function assertSettlementRestartsInitialDrain(
+  t: TestContext,
+  scope: "exact" | "unknown",
+) {
+  const originalFetch = globalThis.fetch;
+  const requestedCursors: Array<string | null> = [];
+  let committed = false;
+  let firstDrainSignal: AbortSignal | null = null;
+  let markContinuationStarted: () => void = () => undefined;
+  const continuationStarted = new Promise<void>((resolve) => {
+    markContinuationStarted = resolve;
+  });
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const cursor = new URL(request.url).searchParams.get("cursor");
+    requestedCursors.push(cursor);
+    if (!cursor) {
+      return Response.json({
+        items: committed
+          ? [pageAnchor("old-anchor"), pageAnchor("new-anchor")]
+          : [pageAnchor("old-anchor")],
+        next_cursor: committed ? null : "old-page-2",
+      });
+    }
+
+    firstDrainSignal = request.signal;
+    markContinuationStarted();
+    return new Promise<Response>((_resolve, reject) => {
+      request.signal.addEventListener(
+        "abort",
+        () => reject(new DOMException("Aborted", "AbortError")),
+        { once: true },
+      );
+    });
+  };
+
+  const apiUrl = "http://api.test";
+  const documentId = "document-1";
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const observer = new QueryObserver<ChatAnchorOverlayRead[]>(
+    queryClient,
+    documentChatAnchorRangeQueryOptions(apiUrl, documentId, 2, 2),
+  );
+  const unsubscribe = observer.subscribe(() => undefined);
+
+  try {
+    await continuationStarted;
+    committed = true;
+
+    await invalidateChatAnchorMutationScope(
+      queryClient,
+      apiUrl,
+      scope === "unknown"
+        ? { kind: "unknown" }
+        : {
+            kind: "exact",
+            targets: [{ documentId, pageIndex: 2 }],
+          },
+    );
+
+    assert.equal(signalIsAborted(firstDrainSignal), true);
+    assert.deepEqual(requestedCursors, [null, "old-page-2", null]);
+    assert.deepEqual(
+      queryClient
+        .getQueryData<ChatAnchorOverlayRead[]>(
+          queryKeys.documentChatAnchors(apiUrl, documentId, 2, 2),
+        )
+        ?.map((item) => item.id),
+      ["old-anchor", "new-anchor"],
+    );
+  } finally {
+    unsubscribe();
+    queryClient.clear();
+  }
 }
 
 test("removeChatAnchorsForThreadFromDocument removes deleted thread anchors from one document", () => {
@@ -168,4 +261,12 @@ test("empty and unknown anchor mutation scopes retain distinct invalidation beha
     observers.forEach(({ unsubscribe }) => unsubscribe());
     queryClient.clear();
   }
+});
+
+test("exact settlement aborts an initial drain and restarts from the first page", async (t) => {
+  await assertSettlementRestartsInitialDrain(t, "exact");
+});
+
+test("unknown settlement aborts an initial drain and restarts from the first page", async (t) => {
+  await assertSettlementRestartsInitialDrain(t, "unknown");
 });
