@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from http import HTTPStatus
@@ -263,17 +264,17 @@ async def delete_project_chat_thread(
                 await session.rollback()
                 raise
 
-        # SQL deletion is authoritative. This post-commit checkpoint attempt cannot
-        # roll it back or change the successful response.
-        try:
-            await checkpoint_history.delete_thread(thread_id)
-        except Exception:
-            logger.warning(
-                "Failed to delete LangGraph checkpoint history for chat thread %s "
-                "after its SQL deletion.",
-                thread_id,
-                exc_info=True,
-            )
+    # SQL deletion is authoritative. Cleanup occurs after the admission gate is
+    # released and cannot roll back or change the successful response.
+    try:
+        await checkpoint_history.delete_thread(thread_id)
+    except Exception:
+        logger.warning(
+            "Failed to delete LangGraph checkpoint history for chat thread %s "
+            "after its SQL deletion.",
+            thread_id,
+            exc_info=True,
+        )
 
 
 @router.get(
@@ -563,26 +564,39 @@ async def fork_chat_thread_at_message(
     source_thread = await repository.get_thread_basic(thread_id)
     if source_thread is None:
         raise ThreadNotFoundError()
-    source_project_id = source_thread.project_id
     await session.rollback()
 
     fork_service = ChatForkService(session, request)
     authority = get_chat_mutation_authority(request)
     manager = get_retained_chat_run_manager(request)
-    async with manager.fence_fork_source(
-        thread_id=thread_id,
-        project_id=source_project_id,
-    ):
-        async with authority.local_chat_mutation():
-            forked = await fork_service.fork_at_assistant_message(
-                source_thread_id=thread_id,
-                assistant_message_id=assistant_message_id,
-                workspace_state=payload.workspace_state,
-            )
-            return _serialize_thread(
-                forked.thread,
-                workspace_state=forked.workspace_state,
-            )
+    try:
+        async with manager.stable_fork_source(
+            thread_id=thread_id,
+        ):
+            async with authority.local_chat_mutation():
+                forked = await fork_service.fork_at_assistant_message(
+                    source_thread_id=thread_id,
+                    assistant_message_id=assistant_message_id,
+                    workspace_state=payload.workspace_state,
+                )
+                return _serialize_thread(
+                    forked.thread,
+                    workspace_state=forked.workspace_state,
+                )
+    except BaseException:
+        target_thread_id = fork_service.failed_checkpoint_cleanup_target_id
+        if target_thread_id is not None:
+            try:
+                checkpoint_history = await get_pdf_chat_checkpoint_history(request)
+                await asyncio.shield(checkpoint_history.delete_thread(target_thread_id))
+            except Exception:
+                logger.warning(
+                    "Failed to delete LangGraph checkpoint history for failed "
+                    "chat Fork target %s after its SQL rollback.",
+                    target_thread_id,
+                    exc_info=True,
+                )
+        raise
 
 
 async def _prepare_stream_run(

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-from contextlib import suppress
 from uuid import UUID
 
 from fastapi import Request
@@ -12,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.agent.runtime import (
     get_pdf_chat_checkpoint_forker,
-    get_pdf_chat_checkpoint_history,
 )
 from app.chat.checkpoints import (
     CanonicalCheckpointError,
@@ -43,6 +40,7 @@ class ChatForkService:
         self.session = session
         self.request = request
         self.repository = ChatRepository(session)
+        self.failed_checkpoint_cleanup_target_id: UUID | None = None
 
     async def fork_at_assistant_message(
         self,
@@ -51,6 +49,7 @@ class ChatForkService:
         assistant_message_id: UUID,
         workspace_state: ChatThreadWorkspaceStateUpdate,
     ) -> ChatThreadWorkspaceRead:
+        self.failed_checkpoint_cleanup_target_id = None
         source_thread, assistant_message = await self._load_assistant_target(
             source_thread_id=source_thread_id,
             assistant_message_id=assistant_message_id,
@@ -58,8 +57,6 @@ class ChatForkService:
         if assistant_message.turn_id is None:
             raise ChatTurnReplayUnavailableError()
 
-        forked_thread: ChatThread | None = None
-        checkpoint_history = await get_pdf_chat_checkpoint_history(self.request)
         checkpoint_forker = await get_pdf_chat_checkpoint_forker(self.request)
         try:
             source_ref = canonical_ref_from_assistant(
@@ -83,8 +80,12 @@ class ChatForkService:
                 raise ChatCheckpointUnavailableError(
                     "Cannot fork this response because its checkpoint history is unavailable."
                 ) from exc
-            forked_thread = clone.thread
+            forked_thread: ChatThread = clone.thread
             forked_thread_id = forked_thread.id
+            # From this await onward the target checkpoint namespace may exist.
+            # The route owns cleanup after its stable-source and SQL mutation
+            # boundaries have unwound.
+            self.failed_checkpoint_cleanup_target_id = forked_thread_id
             try:
                 await checkpoint_forker.fork_thread_at_assistant_turn(
                     source_thread_id=source_thread_id,
@@ -98,14 +99,10 @@ class ChatForkService:
                 ) from exc
             read = await self.repository.thread_workspace_read(forked_thread)
             await self.session.commit()
+            self.failed_checkpoint_cleanup_target_id = None
             return read
         except BaseException:
             await self.session.rollback()
-            if forked_thread is not None:
-                with suppress(Exception):
-                    await asyncio.shield(
-                        checkpoint_history.delete_thread(forked_thread.id)
-                    )
             raise
 
     async def _load_assistant_target(

@@ -9,12 +9,14 @@ from langchain_core.messages import HumanMessage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.chat import routes as chat_routes
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.agent.runtime_config import (
     CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
     pdf_chat_agent_config,
 )
-from app.chat.models import ChatMessage
+from app.chat.forking import ChatForkService
+from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import PreparedChatRun
 from app.chat.streaming.protocol import StartChunk
@@ -332,6 +334,56 @@ async def test_fork_rejects_active_source_then_succeeds_after_settlement(
         pass
     fork = await _fork(client, source["id"], assistant["id"])
     assert fork["project_id"] == project["id"]
+
+
+async def test_fork_commit_boundary_pauses_source_admission(
+    client,
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Fork admission gate"})
+    ).json()
+    source = await _create_thread(client, project["id"], title="Source")
+    await _run(client, app, source["id"], "Canonical question")
+    assistant = (await _messages(client, source["id"]))[-1]
+    fork_boundary_entered = asyncio.Event()
+    release_fork = asyncio.Event()
+    original_fork = ChatForkService.fork_at_assistant_message
+
+    async def slow_fork(self, **kwargs):
+        fork_boundary_entered.set()
+        await release_fork.wait()
+        return await original_fork(self, **kwargs)
+
+    monkeypatch.setattr(ChatForkService, "fork_at_assistant_message", slow_fork)
+    fork_task = asyncio.create_task(
+        client.post(
+            f"/api/v1/chat/threads/{source['id']}/messages/{assistant['id']}/fork",
+            json={"workspaceState": _workspace_state()},
+        )
+    )
+    await asyncio.wait_for(fork_boundary_entered.wait(), timeout=2)
+
+    async def completed(_prepared: PreparedChatRun):
+        yield StartChunk(messageId=str(uuid4()))
+
+    admission_task = asyncio.create_task(
+        _start_test_retained_run(
+            app,
+            project_id=UUID(project["id"]),
+            thread_id=UUID(source["id"]),
+            stream_factory=completed,
+        )
+    )
+    await asyncio.sleep(0)
+    assert not admission_task.done()
+
+    release_fork.set()
+    fork_response, admission = await asyncio.gather(fork_task, admission_task)
+    assert fork_response.status_code == 201, fork_response.text
+    async for _chunk in admission.reader:
+        pass
 
 
 async def test_fork_copies_only_relational_anchor_prefix(
@@ -897,6 +949,164 @@ async def test_partial_checkpoint_copy_failure_removes_target_thread_and_namespa
     ).json()
     assert [thread["id"] for thread in threads] == [source["id"]]
     assert await _messages(client, source["id"]) == source_messages
+
+
+async def test_failed_fork_cleanup_releases_chat_gates_after_sql_rollback(
+    client,
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Cleanup ordering"})
+    ).json()
+    source = await _create_thread(client, project["id"], title="Source")
+    unrelated = await _create_thread(client, project["id"], title="Unrelated")
+    await _run(client, app, source["id"], "Question")
+    source_messages = await _messages(client, source["id"])
+    assistant = source_messages[-1]
+    history = app.state.pdf_chat_checkpoint_history
+    original_delete_thread = history.delete_thread
+    original_workspace_read = ChatRepository.thread_workspace_read
+    cleanup_started = asyncio.Event()
+    release_cleanup = asyncio.Event()
+    cleanup_calls: list[UUID] = []
+    workspace_read_failed = False
+
+    async def fail_workspace_read(self, thread, **kwargs):
+        nonlocal workspace_read_failed
+        if not workspace_read_failed:
+            workspace_read_failed = True
+            raise RuntimeError("authoritative fork failure")
+        return await original_workspace_read(self, thread, **kwargs)
+
+    async def block_checkpoint_cleanup(target_thread_id: UUID) -> None:
+        cleanup_calls.append(target_thread_id)
+        cleanup_started.set()
+        await release_cleanup.wait()
+        await original_delete_thread(target_thread_id)
+
+    monkeypatch.setattr(ChatRepository, "thread_workspace_read", fail_workspace_read)
+    monkeypatch.setattr(history, "delete_thread", block_checkpoint_cleanup)
+
+    fork_task = asyncio.create_task(
+        client.post(
+            f"/api/v1/chat/threads/{source['id']}/messages/{assistant['id']}/fork",
+            json={"workspaceState": _workspace_state()},
+        )
+    )
+    try:
+        await asyncio.wait_for(cleanup_started.wait(), timeout=2)
+        assert len(cleanup_calls) == 1
+        target_thread_id = cleanup_calls[0]
+
+        # Cleanup starts only after rollback: no cloned SQL graph or workspace
+        # metadata remains visible while checkpoint deletion is still blocked.
+        async with session_factory() as session:
+            assert await session.get(ChatThread, target_thread_id) is None
+            assert (
+                list(
+                    (
+                        await session.scalars(
+                            select(ChatMessage).where(
+                                ChatMessage.thread_id == target_thread_id
+                            )
+                        )
+                    ).all()
+                )
+                == []
+            )
+            assert await _anchors_for_thread(session, target_thread_id) == []
+
+        # Both the SQL mutation authority and the coarse admission gate are free
+        # before the failed-target checkpoint cleanup is allowed to finish.
+        async with asyncio.timeout(1):
+            async with app.state.chat_mutation_authority.local_chat_mutation():
+                pass
+
+        async def completed(_prepared: PreparedChatRun):
+            yield StartChunk(messageId=str(uuid4()))
+
+        async with asyncio.timeout(1):
+            admission = await _start_test_retained_run(
+                app,
+                project_id=UUID(project["id"]),
+                thread_id=UUID(unrelated["id"]),
+                stream_factory=completed,
+            )
+            async for _chunk in admission.reader:
+                pass
+    finally:
+        release_cleanup.set()
+
+    with pytest.raises(RuntimeError, match="authoritative fork failure"):
+        await fork_task
+
+    assert cleanup_calls == [target_thread_id]
+    assert (
+        await history.checkpointer.aget_tuple(
+            pdf_chat_agent_config(str(target_thread_id))
+        )
+        is None
+    )
+    threads = (
+        await client.get(f"/api/v1/projects/{project['id']}/chat/threads")
+    ).json()
+    assert {thread["id"] for thread in threads} == {source["id"], unrelated["id"]}
+    assert await _messages(client, source["id"]) == source_messages
+
+
+async def test_failed_fork_cleanup_error_preserves_original_failure_and_logs_target(
+    client,
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Cleanup error"})
+    ).json()
+    source = await _create_thread(client, project["id"], title="Source")
+    await _run(client, app, source["id"], "Question")
+    assistant = (await _messages(client, source["id"]))[-1]
+    history = app.state.pdf_chat_checkpoint_history
+    original_workspace_read = ChatRepository.thread_workspace_read
+    cleanup_calls: list[UUID] = []
+    warning_calls: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
+    workspace_read_failed = False
+
+    async def fail_workspace_read(self, thread, **kwargs):
+        nonlocal workspace_read_failed
+        if not workspace_read_failed:
+            workspace_read_failed = True
+            raise RuntimeError("original fork failure")
+        return await original_workspace_read(self, thread, **kwargs)
+
+    async def fail_checkpoint_cleanup(target_thread_id: UUID) -> None:
+        cleanup_calls.append(target_thread_id)
+        raise RuntimeError("checkpoint cleanup failure")
+
+    def record_warning(
+        message: str,
+        *args: object,
+        **kwargs: object,
+    ) -> None:
+        warning_calls.append((message, args, kwargs))
+
+    monkeypatch.setattr(ChatRepository, "thread_workspace_read", fail_workspace_read)
+    monkeypatch.setattr(history, "delete_thread", fail_checkpoint_cleanup)
+    monkeypatch.setattr(chat_routes.logger, "warning", record_warning)
+
+    with pytest.raises(RuntimeError, match="original fork failure"):
+        await client.post(
+            f"/api/v1/chat/threads/{source['id']}/messages/{assistant['id']}/fork",
+            json={"workspaceState": _workspace_state()},
+        )
+
+    assert len(cleanup_calls) == 1
+    assert len(warning_calls) == 1
+    message, args, kwargs = warning_calls[0]
+    assert "failed chat Fork target" in message
+    assert str(cleanup_calls[0]) in message % args
+    assert kwargs == {"exc_info": True}
 
 
 async def test_invalid_fork_workspace_leaves_no_clone_or_checkpoint_residue(

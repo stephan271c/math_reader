@@ -1050,7 +1050,53 @@ async def test_thread_reservation_conflicts_but_different_threads_progress() -> 
     await manager.shutdown()
 
 
-async def test_thread_quiescence_cancels_preparation_and_fences_replacement() -> None:
+async def test_different_threads_prepare_and_generate_concurrently() -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    prepared_runs = [_prepared(uuid4()), _prepared(uuid4())]
+    preparing: set[UUID] = set()
+    generating: set[UUID] = set()
+    both_preparing = asyncio.Event()
+    both_generating = asyncio.Event()
+    release_preparation = asyncio.Event()
+    release_generation = asyncio.Event()
+
+    async def start_one(prepared: PreparedChatRun):
+        async def prepare(_session: AsyncSession) -> PreparedChatRun:
+            preparing.add(prepared.thread_id)
+            if len(preparing) == 2:
+                both_preparing.set()
+            await release_preparation.wait()
+            return prepared
+
+        async def stream(
+            _prepared: PreparedChatRun,
+        ) -> AsyncGenerator[StreamChunk, None]:
+            generating.add(prepared.thread_id)
+            if len(generating) == 2:
+                both_generating.set()
+            yield StartChunk(messageId=str(uuid4()))
+            await release_generation.wait()
+
+        return await manager.start(
+            thread_id=prepared.thread_id,
+            project_id=prepared.context.project_id,
+            request_id=f"concurrent-{prepared.thread_id}",
+            prepare=prepare,
+            stream_factory=_managed_stream_factory(stream),
+        )
+
+    starts = [asyncio.create_task(start_one(prepared)) for prepared in prepared_runs]
+    await asyncio.wait_for(both_preparing.wait(), timeout=1)
+    release_preparation.set()
+    admissions = await asyncio.gather(*starts)
+    await asyncio.wait_for(both_generating.wait(), timeout=1)
+    release_generation.set()
+    await asyncio.gather(*(_bytes(admission.reader) for admission in admissions))
+    assert preparing == generating == {run.thread_id for run in prepared_runs}
+    await manager.shutdown()
+
+
+async def test_thread_quiescence_cancels_preparation_and_pauses_all_admission() -> None:
     manager = RetainedChatRunManager(_PreparationAuthority())
     project_id = uuid4()
     prepared = _prepared(uuid4(), project_id=project_id)
@@ -1077,26 +1123,38 @@ async def test_thread_quiescence_cancels_preparation_and_fences_replacement() ->
     )
     await asyncio.wait_for(preparation_started.wait(), timeout=1)
 
+    unrelated_prepared = _prepared(uuid4(), project_id=uuid4())
+
+    async def observe_deleted_thread(_session: AsyncSession) -> PreparedChatRun:
+        raise RuntimeError("canonical thread was deleted")
+
     async with manager.quiesce_thread(
         thread_id=prepared.thread_id,
         project_id=project_id,
     ):
         assert not await manager.is_thread_active(prepared.thread_id)
-        with pytest.raises(ChatRunCapacityError, match="fenced"):
-            await _start(
-                manager,
-                _prepared(prepared.thread_id, project_id=project_id),
-                stream,
+        deleted_thread_task = asyncio.create_task(
+            manager.start(
+                thread_id=prepared.thread_id,
+                project_id=project_id,
+                request_id="post-delete-admission",
+                prepare=observe_deleted_thread,
+                stream_factory=_managed_stream_factory(stream),
             )
+        )
+        unrelated_task = asyncio.create_task(
+            _start(manager, unrelated_prepared, stream)
+        )
+        await asyncio.sleep(0)
+        assert not deleted_thread_task.done()
+        assert not unrelated_task.done()
 
     with pytest.raises(asyncio.CancelledError):
         await admission
-    replacement = await _start(
-        manager,
-        _prepared(prepared.thread_id, project_id=project_id),
-        stream,
-    )
-    await _bytes(replacement.reader)
+    with pytest.raises(RuntimeError, match="canonical thread was deleted"):
+        await deleted_thread_task
+    unrelated = await unrelated_task
+    await _bytes(unrelated.reader)
     await manager.shutdown()
 
 
@@ -1115,7 +1173,7 @@ async def test_immediate_thread_quiescence_settles_prestart_cancellation() -> No
 
     admission = await _start(manager, prepared, stream)
 
-    # Do not yield to or read from the newly published producer before fencing it.
+    # Do not yield to or read from the newly published producer before quiescing it.
     async with manager.quiesce_thread(
         thread_id=prepared.thread_id,
         project_id=project_id,
@@ -1150,21 +1208,28 @@ async def test_project_quiescence_settles_only_owned_runs() -> None:
     for admission in (*owned_admissions, unrelated_admission):
         assert await anext(admission.reader)
 
+    waiting_prepared = _prepared(uuid4(), project_id=other_project_id)
     async with manager.quiesce_project(project_id):
         for prepared in owned:
             assert not await manager.is_thread_active(prepared.thread_id)
         assert await manager.is_thread_active(unrelated.thread_id)
-        with pytest.raises(ChatRunCapacityError, match="fenced"):
-            await _start(manager, _prepared(uuid4(), project_id=project_id), blocked)
+        waiting_task = asyncio.create_task(_start(manager, waiting_prepared, blocked))
+        await asyncio.sleep(0)
+        assert not waiting_task.done()
 
     for admission in owned_admissions:
         assert await _bytes(admission.reader) == b""
+    waiting = await waiting_task
+    assert await anext(waiting.reader)
     release_other.set()
-    await _bytes(unrelated_admission.reader)
+    await asyncio.gather(
+        _bytes(unrelated_admission.reader),
+        _bytes(waiting.reader),
+    )
     await manager.shutdown()
 
 
-async def test_fork_fence_rejects_active_source_and_blocks_new_admission() -> None:
+async def test_stable_fork_rejects_active_source_and_pauses_new_admission() -> None:
     manager = RetainedChatRunManager(_PreparationAuthority())
     project_id = uuid4()
     prepared = _prepared(uuid4(), project_id=project_id)
@@ -1177,24 +1242,32 @@ async def test_fork_fence_rejects_active_source_and_blocks_new_admission() -> No
     admission = await _start(manager, prepared, blocked)
     assert await anext(admission.reader)
     with pytest.raises(ChatRunActiveError):
-        async with manager.fence_fork_source(
+        async with manager.stable_fork_source(
             thread_id=prepared.thread_id,
-            project_id=project_id,
         ):
-            pytest.fail("active source entered its fork fence")
+            pytest.fail("active source entered stable Fork boundary")
 
     release.set()
     await _bytes(admission.reader)
-    async with manager.fence_fork_source(
+    async with manager.stable_fork_source(
         thread_id=prepared.thread_id,
-        project_id=project_id,
     ):
-        with pytest.raises(ChatRunCapacityError, match="fenced"):
-            await _start(
+        source_task = asyncio.create_task(
+            _start(
                 manager,
                 _prepared(prepared.thread_id, project_id=project_id),
                 blocked,
             )
+        )
+        unrelated_task = asyncio.create_task(
+            _start(manager, _prepared(uuid4()), blocked)
+        )
+        await asyncio.sleep(0)
+        assert not source_task.done()
+        assert not unrelated_task.done()
+    source, unrelated = await asyncio.gather(source_task, unrelated_task)
+    release.set()
+    await asyncio.gather(_bytes(source.reader), _bytes(unrelated.reader))
     await manager.shutdown()
 
 
@@ -1237,6 +1310,14 @@ async def test_quiescence_timeout_leaves_stubborn_producer_indexed(
     assert timeout_record.active_lifecycle_count == 1
     assert timeout_record.project_id == project_id
     assert timeout_record.thread_id == prepared.thread_id
+
+    async def completed(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        yield StartChunk(messageId=str(uuid4()))
+
+    unrelated = await _start(manager, _prepared(uuid4()), completed)
+    await _bytes(unrelated.reader)
 
     release.set()
     await _bytes(admission.reader)
@@ -1386,3 +1467,37 @@ async def test_preparation_failure_releases_reservation_without_starting_task() 
     await _bytes(followup.reader)
     assert execution_count == 1
     await manager.shutdown()
+
+
+async def test_shutdown_rejects_admission_waiting_on_destructive_gate() -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    project_id = uuid4()
+    boundary_entered = asyncio.Event()
+    release_boundary = asyncio.Event()
+
+    async def destructive_boundary() -> None:
+        async with manager.quiesce_thread(
+            thread_id=uuid4(),
+            project_id=project_id,
+        ):
+            boundary_entered.set()
+            await release_boundary.wait()
+
+    async def completed(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        yield StartChunk(messageId=str(uuid4()))
+
+    destructive = asyncio.create_task(destructive_boundary())
+    await asyncio.wait_for(boundary_entered.wait(), timeout=1)
+    waiting_admission = asyncio.create_task(
+        _start(manager, _prepared(uuid4(), project_id=project_id), completed)
+    )
+    await asyncio.sleep(0)
+    assert not waiting_admission.done()
+
+    await asyncio.wait_for(manager.shutdown(), timeout=1)
+    release_boundary.set()
+    await asyncio.wait_for(destructive, timeout=1)
+    with pytest.raises(ChatRunCapacityError, match="admission is closed"):
+        await asyncio.wait_for(waiting_admission, timeout=1)

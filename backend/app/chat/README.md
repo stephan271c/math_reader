@@ -83,8 +83,9 @@ consumes AI SDK streams and closed public history.
 - Human admission commits before model execution. Assistant content becomes
   canonical only when its transcript mutation and checkpoint identity commit
   together; cancellation before that point leaves no partial assistant.
-- At most one active run owns a thread. Stop, delete, project mutation, and fork
-  operations must respect retained-run quiescence and mutation fencing.
+- At most one active run owns a thread. Delete and Fork hold one process-local
+  destructive-admission gate through quiescence and canonical SQL mutation;
+  unrelated active producers continue, and checkpoint cleanup follows gate release.
 - Workspace documents must belong to the thread project, the active document
   must be open, and persisted workspace/context shapes are explicitly
   versioned and decoded strictly.

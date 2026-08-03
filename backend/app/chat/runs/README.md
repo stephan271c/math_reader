@@ -1,0 +1,92 @@
+# Chat Run Coordination
+
+This package owns admission and process-local coordination for PDF chat runs. It
+turns validated submit, edit, and regenerate requests into immutable
+`PreparedChatRun` snapshots, commits the human-side transaction, and retains one
+bounded assistant producer independently of HTTP reader lifetimes.
+
+The package does not build or execute the LangGraph agent, define the durable chat
+schema, or map model events to the UI stream. Those responsibilities live in
+`../agent`, the parent chat repository and context packages, and `../streaming`.
+
+## Structure
+
+- `commands.py` and `agent_runtime.py`: immutable service inputs projected from
+  admitted HTTP payloads, including explicit edit-selection intent and per-run
+  model overrides.
+- `service.py`: the main preparation boundary for new turns, edits, and
+  regeneration. It selects canonical checkpoint ancestry and returns a detached
+  `PreparedChatRun`.
+- `turn_context.py`, `baseline.py`, and `current_pdf.py`: resolve the versioned
+  thread baseline, current workspace PDF, reading-position events, document
+  changes, and replay-safe prompt context.
+- `document_loader.py`, `selection_admission.py`, `mentioned_statements.py`, and
+  `message_metadata.py`: load one transaction-consistent document catalog and
+  admit trusted selections, statement mentions, and human-message metadata.
+- `regeneration.py` and `replacement.py`: validate the latest canonical target
+  and describe or apply atomic edit/regeneration settlement.
+- `mutation.py`: serializes short chat mutations and commits preparation with a
+  fresh session.
+- `retained.py`: owns active provider tasks, bounded byte replay, resumable
+  readers, observations, cancellation, one destructive-admission gate, and
+  shutdown.
+
+The package root intentionally exports nothing. Route-level callers import the
+specific service and lifecycle interfaces they need.
+
+## How it works
+
+1. `chat.routes` validates an HTTP request and projects it into a typed command.
+2. `RetainedChatRunManager.start()` reserves the thread, then delegates preparation
+   to `ChatMutationAuthority.prepare_stream()`.
+3. `ChatRunService` validates the thread and workspace against project documents,
+   resolves selections and turn context, persists the human-side snapshot, and
+   chooses an empty, clean-root, or exact canonical checkpoint base.
+4. The mutation authority commits before the retained manager publishes the
+   initial reader and starts iterating the streaming producer.
+5. On successful agent completion, `chat.streaming.persistence` applies any
+   replacement plan and writes the canonical assistant and checkpoint reference
+   in one fresh transaction. The retained manager then publishes terminal bytes
+   and releases active ownership.
+
+## Usage
+
+Routes should use `ChatRunService.prepare_new_run_for_streaming()`,
+`prepare_edit_for_streaming()`, or
+`prepare_regeneration_for_streaming_target()` only inside the preparation callback
+passed to `RetainedChatRunManager.start()`. The manager, mutation authority, and
+agent runtime are lifespan-owned objects obtained from FastAPI `app.state` through
+their `get_*` helpers.
+
+Consumers resume an active stream through `RetainedChatRunManager.resume()` and
+must close the returned `RetainedChatRunReader`. Destructive thread/project and
+Fork operations use the manager's thin context managers to hold one global
+admission gate through quiescence and canonical SQL mutation. Checkpoint cleanup
+runs after that gate is released. `apply_replacement_plan()` is intended for the
+assistant persistence transaction, not for route-time mutation.
+
+## Key invariants
+
+- Correctness assumes one trusted user and exactly one chat-serving API process.
+  The mutation lock and retained-run indexes do not coordinate independent
+  processes or database writers.
+- Preparation is the durable admission boundary: workspace state, baseline,
+  human message, anchors, and canonical revision commit before provider execution.
+- SQL messages plus validated canonical checkpoint references are durable truth.
+  Active indexes and buffered UI-stream bytes are bounded, process-local replay
+  conveniences and disappear on restart.
+- At most one active run may own a thread. Different threads can progress
+  concurrently, subject to global active-run and retained-byte limits.
+- New reservations briefly take the destructive-admission gate. Delete and Fork
+  hold it through their stable SQL boundary without cancelling unrelated active
+  producers; the gate is always acquired before the manager condition.
+- Replay and regeneration use persisted turn-context snapshots as the authority
+  for historical facts. Edits recompute only facts affected by the edited text or
+  newly admitted workspace, such as statement mentions and current-PDF context.
+- Omitted edit selections preserve stored selections, while an explicit empty
+  collection removes them. This distinction must survive every boundary.
+- Edit or regeneration replacement is planned during preparation but applied
+  atomically with successful assistant persistence, including message deletion,
+  human updates, document-ledger changes, and anchor reconciliation.
+- Reader disconnect, resume, or cancellation does not own the provider task.
+  Cancellation may stop execution only before the durable assistant commit wins.

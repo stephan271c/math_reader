@@ -190,19 +190,19 @@ async def delete_project(
                 await session.rollback()
                 raise
 
-        # SQL is already committed; isolate auxiliary cleanup per namespace so one
-        # best-effort failure cannot roll back deletion or skip later threads.
-        for thread_id in thread_ids:
-            try:
-                await checkpoint_history.delete_thread(thread_id)
-            except Exception:
-                logger.warning(
-                    "Failed to delete LangGraph checkpoint history for chat thread %s "
-                    "after project %s was deleted from SQL.",
-                    thread_id,
-                    project_id,
-                    exc_info=True,
-                )
+    # SQL is already committed and the admission gate is released. Isolate
+    # cleanup per namespace so one failure cannot roll back or skip later threads.
+    for thread_id in thread_ids:
+        try:
+            await checkpoint_history.delete_thread(thread_id)
+        except Exception:
+            logger.warning(
+                "Failed to delete LangGraph checkpoint history for chat thread %s "
+                "after project %s was deleted from SQL.",
+                thread_id,
+                project_id,
+                exc_info=True,
+            )
 
 
 @router.get(

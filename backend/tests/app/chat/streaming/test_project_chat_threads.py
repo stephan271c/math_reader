@@ -767,6 +767,116 @@ async def test_project_chat_thread_delete_removes_thread_messages_and_anchors(
     assert not await _checkpoint_exists(app, thread_id)
 
 
+async def test_thread_checkpoint_cleanup_does_not_hold_admission_gate(
+    client,
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Cleanup target"})
+    ).json()
+    other_project = (
+        await client.post("/api/v1/projects", json={"name": "Cleanup survivor"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"], title="Delete me")
+    other_thread = await _create_chat_thread(
+        client,
+        other_project["id"],
+        title="Admit during cleanup",
+    )
+    cleanup_started = asyncio.Event()
+    release_cleanup = asyncio.Event()
+
+    async def slow_cleanup(_thread_id: UUID) -> None:
+        cleanup_started.set()
+        await release_cleanup.wait()
+
+    monkeypatch.setattr(
+        app.state.pdf_chat_checkpoint_history,
+        "delete_thread",
+        slow_cleanup,
+    )
+    deletion = asyncio.create_task(
+        client.delete(f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}")
+    )
+    await asyncio.wait_for(cleanup_started.wait(), timeout=2)
+    assert not deletion.done()
+    assert (await client.get(f"/api/v1/chat/threads/{thread['id']}")).status_code == 404
+
+    async def completed(_prepared: PreparedChatRun):
+        yield StartChunk(messageId=str(uuid4()))
+
+    try:
+        admission = await asyncio.wait_for(
+            _start_test_retained_run(
+                app,
+                project_id=UUID(other_project["id"]),
+                thread_id=UUID(other_thread["id"]),
+                stream_factory=completed,
+            ),
+            timeout=1,
+        )
+        async for _chunk in admission.reader:
+            pass
+    finally:
+        release_cleanup.set()
+    response = await deletion
+    assert response.status_code == 204
+
+
+async def test_thread_delete_sql_boundary_pauses_unrelated_admission(
+    client,
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Gate target"})
+    ).json()
+    other_project = (
+        await client.post("/api/v1/projects", json={"name": "Gate unrelated"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"], title="Delete me")
+    other_thread = await _create_chat_thread(
+        client,
+        other_project["id"],
+        title="Wait for delete",
+    )
+    sql_delete_started = asyncio.Event()
+    release_sql_delete = asyncio.Event()
+    original_delete_thread = ChatRepository.delete_thread
+
+    async def slow_sql_delete(repository, persisted_thread) -> None:
+        sql_delete_started.set()
+        await release_sql_delete.wait()
+        await original_delete_thread(repository, persisted_thread)
+
+    monkeypatch.setattr(ChatRepository, "delete_thread", slow_sql_delete)
+    deletion = asyncio.create_task(
+        client.delete(f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}")
+    )
+    await asyncio.wait_for(sql_delete_started.wait(), timeout=2)
+
+    async def completed(_prepared: PreparedChatRun):
+        yield StartChunk(messageId=str(uuid4()))
+
+    admission_task = asyncio.create_task(
+        _start_test_retained_run(
+            app,
+            project_id=UUID(other_project["id"]),
+            thread_id=UUID(other_thread["id"]),
+            stream_factory=completed,
+        )
+    )
+    await asyncio.sleep(0)
+    assert not admission_task.done()
+
+    release_sql_delete.set()
+    response, admission = await asyncio.gather(deletion, admission_task)
+    assert response.status_code == 204
+    async for _chunk in admission.reader:
+        pass
+
+
 async def test_thread_delete_settles_retained_producer_before_sql_mutation(
     client,
     app,
@@ -903,7 +1013,7 @@ async def test_project_chat_thread_delete_scope_failures_preserve_checkpoints(
     assert await _checkpoint_exists(app, missing_thread_id)
 
 
-async def test_individual_thread_fence_settles_before_project_mutation_authority(
+async def test_competing_thread_and_project_deletes_share_global_admission_gate(
     client,
     app,
     monkeypatch: pytest.MonkeyPatch,
@@ -916,7 +1026,7 @@ async def test_individual_thread_fence_settles_before_project_mutation_authority
     retained_manager = app.state.retained_chat_run_manager
     individual_at_delete = asyncio.Event()
     allow_individual_delete = asyncio.Event()
-    project_attempted_fence = asyncio.Event()
+    project_attempted_gate = asyncio.Event()
     original_delete_thread = ChatRepository.delete_thread
     original_local_chat_mutation = authority.local_chat_mutation
     original_quiesce_project = retained_manager.quiesce_project
@@ -936,7 +1046,7 @@ async def test_individual_thread_fence_settles_before_project_mutation_authority
 
     @asynccontextmanager
     async def observed_quiesce_project(project_id):
-        project_attempted_fence.set()
+        project_attempted_gate.set()
         async with original_quiesce_project(project_id):
             yield
 
@@ -959,7 +1069,7 @@ async def test_individual_thread_fence_settles_before_project_mutation_authority
     project_delete = asyncio.create_task(
         client.delete(f"/api/v1/projects/{project['id']}")
     )
-    await asyncio.wait_for(project_attempted_fence.wait(), timeout=2)
+    await asyncio.wait_for(project_attempted_gate.wait(), timeout=2)
     assert not project_delete.done()
     assert mutation_attempts == 1
 

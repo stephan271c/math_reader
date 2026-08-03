@@ -333,12 +333,13 @@ class RetainedChatRunManager:
     ) -> None:
         self._preparation_authority = preparation_authority
         self._limits = limits or RetainedChatRunLimits()
+        # Lock order is always destructive-admission gate, then manager condition.
+        # Lifecycle settlement is awaited only after releasing the condition.
+        self._destructive_admission_gate = asyncio.Lock()
         self._mutex = asyncio.Lock()
         self._changed = asyncio.Condition(self._mutex)
         self._active_runs_by_stream: dict[UUID, _RetainedChatRun] = {}
         self._active_by_thread: dict[UUID, _RetainedChatRun] = {}
-        self._thread_fences: dict[UUID, tuple[UUID, UUID]] = {}
-        self._project_fences: dict[UUID, UUID] = {}
         self._retained_bytes = 0
         self._reserved_terminal_bytes = 0
         self._observation_generation_by_thread: dict[UUID, int] = {}
@@ -368,15 +369,16 @@ class RetainedChatRunManager:
             admission=loop.create_future(),
             admission_returned=asyncio.Event(),
         )
-        async with self._changed:
-            self._reserve_locked(run)
-            lifecycle_task = asyncio.create_task(
-                self._run_lifecycle(run, prepare, stream_factory),
-                name=f"retained-chat-run:{thread_id}:{run.stream_id}",
-            )
-            run.lifecycle_task = lifecycle_task
-            lifecycle_task.add_done_callback(_consume_task_exception)
-            self._changed.notify_all()
+        async with self._destructive_admission_gate:
+            async with self._changed:
+                self._reserve_locked(run)
+                lifecycle_task = asyncio.create_task(
+                    self._run_lifecycle(run, prepare, stream_factory),
+                    name=f"retained-chat-run:{thread_id}:{run.stream_id}",
+                )
+                run.lifecycle_task = lifecycle_task
+                lifecycle_task.add_done_callback(_consume_task_exception)
+                self._changed.notify_all()
 
         try:
             reader = await asyncio.shield(run.admission)
@@ -571,102 +573,58 @@ class RetainedChatRunManager:
         thread_id: UUID,
         project_id: UUID,
     ) -> AsyncIterator[None]:
-        """Fence one owner, cancel its reservation/producer, and await settlement.
+        """Pause admission, settle one owner, and hold through SQL mutation.
 
-        The logical fence is installed under the manager mutex, but producer
-        settlement and all caller SQL/checkpoint work happen without that mutex.
-        Callers acquire this fence before ``ChatMutationAuthority``.
+        The coarse gate precedes the manager condition in the lock order.
+        Settlement and caller SQL work happen without the manager condition.
         """
 
-        token = uuid4()
-        async with self._changed:
-            await self._changed.wait_for(
-                lambda: (
-                    thread_id not in self._thread_fences
-                    and project_id not in self._project_fences
+        async with self._destructive_admission_gate:
+            async with self._changed:
+                run = self._active_by_thread.get(thread_id)
+                runs = (run,) if run is not None else ()
+                self._cancel_runs_locked(
+                    runs,
+                    reason=RetainedChatRunSettlementReason.DESTRUCTIVE_DELETION,
                 )
-            )
-            self._thread_fences[thread_id] = (token, project_id)
-            run = self._active_by_thread.get(thread_id)
-            runs = (run,) if run is not None else ()
-            self._cancel_runs_locked(
-                runs,
-                reason=RetainedChatRunSettlementReason.DESTRUCTIVE_DELETION,
-            )
-
-        try:
             await self._await_quiescence(
                 runs,
                 project_id=project_id,
                 thread_id=thread_id,
             )
             yield
-        finally:
-            async with self._changed:
-                if self._thread_fences.get(thread_id) == (token, project_id):
-                    del self._thread_fences[thread_id]
-                self._changed.notify_all()
 
     @asynccontextmanager
     async def quiesce_project(self, project_id: UUID) -> AsyncIterator[None]:
-        """Fence a project and settle every reservation/producer it owns."""
+        """Pause admission and settle every run owned by one project."""
 
-        token = uuid4()
-        async with self._changed:
-            await self._changed.wait_for(
-                lambda: (
-                    project_id not in self._project_fences
-                    and all(
-                        fenced_project_id != project_id
-                        for _, fenced_project_id in self._thread_fences.values()
-                    )
+        async with self._destructive_admission_gate:
+            async with self._changed:
+                runs = tuple(
+                    run
+                    for run in self._active_by_thread.values()
+                    if run.project_id == project_id
                 )
-            )
-            self._project_fences[project_id] = token
-            runs = tuple(
-                run
-                for run in self._active_by_thread.values()
-                if run.project_id == project_id
-            )
-            self._cancel_runs_locked(
-                runs,
-                reason=RetainedChatRunSettlementReason.DESTRUCTIVE_DELETION,
-            )
-
-        try:
+                self._cancel_runs_locked(
+                    runs,
+                    reason=RetainedChatRunSettlementReason.DESTRUCTIVE_DELETION,
+                )
             await self._await_quiescence(runs, project_id=project_id)
             yield
-        finally:
-            async with self._changed:
-                if self._project_fences.get(project_id) == token:
-                    del self._project_fences[project_id]
-                self._changed.notify_all()
 
     @asynccontextmanager
-    async def fence_fork_source(
+    async def stable_fork_source(
         self,
         *,
         thread_id: UUID,
-        project_id: UUID,
     ) -> AsyncIterator[None]:
-        """Reject an active source and keep it stable during canonical Fork."""
+        """Pause admission and keep an idle source stable through Fork commit."""
 
-        token = uuid4()
-        async with self._changed:
-            if (
-                thread_id in self._active_by_thread
-                or thread_id in self._thread_fences
-                or project_id in self._project_fences
-            ):
-                raise ChatRunActiveError()
-            self._thread_fences[thread_id] = (token, project_id)
-        try:
-            yield
-        finally:
+        async with self._destructive_admission_gate:
             async with self._changed:
-                if self._thread_fences.get(thread_id) == (token, project_id):
-                    del self._thread_fences[thread_id]
-                self._changed.notify_all()
+                if thread_id in self._active_by_thread:
+                    raise ChatRunActiveError()
+            yield
 
     async def shutdown(self) -> None:
         """Stop admission and settle all lifecycles before agent teardown."""
@@ -861,11 +819,7 @@ class RetainedChatRunManager:
         prepared: PreparedChatRun,
     ) -> None:
         async with self._changed:
-            if (
-                run.cancellation_reason is not None
-                or run.thread_id in self._thread_fences
-                or run.project_id in self._project_fences
-            ):
+            if run.cancellation_reason is not None:
                 raise asyncio.CancelledError
             if (
                 not self._accepting
@@ -1210,11 +1164,6 @@ class RetainedChatRunManager:
     def _reserve_locked(self, run: _RetainedChatRun) -> None:
         if not self._accepting:
             raise ChatRunCapacityError("Chat run admission is closed.")
-        if (
-            run.thread_id in self._thread_fences
-            or run.project_id in self._project_fences
-        ):
-            raise ChatRunCapacityError("Chat run admission is fenced.")
         if run.thread_id in self._active_by_thread:
             raise ChatRunActiveError()
         if len(self._active_by_thread) >= self._limits.max_active_runs:
