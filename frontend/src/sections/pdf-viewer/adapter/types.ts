@@ -71,13 +71,16 @@ export interface AnnotationAutosaveHandle {
     viewerDocumentId: string,
     snapshot: AnnotationSnapshot,
   ) => Promise<void>;
-  captureSourceAnnotations: (viewerDocumentId: string) => void;
+  captureSourceAnnotations: (viewerDocumentId: string) => Promise<void>;
   resetDocument: (viewerDocumentId: string) => void;
   serializeSnapshot: (viewerDocumentId: string) => Promise<AnnotationSnapshot>;
 }
 
 export interface AnnotationAutosaveAdapterPort {
   getAutosaveHandle: () => AnnotationAutosaveHandle | null;
+  registerFlushHandler: (
+    handler: (viewerDocumentId: string) => Promise<void>,
+  ) => () => void;
 }
 
 // true means an available viewer capability accepted the synchronous
@@ -140,6 +143,7 @@ export interface PdfAdapterSelectors {
 }
 
 export interface PdfAdapterGeometry {
+  getVisiblePageNumbers: (documentId: string) => readonly number[];
   getPageRectContentPosition: (
     documentId: string,
     pageIndex: number,

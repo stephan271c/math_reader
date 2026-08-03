@@ -29,6 +29,7 @@ interface UseViewerRegistryOptions {
   annotationRef: RefObject<AnnotationCapability | null>;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
   exportRef: RefObject<ExportCapability | null>;
+  flushAnnotationsBeforeClose: (documentId: string) => Promise<void>;
   handleDocumentLayoutReady: (documentId: string, pageNumber: number) => void;
   handleDocumentOpened: (documentId: string) => void;
   handleDocumentPageChange: (documentId: string, pageNumber: number) => void;
@@ -63,6 +64,7 @@ export function useViewerRegistry({
   annotationRef,
   docManagerRef,
   exportRef,
+  flushAnnotationsBeforeClose,
   handleDocumentLayoutReady,
   handleDocumentOpened,
   handleDocumentPageChange,
@@ -184,6 +186,13 @@ export function useViewerRegistry({
         return false;
       }
 
+      try {
+        await flushAnnotationsBeforeClose(documentId);
+      } catch {
+        // The annotation runtime already surfaced the save failure. Keep the
+        // document open so the user can retry Close after the next edit/save.
+        return false;
+      }
       await taskToPromise(docManager.closeDocument(documentId));
       unregisterDocumentSelection(documentId);
       if (getViewerState().documents[documentId]) {
@@ -195,6 +204,7 @@ export function useViewerRegistry({
     },
     [
       docManagerRef,
+      flushAnnotationsBeforeClose,
       getViewerState,
       removeClosedViewerDocument,
       syncFromManager,

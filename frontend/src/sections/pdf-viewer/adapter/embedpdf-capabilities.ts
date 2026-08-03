@@ -2,6 +2,7 @@ import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import type { ViewportCapability } from "@embedpdf/plugin-viewport";
 import type { PdfTask } from "@embedpdf/models";
 import type { PdfAnnotationObject } from "@embedpdf/models";
+import type { AnnotationTransferItem } from "@embedpdf/plugin-annotation";
 
 import type { PdfViewportRect } from "@/sections/pdf-viewer/pdf-viewer-geometry-types";
 
@@ -77,9 +78,9 @@ export interface AnnotationDocumentScope {
     commitState: "new" | "dirty" | "moved" | "deleted" | "synced" | "ignored";
     object: PdfAnnotationObject;
   }>;
-  importAnnotations?: (
-    items: Array<{ annotation: PdfAnnotationObject }>,
-  ) => void;
+  exportAnnotations?: () =>
+    TaskLike<AnnotationTransferItem[]> | Promise<AnnotationTransferItem[]>;
+  importAnnotations?: (items: AnnotationTransferItem[]) => void;
   purgeAnnotation?: (pageIndex: number, annotationId: string) => void;
   updateAnnotation?: (
     pageIndex: number,
@@ -236,6 +237,7 @@ export interface EmbedPdfPageWithSize {
 
 export interface ScopedScrollCapability {
   getSpreadPagesWithRotatedSize?: () => EmbedPdfPageWithSize[][];
+  getMetrics: () => { visiblePages: number[] };
   getRectPositionForPage: (
     pageIndex: number,
     rect: PdfViewportRect,

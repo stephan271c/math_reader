@@ -23,6 +23,7 @@ test("PDF adapter close removes only the closed backend document from public sta
   const otherDocumentId = "other-backend-doc";
   let openDocumentIds = [documentId, otherDocumentId];
   let activeDocumentId: string | null = documentId;
+  const closeOrder: string[] = [];
   const documentsById: Record<string, EmbedPdfDocumentState> = {
     [documentId]: {
       id: documentId,
@@ -40,6 +41,7 @@ test("PDF adapter close removes only the closed backend document from public sta
   const docManager = createDocumentManager({
     closeDocument: (closedDocumentId) => ({
       toPromise: async () => {
+        closeOrder.push("viewer-close");
         openDocumentIds = openDocumentIds.filter(
           (candidateId) => candidateId !== closedDocumentId,
         );
@@ -55,6 +57,11 @@ test("PDF adapter close removes only the closed backend document from public sta
     isDocumentOpen: (candidateId) => openDocumentIds.includes(candidateId),
   });
   const harness = renderLiveAdapterHarness({ docManager });
+  harness.adapter.annotationAutosavePort.registerFlushHandler(
+    async (viewerDocumentId) => {
+      closeOrder.push(`flush:${viewerDocumentId}`);
+    },
+  );
   await runAfterViewerReady(
     harness,
     () =>
@@ -105,6 +112,50 @@ test("PDF adapter close removes only the closed backend document from public sta
       },
     );
   });
+  assert.deepEqual(closeOrder, [`flush:${documentId}`, "viewer-close"]);
+});
+
+test("PDF adapter keeps the document open when the explicit annotation flush fails", async () => {
+  const documentId = "backend-doc";
+  let managerCloseCount = 0;
+  const docManager = createDocumentManager({
+    closeDocument: () => {
+      managerCloseCount += 1;
+      return { toPromise: async () => undefined };
+    },
+    getActiveDocumentId: () => documentId,
+    getDocumentOrder: () => [documentId],
+    getOpenDocuments: () => [
+      {
+        id: documentId,
+        name: "Backend.pdf",
+        status: "loaded",
+        error: null,
+      },
+    ],
+    isDocumentOpen: (candidateId) => candidateId === documentId,
+  });
+  const harness = renderLiveAdapterHarness({ docManager });
+  harness.adapter.annotationAutosavePort.registerFlushHandler(async () => {
+    throw new Error("save failed");
+  });
+  await runAfterViewerReady(
+    harness,
+    () =>
+      harness.adapter.actions.openBackendDocument(documentFixture(documentId), {
+        autoActivate: false,
+      }),
+    docManager,
+  );
+
+  await act(async () => {
+    await assert.doesNotReject(() =>
+      harness.adapter.actions.closeDocument(documentId),
+    );
+  });
+
+  assert.equal(managerCloseCount, 0);
+  assert.equal(harness.adapter.actions.isDocumentOpen(documentId), true);
 });
 
 test("PDF adapter close stays UI-safe when post-close manager sync throws", async (t) => {

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import base64
+import binascii
 import json
 import math
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -18,15 +19,16 @@ from app.selection.geometry import StrictSelectionRect
 PROJECT_DOCUMENT_PAGE_DEFAULT = 50
 PROJECT_DOCUMENT_PAGE_MAX = 100
 CHAT_ANCHOR_OVERLAY_PAGE_RANGE_MAX = 8
+CHAT_ANCHOR_OVERLAY_PAGE_INDEX_MAX = 9_223_372_036_854_775_807
 CHAT_ANCHOR_OVERLAY_RESULT_MAX = 100
 CHAT_ANCHOR_OVERLAY_PREVIEW_MAX_CODE_POINTS = 80
 DOCUMENT_ANNOTATION_MAX_COUNT = 1_000
 DOCUMENT_ANNOTATION_MAX_GEOMETRY_POINTS = 4_096
 DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH = 16_384
-DOCUMENT_ANNOTATION_MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
-DOCUMENT_ANNOTATION_MAX_REQUEST_BYTES = DOCUMENT_ANNOTATION_MAX_SNAPSHOT_BYTES + 256
+DOCUMENT_ANNOTATION_MAX_APPEARANCE_BYTES = 8 * 1024 * 1024
+DOCUMENT_ANNOTATION_MAX_SNAPSHOT_BYTES = 12 * 1024 * 1024
+DOCUMENT_ANNOTATION_MAX_REQUEST_BYTES = DOCUMENT_ANNOTATION_MAX_SNAPSHOT_BYTES + 512
 DOCUMENT_ANNOTATION_MAX_ID_LENGTH = 256
-DOCUMENT_ANNOTATION_MAX_TIMESTAMP_LENGTH = 64
 DOCUMENT_ANNOTATION_MAX_EXPECTED_REVISION = 2_147_483_646
 
 
@@ -34,237 +36,123 @@ class _StrictAnnotationModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
 
-class DocumentAnnotationPosition(_StrictAnnotationModel):
-    x: float
-    y: float
+def _decode_annotation_appearance(data_base64: str) -> bytes:
+    try:
+        return base64.b64decode(data_base64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("annotation appearance data must be valid base64") from exc
+
+
+def _appearance_matches_mime_type(data: bytes, mime_type: str) -> bool:
+    if mime_type == "image/png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if mime_type == "image/jpeg":
+        return data.startswith(b"\xff\xd8\xff")
+    if mime_type == "application/pdf":
+        return data.startswith(b"%PDF-")
+    return False
+
+
+def _validate_annotation_json(value: object, *, field: str, depth: int = 0) -> None:
+    if depth > 64:
+        raise ValueError("annotation JSON nesting exceeds the supported depth")
+    if value is None or isinstance(value, bool):
+        return
+    if isinstance(value, str):
+        if len(value) > DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH:
+            raise ValueError(f"annotation text exceeds the maximum length at {field}")
+        return
+    if type(value) in {int, float}:
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError(f"annotation numeric value must be finite at {field}")
+        return
+    if isinstance(value, list):
+        if len(value) > DOCUMENT_ANNOTATION_MAX_GEOMETRY_POINTS:
+            raise ValueError(f"annotation array exceeds the maximum length at {field}")
+        for index, item in enumerate(value):
+            _validate_annotation_json(item, field=f"{field}[{index}]", depth=depth + 1)
+        return
+    if isinstance(value, dict):
+        if len(value) > DOCUMENT_ANNOTATION_MAX_GEOMETRY_POINTS:
+            raise ValueError(f"annotation object exceeds the maximum size at {field}")
+        for key, item in value.items():
+            if not isinstance(key, str) or not key or len(key) > 256:
+                raise ValueError(f"annotation field name is invalid at {field}")
+            _validate_annotation_json(item, field=f"{field}.{key}", depth=depth + 1)
+        return
+    raise ValueError(f"annotation value is not JSON-compatible at {field}")
+
+
+def _finite_annotation_number(value: object, *, field: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"annotation {field} must be numeric")
+    numeric = float(value)
+    if not math.isfinite(numeric):
+        raise ValueError(f"annotation {field} must be finite")
+    return numeric
+
+
+class DocumentAnnotationAppearance(_StrictAnnotationModel):
+    """Bounded binary context needed to recreate one native stamp."""
+
+    mime_type: Literal["application/pdf", "image/png", "image/jpeg"]
+    data_base64: str = Field(min_length=1)
 
     @model_validator(mode="after")
-    def require_finite_coordinates(self) -> "DocumentAnnotationPosition":
-        if not math.isfinite(self.x) or not math.isfinite(self.y):
-            raise ValueError("annotation coordinates must be finite")
+    def validate_encoded_appearance(self) -> "DocumentAnnotationAppearance":
+        data = _decode_annotation_appearance(self.data_base64)
+        if not data:
+            raise ValueError("annotation appearance data must not be empty")
+        if len(data) > DOCUMENT_ANNOTATION_MAX_APPEARANCE_BYTES:
+            raise ValueError("annotation appearance exceeds the maximum size")
+        if not _appearance_matches_mime_type(data, self.mime_type):
+            raise ValueError("annotation appearance bytes do not match their MIME type")
         return self
 
 
-class DocumentAnnotationSize(_StrictAnnotationModel):
-    width: float = Field(ge=0)
-    height: float = Field(ge=0)
+class DocumentAnnotationTransferItem(_StrictAnnotationModel):
+    """JSON wire form of EmbedPDF's symmetric AnnotationTransferItem."""
+
+    annotation: dict[str, Any]
+    appearance: DocumentAnnotationAppearance | None = None
 
     @model_validator(mode="after")
-    def require_finite_dimensions(self) -> "DocumentAnnotationSize":
-        if not math.isfinite(self.width) or not math.isfinite(self.height):
-            raise ValueError("annotation dimensions must be finite")
-        return self
-
-
-class DocumentAnnotationRect(_StrictAnnotationModel):
-    origin: DocumentAnnotationPosition
-    size: DocumentAnnotationSize
-
-
-class DocumentAnnotationInkStroke(_StrictAnnotationModel):
-    points: list[DocumentAnnotationPosition] = Field(
-        min_length=1,
-        max_length=DOCUMENT_ANNOTATION_MAX_GEOMETRY_POINTS,
-    )
-
-
-class DocumentAnnotationLinePoints(_StrictAnnotationModel):
-    start: DocumentAnnotationPosition
-    end: DocumentAnnotationPosition
-
-
-class DocumentAnnotationLineEndings(_StrictAnnotationModel):
-    start: int
-    end: int
-
-
-class DocumentAnnotationRectDifferences(_StrictAnnotationModel):
-    left: float
-    top: float
-    right: float
-    bottom: float
-
-    @model_validator(mode="after")
-    def require_finite_differences(self) -> "DocumentAnnotationRectDifferences":
-        if not all(
-            math.isfinite(value)
-            for value in (self.left, self.top, self.right, self.bottom)
+    def validate_native_transfer_item(self) -> "DocumentAnnotationTransferItem":
+        annotation_id = self.annotation.get("id")
+        if (
+            not isinstance(annotation_id, str)
+            or not annotation_id
+            or len(annotation_id) > DOCUMENT_ANNOTATION_MAX_ID_LENGTH
         ):
-            raise ValueError("annotation rectangle differences must be finite")
-        return self
-
-
-class DocumentAnnotationObject(_StrictAnnotationModel):
-    """JSON-safe allowlist for one durable EmbedPDF annotation object."""
-
-    id: str = Field(min_length=1, max_length=DOCUMENT_ANNOTATION_MAX_ID_LENGTH)
-    page_index: int = Field(ge=0)
-    type: Literal[1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 28]
-    rect: DocumentAnnotationRect
-    unrotated_rect: DocumentAnnotationRect | None = None
-    created: str | None = Field(
-        default=None,
-        max_length=DOCUMENT_ANNOTATION_MAX_TIMESTAMP_LENGTH,
-        json_schema_extra={"format": "date-time"},
-    )
-    modified: str | None = Field(
-        default=None,
-        max_length=DOCUMENT_ANNOTATION_MAX_TIMESTAMP_LENGTH,
-        json_schema_extra={"format": "date-time"},
-    )
-    author: str | None = Field(
-        default=None,
-        max_length=DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH,
-    )
-    contents: str | None = Field(
-        default=None,
-        max_length=DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH,
-    )
-    subject: str | None = Field(
-        default=None,
-        max_length=DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH,
-    )
-    intent: str | None = Field(
-        default=None,
-        max_length=DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH,
-    )
-    flags: list[
-        Literal[
-            "invisible",
-            "hidden",
-            "print",
-            "noZoom",
-            "noRotate",
-            "noView",
-            "readOnly",
-            "locked",
-            "toggleNoView",
-            "lockedContents",
-        ]
-    ] = Field(default_factory=list, max_length=10)
-    rotation: float | None = None
-    in_reply_to_id: str | None = Field(
-        default=None,
-        max_length=DOCUMENT_ANNOTATION_MAX_ID_LENGTH,
-    )
-    reply_type: int | None = None
-    blend_mode: int | None = None
-    state: (
-        Literal[
-            "Marked",
-            "Unmarked",
-            "Accepted",
-            "Rejected",
-            "Completed",
-            "Cancelled",
-            "None",
-        ]
-        | None
-    ) = None
-    state_model: Literal["Marked", "Review"] | None = None
-    name: int | None = Field(default=None, ge=-1, le=37)
-    icon: int | None = Field(default=None, ge=-1, le=37)
-    stroke_color: str | None = Field(default=None, max_length=64)
-    color: str | None = Field(default=None, max_length=64)
-    background_color: str | None = Field(default=None, max_length=64)
-    font_color: str | None = Field(default=None, max_length=64)
-    overlay_color: str | None = Field(default=None, max_length=64)
-    overlay_text: str | None = Field(
-        default=None,
-        max_length=DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH,
-    )
-    opacity: float | None = None
-    stroke_width: float | None = None
-    font_size: float | None = None
-    cloudy_border_intensity: float | None = None
-    stroke_style: int | None = None
-    font_family: int | None = None
-    text_align: int | None = None
-    vertical_align: int | None = None
-    line_ending: int | None = None
-    stroke_dash_array: list[float] | None = Field(
-        default=None,
-        max_length=DOCUMENT_ANNOTATION_MAX_GEOMETRY_POINTS,
-    )
-    overlay_text_repeat: bool | None = None
-    segment_rects: list[DocumentAnnotationRect] | None = Field(
-        default=None,
-        max_length=DOCUMENT_ANNOTATION_MAX_GEOMETRY_POINTS,
-    )
-    vertices: list[DocumentAnnotationPosition] | None = Field(
-        default=None,
-        max_length=DOCUMENT_ANNOTATION_MAX_GEOMETRY_POINTS,
-    )
-    ink_list: list[DocumentAnnotationInkStroke] | None = Field(
-        default=None,
-        max_length=DOCUMENT_ANNOTATION_MAX_GEOMETRY_POINTS,
-    )
-    line_points: DocumentAnnotationLinePoints | None = None
-    line_endings: DocumentAnnotationLineEndings | None = None
-    rectangle_differences: DocumentAnnotationRectDifferences | None = None
-    callout_line: list[DocumentAnnotationPosition] | None = Field(
-        default=None,
-        max_length=3,
-    )
-    default_style: str | None = Field(
-        default=None,
-        max_length=DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH,
-    )
-    rich_content: str | None = Field(
-        default=None,
-        max_length=DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH,
-    )
-
-    @field_validator("type", mode="before")
-    @classmethod
-    def require_strict_integer_type(cls, value: object) -> object:
-        if type(value) is not int:
-            raise ValueError("annotation type must be an integer")
-        return value
-
-    @field_validator("created", "modified")
-    @classmethod
-    def require_timezone_aware_iso_timestamp(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        normalized = f"{value[:-1]}+00:00" if value.endswith("Z") else value
-        try:
-            parsed = datetime.fromisoformat(normalized)
-            if parsed.tzinfo is None or parsed.utcoffset() is None:
-                raise ValueError("annotation timestamps must include a timezone")
-            return (
-                parsed.astimezone(UTC)
-                .isoformat(timespec="milliseconds")
-                .replace("+00:00", "Z")
-            )
-        except (OverflowError, ValueError) as exc:
-            raise ValueError(
-                "annotation timestamps must be timezone-aware ISO date-times "
-                "within the supported UTC range"
-            ) from exc
-
-    @model_validator(mode="after")
-    def enforce_numeric_and_geometry_limits(self) -> "DocumentAnnotationObject":
-        scalar_numbers = (
-            self.rotation,
-            self.opacity,
-            self.stroke_width,
-            self.font_size,
-            self.cloudy_border_intensity,
+            raise ValueError("annotation id must be a bounded non-empty string")
+        page_index = self.annotation.get("pageIndex")
+        if type(page_index) is not int or page_index < 0:
+            raise ValueError("annotation pageIndex must be a nonnegative integer")
+        annotation_type = self.annotation.get("type")
+        if type(annotation_type) is not int or not 0 <= annotation_type <= 28:
+            raise ValueError("annotation type must be a supported integer subtype")
+        rect = self.annotation.get("rect")
+        if not isinstance(rect, dict):
+            raise ValueError("annotation rect must be an object")
+        origin = rect.get("origin")
+        size = rect.get("size")
+        if not isinstance(origin, dict) or not isinstance(size, dict):
+            raise ValueError("annotation rect origin and size must be objects")
+        _ = tuple(
+            _finite_annotation_number(origin.get(key), field=f"rect.origin.{key}")
+            for key in ("x", "y")
         )
-        if any(
-            value is not None and not math.isfinite(value) for value in scalar_numbers
-        ):
-            raise ValueError("annotation numeric properties must be finite")
-        if self.stroke_dash_array is not None and any(
-            not math.isfinite(value) for value in self.stroke_dash_array
-        ):
-            raise ValueError("annotation dash values must be finite")
-        point_count = len(self.vertices or ()) + len(self.callout_line or ())
-        point_count += sum(len(stroke.points) for stroke in self.ink_list or ())
-        point_count += 4 * len(self.segment_rects or ())
-        if point_count > DOCUMENT_ANNOTATION_MAX_GEOMETRY_POINTS:
-            raise ValueError("annotation geometry exceeds the maximum point count")
+        dimensions = tuple(
+            _finite_annotation_number(size.get(key), field=f"rect.size.{key}")
+            for key in ("width", "height")
+        )
+        if any(value < 0 for value in dimensions):
+            raise ValueError("annotation rect dimensions must be nonnegative")
+        _validate_annotation_json(self.annotation, field="annotation")
+        if annotation_type == 13 and self.appearance is None:
+            raise ValueError("stamp annotations require appearance data")
+        if annotation_type != 13 and self.appearance is not None:
+            raise ValueError("appearance data is only supported for stamp annotations")
         return self
 
 
@@ -272,7 +160,7 @@ class DocumentAnnotationSnapshot(_StrictAnnotationModel):
     """Complete bounded materialized overlay for one immutable source PDF."""
 
     version: Literal[1]
-    annotations: list[DocumentAnnotationObject] = Field(
+    annotations: list[DocumentAnnotationTransferItem] = Field(
         max_length=DOCUMENT_ANNOTATION_MAX_COUNT,
     )
     deleted_annotation_ids: list[str] = Field(
@@ -292,7 +180,9 @@ class DocumentAnnotationSnapshot(_StrictAnnotationModel):
             DOCUMENT_ANNOTATION_MAX_COUNT
         ):
             raise ValueError("annotation snapshot exceeds the maximum item count")
-        annotation_ids = [annotation.id for annotation in self.annotations]
+        annotation_ids = [
+            annotation.annotation["id"] for annotation in self.annotations
+        ]
         if len(set(annotation_ids)) != len(annotation_ids):
             raise ValueError("annotation IDs must be unique")
         if any(
@@ -304,6 +194,13 @@ class DocumentAnnotationSnapshot(_StrictAnnotationModel):
             raise ValueError("deleted annotation IDs must be unique")
         if set(annotation_ids).intersection(self.deleted_annotation_ids):
             raise ValueError("saved and deleted annotation IDs must be disjoint")
+        appearance_bytes = sum(
+            len(_decode_annotation_appearance(item.appearance.data_base64))
+            for item in self.annotations
+            if item.appearance is not None
+        )
+        if appearance_bytes > DOCUMENT_ANNOTATION_MAX_APPEARANCE_BYTES:
+            raise ValueError("annotation appearances exceed the aggregate size limit")
         serialized = json.dumps(
             self.model_dump(
                 mode="json",

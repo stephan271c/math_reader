@@ -1,69 +1,83 @@
-import type { PdfAnnotationObject } from "@embedpdf/models";
+import type { AnnotationTransferItem } from "@embedpdf/plugin-annotation";
 
 import {
   assertBoundedAnnotationSnapshot,
   persistedAnnotationFromViewer,
+  persistedAnnotationId,
   viewerAnnotationFromPersisted,
   type PersistedAnnotation,
 } from "@/sections/pdf-viewer/annotations/annotation-snapshot";
 import type { AnnotationAutosaveHandle } from "./types";
-import type { AnnotationCapability } from "./embedpdf-capabilities";
+import {
+  taskToPromise,
+  type AnnotationCapability,
+} from "./embedpdf-capabilities";
 
 type SourceAnnotation = Readonly<{
-  object: PdfAnnotationObject;
-  persisted: PersistedAnnotation | null;
+  item: AnnotationTransferItem;
+  persisted: PersistedAnnotation;
 }>;
 
 export type SourceAnnotationBaselines = Map<
   string,
   Map<string, SourceAnnotation>
 >;
+
+function transient(item: AnnotationTransferItem): boolean {
+  return (
+    (item.annotation.custom as { transient?: boolean } | undefined)
+      ?.transient === true
+  );
+}
+
+async function exportDurableAnnotations(
+  annotationCapability: AnnotationCapability,
+  viewerDocumentId: string,
+): Promise<AnnotationTransferItem[]> {
+  const scope = annotationCapability.forDocument(viewerDocumentId);
+  if (!scope.exportAnnotations) {
+    throw new Error("PDF annotation serialization is unavailable.");
+  }
+  return (await taskToPromise(scope.exportAnnotations())).filter(
+    (item) => !transient(item),
+  );
+}
+
 export function createEmbedPdfAnnotationAutosaveHandle(
   annotationCapability: AnnotationCapability,
   sourceAnnotations: SourceAnnotationBaselines,
 ): AnnotationAutosaveHandle {
   return {
-    captureSourceAnnotations: (viewerDocumentId) => {
+    captureSourceAnnotations: async (viewerDocumentId) => {
       if (sourceAnnotations.has(viewerDocumentId)) return;
-      const scope = annotationCapability.forDocument(viewerDocumentId);
-      if (!scope.getAnnotations)
-        throw new Error("PDF annotation serialization is unavailable.");
       const baseline = new Map<string, SourceAnnotation>();
-      for (const tracked of scope.getAnnotations()) {
-        if (tracked.commitState === "deleted") continue;
-        const custom = tracked.object.custom as
-          { transient?: boolean } | undefined;
-        if (custom?.transient) continue;
-        const sourceObject = structuredClone(tracked.object);
-        let persisted: PersistedAnnotation | null = null;
-        try {
-          persisted = persistedAnnotationFromViewer(sourceObject);
-        } catch {
-          // Source PDFs can contain immutable types outside the application DTO.
-        }
-        baseline.set(sourceObject.id, { object: sourceObject, persisted });
+      for (const exported of await exportDurableAnnotations(
+        annotationCapability,
+        viewerDocumentId,
+      )) {
+        const item = structuredClone(exported);
+        const persisted = persistedAnnotationFromViewer(item);
+        if (!persisted) continue;
+        baseline.set(persistedAnnotationId(persisted), { item, persisted });
       }
       sourceAnnotations.set(viewerDocumentId, baseline);
     },
     serializeSnapshot: async (viewerDocumentId) => {
-      const scope = annotationCapability.forDocument(viewerDocumentId);
-      if (!scope.getAnnotations)
-        throw new Error("PDF annotation serialization is unavailable.");
       const baseline = sourceAnnotations.get(viewerDocumentId);
-      if (!baseline)
+      if (!baseline) {
         throw new Error("PDF source annotations were not initialized.");
+      }
       const annotations: PersistedAnnotation[] = [];
       const visibleIds = new Set<string>();
-      for (const tracked of scope.getAnnotations()) {
-        if (tracked.commitState === "deleted") continue;
-        const custom = tracked.object.custom as
-          { transient?: boolean } | undefined;
-        if (custom?.transient) continue;
-        visibleIds.add(tracked.object.id);
-        const source = baseline.get(tracked.object.id);
-        if (source?.persisted === null) continue;
-        const persisted = persistedAnnotationFromViewer(tracked.object);
+      for (const item of await exportDurableAnnotations(
+        annotationCapability,
+        viewerDocumentId,
+      )) {
+        const persisted = persistedAnnotationFromViewer(item);
         if (!persisted) continue;
+        const id = persistedAnnotationId(persisted);
+        visibleIds.add(id);
+        const source = baseline.get(id);
         if (
           source === undefined ||
           JSON.stringify(source.persisted) !== JSON.stringify(persisted)
@@ -82,60 +96,62 @@ export function createEmbedPdfAnnotationAutosaveHandle(
     applySnapshot: async (viewerDocumentId, snapshot) => {
       const scope = annotationCapability.forDocument(viewerDocumentId);
       if (
-        !scope.getAnnotations ||
+        !scope.exportAnnotations ||
         !scope.importAnnotations ||
         !scope.deleteAnnotation
       ) {
         throw new Error("PDF annotation hydration is unavailable.");
       }
       const existing = new Map(
-        scope
-          .getAnnotations()
-          .filter(
-            (tracked) =>
-              tracked.commitState !== "deleted" &&
-              (tracked.object.custom as { transient?: boolean } | undefined)
-                ?.transient !== true,
-          )
-          .map((tracked) => [tracked.object.id, tracked.object]),
+        (
+          await exportDurableAnnotations(annotationCapability, viewerDocumentId)
+        ).map((item) => [item.annotation.id, item]),
       );
       const baseline = sourceAnnotations.get(viewerDocumentId);
-      if (!baseline)
+      if (!baseline) {
         throw new Error("PDF source annotations were not initialized.");
+      }
       const upserts = new Map(
-        snapshot.annotations.map((annotation) => [annotation.id, annotation]),
+        snapshot.annotations.map((item) => [persistedAnnotationId(item), item]),
       );
       const tombstones = new Set(snapshot.deleted_annotation_ids);
+
       for (const [id, current] of [...existing]) {
         if (upserts.has(id)) continue;
         const source = baseline.get(id);
         if (source && !tombstones.has(id)) {
-          if (JSON.stringify(current) !== JSON.stringify(source.object)) {
-            scope.deleteAnnotation(current.pageIndex, id);
-            scope.importAnnotations([{ annotation: source.object }]);
-            existing.set(id, source.object);
+          const currentPersisted = persistedAnnotationFromViewer(current);
+          if (
+            !currentPersisted ||
+            JSON.stringify(currentPersisted) !==
+              JSON.stringify(source.persisted)
+          ) {
+            scope.deleteAnnotation(current.annotation.pageIndex, id);
+            scope.importAnnotations([structuredClone(source.item)]);
+            existing.set(id, source.item);
           }
         } else {
-          scope.deleteAnnotation(current.pageIndex, id);
+          scope.deleteAnnotation(current.annotation.pageIndex, id);
           existing.delete(id);
         }
       }
       for (const [id, source] of baseline) {
         if (existing.has(id) || tombstones.has(id) || upserts.has(id)) continue;
-        scope.importAnnotations([{ annotation: source.object }]);
-        existing.set(id, source.object);
+        scope.importAnnotations([structuredClone(source.item)]);
+        existing.set(id, source.item);
       }
-      const imports: Array<{ annotation: PdfAnnotationObject }> = [];
+
+      const imports: AnnotationTransferItem[] = [];
       for (const persisted of snapshot.annotations) {
-        const annotation = viewerAnnotationFromPersisted(persisted);
-        const current = existing.get(persisted.id);
+        const item = viewerAnnotationFromPersisted(persisted);
+        const id = persistedAnnotationId(persisted);
+        const current = existing.get(id);
         if (current) {
-          // updateAnnotation merges a partial patch into the current object.
-          // Replace it so fields omitted by canonical state are removed.
-          scope.deleteAnnotation(current.pageIndex, persisted.id);
+          // Native import is additive, so replacement first removes omitted fields.
+          scope.deleteAnnotation(current.annotation.pageIndex, id);
         }
-        imports.push({ annotation });
-        existing.set(persisted.id, annotation);
+        imports.push(item);
+        existing.set(id, item);
       }
       if (imports.length) scope.importAnnotations(imports);
     },

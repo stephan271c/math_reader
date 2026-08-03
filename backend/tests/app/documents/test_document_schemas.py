@@ -23,17 +23,17 @@ SENTENCE_INDEX_ADAPTER = TypeAdapter(SentenceIndex)
 
 
 def _annotation(**overrides: object) -> dict[str, object]:
-    value: dict[str, object] = {
+    native: dict[str, object] = {
         "id": "annotation-1",
-        "page_index": 0,
+        "pageIndex": 0,
         "type": 9,
         "rect": {
             "origin": {"x": 1.0, "y": 2.0},
             "size": {"width": 3.0, "height": 4.0},
         },
     }
-    value.update(overrides)
-    return value
+    native.update(overrides)
+    return {"annotation": native}
 
 
 def _snapshot(**overrides: object) -> dict[str, object]:
@@ -49,8 +49,6 @@ def _snapshot(**overrides: object) -> dict[str, object]:
 @pytest.mark.parametrize(
     "annotation",
     [
-        _annotation(custom={"transient": True}),
-        _annotation(runtime_handle="viewer-owned"),
         _annotation(contents="x" * (DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH + 1)),
         _annotation(
             vertices=[
@@ -72,7 +70,7 @@ def _snapshot(**overrides: object) -> dict[str, object]:
         ),
     ],
 )
-def test_annotation_snapshot_rejects_unbounded_or_unknown_annotation_fields(
+def test_annotation_snapshot_rejects_unbounded_native_annotation_fields(
     annotation: dict[str, object],
 ) -> None:
     with pytest.raises(ValidationError):
@@ -87,7 +85,7 @@ def test_annotation_snapshot_rejects_duplicate_or_overlapping_ids() -> None:
         )
     with pytest.raises(ValidationError, match="disjoint"):
         DocumentAnnotationSnapshot.model_validate(
-            _snapshot(deleted_annotation_ids=[annotation["id"]])
+            _snapshot(deleted_annotation_ids=[annotation["annotation"]["id"]])
         )
 
 
@@ -95,7 +93,7 @@ def test_annotation_snapshot_rejects_duplicate_or_overlapping_ids() -> None:
 def test_annotation_object_rejects_non_integer_literal_types(
     invalid_type: object,
 ) -> None:
-    with pytest.raises(ValidationError, match="type must be an integer"):
+    with pytest.raises(ValidationError, match="type must be a supported integer"):
         DocumentAnnotationSnapshot.model_validate(
             _snapshot(annotations=[_annotation(type=invalid_type)])
         )
@@ -109,15 +107,15 @@ def test_annotation_snapshot_rejects_non_integer_literal_versions(
         DocumentAnnotationSnapshot.model_validate(_snapshot(version=invalid_version))
 
 
-def test_annotation_object_accepts_stable_base_and_text_annotation_fields() -> None:
+def test_annotation_object_accepts_native_subtypes_and_vendor_fields() -> None:
     annotation = _annotation(
         type=1,
-        unrotated_rect={
+        unrotatedRect={
             "origin": {"x": 1.0, "y": 2.0},
             "size": {"width": 3.0, "height": 4.0},
         },
         state="Accepted",
-        state_model="Review",
+        stateModel="Review",
         name=2,
         icon=-1,
         created="2026-08-03T12:34:56.789Z",
@@ -129,51 +127,8 @@ def test_annotation_object_accepts_stable_base_and_text_annotation_fields() -> N
     )
     saved = snapshot.model_dump(mode="json", exclude_none=True)
 
-    assert saved["annotations"][0]["unrotated_rect"] == annotation["unrotated_rect"]
-    assert saved["annotations"][0]["state"] == "Accepted"
-    assert saved["annotations"][0]["state_model"] == "Review"
-    assert saved["annotations"][0]["name"] == 2
-    assert saved["annotations"][0]["icon"] == -1
-    assert saved["annotations"][0]["created"] == "2026-08-03T12:34:56.789Z"
-    assert saved["annotations"][0]["modified"] == "2026-08-03T12:35:00.000Z"
-
-
-@pytest.mark.parametrize(
-    ("timestamp", "expected"),
-    [
-        ("2026-08-03T15:04:05.123456Z", "2026-08-03T15:04:05.123Z"),
-        ("2026-08-03T17:34:05.001+02:30", "2026-08-03T15:04:05.001Z"),
-        ("2026-08-03T11:04:05-04:00", "2026-08-03T15:04:05.000Z"),
-    ],
-)
-def test_annotation_object_normalizes_timestamps_to_javascript_iso_format(
-    timestamp: str,
-    expected: str,
-) -> None:
-    snapshot = DocumentAnnotationSnapshot.model_validate(
-        _snapshot(annotations=[_annotation(created=timestamp)])
-    )
-
-    assert snapshot.annotations[0].created == expected
-
-
-@pytest.mark.parametrize(
-    "timestamp",
-    [
-        "2026-08-03T12:34:56",
-        "not-a-timestamp",
-        1_786_000_000,
-        True,
-        "9999-12-31T23:59:59-23:59",
-        "0001-01-01T00:00:00+23:59",
-        "2026-08-03T12:34:56.12345678901234567890123456789012345678901234567890Z",
-    ],
-)
-def test_annotation_object_rejects_invalid_timestamps(timestamp: object) -> None:
-    with pytest.raises(ValidationError):
-        DocumentAnnotationSnapshot.model_validate(
-            _snapshot(annotations=[_annotation(created=timestamp)])
-        )
+    saved_annotation = saved["annotations"][0]["annotation"]
+    assert saved_annotation == annotation["annotation"]
 
 
 def test_annotation_snapshot_caps_combined_items() -> None:

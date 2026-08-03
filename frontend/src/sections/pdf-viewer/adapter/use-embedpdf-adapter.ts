@@ -412,6 +412,9 @@ export function useEmbedPdfAdapter({
     null,
   );
   const sourceAnnotationsRef = useRef(new Map() as SourceAnnotationBaselines);
+  const annotationFlushHandlerRef = useRef<
+    ((viewerDocumentId: string) => Promise<void>) | null
+  >(null);
   const scrollRef = useRef<ScrollCapability | null>(null);
   const viewportRef = useRef<ViewportCapability | null>(null);
   const exportRef = useRef<ExportCapability | null>(null);
@@ -458,6 +461,12 @@ export function useEmbedPdfAdapter({
   const getCurrentPageByDocument = useCallback(
     () => viewerStore.getSnapshot().currentPageByDocument,
     [viewerStore],
+  );
+  const flushAnnotationsBeforeClose = useCallback(
+    (viewerDocumentId: string) =>
+      annotationFlushHandlerRef.current?.(viewerDocumentId) ??
+      Promise.resolve(),
+    [],
   );
 
   const runState = useMemo<AdapterRunState>(
@@ -513,6 +522,7 @@ export function useEmbedPdfAdapter({
     annotationRef,
     docManagerRef,
     exportRef,
+    flushAnnotationsBeforeClose,
     handleAnnotationEvent,
     handleSelectionEvent,
     handleDocumentLayoutReady,
@@ -709,6 +719,14 @@ export function useEmbedPdfAdapter({
           capabilities.annotation,
           sourceAnnotationsRef.current,
         );
+      },
+      registerFlushHandler: (handler) => {
+        annotationFlushHandlerRef.current = handler;
+        return () => {
+          if (annotationFlushHandlerRef.current === handler) {
+            annotationFlushHandlerRef.current = null;
+          }
+        };
       },
     }),
     [annotationAutosaveRef, sourceAnnotationsRef],

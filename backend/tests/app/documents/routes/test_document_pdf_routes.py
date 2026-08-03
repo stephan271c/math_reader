@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.models import DocumentArtifact
 from app.documents.schemas import (
+    DOCUMENT_ANNOTATION_MAX_APPEARANCE_BYTES,
     DOCUMENT_ANNOTATION_MAX_REQUEST_BYTES,
     DOCUMENT_ANNOTATION_MAX_SNAPSHOT_BYTES,
     DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH,
@@ -20,15 +22,17 @@ def _snapshot(annotation_id: str = "annotation-1") -> dict[str, object]:
         "version": 1,
         "annotations": [
             {
-                "id": annotation_id,
-                "page_index": 0,
-                "type": 9,
-                "rect": {
-                    "origin": {"x": 1.0, "y": 2.0},
-                    "size": {"width": 3.0, "height": 4.0},
+                "annotation": {
+                    "id": annotation_id,
+                    "pageIndex": 0,
+                    "type": 9,
+                    "rect": {
+                        "origin": {"x": 1.0, "y": 2.0},
+                        "size": {"width": 3.0, "height": 4.0},
+                    },
+                    "contents": "durable highlight",
+                    "opacity": 0.5,
                 },
-                "contents": "durable highlight",
-                "opacity": 0.5,
             }
         ],
         "deleted_annotation_ids": [],
@@ -177,6 +181,138 @@ async def test_annotations_save_is_revision_fenced_and_survives_reopen(
         assert artifact.annotations_json == snapshot
 
 
+@pytest.mark.parametrize(
+    ("mime_type", "appearance"),
+    [
+        ("image/png", b"\x89PNG\r\n\x1a\nappearance"),
+        ("image/jpeg", b"\xff\xd8\xffappearance"),
+        ("application/pdf", b"%PDF-1.7 appearance"),
+    ],
+)
+async def test_stamp_appearance_formats_round_trip_exactly(
+    client,
+    app_factory,
+    pdf_bytes: bytes,
+    mime_type: str,
+    appearance: bytes,
+) -> None:
+    document_id = await app_factory.create_ocr_pending_document(source_pdf=pdf_bytes)
+    snapshot = {
+        "version": 1,
+        "annotations": [
+            {
+                "annotation": {
+                    "id": f"stamp-{mime_type}",
+                    "pageIndex": 0,
+                    "type": 13,
+                    "rect": {
+                        "origin": {"x": 1.0, "y": 2.0},
+                        "size": {"width": 3.0, "height": 4.0},
+                    },
+                },
+                "appearance": {
+                    "mime_type": mime_type,
+                    "data_base64": base64.b64encode(appearance).decode("ascii"),
+                },
+            }
+        ],
+        "deleted_annotation_ids": [],
+    }
+    url = f"/api/v1/documents/{document_id}/annotations"
+
+    saved = await client.put(
+        url,
+        json={"expected_revision": 0, "snapshot": snapshot},
+    )
+
+    assert saved.status_code == 204
+    reopened = await client.get(url)
+    assert reopened.status_code == 200
+    assert reopened.json()["snapshot"] == snapshot
+
+
+@pytest.mark.parametrize(
+    "appearance",
+    [
+        {"mime_type": "application/pdf", "data_base64": "not base64!"},
+        {
+            "mime_type": "image/png",
+            "data_base64": base64.b64encode(b"%PDF-1.7 mismatch").decode("ascii"),
+        },
+        {"mime_type": "image/gif", "data_base64": "R0lGODlh"},
+    ],
+)
+async def test_stamp_rejects_malformed_binary_context(
+    client,
+    app_factory,
+    pdf_bytes: bytes,
+    appearance: dict[str, str],
+) -> None:
+    document_id = await app_factory.create_ocr_pending_document(source_pdf=pdf_bytes)
+    snapshot = {
+        "version": 1,
+        "annotations": [
+            {
+                "annotation": {
+                    "id": "stamp",
+                    "pageIndex": 0,
+                    "type": 13,
+                    "rect": {
+                        "origin": {"x": 1.0, "y": 2.0},
+                        "size": {"width": 3.0, "height": 4.0},
+                    },
+                },
+                "appearance": appearance,
+            }
+        ],
+        "deleted_annotation_ids": [],
+    }
+
+    response = await client.put(
+        f"/api/v1/documents/{document_id}/annotations",
+        json={"expected_revision": 0, "snapshot": snapshot},
+    )
+
+    assert response.status_code == 422
+
+
+async def test_stamp_rejects_oversized_decoded_appearance(
+    client,
+    app_factory,
+    pdf_bytes: bytes,
+) -> None:
+    document_id = await app_factory.create_ocr_pending_document(source_pdf=pdf_bytes)
+    appearance = b"%PDF-" + b"x" * DOCUMENT_ANNOTATION_MAX_APPEARANCE_BYTES
+    snapshot = {
+        "version": 1,
+        "annotations": [
+            {
+                "annotation": {
+                    "id": "oversized-stamp",
+                    "pageIndex": 0,
+                    "type": 13,
+                    "rect": {
+                        "origin": {"x": 1.0, "y": 2.0},
+                        "size": {"width": 3.0, "height": 4.0},
+                    },
+                },
+                "appearance": {
+                    "mime_type": "application/pdf",
+                    "data_base64": base64.b64encode(appearance).decode("ascii"),
+                },
+            }
+        ],
+        "deleted_annotation_ids": [],
+    }
+
+    response = await client.put(
+        f"/api/v1/documents/{document_id}/annotations",
+        json={"expected_revision": 0, "snapshot": snapshot},
+    )
+
+    assert response.status_code == 422
+
+
 async def test_annotations_save_rejects_oversized_invalid_json_before_parsing(
     client,
     app_factory,
@@ -234,7 +370,12 @@ async def test_annotations_save_accepts_exact_snapshot_size_with_envelope(
         annotations.append(
             {
                 **_snapshot(f"annotation-{len(annotations)}")["annotations"][0],
-                "contents": "x" * DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH,
+                "annotation": {
+                    **_snapshot(f"annotation-{len(annotations)}")["annotations"][0][
+                        "annotation"
+                    ],
+                    "contents": "x" * DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH,
+                },
             }
         )
         serialized = json.dumps(
@@ -245,9 +386,11 @@ async def test_annotations_save_accepts_exact_snapshot_size_with_envelope(
         if len(serialized) >= DOCUMENT_ANNOTATION_MAX_SNAPSHOT_BYTES:
             overflow = len(serialized) - DOCUMENT_ANNOTATION_MAX_SNAPSHOT_BYTES
             last = annotations[-1]
-            contents = last["contents"]
+            annotation = last["annotation"]
+            assert isinstance(annotation, dict)
+            contents = annotation["contents"]
             assert isinstance(contents, str)
-            last["contents"] = contents[:-overflow]
+            annotation["contents"] = contents[:-overflow]
             break
 
     serialized_snapshot = json.dumps(

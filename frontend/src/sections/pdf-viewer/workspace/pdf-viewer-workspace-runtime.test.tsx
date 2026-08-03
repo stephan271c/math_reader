@@ -179,7 +179,10 @@ function FakePdfAdapterRuntime({
   );
   const adapter = useMemo<PdfViewerAdapterRuntimeValue>(
     () => ({
-      annotationAutosavePort: { getAutosaveHandle: () => null },
+      annotationAutosavePort: {
+        getAutosaveHandle: () => null,
+        registerFlushHandler: () => () => undefined,
+      },
       actions: {
         activateDocument: (documentId) => {
           replaceSnapshot((current) => ({
@@ -206,6 +209,7 @@ function FakePdfAdapterRuntime({
       geometry: {
         getPageContentBounds: () => null,
         getPageRectContentPosition: () => null,
+        getVisiblePageNumbers: () => [],
         getViewerLayoutElements: () => null,
         getViewerLayoutMutationTarget: () => null,
         subscribeToPdfViewportChanges: () => () => undefined,

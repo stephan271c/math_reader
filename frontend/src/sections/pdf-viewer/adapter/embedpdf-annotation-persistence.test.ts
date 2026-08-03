@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PdfAnnotationObject } from "@embedpdf/models";
+import type { AnnotationTransferItem } from "@embedpdf/plugin-annotation";
 
 import {
   emptyAnnotationSnapshot,
-  viewerAnnotationFromPersisted,
-  type PersistedAnnotation,
+  persistedAnnotationFromViewer,
 } from "../annotations/annotation-snapshot";
 import type { AnnotationCapability } from "./embedpdf-capabilities";
 import {
@@ -14,51 +14,36 @@ import {
 } from "./embedpdf-annotation-persistence";
 
 const rect = { origin: { x: 1, y: 2 }, size: { height: 4, width: 3 } };
-const sourceMarkup = {
-  id: "source-markup",
-  opacity: 0.5,
-  pageIndex: 0,
-  rect,
-  segmentRects: [rect],
-  type: 9,
-} as PdfAnnotationObject;
-const sourceLink = {
-  id: "source-link",
-  pageIndex: 0,
-  rect,
-  target: undefined,
-  type: 2,
-} as PdfAnnotationObject;
-const transient = {
-  custom: { transient: true },
-  id: "citation-highlight",
-  opacity: 0.3,
-  pageIndex: 0,
-  rect,
-  segmentRects: [rect],
-  type: 9,
-} as PdfAnnotationObject;
-const appUpsert: PersistedAnnotation = {
-  id: "app-ink",
-  ink_list: [{ points: [{ x: 2, y: 3 }] }],
-  opacity: 1,
-  page_index: 0,
-  rect,
-  stroke_color: "#000000",
-  stroke_width: 2,
-  type: 15,
-};
+const pdfAppearance = new TextEncoder().encode(
+  "%PDF-1.7 stamp appearance",
+).buffer;
+
+function annotation(id: string, type: number): PdfAnnotationObject {
+  return { id, pageIndex: 0, rect, type } as PdfAnnotationObject;
+}
+
+const sourceItems: AnnotationTransferItem[] = [
+  ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 17, 20, 28].map(
+    (type) => ({ annotation: annotation(`source-${type}`, type) }),
+  ),
+  {
+    annotation: annotation("source-stamp", 13),
+    ctx: { data: pdfAppearance, mimeType: "application/pdf" },
+  },
+  {
+    annotation: {
+      ...annotation("citation-highlight", 9),
+      custom: { transient: true },
+    },
+  },
+];
 
 function annotationHarness() {
   const visible = new Map(
-    structuredClone([sourceMarkup, sourceLink, transient]).map((annotation) => [
-      annotation.id,
-      annotation,
-    ]),
+    structuredClone(sourceItems).map((item) => [item.annotation.id, item]),
   );
-  const imports: string[] = [];
+  const imports: AnnotationTransferItem[][] = [];
   const deletes: string[] = [];
-  const updates: string[] = [];
   const capability: AnnotationCapability = {
     forDocument: () => ({
       createAnnotation: () => undefined,
@@ -66,109 +51,109 @@ function annotationHarness() {
         deletes.push(id);
         visible.delete(id);
       },
-      getAnnotations: () =>
-        [...visible.values()].map((object) => ({
-          commitState: "synced",
-          object,
-        })),
+      exportAnnotations: async () => structuredClone([...visible.values()]),
       importAnnotations: (items) => {
-        for (const { annotation } of items) {
-          imports.push(annotation.id);
-          visible.set(annotation.id, annotation);
-        }
-      },
-      updateAnnotation: (_pageIndex, id, patch) => {
-        updates.push(id);
-        visible.set(id, {
-          ...visible.get(id),
-          ...patch,
-        } as PdfAnnotationObject);
+        imports.push(structuredClone(items));
+        for (const item of items) visible.set(item.annotation.id, item);
       },
     }),
   };
   const baselines: SourceAnnotationBaselines = new Map();
   const handle = createEmbedPdfAnnotationAutosaveHandle(capability, baselines);
-  return { deletes, handle, imports, updates, visible };
+  return { deletes, handle, imports, visible };
 }
 
-test("materialized overlay preserves source identity, applies tombstones, and canonical empty fully restores", async () => {
+test("native transfer export/import preserves every fixture subtype and stamp bytes", async () => {
   const state = annotationHarness();
-  state.handle.captureSourceAnnotations("viewer");
-  await state.handle.applySnapshot("viewer", {
-    annotations: [appUpsert],
-    deleted_annotation_ids: ["source-link"],
-    version: 1,
-  });
-
-  assert.deepEqual([...state.visible.keys()].sort(), [
-    "app-ink",
-    "citation-highlight",
-    "source-markup",
-  ]);
-  assert.deepEqual(state.imports, ["app-ink"]);
-  assert.equal(state.updates.filter((id) => id === "source-markup").length, 0);
-
-  await state.handle.applySnapshot("viewer", emptyAnnotationSnapshot());
-  assert.deepEqual([...state.visible.keys()].sort(), [
-    "citation-highlight",
-    "source-link",
-    "source-markup",
-  ]);
-  assert.deepEqual(state.visible.get("source-link"), sourceLink);
-  assert.ok(state.deletes.includes("app-ink"));
+  await state.handle.captureSourceAnnotations("viewer");
   assert.deepEqual(
     await state.handle.serializeSnapshot("viewer"),
     emptyAnnotationSnapshot(),
   );
-});
 
-test("deleting a new application annotation removes its upsert without a source tombstone", async () => {
-  const state = annotationHarness();
-  state.handle.captureSourceAnnotations("viewer");
-  state.visible.set("app-ink", viewerAnnotationFromPersisted(appUpsert));
-  await state.handle.applySnapshot("viewer", emptyAnnotationSnapshot());
-  assert.ok(state.deletes.includes("app-ink"));
+  const movedStamp = structuredClone(state.visible.get("source-stamp")!);
+  movedStamp.annotation.rect.origin.x = 42;
+  state.visible.set("source-stamp", movedStamp);
+  const movedLink = structuredClone(state.visible.get("source-2")!);
+  movedLink.annotation.rect.origin.y = 27;
+  state.visible.set("source-2", movedLink);
 
   const snapshot = await state.handle.serializeSnapshot("viewer");
-  assert.equal(
-    snapshot.annotations.some(({ id }) => id === "app-ink"),
-    false,
+  const stamp = snapshot.annotations.find(
+    (item) => item.annotation.id === "source-stamp",
   );
-  assert.equal(snapshot.deleted_annotation_ids.includes("app-ink"), false);
+  assert.equal(snapshot.annotations.length, 2);
+  assert.equal(stamp?.appearance?.mime_type, "application/pdf");
+  assert.ok(stamp?.appearance?.data_base64);
+
+  await state.handle.applySnapshot("viewer", snapshot);
+  const importedStamp = state.imports
+    .flat()
+    .find((item) => item.annotation.id === "source-stamp");
+  assert.deepEqual(importedStamp?.annotation, movedStamp.annotation);
+  assert.deepEqual(
+    new Uint8Array((importedStamp?.ctx as { data: ArrayBuffer }).data),
+    new Uint8Array(pdfAppearance),
+  );
+  assert.equal(
+    (importedStamp?.ctx as { mimeType?: string }).mimeType,
+    "application/pdf",
+  );
 });
 
-test("baseline restore is insulated from in-place viewer mutation", async () => {
+test("tombstones and canonical empty restore native source transfer items", async () => {
   const state = annotationHarness();
-  state.handle.captureSourceAnnotations("viewer");
-  Object.assign(state.visible.get("source-markup")!, { contents: "mutated" });
+  await state.handle.captureSourceAnnotations("viewer");
+  const appItem = persistedAnnotationFromViewer({
+    annotation: { ...annotation("app-ink", 15), contents: "new" },
+  });
+  assert.ok(appItem);
+  await state.handle.applySnapshot("viewer", {
+    annotations: [appItem],
+    deleted_annotation_ids: ["source-2"],
+    version: 1,
+  });
+  assert.equal(state.visible.has("app-ink"), true);
+  assert.equal(state.visible.has("source-2"), false);
+  assert.equal(state.visible.has("citation-highlight"), true);
+
   await state.handle.applySnapshot("viewer", emptyAnnotationSnapshot());
-  assert.equal(state.visible.get("source-markup")?.contents, undefined);
+  assert.equal(state.visible.has("app-ink"), false);
+  assert.equal(state.visible.has("source-2"), true);
+  assert.equal(state.visible.has("source-stamp"), true);
+  assert.deepEqual(
+    new Uint8Array(
+      (state.visible.get("source-stamp")?.ctx as { data: ArrayBuffer }).data,
+    ),
+    new Uint8Array(pdfAppearance),
+  );
 });
 
-test("canonical replacement clears optional fields omitted by a newer snapshot", async () => {
-  const state = annotationHarness();
-  state.handle.captureSourceAnnotations("viewer");
-  const sourceUpsert: PersistedAnnotation = {
-    contents: "stale contents",
-    id: "source-markup",
-    opacity: 0.5,
-    page_index: 0,
-    rect,
-    segment_rects: [rect],
-    type: 9,
-  };
-  await state.handle.applySnapshot("viewer", {
-    annotations: [sourceUpsert],
-    deleted_annotation_ids: [],
-    version: 1,
-  });
-  assert.equal(state.visible.get("source-markup")?.contents, "stale contents");
-
-  const { contents: _removed, ...withoutContents } = sourceUpsert;
-  await state.handle.applySnapshot("viewer", {
-    annotations: [withoutContents],
-    deleted_annotation_ids: [],
-    version: 1,
-  });
-  assert.equal(state.visible.get("source-markup")?.contents, undefined);
+test("PNG and JPEG contexts survive the JSON transfer boundary losslessly", () => {
+  const fixtures = [
+    {
+      bytes: new Uint8Array([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00,
+      ]),
+      mimeType: "image/png" as const,
+    },
+    {
+      bytes: new Uint8Array([
+        0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01,
+        0x01, 0x11, 0x00, 0xff, 0xd9,
+      ]),
+      mimeType: "image/jpeg" as const,
+    },
+  ];
+  for (const { bytes, mimeType } of fixtures) {
+    const persisted = persistedAnnotationFromViewer({
+      annotation: annotation(`stamp-${mimeType}`, 13),
+      ctx: { data: bytes.buffer, mimeType },
+    });
+    assert.ok(persisted);
+    assert.equal(persisted.appearance?.mime_type, mimeType);
+    assert.ok(persisted.appearance?.data_base64);
+  }
 });

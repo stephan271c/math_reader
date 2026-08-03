@@ -192,6 +192,12 @@ export function PdfViewerAnnotationRuntime() {
     ) => coordinatorRef.current?.handleAnnotationEvent(...args),
     [],
   );
+  const flushDocument = useCallback(
+    (viewerDocumentId: string) =>
+      coordinatorRef.current?.flushDocument(viewerDocumentId) ??
+      Promise.resolve(),
+    [],
+  );
 
   useLayoutEffect(() => {
     const coordinator = createCoordinator();
@@ -204,6 +210,10 @@ export function PdfViewerAnnotationRuntime() {
   useLayoutEffect(() => {
     coordinatorRef.current?.reconcileContext(autosaveContext);
   }, [autosaveContext]);
+  useLayoutEffect(
+    () => pdfAdapter.annotationAutosavePort.registerFlushHandler(flushDocument),
+    [flushDocument, pdfAdapter.annotationAutosavePort],
+  );
   useEffect(() => {
     coordinatorRef.current?.reconcileOpenDocuments(
       documentFacade.viewerState.openDocumentIds,

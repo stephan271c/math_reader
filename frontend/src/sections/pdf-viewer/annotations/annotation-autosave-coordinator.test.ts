@@ -25,7 +25,9 @@ const rect = {
 };
 
 function annotation(id: string, contents: string): PersistedAnnotation {
-  return { contents, id, page_index: 0, rect, type: 9 };
+  return {
+    annotation: { contents, id, pageIndex: 0, rect, type: 9 },
+  } as PersistedAnnotation;
 }
 
 function snapshot(
@@ -42,12 +44,14 @@ function snapshot(
 test("three-way merge applies only semantic local changes by stable id", () => {
   const baseA = annotation("a", "base-a");
   const reorderedLocalA: PersistedAnnotation = {
-    type: 9,
-    rect,
-    page_index: 0,
-    id: "a",
-    contents: "base-a",
-  };
+    annotation: {
+      type: 9,
+      rect,
+      pageIndex: 0,
+      id: "a",
+      contents: "base-a",
+    },
+  } as PersistedAnnotation;
   const merged = mergeAnnotationSnapshots(
     snapshot([
       baseA,
@@ -125,7 +129,7 @@ function harness({
       applied.push(nextSnapshot);
       viewerSnapshot = nextSnapshot;
     },
-    captureSourceAnnotations: () => void (captureCount += 1),
+    captureSourceAnnotations: async () => void (captureCount += 1),
     resetDocument: () => undefined,
     serializeSnapshot: async () => {
       const nextSnapshot = serialized.at(-1);
@@ -155,7 +159,10 @@ function harness({
   const coordinator = new AnnotationAutosaveCoordinator({
     clock,
     context: {
-      annotationAutosavePort: { getAutosaveHandle: () => handle },
+      annotationAutosavePort: {
+        getAutosaveHandle: () => handle,
+        registerFlushHandler: () => () => undefined,
+      },
       apiUrl: "http://api.test",
       viewerIdentity: identity,
     },
@@ -200,7 +207,10 @@ function harness({
     setBackendId: (value: string | null) => {
       backendId = value;
       coordinator.reconcileContext({
-        annotationAutosavePort: { getAutosaveHandle: () => handle },
+        annotationAutosavePort: {
+          getAutosaveHandle: () => handle,
+          registerFlushHandler: () => () => undefined,
+        },
         apiUrl: "http://api.test",
         viewerIdentity: identity,
       });
@@ -258,6 +268,104 @@ test("autosave sends only the structured snapshot at the hydrated expected revis
   state.clock.flush();
   await waitFor(() => assert.equal(state.saves.length, 1));
   assert.deepEqual(state.saves[0], { expectedRevision: 0, snapshot });
+});
+
+test("explicit flush bypasses debounce and persists exactly once", async () => {
+  const state = harness();
+  state.coordinator.handleAnnotationEvent({
+    documentId: "viewer-1",
+    type: "loaded",
+  });
+  await waitFor(() => assert.equal(state.applied.length, 1));
+  const local = snapshot([annotation("local", "dirty")]);
+  state.serialized.push(local);
+  state.coordinator.handleAnnotationEvent({
+    documentId: "viewer-1",
+    type: "update",
+  });
+
+  await state.coordinator.flushDocument("viewer-1");
+
+  assert.deepEqual(state.saves, [{ expectedRevision: 0, snapshot: local }]);
+  assert.throws(() => state.clock.flush());
+});
+
+test("flush coalesces with an in-flight save and persists the latest generation", async () => {
+  let resolveFirst!: () => void;
+  const saved: Array<{
+    expectedRevision: number;
+    snapshot: AnnotationSnapshot;
+  }> = [];
+  const state = harness({
+    save: async ({ expectedRevision, snapshot: value }) => {
+      saved.push({ expectedRevision, snapshot: value });
+      if (saved.length === 1) {
+        await new Promise<void>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return {
+        etag: `"${expectedRevision + 1}"`,
+        revision: expectedRevision + 1,
+      };
+    },
+  });
+  state.coordinator.handleAnnotationEvent({
+    documentId: "viewer-1",
+    type: "loaded",
+  });
+  await waitFor(() => assert.equal(state.applied.length, 1));
+  const first = snapshot([annotation("local", "first")]);
+  state.serialized.push(first);
+  state.coordinator.handleAnnotationEvent({
+    documentId: "viewer-1",
+    type: "update",
+  });
+  state.clock.flush();
+  await waitFor(() => assert.equal(saved.length, 1));
+
+  const latest = snapshot([annotation("local", "latest")]);
+  state.serialized.push(latest);
+  state.coordinator.handleAnnotationEvent({
+    documentId: "viewer-1",
+    type: "update",
+  });
+  const flushed = state.coordinator.flushDocument("viewer-1");
+  resolveFirst();
+  await flushed;
+
+  assert.deepEqual(saved, [
+    { expectedRevision: 0, snapshot: first },
+    { expectedRevision: 1, snapshot: latest },
+  ]);
+  assert.throws(() => state.clock.flush());
+});
+
+test("flush reports a current save failure and rejects the close boundary", async () => {
+  const state = harness({
+    save: async () => {
+      throw new Error("disk full");
+    },
+  });
+  state.coordinator.handleAnnotationEvent({
+    documentId: "viewer-1",
+    type: "loaded",
+  });
+  await waitFor(() => assert.equal(state.applied.length, 1));
+  state.serialized.push(snapshot([annotation("local", "unsaved")]));
+  state.coordinator.handleAnnotationEvent({
+    documentId: "viewer-1",
+    type: "update",
+  });
+
+  await assert.rejects(
+    () => state.coordinator.flushDocument("viewer-1"),
+    /disk full/,
+  );
+  assert.deepEqual(
+    state.failures.map(({ type }) => type),
+    ["save-failed"],
+  );
 });
 
 test("revision conflict reloads canonical state once and does not overwrite or retry", async () => {
