@@ -3,19 +3,15 @@
 from __future__ import annotations
 
 from datetime import datetime
-import math
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 from app.core.schemas import ORMModel
 from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.progress import DocumentProcessingProgress
-from app.selection.contracts import (
-    SelectionOffsetRange,
-    SelectionStatementLabelInput,
-)
+from app.selection.contracts import SelectionOffsetRange
 from app.selection.geometry import StrictSelectionRect
 from app.selection.sentence_indices import SentenceIndex
 from app.statement_index.identifier_presentations import (
@@ -80,76 +76,6 @@ class SelectionResolveRequest(BaseModel):
 
     pages: list[SelectionResolvePageRequest] = Field(min_length=1)
     text: str = Field(min_length=1)
-
-
-class SelectionMarkdownLocation(BaseModel):
-    """Markdown citation span with one-based lines and zero-based half-open offsets."""
-
-    start_line: int | None
-    end_line: int | None
-    start_offset: int | None
-    end_offset: int | None
-
-
-def empty_selection_markdown_location() -> SelectionMarkdownLocation:
-    return SelectionMarkdownLocation(
-        start_line=None,
-        end_line=None,
-        start_offset=None,
-        end_offset=None,
-    )
-
-
-class SelectionStatementContext(BaseModel):
-    statement_index: int
-    name: str
-    statement_type: str
-    author_label: str | None = None
-    system_number: str
-    labels: list[SelectionStatementLabelInput] = Field(default_factory=list)
-    references: list[int] = Field(default_factory=list)
-    used_by: list[int] = Field(default_factory=list)
-    reference_names: list[str] = Field(default_factory=list)
-    used_by_names: list[str] = Field(default_factory=list)
-    matched_parts: list[str] = Field(default_factory=list)
-    coverage: float | None = None
-    statement_coverage: float | None = None
-    proof_coverage: float | None = None
-    record_coverage: float | None = None
-    selection_precision: float | None = None
-    coverage_method: Literal["offsets", "line_identity", "bbox"] | None = None
-    markdown_location: SelectionMarkdownLocation = Field(
-        default_factory=empty_selection_markdown_location
-    )
-    proof_markdown_location: SelectionMarkdownLocation = Field(
-        default_factory=empty_selection_markdown_location
-    )
-
-    @model_validator(mode="after")
-    def validate_coverage_compatibility_alias(self) -> "SelectionStatementContext":
-        if (
-            self.coverage is not None
-            and self.record_coverage is not None
-            and not math.isclose(self.coverage, self.record_coverage)
-        ):
-            raise ValueError("coverage and record_coverage must not disagree")
-        return self
-
-
-class MatchedBlocksByPagePayload(BaseModel):
-    page_index: int
-    block_indices: list[int]
-
-
-class SelectionExpansion(BaseModel):
-    original_offsets: SelectionOffsetRange
-    expanded_offsets: SelectionOffsetRange
-    threshold: float
-    policy: Literal["majority_record", "partwise", "either_part_record_trigger"] = (
-        "majority_record"
-    )
-    expanded_statement_indices: list[int]
-    expanded_statement_names: list[str] = Field(default_factory=list)
 
 
 class ResolvedSelectionResponse(BaseModel):

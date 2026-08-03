@@ -50,7 +50,6 @@ def test_resolve_from_alignment_index_returns_fully_mapped_line_fragments():
     )
     assert result.resolution_method == "alignment"
     assert result.debug_metrics.resolution_method == "alignment"
-    assert result.debug_metrics.final_resolution_method == "alignment"
     assert result.debug_metrics.raw_text_length == len(
         "For every n the sequence converges."
     )

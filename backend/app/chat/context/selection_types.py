@@ -26,7 +26,6 @@ if TYPE_CHECKING:
 
 
 # Field ownership at the admission boundary:
-# - debug_metrics remains request-only observability data;
 # - document_title is attached only after backend project membership succeeds;
 # - every field below is an immutable admitted fact used by rendering/storage;
 # - model_fields_set preserves omitted versus explicitly empty nested values;

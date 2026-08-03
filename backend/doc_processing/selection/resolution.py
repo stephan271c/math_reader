@@ -45,28 +45,7 @@ BaseSelectionResolutionMethod = Literal[
     "alignment_mixed",
     "raw_pdf_text",
 ]
-SelectionResolutionMethod = Literal[
-    "alignment",
-    "alignment_mixed",
-    "raw_pdf_text",
-    "alignment_statement_expanded",
-    "alignment_mixed_statement_expanded",
-    "raw_pdf_text_statement_expanded",
-]
-BASE_SELECTION_RESOLUTION_METHODS: tuple[BaseSelectionResolutionMethod, ...] = (
-    "alignment",
-    "alignment_mixed",
-    "raw_pdf_text",
-)
-SELECTION_RESOLUTION_METHODS: tuple[SelectionResolutionMethod, ...] = (
-    "alignment",
-    "alignment_mixed",
-    "raw_pdf_text",
-    "alignment_statement_expanded",
-    "alignment_mixed_statement_expanded",
-    "raw_pdf_text_statement_expanded",
-)
-TEXT_MATCH_SCORE_SEMANTICS = "legacy_sequence_matcher_ratio_v1_not_used_for_policy"
+SelectionResolutionMethod = BaseSelectionResolutionMethod
 
 
 def _is_non_bool_int(value: object) -> TypeGuard[int]:
@@ -205,7 +184,7 @@ class InpaintingGapEvidence:
 
 @dataclass(frozen=True, slots=True)
 class SelectionResolutionDebugMetrics:
-    """Canonical resolver evidence projected flat only at the API boundary."""
+    """Canonical resolver evidence for explaining internal alignment decisions."""
 
     resolution_method: SelectionResolutionMethod
     raw_text_length: int
@@ -229,22 +208,8 @@ class SelectionResolutionDebugMetrics:
         return any(kind != "core" for kind in self.alignment_context_envelope_kinds)
 
     @property
-    def final_resolution_method(self) -> SelectionResolutionMethod:
-        """Compatibility projection before application-layer expansion."""
-        return self.resolution_method
-
-    @property
-    def statement_expanded(self) -> bool:
-        """Statement expansion is an application overlay, absent in the resolver."""
-        return False
-
-    @property
     def text_match_score(self) -> float:
         return round(self.raw_edge_policy.text_match_score, 4)
-
-    @property
-    def text_match_score_semantics(self) -> str:
-        return TEXT_MATCH_SCORE_SEMANTICS
 
     @property
     def preserved_raw_edges(self) -> bool:

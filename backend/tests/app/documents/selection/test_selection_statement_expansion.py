@@ -14,6 +14,7 @@ from app.documents.enums import DocumentStatus
 from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.models import Document, DocumentArtifact
 from app.documents.regions import AppLineRegion
+from app.documents.schemas import SelectionResolvePageRequest
 from app.documents.selection.response_drafts import ResolvedSelectionDraft
 from app.documents.selection.statement_expansion import (
     STATEMENT_EXPANSION_THRESHOLD,
@@ -22,27 +23,20 @@ from app.documents.selection.statement_expansion import (
     _apply_statement_expansion,
     _score_statement_by_line_regions,
     _score_statement_by_offsets,
-    add_statement_context_to_selection,
+    expand_selection_to_statements,
     normalize_statement_part_span,
 )
-from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.schemas import StatementIndexRecord, statement_source_span
+from app.statement_index.service import StatementIndexService
+from app.selection.geometry import StrictSelectionRect
 from doc_processing.selection.resolution import (
     SelectionLineRegion,
     SelectionOffsets,
 )
 from tests.selection_result_builders import selection_resolution_result
-
-
-def _selection_payload(result):
-    if hasattr(result, "to_payload"):
-        return result.to_payload()
-    if hasattr(result, "model_dump"):
-        return result.model_dump(mode="python")
-    return result
 
 
 def _statement_record(
@@ -148,6 +142,7 @@ async def _seed_statement_row(
 
 async def test_statement_context_includes_line_match_without_expandable_offsets(
     session_factory,
+    monkeypatch,
 ) -> None:
     document_id = uuid4()
     markdown = "Lemma 3. A statement."
@@ -170,38 +165,43 @@ async def test_statement_context_includes_line_match_without_expandable_offsets(
         ],
     )
 
-    async with session_factory() as session:
-        result = await add_statement_context_to_selection(
-            document_id=document_id,
-            markdown_text=markdown,
-            result=ResolvedSelectionDraft.from_resolution_result(
-                document_id=document_id,
-                result=selection_resolution_result(
-                    text="line selection",
-                    line_regions=(
-                        SelectionLineRegion(
-                            page_index=0,
-                            block_index=0,
-                            line_index=0,
-                            global_line_index=0,
-                            bbox_2d=(0, 0, 100, 20),
-                            text_excerpt=markdown,
-                        ),
-                    ),
-                    matched_page_indices=(0,),
-                    selected_page_indices=(0,),
+    async def fail_catalog_lookup(self, *, document_id):
+        del self, document_id
+        raise AssertionError("compact selection must not load statement catalog")
+
+    monkeypatch.setattr(
+        StatementIndexService,
+        "list_catalog_by_document",
+        fail_catalog_lookup,
+    )
+
+    draft = ResolvedSelectionDraft.from_resolution_result(
+        document_id=document_id,
+        result=selection_resolution_result(
+            text="line selection",
+            line_regions=(
+                SelectionLineRegion(
+                    page_index=0,
+                    block_index=0,
+                    line_index=0,
+                    global_line_index=0,
+                    bbox_2d=(0, 0, 100, 20),
+                    text_excerpt=markdown,
                 ),
             ),
+            matched_page_indices=(0,),
+            selected_page_indices=(0,),
+        ),
+    )
+    async with session_factory() as session:
+        result = await expand_selection_to_statements(
+            document_id=document_id,
+            markdown_text=markdown,
+            result=draft,
             session=session,
         )
-    result = _selection_payload(result)
 
-    assert result["text"] == "line selection"
-    assert result["source_offsets"] == {"start": None, "end": None}
-    assert result["selection_expansion"] is None
-    assert result["statements"][0]["statement_index"] == 3
-    assert result["statements"][0]["matched_parts"] == ["statement"]
-    assert result["statements"][0]["coverage"] == 1.0
+    assert result == draft
 
 
 async def test_statement_context_keeps_independent_proof_offsets(
@@ -225,7 +225,7 @@ async def test_statement_context_keeps_independent_proof_offsets(
     )
 
     async with session_factory() as session:
-        result = await add_statement_context_to_selection(
+        result = await expand_selection_to_statements(
             document_id=document_id,
             markdown_text=markdown,
             result=ResolvedSelectionDraft.from_resolution_result(
@@ -238,12 +238,8 @@ async def test_statement_context_keeps_independent_proof_offsets(
             ),
             session=session,
         )
-    result = _selection_payload(result)
-
-    assert result["text"] == proof
-    assert result["source_offsets"] == {"start": proof_start, "end": proof_end}
-    assert result["statements"][0]["matched_parts"] == ["proof"]
-    assert result["selection_expansion"]["expanded_statement_indices"] == [3]
+    assert result.text == proof
+    assert result.source_offsets == SelectionOffsets(start=proof_start, end=proof_end)
 
 
 @pytest.mark.parametrize(
@@ -367,11 +363,9 @@ def test_offset_scoring_handles_proof_only_span() -> None:
     assert scored.coverage == 0.5
     assert scored.statement_coverage == 0.0
     assert scored.proof_coverage == 0.5
-    assert scored.record_coverage == 0.5
     assert scored.selection_precision == 1.0
     assert scored.evidence_method == "offsets"
     assert scored.matched_parts == ("proof",)
-    assert scored.matched_part_names == ["proof"]
     assert scored.expanded_offsets == SelectionOffsets(start=10, end=30)
 
 
@@ -389,11 +383,9 @@ def test_offset_scoring_computes_statement_and_proof_coverage() -> None:
     assert scored.coverage == 0.5
     assert scored.statement_coverage == 0.5
     assert scored.proof_coverage == 0.5
-    assert scored.record_coverage == 0.5
     assert scored.selection_precision == pytest.approx(2 / 3)
     assert scored.evidence_method == "offsets"
     assert scored.matched_parts == ("statement", "proof")
-    assert scored.matched_part_names == ["statement", "proof"]
     assert scored.expanded_offsets == SelectionOffsets(start=0, end=50)
     assert scored.has_overlap is True
     assert scored.can_expand(STATEMENT_EXPANSION_THRESHOLD) is True
@@ -437,7 +429,6 @@ def test_line_region_scoring_uses_shared_threshold_boundary() -> None:
     assert exact.coverage == 0.5
     assert exact.statement_coverage == 0.5
     assert exact.proof_coverage == 0.0
-    assert exact.record_coverage == 0.5
     assert exact.selection_precision == 1.0
     assert exact.evidence_method == "line_identity"
     assert exact.can_expand(STATEMENT_EXPANSION_THRESHOLD) is True
@@ -528,7 +519,6 @@ def test_apply_statement_expansion_rejects_accepted_candidate_without_offsets() 
             result=original,
             markdown_text="Lemma. A statement.",
             expanded=[accepted_without_offsets],
-            threshold=0.5,
         )
 
 
@@ -572,13 +562,13 @@ def test_apply_statement_expansion_preserves_broad_slice_for_disjoint_matches() 
                 expanded_offsets=SelectionOffsets(start=second_start, end=second_end),
             ),
         ],
-        threshold=0.5,
     )
-    payload = _selection_payload(result)
 
-    assert payload["text"] == markdown[first_start:second_end].strip()
-    assert payload["source_offsets"] == {"start": first_start, "end": second_end}
-    assert payload["selection_expansion"]["expanded_statement_indices"] == [1, 2]
+    assert result.text == markdown[first_start:second_end].strip()
+    assert result.source_offsets == SelectionOffsets(
+        start=first_start,
+        end=second_end,
+    )
 
 
 async def _seed_statement_document(
@@ -651,7 +641,7 @@ async def test_statement_context_expands_statement_without_proof(
     )
 
     async with session_factory() as session:
-        result = await add_statement_context_to_selection(
+        result = await expand_selection_to_statements(
             document_id=document_id,
             markdown_text=statement,
             result=ResolvedSelectionDraft.from_resolution_result(
@@ -666,14 +656,8 @@ async def test_statement_context_expands_statement_without_proof(
             ),
             session=session,
         )
-    result = _selection_payload(result)
-
-    assert result["text"] == statement
-    assert result["source_offsets"] == {"start": 0, "end": len(statement)}
-    assert result["selection_expansion"]["expanded_statement_indices"] == [5]
-    assert result["statements"][0]["coverage"] == 0.5
-    assert result["selection_expansion"]["threshold"] == (STATEMENT_EXPANSION_THRESHOLD)
-    assert result["statements"][0]["name"] == "Corollary 5"
+    assert result.text == statement
+    assert result.source_offsets == SelectionOffsets(start=0, end=len(statement))
 
 
 async def test_statement_context_below_threshold_keeps_selection_text_and_full_locations(
@@ -728,7 +712,7 @@ async def test_statement_context_below_threshold_keeps_selection_text_and_full_l
     )
 
     async with session_factory() as session:
-        result = await add_statement_context_to_selection(
+        result = await expand_selection_to_statements(
             document_id=document_id,
             markdown_text=markdown,
             result=ResolvedSelectionDraft.from_resolution_result(
@@ -743,33 +727,9 @@ async def test_statement_context_below_threshold_keeps_selection_text_and_full_l
             ),
             session=session,
         )
-    result = _selection_payload(result)
-
-    assert result["text"] == statement[:selected_end]
-    assert result["source_offsets"] == {"start": 0, "end": selected_end}
-    assert result["selection_expansion"] is None
-    assert result["statements"][0]["name"] == "Lemma 6"
-    assert result["statements"][0]["matched_parts"] == ["statement"]
-    assert result["statements"][0]["coverage"] < 0.5
-    assert result["debug_metrics"]["resolved_text_length"] == len(
-        statement[:selected_end]
-    )
-    assert result["debug_metrics"]["final_resolution_method"] == "alignment"
-    assert result["debug_metrics"]["has_source_offsets"] is True
-    assert result["debug_metrics"]["statement_expanded"] is False
-    assert "expanded_statement_indices" not in result["debug_metrics"]
-    assert result["statements"][0]["markdown_location"] == {
-        "start_line": 1,
-        "end_line": 1,
-        "start_offset": 0,
-        "end_offset": len(statement),
-    }
-    assert result["statements"][0]["proof_markdown_location"] == {
-        "start_line": 2,
-        "end_line": 2,
-        "start_offset": len(statement) + 1,
-        "end_offset": len(markdown),
-    }
+    assert result.text == statement[:selected_end]
+    assert result.source_offsets == SelectionOffsets(start=0, end=selected_end)
+    assert result.resolved_pages is None
 
 
 async def test_statement_context_scores_line_regions_and_expands_deduped_regions(
@@ -834,7 +794,7 @@ async def test_statement_context_scores_line_regions_and_expands_deduped_regions
     )
 
     async with session_factory() as session:
-        result = await add_statement_context_to_selection(
+        result = await expand_selection_to_statements(
             document_id=document_id,
             markdown_text=markdown,
             result=ResolvedSelectionDraft.from_resolution_result(
@@ -865,46 +825,29 @@ async def test_statement_context_scores_line_regions_and_expands_deduped_regions
             ),
             session=session,
         )
-    result = _selection_payload(result)
-
-    assert result["text"] == markdown
-    assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
-    assert result["statements"][0]["statement_index"] == 7
-    assert result["statements"][0]["matched_parts"] == ["statement", "proof"]
-    assert result["statements"][0]["coverage"] == 0.5
-    assert result["selection_expansion"] == {
-        "original_offsets": {"start": None, "end": None},
-        "expanded_offsets": {"start": 0, "end": len(markdown)},
-        "threshold": STATEMENT_EXPANSION_THRESHOLD,
-        "policy": "majority_record",
-        "expanded_statement_indices": [7],
-        "expanded_statement_names": ["Lemma 7"],
-    }
-    assert [region["global_line_index"] for region in result["line_regions"]] == [
+    assert result.text == markdown
+    assert result.source_offsets == SelectionOffsets(start=0, end=len(markdown))
+    assert [region.global_line_index for region in result.line_regions] == [
         0,
         1,
         2,
     ]
-    assert result["matched_blocks_by_page"] == [{"page_index": 0, "block_indices": [1]}]
-    assert result["matched_page_indices"] == [0]
-    assert result["resolution_method"] == "alignment_statement_expanded"
-    assert result["resolved_pages"] == [
-        {
-            "page_index": 0,
-            "rects": [
-                {"x0": 0.0, "y0": 0.0, "x1": 100.0, "y1": 20.0},
-                {"x0": 0.0, "y0": 20.0, "x1": 100.0, "y1": 40.0},
-                {"x0": 0.0, "y0": 40.0, "x1": 100.0, "y1": 60.0},
-            ],
-        }
-    ]
-    assert result["debug_metrics"]["statement_expanded"] is True
-    assert result["debug_metrics"]["expanded_statement_indices"] == [7]
-    assert result["debug_metrics"]["final_resolution_method"] == (
-        "alignment_statement_expanded"
-    )
-    assert result["debug_metrics"]["resolved_text_length"] == len(markdown)
-    assert result["debug_metrics"]["has_source_offsets"] is True
+    assert result.to_response(fallback_pages=[]).model_dump(mode="python") == {
+        "document_id": document_id,
+        "text": markdown,
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [
+                    {"x0": 0.0, "y0": 0.0, "x1": 100.0, "y1": 20.0},
+                    {"x0": 0.0, "y0": 20.0, "x1": 100.0, "y1": 40.0},
+                    {"x0": 0.0, "y0": 40.0, "x1": 100.0, "y1": 60.0},
+                ],
+            }
+        ],
+        "sentence_indices": [],
+        "source_offsets": {"start": 0, "end": len(markdown)},
+    }
 
 
 async def test_statement_context_bbox_fallback_requires_page_and_overlap_threshold(
@@ -975,7 +918,7 @@ async def test_statement_context_bbox_fallback_requires_page_and_overlap_thresho
     )
 
     async with session_factory() as session:
-        result = await add_statement_context_to_selection(
+        result = await expand_selection_to_statements(
             document_id=document_id,
             markdown_text=markdown,
             result=ResolvedSelectionDraft.from_resolution_result(
@@ -998,13 +941,11 @@ async def test_statement_context_bbox_fallback_requires_page_and_overlap_thresho
             ),
             session=session,
         )
-    result = _selection_payload(result)
-
-    assert result["text"] == matched_statement
-    assert [statement["statement_index"] for statement in result["statements"]] == [8]
-    assert result["statements"][0]["coverage"] == 1.0
-    assert result["selection_expansion"]["expanded_statement_indices"] == [8]
-    assert result["source_offsets"] == {"start": 0, "end": len(matched_statement)}
+    assert result.text == matched_statement
+    assert result.source_offsets == SelectionOffsets(
+        start=0,
+        end=len(matched_statement),
+    )
 
 
 async def test_statement_context_without_offsets_or_line_regions_returns_selection(
@@ -1021,25 +962,18 @@ async def test_statement_context_without_offsets_or_line_regions_returns_selecti
     )
 
     async with session_factory() as session:
-        result = await add_statement_context_to_selection(
+        result = await expand_selection_to_statements(
             document_id=document_id,
             markdown_text="Unmapped selection.",
             result=draft,
             session=session,
         )
-    result = _selection_payload(result)
-
-    assert result["text"] == "Unmapped selection."
-    assert result["source_offsets"] == {"start": None, "end": None}
-    assert result["line_regions"] == []
-    assert result["statements"] == []
-    assert result["selection_expansion"] is None
-    assert result["debug_metrics"]["statement_expanded"] is False
-    assert result["debug_metrics"]["has_source_offsets"] is False
+    assert result == draft
 
 
-async def test_statement_context_rejects_dangling_relationship_pointers(
+async def test_dangling_relationship_does_not_block_compact_selection(
     session_factory,
+    monkeypatch,
 ) -> None:
     document_id = uuid4()
     statement = "Lemma 11. Dangling relationship pointer."
@@ -1082,19 +1016,47 @@ async def test_statement_context_rejects_dangling_relationship_pointers(
         )
         await session.commit()
 
+    async def fail_catalog_lookup(self, *, document_id):
+        del self, document_id
+        raise AssertionError("compact selection must not load statement catalog")
+
+    monkeypatch.setattr(
+        StatementIndexService,
+        "list_catalog_by_document",
+        fail_catalog_lookup,
+    )
+
     async with session_factory() as session:
-        with pytest.raises(
-            StatementIndexContractError, match="target_statement_index=999"
-        ):
-            await add_statement_context_to_selection(
+        result = await expand_selection_to_statements(
+            document_id=document_id,
+            markdown_text=statement,
+            result=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
-                markdown_text=statement,
-                result=ResolvedSelectionDraft.from_resolution_result(
-                    document_id=document_id,
-                    result=selection_resolution_result(
-                        text=statement[:20],
-                        source_offsets=SelectionOffsets(start=0, end=20),
-                    ),
+                result=selection_resolution_result(
+                    text=statement[:20],
+                    source_offsets=SelectionOffsets(start=0, end=20),
                 ),
-                session=session,
+            ),
+            session=session,
+        )
+
+    response = result.to_response(
+        fallback_pages=[
+            SelectionResolvePageRequest(
+                page_index=0,
+                rects=[StrictSelectionRect(x0=1, y0=2, x1=3, y1=4)],
             )
+        ]
+    )
+    assert response.model_dump(mode="python") == {
+        "document_id": document_id,
+        "text": statement,
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}],
+            }
+        ],
+        "sentence_indices": [],
+        "source_offsets": {"start": 0, "end": len(statement)},
+    }

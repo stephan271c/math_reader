@@ -20,32 +20,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.selection.response_drafts import (
     ResolvedSelectionDraft,
-    SelectionExpansionDraft,
     SelectionResolvedPage,
     SelectionResolvedRect,
-    SelectionStatementDraft,
-    statement_expanded_resolution_method,
 )
 from app.documents.regions import AppLineRegion
-from app.statement_index.contracts import StatementIndexContractError
-from app.statement_index.context import statement_display_name
 from app.statement_index.schemas import (
     StatementIndexRecord,
     statement_source_span_offsets,
 )
 from app.statement_index.service import StatementIndexService
 from doc_processing.layout.geometry import bbox_overlap_ratio_by_smaller_area
-from doc_processing.selection.resolution import (
-    MatchedBlocksByPage,
-    SelectionOffsets,
-    SelectionResolutionMethod,
-)
+from doc_processing.selection.resolution import SelectionOffsets
 
 STATEMENT_EXPANSION_THRESHOLD: Final = 0.5
 StatementPart = Literal["statement", "proof"]
 _STATEMENT_PARTS: tuple[StatementPart, ...] = ("statement", "proof")
-StatementExpansionPolicy = Literal["majority_record"]
-DEFAULT_STATEMENT_EXPANSION_POLICY: Final[StatementExpansionPolicy] = "majority_record"
 StatementCoverageMethod = Literal["offsets", "line_identity", "bbox"]
 
 
@@ -146,15 +135,6 @@ class StatementSelectionMatch:
     def has_overlap(self) -> bool:
         return self.coverage > 0
 
-    @property
-    def record_coverage(self) -> float:
-        """Flat-v1 compatibility name for the stored combined-record coverage."""
-        return self.coverage
-
-    @property
-    def matched_part_names(self) -> list[str]:
-        return list(self.matched_parts)
-
     def can_expand(self, threshold: float) -> bool:
         """Apply the production majority-record expansion rule."""
 
@@ -163,34 +143,23 @@ class StatementSelectionMatch:
 
 @dataclass(frozen=True, slots=True)
 class _StatementExpansionResult:
-    """Response-only projection for accepted statement expansion matches.
+    """Final compact facts produced by accepted statement expansion matches.
 
     The current response has one offset interval, so multiple accepted records
-    retain the compatibility outer hull in document order. The original
-    selection and accepted statement indices remain explicit in response
-    metadata; a future disjoint-interval API can remove this hull.
+    retain the outer hull in document order.
     """
 
     text: str
     offsets: SelectionOffsets
     line_regions: list[AppLineRegion]
-    matched_page_indices: list[int]
-    matched_blocks_by_page: list[MatchedBlocksByPage]
     resolved_pages: list[SelectionResolvedPage] | None
-    expanded_statement_indices: list[int]
-    expanded_statement_names: list[str]
-    threshold: float
-    policy: StatementExpansionPolicy
-    resolution_method: SelectionResolutionMethod
 
     @classmethod
     def from_matches(
         cls,
         *,
-        result: ResolvedSelectionDraft,
         markdown_text: str,
         expanded: list[StatementSelectionMatch],
-        threshold: float,
     ) -> _StatementExpansionResult:
         """Collapse accepted statement matches into one expanded response span."""
         if any(not item.has_overlap for item in expanded):
@@ -234,38 +203,22 @@ class _StatementExpansionResult:
         expand_end = max(end for _start, end in ranges)
         offsets = SelectionOffsets(start=expand_start, end=expand_end)
         line_regions = _merge_line_regions(item.statement for item in expanded)
-        matched_page_indices, matched_blocks_by_page, resolved_pages = (
-            _statement_expansion_geometry_projection(line_regions)
-        )
         return cls(
             text=markdown_text[expand_start:expand_end].strip(),
             offsets=offsets,
             line_regions=line_regions,
-            matched_page_indices=matched_page_indices,
-            matched_blocks_by_page=matched_blocks_by_page,
-            resolved_pages=resolved_pages,
-            expanded_statement_indices=[
-                item.statement.statement_index for item in expanded
-            ],
-            expanded_statement_names=_statement_names(
-                item.statement for item in expanded
-            ),
-            threshold=threshold,
-            policy=DEFAULT_STATEMENT_EXPANSION_POLICY,
-            resolution_method=statement_expanded_resolution_method(
-                result.resolution_method
-            ),
+            resolved_pages=_statement_expansion_geometry_projection(line_regions),
         )
 
 
-async def add_statement_context_to_selection(
+async def expand_selection_to_statements(
     *,
     document_id: UUID,
     markdown_text: str,
     result: ResolvedSelectionDraft,
     session: AsyncSession,
 ) -> ResolvedSelectionDraft:
-    """Attach statement context and expand the response when coverage is high."""
+    """Expand final selection facts when statement coverage is high."""
     start = result.source_offsets.start
     end = result.source_offsets.end
 
@@ -284,10 +237,10 @@ async def add_statement_context_to_selection(
         ]
     else:
         # Raw fallback or raw-edge policy can leave no source offsets. In that
-        # case, statement context is a geometry overlap over app line regions.
+        # case, statement overlap is scored over app line regions.
         line_regions = result.line_regions
         if not line_regions:
-            return result.with_updated_debug_metrics()
+            return result
         service = StatementIndexService(session)
         candidates = await service.list_by_document(document_id=document_id)
         scored = [
@@ -300,53 +253,16 @@ async def add_statement_context_to_selection(
 
     scored = [item for item in scored if item is not None and item.has_overlap]
     if not scored:
-        return result.with_updated_debug_metrics()
-
-    catalog = await service.list_catalog_by_document(document_id=document_id)
-    statement_names_by_index = {
-        statement.statement_index: statement.name
-        for statement in catalog
-        if statement.name
-    }
+        return result
 
     expanded = [
         item for item in scored if item.can_expand(STATEMENT_EXPANSION_THRESHOLD)
     ]
-    result = _apply_statement_expansion(
+    return _apply_statement_expansion(
         result=result,
         markdown_text=markdown_text,
         expanded=expanded,
-        threshold=STATEMENT_EXPANSION_THRESHOLD,
     )
-
-    return replace(
-        result,
-        statements=[
-            SelectionStatementDraft.from_statement(
-                item.statement,
-                name=statement_display_name(item.statement),
-                reference_names=_relationship_names(
-                    list(item.statement.references),
-                    statement_names_by_index=statement_names_by_index,
-                    source_statement=item.statement,
-                    field_name="references",
-                ),
-                used_by_names=_relationship_names(
-                    list(item.statement.used_by),
-                    statement_names_by_index=statement_names_by_index,
-                    source_statement=item.statement,
-                    field_name="used_by",
-                ),
-                matched_parts=item.matched_part_names,
-                coverage=item.coverage,
-                statement_coverage=item.statement_coverage,
-                proof_coverage=item.proof_coverage,
-                selection_precision=item.selection_precision,
-                coverage_method=item.evidence_method,
-            )
-            for item in scored
-        ],
-    ).with_updated_debug_metrics()
 
 
 def _apply_statement_expansion(
@@ -354,95 +270,21 @@ def _apply_statement_expansion(
     result: ResolvedSelectionDraft,
     markdown_text: str,
     expanded: list[StatementSelectionMatch],
-    threshold: float,
 ) -> ResolvedSelectionDraft:
     if not expanded:
         return result
 
     expansion = _StatementExpansionResult.from_matches(
-        result=result,
         markdown_text=markdown_text,
         expanded=expanded,
-        threshold=threshold,
     )
-    return _apply_statement_expansion_result(result=result, expansion=expansion)
-
-
-def _apply_statement_expansion_result(
-    *,
-    result: ResolvedSelectionDraft,
-    expansion: _StatementExpansionResult,
-) -> ResolvedSelectionDraft:
-    debug_metrics = (
-        result.debug_metrics.with_selection_state(
-            text=expansion.text,
-            offsets=expansion.offsets,
-            final_resolution_method=expansion.resolution_method,
-            statement_expanded=True,
-            expanded_statement_indices=expansion.expanded_statement_indices,
-        )
-        if result.debug_metrics
-        else None
-    )
-
-    # Statement expansion rewrites response text and geometry to the accepted
-    # statement span while preserving the original offsets in expansion metadata.
     return replace(
         result,
         text=expansion.text,
         source_offsets=expansion.offsets,
         line_regions=expansion.line_regions,
-        matched_page_indices=expansion.matched_page_indices,
-        matched_blocks_by_page=expansion.matched_blocks_by_page,
         resolved_pages=expansion.resolved_pages,
-        selection_expansion=SelectionExpansionDraft(
-            original_offsets=result.source_offsets,
-            expanded_offsets=expansion.offsets,
-            threshold=expansion.threshold,
-            policy=expansion.policy,
-            expanded_statement_indices=expansion.expanded_statement_indices,
-            expanded_statement_names=expansion.expanded_statement_names,
-        ),
-        resolution_method=expansion.resolution_method,
-        debug_metrics=debug_metrics,
     )
-
-
-def _statement_names(statements: Iterable[StatementIndexRecord]) -> list[str]:
-    output: list[str] = []
-    seen: set[str] = set()
-    for statement in statements:
-        name = statement_display_name(statement)
-        if not name or name in seen:
-            continue
-        seen.add(name)
-        output.append(name)
-    return output
-
-
-def _relationship_names(
-    pointers: list[int],
-    *,
-    statement_names_by_index: dict[int, str],
-    source_statement: StatementIndexRecord,
-    field_name: str,
-) -> list[str]:
-    output: list[str] = []
-    seen: set[str] = set()
-    for pointer in pointers:
-        name = statement_names_by_index.get(pointer)
-        if not name:
-            raise StatementIndexContractError(
-                "Statement relationship pointer does not resolve for "
-                f"document_id={source_statement.document_id!s}, "
-                f"statement_index={source_statement.statement_index}, "
-                f"field={field_name}, target_statement_index={pointer}."
-            )
-        if name in seen:
-            continue
-        seen.add(name)
-        output.append(name)
-    return output
 
 
 def _span_overlap(a_start: int, a_end: int, b_start: int, b_end: int) -> int:
@@ -743,21 +585,11 @@ def _merge_line_regions(
 
 def _statement_expansion_geometry_projection(
     line_regions: Iterable[AppLineRegion],
-) -> tuple[
-    list[int],
-    list[MatchedBlocksByPage],
-    list[SelectionResolvedPage] | None,
-]:
+) -> list[SelectionResolvedPage] | None:
     """Build response geometry from expanded statement line regions."""
-    page_indices: set[int] = set()
-    by_page: dict[int, set[int]] = {}
     pages: dict[int, list[SelectionResolvedRect]] = {}
 
     for region in line_regions:
-        page_indices.add(region.page_index)
-        if region.block_index is not None:
-            by_page.setdefault(region.page_index, set()).add(region.block_index)
-
         rect = region.bbox_2d
         if rect is None:
             continue
@@ -768,11 +600,7 @@ def _statement_expansion_geometry_projection(
             SelectionResolvedRect(x0=x0, y0=y0, x1=x1, y1=y1)
         )
 
-    matched_blocks_by_page = [
-        MatchedBlocksByPage(page_index=page_index, block_indices=tuple(sorted(blocks)))
-        for page_index, blocks in sorted(by_page.items())
-    ]
-    resolved_pages = (
+    return (
         [
             SelectionResolvedPage(page_index=page_index, rects=tuple(rects))
             for page_index, rects in sorted(pages.items())
@@ -780,4 +608,3 @@ def _statement_expansion_geometry_projection(
         if pages
         else None
     )
-    return sorted(page_indices), matched_blocks_by_page, resolved_pages

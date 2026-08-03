@@ -17,9 +17,7 @@ from app.documents.alignment.sources import AlignmentReadSource
 from app.documents.exceptions import DocumentSelectionUnresolvableError
 from app.documents.schemas import ResolvedSelectionResponse, SelectionResolvePageRequest
 from app.documents.selection.response_drafts import ResolvedSelectionDraft
-from app.documents.selection.statement_expansion import (
-    add_statement_context_to_selection,
-)
+from app.documents.selection.statement_expansion import expand_selection_to_statements
 from doc_processing.markdown.parsing import (
     MarkdownSentenceSpan,
     split_markdown_sentences,
@@ -121,7 +119,7 @@ class SelectionResolutionService:
                 document_id=source.document_id,
                 result=result,
             )
-            draft = await add_statement_context_to_selection(
+            draft = await expand_selection_to_statements(
                 document_id=source.document_id,
                 markdown_text=source.ocr_markdown,
                 result=draft,
@@ -129,8 +127,8 @@ class SelectionResolutionService:
             )
             return draft.to_response(fallback_pages=pages)
 
-        # No alignment-backed selection was found. The fallback remains explicit
-        # in the draft metrics so callers can distinguish it from mapped text.
+        # No alignment-backed selection was found. Preserve the admitted request
+        # geometry alongside the raw selected text in the compact response.
         return ResolvedSelectionDraft.raw_fallback(
             source.document_id,
             raw_text,

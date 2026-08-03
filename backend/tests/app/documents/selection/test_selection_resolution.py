@@ -7,9 +7,8 @@ Scenario map:
 - bounded markdown span inference with raw edges preserved outside it;
 - statement expansion after alignment;
 - service fallback when alignment has no matching line geometry;
-- statement metadata attachment;
 - statement/proof expansion after alignment;
-- session requirement and DB-backed statement context behavior.
+- session requirement and DB-backed statement expansion behavior.
 """
 
 from __future__ import annotations
@@ -39,14 +38,6 @@ from doc_processing.selection.shards import (
     AlignmentLineReadModel,
     SelectionAlignmentIndex,
 )
-
-
-def _selection_payload(result):
-    if hasattr(result, "to_payload"):
-        return result.to_payload()
-    if hasattr(result, "model_dump"):
-        return result.model_dump(mode="python")
-    return result
 
 
 def _selection_source(
@@ -224,7 +215,7 @@ async def test_selection_resolution_keeps_compact_geometry_without_expansion(
             raw_text=statement,
             session=session,
         )
-    result = _selection_payload(result)
+    result = result.model_dump(mode="python")
 
     assert result["text"] == statement
     assert result["pages"] == [
@@ -321,7 +312,7 @@ async def test_selection_resolution_expands_statement_and_proof(
             raw_text=statement,
             session=session,
         )
-    result = _selection_payload(result)
+    result = result.model_dump(mode="python")
 
     assert result["text"] == markdown
     assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
@@ -540,7 +531,7 @@ async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_mat
             raw_text="Raw EmbedPDF text",
             session=session,
         )
-    result = _selection_payload(result)
+    result = result.model_dump(mode="python")
 
     assert result["text"] == "Raw EmbedPDF text"
     assert result["source_offsets"] == {"start": None, "end": None}
