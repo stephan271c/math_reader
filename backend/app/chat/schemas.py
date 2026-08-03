@@ -136,14 +136,6 @@ class ChatHistoryPageRead(BaseModel):
     next_cursor: str | None
 
 
-class ChatHistorySyncRead(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    canonical_revision: int = Field(ge=0)
-    prefix_last_message_id: UUID | None
-    messages: list[ChatHistoryMessageRead]
-
-
 class ChatThreadObservation(BaseModel):
     """Complete current canonical and process-local state for one thread."""
 

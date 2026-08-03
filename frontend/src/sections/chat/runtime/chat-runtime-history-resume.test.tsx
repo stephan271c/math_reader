@@ -19,7 +19,6 @@ import { queryKeys } from "@/lib/query-keys";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 
 import type { AssistantChatMessage, PdfChatMessage } from "@/lib/chat/types";
-import type { ChatAssistantHistoryMessageRead } from "@/lib/api-client/types.gen";
 
 import { buildAssistantCitationProjection } from "@/sections/chat/citations/projection";
 
@@ -87,7 +86,7 @@ function resumableKey(threadId: CanonicalThreadId): string {
 function expectedSettlementInvalidations(
   targetApiUrl: string,
   projectId: string,
-  _threadId: CanonicalThreadId,
+  threadId: CanonicalThreadId,
   affectedDocumentIds: readonly string[] | "unknown" = "unknown",
 ): unknown[][] {
   return [
@@ -97,6 +96,7 @@ function expectedSettlementInvalidations(
           ...queryKeys.documentChatAnchorsForDocument(targetApiUrl, documentId),
         ])),
     [...queryKeys.projectThreadsRoot(targetApiUrl, projectId)],
+    [...queryKeys.threadMessages(targetApiUrl, threadId)],
   ];
 }
 
@@ -107,6 +107,7 @@ function assertExpectedInvalidations(
   for (const queryKey of expected) {
     assert.ok(
       actual.some((candidate) => isDeepStrictEqual(candidate, queryKey)),
+      `missing ${JSON.stringify(queryKey)} from ${JSON.stringify(actual)}`,
     );
   }
 }
@@ -719,9 +720,7 @@ test(
     await waitFor(() => {
       assert.deepEqual(harness.messageRequests, [
         { before: null, threadId: threadA },
-      ]);
-      assert.deepEqual(harness.syncRequests, [
-        { afterRevision: 2, threadId: threadA },
+        { before: null, threadId: threadA },
       ]);
       assert.deepEqual(
         harness
@@ -764,10 +763,8 @@ test(
     await waitFor(() => {
       assert.deepEqual(harness.messageRequests, [
         { before: null, threadId: threadA },
-      ]);
-      assert.deepEqual(harness.syncRequests, [
-        { afterRevision: 2, threadId: threadA },
-        { afterRevision: 4, threadId: threadA },
+        { before: null, threadId: threadA },
+        { before: null, threadId: threadA },
       ]);
       const cached = harness.getCachedMessages(threadA);
       assert.ok(cached);
@@ -1132,7 +1129,12 @@ test(
     await waitFor(() => {
       assertExpectedInvalidations(
         harness.invalidatedQueryKeys.slice(invalidationsBeforeFinish),
-        expectedSettlementInvalidations(apiUrl, projectB, canonicalThreadId),
+        expectedSettlementInvalidations(
+          apiUrl,
+          projectB,
+          canonicalThreadId,
+          [],
+        ),
       );
     }, boundedWait);
     await waitFor(

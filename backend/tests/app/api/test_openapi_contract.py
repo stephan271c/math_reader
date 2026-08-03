@@ -70,10 +70,6 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ("get", "/api/v1/chat/threads/{thread_id}"): "getChatThread",
         ("patch", "/api/v1/chat/threads/{thread_id}"): "updateChatThread",
         ("get", "/api/v1/chat/threads/{thread_id}/messages"): "listChatThreadMessages",
-        (
-            "get",
-            "/api/v1/chat/threads/{thread_id}/messages/sync",
-        ): "syncChatThreadMessages",
         ("post", "/api/v1/chat/threads/{thread_id}/stream"): "streamChatResponse",
         (
             "get",
@@ -101,7 +97,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 32
+    assert len(actual) == 31
 
 
 def test_openapi_omits_dead_document_and_project_crud(openapi_schema: dict) -> None:

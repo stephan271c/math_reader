@@ -20,11 +20,6 @@ class ChatHistoryCursorInvalidError(UnprocessableEntityError):
     message = "Chat history cursor is invalid."
 
 
-class ChatHistoryRevisionConflictError(ConflictError):
-    code = "chat_history_revision_conflict"
-    message = "Chat history revision is newer than the canonical thread."
-
-
 class ChatHistoryRevisionGapError(ConflictError):
     code = "chat_history_revision_gap"
     message = "Chat history revision requires bounded cold hydration."

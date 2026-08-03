@@ -88,7 +88,6 @@ async def test_prepare_edit_rejects_wrong_role_and_accepts_early_human_message(
         )
 
     assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.prefix_last_message_id is None
     assert prepared.replacement_plan.delete_message_ids == tuple(message_ids[1:])
 
 

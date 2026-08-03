@@ -45,7 +45,6 @@ class EditReplacementPlan:
     turn_id: UUID
     delete_message_ids: tuple[UUID, ...]
     human_message_update: ChatMessageUpdatePlan
-    prefix_last_message_id: UUID | None = None
 
 
 RegenerationReplacementPlan: TypeAlias = (

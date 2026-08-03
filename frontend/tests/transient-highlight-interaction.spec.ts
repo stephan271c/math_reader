@@ -675,14 +675,18 @@ test("Math Reader transient highlights defer pointer interaction to the PDF text
   expect(
     savesAfterCreate.some((save) =>
       save.snapshot.annotations.some(
-        (annotation) => annotation.id === ordinary.id,
+        (annotation) => annotation.annotation.id === ordinary.id,
       ),
     ),
   ).toBe(true);
   expect(
     savesAfterCreate.flatMap((save) => save.snapshot.annotations),
   ).not.toEqual(
-    expect.arrayContaining([expect.objectContaining({ id: transient.id })]),
+    expect.arrayContaining([
+      expect.objectContaining({
+        annotation: expect.objectContaining({ id: transient.id }),
+      }),
+    ]),
   );
   expect(mocks.annotationSaveContentTypes()).toEqual(
     savesAfterCreate.map(() => expect.stringContaining("application/json")),
@@ -711,6 +715,10 @@ test("Math Reader transient highlights defer pointer interaction to the PDF text
     .toBeGreaterThan(saveCountAfterCreate);
   const finalSave = mocks.annotationSaves().at(-1);
   expect(finalSave?.snapshot.annotations).not.toEqual(
-    expect.arrayContaining([expect.objectContaining({ id: ordinary.id })]),
+    expect.arrayContaining([
+      expect.objectContaining({
+        annotation: expect.objectContaining({ id: ordinary.id }),
+      }),
+    ]),
   );
 });

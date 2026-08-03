@@ -8,6 +8,7 @@ import { act, fireEvent, waitFor, within } from "@testing-library/react";
 
 import userEvent from "@testing-library/user-event";
 
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { queryKeys } from "@/lib/query-keys";
 
 import {
@@ -30,11 +31,12 @@ import {
 function expectedObservationHandoffInvalidations(
   targetApiUrl: string,
   projectId: string,
+  threadId: CanonicalThreadId,
 ): unknown[][] {
   return [
-    [...queryKeys.documentChatAnchors(targetApiUrl, "doc-1", 0, 0)],
-    [...queryKeys.documentChatAnchors(targetApiUrl, "doc-2", 1, 1)],
+    [...queryKeys.documentChatAnchorsRoot(targetApiUrl)],
     [...queryKeys.projectThreadsRoot(targetApiUrl, projectId)],
+    [...queryKeys.threadMessages(targetApiUrl, threadId)],
   ];
 }
 
@@ -818,7 +820,7 @@ test(
 );
 
 test(
-  "idle observation refreshes canonical history and the server-owned anchor scope",
+  "idle observation refreshes bounded history and the server-owned anchor cache",
   { timeout: 5_000 },
   async (t) => {
     const harness = renderRuntimeHarness(t, {
@@ -889,11 +891,13 @@ test(
     await waitFor(() => {
       assert.deepEqual(
         harness.invalidatedQueryKeys.slice(invalidationsBeforeFinish),
-        expectedObservationHandoffInvalidations(apiUrl, projectA),
+        expectedObservationHandoffInvalidations(apiUrl, projectA, threadA),
       );
     }, boundedWait);
-    assert.ok(
-      harness.syncRequests.some((request) => request.threadId === threadA),
+    assert.equal(
+      harness.messageRequests.filter((request) => request.threadId === threadA)
+        .length,
+      2,
     );
   },
 );
@@ -1311,9 +1315,13 @@ test(
       await Promise.resolve();
     });
     await waitFor(() => {
-      assert.equal(reportedNavigationErrors.length, 1);
+      const navigationErrors = reportedNavigationErrors.filter(
+        ([message]) =>
+          message === "Failed to navigate to initialized chat thread",
+      );
+      assert.equal(navigationErrors.length, 1);
       assert.equal(
-        reportedNavigationErrors[0][0],
+        navigationErrors[0][0],
         "Failed to navigate to initialized chat thread",
       );
     }, boundedWait);

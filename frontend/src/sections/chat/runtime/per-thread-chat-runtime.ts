@@ -21,7 +21,6 @@ import { v4 as uuidv4 } from "uuid";
 
 import {
   loadOlderChatThreadMessages,
-  synchronizeChatThreadMessages,
   useThreadMessages,
 } from "@/hooks/use-server-state";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
@@ -161,8 +160,8 @@ export function usePerThreadChatRuntime({
       observedCanonicalId
         ? observationState.newestCanonicalRevision(observedCanonicalId)
         : -1,
-    // One initial fetch plus three Query-owned retries bounds convergence at
-    // the same four HTTP attempts as the former two-phase workflow.
+    // One initial fetch plus three Query-owned retries bounds cold-page
+    // convergence at four HTTP attempts.
     retry: 3,
     retryDelay: 0,
     staleTime: Infinity,
@@ -180,14 +179,6 @@ export function usePerThreadChatRuntime({
     | Readonly<{
         apiUrl: string;
         revision: number;
-        threadId: CanonicalThreadId;
-      }>
-    | undefined
-  >(undefined);
-  const historySynchronizationRef = useRef<
-    | Readonly<{
-        abortController: AbortController;
-        apiUrl: string;
         threadId: CanonicalThreadId;
       }>
     | undefined
@@ -319,14 +310,6 @@ export function usePerThreadChatRuntime({
     });
     return () => observationState.disconnect();
   }, [observationState, observedApiUrl, observedCanonicalId]);
-
-  useEffect(
-    () => () => {
-      historySynchronizationRef.current?.abortController.abort();
-      historySynchronizationRef.current = undefined;
-    },
-    [observedApiUrl, observedCanonicalId],
-  );
 
   useEffect(() => {
     presentationStore.set(localThreadId, {
@@ -471,17 +454,6 @@ export function usePerThreadChatRuntime({
       revision: observation.canonicalRevision,
       threadId: observedCanonicalId,
     } as const;
-    if (messagesQuery.isFetching) {
-      if (
-        !requestedTarget ||
-        requestedTarget.apiUrl !== observedApiUrl ||
-        requestedTarget.threadId !== observedCanonicalId
-      ) {
-        requestedHistoryTargetRef.current = currentTarget;
-      }
-      return;
-    }
-    if (historySynchronizationRef.current) return;
     if (
       requestedTarget?.apiUrl === observedApiUrl &&
       requestedTarget.threadId === observedCanonicalId &&
@@ -490,44 +462,13 @@ export function usePerThreadChatRuntime({
       return;
     }
     requestedHistoryTargetRef.current = currentTarget;
-    const abortController = new AbortController();
-    historySynchronizationRef.current = {
-      abortController,
-      apiUrl: observedApiUrl,
-      threadId: observedCanonicalId,
-    };
-    void synchronizeChatThreadMessages(
-      queryClient,
-      observedApiUrl,
-      observedCanonicalId,
-      loadedRevision,
-      abortController.signal,
-    )
-      .catch(() => {
-        if (abortController.signal.aborted) return;
-        // A revision gap or invalid boundary recovers through one bounded cold
-        // page. Network errors use the same Query-owned retry policy.
-        void queryClient.invalidateQueries(
-          {
-            exact: true,
-            queryKey: queryKeys.threadMessages(
-              observedApiUrl,
-              observedCanonicalId,
-            ),
-            refetchType: "active",
-          },
-          { cancelRefetch: false },
-        );
-      })
-      .finally(() => {
-        const active = historySynchronizationRef.current;
-        if (active?.abortController === abortController) {
-          historySynchronizationRef.current = undefined;
-        }
-      });
+    void queryClient.invalidateQueries({
+      exact: true,
+      queryKey: queryKeys.threadMessages(observedApiUrl, observedCanonicalId),
+      refetchType: "active",
+    });
   }, [
     messagesQuery.data?.canonicalRevision,
-    messagesQuery.isFetching,
     observationSnapshot.observation,
     observedCanonicalId,
     observedApiUrl,

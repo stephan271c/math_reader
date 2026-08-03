@@ -5,14 +5,12 @@ import {
   getChatThread,
   listChatThreadMessages,
   listProjectChatThreads,
-  syncChatThreadMessages,
   updateChatThread,
 } from "@/lib/api-client/sdk.gen";
 import type {
   ChatForkRequest,
   ChatAssistantHistoryMessageRead,
   ChatHistoryPageRead,
-  ChatHistorySyncRead,
   ChatHumanHistoryMessageRead,
   ChatThreadCreate,
   ChatThreadDetailRead,
@@ -24,7 +22,6 @@ import type {
   ForkChatThreadAtMessageData,
   ListChatThreadMessagesData,
   ListProjectChatThreadsData,
-  SyncChatThreadMessagesData,
   UpdateChatThreadData,
 } from "@/lib/api-client/types.gen";
 import type {
@@ -40,10 +37,7 @@ import {
 import { backendClient } from "@/lib/api/client";
 import { ApiError, toApiError } from "@/lib/api/errors";
 import { publicUiPartsToPdfChatParts } from "@/lib/chat/metadata";
-import {
-  type CanonicalChatHistoryPage,
-  type CanonicalChatHistorySync,
-} from "@/lib/chat/threads/history-cache";
+import { type CanonicalChatHistoryPage } from "@/lib/chat/threads/history-cache";
 
 export type ChatThreadWorkspaceStateForApi = ChatThreadWorkspaceStateRead;
 
@@ -319,35 +313,5 @@ export async function getChatThreadHistoryPageForApi(
     };
   } catch (error) {
     throw toApiError(error, "Failed to load messages");
-  }
-}
-
-export async function getChatThreadHistorySyncForApi(
-  apiUrl: string,
-  threadId: CanonicalThreadId,
-  afterRevision: number,
-  requestOptions: Pick<RequestInit, "cache" | "signal"> = {},
-): Promise<CanonicalChatHistorySync> {
-  try {
-    const synchronization: ChatHistorySyncRead = await syncChatThreadMessages({
-      client: backendClient(apiUrl),
-      path: {
-        thread_id: threadId,
-      } satisfies SyncChatThreadMessagesData["path"],
-      query: {
-        after_revision: afterRevision,
-      } satisfies SyncChatThreadMessagesData["query"],
-      ...requestOptions,
-    });
-    return {
-      canonicalRevision: requireCanonicalRevision(
-        synchronization.canonical_revision,
-      ),
-      messages: synchronization.messages.map(toMessage),
-      prefixLastMessageId: synchronization.prefix_last_message_id,
-      requestedAfterRevision: afterRevision,
-    };
-  } catch (error) {
-    throw toApiError(error, "Failed to synchronize messages");
   }
 }

@@ -30,7 +30,6 @@ import {
   createSidebarWorkflowState,
   DOC_INDEXED_ID,
   findThread,
-  now,
   type SidebarWorkflowState,
 } from "./sidebar-workflow/state";
 import { threadHandlers } from "./sidebar-workflow/threads";
@@ -498,11 +497,7 @@ export async function setupResumableChatLifecycleMocks(
       ...canonicalBase,
       canonicalAssistant(run),
     ];
-    recordCanonicalHistoryFixtureReplacement(
-      state,
-      threadId,
-      canonicalBase.at(-1)?.id ?? null,
-    );
+    recordCanonicalHistoryFixtureReplacement(state, threadId);
     state.anchorsByDocument[DOC_INDEXED_ID] = [
       ...(state.anchorsByDocument[DOC_INDEXED_ID] ?? []),
       persistedAnchor(run),

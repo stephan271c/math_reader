@@ -30,7 +30,6 @@ import { backendClient } from "@/lib/api/client";
 import { isDocumentProcessing } from "@/lib/document-status";
 import {
   getChatThreadHistoryPageForApi,
-  getChatThreadHistorySyncForApi,
   getChatThreadForApi,
 } from "@/lib/api/chat";
 import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
@@ -42,7 +41,6 @@ import {
 import { queryKeys } from "@/lib/query-keys";
 import { findCachedChatThread } from "@/lib/chat/threads/list-cache";
 import {
-  applyCanonicalHistorySync,
   canonicalHistoryFromPage,
   newestCanonicalHistory,
   prependCanonicalHistoryPage,
@@ -393,32 +391,6 @@ export function useThreadMessages(
     },
     enabled: threadId !== null && queryEnabled([apiUrl], queryOptions.enabled),
   });
-}
-
-export async function synchronizeChatThreadMessages(
-  queryClient: QueryClient,
-  apiUrl: string,
-  threadId: CanonicalThreadId,
-  afterRevision: number,
-  signal?: AbortSignal,
-): Promise<CanonicalChatHistory> {
-  const key = queryKeys.threadMessages(apiUrl, threadId);
-  const incoming = await getChatThreadHistorySyncForApi(
-    apiUrl,
-    threadId,
-    afterRevision,
-    { signal },
-  );
-  let applied: CanonicalChatHistory | undefined;
-  queryClient.setQueryData<CanonicalChatHistory>(key, (current) => {
-    if (!current) return current;
-    applied = applyCanonicalHistorySync(current, incoming);
-    return applied;
-  });
-  if (!applied) {
-    throw new Error("Canonical chat history cache is not hydrated.");
-  }
-  return applied;
 }
 
 export async function loadOlderChatThreadMessages(

@@ -26,7 +26,6 @@ import type {
   SaveDocumentAnnotationsData,
   StreamChatResponseData,
   StopActiveChatResponseStreamData,
-  SyncChatThreadMessagesData,
   UpdateProjectData,
   UploadProjectDocumentData,
 } from "../../src/lib/api-client/types.gen";
@@ -159,10 +158,6 @@ export const apiRoutes = {
   listChatThreadMessages: route<ListChatThreadMessagesData>(
     "GET",
     "/api/v1/chat/threads/{thread_id}/messages",
-  )({ thread_id: "threadId" }),
-  syncChatThreadMessages: route<SyncChatThreadMessagesData>(
-    "GET",
-    "/api/v1/chat/threads/{thread_id}/messages/sync",
   )({ thread_id: "threadId" }),
   getChatThread: route<GetChatThreadData>(
     "GET",

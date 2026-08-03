@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-from base64 import urlsafe_b64decode, urlsafe_b64encode
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
-import json
 from uuid import UUID, uuid4
 
 import pytest
@@ -248,7 +246,28 @@ async def test_public_history_is_bounded_and_paginates_older_rows(
     assert older["messages"] == [
         {"id": str(human_id), "role": "human", "text": "first human"}
     ]
-    assert len(statements) == 7
+    assert len(statements) == 2
+    assert all("LEFT OUTER JOIN chat_messages" in statement for statement in statements)
+    assert all("chat_history_revisions" not in statement for statement in statements)
+
+
+async def test_public_history_distinguishes_empty_and_missing_threads(
+    client,
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+
+    empty = await client.get(f"/api/v1/chat/threads/{thread_id}/messages")
+    assert empty.status_code == 200
+    assert empty.json() == {
+        "canonical_revision": 0,
+        "has_more": False,
+        "messages": [],
+        "next_cursor": None,
+    }
+
+    missing = await client.get(f"/api/v1/chat/threads/{uuid4()}/messages")
+    assert missing.status_code == 404
 
 
 async def test_current_assistant_text_is_serialized_exactly_once(
@@ -296,7 +315,7 @@ async def test_current_assistant_text_is_serialized_exactly_once(
     assert response.text.count("only once") == 1
 
 
-async def test_cold_history_cursor_validates_scope_anchor_and_rebases_safely(
+async def test_cold_history_cursor_is_revision_bound_and_thread_scoped(
     client,
     app_factory: AppTestFactory,
     session_factory: async_sessionmaker[AsyncSession],
@@ -308,105 +327,46 @@ async def test_cold_history_cursor_validates_scope_anchor_and_rebases_safely(
         [
             (ChatMessageRole.human, "first"),
             (ChatMessageRole.ai, "answer"),
+            (ChatMessageRole.human, "later"),
         ],
     )
     await app_factory.seed_messages(
         second_thread_id,
-        [
-            (ChatMessageRole.human, "foreign"),
-            (ChatMessageRole.ai, "foreign answer"),
-        ],
+        [(ChatMessageRole.human, "foreign")],
     )
-    first_page = await client.get(
+
+    newest = await client.get(
         f"/api/v1/chat/threads/{first_thread_id}/messages",
-        params={"limit": 1},
+        params={"limit": 2},
     )
-    cursor = first_page.json()["next_cursor"]
+    assert newest.status_code == 200
+    cursor = newest.json()["next_cursor"]
     assert cursor
+    older = await client.get(
+        f"/api/v1/chat/threads/{first_thread_id}/messages",
+        params={"limit": 2, "before": cursor},
+    )
+    assert older.status_code == 200
+    assert [row["id"] for row in older.json()["messages"]] == [str(first_ids[0])]
 
     foreign = await client.get(
         f"/api/v1/chat/threads/{second_thread_id}/messages",
-        params={"limit": 1, "before": cursor},
+        params={"limit": 2, "before": cursor},
     )
     assert foreign.status_code == 422
     assert foreign.json()["error"]["code"] == "chat_history_cursor_invalid"
 
-    decoded = json.loads(
-        urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode("utf-8")
-    )
-    decoded["message_id"] = str(uuid4())
-    fabricated_cursor = (
-        urlsafe_b64encode(
-            json.dumps(decoded, separators=(",", ":"), sort_keys=True).encode("utf-8")
-        )
-        .decode("ascii")
-        .rstrip("=")
-    )
-    fabricated = await client.get(
-        f"/api/v1/chat/threads/{first_thread_id}/messages",
-        params={"limit": 1, "before": fabricated_cursor},
-    )
-    assert fabricated.status_code == 422
-    assert fabricated.json()["error"]["code"] == "chat_history_cursor_invalid"
-
     async with session_factory() as session:
-        repository = ChatRepository(session)
-        appended_id = uuid4()
-        session.add(
-            ChatMessage(
-                id=appended_id,
-                thread_id=first_thread_id,
-                role=ChatMessageRole.human,
-                content="appended",
-                canonical_index=2,
-            )
-        )
-        await repository.advance_canonical_revision(
-            first_thread_id,
-            prefix_last_message_id=first_ids[-1],
-        )
+        await ChatRepository(session).advance_canonical_revision(first_thread_id)
         await session.commit()
-    after_append = await client.get(
-        f"/api/v1/chat/threads/{first_thread_id}/messages",
-        params={"limit": 1, "before": cursor},
-    )
-    assert after_append.status_code == 200, after_append.text
-    assert after_append.json()["canonical_revision"] == 1
-    assert [row["id"] for row in after_append.json()["messages"]] == [str(first_ids[0])]
 
-    async with session_factory() as session:
-        repository = ChatRepository(session)
-        appended = await repository.get_message(first_thread_id, appended_id)
-        assert appended is not None
-        appended.content = "edited later"
-        await repository.advance_canonical_revision(
-            first_thread_id,
-            prefix_last_message_id=first_ids[-1],
-        )
-        await session.commit()
-    after_later_edit = await client.get(
+    stale = await client.get(
         f"/api/v1/chat/threads/{first_thread_id}/messages",
-        params={"limit": 1, "before": cursor},
+        params={"limit": 2, "before": cursor},
     )
-    assert after_later_edit.status_code == 200, after_later_edit.text
-    assert after_later_edit.json()["canonical_revision"] == 2
+    assert stale.status_code == 409
+    assert stale.json()["error"]["code"] == "chat_history_revision_gap"
 
-    async with session_factory() as session:
-        repository = ChatRepository(session)
-        removed_anchor = await repository.get_message(first_thread_id, first_ids[-1])
-        assert removed_anchor is not None
-        await repository.delete_messages([removed_anchor])
-        await repository.advance_canonical_revision(
-            first_thread_id,
-            prefix_last_message_id=first_ids[0],
-        )
-        await session.commit()
-    removed = await client.get(
-        f"/api/v1/chat/threads/{first_thread_id}/messages",
-        params={"limit": 1, "before": cursor},
-    )
-    assert removed.status_code == 409
-    assert removed.json()["error"]["code"] == "chat_history_revision_gap"
 
 
 async def test_rename_returns_receipt_without_replacing_workspace_state(

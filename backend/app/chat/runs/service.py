@@ -205,7 +205,6 @@ class _ReplayPreparation:
     canonical_base: CanonicalRunBase
     is_initial_turn: bool
     resolved_context: ResolvedTurnContext
-    prefix_last_message_id: UUID | None
 
 
 class ChatRunService:
@@ -287,12 +286,7 @@ class ChatRunService:
             human_message=human_message,
             selections=selections,
         )
-        await self.repository.advance_canonical_revision(
-            thread_id,
-            prefix_last_message_id=(
-                None if latest_visible is None else latest_visible.id
-            ),
-        )
+        await self.repository.advance_canonical_revision(thread_id)
         return PreparedChatRun(
             thread_id=thread_id,
             human_message_id=human_message_id,
@@ -447,7 +441,6 @@ class ChatRunService:
                     selections=selections,
                     turn_context=replay.resolved_context.turn_context,
                 ),
-                prefix_last_message_id=replay.prefix_last_message_id,
             ),
         )
         return prepared
@@ -523,9 +516,6 @@ class ChatRunService:
             canonical_base=canonical_base,
             is_initial_turn=is_initial_turn,
             resolved_context=resolved_context,
-            prefix_last_message_id=(
-                None if preceding_message is None else preceding_message.id
-            ),
         )
 
     async def _regeneration_base(

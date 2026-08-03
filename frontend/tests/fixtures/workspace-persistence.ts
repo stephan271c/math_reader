@@ -121,12 +121,6 @@ const projects: ProjectRead[] = [
 ];
 
 type WorkspacePersistenceState = {
-  canonicalChangesByThread: Partial<
-    Record<
-      string,
-      Array<{ prefixLastMessageId: string | null; revision: number }>
-    >
-  >;
   canonicalRevisionsByThread: Partial<Record<string, number>>;
   documents: Partial<Record<string, ProjectDocumentSummaryRead[]>>;
   log: WorkspacePersistenceRequestLog;
@@ -259,9 +253,6 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
   ];
 
   return {
-    canonicalChangesByThread: {
-      [THREAD_ALPHA_SAVED_ID]: [],
-    },
     canonicalRevisionsByThread: {
       [THREAD_ALPHA_SAVED_ID]: 4,
     },
@@ -307,7 +298,6 @@ function canonicalMessages(
   const messages = state.messagesByThread[threadId] ?? [];
   state.messagesByThread[threadId] = messages;
   state.canonicalRevisionsByThread[threadId] ??= 0;
-  state.canonicalChangesByThread[threadId] ??= [];
   return messages;
 }
 
@@ -322,56 +312,9 @@ function canonicalRevision(
 function recordCanonicalReplacement(
   state: WorkspacePersistenceState,
   threadId: string,
-  prefixLastMessageId: string | null,
 ): void {
   const revision = canonicalRevision(state, threadId) + 1;
   state.canonicalRevisionsByThread[threadId] = revision;
-  state.canonicalChangesByThread[threadId] = [
-    ...(state.canonicalChangesByThread[threadId] ?? []),
-    { prefixLastMessageId, revision },
-  ];
-}
-
-function canonicalSynchronization(
-  state: WorkspacePersistenceState,
-  threadId: string,
-  afterRevision: number,
-) {
-  const messages = canonicalMessages(state, threadId);
-  const revision = canonicalRevision(state, threadId);
-  const changes = (state.canonicalChangesByThread[threadId] ?? []).filter(
-    (change) => change.revision > afterRevision && change.revision <= revision,
-  );
-  if (afterRevision === revision) {
-    return {
-      canonical_revision: revision,
-      messages: [],
-      prefix_last_message_id: messages.at(-1)?.id ?? null,
-    };
-  }
-  if (afterRevision > revision || changes.length !== revision - afterRevision) {
-    return null;
-  }
-  const hasReplaceAllMarker = changes.some(
-    ({ prefixLastMessageId }) => prefixLastMessageId === null,
-  );
-  const survivingPrefixIndices = changes.flatMap(({ prefixLastMessageId }) => {
-    if (prefixLastMessageId === null) return [];
-    const index = messages.findIndex(
-      (message) => message.id === prefixLastMessageId,
-    );
-    return index < 0 ? [] : [index];
-  });
-  const prefixIndex =
-    hasReplaceAllMarker || survivingPrefixIndices.length === 0
-      ? -1
-      : Math.min(...survivingPrefixIndices);
-  return {
-    canonical_revision: revision,
-    messages: messages.slice(prefixIndex + 1),
-    prefix_last_message_id:
-      prefixIndex < 0 ? null : (messages[prefixIndex]?.id ?? null),
-  };
 }
 
 function workspaceStateRead(
@@ -585,7 +528,6 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         projectThreads.unshift(thread);
         state.messagesByThread[thread.id] = [];
         state.canonicalRevisionsByThread[thread.id] = 0;
-        state.canonicalChangesByThread[thread.id] = [];
       }
       state.log.threadCreateBodies.push({
         body,
@@ -616,33 +558,6 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
     },
     async (context) => {
       const { route } = context;
-      const syncMatch = matchApiRoute(
-        context,
-        apiRoutes.syncChatThreadMessages,
-      );
-      if (syncMatch) {
-        const afterRevision = Number(
-          context.url.searchParams.get("after_revision") ?? "0",
-        );
-        const synchronization = canonicalSynchronization(
-          state,
-          syncMatch.threadId,
-          afterRevision,
-        );
-        if (!synchronization) {
-          await fulfillJson(
-            route,
-            errorResponse(
-              "chat_history_revision_gap",
-              "Chat history revision requires bounded cold hydration.",
-            ),
-            409,
-          );
-          return true;
-        }
-        await fulfillJson(route, synchronization);
-        return true;
-      }
       const messagesMatch = matchApiRoute(
         context,
         apiRoutes.listChatThreadMessages,
@@ -705,13 +620,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
             ? [...messages.slice(0, targetIndex), human]
             : [...messages, human];
         state.messagesByThread[streamMatch.threadId] = canonicalBase;
-        recordCanonicalReplacement(
-          state,
-          streamMatch.threadId,
-          targetIndex >= 0
-            ? (messages[targetIndex - 1]?.id ?? null)
-            : (messages.at(-1)?.id ?? null),
-        );
+        recordCanonicalReplacement(state, streamMatch.threadId);
         if (body.command === "edit") {
           state.log.editBodies.push(body);
         } else {
@@ -742,11 +651,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
           role: "ai",
         },
       ];
-      recordCanonicalReplacement(
-        state,
-        streamMatch.threadId,
-        canonicalBase.at(-1)?.id ?? null,
-      );
+      recordCanonicalReplacement(state, streamMatch.threadId);
       await route.fulfill({
         body: uiMessageStream(assistantId, responseText),
         headers: {
@@ -801,7 +706,6 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
           id: `${THREAD_ALPHA_FORK_ID}-message-${index + 1}`,
         }));
       state.canonicalRevisionsByThread[THREAD_ALPHA_FORK_ID] = 1;
-      state.canonicalChangesByThread[THREAD_ALPHA_FORK_ID] = [];
       state.log.forkBodies.push({
         assistantMessageId: forkMatch.assistantMessageId,
         body,

@@ -31,16 +31,10 @@ from app.chat.checkpoints import (
     CanonicalCheckpointRef,
     canonical_assistant_metadata,
 )
-from app.chat.models import (
-    ChatHistoryRevision,
-    ChatMessage,
-    ChatThread,
-    ChatThreadCreationRequest,
-)
+from app.chat.models import ChatMessage, ChatThread, ChatThreadCreationRequest
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
     ChatHistoryCursorInvalidError,
-    ChatHistoryRevisionConflictError,
     ChatHistoryRevisionGapError,
     ChatThreadCreationReplayUnavailableError,
     ChatThreadIdempotencyConflictError,
@@ -91,8 +85,6 @@ from app.projects.repository import ProjectsRepository
 from app.projects.snapshots import ProjectDocumentSnapshot
 
 VISIBLE_CHAT_ROLES = (ChatMessageRole.human, ChatMessageRole.ai)
-CANONICAL_SYNC_MAX_MESSAGES = 200
-CANONICAL_SYNC_MAX_MARKERS = 512
 FORK_BASE_TITLE_METADATA_KEY = "chat_fork_base_title"
 FORK_INDEX_METADATA_KEY = "chat_fork_index"
 FORK_NAMING_BASE_TITLE_METADATA_KEY = "chat_fork_naming_base_title"
@@ -151,15 +143,6 @@ class CanonicalChatHistoryPage:
     messages: tuple[ChatMessage, ...]
     has_more: bool
     next_cursor: str | None
-
-
-@dataclass(frozen=True, slots=True)
-class CanonicalChatHistorySync:
-    """Canonical suffix replacing everything after one preserved message."""
-
-    canonical_revision: int
-    prefix_last_message_id: UUID | None
-    messages: tuple[ChatMessage, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -398,13 +381,6 @@ class ChatRepository:
             for message in visible_prefix
         ]
         self.session.add_all(visible_clones)
-        self.session.add(
-            ChatHistoryRevision(
-                thread_id=forked_thread_id,
-                revision=1,
-                prefix_last_message_id=None,
-            )
-        )
         await self.session.flush()
 
         await self._copy_message_anchors(
@@ -796,45 +772,45 @@ class ChatRepository:
     ) -> CanonicalChatHistoryPage | None:
         """Read the newest bounded page before an opaque canonical cursor."""
 
-        canonical_revision = await self.get_canonical_revision(thread_id)
-        if canonical_revision is None:
-            return None
-        statement = _visible_messages_select(thread_id)
+        message = aliased(ChatMessage)
+        join_condition: ColumnElement[bool] = and_(
+            message.thread_id == ChatThread.id,
+            message.role.in_(VISIBLE_CHAT_ROLES),
+        )
+        cursor: _ChatHistoryCursor | None = None
         if before is not None:
             cursor = _decode_history_cursor(before)
             if cursor.thread_id != thread_id:
                 raise ChatHistoryCursorInvalidError()
-            anchor_exists = await self.session.scalar(
-                select(ChatMessage.id).where(
-                    ChatMessage.thread_id == thread_id,
-                    ChatMessage.id == cursor.message_id,
-                    ChatMessage.canonical_index == cursor.canonical_index,
-                    ChatMessage.role.in_(VISIBLE_CHAT_ROLES),
-                )
-            )
-            if anchor_exists is None:
-                if cursor.canonical_revision == canonical_revision:
-                    raise ChatHistoryCursorInvalidError()
-                raise ChatHistoryRevisionGapError()
-            statement = statement.where(
+            join_condition = and_(
+                join_condition,
                 or_(
-                    ChatMessage.canonical_index < cursor.canonical_index,
+                    message.canonical_index < cursor.canonical_index,
                     and_(
-                        ChatMessage.canonical_index == cursor.canonical_index,
-                        ChatMessage.id < cursor.message_id,
+                        message.canonical_index == cursor.canonical_index,
+                        message.id < cursor.message_id,
                     ),
-                )
+                ),
             )
-        newest_first = list(
-            (
-                await self.session.scalars(
-                    statement.order_by(
-                        ChatMessage.canonical_index.desc(),
-                        ChatMessage.id.desc(),
-                    ).limit(limit + 1)
+        rows = (
+            await self.session.execute(
+                select(ChatThread.canonical_revision, message)
+                .select_from(ChatThread)
+                .outerjoin(message, join_condition)
+                .where(ChatThread.id == thread_id)
+                .order_by(
+                    message.canonical_index.desc().nulls_last(),
+                    message.id.desc().nulls_last(),
                 )
-            ).all()
-        )
+                .limit(limit + 1)
+            )
+        ).all()
+        if not rows:
+            return None
+        canonical_revision = rows[0].canonical_revision
+        if cursor is not None and cursor.canonical_revision != canonical_revision:
+            raise ChatHistoryRevisionGapError()
+        newest_first = [row[1] for row in rows if row[1] is not None]
         has_more = len(newest_first) > limit
         selected = newest_first[:limit]
         next_cursor = (
@@ -847,117 +823,11 @@ class ChatRepository:
             else None
         )
         selected.reverse()
-        confirmed_revision = await self.get_canonical_revision(thread_id)
-        if confirmed_revision != canonical_revision:
-            return await self.read_canonical_history_page(
-                thread_id,
-                before=before,
-                limit=limit,
-            )
         return CanonicalChatHistoryPage(
             canonical_revision=canonical_revision,
             messages=tuple(selected),
             has_more=has_more,
             next_cursor=next_cursor,
-        )
-
-    async def read_canonical_history_sync(
-        self,
-        thread_id: UUID,
-        *,
-        after_revision: int,
-    ) -> CanonicalChatHistorySync | None:
-        """Read the earliest canonical replacement unseen by one consumer."""
-
-        canonical_revision = await self.get_canonical_revision(thread_id)
-        if canonical_revision is None:
-            return None
-        if after_revision > canonical_revision:
-            raise ChatHistoryRevisionConflictError()
-
-        if after_revision == canonical_revision:
-            latest = await self.get_latest_visible_message(thread_id)
-            confirmed_revision = await self.get_canonical_revision(thread_id)
-            if confirmed_revision != canonical_revision:
-                return await self.read_canonical_history_sync(
-                    thread_id,
-                    after_revision=after_revision,
-                )
-            return CanonicalChatHistorySync(
-                canonical_revision=canonical_revision,
-                prefix_last_message_id=None if latest is None else latest.id,
-                messages=(),
-            )
-
-        revision_span = canonical_revision - after_revision
-        if revision_span > CANONICAL_SYNC_MAX_MARKERS:
-            raise ChatHistoryRevisionGapError()
-        marker_ids = tuple(
-            (
-                await self.session.scalars(
-                    select(ChatHistoryRevision.prefix_last_message_id)
-                    .where(ChatHistoryRevision.thread_id == thread_id)
-                    .where(ChatHistoryRevision.revision > after_revision)
-                    .where(ChatHistoryRevision.revision <= canonical_revision)
-                    .order_by(ChatHistoryRevision.revision.asc())
-                    .limit(CANONICAL_SYNC_MAX_MARKERS + 1)
-                )
-            ).all()
-        )
-        if len(marker_ids) != revision_span:
-            raise ChatHistoryRevisionGapError()
-        prefix_last_message: ChatMessage | None = None
-        if marker_ids and all(message_id is not None for message_id in marker_ids):
-            current_candidates = list(
-                (
-                    await self.session.scalars(
-                        _visible_messages_select(thread_id)
-                        .where(ChatMessage.id.in_(marker_ids))
-                        .order_by(
-                            ChatMessage.canonical_index.asc(), ChatMessage.id.asc()
-                        )
-                    )
-                ).all()
-            )
-            if current_candidates:
-                prefix_last_message = current_candidates[0]
-
-        suffix_statement = _visible_messages_select(thread_id)
-        if prefix_last_message is not None:
-            suffix_statement = suffix_statement.where(
-                or_(
-                    ChatMessage.canonical_index > prefix_last_message.canonical_index,
-                    and_(
-                        ChatMessage.canonical_index
-                        == prefix_last_message.canonical_index,
-                        ChatMessage.id > prefix_last_message.id,
-                    ),
-                )
-            )
-        suffix = tuple(
-            (
-                await self.session.scalars(
-                    suffix_statement.order_by(
-                        ChatMessage.canonical_index.asc(),
-                        ChatMessage.id.asc(),
-                    ).limit(CANONICAL_SYNC_MAX_MESSAGES + 1)
-                )
-            ).all()
-        )
-        if len(suffix) > CANONICAL_SYNC_MAX_MESSAGES:
-            raise ChatHistoryRevisionGapError()
-        confirmed_revision = await self.get_canonical_revision(thread_id)
-        if confirmed_revision != canonical_revision:
-            return await self.read_canonical_history_sync(
-                thread_id,
-                after_revision=after_revision,
-            )
-        return CanonicalChatHistorySync(
-            canonical_revision=canonical_revision,
-            prefix_last_message_id=(
-                None if prefix_last_message is None else prefix_last_message.id
-            ),
-            messages=suffix,
         )
 
     async def get_canonical_revision(self, thread_id: UUID) -> int | None:
@@ -1279,8 +1149,6 @@ class ChatRepository:
     async def advance_canonical_revision(
         self,
         thread_id: UUID,
-        *,
-        prefix_last_message_id: UUID | None,
     ) -> None:
         """Advance visible transcript authority inside the caller transaction."""
 
@@ -1292,13 +1160,6 @@ class ChatRepository:
         )
         if revision is None:
             raise ThreadNotFoundError()
-        self.session.add(
-            ChatHistoryRevision(
-                thread_id=thread_id,
-                revision=revision,
-                prefix_last_message_id=prefix_last_message_id,
-            )
-        )
         await self.session.flush()
 
     def stage_turn_context_replacement_document_ledger(

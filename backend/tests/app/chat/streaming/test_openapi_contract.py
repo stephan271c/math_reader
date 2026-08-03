@@ -71,21 +71,10 @@ def test_openapi_chat_observation_and_history_revision(openapi_schema: dict) -> 
     }
     assert history_parameters["before"]["required"] is False
 
-    sync_operation = get_operation(
-        openapi_schema,
-        "/api/v1/chat/threads/{thread_id}/messages/sync",
-        "get",
-    )
-    assert sync_operation["responses"]["200"]["content"]["application/json"][
-        "schema"
-    ] == {"$ref": "#/components/schemas/ChatHistorySyncRead"}
-    after_revision = next(
-        parameter
-        for parameter in sync_operation["parameters"]
-        if parameter["name"] == "after_revision"
-    )
-    assert after_revision["required"] is True
-    assert after_revision["schema"]["minimum"] == 0
+    assert "/api/v1/chat/threads/{thread_id}/messages/sync" not in openapi_schema[
+        "paths"
+    ]
+    assert "ChatHistorySyncRead" not in openapi_schema["components"]["schemas"]
 
     observation_response = get_operation(
         openapi_schema,

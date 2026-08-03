@@ -321,7 +321,7 @@ test(
             type: "tool-statement_search" as const,
             toolCallId: "tool-1",
             state: "output-available" as const,
-            input: { query: "lemma" },
+            input: { summary: "Search statements" },
             output: null,
             title: "Search statements",
           },
@@ -940,7 +940,7 @@ test(
 );
 
 test(
-  "idle at a newer revision synchronizes only the changed canonical suffix",
+  "idle at a newer revision cold-refetches one newest canonical page",
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
@@ -974,9 +974,7 @@ test(
     await waitFor(() => {
       assert.deepEqual(harness.messageRequests, [
         { before: null, threadId: threadA },
-      ]);
-      assert.deepEqual(harness.syncRequests, [
-        { afterRevision: 2, threadId: threadA },
+        { before: null, threadId: threadA },
       ]);
       assert.deepEqual(
         harness.getCachedMessages(threadA)?.map(({ id }) => id),
@@ -1043,7 +1041,7 @@ test(
 );
 
 test(
-  "an observed revision synchronizes the canonical suffix without cold refetch",
+  "an observed revision replaces history with one bounded cold page",
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
@@ -1071,10 +1069,7 @@ test(
       });
     });
     await waitFor(() => {
-      assert.equal(harness.messageRequests.length, 1);
-      assert.deepEqual(harness.syncRequests, [
-        { afterRevision: 1, threadId: threadA },
-      ]);
+      assert.equal(harness.messageRequests.length, 2);
       assert.match(selectedMessageText(runtime), /Final answer/);
       assert.deepEqual(
         harness.getCachedMessages(threadA)?.map(({ id }) => id),
@@ -1085,7 +1080,7 @@ test(
 );
 
 test(
-  "an applied synchronization survives reconnect and bounded cold invalidation",
+  "an applied cold replacement survives reconnect and explicit invalidation",
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
@@ -1114,10 +1109,7 @@ test(
       });
     });
     await waitFor(() => {
-      assert.equal(harness.messageRequests.length, 1);
-      assert.deepEqual(harness.syncRequests, [
-        { afterRevision: 1, threadId: threadA },
-      ]);
+      assert.equal(harness.messageRequests.length, 2);
       assert.equal(harness.pendingQueryCount(), 0);
       assert.match(selectedMessageText(runtime), /Recovered answer/);
     }, boundedWait);
@@ -1128,7 +1120,7 @@ test(
       });
       await new Promise<void>((resolve) => setImmediate(resolve));
     });
-    assert.equal(harness.messageRequests.length, 1);
+    assert.equal(harness.messageRequests.length, 2);
     await act(async () => {
       harness.setThreadObservation(threadA, {
         activity: "idle",
@@ -1141,14 +1133,13 @@ test(
       () => assert.equal(harness.observationRequestCount(threadA), 2),
       boundedWait,
     );
-    assert.equal(harness.messageRequests.length, 1);
-    assert.equal(harness.syncRequests.length, 1);
+    assert.equal(harness.messageRequests.length, 2);
 
     await act(async () => {
       await harness.invalidateThreadMessages(threadA);
     });
     await waitFor(() => {
-      assert.equal(harness.messageRequests.length, 2);
+      assert.equal(harness.messageRequests.length, 3);
       assert.match(selectedMessageText(runtime), /Recovered answer/);
       assert.deepEqual(
         harness.getCachedMessages(threadA)?.map(({ id }) => id),
@@ -1159,7 +1150,7 @@ test(
 );
 
 test(
-  "each newer observed revision synchronizes from the last applied revision",
+  "each newer observed revision replaces from a fresh newest page",
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
@@ -1192,10 +1183,7 @@ test(
       });
     });
     await waitFor(() => {
-      assert.equal(harness.messageRequests.length, 1);
-      assert.deepEqual(harness.syncRequests, [
-        { afterRevision: 1, threadId: threadA },
-      ]);
+      assert.equal(harness.messageRequests.length, 2);
       assert.match(selectedMessageText(runtime), /Revision two/);
     }, boundedWait);
 
@@ -1207,11 +1195,7 @@ test(
       });
     });
     await waitFor(() => {
-      assert.equal(harness.messageRequests.length, 1);
-      assert.deepEqual(harness.syncRequests, [
-        { afterRevision: 1, threadId: threadA },
-        { afterRevision: 2, threadId: threadA },
-      ]);
+      assert.equal(harness.messageRequests.length, 3);
       assert.match(selectedMessageText(runtime), /Revision two/);
       assert.match(selectedMessageText(runtime), /Follow-up/);
       assert.deepEqual(
@@ -1223,7 +1207,7 @@ test(
 );
 
 test(
-  "a newer target synchronizes after the prior target is applied",
+  "a newer target cold-refetches after the prior target is applied",
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
@@ -1256,7 +1240,7 @@ test(
       });
     });
     await waitFor(
-      () => assert.equal(harness.syncRequests.length, 1),
+      () => assert.equal(harness.messageRequests.length, 2),
       boundedWait,
     );
     await act(async () => {
@@ -1268,11 +1252,7 @@ test(
       await new Promise<void>((resolve) => setImmediate(resolve));
     });
     await waitFor(() => {
-      assert.equal(harness.messageRequests.length, 1);
-      assert.deepEqual(harness.syncRequests, [
-        { afterRevision: 1, threadId: threadA },
-        { afterRevision: 2, threadId: threadA },
-      ]);
+      assert.equal(harness.messageRequests.length, 3);
       assert.match(selectedMessageText(runtime), /Newer target/);
       assert.deepEqual(
         harness.getCachedMessages(threadA)?.map(({ id }) => id),
@@ -1283,7 +1263,7 @@ test(
 );
 
 test(
-  "canonical synchronization remains scoped to each thread",
+  "canonical cold refetch remains scoped to each thread",
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
@@ -1300,12 +1280,19 @@ test(
       ...threadBHistory,
       historyMessage(threadB, "assistant-b", "ai", "Thread B answer"),
     ];
+    const requestsByThread = new Map<string, number>();
     const harness = renderRuntimeHarness(t, {
       initialMessages,
       initialProjectId: projectA,
       initialThreadId: threadA,
-      messagesForRequest: ({ threadId }) =>
-        threadId === threadB ? threadBHistory : initialMessages,
+      messagesForRequest: ({ threadId }) => {
+        const requestCount = (requestsByThread.get(threadId) ?? 0) + 1;
+        requestsByThread.set(threadId, requestCount);
+        if (threadId === threadB) {
+          return requestCount === 1 ? threadBHistory : threadBFinal;
+        }
+        return requestCount === 1 ? initialMessages : threadAFinal;
+      },
     });
     await waitForRemoteThread(harness, threadA);
     await waitFor(
@@ -1320,9 +1307,10 @@ test(
       });
     });
     await waitFor(() => {
-      assert.deepEqual(
-        harness.syncRequests.filter(({ threadId }) => threadId === threadA),
-        [{ afterRevision: 1, threadId: threadA }],
+      assert.equal(
+        harness.messageRequests.filter(({ threadId }) => threadId === threadA)
+          .length,
+        2,
       );
     }, boundedWait);
 
@@ -1338,7 +1326,7 @@ test(
       assert.equal(
         harness.messageRequests.filter(({ threadId }) => threadId === threadA)
           .length,
-        1,
+        2,
       );
     }, boundedWait);
     await act(async () => {
@@ -1354,14 +1342,14 @@ test(
         /Thread B answer/,
       );
       assert.equal(
-        harness.syncRequests.filter(({ threadId }) => threadId === threadB)
+        harness.messageRequests.filter(({ threadId }) => threadId === threadB)
           .length,
-        1,
+        2,
       );
       assert.equal(
-        harness.syncRequests.filter(({ threadId }) => threadId === threadA)
+        harness.messageRequests.filter(({ threadId }) => threadId === threadA)
           .length,
-        1,
+        2,
       );
     }, boundedWait);
   },

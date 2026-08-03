@@ -16,7 +16,6 @@ import {
 import { apiRoutes, matchApiRoute } from "../api-routes";
 import {
   canonicalHistoryFixtureRevision,
-  canonicalHistoryFixtureSynchronization,
   initializeCanonicalHistoryFixture,
   recordCanonicalHistoryFixtureReplacement,
 } from "../canonical-chat-history";
@@ -26,7 +25,6 @@ import {
   markdownVerificationResponse,
   MESSAGE_ASSISTANT_ID,
   MESSAGE_HUMAN_ID,
-  now,
   type SidebarWorkflowState,
 } from "./state";
 
@@ -184,36 +182,6 @@ export function chatHandlers(
         return true;
       }
 
-      const syncMatch = matchApiRoute(
-        context,
-        apiRoutes.syncChatThreadMessages,
-      );
-      if (syncMatch) {
-        const afterRevision = Number(
-          context.url.searchParams.get("after_revision") ?? "0",
-        );
-        const messages = canonicalMessages(state, syncMatch.threadId);
-        const synchronization = canonicalHistoryFixtureSynchronization(
-          state,
-          syncMatch.threadId,
-          messages,
-          afterRevision,
-        );
-        if (!synchronization) {
-          await fulfillJson(
-            context.route,
-            errorResponse(
-              "chat_history_revision_gap",
-              "Chat history revision requires bounded cold hydration.",
-            ),
-            409,
-          );
-          return true;
-        }
-        await fulfillJson(context.route, synchronization);
-        return true;
-      }
-
       const messagesMatch = matchApiRoute(
         context,
         apiRoutes.listChatThreadMessages,
@@ -329,13 +297,7 @@ export function chatHandlers(
             ? [...messages.slice(0, targetIndex), human]
             : [...messages, human];
         state.messagesByThread[streamMatch.threadId] = canonicalBase;
-        recordCanonicalHistoryFixtureReplacement(
-          state,
-          streamMatch.threadId,
-          targetIndex >= 0
-            ? (messages[targetIndex - 1]?.id ?? null)
-            : (messages.at(-1)?.id ?? null),
-        );
+        recordCanonicalHistoryFixtureReplacement(state, streamMatch.threadId);
         thread.workspaceState = {
           ...body.workspaceState!,
         };
@@ -419,11 +381,7 @@ export function chatHandlers(
           role: "ai",
         },
       ];
-      recordCanonicalHistoryFixtureReplacement(
-        state,
-        streamMatch.threadId,
-        canonicalBase.at(-1)?.id ?? null,
-      );
+      recordCanonicalHistoryFixtureReplacement(state, streamMatch.threadId);
       if (delayResponse) {
         await options.delayedSubmit!.until;
       }

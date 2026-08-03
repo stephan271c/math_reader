@@ -30,7 +30,6 @@ import type { ChatAnchorOverlayRead } from "@/lib/api/backend";
 import { createPendingSelection } from "@/lib/chat/scope";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
-import { publicUiPartsToPdfChatParts } from "@/lib/chat/metadata";
 import { queryKeys } from "@/lib/query-keys";
 import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
 import {
@@ -400,7 +399,6 @@ export type RuntimeHarness = Readonly<{
   invalidatedQueryKeys: readonly unknown[][];
   invalidateThreadMessages: (threadId: string) => Promise<void>;
   messageRequests: Array<Readonly<{ before: string | null; threadId: string }>>;
-  syncRequests: Array<Readonly<{ afterRevision: number; threadId: string }>>;
   messageCacheUpdateCount: (threadId: string) => number;
   pendingQueryCount: () => number;
   postThreadIds: string[];
@@ -577,9 +575,6 @@ export function renderRuntimeHarness(
   const messageRequests: Array<
     Readonly<{ before: string | null; threadId: string }>
   > = [];
-  const syncRequests: Array<
-    Readonly<{ afterRevision: number; threadId: string }>
-  > = [];
   const completedTailByThread = new Map<
     string,
     Map<string, readonly [ChatHistoryFixtureMessage, ChatHistoryFixtureMessage]>
@@ -651,30 +646,6 @@ export function renderRuntimeHarness(
     messages: canonicalMessages(threadId).map(historyWireMessage),
     next_cursor: null,
   });
-  const historyPdfMessage = (
-    message: ChatHistoryFixtureMessage,
-  ): PdfChatMessage => {
-    const wire = historyWireMessage(message);
-    return wire.role === "human"
-      ? {
-          id: wire.id,
-          metadata: {
-            ...(wire.selections?.length ? { selections: wire.selections } : {}),
-          },
-          parts: [{ type: "text", text: wire.text }],
-          role: "user",
-        }
-      : {
-          id: wire.id,
-          metadata: {
-            ...(wire.citation_context
-              ? { citation_context: wire.citation_context }
-              : {}),
-          },
-          parts: publicUiPartsToPdfChatParts(wire.parts),
-          role: "assistant",
-        };
-  };
   const emitObservation = (threadId: string) => {
     const encoded = observationEncoder.encode(
       `data: ${JSON.stringify({
@@ -1066,36 +1037,6 @@ export function renderRuntimeHarness(
         }),
         { headers: { "content-type": "text/event-stream" }, status: 200 },
       );
-    }
-    if (request.method === "GET" && url.pathname.endsWith("/messages/sync")) {
-      const threadId = url.pathname.split("/")[5];
-      const afterRevision = Number(url.searchParams.get("after_revision"));
-      syncRequests.push({ afterRevision, threadId });
-      events.push(`messages-sync:${threadId}:${afterRevision}`);
-      const cached = queryClient.getQueryData<CanonicalChatHistory>(
-        queryKeys.threadMessages(apiUrl, canonicalThreadId(threadId)),
-      );
-      const currentFixtures = canonicalMessages(threadId);
-      const current = currentFixtures.map(historyPdfMessage);
-      let commonPrefixLength = 0;
-      while (
-        cached?.messages[commonPrefixLength] &&
-        current[commonPrefixLength] &&
-        JSON.stringify(cached.messages[commonPrefixLength]) ===
-          JSON.stringify(current[commonPrefixLength])
-      ) {
-        commonPrefixLength += 1;
-      }
-      return Response.json({
-        canonical_revision: canonicalRevision(threadId),
-        messages: currentFixtures
-          .slice(commonPrefixLength)
-          .map(historyWireMessage),
-        prefix_last_message_id:
-          commonPrefixLength === 0
-            ? null
-            : currentFixtures[commonPrefixLength - 1]?.id,
-      });
     }
     if (request.method === "GET" && url.pathname.endsWith("/messages")) {
       const threadId = url.pathname.split("/")[5];
@@ -1654,7 +1595,6 @@ export function renderRuntimeHarness(
     streamBodies,
     streams,
     stopRequests,
-    syncRequests,
     setThreadObservation: (threadId, observation) => {
       if (observation.messages) {
         canonicalMessagesByThread.set(threadId, [...observation.messages]);

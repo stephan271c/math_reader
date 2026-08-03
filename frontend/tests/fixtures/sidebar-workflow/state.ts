@@ -78,12 +78,6 @@ export type SidebarWorkflowRequestLog = {
 
 export type SidebarWorkflowState = {
   anchorsByDocument: Partial<Record<string, ChatAnchorOverlayRead[]>>;
-  canonicalChangesByThread: Partial<
-    Record<
-      string,
-      Array<{ prefixLastMessageId: string | null; revision: number }>
-    >
-  >;
   canonicalRevisionsByThread: Partial<Record<string, number>>;
   documentsByProject: Partial<Record<string, ProjectDocumentSummaryRead[]>>;
   knownDocumentIds: Set<string>;
@@ -154,7 +148,6 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
     anchorsByDocument: {
       [DOC_INDEXED_ID]: [chatAnchorFixture(DOC_INDEXED_ID)],
     },
-    canonicalChangesByThread: {},
     canonicalRevisionsByThread: {},
     documentsByProject,
     knownDocumentIds: new Set(

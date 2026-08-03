@@ -170,7 +170,6 @@ export function threadHandlers(
           projectThreads.unshift(thread);
           state.messagesByThread[thread.id] = [];
           state.canonicalRevisionsByThread[thread.id] = 0;
-          state.canonicalChangesByThread[thread.id] = [];
         }
         state.log.threadCreateBodies.push({
           body,

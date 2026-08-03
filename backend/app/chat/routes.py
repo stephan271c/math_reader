@@ -47,7 +47,6 @@ from app.chat.schemas import (
     ChatForkRequest,
     ChatHistoryMessageRead,
     ChatHistoryPageRead,
-    ChatHistorySyncRead,
     ChatHumanHistoryMessageRead,
     ChatStreamEditRequest,
     ChatStreamRegenerateRequest,
@@ -325,30 +324,6 @@ async def list_chat_thread_messages(
         messages=[_serialize_public_message(message) for message in page.messages],
         has_more=page.has_more,
         next_cursor=page.next_cursor,
-    )
-
-
-@router.get(
-    "/chat/threads/{thread_id}/messages/sync",
-    response_model=ChatHistorySyncRead,
-    operation_id="syncChatThreadMessages",
-)
-async def sync_chat_thread_messages(
-    thread_id: UUID,
-    after_revision: int = Query(ge=0),
-    session: AsyncSession = Depends(get_session),
-) -> ChatHistorySyncRead:
-    repository = ChatRepository(session)
-    sync = await repository.read_canonical_history_sync(
-        thread_id,
-        after_revision=after_revision,
-    )
-    if sync is None:
-        raise ThreadNotFoundError()
-    return ChatHistorySyncRead(
-        canonical_revision=sync.canonical_revision,
-        prefix_last_message_id=sync.prefix_last_message_id,
-        messages=[_serialize_public_message(message) for message in sync.messages],
     )
 
 

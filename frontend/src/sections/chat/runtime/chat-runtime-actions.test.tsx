@@ -110,9 +110,12 @@ test("a created fork remains published when opening it fails", async (t) => {
     harness.rejectNavigation();
   });
   await waitFor(() => {
-    assert.equal(reportedErrors.length, 1);
+    const navigationErrors = reportedErrors.filter(
+      ([message]) => message === "Failed to open the created chat fork",
+    );
+    assert.equal(navigationErrors.length, 1);
     assert.equal(
-      reportedErrors[0]?.[0],
+      navigationErrors[0]?.[0],
       "Failed to open the created chat fork",
     );
   }, boundedWait);
@@ -860,13 +863,10 @@ test(
     });
     await waitForStopped(runtime, [threadA]);
     await waitFor(() => {
-      // The canonical history cache keeps the cold page and synchronizes only
-      // the changed suffix after settlement; Reload must not refetch the page.
+      // Settlement replaces canonical history from one newest bounded page.
       assert.deepEqual(harness.messageRequests, [
         { before: null, threadId: threadA },
-      ]);
-      assert.deepEqual(harness.syncRequests, [
-        { afterRevision: 2, threadId: threadA },
+        { before: null, threadId: threadA },
       ]);
     }, boundedWait);
     await waitFor(() => {

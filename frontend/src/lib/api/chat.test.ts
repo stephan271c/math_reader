@@ -5,7 +5,6 @@ import {
   createProjectChatThreadForApi,
   forkChatThreadAtMessageForApi,
   getChatThreadHistoryPageForApi,
-  getChatThreadHistorySyncForApi,
   getChatThreadForApi,
   listProjectChatThreadsForApi,
 } from "@/lib/api/chat";
@@ -305,32 +304,6 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
     },
   ]);
   assert.equal(page.messages[1].metadata?.citation_context, undefined);
-});
-
-test("canonical synchronization carries its request revision for ordering", async () => {
-  const synchronization = await withMockFetch(
-    async () =>
-      jsonResponse({
-        canonical_revision: 4,
-        messages: [{ id: "assistant-2", parts: [], role: "ai" }],
-        prefix_last_message_id: "human-2",
-      }),
-    () => getChatThreadHistorySyncForApi(apiUrl, threadId, 3),
-  );
-
-  assert.deepEqual(synchronization, {
-    canonicalRevision: 4,
-    messages: [
-      {
-        id: "assistant-2",
-        metadata: {},
-        parts: [],
-        role: "assistant",
-      },
-    ],
-    prefixLastMessageId: "human-2",
-    requestedAfterRevision: 3,
-  });
 });
 
 test("canonical reads reject an invalid server revision", async () => {

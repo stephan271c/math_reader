@@ -17,7 +17,6 @@ from app.chat.context.message_metadata_types import StreamMessageMetadata
 from app.chat.context.types import PreparedPdfChatContext
 from app.chat.runs.replacement import (
     ChatReplacementPlan,
-    EditReplacementPlan,
     apply_replacement_plan,
 )
 from app.chat.repository import ChatRepository
@@ -86,14 +85,7 @@ async def persist_assistant_message(
             ),
             turn_id=turn_id,
         )
-        await repository.advance_canonical_revision(
-            thread_id,
-            prefix_last_message_id=(
-                replacement_plan.prefix_last_message_id
-                if isinstance(replacement_plan, EditReplacementPlan)
-                else human_message_id
-            ),
-        )
+        await repository.advance_canonical_revision(thread_id)
         await repository.touch_thread(thread_id)
         await session.commit()
         return annotation_part

@@ -251,10 +251,7 @@ async def test_idle_snapshot_retries_to_include_revision_committed_before_settle
     )
     await sql_read_started.wait()
     async with session_factory() as session:
-        await ChatRepository(session).advance_canonical_revision(
-            thread_id,
-            prefix_last_message_id=None,
-        )
+        await ChatRepository(session).advance_canonical_revision(thread_id)
         await session.commit()
     producer_release.set()
     _ = b"".join([chunk async for chunk in admitted.reader])
@@ -273,10 +270,7 @@ async def test_process_restart_preserves_revision_and_reports_idle(
 ) -> None:
     _, thread_id = await app_factory.create_thread()
     async with session_factory() as session:
-        await ChatRepository(session).advance_canonical_revision(
-            thread_id,
-            prefix_last_message_id=None,
-        )
+        await ChatRepository(session).advance_canonical_revision(thread_id)
         await session.commit()
 
     restarted_manager = RetainedChatRunManager(_PreparationAuthority())

@@ -58,13 +58,6 @@ export type CanonicalChatHistoryPage = Readonly<{
   nextCursor: string | null;
 }>;
 
-export type CanonicalChatHistorySync = Readonly<{
-  canonicalRevision: number;
-  messages: PdfChatMessage[];
-  prefixLastMessageId: string | null;
-  requestedAfterRevision: number;
-}>;
-
 export class CanonicalHistoryRevisionGapError extends Error {
   constructor(message: string) {
     super(message);
@@ -107,56 +100,6 @@ export function newestCanonicalHistory(
     );
   }
   return newest;
-}
-
-/** Atomically replace the canonical suffix selected by one revision response. */
-export function applyCanonicalHistorySync(
-  current: CanonicalChatHistory,
-  incoming: CanonicalChatHistorySync,
-): CanonicalChatHistory {
-  if (incoming.requestedAfterRevision !== current.canonicalRevision) {
-    throw new CanonicalHistoryRevisionGapError(
-      "Canonical chat synchronization response is out of order.",
-    );
-  }
-  if (incoming.canonicalRevision < current.canonicalRevision) {
-    throw new CanonicalHistoryRevisionGapError(
-      "Canonical chat synchronization response is stale.",
-    );
-  }
-  if (incoming.canonicalRevision === current.canonicalRevision) {
-    if (
-      incoming.prefixLastMessageId !== current.messages.at(-1)?.id ||
-      incoming.messages.length !== 0
-    ) {
-      throw new CanonicalHistoryRevisionGapError(
-        "Unchanged canonical chat synchronization returned a replacement.",
-      );
-    }
-    return current;
-  }
-
-  const prefixLength =
-    incoming.prefixLastMessageId === null
-      ? 0
-      : current.messages.findIndex(
-          (message) => message.id === incoming.prefixLastMessageId,
-        ) + 1;
-  if (incoming.prefixLastMessageId !== null && prefixLength === 0) {
-    throw new CanonicalHistoryRevisionGapError(
-      "Canonical replacement boundary is outside the loaded history page.",
-    );
-  }
-  const messages = [
-    ...current.messages.slice(0, prefixLength),
-    ...incoming.messages,
-  ];
-  assertUniqueMessageIds(messages);
-  return {
-    ...current,
-    canonicalRevision: incoming.canonicalRevision,
-    messages,
-  };
 }
 
 /** Prepend one older page without allowing it to replace a newer suffix. */

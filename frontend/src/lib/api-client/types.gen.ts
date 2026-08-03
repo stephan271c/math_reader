@@ -231,24 +231,6 @@ export type ChatHistoryPageRead = {
 };
 
 /**
- * ChatHistorySyncRead
- */
-export type ChatHistorySyncRead = {
-    /**
-     * Canonical Revision
-     */
-    canonical_revision: number;
-    /**
-     * Messages
-     */
-    messages: Array<ChatHumanHistoryMessageRead | ChatAssistantHistoryMessageRead>;
-    /**
-     * Prefix Last Message Id
-     */
-    prefix_last_message_id: string | null;
-};
-
-/**
  * ChatHumanHistoryMessageRead
  *
  * Consumer-shaped human history row with one prose representation.
@@ -546,270 +528,19 @@ export type ChatThreadWorkspaceStateUpdate = {
 };
 
 /**
- * DocumentAnnotationInkStroke
- */
-export type DocumentAnnotationInkStroke = {
-    /**
-     * Points
-     */
-    points: Array<DocumentAnnotationPosition>;
-};
-
-/**
- * DocumentAnnotationLineEndings
- */
-export type DocumentAnnotationLineEndings = {
-    /**
-     * End
-     */
-    end: number;
-    /**
-     * Start
-     */
-    start: number;
-};
-
-/**
- * DocumentAnnotationLinePoints
- */
-export type DocumentAnnotationLinePoints = {
-    end: DocumentAnnotationPosition;
-    start: DocumentAnnotationPosition;
-};
-
-/**
- * DocumentAnnotationObject
+ * DocumentAnnotationAppearance
  *
- * JSON-safe allowlist for one durable EmbedPDF annotation object.
+ * Bounded binary context needed to recreate one native stamp.
  */
-export type DocumentAnnotationObject = {
+export type DocumentAnnotationAppearance = {
     /**
-     * Author
+     * Data Base64
      */
-    author?: string | null;
+    data_base64: string;
     /**
-     * Background Color
+     * Mime Type
      */
-    background_color?: string | null;
-    /**
-     * Blend Mode
-     */
-    blend_mode?: number | null;
-    /**
-     * Callout Line
-     */
-    callout_line?: Array<DocumentAnnotationPosition> | null;
-    /**
-     * Cloudy Border Intensity
-     */
-    cloudy_border_intensity?: number | null;
-    /**
-     * Color
-     */
-    color?: string | null;
-    /**
-     * Contents
-     */
-    contents?: string | null;
-    /**
-     * Created
-     */
-    created?: string | null;
-    /**
-     * Default Style
-     */
-    default_style?: string | null;
-    /**
-     * Flags
-     */
-    flags?: Array<'invisible' | 'hidden' | 'print' | 'noZoom' | 'noRotate' | 'noView' | 'readOnly' | 'locked' | 'toggleNoView' | 'lockedContents'>;
-    /**
-     * Font Color
-     */
-    font_color?: string | null;
-    /**
-     * Font Family
-     */
-    font_family?: number | null;
-    /**
-     * Font Size
-     */
-    font_size?: number | null;
-    /**
-     * Icon
-     */
-    icon?: number | null;
-    /**
-     * Id
-     */
-    id: string;
-    /**
-     * In Reply To Id
-     */
-    in_reply_to_id?: string | null;
-    /**
-     * Ink List
-     */
-    ink_list?: Array<DocumentAnnotationInkStroke> | null;
-    /**
-     * Intent
-     */
-    intent?: string | null;
-    /**
-     * Line Ending
-     */
-    line_ending?: number | null;
-    line_endings?: DocumentAnnotationLineEndings | null;
-    line_points?: DocumentAnnotationLinePoints | null;
-    /**
-     * Modified
-     */
-    modified?: string | null;
-    /**
-     * Name
-     */
-    name?: number | null;
-    /**
-     * Opacity
-     */
-    opacity?: number | null;
-    /**
-     * Overlay Color
-     */
-    overlay_color?: string | null;
-    /**
-     * Overlay Text
-     */
-    overlay_text?: string | null;
-    /**
-     * Overlay Text Repeat
-     */
-    overlay_text_repeat?: boolean | null;
-    /**
-     * Page Index
-     */
-    page_index: number;
-    rect: DocumentAnnotationRect;
-    rectangle_differences?: DocumentAnnotationRectDifferences | null;
-    /**
-     * Reply Type
-     */
-    reply_type?: number | null;
-    /**
-     * Rich Content
-     */
-    rich_content?: string | null;
-    /**
-     * Rotation
-     */
-    rotation?: number | null;
-    /**
-     * Segment Rects
-     */
-    segment_rects?: Array<DocumentAnnotationRect> | null;
-    /**
-     * State
-     */
-    state?: 'Marked' | 'Unmarked' | 'Accepted' | 'Rejected' | 'Completed' | 'Cancelled' | 'None' | null;
-    /**
-     * State Model
-     */
-    state_model?: 'Marked' | 'Review' | null;
-    /**
-     * Stroke Color
-     */
-    stroke_color?: string | null;
-    /**
-     * Stroke Dash Array
-     */
-    stroke_dash_array?: Array<number> | null;
-    /**
-     * Stroke Style
-     */
-    stroke_style?: number | null;
-    /**
-     * Stroke Width
-     */
-    stroke_width?: number | null;
-    /**
-     * Subject
-     */
-    subject?: string | null;
-    /**
-     * Text Align
-     */
-    text_align?: number | null;
-    /**
-     * Type
-     */
-    type: 1 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 14 | 15 | 28;
-    unrotated_rect?: DocumentAnnotationRect | null;
-    /**
-     * Vertical Align
-     */
-    vertical_align?: number | null;
-    /**
-     * Vertices
-     */
-    vertices?: Array<DocumentAnnotationPosition> | null;
-};
-
-/**
- * DocumentAnnotationPosition
- */
-export type DocumentAnnotationPosition = {
-    /**
-     * X
-     */
-    x: number;
-    /**
-     * Y
-     */
-    y: number;
-};
-
-/**
- * DocumentAnnotationRect
- */
-export type DocumentAnnotationRect = {
-    origin: DocumentAnnotationPosition;
-    size: DocumentAnnotationSize;
-};
-
-/**
- * DocumentAnnotationRectDifferences
- */
-export type DocumentAnnotationRectDifferences = {
-    /**
-     * Bottom
-     */
-    bottom: number;
-    /**
-     * Left
-     */
-    left: number;
-    /**
-     * Right
-     */
-    right: number;
-    /**
-     * Top
-     */
-    top: number;
-};
-
-/**
- * DocumentAnnotationSize
- */
-export type DocumentAnnotationSize = {
-    /**
-     * Height
-     */
-    height: number;
-    /**
-     * Width
-     */
-    width: number;
+    mime_type: 'application/pdf' | 'image/png' | 'image/jpeg';
 };
 
 /**
@@ -821,7 +552,7 @@ export type DocumentAnnotationSnapshot = {
     /**
      * Annotations
      */
-    annotations: Array<DocumentAnnotationObject>;
+    annotations: Array<DocumentAnnotationTransferItem>;
     /**
      * Deleted Annotation Ids
      */
@@ -830,6 +561,21 @@ export type DocumentAnnotationSnapshot = {
      * Version
      */
     version: 1;
+};
+
+/**
+ * DocumentAnnotationTransferItem
+ *
+ * JSON wire form of EmbedPDF's symmetric AnnotationTransferItem.
+ */
+export type DocumentAnnotationTransferItem = {
+    /**
+     * Annotation
+     */
+    annotation: {
+        [key: string]: unknown;
+    };
+    appearance?: DocumentAnnotationAppearance | null;
 };
 
 /**
@@ -2250,65 +1996,6 @@ export type ListChatThreadMessagesResponses = {
 };
 
 export type ListChatThreadMessagesResponse = ListChatThreadMessagesResponses[keyof ListChatThreadMessagesResponses];
-
-export type SyncChatThreadMessagesData = {
-    body?: never;
-    path: {
-        /**
-         * Thread Id
-         */
-        thread_id: string;
-    };
-    query: {
-        /**
-         * After Revision
-         */
-        after_revision: number;
-    };
-    url: '/api/v1/chat/threads/{thread_id}/messages/sync';
-};
-
-export type SyncChatThreadMessagesErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type SyncChatThreadMessagesError = SyncChatThreadMessagesErrors[keyof SyncChatThreadMessagesErrors];
-
-export type SyncChatThreadMessagesResponses = {
-    /**
-     * Successful Response
-     */
-    200: ChatHistorySyncRead;
-};
-
-export type SyncChatThreadMessagesResponse = SyncChatThreadMessagesResponses[keyof SyncChatThreadMessagesResponses];
 
 export type ForkChatThreadAtMessageData = {
     body: ChatForkRequest;
