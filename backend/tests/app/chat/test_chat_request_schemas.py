@@ -6,7 +6,6 @@ import pytest
 from pydantic import ValidationError
 
 from app.chat.schemas import (
-    ActiveSelectionExpansionRequest,
     ActiveSelectionPageRequest,
     ActiveSelectionRectRequest,
     ActiveSelectionRequest,
@@ -16,23 +15,15 @@ from app.chat.schemas import (
     ChatStreamSubmitRequest,
     ChatThreadCreate,
     ChatThreadWorkspaceStateUpdate,
-    SelectionMarkdownLocationInput,
-    SelectionStatementInput,
 )
 from app.chat.context.selection_types import (
     MAX_SELECTION_COUNT,
     MAX_SELECTION_TEXT_CHARS,
     ChatSelection,
-    ChatSelectionExpansion,
-    ChatSelectionMarkdownLocation,
     ChatSelectionPage,
     ChatSelectionRect,
-    ChatSelectionStatement,
 )
-from app.selection.contracts import (
-    SelectionOffsetRange,
-    SelectionStatementLabelInput,
-)
+from app.selection.contracts import SelectionOffsetRange
 
 
 def _workspace_payload() -> dict[str, object]:
@@ -101,10 +92,8 @@ def _shared_context_payload() -> dict[str, object]:
                         "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
                     }
                 ],
-                "debug_metrics": {
-                    "selected_line_count": 2,
-                    "untrusted_metric": "discard me",
-                },
+                "sentence_indices": [2],
+                "source_offsets": {"start": 10, "end": 20},
             }
         ],
         "agentModel": "test-model",
@@ -168,36 +157,14 @@ def test_active_selection_rejects_client_owned_document_title() -> None:
         )
 
 
-def test_active_selection_nested_requests_are_reused_as_immutable_domain_values() -> (
+def test_active_selection_compact_anchors_are_reused_as_immutable_domain_values() -> (
     None
 ):
     request = ActiveSelectionRequest.model_validate(
         _selection_payload()
         | {
             "source_offsets": {"start": 10, "end": 20},
-            "statements": [
-                {
-                    "statement_index": 4,
-                    "name": "Theorem 2",
-                    "labels": [
-                        {"kind": "author_label", "type": "theorem", "label": "2"}
-                    ],
-                    "references": [1],
-                    "markdown_location": {
-                        "start_line": 2,
-                        "end_line": 4,
-                        "start_offset": 10,
-                        "end_offset": 20,
-                    },
-                }
-            ],
-            "selection_expansion": {
-                "original_offsets": {"start": 10, "end": 20},
-                "expanded_offsets": {"start": 10, "end": 30},
-                "threshold": 0.5,
-                "expanded_statement_indices": [4],
-                "expanded_statement_names": ["Theorem 2"],
-            },
+            "sentence_indices": [4, 5],
         }
     )
 
@@ -208,142 +175,45 @@ def test_active_selection_nested_requests_are_reused_as_immutable_domain_values(
 
     assert type(request.pages[0].rects[0]) is ActiveSelectionRectRequest
     assert type(request.source_offsets) is SelectionOffsetRange
-    assert request.statements is not None
-    assert type(request.statements[0]) is SelectionStatementInput
-    assert type(request.statements[0].labels[0]) is SelectionStatementLabelInput
-    assert (
-        type(request.statements[0].markdown_location) is SelectionMarkdownLocationInput
-    )
-    assert type(request.selection_expansion) is ActiveSelectionExpansionRequest
-    assert type(request.selection_expansion.original_offsets) is SelectionOffsetRange
+    assert request.sentence_indices == [4, 5]
 
     assert selection.pages[0] is request.pages[0]
     assert selection.pages[0].rects[0] is request.pages[0].rects[0]
     assert selection.source_offsets is request.source_offsets
-    assert selection.statements is not None
-    assert selection.statements[0] is request.statements[0]
-    assert selection.statements[0].labels[0] is request.statements[0].labels[0]
-    assert (
-        selection.statements[0].markdown_location
-        is request.statements[0].markdown_location
-    )
-    assert selection.selection_expansion is request.selection_expansion
+    assert selection.sentence_indices == (4, 5)
+    assert selection.raw_pdf_text is None
+    assert selection.statements is None
+    assert selection.selection_expansion is None
 
 
 def test_selection_transport_subclasses_add_no_mutable_or_request_only_fields() -> None:
     pairs = (
         (ActiveSelectionRectRequest, ChatSelectionRect),
         (ActiveSelectionPageRequest, ChatSelectionPage),
-        (SelectionMarkdownLocationInput, ChatSelectionMarkdownLocation),
-        (SelectionStatementInput, ChatSelectionStatement),
-        (ActiveSelectionExpansionRequest, ChatSelectionExpansion),
     )
 
     for transport_type, canonical_type in pairs:
         assert set(transport_type.model_fields) == set(canonical_type.model_fields)
         assert transport_type.model_config.get("frozen") is True
-        assert "debug_metrics" not in transport_type.model_fields
-
-
-@pytest.mark.parametrize(
-    "invalid_label",
-    [
-        {"kind": "author_label", "type": "theorem"},
-        {
-            "kind": "author_label",
-            "type": "theorem",
-            "label": "2",
-            "unexpected": "value",
-        },
-        {"kind": True, "type": "theorem", "label": "2"},
-        {"kind": "author_label", "type": 1, "label": "2"},
-        {"kind": "author_label", "type": "theorem", "label": 2.0},
-    ],
-)
-def test_active_selection_rejects_malformed_statement_labels(
-    invalid_label: dict[str, object],
-) -> None:
-    with pytest.raises(ValidationError):
-        ActiveSelectionRequest.model_validate(
-            _selection_payload()
-            | {
-                "statements": [
-                    {
-                        "statement_index": 4,
-                        "name": "Theorem 2",
-                        "labels": [invalid_label],
-                    }
-                ]
-            }
-        )
 
 
 @pytest.mark.parametrize(
     "field_name",
     [
-        "labels",
-        "references",
-        "used_by",
-        "reference_names",
-        "used_by_names",
-        "matched_parts",
-        "markdown_location",
-        "proof_markdown_location",
+        "raw_pdf_text",
+        "statements",
+        "selection_expansion",
+        "debug_metrics",
     ],
 )
-def test_active_selection_rejects_explicit_null_statement_collections_and_locations(
-    field_name: str,
-) -> None:
-    statement: dict[str, object] = {
-        "statement_index": 4,
-        "name": "Theorem 2",
-        field_name: None,
-    }
-
-    with pytest.raises(ValidationError):
-        ActiveSelectionRequest.model_validate(
-            _selection_payload() | {"statements": [statement]}
-        )
+def test_active_selection_rejects_removed_resolver_fields(field_name: str) -> None:
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        ActiveSelectionRequest.model_validate(_selection_payload() | {field_name: None})
 
 
-def test_active_selection_rejects_explicit_null_expanded_statement_names() -> None:
-    with pytest.raises(ValidationError):
-        ActiveSelectionRequest.model_validate(
-            _selection_payload()
-            | {
-                "selection_expansion": {
-                    "original_offsets": {"start": 10, "end": 20},
-                    "expanded_offsets": {"start": 10, "end": 30},
-                    "threshold": 0.5,
-                    "expanded_statement_indices": [4],
-                    "expanded_statement_names": None,
-                }
-            }
-        )
-
-
-def test_active_selection_preserves_nullable_statement_and_location_scalars() -> None:
+def test_active_selection_preserves_nullable_source_offsets() -> None:
     request = ActiveSelectionRequest.model_validate(
-        _selection_payload()
-        | {
-            "source_offsets": {"start": None, "end": None},
-            "statements": [
-                {
-                    "statement_index": 4,
-                    "name": "Theorem 2",
-                    "statement_type": None,
-                    "author_label": None,
-                    "system_number": None,
-                    "coverage": None,
-                    "markdown_location": {
-                        "start_line": None,
-                        "end_line": None,
-                        "start_offset": None,
-                        "end_offset": None,
-                    },
-                }
-            ],
-        }
+        _selection_payload() | {"source_offsets": {"start": None, "end": None}}
     )
 
     snapshot = ChatSelection.from_admitted_request(
@@ -352,21 +222,18 @@ def test_active_selection_preserves_nullable_statement_and_location_scalars() ->
     )
 
     assert request.source_offsets == SelectionOffsetRange(start=None, end=None)
-    assert request.statements is not None
-    assert request.statements[0].statement_type is None
-    assert request.statements[0].markdown_location.start_line is None
-    assert snapshot.statements is not None
-    assert snapshot.statements[0].statement_type is None
-    assert snapshot.statements[0].markdown_location is not None
-    assert snapshot.statements[0].markdown_location.start_line is None
+    assert snapshot.source_offsets == SelectionOffsetRange(start=None, end=None)
 
 
 @pytest.mark.parametrize("edit", [False, True])
-def test_public_submit_variants_admit_and_sanitize_shared_context(edit: bool) -> None:
+def test_public_submit_variants_admit_compact_shared_context(edit: bool) -> None:
     request = ChatStreamRequest.model_validate(_submit_stream_payload(edit=edit)).root
 
     assert isinstance(request, ChatStreamSubmitRequest)
-    assert request.selections[0].debug_metrics == {"selected_line_count": 2}
+    assert request.selections[0].sentence_indices == [2]
+    assert request.selections[0].source_offsets == SelectionOffsetRange(
+        start=10, end=20
+    )
     assert request.action is not None if edit else request.action is None
 
 

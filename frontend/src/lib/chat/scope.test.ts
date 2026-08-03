@@ -33,6 +33,31 @@ test("pending selection keeps local identity separate from API document id", () 
   );
 });
 
+test("chat selection projection sends only compact resolved selection data", () => {
+  const selection = createPendingSelection({
+    identity: {
+      type: "backend" as const,
+      backendDocumentId: "backend-doc-1",
+      viewerDocumentId: "viewer-doc-1",
+    },
+    document_title: "Paper.pdf",
+    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+    text: "Theorem 1 and its proof",
+    sentence_indices: [1, 2],
+    source_offsets: { start: 10, end: 40 },
+  });
+
+  assert.deepEqual(backendSelectionsForChat([selection]), [
+    {
+      document_id: "backend-doc-1",
+      pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+      text: "Theorem 1 and its proof",
+      sentence_indices: [1, 2],
+      source_offsets: { start: 10, end: 40 },
+    },
+  ]);
+});
+
 test("pending selection rejects invalid text and geometry", () => {
   const validInput = () => ({
     identity: {
@@ -249,33 +274,9 @@ test("pending selection reidentification preserves selection data with backend i
     },
     document_title: null,
     pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
-    raw_pdf_text: "Raw PDF text",
-    selection_expansion: {
-      original_offsets: { start: 1, end: 3 },
-      expanded_offsets: { start: 0, end: 5 },
-      threshold: 0.5,
-      expanded_statement_indices: [1],
-      expanded_statement_names: ["Lemma 1"],
-    },
     text: "Selected text",
     sentence_indices: [1],
     source_offsets: { start: 0, end: 13 },
-    statements: [
-      {
-        statement_index: 1,
-        name: "Lemma 1",
-        references: [],
-        used_by: [2],
-        reference_names: [],
-        used_by_names: ["Theorem 2"],
-        matched_parts: ["statement"],
-        coverage: 1,
-      },
-    ],
-    debug_metrics: {
-      resolution_method: "alignment",
-      text_match_score: 0.9,
-    },
   });
 
   const reidentified = reidentifyPendingSelection(selection, {
@@ -286,11 +287,8 @@ test("pending selection reidentification preserves selection data with backend i
 
   assert.notEqual(reidentified, selection);
   assert.equal(reidentified.pages, selection.pages);
-  assert.equal(reidentified.selection_expansion, selection.selection_expansion);
   assert.equal(reidentified.sentence_indices, selection.sentence_indices);
   assert.equal(reidentified.source_offsets, selection.source_offsets);
-  assert.equal(reidentified.statements, selection.statements);
-  assert.equal(reidentified.debug_metrics, selection.debug_metrics);
   assert.deepEqual(reidentified, {
     identity: {
       type: "backend",
@@ -299,13 +297,9 @@ test("pending selection reidentification preserves selection data with backend i
     },
     document_title: null,
     pages: selection.pages,
-    raw_pdf_text: "Raw PDF text",
-    selection_expansion: selection.selection_expansion,
     text: "Selected text",
     sentence_indices: [1],
     source_offsets: { start: 0, end: 13 },
-    statements: selection.statements,
-    debug_metrics: selection.debug_metrics,
   });
 });
 

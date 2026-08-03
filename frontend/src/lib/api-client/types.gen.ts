@@ -5,28 +5,6 @@ export type ClientOptions = {
 };
 
 /**
- * ActiveSelectionExpansionRequest
- *
- * Statement-expansion metadata attached to a user text selection.
- */
-export type ActiveSelectionExpansionRequest = {
-    expanded_offsets: SelectionOffsetRange;
-    /**
-     * Expanded Statement Indices
-     */
-    expanded_statement_indices: Array<number>;
-    /**
-     * Expanded Statement Names
-     */
-    expanded_statement_names?: Array<string>;
-    original_offsets: SelectionOffsetRange;
-    /**
-     * Threshold
-     */
-    threshold: number;
-};
-
-/**
  * ActiveSelectionPageRequest
  *
  * Selection rectangles grouped by zero-based PDF page index.
@@ -67,10 +45,9 @@ export type ActiveSelectionRectRequest = {
 /**
  * ActiveSelectionRequest
  *
- * Client selection payload carried into chat context generation.
+ * Compact resolved selection carried into chat context generation.
  */
 export type ActiveSelectionRequest = {
-    debug_metrics?: SelectionDebugMetricsInput | null;
     /**
      * Document Id
      */
@@ -80,19 +57,10 @@ export type ActiveSelectionRequest = {
      */
     pages: Array<ActiveSelectionPageRequest>;
     /**
-     * Raw Pdf Text
-     */
-    raw_pdf_text?: string | null;
-    selection_expansion?: ActiveSelectionExpansionRequest | null;
-    /**
      * Sentence Indices
      */
     sentence_indices?: Array<number> | null;
     source_offsets?: SelectionOffsetRange | null;
-    /**
-     * Statements
-     */
-    statements?: Array<SelectionStatementInput> | null;
     /**
      * Text
      */
@@ -996,20 +964,6 @@ export type LinkExistingDocumentsRequest = {
      * Document Ids
      */
     document_ids: Array<string>;
-};
-
-/**
- * MatchedBlocksByPagePayload
- */
-export type MatchedBlocksByPagePayload = {
-    /**
-     * Block Indices
-     */
-    block_indices: Array<number>;
-    /**
-     * Page Index
-     */
-    page_index: number;
 };
 
 /**
@@ -2197,422 +2151,26 @@ export type RagIndexingState = 'queued' | 'active' | 'completed' | 'interrupted'
 /**
  * ResolvedSelectionResponse
  *
- * Selection resolution result with text, geometry, provenance, and metrics.
+ * Compact browser contract for resolved text and durable selection anchors.
  */
 export type ResolvedSelectionResponse = {
-    debug_metrics?: SelectionDebugMetricsOutput | null;
     /**
      * Document Id
      */
     document_id: string;
     /**
-     * Line Regions
+     * Pages
      */
-    line_regions: Array<LineRegion>;
-    /**
-     * Matched Blocks By Page
-     */
-    matched_blocks_by_page: Array<MatchedBlocksByPagePayload>;
-    /**
-     * Matched Page Indices
-     */
-    matched_page_indices: Array<number>;
-    /**
-     * Raw Pdf Text
-     */
-    raw_pdf_text: string;
-    /**
-     * Resolution Method
-     */
-    resolution_method: string;
-    /**
-     * Resolved Pages
-     */
-    resolved_pages?: Array<SelectionPageRead> | null;
-    selection_expansion?: SelectionExpansion | null;
+    pages: Array<SelectionPageRead>;
     /**
      * Sentence Indices
      */
     sentence_indices: Array<number>;
     source_offsets: SelectionOffsetRange;
     /**
-     * Statements
-     */
-    statements?: Array<SelectionStatementContext>;
-    /**
      * Text
      */
     text: string;
-    /**
-     * Text Match Score
-     */
-    text_match_score: number;
-};
-
-/**
- * SelectionDebugMetrics
- *
- * Optional diagnostics for selection resolution and statement expansion.
- *
- * Page and statement index lists use the same zero-based conventions as the
- * resolved selection payload; malformed telemetry fields are dropped.
- */
-export type SelectionDebugMetricsInput = {
-    /**
-     * Candidate Excess Ratio
-     */
-    candidate_excess_ratio?: number;
-    /**
-     * Candidate Excess Token Count
-     */
-    candidate_excess_token_count?: number;
-    /**
-     * Candidate Extra Token Budget
-     */
-    candidate_extra_token_budget?: number;
-    /**
-     * Expanded Statement Indices
-     */
-    expanded_statement_indices?: Array<number>;
-    /**
-     * Fell Back To Raw
-     */
-    fell_back_to_raw?: boolean;
-    /**
-     * Final Resolution Method
-     */
-    final_resolution_method?: 'alignment' | 'alignment_mixed' | 'raw_pdf_text' | 'alignment_statement_expanded' | 'alignment_mixed_statement_expanded' | 'raw_pdf_text_statement_expanded';
-    /**
-     * Has Source Offsets
-     */
-    has_source_offsets?: boolean;
-    /**
-     * Inpainting Accepted Gap Count
-     */
-    inpainting_accepted_gap_count?: number;
-    /**
-     * Inpainting Crossing Gap Count
-     */
-    inpainting_crossing_gap_count?: number;
-    /**
-     * Inpainting Gap Count
-     */
-    inpainting_gap_count?: number;
-    /**
-     * Inpainting Over Budget Gap Count
-     */
-    inpainting_over_budget_gap_count?: number;
-    /**
-     * Inpainting Rejected Gap Count
-     */
-    inpainting_rejected_gap_count?: number;
-    /**
-     * Mapped Line Count
-     */
-    mapped_line_count?: number;
-    /**
-     * Normalization Profile Id
-     */
-    normalization_profile_id?: string;
-    /**
-     * Ordered Correspondence Count
-     */
-    ordered_correspondence_count?: number;
-    /**
-     * Partial Line Ambiguous
-     */
-    partial_line_ambiguous?: boolean;
-    /**
-     * Partial Line Expanded
-     */
-    partial_line_expanded?: boolean;
-    /**
-     * Partial Line Expansion Count
-     */
-    partial_line_expansion_count?: number;
-    /**
-     * Partial Line Genuinely Partial Width
-     */
-    partial_line_genuinely_partial_width?: boolean;
-    /**
-     * Partial Line Outcome
-     */
-    partial_line_outcome?: string;
-    /**
-     * Preserved Raw Edges
-     */
-    preserved_raw_edges?: boolean;
-    /**
-     * Raw Coverage
-     */
-    raw_coverage?: number;
-    /**
-     * Raw Edge Outcome Reason
-     */
-    raw_edge_outcome_reason?: string;
-    /**
-     * Raw Edge Policy Id
-     */
-    raw_edge_policy_id?: string;
-    /**
-     * Raw Line Count
-     */
-    raw_line_count?: number;
-    /**
-     * Raw Text Length
-     */
-    raw_text_length?: number;
-    /**
-     * Resolution Method
-     */
-    resolution_method?: 'alignment' | 'alignment_mixed' | 'raw_pdf_text' | 'alignment_statement_expanded' | 'alignment_mixed_statement_expanded' | 'raw_pdf_text_statement_expanded';
-    /**
-     * Resolved Text Length
-     */
-    resolved_text_length?: number;
-    /**
-     * Selected Line Count
-     */
-    selected_line_count?: number;
-    /**
-     * Selected Page Indices
-     */
-    selected_page_indices?: Array<number>;
-    /**
-     * Statement Expanded
-     */
-    statement_expanded?: boolean;
-    /**
-     * Text Match Score
-     */
-    text_match_score?: number;
-    /**
-     * Text Match Score Semantics
-     */
-    text_match_score_semantics?: string;
-    /**
-     * Unmatched Raw Only At Edges
-     */
-    unmatched_raw_only_at_edges?: boolean;
-};
-
-/**
- * SelectionDebugMetrics
- *
- * Optional diagnostics for selection resolution and statement expansion.
- *
- * Page and statement index lists use the same zero-based conventions as the
- * resolved selection payload; malformed telemetry fields are dropped.
- */
-export type SelectionDebugMetricsOutput = {
-    /**
-     * Candidate Excess Ratio
-     */
-    candidate_excess_ratio?: number;
-    /**
-     * Candidate Excess Token Count
-     */
-    candidate_excess_token_count?: number;
-    /**
-     * Candidate Extra Token Budget
-     */
-    candidate_extra_token_budget?: number;
-    /**
-     * Expanded Statement Indices
-     */
-    expanded_statement_indices?: Array<number>;
-    /**
-     * Fell Back To Raw
-     */
-    fell_back_to_raw?: boolean;
-    /**
-     * Final Resolution Method
-     */
-    final_resolution_method?: 'alignment' | 'alignment_mixed' | 'raw_pdf_text' | 'alignment_statement_expanded' | 'alignment_mixed_statement_expanded' | 'raw_pdf_text_statement_expanded';
-    /**
-     * Has Source Offsets
-     */
-    has_source_offsets?: boolean;
-    /**
-     * Inpainting Accepted Gap Count
-     */
-    inpainting_accepted_gap_count?: number;
-    /**
-     * Inpainting Crossing Gap Count
-     */
-    inpainting_crossing_gap_count?: number;
-    /**
-     * Inpainting Gap Count
-     */
-    inpainting_gap_count?: number;
-    /**
-     * Inpainting Over Budget Gap Count
-     */
-    inpainting_over_budget_gap_count?: number;
-    /**
-     * Inpainting Rejected Gap Count
-     */
-    inpainting_rejected_gap_count?: number;
-    /**
-     * Mapped Line Count
-     */
-    mapped_line_count?: number;
-    /**
-     * Normalization Profile Id
-     */
-    normalization_profile_id?: string;
-    /**
-     * Ordered Correspondence Count
-     */
-    ordered_correspondence_count?: number;
-    /**
-     * Partial Line Ambiguous
-     */
-    partial_line_ambiguous?: boolean;
-    /**
-     * Partial Line Expanded
-     */
-    partial_line_expanded?: boolean;
-    /**
-     * Partial Line Expansion Count
-     */
-    partial_line_expansion_count?: number;
-    /**
-     * Partial Line Genuinely Partial Width
-     */
-    partial_line_genuinely_partial_width?: boolean;
-    /**
-     * Partial Line Outcome
-     */
-    partial_line_outcome?: string;
-    /**
-     * Preserved Raw Edges
-     */
-    preserved_raw_edges?: boolean;
-    /**
-     * Raw Coverage
-     */
-    raw_coverage?: number;
-    /**
-     * Raw Edge Outcome Reason
-     */
-    raw_edge_outcome_reason?: string;
-    /**
-     * Raw Edge Policy Id
-     */
-    raw_edge_policy_id?: string;
-    /**
-     * Raw Line Count
-     */
-    raw_line_count?: number;
-    /**
-     * Raw Text Length
-     */
-    raw_text_length?: number;
-    /**
-     * Resolution Method
-     */
-    resolution_method?: 'alignment' | 'alignment_mixed' | 'raw_pdf_text' | 'alignment_statement_expanded' | 'alignment_mixed_statement_expanded' | 'raw_pdf_text_statement_expanded';
-    /**
-     * Resolved Text Length
-     */
-    resolved_text_length?: number;
-    /**
-     * Selected Line Count
-     */
-    selected_line_count?: number;
-    /**
-     * Selected Page Indices
-     */
-    selected_page_indices?: Array<number>;
-    /**
-     * Statement Expanded
-     */
-    statement_expanded?: boolean;
-    /**
-     * Text Match Score
-     */
-    text_match_score?: number;
-    /**
-     * Text Match Score Semantics
-     */
-    text_match_score_semantics?: string;
-    /**
-     * Unmatched Raw Only At Edges
-     */
-    unmatched_raw_only_at_edges?: boolean;
-};
-
-/**
- * SelectionExpansion
- */
-export type SelectionExpansion = {
-    expanded_offsets: SelectionOffsetRange;
-    /**
-     * Expanded Statement Indices
-     */
-    expanded_statement_indices: Array<number>;
-    /**
-     * Expanded Statement Names
-     */
-    expanded_statement_names?: Array<string>;
-    original_offsets: SelectionOffsetRange;
-    /**
-     * Policy
-     */
-    policy?: 'majority_record' | 'partwise' | 'either_part_record_trigger';
-    /**
-     * Threshold
-     */
-    threshold: number;
-};
-
-/**
- * SelectionMarkdownLocation
- *
- * Markdown citation span with one-based lines and zero-based half-open offsets.
- */
-export type SelectionMarkdownLocation = {
-    /**
-     * End Line
-     */
-    end_line: number | null;
-    /**
-     * End Offset
-     */
-    end_offset: number | null;
-    /**
-     * Start Line
-     */
-    start_line: number | null;
-    /**
-     * Start Offset
-     */
-    start_offset: number | null;
-};
-
-/**
- * SelectionMarkdownLocationInput
- *
- * One-indexed markdown lines plus zero-based source offsets.
- */
-export type SelectionMarkdownLocationInput = {
-    /**
-     * End Line
-     */
-    end_line: number | null;
-    /**
-     * End Offset
-     */
-    end_offset: number | null;
-    /**
-     * Start Line
-     */
-    start_line: number | null;
-    /**
-     * Start Offset
-     */
-    start_offset: number | null;
 };
 
 /**
@@ -2701,160 +2259,6 @@ export type SelectionResolveRequest = {
      * Text
      */
     text: string;
-};
-
-/**
- * SelectionStatementContext
- */
-export type SelectionStatementContext = {
-    /**
-     * Author Label
-     */
-    author_label?: string | null;
-    /**
-     * Coverage
-     */
-    coverage?: number | null;
-    /**
-     * Coverage Method
-     */
-    coverage_method?: 'offsets' | 'line_identity' | 'bbox' | null;
-    /**
-     * Labels
-     */
-    labels?: Array<SelectionStatementLabelInput>;
-    markdown_location?: SelectionMarkdownLocation;
-    /**
-     * Matched Parts
-     */
-    matched_parts?: Array<string>;
-    /**
-     * Name
-     */
-    name: string;
-    /**
-     * Proof Coverage
-     */
-    proof_coverage?: number | null;
-    proof_markdown_location?: SelectionMarkdownLocation;
-    /**
-     * Record Coverage
-     */
-    record_coverage?: number | null;
-    /**
-     * Reference Names
-     */
-    reference_names?: Array<string>;
-    /**
-     * References
-     */
-    references?: Array<number>;
-    /**
-     * Selection Precision
-     */
-    selection_precision?: number | null;
-    /**
-     * Statement Coverage
-     */
-    statement_coverage?: number | null;
-    /**
-     * Statement Index
-     */
-    statement_index: number;
-    /**
-     * Statement Type
-     */
-    statement_type: string;
-    /**
-     * System Number
-     */
-    system_number: string;
-    /**
-     * Used By
-     */
-    used_by?: Array<number>;
-    /**
-     * Used By Names
-     */
-    used_by_names?: Array<string>;
-};
-
-/**
- * SelectionStatementInput
- *
- * Transport-owned selected-statement context echoed by the client.
- */
-export type SelectionStatementInput = {
-    /**
-     * Author Label
-     */
-    author_label?: string | null;
-    /**
-     * Coverage
-     */
-    coverage?: number | null;
-    /**
-     * Labels
-     */
-    labels?: Array<SelectionStatementLabelInput>;
-    markdown_location?: SelectionMarkdownLocationInput;
-    /**
-     * Matched Parts
-     */
-    matched_parts?: Array<string>;
-    /**
-     * Name
-     */
-    name: string;
-    proof_markdown_location?: SelectionMarkdownLocationInput;
-    /**
-     * Reference Names
-     */
-    reference_names?: Array<string>;
-    /**
-     * References
-     */
-    references?: Array<number>;
-    /**
-     * Statement Index
-     */
-    statement_index: number;
-    /**
-     * Statement Type
-     */
-    statement_type?: string | null;
-    /**
-     * System Number
-     */
-    system_number?: string | null;
-    /**
-     * Used By
-     */
-    used_by?: Array<number>;
-    /**
-     * Used By Names
-     */
-    used_by_names?: Array<string>;
-};
-
-/**
- * SelectionStatementLabelInput
- *
- * Exact canonical lookup label transported through selection workflows.
- */
-export type SelectionStatementLabelInput = {
-    /**
-     * Kind
-     */
-    kind: string;
-    /**
-     * Label
-     */
-    label: string;
-    /**
-     * Type
-     */
-    type: string;
 };
 
 /**

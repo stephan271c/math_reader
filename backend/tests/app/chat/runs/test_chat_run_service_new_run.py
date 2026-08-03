@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -54,7 +53,6 @@ from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
 )
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
-from tests.app.observability.logging_helpers import capture_app_logger
 
 
 def _valid_chat_selection() -> dict[str, object]:
@@ -835,40 +833,28 @@ async def test_new_turn_document_diff_has_history_independent_sql_work(
 async def test_foreign_later_selection_rejects_complete_run_without_side_effects(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
     _, foreign_document_id = await app_factory.create_project_with_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
     message_id = uuid4()
     selections = [
-        {
-            **_selection_for(document_id, text_value="valid first"),
-            "debug_metrics": {"selected_line_count": 1},
-        },
-        {
-            **_selection_for(foreign_document_id, text_value="foreign second"),
-            "debug_metrics": {"selected_line_count": 2},
-        },
+        _selection_for(document_id, text_value="valid first"),
+        _selection_for(foreign_document_id, text_value="foreign second"),
     ]
 
-    with caplog.at_level(logging.INFO, logger=chat_run_service_module.__name__):
-        async with session_factory() as session:
-            with pytest.raises(ChatSelectionContextInvalidError):
-                await ChatRunService(
-                    session, checkpoint_history_dependency()
-                ).prepare_new_run_for_streaming(
-                    thread_id=thread_id,
-                    payload=chat_submit_command(
-                        message="Reject all",
-                        message_id=message_id,
-                        selections=selection_requests(*selections),
-                    ),
-                )
-
-    assert not any(
-        record.message == "selection_debug_metrics" for record in caplog.records
-    )
+    async with session_factory() as session:
+        with pytest.raises(ChatSelectionContextInvalidError):
+            await ChatRunService(
+                session, checkpoint_history_dependency()
+            ).prepare_new_run_for_streaming(
+                thread_id=thread_id,
+                payload=chat_submit_command(
+                    message="Reject all",
+                    message_id=message_id,
+                    selections=selection_requests(*selections),
+                ),
+            )
     async with session_factory() as session:
         messages = await list_persisted_chat_messages(session, thread_id)
         anchors = list(
@@ -930,10 +916,9 @@ async def test_invalid_run_workspace_admits_neither_workspace_nor_human_turn(
     assert messages == []
 
 
-async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
+async def test_prepare_new_run_persists_compact_selection_anchors(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
@@ -942,57 +927,44 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
         "document_id": str(document_id),
         "text": "selected text",
         "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
-        "debug_metrics": {
-            "resolution_method": "alignment",
-            "final_resolution_method": "alignment_statement_expanded",
-            "text_match_score": 0.95,
-            "raw_text_length": 13,
-            "selected_page_indices": [0],
-            "partial_line_expanded": True,
-            "unknown_field": "ignored",
-            "fell_back_to_raw": "false",
-            "resolved_text_length": -1,
-            "partial_line_expansion_count": True,
-            "expanded_statement_indices": list(range(101)),
-        },
+        "source_offsets": {"start": 10, "end": 23},
+        "sentence_indices": [2, 3],
     }
     expected_selection = {
         "document_id": str(document_id),
         "document_title": "Scoped document",
         "text": "selected text",
         "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
+        "source_offsets": {"start": 10, "end": 23},
+        "sentence_indices": [2, 3],
     }
     second_selection = {
         **selection,
         "text": "second selected text",
-        "debug_metrics": {"selected_line_count": 3},
+        "source_offsets": {"start": 30, "end": 50},
+        "sentence_indices": [5],
     }
     expected_second_selection = {
         **expected_selection,
         "text": "second selected text",
+        "source_offsets": {"start": 30, "end": 50},
+        "sentence_indices": [5],
     }
-    with capture_app_logger(
-        caplog,
-        logging.INFO,
-        chat_run_service_module.__name__,
-    ):
-        async with session_factory() as session:
-            prepared = await ChatRunService(
-                session, checkpoint_history_dependency()
-            ).prepare_new_run_for_streaming(
-                thread_id=thread_id,
-                payload=chat_submit_command(
-                    message="Explain the proof",
-                    message_id=message_id,
-                    selections=[
-                        _admit_public_submit_selection(selection),
-                        _admit_public_submit_selection(second_selection),
-                    ],
-                ),
-            )
-            await session.commit()
-
-    assert "debug_metrics" not in prepared.agent_input["messages"][0].content
+    async with session_factory() as session:
+        await ChatRunService(
+            session, checkpoint_history_dependency()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=chat_submit_command(
+                message="Explain the proof",
+                message_id=message_id,
+                selections=[
+                    _admit_public_submit_selection(selection),
+                    _admit_public_submit_selection(second_selection),
+                ],
+            ),
+        )
+        await session.commit()
 
     async with session_factory() as session:
         messages = await list_persisted_chat_messages(session, thread_id)
@@ -1000,33 +972,4 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
     assert messages[0].metadata_json == {
         "message_schema_version": 2,
         "selections": [expected_selection, expected_second_selection],
-    }
-
-    records = [
-        record
-        for record in caplog.records
-        if record.message == "selection_debug_metrics"
-    ]
-    assert len(records) == 2
-    logged = records[0].selection_debug_metrics
-    assert logged["thread_id"] == str(thread_id)
-    assert logged["human_message_id"] == str(message_id)
-    assert logged["selection_count"] == 2
-    assert logged["selection_index"] == 0
-    assert logged["document_id"] == str(document_id)
-    assert logged["metrics"] == {
-        "resolution_method": "alignment",
-        "final_resolution_method": "alignment_statement_expanded",
-        "text_match_score": 0.95,
-        "raw_text_length": 13,
-        "selected_page_indices": [0],
-        "partial_line_expanded": True,
-    }
-    assert records[1].selection_debug_metrics == {
-        "thread_id": str(thread_id),
-        "human_message_id": str(message_id),
-        "selection_count": 2,
-        "selection_index": 1,
-        "document_id": str(document_id),
-        "metrics": {"selected_line_count": 3},
     }

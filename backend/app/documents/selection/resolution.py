@@ -127,11 +127,11 @@ class SelectionResolutionService:
                 result=draft,
                 session=session,
             )
-            return draft.to_response()
+            return draft.to_response(fallback_pages=pages)
 
         # No alignment-backed selection was found. The fallback remains explicit
         # in the draft metrics so callers can distinguish it from mapped text.
         return ResolvedSelectionDraft.raw_fallback(
             source.document_id,
             raw_text,
-        ).to_response()
+        ).to_response(fallback_pages=pages)

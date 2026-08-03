@@ -2,7 +2,6 @@ import {
   createPendingSelection,
   isPendingSelectionValidationError,
   type PendingSelection,
-  type PendingSelectionInput,
   type SelectionPage,
   type SelectionRect,
 } from "@/lib/chat/scope";
@@ -139,34 +138,17 @@ export function pendingSelectionFromResolvedSelection(
   resolvedDocId: string,
   resolved: ResolvedSelection,
 ): PendingSelection {
-  const rawSelectionInput: PendingSelectionInput = rawSelection;
   return createPendingSelection({
-    ...rawSelectionInput,
     identity: {
       type: "backend",
       backendDocumentId: resolvedDocId,
       viewerDocumentId: rawSelection.identity.viewerDocumentId,
     },
-    pages: resolved.resolved_pages ?? rawSelection.pages,
+    document_title: rawSelection.document_title,
+    pages: resolved.pages,
     text: resolved.text,
-    ...(resolved.raw_pdf_text !== undefined
-      ? { raw_pdf_text: resolved.raw_pdf_text }
-      : {}),
-    ...(resolved.sentence_indices !== undefined
-      ? { sentence_indices: resolved.sentence_indices }
-      : {}),
-    ...(resolved.source_offsets !== undefined
-      ? { source_offsets: resolved.source_offsets }
-      : {}),
-    ...(resolved.statements !== undefined
-      ? { statements: resolved.statements }
-      : {}),
-    ...(resolved.selection_expansion !== undefined
-      ? { selection_expansion: resolved.selection_expansion }
-      : {}),
-    ...(resolved.debug_metrics !== undefined
-      ? { debug_metrics: resolved.debug_metrics }
-      : {}),
+    sentence_indices: resolved.sentence_indices,
+    source_offsets: resolved.source_offsets,
   });
 }
 

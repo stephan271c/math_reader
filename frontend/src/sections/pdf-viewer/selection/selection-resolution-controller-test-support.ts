@@ -45,16 +45,11 @@ function resolvedSelection(
 ): ResolvedSelection {
   return {
     document_id: documentId,
-    line_regions: [],
-    matched_blocks_by_page: [],
-    matched_page_indices: [0],
-    raw_pdf_text: text,
-    resolution_method: "selection_alignment",
+    pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
     sentence_indices: [2],
     source_offsets: { end: 30, start: 10 },
     text,
-    text_match_score: 0.95,
-  } as ResolvedSelection;
+  };
 }
 
 function endEvent(

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 from typing import Any, cast
 from uuid import uuid4
 
@@ -439,7 +438,6 @@ async def test_edit_rejects_invalid_later_selection_without_side_effects(
     invalid_later_kind: str,
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
-    caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
@@ -465,16 +463,7 @@ async def test_edit_rejects_invalid_later_selection_without_side_effects(
         )
         await session.commit()
     checkpoint_history = _FakeCheckpointHistory()
-    selections = [
-        {
-            **_selection(document_id),
-            "debug_metrics": {"selected_line_count": 1},
-        },
-        {
-            **_selection(invalid_document_id),
-            "debug_metrics": {"selected_line_count": 2},
-        },
-    ]
+    selections = [_selection(document_id), _selection(invalid_document_id)]
     ordered_requests = selection_requests(*selections)
     admission_calls: list[tuple[ActiveSelectionRequest, ...]] = []
     admit_chat_selections = chat_run_service_module.admit_chat_selections
@@ -489,33 +478,27 @@ async def test_edit_rejects_invalid_later_selection_without_side_effects(
         record_admission,
     )
 
-    with caplog.at_level(logging.INFO, logger=chat_run_service_module.__name__):
-        async with session_factory() as session:
-            with pytest.raises(ChatSelectionContextInvalidError):
-                await ChatRunService(
-                    session,
-                    checkpoint_history_dependency(
-                        checkpoint_history=checkpoint_history
+    async with session_factory() as session:
+        with pytest.raises(ChatSelectionContextInvalidError):
+            await ChatRunService(
+                session,
+                checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+            ).prepare_edit_for_streaming(
+                thread_id=thread_id,
+                human_message_id=human_id,
+                payload=chat_edit_command(
+                    message="rejected replacement",
+                    selection_intent=ExplicitEditSelections(ordered_requests),
+                    **workspace_command_fields(
+                        open_document_ids=(document_id,),
+                        active_document_id=document_id,
+                        page_by_document_id={document_id: 7},
                     ),
-                ).prepare_edit_for_streaming(
-                    thread_id=thread_id,
-                    human_message_id=human_id,
-                    payload=chat_edit_command(
-                        message="rejected replacement",
-                        selection_intent=ExplicitEditSelections(ordered_requests),
-                        **workspace_command_fields(
-                            open_document_ids=(document_id,),
-                            active_document_id=document_id,
-                            page_by_document_id={document_id: 7},
-                        ),
-                    ),
-                )
+                ),
+            )
 
     assert admission_calls == [ordered_requests]
     assert checkpoint_history.before_turn_calls == []
-    assert not any(
-        record.message == "selection_debug_metrics" for record in caplog.records
-    )
     async with session_factory() as session:
         repository = ChatRepository(session)
         thread = await repository.get_thread_basic(thread_id)

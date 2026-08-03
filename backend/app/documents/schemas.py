@@ -18,7 +18,6 @@ from app.selection.contracts import (
 )
 from app.selection.geometry import StrictSelectionRect
 from app.selection.sentence_indices import SentenceIndex
-from app.selection.debug_metrics import SelectionDebugMetrics
 from app.statement_index.identifier_presentations import (
     StatementNameIdentifierProjection,
 )
@@ -154,40 +153,13 @@ class SelectionExpansion(BaseModel):
 
 
 class ResolvedSelectionResponse(BaseModel):
-    """Selection resolution result with text, geometry, provenance, and metrics."""
+    """Compact browser contract for resolved text and durable selection anchors."""
 
     document_id: UUID
     text: str
-    raw_pdf_text: str
+    pages: list[SelectionPageRead] = Field(min_length=1)
     sentence_indices: list[int]
     source_offsets: SelectionOffsetRange
-    matched_page_indices: list[int]
-    line_regions: list[LineRegion]
-    matched_blocks_by_page: list[MatchedBlocksByPagePayload]
-    text_match_score: float
-    resolution_method: str
-    statements: list[SelectionStatementContext] = Field(default_factory=list)
-    selection_expansion: SelectionExpansion | None = None
-    resolved_pages: list[SelectionPageRead] | None = None
-    debug_metrics: SelectionDebugMetrics | None = None
-
-    @model_validator(mode="after")
-    def validate_text_match_score_compatibility(
-        self,
-    ) -> "ResolvedSelectionResponse":
-        debug_score = (
-            self.debug_metrics.get("text_match_score")
-            if self.debug_metrics is not None
-            else None
-        )
-        if debug_score is not None and not math.isclose(
-            self.text_match_score,
-            debug_score,
-        ):
-            raise ValueError(
-                "text_match_score must match the canonical debug projection"
-            )
-        return self
 
 
 class DocumentRead(ORMModel):

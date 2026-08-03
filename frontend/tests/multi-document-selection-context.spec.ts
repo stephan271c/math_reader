@@ -118,17 +118,10 @@ async function setupSelectionFixture(page: Page): Promise<SelectionFixture> {
         resolveBodies.push({ body, documentId });
         const response: ResolvedSelectionResponse = {
           document_id: documentId,
-          line_regions: [],
-          matched_blocks_by_page: [],
-          matched_page_indices: body.pages.map((item) => item.page_index),
-          raw_pdf_text: body.text,
-          resolution_method: "raw_pdf_text",
-          resolved_pages: body.pages,
-          selection_expansion: null,
+          pages: body.pages,
           sentence_indices: [],
           source_offsets: { end: body.text.length, start: 0 },
           text: body.text,
-          text_match_score: 1,
         };
         await fulfillJson(route, response);
       },

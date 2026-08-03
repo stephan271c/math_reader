@@ -8,13 +8,20 @@ page indices throughout the response shape.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, cast
 from uuid import UUID
 
 from app.documents.exceptions import DocumentSelectionInvariantError
-from app.documents.schemas import ResolvedSelectionResponse
+from app.documents.schemas import (
+    ResolvedSelectionResponse,
+    SelectionPageRead,
+    SelectionRectRead,
+    SelectionResolvePageRequest,
+)
 from app.documents.regions import AppLineRegion, line_regions_to_payload
+from app.selection.contracts import SelectionOffsetRange
 from app.statement_index.schemas import (
     StatementIndexRecord,
     statement_source_span_lines,
@@ -494,7 +501,7 @@ class ResolvedSelectionDraft:
         )
 
     def to_payload(self) -> dict[str, Any]:
-        """Return the exact payload shape accepted by ResolvedSelectionResponse."""
+        """Return the complete internal resolution and diagnostic projection."""
         return {
             "document_id": self.document_id,
             "text": self.text,
@@ -521,12 +528,75 @@ class ResolvedSelectionDraft:
             else None,
         }
 
-    def to_response(self) -> ResolvedSelectionResponse:
-        return ResolvedSelectionResponse(**self.to_payload())
+    def to_response(
+        self,
+        *,
+        fallback_pages: Sequence[SelectionResolvePageRequest],
+    ) -> ResolvedSelectionResponse:
+        """Project internal resolution state into the compact browser contract."""
+
+        pages = self.resolved_pages or _pages_from_line_regions(self.line_regions)
+        if not pages:
+            pages = [
+                SelectionResolvedPage(
+                    page_index=page.page_index,
+                    rects=tuple(
+                        SelectionResolvedRect(
+                            x0=rect.x0,
+                            y0=rect.y0,
+                            x1=rect.x1,
+                            y1=rect.y1,
+                        )
+                        for rect in page.rects
+                    ),
+                )
+                for page in fallback_pages
+            ]
+        return ResolvedSelectionResponse(
+            document_id=self.document_id,
+            text=self.text,
+            pages=[
+                SelectionPageRead(
+                    page_index=page.page_index,
+                    rects=[
+                        SelectionRectRead(
+                            x0=rect.x0,
+                            y0=rect.y0,
+                            x1=rect.x1,
+                            y1=rect.y1,
+                        )
+                        for rect in page.rects
+                    ],
+                )
+                for page in pages
+            ],
+            source_offsets=SelectionOffsetRange(
+                start=self.source_offsets.start,
+                end=self.source_offsets.end,
+            ),
+            sentence_indices=list(self.sentence_indices),
+        )
 
 
 def _offsets_payload(offsets: SelectionOffsets) -> dict[str, int | None]:
     return {"start": offsets.start, "end": offsets.end}
+
+
+def _pages_from_line_regions(
+    regions: Sequence[AppLineRegion],
+) -> list[SelectionResolvedPage]:
+    pages: dict[int, list[SelectionResolvedRect]] = {}
+    for region in regions:
+        if region.bbox_2d is None:
+            continue
+        x0, y0, x1, y1 = region.bbox_2d
+        pages.setdefault(region.page_index, []).append(
+            SelectionResolvedRect(x0=x0, y0=y0, x1=x1, y1=y1)
+        )
+    return [
+        SelectionResolvedPage(page_index=page_index, rects=tuple(rects))
+        for page_index, rects in sorted(pages.items())
+    ]
 
 
 def _app_line_region_from_selection(

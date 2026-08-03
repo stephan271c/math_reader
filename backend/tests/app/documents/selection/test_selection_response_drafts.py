@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 
 from app.documents.exceptions import DocumentSelectionInvariantError
-from app.documents.schemas import ResolvedSelectionResponse, SelectionStatementContext
+from app.documents.schemas import SelectionResolvePageRequest, SelectionStatementContext
 from app.documents.selection.response_drafts import (
     ResolvedSelectionDraft,
     SelectionDebugMetricsDraft,
@@ -17,6 +17,7 @@ from app.documents.selection.response_drafts import (
     statement_expanded_resolution_method,
 )
 from app.documents.regions import AppLineRegion, AppPdfRegion
+from app.selection.geometry import StrictSelectionRect
 from app.statement_index.schemas import (
     CanonicalStatementSpan,
     StatementIndexRecord,
@@ -103,7 +104,26 @@ def test_resolved_selection_draft_raw_fallback_has_no_statement_metadata() -> No
     draft = ResolvedSelectionDraft.raw_fallback(document_id, "raw text")
     result = draft.to_payload()
 
-    assert draft.to_response().model_dump(mode="python") == result
+    response = draft.to_response(
+        fallback_pages=[
+            SelectionResolvePageRequest(
+                page_index=3,
+                rects=[StrictSelectionRect(x0=1, y0=2, x1=3, y1=4)],
+            )
+        ]
+    )
+    assert response.model_dump(mode="python") == {
+        "document_id": document_id,
+        "text": "raw text",
+        "pages": [
+            {
+                "page_index": 3,
+                "rects": [{"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}],
+            }
+        ],
+        "sentence_indices": [],
+        "source_offsets": {"start": None, "end": None},
+    }
     assert result["document_id"] == document_id
     assert result["text"] == "raw text"
     assert result["raw_pdf_text"] == "raw text"
@@ -239,12 +259,19 @@ def test_resolved_selection_draft_maps_typed_result_to_response_shape() -> None:
     ]
     assert payload["statements"] == [statement_draft.to_payload()]
     assert set(payload["statements"][0]) == set(SelectionStatementContext.model_fields)
-    assert draft.to_response().model_dump(mode="python") == payload
-
-    contradictory = dict(payload)
-    contradictory["text_match_score"] = 0.25
-    with pytest.raises(ValueError, match="canonical debug projection"):
-        ResolvedSelectionResponse(**contradictory)
+    response = draft.to_response(fallback_pages=[])
+    assert response.model_dump(mode="python") == {
+        "document_id": draft.document_id,
+        "text": "mapped text",
+        "pages": [
+            {
+                "page_index": 1,
+                "rects": [{"x0": 0.0, "y0": 1.0, "x1": 2.0, "y1": 3.0}],
+            }
+        ],
+        "sentence_indices": [2],
+        "source_offsets": {"start": 3, "end": 14},
+    }
 
 
 def test_selection_debug_metrics_draft_updates_selection_state() -> None:

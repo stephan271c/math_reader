@@ -28,7 +28,6 @@ from app.chat.agent.turn_input import build_pdf_turn_agent_input
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.context.types import PreparedPdfChatContext
 from app.chat.runs.message_metadata import (
-    log_selection_debug_metrics as _log_selection_debug_metrics,
     message_metadata_from_selections as _message_metadata_from_selections,
     resolve_edit_selections as _resolve_edit_selections,
 )
@@ -268,11 +267,6 @@ class ChatRunService:
                 requests=payload.selections,
                 document_loader=document_loader,
             )
-            _log_selection_debug_metrics(
-                selections=payload.selections,
-                thread_id=thread_id,
-                human_message_id=human_message_id,
-            )
             is_initial_turn = latest_visible is None
             resolved_context = await _resolve_new_turn_context(
                 session=self.session,
@@ -427,15 +421,6 @@ class ChatRunService:
                 selection_intent=selection_intent,
                 stored_selections=stored_selections,
             )
-            if (
-                isinstance(payload.selection_intent, ExplicitEditSelections)
-                and payload.selection_intent.selections
-            ):
-                _log_selection_debug_metrics(
-                    selections=payload.selection_intent.selections,
-                    thread_id=thread_id,
-                    human_message_id=human_message_id,
-                )
             following_messages = await self.repository.list_visible_messages_after(
                 thread_id=thread_id,
                 message=human_message,

@@ -23,38 +23,27 @@ function resolvedSelection(
 ): ResolvedSelection {
   return {
     document_id: "backend-doc",
-    line_regions: [],
-    matched_blocks_by_page: [],
-    matched_page_indices: [0],
-    raw_pdf_text: "Raw PDF text",
-    resolution_method: "selection_alignment",
+    pages: [
+      {
+        page_index: 1,
+        rects: [{ x0: 11, x1: 13, y0: 12, y1: 14 }],
+      },
+    ],
     sentence_indices: [2],
     source_offsets: { end: 30, start: 10 },
     text: "Resolved markdown",
-    text_match_score: 0.95,
     ...overrides,
   };
 }
 
-test("resolved selection data returns pending selection and normalized highlight regions", () => {
+test("resolved selection data returns pending selection and final highlight regions", () => {
   const data = resolvedSelectionData(
     rawSelection,
     "backend-doc",
-    resolvedSelection({
-      line_regions: [
-        { bbox_2d: [11, 12, 13, 14], page_index: 1 },
-        { bbox_2d: null, page_index: 1 },
-      ],
-      selection_expansion: {
-        expanded_offsets: { end: 60, start: 10 },
-        expanded_statement_indices: [2],
-        original_offsets: { end: 30, start: 10 },
-        threshold: 0.5,
-      },
-    }),
+    resolvedSelection(),
   );
 
-  assert.deepEqual(data.expansionHighlightRegions, [
+  assert.deepEqual(data.highlightRegions, [
     { bbox_2d: [11, 12, 13, 14], page_index: 1 },
   ]);
   assert.deepEqual(data.pendingSelection.identity, {
@@ -63,46 +52,12 @@ test("resolved selection data returns pending selection and normalized highlight
     viewerDocumentId: "viewer-doc",
   });
   assert.equal(data.pendingSelection.text, "Resolved markdown");
-  assert.deepEqual(data.pendingSelection.selection_expansion, {
-    expanded_offsets: { end: 60, start: 10 },
-    expanded_statement_indices: [2],
-    original_offsets: { end: 30, start: 10 },
-    threshold: 0.5,
-  });
-});
-
-test("resolved selection data preserves empty highlight regions when expansion has no drawable regions", () => {
-  const data = resolvedSelectionData(
-    rawSelection,
-    "backend-doc",
-    resolvedSelection({
-      line_regions: [{ bbox_2d: null, page_index: 1 }],
-      selection_expansion: {
-        expanded_offsets: { end: 60, start: 10 },
-        expanded_statement_indices: [2],
-        original_offsets: { end: 30, start: 10 },
-        threshold: 0.5,
-      },
-    }),
-  );
-
-  assert.deepEqual(data.expansionHighlightRegions, []);
-});
-
-test("resolved selection data without expansion has no expansion highlight regions", () => {
-  const data = resolvedSelectionData(
-    rawSelection,
-    "backend-doc",
-    resolvedSelection(),
-  );
-
-  assert.equal(data.expansionHighlightRegions, null);
-  assert.deepEqual(data.pendingSelection.identity, {
-    type: "backend",
-    backendDocumentId: "backend-doc",
-    viewerDocumentId: "viewer-doc",
-  });
-  assert.equal(data.pendingSelection.text, "Resolved markdown");
+  assert.deepEqual(data.pendingSelection.pages, [
+    {
+      page_index: 1,
+      rects: [{ x0: 11, x1: 13, y0: 12, y1: 14 }],
+    },
+  ]);
 });
 
 test("resolved selection data rejects a mismatched backend document identity", () => {
@@ -117,19 +72,18 @@ test("resolved selection data rejects a mismatched backend document identity", (
   );
 });
 
-test("unexpected non-validation errors are not swallowed", () => {
-  const malformedRawSelection = {
+test("resolved selection data ignores non-contract fields on the raw selection", () => {
+  const extendedRawSelection = {
     ...rawSelection,
     unexpected_field: true,
   } as unknown as PendingSelection;
 
-  assert.throws(
-    () =>
-      resolvedSelectionData(
-        malformedRawSelection,
-        "backend-doc",
-        resolvedSelection(),
-      ),
-    /Unexpected pending selection field: unexpected_field/,
+  const data = resolvedSelectionData(
+    extendedRawSelection,
+    "backend-doc",
+    resolvedSelection(),
   );
+
+  assert.equal(data.pendingSelection.text, "Resolved markdown");
+  assert.equal("unexpected_field" in data.pendingSelection, false);
 });

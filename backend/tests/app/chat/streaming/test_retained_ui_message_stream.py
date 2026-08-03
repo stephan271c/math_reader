@@ -830,7 +830,6 @@ def test_stream_projection_preserves_two_ordered_submit_and_edit_selections() ->
                 }
             ],
             "text": "first theorem",
-            "raw_pdf_text": "raw first theorem",
             "source_offsets": {"start": 3, "end": 16},
         },
         {
@@ -879,7 +878,6 @@ def test_stream_projection_preserves_two_ordered_submit_and_edit_selections() ->
     assert submit_command.selections[0].pages[0].page_index == 2
     assert submit_command.selections[0].pages[0].rects[0].x1 == 30
     assert submit_command.selections[0].text == "first theorem"
-    assert submit_command.selections[0].raw_pdf_text == "raw first theorem"
     assert submit_command.selections[0].source_offsets is not None
     assert submit_command.selections[0].source_offsets.start == 3
     assert submit_command.selections[1].pages[0].page_index == 5

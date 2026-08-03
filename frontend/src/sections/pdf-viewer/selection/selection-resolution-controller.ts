@@ -295,8 +295,8 @@ export function createSelectionResolutionController({
         return;
       }
 
-      const highlightRegions = resolvedData.expansionHighlightRegions?.length
-        ? resolvedData.expansionHighlightRegions
+      const highlightRegions = resolvedData.highlightRegions.length
+        ? resolvedData.highlightRegions
         : attempt.entry.highlightRegions;
       const outcome = context.resolvePendingSelection(attempt.entry.id, {
         highlightRegions,

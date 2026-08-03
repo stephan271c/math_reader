@@ -32,8 +32,8 @@ async def resolve_document_selection(
     """Resolve an EmbedPDF selection against current alignment shards.
 
     The request uses zero-based page indices and PDF rectangles; the response
-    exposes OCR markdown text, source offsets, statement context, and debug
-    metrics. Missing or stale shards become document-alignment API errors.
+    exposes resolved OCR markdown plus final PDF geometry and compact source
+    anchors. Missing or stale shards become document-alignment API errors.
     """
     repository = DocumentsRepository(session)
     source = await require_alignment_read_source(repository, document_id)

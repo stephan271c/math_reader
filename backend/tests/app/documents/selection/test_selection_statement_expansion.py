@@ -38,8 +38,8 @@ from tests.selection_result_builders import selection_resolution_result
 
 
 def _selection_payload(result):
-    if hasattr(result, "to_response"):
-        return result.to_response().model_dump(mode="python")
+    if hasattr(result, "to_payload"):
+        return result.to_payload()
     if hasattr(result, "model_dump"):
         return result.model_dump(mode="python")
     return result

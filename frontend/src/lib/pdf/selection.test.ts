@@ -379,42 +379,9 @@ test("builds pending selection from resolved OCR markdown", () => {
     {
       document_id: "doc-1",
       text: "resolved markdown",
-      raw_pdf_text: "raw pdf text",
       sentence_indices: [2],
       source_offsets: { start: 10, end: 30 },
-      resolved_pages: [
-        { page_index: 1, rects: [{ x0: 4, y0: 5, x1: 6, y1: 7 }] },
-      ],
-      statements: [
-        {
-          statement_index: 2,
-          name: "Theorem 2",
-          statement_type: "Theorem",
-          system_number: "2",
-          references: [1],
-          used_by: [3],
-          reference_names: ["Lemma 1"],
-          used_by_names: ["Corollary 3"],
-          matched_parts: ["statement"],
-          coverage: 0.75,
-        },
-      ],
-      selection_expansion: {
-        original_offsets: { start: 10, end: 30 },
-        expanded_offsets: { start: 10, end: 60 },
-        threshold: 0.5,
-        expanded_statement_indices: [2],
-        expanded_statement_names: ["Theorem 2"],
-      },
-      matched_page_indices: [0],
-      line_regions: [],
-      matched_blocks_by_page: [],
-      text_match_score: 0.95,
-      resolution_method: "alignment",
-      debug_metrics: {
-        resolution_method: "alignment",
-        text_match_score: 0.95,
-      },
+      pages: [{ page_index: 1, rects: [{ x0: 4, y0: 5, x1: 6, y1: 7 }] }],
     },
   );
 
@@ -427,39 +394,13 @@ test("builds pending selection from resolved OCR markdown", () => {
     document_title: "Active Paper.pdf",
     pages: [{ page_index: 1, rects: [{ x0: 4, y0: 5, x1: 6, y1: 7 }] }],
     text: "resolved markdown",
-    raw_pdf_text: "raw pdf text",
     sentence_indices: [2],
     source_offsets: { start: 10, end: 30 },
-    statements: [
-      {
-        statement_index: 2,
-        name: "Theorem 2",
-        statement_type: "Theorem",
-        system_number: "2",
-        references: [1],
-        used_by: [3],
-        reference_names: ["Lemma 1"],
-        used_by_names: ["Corollary 3"],
-        matched_parts: ["statement"],
-        coverage: 0.75,
-      },
-    ],
-    selection_expansion: {
-      original_offsets: { start: 10, end: 30 },
-      expanded_offsets: { start: 10, end: 60 },
-      threshold: 0.5,
-      expanded_statement_indices: [2],
-      expanded_statement_names: ["Theorem 2"],
-    },
-    debug_metrics: {
-      resolution_method: "alignment",
-      text_match_score: 0.95,
-    },
   });
   assert.deepEqual(rawSelection, rawSnapshot);
 });
 
-test("applies explicit empty and null resolved OCR metadata", () => {
+test("applies resolved empty source anchors", () => {
   const rawSelection = createPendingSelection({
     identity: {
       type: "viewer" as const,
@@ -467,50 +408,18 @@ test("applies explicit empty and null resolved OCR metadata", () => {
     },
     document_title: "Active Paper.pdf",
     pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
-    raw_pdf_text: "raw pdf text",
-    selection_expansion: {
-      original_offsets: { start: 1, end: 3 },
-      expanded_offsets: { start: 0, end: 5 },
-      threshold: 0.5,
-      expanded_statement_indices: [1],
-    },
     text: "raw pdf text",
     sentence_indices: [1],
     source_offsets: { start: 0, end: 12 },
-    statements: [
-      {
-        statement_index: 1,
-        name: "Lemma 1",
-        references: [],
-        used_by: [],
-        reference_names: [],
-        used_by_names: [],
-        matched_parts: ["statement"],
-        coverage: 1,
-      },
-    ],
-    debug_metrics: {
-      resolution_method: "alignment",
-      text_match_score: 0.8,
-    },
   });
 
   assert.deepEqual(
     pendingSelectionFromResolvedSelection(rawSelection, "doc-1", {
       document_id: "doc-1",
       text: "resolved markdown",
-      raw_pdf_text: "raw pdf text",
       sentence_indices: [],
       source_offsets: { start: null, end: null },
-      resolved_pages: null,
-      statements: [],
-      selection_expansion: null,
-      matched_page_indices: [0],
-      line_regions: [],
-      matched_blocks_by_page: [],
-      text_match_score: 0.95,
-      resolution_method: "alignment",
-      debug_metrics: null,
+      pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
     }),
     {
       identity: {
@@ -521,12 +430,8 @@ test("applies explicit empty and null resolved OCR metadata", () => {
       document_title: "Active Paper.pdf",
       pages: rawSelection.pages,
       text: "resolved markdown",
-      raw_pdf_text: "raw pdf text",
       sentence_indices: [],
       source_offsets: { start: null, end: null },
-      statements: [],
-      selection_expansion: null,
-      debug_metrics: null,
     },
   );
 });
@@ -544,20 +449,9 @@ test("rejects invalid resolved OCR pending selection payloads", () => {
   const validResolved = {
     document_id: "doc-1",
     text: "resolved markdown",
-    raw_pdf_text: "raw pdf text",
     sentence_indices: [],
     source_offsets: { start: null, end: null },
-    resolved_pages: [
-      { page_index: 1, rects: [{ x0: 4, y0: 5, x1: 6, y1: 7 }] },
-    ],
-    statements: [],
-    selection_expansion: null,
-    matched_page_indices: [0],
-    line_regions: [],
-    matched_blocks_by_page: [],
-    text_match_score: 0.95,
-    resolution_method: "alignment",
-    debug_metrics: null,
+    pages: [{ page_index: 1, rects: [{ x0: 4, y0: 5, x1: 6, y1: 7 }] }],
   };
 
   assert.throws(
@@ -572,9 +466,7 @@ test("rejects invalid resolved OCR pending selection payloads", () => {
     () =>
       pendingSelectionFromResolvedSelection(rawSelection, "doc-1", {
         ...validResolved,
-        resolved_pages: [
-          { page_index: 1, rects: [{ x0: 4, y0: 5, x1: 4, y1: 7 }] },
-        ],
+        pages: [{ page_index: 1, rects: [{ x0: 4, y0: 5, x1: 4, y1: 7 }] }],
       }),
     /Pending selection rect 0 on page 1 must have finite positive dimensions/,
   );

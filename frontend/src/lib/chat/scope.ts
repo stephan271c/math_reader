@@ -1,10 +1,5 @@
 import type { ChatMessageSelection } from "@/lib/chat/types";
-import type {
-  ActiveSelectionRequest,
-  ActiveSelectionExpansionRequest,
-  SelectionDebugMetricsInput,
-  SelectionStatementInput,
-} from "@/lib/api-client/types.gen";
+import type { ActiveSelectionRequest } from "@/lib/api-client/types.gen";
 
 export type AgentReasoningEffort =
   "" | "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
@@ -138,14 +133,10 @@ export interface PendingSelectionInput {
   identity: PendingSelectionDocumentIdentity;
   document_title?: string | null;
   pages: SelectionPage[];
-  raw_pdf_text?: string | null;
-  selection_expansion?: ActiveSelectionExpansionRequest | null;
-  // Resolved OCR markdown text, enriched with client-side alignment metadata.
+  // Resolved OCR markdown text with compact source anchors.
   text: string;
   sentence_indices?: number[];
   source_offsets?: { start: number | null; end: number | null };
-  statements?: SelectionStatementInput[] | null;
-  debug_metrics?: SelectionDebugMetricsInput | null;
 }
 
 export interface PendingSelection extends PendingSelectionInput {
@@ -159,13 +150,9 @@ const pendingSelectionInputKeys = new Set<string>([
   "identity",
   "document_title",
   "pages",
-  "raw_pdf_text",
-  "selection_expansion",
   "text",
   "sentence_indices",
   "source_offsets",
-  "statements",
-  "debug_metrics",
 ]);
 
 function throwPendingSelectionValidationError(message: string): never {
@@ -471,12 +458,24 @@ export function backendSelectionsForChat(
       );
     }
 
-    const activeSelectionInput = { ...selection };
-    delete activeSelectionInput.document_title;
-    const { identity: _identity, ...activeSelection } = activeSelectionInput;
     return {
-      ...activeSelection,
       document_id: selection.identity.backendDocumentId,
+      pages: selection.pages.map((page) => ({
+        page_index: page.page_index,
+        rects: page.rects.map(({ x0, y0, x1, y1 }) => ({ x0, y0, x1, y1 })),
+      })),
+      text: selection.text,
+      ...(selection.source_offsets !== undefined
+        ? {
+            source_offsets: {
+              start: selection.source_offsets.start,
+              end: selection.source_offsets.end,
+            },
+          }
+        : {}),
+      ...(selection.sentence_indices !== undefined
+        ? { sentence_indices: [...selection.sentence_indices] }
+        : {}),
     };
   });
 }

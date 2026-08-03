@@ -1,14 +1,14 @@
 import type { ResolvedSelection } from "@/lib/api/backend";
 import type { PendingSelection } from "@/lib/chat/scope";
-import { pendingSelectionFromResolvedSelection } from "@/lib/pdf/selection";
+import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
 import {
-  normalizeRegions,
-  type DrawableHighlightRegion,
-} from "@/lib/pdf/highlights";
+  pendingSelectionFromResolvedSelection,
+  pendingSelectionHighlightRegions,
+} from "@/lib/pdf/selection";
 
 export interface ResolvedSelectionData {
   pendingSelection: PendingSelection;
-  expansionHighlightRegions: DrawableHighlightRegion[] | null;
+  highlightRegions: DrawableHighlightRegion[];
 }
 
 export function resolvedSelectionData(
@@ -21,14 +21,13 @@ export function resolvedSelectionData(
       `Resolved selection document identity mismatch: expected ${backendDocumentId}, received ${resolved.document_id}.`,
     );
   }
+  const pendingSelection = pendingSelectionFromResolvedSelection(
+    rawSelection,
+    backendDocumentId,
+    resolved,
+  );
   return {
-    pendingSelection: pendingSelectionFromResolvedSelection(
-      rawSelection,
-      backendDocumentId,
-      resolved,
-    ),
-    expansionHighlightRegions: resolved.selection_expansion
-      ? normalizeRegions(resolved.line_regions)
-      : null,
+    pendingSelection,
+    highlightRegions: pendingSelectionHighlightRegions(pendingSelection),
   };
 }

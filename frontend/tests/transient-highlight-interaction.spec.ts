@@ -431,16 +431,22 @@ async function setupInteractionMocks(page: Page) {
   const selectionUrl = `${API_ORIGIN}/api/v1/documents/${DOC_INDEXED_ID}/selection/resolve`;
   const resolvedSelection: ResolvedSelectionResponse = {
     document_id: DOC_INDEXED_ID,
-    line_regions: [],
-    matched_blocks_by_page: [],
-    matched_page_indices: [0],
-    raw_pdf_text: SELECTABLE_TEXT,
-    resolution_method: "raw_pdf_text",
-    selection_expansion: null,
+    pages: [
+      {
+        page_index: 0,
+        rects: [
+          {
+            x0: SELECTABLE_TEXT_REGION[0],
+            y0: SELECTABLE_TEXT_REGION[1],
+            x1: SELECTABLE_TEXT_REGION[2],
+            y1: SELECTABLE_TEXT_REGION[3],
+          },
+        ],
+      },
+    ],
     sentence_indices: [],
     source_offsets: { end: SELECTABLE_TEXT.length, start: 0 },
     text: SELECTABLE_TEXT,
-    text_match_score: 1,
   };
   await page.route(selectionUrl, async (route) => {
     if (route.request().method() === "OPTIONS") {

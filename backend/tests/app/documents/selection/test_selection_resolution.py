@@ -42,8 +42,8 @@ from doc_processing.selection.shards import (
 
 
 def _selection_payload(result):
-    if hasattr(result, "to_response"):
-        return result.to_response().model_dump(mode="python")
+    if hasattr(result, "to_payload"):
+        return result.to_payload()
     if hasattr(result, "model_dump"):
         return result.model_dump(mode="python")
     return result
@@ -130,7 +130,7 @@ async def _seed_statement_document(
         await session.commit()
 
 
-async def test_selection_resolution_adds_statement_metadata_without_expansion(
+async def test_selection_resolution_keeps_compact_geometry_without_expansion(
     session_factory,
     monkeypatch,
 ) -> None:
@@ -227,26 +227,20 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
     result = _selection_payload(result)
 
     assert result["text"] == statement
-    assert result["selection_expansion"] is None
-    assert [statement["statement_index"] for statement in result["statements"]] == [3]
-    assert result["statements"][0]["statement_index"] == 3
-    assert result["statements"][0]["name"] == "Lemma 1"
-    assert result["statements"][0]["references"] == [0]
-    assert result["statements"][0]["used_by"] == [4]
-    assert result["statements"][0]["reference_names"] == ["Theorem 0"]
-    assert result["statements"][0]["used_by_names"] == ["Corollary 4"]
-    assert result["statements"][0]["matched_parts"] == ["statement"]
-    assert result["statements"][0]["markdown_location"] == {
-        "start_line": 1,
-        "end_line": 1,
-        "start_offset": 0,
-        "end_offset": len(statement),
-    }
-    assert result["statements"][0]["proof_markdown_location"] == {
-        "start_line": 2,
-        "end_line": 2,
-        "start_offset": len(statement) + 1,
-        "end_offset": len(markdown),
+    assert result["pages"] == [
+        {
+            "page_index": 0,
+            "rects": [{"x0": 0.0, "y0": 0.0, "x1": 100.0, "y1": 20.0}],
+        }
+    ]
+    assert result["source_offsets"] == {"start": 0, "end": len(statement)}
+    assert result["sentence_indices"] == [0, 1]
+    assert set(result) == {
+        "document_id",
+        "text",
+        "pages",
+        "source_offsets",
+        "sentence_indices",
     }
 
 
@@ -331,20 +325,7 @@ async def test_selection_resolution_expands_statement_and_proof(
 
     assert result["text"] == markdown
     assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
-    assert result["selection_expansion"] == {
-        "original_offsets": {"start": 0, "end": len(statement)},
-        "expanded_offsets": {"start": 0, "end": len(markdown)},
-        "threshold": 0.5,
-        "policy": "majority_record",
-        "expanded_statement_indices": [8],
-        "expanded_statement_names": ["Theorem 2"],
-    }
-    assert result["debug_metrics"]["final_resolution_method"].endswith(
-        "_statement_expanded"
-    )
-    assert result["debug_metrics"]["statement_expanded"] is True
-    assert result["debug_metrics"]["expanded_statement_indices"] == [8]
-    assert result["resolved_pages"] == [
+    assert result["pages"] == [
         {
             "page_index": 0,
             "rects": [
@@ -353,18 +334,12 @@ async def test_selection_resolution_expands_statement_and_proof(
             ],
         }
     ]
-    assert result["statements"][0]["coverage"] >= 0.5
-    assert result["statements"][0]["markdown_location"] == {
-        "start_line": 1,
-        "end_line": 1,
-        "start_offset": 0,
-        "end_offset": len(statement),
-    }
-    assert result["statements"][0]["proof_markdown_location"] == {
-        "start_line": 2,
-        "end_line": 2,
-        "start_offset": len(statement) + 1,
-        "end_offset": len(markdown),
+    assert set(result) == {
+        "document_id",
+        "text",
+        "pages",
+        "source_offsets",
+        "sentence_indices",
     }
 
 
@@ -569,7 +544,12 @@ async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_mat
 
     assert result["text"] == "Raw EmbedPDF text"
     assert result["source_offsets"] == {"start": None, "end": None}
-    assert result["resolution_method"] == "raw_pdf_text"
+    assert result["pages"] == [
+        {
+            "page_index": 0,
+            "rects": [{"x0": 200.0, "y0": 200.0, "x1": 300.0, "y1": 300.0}],
+        }
+    ]
 
 
 @pytest.mark.asyncio
