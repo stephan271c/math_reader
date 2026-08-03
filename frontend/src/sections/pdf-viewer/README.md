@@ -65,7 +65,14 @@ The chat-anchor overlay converts the active one-based viewer page to a
 zero-based backend index once and requests one contiguous nine-page window.
 The window normally covers four page indexes on either side; near page zero it
 shifts forward to keep all nine indexes available. Marker positioning continues
-to observe the live viewport independently of query scope.
+to observe the live viewport independently of query scope. Each anchored thread
+renders one marker positioned from its frozen first selection's first page and
+first rectangle.
+
+The active-thread highlight runtime drains a separate bounded
+thread/document/page query for that same window. It replaces one branded
+transient owner, clears it synchronously on thread/project/document/range
+changes, and never depends on complete chat-history hydration.
 
 ## Usage
 
@@ -95,6 +102,9 @@ entry module directly.
 - Chat-anchor completeness is local to the active nine-page window: backend
   responses stay bounded and cursor-paginated, but every page is drained before
   the overlay publishes its aggregate collection.
+- Only the selected thread's submitted selections are highlighted. Stable
+  anchors for other threads remain clickable, while their selection geometry
+  is absent from the transient active-thread owner.
 - A workspace hydration failure takes precedence over the empty state and makes
   the underlying viewer interaction layer inert until retry or scope change.
 - Feature lifecycles are scope- and ownership-sensitive. Closing documents,

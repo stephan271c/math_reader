@@ -40,24 +40,6 @@ function submittedAnchorId(index: number): string {
   return `66666666-6666-4666-8666-${String(index + 1).padStart(12, "0")}`;
 }
 
-function unionSelectionRects(
-  rects: ActiveSelectionRequest["pages"][number]["rects"],
-) {
-  const [firstRect, ...rest] = rects;
-  if (!firstRect) {
-    throw new Error("Submitted selection fixture page has no geometry.");
-  }
-  return rest.reduce(
-    (union, rect) => ({
-      x0: Math.min(union.x0, rect.x0),
-      y0: Math.min(union.y0, rect.y0),
-      x1: Math.max(union.x1, rect.x1),
-      y1: Math.max(union.y1, rect.y1),
-    }),
-    firstRect,
-  );
-}
-
 function persistSubmittedAnchors(
   state: SidebarWorkflowState,
   threadId: string,
@@ -65,15 +47,6 @@ function persistSubmittedAnchors(
   selections: ActiveSelectionRequest[],
 ): void {
   selections.forEach((selection, selectionIndex) => {
-    const anchor: ChatAnchorOverlayRead = {
-      id: submittedAnchorId(state.log.submittedAnchors.length),
-      pages: selection.pages.map((page) => ({
-        page_index: page.page_index,
-        rect: unionSelectionRects(page.rects),
-      })),
-      preview: Array.from(selection.text).slice(0, 80).join(""),
-      thread_id: threadId,
-    };
     state.log.submittedAnchors.push({
       document_id: selection.document_id,
       message_id: humanMessageId,
@@ -81,11 +54,34 @@ function persistSubmittedAnchors(
       selection_index: selectionIndex,
       thread_id: threadId,
     });
-    state.anchorsByDocument[selection.document_id] = [
-      ...(state.anchorsByDocument[selection.document_id] ?? []),
-      anchor,
+    const highlightsByDocument =
+      state.selectionHighlightsByThreadDocument[threadId] ?? {};
+    highlightsByDocument[selection.document_id] = [
+      ...(highlightsByDocument[selection.document_id] ?? []),
+      ...selection.pages.flatMap((page) =>
+        page.rects.map((rect) => ({ page_index: page.page_index, rect })),
+      ),
     ];
+    state.selectionHighlightsByThreadDocument[threadId] = highlightsByDocument;
   });
+  const alreadyAnchored = Object.values(state.anchorsByDocument).some(
+    (anchors) => anchors?.some((anchor) => anchor.thread_id === threadId),
+  );
+  const firstSelection = selections[0];
+  const firstPage = firstSelection?.pages[0];
+  const firstRect = firstPage?.rects[0];
+  if (alreadyAnchored || !firstSelection || !firstPage || !firstRect) return;
+  const anchor: ChatAnchorOverlayRead = {
+    id: submittedAnchorId(state.log.submittedAnchors.length),
+    pages: [{ page_index: firstPage.page_index, rect: firstRect }],
+    preview: Array.from(firstSelection.text).slice(0, 80).join(""),
+    thread_id: threadId,
+  };
+  state.anchorsByDocument[firstSelection.document_id] = [
+    ...(state.anchorsByDocument[firstSelection.document_id] ?? []),
+    anchor,
+  ];
+  state.log.stableAnchors.push(anchor);
 }
 
 type HistoryMessage =

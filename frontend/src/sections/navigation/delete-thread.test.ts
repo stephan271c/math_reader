@@ -32,7 +32,7 @@ function threadFixture(id: string, projectId = request.projectId): ChatThread {
 function anchorFixture(id: string, threadId: string): ChatAnchorOverlayRead {
   return {
     id,
-    pages: [],
+    pages: [{ page_index: 0, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
     preview: "Open conversation",
     thread_id: threadId,
   };

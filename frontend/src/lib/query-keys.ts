@@ -68,6 +68,49 @@ export const queryKeys = {
       pageStart,
       pageEnd,
     ] as const,
+  threadSelectionHighlightsRoot: (
+    apiUrl: string,
+    projectId: string,
+    threadId: CanonicalThreadId,
+  ) =>
+    [
+      "backend",
+      apiUrl,
+      "projects",
+      projectId,
+      "threads",
+      threadId,
+      "selection-highlights",
+    ] as const,
+  threadSelectionHighlightsForDocument: (
+    apiUrl: string,
+    projectId: string,
+    threadId: CanonicalThreadId,
+    documentId: string,
+  ) =>
+    [
+      ...queryKeys.threadSelectionHighlightsRoot(apiUrl, projectId, threadId),
+      documentId,
+    ] as const,
+  threadSelectionHighlights: (
+    apiUrl: string,
+    projectId: string,
+    threadId: CanonicalThreadId,
+    documentId: string,
+    pageStart: number,
+    pageEnd: number,
+  ) =>
+    [
+      ...queryKeys.threadSelectionHighlightsForDocument(
+        apiUrl,
+        projectId,
+        threadId,
+        documentId,
+      ),
+      "pages",
+      pageStart,
+      pageEnd,
+    ] as const,
   documentStatementCitationTargetsRoot: (apiUrl: string, documentId: string) =>
     [
       "backend",

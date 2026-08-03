@@ -8,6 +8,7 @@ import type {
   ChatHumanHistoryMessageRead,
   ChatThreadDetailRead,
   ExtractionPipelineConfig,
+  ThreadSelectionHighlightRead,
 } from "../../../src/lib/api-client/types.gen";
 import {
   chatAnchorFixture as baseChatAnchorFixture,
@@ -42,6 +43,10 @@ const ANCHOR_THEOREM_ID = "55555555-5555-4555-8555-555555555551";
 export { samplePdfBase64 };
 
 export type SidebarWorkflowRequestLog = {
+  chatAnchorResponses: Array<{
+    documentId: string;
+    previews: string[];
+  }>;
   editBodies: unknown[];
   importedArxivDocuments: Array<{
     body: unknown;
@@ -53,7 +58,13 @@ export type SidebarWorkflowRequestLog = {
     threadId: string;
   }>;
   regenerateBodies: unknown[];
+  selectionHighlightResponses: Array<{
+    count: number;
+    documentId: string;
+    threadId: string;
+  }>;
   startBodies: unknown[];
+  stableAnchors: ChatAnchorOverlayRead[];
   submittedAnchors: Array<{
     document_id: string;
     message_id: string;
@@ -90,6 +101,9 @@ export type SidebarWorkflowState = {
   >;
   projects: ProjectRead[];
   runningThreadIds: Set<string>;
+  selectionHighlightsByThreadDocument: Partial<
+    Record<string, Partial<Record<string, ThreadSelectionHighlightRead[]>>>
+  >;
   stoppedThreadIds: Set<string>;
   threadsByProject: Partial<Record<string, ChatThreadDetailRead[]>>;
 };
@@ -156,11 +170,14 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
       ),
     ),
     log: {
+      chatAnchorResponses: [],
       editBodies: [],
       importedArxivDocuments: [],
       messageRequests: [],
       regenerateBodies: [],
+      selectionHighlightResponses: [],
       startBodies: [],
+      stableAnchors: [],
       submittedAnchors: [],
       stopRequests: [],
       threadCreateBodies: [],
@@ -173,6 +190,7 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
       projectFixture(PROJECT_BETA_ID, "Beta Project"),
     ],
     runningThreadIds: new Set(),
+    selectionHighlightsByThreadDocument: {},
     stoppedThreadIds: new Set(),
     threadsByProject: {
       [PROJECT_ALPHA_ID]: [
@@ -184,6 +202,68 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
       ],
       [PROJECT_BETA_ID]: [],
     },
+  };
+}
+
+export function seedOlderSecondThreadSelection(
+  state: SidebarWorkflowState,
+  input: Readonly<{
+    documentId: string;
+    highlight: ThreadSelectionHighlightRead;
+    text: string;
+  }>,
+): void {
+  const sourceMessage: ChatHumanHistoryMessageRead = {
+    id: "77777777-7777-4777-8777-777777777701",
+    role: "human",
+    selections: [
+      {
+        document_id: input.documentId,
+        pages: [
+          {
+            page_index: input.highlight.page_index,
+            rects: [input.highlight.rect],
+          },
+        ],
+        text: input.text,
+      },
+    ],
+    text: "An older question with selection geometry",
+  };
+  const sourceAnswer: ChatAssistantHistoryMessageRead = {
+    id: "77777777-7777-4777-8777-777777777702",
+    parts: [{ type: "text", text: "Older answer", state: "done" }],
+    role: "ai",
+  };
+  const newerMessages = Array.from({ length: 25 }, (_, index) => {
+    const suffix = String(index + 1).padStart(12, "0");
+    return [
+      {
+        id: `88888888-8888-4888-8888-${suffix}`,
+        role: "human" as const,
+        text: `Newer question ${index + 1}`,
+      },
+      {
+        id: `99999999-9999-4999-8999-${suffix}`,
+        parts: [
+          {
+            type: "text" as const,
+            text: `Newer answer ${index + 1}`,
+            state: "done" as const,
+          },
+        ],
+        role: "ai" as const,
+      },
+    ];
+  }).flat();
+  state.messagesByThread[THREAD_SECOND_ID] = [
+    sourceMessage,
+    sourceAnswer,
+    ...newerMessages,
+  ];
+  state.canonicalRevisionsByThread[THREAD_SECOND_ID] = 2;
+  state.selectionHighlightsByThreadDocument[THREAD_SECOND_ID] = {
+    [input.documentId]: [input.highlight],
   };
 }
 

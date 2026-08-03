@@ -9,6 +9,7 @@ import { act, render, waitFor } from "@testing-library/react";
 import type {
   ChatAnchorOverlayRead,
   ProjectDocumentSummaryRead,
+  ThreadSelectionHighlightRead,
 } from "@/lib/api/backend";
 import type { ProjectDocumentStatusRead } from "@/lib/api-client/types.gen";
 import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
@@ -28,6 +29,7 @@ import {
   mergeProjectDocumentPage,
   mergeDocumentChatAnchorPages,
   newestCanonicalHistory,
+  threadSelectionHighlightRangeQueryOptions,
   useChatThread,
   useDocumentChatAnchors,
   useProjectDocuments,
@@ -159,7 +161,7 @@ function DocumentChatAnchorsProbe({
   return null;
 }
 
-test("chat anchor page projections merge repeated anchors across exact pages", () => {
+test("chat anchor cursor pages keep one frozen target for a repeated stable anchor", () => {
   const shared = {
     id: "anchor-1",
     preview: "Selected theorem",
@@ -189,10 +191,7 @@ test("chat anchor page projections merge repeated anchors across exact pages", (
     [
       {
         ...shared,
-        pages: [
-          { page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } },
-          { page_index: 3, rect: { x0: 5, y0: 6, x1: 7, y1: 8 } },
-        ],
+        pages: [{ page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
       },
     ],
   );
@@ -327,6 +326,60 @@ test("chat anchor cursor loops fail explicitly", async (t) => {
       ),
     ),
     /repeated cursor/,
+  );
+  queryClient.clear();
+});
+
+test("thread selection highlight range drains every bounded rectangle page", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const requestedCursors: Array<string | null> = [];
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    assert.match(
+      url.pathname,
+      /documents\/document-1\/chat-threads\/thread-1\/selection-highlights$/,
+    );
+    assert.equal(url.searchParams.get("page_start"), "3");
+    assert.equal(url.searchParams.get("page_end"), "7");
+    const cursor = url.searchParams.get("cursor");
+    requestedCursors.push(cursor);
+    const offset = cursor === "page-2" ? 100 : cursor === "page-3" ? 200 : 0;
+    const count = offset === 200 ? 5 : 100;
+    return Response.json({
+      items: Array.from({ length: count }, (_, index) => ({
+        page_index: 3,
+        rect: {
+          x0: offset + index,
+          y0: 1,
+          x1: offset + index + 1,
+          y1: 2,
+        },
+      })),
+      next_cursor: offset === 0 ? "page-2" : offset === 100 ? "page-3" : null,
+    });
+  };
+
+  const queryClient = createTestQueryClient();
+  const highlights = await queryClient.fetchQuery(
+    threadSelectionHighlightRangeQueryOptions(
+      "http://api.test",
+      "project-1",
+      canonicalThreadId("thread-1"),
+      "document-1",
+      3,
+      7,
+    ),
+  );
+
+  assert.deepEqual(requestedCursors, [null, "page-2", "page-3"]);
+  assert.equal(highlights.length, 205);
+  assert.deepEqual(
+    highlights.map((item: ThreadSelectionHighlightRead) => item.rect.x0),
+    Array.from({ length: 205 }, (_, index) => index),
   );
   queryClient.clear();
 });

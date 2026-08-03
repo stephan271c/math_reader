@@ -79,6 +79,10 @@ from app.chat.thread_workspace_state import (
     workspace_state_to_metadata,
 )
 from app.db.upsert import dialect_upsert_insert
+from app.documents.chat_anchors.service import (
+    thread_anchor_from_submitted_selection_anchor,
+)
+from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
 from app.projects.exceptions import ProjectNotFoundError
 from app.projects.repository import ProjectsRepository
@@ -441,9 +445,22 @@ class ChatRepository:
             return
         result = await self.session.scalars(
             select(DocumentChatAnchor)
+            .join(ChatMessage, ChatMessage.id == DocumentChatAnchor.message_id)
             .where(DocumentChatAnchor.thread_id == source_thread_id)
             .where(DocumentChatAnchor.message_id.in_(tuple(message_id_map)))
+            .where(
+                DocumentChatAnchor.source
+                == DocumentChatAnchorSource.submitted_selection
+            )
+            .where(ChatMessage.role == ChatMessageRole.human)
+            .order_by(
+                ChatMessage.canonical_index.asc(),
+                ChatMessage.id.asc(),
+                DocumentChatAnchor.selection_index.asc(),
+                DocumentChatAnchor.id.asc(),
+            )
         )
+        earliest_first_selection: DocumentChatAnchor | None = None
         for anchor in result.all():
             source_message_id = anchor.message_id
             if source_message_id is None:
@@ -462,6 +479,20 @@ class ChatRepository:
                     created_at=anchor.created_at,
                     updated_at=anchor.updated_at,
                 )
+            )
+            if earliest_first_selection is None and anchor.selection_index == 0:
+                earliest_first_selection = anchor
+        if earliest_first_selection is not None:
+            self.session.add(
+                thread_anchor_from_submitted_selection_anchor(
+                    earliest_first_selection,
+                    target_thread_id=target_thread_id,
+                )
+            )
+            await self.session.execute(
+                update(ChatThread)
+                .where(ChatThread.id == target_thread_id)
+                .values(stable_anchor_initialized=True)
             )
         await self.session.flush()
 

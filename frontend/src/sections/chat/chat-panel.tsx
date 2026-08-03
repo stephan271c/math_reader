@@ -57,7 +57,8 @@ export function ChatPanel() {
   );
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
   const { pendingSelections } = useSelection();
-  const { removePendingEntries } = usePdfViewerSelection();
+  const { handoffPendingEntries, removePendingEntries } =
+    usePdfViewerSelection();
   const captureWorkspaceRef = useWorkspaceCaptureRef();
   const workspaceCaptureReadiness = useWorkspaceCaptureReadiness();
   const agentSettings = useAgentSettingsSnapshot();
@@ -131,6 +132,13 @@ export function ChatPanel() {
           readPendingSelections: () => pendingSelectionsRef.current,
         });
         if (result.type === "submitted") {
+          const submittedIds = new Set(result.pendingEntryIds);
+          handoffPendingEntries(
+            { apiUrl, projectId, threadId: result.threadId },
+            pendingSelectionsRef.current.filter((entry) =>
+              submittedIds.has(entry.id),
+            ),
+          );
           removePendingEntries(result.pendingEntryIds.map((id) => ({ id })));
           return;
         }
@@ -161,8 +169,11 @@ export function ChatPanel() {
     },
     [
       localThreadId,
+      apiUrl,
       hasResolvingSelection,
+      handoffPendingEntries,
       pendingSelectionsRef,
+      projectId,
       removePendingEntries,
       submitToLocalThread,
       workspaceCaptureReadinessRef,

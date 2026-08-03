@@ -14,6 +14,7 @@ import type {
   ImportArxivProjectDocumentData,
   ListChatThreadMessagesData,
   ListDocumentChatAnchorsData,
+  ListDocumentChatThreadSelectionHighlightsData,
   ListProjectChatThreadsData,
   ListProjectDocumentsData,
   ListProjectsData,
@@ -167,6 +168,11 @@ export const apiRoutes = {
     "GET",
     "/api/v1/documents/{document_id}/chat-anchors",
   )({ document_id: "documentId" }),
+  listDocumentChatThreadSelectionHighlights:
+    route<ListDocumentChatThreadSelectionHighlightsData>(
+      "GET",
+      "/api/v1/documents/{document_id}/chat-threads/{thread_id}/selection-highlights",
+    )({ document_id: "documentId", thread_id: "threadId" }),
   listProjectChatThreads: route<ListProjectChatThreadsData>(
     "GET",
     projectChatThreadsUrl,

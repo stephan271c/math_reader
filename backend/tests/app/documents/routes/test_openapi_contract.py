@@ -279,6 +279,8 @@ def test_openapi_chat_anchor_overlay_is_bounded_compact_and_read_only(
     assert set(anchor["properties"]) == {"id", "thread_id", "preview", "pages"}
     assert set(target["properties"]) == {"page_index", "rect"}
     assert anchor["properties"]["preview"]["maxLength"] == 80
+    assert anchor["properties"]["pages"]["minItems"] == 1
+    assert anchor["properties"]["pages"]["maxItems"] == 1
     assert page["properties"]["items"]["maxItems"] == 100
     assert {
         "DocumentChatAnchorCreate",
@@ -303,3 +305,21 @@ def test_openapi_chat_anchor_overlay_is_bounded_compact_and_read_only(
         "/api/v1/documents/{document_id}/chat-anchors/{anchor_id}"
         not in openapi_schema["paths"]
     )
+
+    highlight = components["ThreadSelectionHighlightRead"]
+    highlight_page = components["ThreadSelectionHighlightPageRead"]
+    assert highlight["additionalProperties"] is False
+    assert highlight_page["additionalProperties"] is False
+    assert set(highlight["properties"]) == {"page_index", "rect"}
+    assert highlight_page["properties"]["items"]["maxItems"] == 100
+    highlight_path = openapi_schema["paths"][
+        "/api/v1/documents/{document_id}/chat-threads/{thread_id}/selection-highlights"
+    ]
+    assert set(highlight_path) == {"get"}
+    assert {parameter["name"] for parameter in highlight_path["get"]["parameters"]} == {
+        "document_id",
+        "thread_id",
+        "page_start",
+        "page_end",
+        "cursor",
+    }

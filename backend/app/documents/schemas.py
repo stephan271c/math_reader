@@ -22,6 +22,7 @@ CHAT_ANCHOR_OVERLAY_PAGE_RANGE_MAX = 9
 CHAT_ANCHOR_OVERLAY_PAGE_INDEX_MAX = 9_223_372_036_854_775_807
 CHAT_ANCHOR_OVERLAY_RESULT_MAX = 100
 CHAT_ANCHOR_OVERLAY_PREVIEW_MAX_CODE_POINTS = 80
+THREAD_SELECTION_HIGHLIGHT_RESULT_MAX = 100
 DOCUMENT_ANNOTATION_MAX_COUNT = 1_000
 DOCUMENT_ANNOTATION_MAX_GEOMETRY_POINTS = 4_096
 DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH = 16_384
@@ -405,7 +406,7 @@ class ChatAnchorOverlayRead(BaseModel):
     id: UUID
     thread_id: UUID
     preview: str = Field(max_length=CHAT_ANCHOR_OVERLAY_PREVIEW_MAX_CODE_POINTS)
-    pages: list[ChatAnchorOverlayTargetRead] = Field(min_length=1)
+    pages: list[ChatAnchorOverlayTargetRead] = Field(min_length=1, max_length=1)
 
 
 class ChatAnchorOverlayPageRead(BaseModel):
@@ -415,5 +416,25 @@ class ChatAnchorOverlayPageRead(BaseModel):
 
     items: list[ChatAnchorOverlayRead] = Field(
         max_length=CHAT_ANCHOR_OVERLAY_RESULT_MAX
+    )
+    next_cursor: str | None = None
+
+
+class ThreadSelectionHighlightRead(BaseModel):
+    """One exact submitted-selection rectangle in PDF coordinates."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    page_index: int = Field(strict=True, ge=0)
+    rect: StrictSelectionRect
+
+
+class ThreadSelectionHighlightPageRead(BaseModel):
+    """One hard-bounded keyset page of selected-thread rectangles."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[ThreadSelectionHighlightRead] = Field(
+        max_length=THREAD_SELECTION_HIGHLIGHT_RESULT_MAX
     )
     next_cursor: str | None = None

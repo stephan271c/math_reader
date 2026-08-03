@@ -9,8 +9,10 @@ import { settingsHandlers } from "./sidebar-workflow/settings";
 import { statementHandlers } from "./sidebar-workflow/statements";
 import {
   createSidebarWorkflowState,
+  seedOlderSecondThreadSelection,
   type SidebarWorkflowRequestLog,
 } from "./sidebar-workflow/state";
+import type { ThreadSelectionHighlightRead } from "../../src/lib/api-client/types.gen";
 import { threadHandlers } from "./sidebar-workflow/threads";
 
 export {
@@ -40,9 +42,21 @@ export async function setupSidebarWorkflowMocks(
     failFirstSubmitText?: string;
     includeThreadRead?: boolean;
     loseFirstCreateResponse?: boolean;
+    olderSecondThreadSelection?: Readonly<{
+      documentId: string;
+      highlight: ThreadSelectionHighlightRead;
+      text: string;
+    }>;
+    withoutInitialAnchors?: boolean;
   } = {},
 ): Promise<SidebarWorkflowRequestLog> {
   const state = createSidebarWorkflowState();
+  if (options.olderSecondThreadSelection) {
+    seedOlderSecondThreadSelection(state, options.olderSecondThreadSelection);
+  }
+  if (options.withoutInitialAnchors) {
+    state.anchorsByDocument = {};
+  }
   if (options.emptyProjects) {
     state.anchorsByDocument = {};
     state.documentsByProject = {};

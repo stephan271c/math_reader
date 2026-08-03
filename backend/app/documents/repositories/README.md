@@ -20,9 +20,9 @@ constraints live in `app.documents.models` and related model packages.
   writes, and revisioned structured annotation snapshots.
 - `alignment.py`: page-sharded alignment persistence. It stores validated shards and
   exposes lightweight identity and summary projections that avoid loading large JSON.
-- `chat_anchors.py`: document-scoped chat-anchor queries and mutations, including
-  bounded deterministic overlay pagination and indexed reconciliation of
-  submitted selections.
+- `chat_anchors.py`: document-scoped stable-anchor overlays, bounded exact
+  selected-thread rectangle pagination, and indexed reconciliation of
+  message-associated submitted selections.
 - `__init__.py`: package marker; consumers import repository classes and helpers from
   their defining modules rather than through a package-level facade.
 
@@ -74,8 +74,9 @@ alignment contracts from `doc_processing`.
 - Alignment scalar columns and JSON are copied from a validated `AlignmentPageShard`;
   repositories do not reinterpret the shard contract.
 - Summary and identity projections intentionally omit large JSON or binary payloads.
-- Submitted chat anchors are keyed by message-relative selection index. Manual anchors
-  remain separate, and reconciliation updates, inserts, or removes only the submitted
-  collection supplied by the caller.
+- Submitted selections are keyed by message-relative selection index and retain
+  arbitrary relational geometry. One separate `thread_anchor` row freezes the
+  first selection/page/rectangle for overlay placement and never follows later
+  messages or edits. Manual rows remain separate and invisible to both reads.
 - Bulk orphan deletion must remove dependent rows explicitly because it bypasses ORM
   cascades, and it must never delete documents that still have project links.

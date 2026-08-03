@@ -1,9 +1,10 @@
 # PDF Viewer Highlights
 
 This directory manages temporary PDF highlight annotations used for citation
-focus and selection previews. It translates validated PDF regions into inert
-EmbedPDF annotations, tracks those annotations by viewer document and logical
-owner, and removes or restores them as the viewer lifecycle changes.
+focus, selection previews, and selected-thread geometry. It translates
+validated PDF regions into inert EmbedPDF annotations, tracks those annotations
+by viewer document and logical owner, and removes or restores them as the viewer
+lifecycle changes.
 
 The subsystem sits between chat/selection features and the PDF adapter. Region
 normalization and geometry helpers live in `lib/pdf/highlights`; document
@@ -16,6 +17,9 @@ UI state, not saved document annotations.
 - `pdf-viewer-highlight-runtime.tsx`: composition entry point. It binds project
   documents, viewer identity, adapter ports, and the public and internal React
   contexts.
+- `active-thread-selection-highlight-runtime.tsx` and its controller: drain the
+  bounded relational selection query, clear before every scope replacement,
+  and fence late thread/range results.
 - `transient-highlight-controller.ts`: stateful lifecycle coordinator for
   owner-scoped inventories, focus commands, document cleanup, and rollback.
 - `transient-highlights.ts`: annotation construction, owner-key definitions,
@@ -72,3 +76,6 @@ stable owner for a replaceable visual concern, and a distinct
 - Citation focus is latest-command-wins. Any asynchronous continuation must
   recheck its reservation before activating, annotating, scrolling, or
   reporting a failure.
+- Active-thread selection highlights have their own branded owner. They never
+  replace citation focus or pending-selection inventories, and their transient
+  metadata keeps them outside native annotation autosave and editing.

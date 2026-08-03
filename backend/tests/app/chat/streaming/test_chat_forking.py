@@ -20,6 +20,7 @@ from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import PreparedChatRun
 from app.chat.streaming.protocol import StartChunk
+from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
 from tests.app.chat_agent_helpers import _pdf_chat_model_call_context
 from tests.app.chat_message_test_support import list_persisted_chat_messages
@@ -446,6 +447,8 @@ async def test_fork_copies_only_relational_anchor_prefix(
             document_id=document_id,
             thread_id=source_thread_id,
             message_id=first_human_id,
+            selection_index=0,
+            source=DocumentChatAnchorSource.submitted_selection,
             selected_text="prefix anchor",
             pages_json=[
                 {
@@ -460,6 +463,8 @@ async def test_fork_copies_only_relational_anchor_prefix(
             document_id=document_id,
             thread_id=source_thread_id,
             message_id=second_human_id,
+            selection_index=0,
+            source=DocumentChatAnchorSource.submitted_selection,
             selected_text="later anchor",
             pages_json=[
                 {
@@ -513,8 +518,17 @@ async def test_fork_copies_only_relational_anchor_prefix(
         }
 
         fork_anchors = await _anchors_for_thread(session, fork_thread_id)
-        assert len(fork_anchors) == 1
-        copied_anchor = fork_anchors[0]
+        assert len(fork_anchors) == 2
+        copied_anchor = next(
+            anchor
+            for anchor in fork_anchors
+            if anchor.source == DocumentChatAnchorSource.submitted_selection
+        )
+        stable_anchor = next(
+            anchor
+            for anchor in fork_anchors
+            if anchor.source == DocumentChatAnchorSource.thread_anchor
+        )
         assert UUID(str(copied_anchor.id)) != prefix_anchor_id
         assert UUID(str(copied_anchor.document_id)) == document_id
         assert UUID(str(copied_anchor.thread_id)) == fork_thread_id
@@ -528,6 +542,15 @@ async def test_fork_copies_only_relational_anchor_prefix(
         ]
         assert copied_anchor.source_offsets_json == {"start": 0, "end": 6}
         assert copied_anchor.sentence_indices_json == [0]
+        assert stable_anchor.id not in {prefix_anchor.id, copied_anchor.id}
+        assert stable_anchor.thread_id == fork_thread_id
+        assert stable_anchor.document_id == document_id
+        assert stable_anchor.message_id is None
+        assert stable_anchor.selection_index is None
+        assert stable_anchor.selected_text == "prefix anchor"
+        assert stable_anchor.pages_json == copied_anchor.pages_json
+        assert stable_anchor.source_offsets_json is None
+        assert stable_anchor.sentence_indices_json is None
 
         source_rows_after = await list_persisted_chat_messages(
             session, source_thread_id

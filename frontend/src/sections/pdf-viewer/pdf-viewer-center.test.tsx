@@ -72,7 +72,10 @@ const FAILURE: PdfWorkspaceHydrationFailureView = {
   targetKey: "target-a",
 };
 const EMPTY_SELECTION: PdfViewerSelectionContextValue = {
+  acknowledgeActiveThreadSelectionHandoff: () => undefined,
+  activeThreadSelectionHandoff: null,
   addDraftToContext: () => null,
+  handoffPendingEntries: () => undefined,
   removePendingEntries: () => undefined,
   viewerSelectionDraft: null,
 };

@@ -385,6 +385,16 @@ async def test_edit_replacement_omitted_selections_leave_anchors_untouched(
     )
 
     async with session_factory() as session:
+        stable_before = await DocumentChatAnchorRepository(session).get_thread_anchor(
+            thread_id
+        )
+        assert stable_before is not None
+        stable_snapshot = (
+            stable_before.id,
+            stable_before.document_id,
+            stable_before.selected_text,
+            stable_before.pages_json,
+        )
         await apply_replacement_plan(
             repository=ChatRepository(session),
             thread_id=thread_id,
@@ -395,6 +405,9 @@ async def test_edit_replacement_omitted_selections_leave_anchors_untouched(
         )
         anchor = await session.get(DocumentChatAnchor, original_anchor_id)
         message = await session.get(ChatMessage, human_message_id)
+        stable_after = await DocumentChatAnchorRepository(session).get_thread_anchor(
+            thread_id
+        )
 
         assert anchor is not None
         assert anchor.source == DocumentChatAnchorSource.submitted_selection
@@ -402,3 +415,10 @@ async def test_edit_replacement_omitted_selections_leave_anchors_untouched(
         assert anchor.selected_text == "original selection"
         assert message is not None
         assert message.metadata_json == _selection_metadata(original_selection)
+        assert stable_after is not None
+        assert (
+            stable_after.id,
+            stable_after.document_id,
+            stable_after.selected_text,
+            stable_after.pages_json,
+        ) == stable_snapshot

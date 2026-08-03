@@ -1,0 +1,99 @@
+import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
+import type {
+  ClearTransientHighlightOwner,
+  ReplaceTransientHighlightOwner,
+} from "./transient-highlight-controller";
+import {
+  ACTIVE_THREAD_SELECTION_HIGHLIGHT_OWNER,
+  TRANSIENT_HIGHLIGHT_CONTENTS,
+} from "./transient-highlights";
+
+export type ActiveThreadHighlightScope = Readonly<{
+  apiUrl: string;
+  backendDocumentId: string;
+  pageEnd: number;
+  pageStart: number;
+  projectId: string;
+  threadId: string;
+  viewerDocumentId: string;
+}>;
+
+export type ActiveThreadHighlightReservation = Readonly<{
+  generation: number;
+  scope: ActiveThreadHighlightScope;
+}>;
+
+type ActiveThreadHighlightPorts = Readonly<{
+  clear: ClearTransientHighlightOwner;
+  replace: ReplaceTransientHighlightOwner;
+  reportFailure: (error: unknown) => void;
+}>;
+
+/** Keeps optimistic submitted geometry visible until the durable query includes it. */
+export function mergeActiveThreadHighlightRegions(
+  durable: readonly DrawableHighlightRegion[],
+  optimistic: readonly DrawableHighlightRegion[],
+): DrawableHighlightRegion[] {
+  const unique = new Map<string, DrawableHighlightRegion>();
+  for (const region of [...durable, ...optimistic]) {
+    unique.set(`${region.page_index}:${region.bbox_2d.join(":")}`, region);
+  }
+  return [...unique.values()];
+}
+
+/** Fences async geometry so an obsolete thread/range can never repaint. */
+export class ActiveThreadSelectionHighlightController {
+  private generation = 0;
+  private current: ActiveThreadHighlightReservation | null = null;
+
+  reconcileScope(
+    scope: ActiveThreadHighlightScope | null,
+    clear: ClearTransientHighlightOwner,
+  ): ActiveThreadHighlightReservation | null {
+    this.generation += 1;
+    this.current = scope ? { generation: this.generation, scope } : null;
+    clear({ type: "all" }, ACTIVE_THREAD_SELECTION_HIGHLIGHT_OWNER);
+    return this.current;
+  }
+
+  apply(
+    reservation: ActiveThreadHighlightReservation,
+    regions: DrawableHighlightRegion[],
+    ports: ActiveThreadHighlightPorts,
+  ): boolean {
+    if (!this.isCurrent(reservation)) return false;
+    const outcome = ports.replace(
+      reservation.scope.viewerDocumentId,
+      ACTIVE_THREAD_SELECTION_HIGHLIGHT_OWNER,
+      regions,
+      { contents: TRANSIENT_HIGHLIGHT_CONTENTS.activeThreadSelection },
+    );
+    if (outcome.status === "applied") return true;
+    ports.clear({ type: "all" }, ACTIVE_THREAD_SELECTION_HIGHLIGHT_OWNER);
+    ports.reportFailure(
+      outcome.cause ?? new Error("PDF annotations are unavailable."),
+    );
+    return false;
+  }
+
+  fail(
+    reservation: ActiveThreadHighlightReservation,
+    error: unknown,
+    ports: Pick<ActiveThreadHighlightPorts, "clear" | "reportFailure">,
+  ): boolean {
+    if (!this.isCurrent(reservation)) return false;
+    ports.clear({ type: "all" }, ACTIVE_THREAD_SELECTION_HIGHLIGHT_OWNER);
+    ports.reportFailure(error);
+    return true;
+  }
+
+  dispose(clear: ClearTransientHighlightOwner): void {
+    this.generation += 1;
+    this.current = null;
+    clear({ type: "all" }, ACTIVE_THREAD_SELECTION_HIGHLIGHT_OWNER);
+  }
+
+  private isCurrent(reservation: ActiveThreadHighlightReservation): boolean {
+    return this.current === reservation;
+  }
+}

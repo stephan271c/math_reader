@@ -252,6 +252,32 @@ class DocumentChatAnchor(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Index("ix_document_chat_anchors_document_id", "document_id"),
         Index("ix_document_chat_anchors_thread_id", "thread_id"),
         Index(
+            "uq_document_chat_anchors_thread_anchor",
+            "thread_id",
+            unique=True,
+            sqlite_where=text("source = 'thread_anchor'"),
+            postgresql_where=text("source = 'thread_anchor'"),
+        ),
+        Index(
+            "ix_document_chat_anchors_thread_document_submitted",
+            "thread_id",
+            "document_id",
+            "id",
+            sqlite_where=text(
+                "source = 'submitted_selection' AND message_id IS NOT NULL"
+            ),
+            postgresql_where=text(
+                "source = 'submitted_selection' AND message_id IS NOT NULL"
+            ),
+        ),
+        Index(
+            "ix_document_chat_anchors_document_thread_anchor",
+            "document_id",
+            "id",
+            sqlite_where=text("source = 'thread_anchor'"),
+            postgresql_where=text("source = 'thread_anchor'"),
+        ),
+        Index(
             "uq_document_chat_anchors_submitted_selection_message_index",
             "thread_id",
             "message_id",
@@ -271,6 +297,10 @@ class DocumentChatAnchor(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint(
             "source != 'manual' OR selection_index IS NULL",
             name="ck_document_chat_anchors_manual_selection_index_null",
+        ),
+        CheckConstraint(
+            "source != 'thread_anchor' OR selection_index IS NULL",
+            name="ck_document_chat_anchors_thread_anchor_selection_index_null",
         ),
         CheckConstraint(
             "source != 'submitted_selection' "

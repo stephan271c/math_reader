@@ -582,6 +582,18 @@ test(
     if (request.command !== "submit") assert.fail("Expected submit");
     assert.equal(request.selections?.length, 1);
     assert.equal(request.selections?.[0]?.text, "Transferred selection");
+    const handoffIndex = harness.events.findIndex((event) =>
+      event.startsWith("selection-handoff:"),
+    );
+    const removeIndex = harness.events.findIndex((event) =>
+      event.startsWith("selection-remove:"),
+    );
+    assert.ok(handoffIndex >= 0);
+    assert.ok(removeIndex > handoffIndex);
+    assert.equal(
+      harness.events[handoffIndex]?.replace("selection-handoff:", ""),
+      harness.events[removeIndex]?.replace("selection-remove:", ""),
+    );
     assert.equal(
       panel.queryByRole("group", {
         name: "Selection: Transferred selection",

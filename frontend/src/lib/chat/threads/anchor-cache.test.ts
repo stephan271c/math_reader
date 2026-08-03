@@ -16,7 +16,7 @@ function anchor(id: string, threadId: string): ChatAnchorOverlayRead {
   return {
     id,
     thread_id: threadId,
-    pages: [],
+    pages: [{ page_index: 0, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
     preview: "Open conversation",
   };
 }

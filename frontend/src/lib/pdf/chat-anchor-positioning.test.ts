@@ -28,12 +28,11 @@ test("ignores invalid chat anchor rects", () => {
   assert.equal(toChatAnchorViewportRect({ x0: 1, y0: 2, x1: 3, y1: 2 }), null);
 });
 
-test("uses unique positioned ids for multi-page anchors", () => {
+test("positions one frozen target for each stable thread anchor", () => {
   const positions = buildChatAnchorPositions({
     anchors: [
       chatAnchor("anchor-1", [
         { page_index: 0, rect: { x0: 5, y0: 5, x1: 15, y1: 15 } },
-        { page_index: 1, rect: { x0: 8, y0: 8, x1: 18, y1: 18 } },
       ]),
     ],
     viewportBounds: { left: 0, top: 0, width: 200, height: 200 },
@@ -46,7 +45,7 @@ test("uses unique positioned ids for multi-page anchors", () => {
 
   assert.deepEqual(
     positions.map((position) => position.id),
-    ["anchor-1:0", "anchor-1:1"],
+    ["anchor-1"],
   );
 });
 

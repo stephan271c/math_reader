@@ -45,6 +45,9 @@ export const SELECTION_PREVIEW_HIGHLIGHT_OWNER = transientHighlightOwnerKey(
   "current",
 );
 
+export const ACTIVE_THREAD_SELECTION_HIGHLIGHT_OWNER =
+  transientHighlightOwnerKey("active-thread-selection", "current");
+
 export function pendingSelectionHighlightOwnerKey(
   pendingEntryId: string,
 ): TransientHighlightOwnerKey {
@@ -52,6 +55,7 @@ export function pendingSelectionHighlightOwnerKey(
 }
 
 export const TRANSIENT_HIGHLIGHT_CONTENTS = {
+  activeThreadSelection: "Submitted chat selection",
   citation: "Math Reader highlight",
   expandedSelection: "Math Reader expanded selection",
 } as const;

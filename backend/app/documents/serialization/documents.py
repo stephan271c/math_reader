@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from math import isfinite
 from typing import Self
 from uuid import UUID
@@ -16,11 +17,15 @@ from pydantic import model_validator
 from pydantic_core import ErrorDetails
 
 from app.documents.exceptions import DocumentSelectionInvariantError
-from app.documents.repositories.chat_anchors import ChatAnchorOverlayRow
+from app.documents.repositories.chat_anchors import (
+    ChatAnchorOverlayRow,
+    ThreadSelectionHighlightRow,
+)
 from app.documents.schemas import (
     CHAT_ANCHOR_OVERLAY_PREVIEW_MAX_CODE_POINTS,
     ChatAnchorOverlayRead,
     ChatAnchorOverlayTargetRead,
+    ThreadSelectionHighlightRead,
 )
 from app.selection.geometry import StrictSelectionRect
 
@@ -74,27 +79,22 @@ def serialize_chat_anchor_overlay(
     page_start: int,
     page_end: int,
 ) -> ChatAnchorOverlayRead | None:
-    """Validate, range-filter, and union a scalar anchor projection."""
+    """Validate and expose one frozen stable thread-anchor rectangle."""
 
     pages = _anchor_pages_from_persisted_json(
         anchor.pages_json,
         document_id=document_id,
         anchor_id=anchor.id,
     )
-    rects_by_page: dict[int, list[_PersistedChatAnchorRect]] = {}
-    for page in pages:
-        if page_start <= page.page_index <= page_end and page.rects:
-            rects_by_page.setdefault(page.page_index, []).extend(page.rects)
-    if not rects_by_page:
-        return None
-
-    targets = [
-        ChatAnchorOverlayTargetRead(
-            page_index=page_index,
-            rect=_union_rectangles(rects),
+    if len(pages) != 1 or len(pages[0].rects) != 1:
+        raise DocumentSelectionInvariantError(
+            f"Malformed stable chat anchor geometry for document_id={document_id} "
+            f"anchor_id={anchor.id}: pages_json must contain exactly one page "
+            "and one rectangle."
         )
-        for page_index, rects in sorted(rects_by_page.items())
-    ]
+    page = pages[0]
+    if not page_start <= page.page_index <= page_end:
+        return None
     preview = (anchor.preview or _EMPTY_CHAT_ANCHOR_PREVIEW)[
         :CHAT_ANCHOR_OVERLAY_PREVIEW_MAX_CODE_POINTS
     ]
@@ -102,18 +102,43 @@ def serialize_chat_anchor_overlay(
         id=anchor.id,
         thread_id=anchor.thread_id,
         preview=preview,
-        pages=targets,
+        pages=[
+            ChatAnchorOverlayTargetRead(
+                page_index=page.page_index,
+                rect=StrictSelectionRect.model_validate(page.rects[0].model_dump()),
+            )
+        ],
     )
 
 
-def _union_rectangles(
-    rects: list[_PersistedChatAnchorRect],
-) -> StrictSelectionRect:
-    return StrictSelectionRect(
-        x0=min(rect.x0 for rect in rects),
-        y0=min(rect.y0 for rect in rects),
-        x1=max(rect.x1 for rect in rects),
-        y1=max(rect.y1 for rect in rects),
+def serialize_thread_selection_highlight(
+    row: ThreadSelectionHighlightRow,
+    *,
+    document_id: UUID,
+) -> ThreadSelectionHighlightRead:
+    """Validate one scalar JSON rectangle selected by the bounded query."""
+
+    try:
+        raw_rect = (
+            json.loads(row.rect_json)
+            if isinstance(row.rect_json, str)
+            else row.rect_json
+        )
+        rect = _PersistedChatAnchorRect.model_validate(raw_rect)
+    except (json.JSONDecodeError, ValidationError) as exc:
+        detail = (
+            _validation_error_details(exc, root="rect")
+            if isinstance(exc, ValidationError)
+            else "rect: invalid JSON"
+        )
+        raise DocumentSelectionInvariantError(
+            f"Malformed submitted selection rectangle for document_id={document_id} "
+            f"anchor_id={row.anchor_id}: "
+            f"{detail}."
+        ) from exc
+    return ThreadSelectionHighlightRead(
+        page_index=row.page_index,
+        rect=StrictSelectionRect.model_validate(rect.model_dump()),
     )
 
 

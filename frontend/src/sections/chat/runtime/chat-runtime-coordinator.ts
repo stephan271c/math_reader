@@ -42,6 +42,7 @@ export type SubmitToLocalThreadInput = Readonly<{
 export type SubmitToLocalThreadResult =
   | Readonly<{
       type: "submitted";
+      threadId: CanonicalThreadId;
       pendingEntryIds: readonly string[];
     }>
   | Readonly<{ type: "ignored" }>
@@ -265,6 +266,12 @@ export function createChatRuntimeCoordinator(
         settings: dependencies.readAgentSettings(),
         workspaceState,
       };
+      const submittedRemoteThreadId =
+        runtime.getThreadItem(localThreadId).getState().remoteId ??
+        remoteThreadId;
+      if (!submittedRemoteThreadId) {
+        return { type: "blocked", reason: "opening" };
+      }
       dependencies.commitComposerText(submittingComposer, "");
       try {
         submittingThread.append({
@@ -280,6 +287,7 @@ export function createChatRuntimeCoordinator(
       }
       return {
         type: "submitted",
+        threadId: canonicalThreadId(submittedRemoteThreadId),
         pendingEntryIds: pending.map((entry) => entry.id),
       };
     } catch (error) {

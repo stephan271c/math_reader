@@ -151,7 +151,9 @@ export type ChatAnchorOverlayRead = {
     /**
      * Pages
      */
-    pages: Array<ChatAnchorOverlayTargetRead>;
+    pages: [
+        ChatAnchorOverlayTargetRead
+    ];
     /**
      * Preview
      */
@@ -1772,6 +1774,35 @@ export type StrictSelectionRect = {
     y1: number;
 };
 
+/**
+ * ThreadSelectionHighlightPageRead
+ *
+ * One hard-bounded keyset page of selected-thread rectangles.
+ */
+export type ThreadSelectionHighlightPageRead = {
+    /**
+     * Items
+     */
+    items: Array<ThreadSelectionHighlightRead>;
+    /**
+     * Next Cursor
+     */
+    next_cursor?: string | null;
+};
+
+/**
+ * ThreadSelectionHighlightRead
+ *
+ * One exact submitted-selection rectangle in PDF coordinates.
+ */
+export type ThreadSelectionHighlightRead = {
+    /**
+     * Page Index
+     */
+    page_index: number;
+    rect: StrictSelectionRect;
+};
+
 export type GetChatThreadData = {
     body?: never;
     path: {
@@ -2414,6 +2445,77 @@ export type ListDocumentChatAnchorsResponses = {
 };
 
 export type ListDocumentChatAnchorsResponse = ListDocumentChatAnchorsResponses[keyof ListDocumentChatAnchorsResponses];
+
+export type ListDocumentChatThreadSelectionHighlightsData = {
+    body?: never;
+    path: {
+        /**
+         * Document Id
+         */
+        document_id: string;
+        /**
+         * Thread Id
+         */
+        thread_id: string;
+    };
+    query: {
+        /**
+         * Page Start
+         */
+        page_start: number;
+        /**
+         * Page End
+         */
+        page_end: number;
+        /**
+         * Cursor
+         */
+        cursor?: string | null;
+    };
+    url: '/api/v1/documents/{document_id}/chat-threads/{thread_id}/selection-highlights';
+};
+
+export type ListDocumentChatThreadSelectionHighlightsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type ListDocumentChatThreadSelectionHighlightsError = ListDocumentChatThreadSelectionHighlightsErrors[keyof ListDocumentChatThreadSelectionHighlightsErrors];
+
+export type ListDocumentChatThreadSelectionHighlightsResponses = {
+    /**
+     * Successful Response
+     */
+    200: ThreadSelectionHighlightPageRead;
+};
+
+export type ListDocumentChatThreadSelectionHighlightsResponse = ListDocumentChatThreadSelectionHighlightsResponses[keyof ListDocumentChatThreadSelectionHighlightsResponses];
 
 export type RetryDocumentOcrData = {
     /**

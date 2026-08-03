@@ -30,6 +30,10 @@ import {
   type ChatAnchorMutationScope,
 } from "@/lib/chat/threads/anchor-cache";
 import type { CanonicalChatHistory } from "@/lib/chat/threads/history-cache";
+import {
+  invalidateThreadSelectionHighlightMutationScope,
+  type ThreadSelectionHighlightMutationScope,
+} from "@/lib/chat/threads/selection-highlight-cache";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
 import {
@@ -187,7 +191,10 @@ export function usePerThreadChatRuntime({
   const ownedAnchorMutationScopeRef = useRef<ChatAnchorMutationScope>({
     kind: "unknown",
   });
+  const ownedSelectionHighlightMutationScopeRef =
+    useRef<ThreadSelectionHighlightMutationScope>({ kind: "unknown" });
   const sawRunningObservationRef = useRef(false);
+  const selectionGeometryFreshnessInvalidatedRef = useRef(false);
   const incompleteCheckRef = useRef<
     Readonly<{ revision: number; sequence: number }> | undefined
   >(undefined);
@@ -200,6 +207,24 @@ export function usePerThreadChatRuntime({
     }
     return lifecycle.canonicalThreadId;
   }, [readOwnership, remoteCanonicalId]);
+  const invalidateOwnedSelectionGeometry = useCallback(
+    (threadId: CanonicalThreadId) => {
+      if (selectionGeometryFreshnessInvalidatedRef.current) return;
+      selectionGeometryFreshnessInvalidatedRef.current = true;
+      void invalidateChatAnchorMutationScope(
+        queryClient,
+        ownedApiUrl,
+        ownedAnchorMutationScopeRef.current,
+      );
+      void invalidateThreadSelectionHighlightMutationScope(queryClient, {
+        apiUrl: ownedApiUrl,
+        projectId: ownedProjectId,
+        scope: ownedSelectionHighlightMutationScopeRef.current,
+        threadId,
+      });
+    },
+    [ownedApiUrl, ownedProjectId, queryClient],
+  );
 
   const resumableSession = useResumableChatSession(resumableScope, {
     observation: observationState,
@@ -230,6 +255,18 @@ export function usePerThreadChatRuntime({
               ),
             }
           : { kind: "unknown" };
+      ownedSelectionHighlightMutationScopeRef.current =
+        action.kind === "submit"
+          ? {
+              kind: "exact",
+              targets: action.selections.flatMap((selection) =>
+                selection.pages.map((page) => ({
+                  documentId: selection.document_id,
+                  pageIndex: page.page_index,
+                })),
+              ),
+            }
+          : { kind: "unknown" };
       return prepareMathReaderStreamRequest({
         action,
         apiUrl: scope.apiUrl,
@@ -238,7 +275,11 @@ export function usePerThreadChatRuntime({
     },
     onSubmissionStarted(scope) {
       ownedSubmissionRef.current = true;
+      selectionGeometryFreshnessInvalidatedRef.current = false;
       consumePendingCreatedThreadNavigation(localThreadId, scope.threadId);
+    },
+    onSubmissionResponse(scope) {
+      invalidateOwnedSelectionGeometry(scope.threadId);
     },
   });
 
@@ -269,7 +310,6 @@ export function usePerThreadChatRuntime({
       resumableSession.hasPendingOrActiveStreamCapability(),
     [isRunning, resumableSession],
   );
-
   const stopActiveRun = useCallback(
     () => resumableSession.stop(() => runtime.thread.cancelRun()),
     [resumableSession, runtime],
@@ -381,13 +421,9 @@ export function usePerThreadChatRuntime({
       revision: observation.canonicalRevision,
       sequence: observationSnapshot.sequence,
     };
-    const anchorMutationScope = ownedAnchorMutationScopeRef.current;
+    invalidateOwnedSelectionGeometry(observation.threadId);
     ownedAnchorMutationScopeRef.current = { kind: "unknown" };
-    void invalidateChatAnchorMutationScope(
-      queryClient,
-      ownedApiUrl,
-      anchorMutationScope,
-    );
+    ownedSelectionHighlightMutationScopeRef.current = { kind: "unknown" };
     if (ownedProjectId) {
       void queryClient.invalidateQueries({
         queryKey: queryKeys.projectThreadsRoot(ownedApiUrl, ownedProjectId),
@@ -395,6 +431,7 @@ export function usePerThreadChatRuntime({
     }
   }, [
     isRunning,
+    invalidateOwnedSelectionGeometry,
     observationSnapshot.observation,
     observationSnapshot.sequence,
     observationState,

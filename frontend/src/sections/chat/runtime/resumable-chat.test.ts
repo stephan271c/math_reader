@@ -24,6 +24,9 @@ test("preparation failure clears capture so the next submission can prepare", as
   const session = new ResumableChatSession(
     {
       observation: new ChatThreadObservationState(),
+      onSubmissionResponse() {
+        assert.fail("failed preparation must not receive a response");
+      },
       onSubmissionStarted() {
         assert.fail("failed preparation must not start submission");
       },

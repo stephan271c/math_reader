@@ -65,10 +65,13 @@ test("overlay positions the accessible button, preserves selection on pointer-do
   let viewportListener: (() => void) | undefined;
   const addedRevisions: number[] = [];
   const selectionValue: PdfViewerSelectionContextValue = {
+    acknowledgeActiveThreadSelectionHandoff: () => undefined,
+    activeThreadSelectionHandoff: null,
     addDraftToContext: (revision) => {
       addedRevisions.push(revision);
       return null;
     },
+    handoffPendingEntries: () => undefined,
     removePendingEntries: () => undefined,
     viewerSelectionDraft: draft("backend-a"),
   };
@@ -177,7 +180,10 @@ test("overlay explains unsynced drafts and hides stale active-document drafts", 
     subscribeToPdfViewportChanges: () => () => undefined,
   };
   const selectionValue = {
+    acknowledgeActiveThreadSelectionHandoff: () => undefined,
+    activeThreadSelectionHandoff: null,
     addDraftToContext: () => null,
+    handoffPendingEntries: () => undefined,
     removePendingEntries: () => undefined,
     viewerSelectionDraft: draft(null),
   } satisfies PdfViewerSelectionContextValue;

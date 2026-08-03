@@ -63,6 +63,11 @@ class DocumentChatAnchorPageRangeInvalidError(UnprocessableEntityError):
     message = "Chat anchor page range is invalid or exceeds the maximum size."
 
 
+class ThreadSelectionHighlightCursorInvalidError(UnprocessableEntityError):
+    code = "thread_selection_highlight_cursor_invalid"
+    message = "Thread selection highlight cursor is invalid for this scope."
+
+
 class DocumentStatementNotFoundError(NotFoundError):
     code = "document_statement_not_found"
     message = "Statement not found."

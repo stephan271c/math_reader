@@ -167,6 +167,11 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         assert "chat_turns" not in tables
         assert "chat_turn_admissions" not in tables
 
+        chat_thread_columns = {
+            column["name"]: column for column in inspector.get_columns("chat_threads")
+        }
+        assert chat_thread_columns["stable_anchor_initialized"]["nullable"] is False
+
         creation_columns = {
             column["name"]
             for column in inspector.get_columns("chat_thread_creation_requests")
@@ -261,6 +266,15 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
             "message_id",
             "selection_index",
         ]
+        assert (
+            chat_anchor_indexes["uq_document_chat_anchors_thread_anchor"]["unique"] == 1
+        )
+        assert chat_anchor_indexes["ix_document_chat_anchors_document_thread_anchor"][
+            "column_names"
+        ] == ["document_id", "id"]
+        assert chat_anchor_indexes[
+            "ix_document_chat_anchors_thread_document_submitted"
+        ]["column_names"] == ["thread_id", "document_id", "id"]
         chat_anchor_checks = {
             check["name"]: _compact_sql(check["sqltext"])
             for check in inspector.get_check_constraints("document_chat_anchors")
@@ -278,6 +292,12 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
         ] == (
             "source != 'submitted_selection' OR message_id IS NULL "
             "OR selection_index IS NOT NULL"
+        )
+        assert (
+            chat_anchor_checks[
+                "ck_document_chat_anchors_thread_anchor_selection_index_null"
+            ]
+            == "source != 'thread_anchor' OR selection_index IS NULL"
         )
 
 

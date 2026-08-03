@@ -29,6 +29,7 @@ import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-
 import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
 import { usePdfViewerHighlightRuntime } from "@/sections/pdf-viewer/highlights/pdf-viewer-highlight-runtime";
 import { TRANSIENT_HIGHLIGHT_CONTENTS } from "@/sections/pdf-viewer/highlights/transient-highlights";
+import { chatAnchorActivePageRange } from "@/sections/pdf-viewer/chat-anchor-active-page-range";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import {
   createSelectionResolutionController,
@@ -158,7 +159,7 @@ export function PdfViewerSelectionRuntime({
 }: {
   children: ReactNode;
 }) {
-  const { activeProjectId: projectId, apiUrl } = useWorkspaceScope();
+  const { activeProjectId: projectId, apiUrl, threadId } = useWorkspaceScope();
   const pdfAdapter = usePdfAdapterCurrent();
   const selectionAdapter = usePdfAdapterSelection();
   const eventBridge = usePdfAdapterEventBridge();
@@ -168,6 +169,11 @@ export function PdfViewerSelectionRuntime({
   const controllerRef = useRef<SelectionResolutionController | null>(null);
   const [viewerSelectionDraft, setViewerSelectionDraft] =
     useState<ViewerSelectionDraft | null>(null);
+  const [activeThreadSelectionHandoff, setActiveThreadSelectionHandoff] =
+    useState<PdfViewerSelectionContextValue["activeThreadSelectionHandoff"]>(
+      null,
+    );
+  const activeThreadSelectionHandoffRevisionRef = useRef(0);
   const {
     completePendingSelectionWithRawFallback,
     pendingSelections,
@@ -223,6 +229,56 @@ export function PdfViewerSelectionRuntime({
   const removePendingEntries = useCallback<
     PdfViewerSelectionContextValue["removePendingEntries"]
   >((entries) => controllerRef.current?.removeEntries(entries), []);
+  const handoffPendingEntries = useCallback<
+    PdfViewerSelectionContextValue["handoffPendingEntries"]
+  >(
+    (scope, entries) => {
+      const activeViewerDocumentId =
+        documentFacade.viewerState.activeDocumentId;
+      if (
+        !threadId ||
+        scope.apiUrl !== apiUrl ||
+        scope.projectId !== projectId ||
+        scope.threadId !== threadId ||
+        !activeViewerDocumentId
+      ) {
+        return;
+      }
+      const currentPage =
+        documentFacade.currentPageByDocument[activeViewerDocumentId] ?? 1;
+      const { pageEnd, pageStart } = chatAnchorActivePageRange(currentPage);
+      const activeEntries = entries.flatMap((entry) => {
+        if (entry.viewerDocumentId !== activeViewerDocumentId) return [];
+        const highlightRegions = entry.highlightRegions.filter(
+          (region) =>
+            pageStart <= region.page_index && region.page_index <= pageEnd,
+        );
+        return highlightRegions.length ? [{ ...entry, highlightRegions }] : [];
+      });
+      if (!activeEntries.length) return;
+      activeThreadSelectionHandoffRevisionRef.current += 1;
+      setActiveThreadSelectionHandoff({
+        ...scope,
+        entries: activeEntries,
+        revision: activeThreadSelectionHandoffRevisionRef.current,
+      });
+    },
+    [
+      apiUrl,
+      documentFacade.currentPageByDocument,
+      documentFacade.viewerState.activeDocumentId,
+      projectId,
+      threadId,
+    ],
+  );
+  const acknowledgeActiveThreadSelectionHandoff = useCallback(
+    (revision: number) => {
+      setActiveThreadSelectionHandoff((current) =>
+        current?.revision === revision ? null : current,
+      );
+    },
+    [],
+  );
 
   usePendingSelectionDocumentCleanup({
     pendingSelections,
@@ -233,11 +289,21 @@ export function PdfViewerSelectionRuntime({
 
   const value = useMemo<PdfViewerSelectionContextValue>(
     () => ({
+      acknowledgeActiveThreadSelectionHandoff,
+      activeThreadSelectionHandoff,
       addDraftToContext,
+      handoffPendingEntries,
       removePendingEntries,
       viewerSelectionDraft,
     }),
-    [addDraftToContext, removePendingEntries, viewerSelectionDraft],
+    [
+      acknowledgeActiveThreadSelectionHandoff,
+      activeThreadSelectionHandoff,
+      addDraftToContext,
+      handoffPendingEntries,
+      removePendingEntries,
+      viewerSelectionDraft,
+    ],
   );
 
   return (

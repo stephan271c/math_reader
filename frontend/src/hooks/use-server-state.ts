@@ -15,11 +15,14 @@ import {
   type ChatAnchorOverlayPageRead,
   type ProjectDocumentSummaryRead,
   type ProjectRead,
+  type ThreadSelectionHighlightPageRead,
+  type ThreadSelectionHighlightRead,
 } from "@/lib/api/backend";
 import {
   getProjectDocumentStatuses,
   getDocumentStatementCitationTarget,
   listDocumentChatAnchors,
+  listDocumentChatThreadSelectionHighlights,
   listProjectDocuments,
 } from "@/lib/api-client/sdk.gen";
 import type {
@@ -33,7 +36,10 @@ import {
   getChatThreadForApi,
 } from "@/lib/api/chat";
 import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
-import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import {
+  canonicalThreadId,
+  type CanonicalThreadId,
+} from "@/lib/chat/canonical-thread-id";
 import {
   type ProjectThreadPaginationProfile,
   renderedProjectThreadsFromInfiniteData,
@@ -58,6 +64,7 @@ const STATEMENT_CITATION_TARGET_STALE_TIME_MS = 60_000;
 const DOCUMENT_STATUS_POLL_INTERVAL_MS = 5_000;
 const DOCUMENT_STATUS_REQUEST_MAX_IDS = 100;
 const EMPTY_CHAT_ANCHOR_OVERLAYS: ChatAnchorOverlayRead[] = [];
+const EMPTY_THREAD_SELECTION_HIGHLIGHTS: ThreadSelectionHighlightRead[] = [];
 
 type ServerQueryOptions<TData> = Omit<
   UseQueryOptions<TData, Error, TData, readonly unknown[]>,
@@ -477,19 +484,6 @@ export function mergeDocumentChatAnchorPages(
       const existing = anchorsById.get(anchor.id);
       if (!existing) {
         anchorsById.set(anchor.id, anchor);
-        continue;
-      }
-      const pageIndexes = new Set(
-        existing.pages.map((target) => target.page_index),
-      );
-      const addedTargets = anchor.pages.filter(
-        (target) => !pageIndexes.has(target.page_index),
-      );
-      if (addedTargets.length > 0) {
-        anchorsById.set(anchor.id, {
-          ...existing,
-          pages: [...existing.pages, ...addedTargets],
-        });
       }
     }
   }
@@ -513,6 +507,85 @@ export function useDocumentChatAnchors(
     ),
   );
   return query.data ?? EMPTY_CHAT_ANCHOR_OVERLAYS;
+}
+
+export function threadSelectionHighlightRangeQueryOptions(
+  apiUrl: string,
+  projectId: string,
+  threadId: CanonicalThreadId,
+  documentId: string,
+  pageStart: number,
+  pageEnd: number,
+  enabled = true,
+) {
+  return queryOptions<ThreadSelectionHighlightRead[], Error>({
+    queryKey: queryKeys.threadSelectionHighlights(
+      apiUrl,
+      projectId,
+      threadId,
+      documentId,
+      pageStart,
+      pageEnd,
+    ),
+    queryFn: async ({ signal }) => {
+      const pages: ThreadSelectionHighlightPageRead[] = [];
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await listDocumentChatThreadSelectionHighlights({
+          client: backendClient(apiUrl),
+          path: { document_id: documentId, thread_id: threadId },
+          query: {
+            ...(cursor ? { cursor } : {}),
+            page_end: pageEnd,
+            page_start: pageStart,
+          },
+          signal,
+        });
+        pages.push(page);
+        cursor = page.next_cursor ?? undefined;
+        if (cursor) {
+          if (seenCursors.has(cursor)) {
+            throw new Error(
+              "Thread selection highlight pagination returned a repeated cursor.",
+            );
+          }
+          seenCursors.add(cursor);
+        }
+      } while (cursor);
+      return pages.flatMap((page) => page.items);
+    },
+    enabled:
+      queryEnabled([apiUrl, projectId, threadId, documentId], enabled) &&
+      pageStart >= 0 &&
+      pageEnd >= pageStart,
+  });
+}
+
+export function useThreadSelectionHighlights(
+  apiUrl: string,
+  projectId: string,
+  threadId: CanonicalThreadId | null,
+  documentId: string,
+  pageStart: number,
+  pageEnd: number,
+  enabled = true,
+) {
+  const query = useQuery(
+    threadSelectionHighlightRangeQueryOptions(
+      apiUrl,
+      projectId,
+      threadId ?? canonicalThreadId("unselected-thread"),
+      documentId,
+      pageStart,
+      pageEnd,
+      enabled && threadId !== null,
+    ),
+  );
+  return {
+    ...query,
+    data: query.data ?? EMPTY_THREAD_SELECTION_HIGHLIGHTS,
+  };
 }
 
 export function documentStatementCitationTargetQueryOptions(

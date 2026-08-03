@@ -15,6 +15,8 @@ import type {
   UploadProjectDocumentData,
   ProjectRead,
   ResolvedSelectionResponse,
+  ThreadSelectionHighlightPageRead,
+  ThreadSelectionHighlightRead,
 } from "@/lib/api-client/types.gen";
 import { backendClient } from "@/lib/api/client";
 import { toApiError } from "@/lib/api/errors";
@@ -24,6 +26,8 @@ export type {
   ChatAnchorOverlayPageRead,
   ChatAnchorOverlayRead,
   ChatAnchorOverlayTargetRead,
+  ThreadSelectionHighlightPageRead,
+  ThreadSelectionHighlightRead,
 };
 export type ExtractionPipelineSettings = {
   apiKey?: string;

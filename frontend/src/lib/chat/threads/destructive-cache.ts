@@ -51,6 +51,16 @@ function removeDocumentCaches(
     queryKey: queryKeys.documentChatAnchorsForDocument(apiUrl, documentId),
   });
   queryClient.removeQueries({
+    predicate: (query) => {
+      const markerIndex = query.queryKey.indexOf("selection-highlights");
+      return (
+        query.queryKey[1] === apiUrl &&
+        markerIndex >= 0 &&
+        query.queryKey[markerIndex + 1] === documentId
+      );
+    },
+  });
+  queryClient.removeQueries({
     queryKey: queryKeys.documentStatementCitationTargetsRoot(
       apiUrl,
       documentId,
@@ -112,6 +122,13 @@ export function removeDeletedThreadFromCache(
     scope.apiUrl,
     scope.threadId,
   );
+  queryClient.removeQueries({
+    queryKey: queryKeys.threadSelectionHighlightsRoot(
+      scope.apiUrl,
+      scope.projectId,
+      scope.threadId,
+    ),
+  });
 }
 
 export function removeDeletedProjectFromCache(

@@ -7,6 +7,8 @@ that lets later chat turns return to the same source geometry.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from copy import deepcopy
+from uuid import UUID
 
 from app.chat.context.selection_types import ChatSelection
 from app.chat.models import ChatMessage
@@ -43,6 +45,10 @@ class DocumentChatAnchorService:
             human_message=human_message,
             selections=selections,
             existing=existing,
+        )
+        await self._create_thread_anchor_if_absent(
+            human_message=human_message,
+            selections=selections,
         )
 
     async def load_submitted_selection_anchors(
@@ -81,6 +87,32 @@ class DocumentChatAnchorService:
 
         await self.chat_anchors.create_submitted_selection_anchors(
             _submitted_selection_anchors(human_message, selections)
+        )
+        await self._create_thread_anchor_if_absent(
+            human_message=human_message,
+            selections=selections,
+        )
+
+    async def _create_thread_anchor_if_absent(
+        self,
+        *,
+        human_message: ChatMessage,
+        selections: Sequence[ChatSelection],
+    ) -> None:
+        """Freeze the first submitted rectangle once for an unanchored thread."""
+
+        first_selection = next(iter(selections), None)
+        if first_selection is None:
+            return
+        if not await self.chat_anchors.claim_thread_anchor_initialization(
+            human_message.thread_id
+        ):
+            return
+        self.chat_anchors.add_thread_anchor(
+            _thread_anchor_from_selection(
+                thread_id=human_message.thread_id,
+                selection=first_selection,
+            )
         )
 
 
@@ -129,3 +161,70 @@ def _submitted_selection_anchors(
             )
         )
     return desired
+
+
+def _thread_anchor_from_selection(
+    *,
+    thread_id: UUID,
+    selection: ChatSelection,
+) -> DocumentChatAnchor:
+    """Build the one bounded visible marker from selection/page/rect zero."""
+
+    first_page = selection.pages[0]
+    first_rect = first_page.rects[0]
+    return DocumentChatAnchor(
+        document_id=selection.document_id,
+        thread_id=thread_id,
+        message_id=None,
+        selection_index=None,
+        source=DocumentChatAnchorSource.thread_anchor,
+        selected_text=selection.text[:80],
+        pages_json=[
+            {
+                "page_index": first_page.page_index,
+                "rects": [
+                    {
+                        "x0": first_rect.x0,
+                        "y0": first_rect.y0,
+                        "x1": first_rect.x1,
+                        "y1": first_rect.y1,
+                    }
+                ],
+            }
+        ],
+        source_offsets_json=None,
+        sentence_indices_json=None,
+    )
+
+
+def thread_anchor_from_submitted_selection_anchor(
+    submitted_anchor: DocumentChatAnchor,
+    *,
+    target_thread_id: UUID,
+) -> DocumentChatAnchor:
+    """Derive an independently owned stable marker from copied provenance."""
+
+    if submitted_anchor.source != DocumentChatAnchorSource.submitted_selection:
+        raise ValueError(
+            "Stable thread anchors require submitted-selection provenance."
+        )
+    try:
+        first_page = submitted_anchor.pages_json[0]
+        first_rect = first_page["rects"][0]
+        page_index = first_page["page_index"]
+        geometry = {key: first_rect[key] for key in ("x0", "y0", "x1", "y1")}
+    except (IndexError, KeyError, TypeError) as exc:
+        raise ValueError(
+            "Submitted-selection provenance has invalid geometry."
+        ) from exc
+    return DocumentChatAnchor(
+        document_id=submitted_anchor.document_id,
+        thread_id=target_thread_id,
+        message_id=None,
+        selection_index=None,
+        source=DocumentChatAnchorSource.thread_anchor,
+        selected_text=(submitted_anchor.selected_text or "")[:80],
+        pages_json=[{"page_index": page_index, "rects": [deepcopy(geometry)]}],
+        source_offsets_json=None,
+        sentence_indices_json=None,
+    )

@@ -22,8 +22,9 @@ coordinate those components rather than reimplementing them.
   snapshot reads and writes.
 - `selection.py`: resolves PDF selection geometry against current OCR alignment
   data.
-- `chat_anchors.py`: lists document-scoped chat-anchor overlays for a bounded
-  page range with deterministic opaque-cursor pagination.
+- `chat_anchors.py`: lists frozen document-scoped thread anchors and exact
+  selected-thread rectangles for bounded page ranges with scope-bound opaque
+  cursors.
 - `helpers.py`: shared repository guards that distinguish a missing document,
   missing PDF, and OCR-not-ready alignment source.
 - `pdf_helpers.py`: validates persisted source-PDF bytes and constructs immutable
@@ -86,7 +87,10 @@ to `StatementIndexService`, selection mapping to
   whose source hashes match the current OCR artifacts. Missing or stale shards
   become the document alignment-unavailable API contract.
 - Chat-anchor overlay reads accept at most nine pages and return at most 100
-  compact anchors per response. Frontend cursor draining provides completeness
-  for the active-page window without weakening the HTTP bound.
+  compact stable anchors per response. Each thread contributes at most one
+  marker, frozen from its first selection's first page and first rectangle.
+- Selected-thread highlight reads use a separate thread/document/page query.
+  Each response contains at most 100 exact rectangles; cursor draining provides
+  active-window completeness without loading complete message history.
 - Route responses use app-owned schemas and serializers. Do not expose ORM
   objects or persisted JSON fields directly.

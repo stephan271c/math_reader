@@ -36,6 +36,7 @@ export type ChatStopOutcome = "stopped" | "unconfirmed";
 
 export type ResumableChatSessionPorts = Readonly<{
   observation: ChatThreadObservationState;
+  onSubmissionResponse: (scope: ResumableChatScope) => void;
   onSubmissionStarted: (scope: ResumableChatScope) => void;
   prepareSendMessagesRequest: (
     options: SendRequestOptions,
@@ -243,6 +244,7 @@ export class ResumableChatSession {
     this.#ports.onSubmissionStarted(scope);
     try {
       const response = await sanitizeChatTransportResponse(await request);
+      this.#ports.onSubmissionResponse(scope);
       const streamId = response.headers.get(RESUMABLE_STREAM_ID_HEADER);
       if (!streamId) {
         this.#storage.clear();

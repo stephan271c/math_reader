@@ -254,9 +254,11 @@ const emptyPdfViewerHighlights = {
 };
 
 function ChatPanelSelectionFixture({
+  events,
   onControls,
   pendingSelectionText,
 }: {
+  events: string[];
   onControls: (controls: SelectionFixtureControls | null) => void;
   pendingSelectionText?: string;
 }) {
@@ -322,8 +324,18 @@ function ChatPanelSelectionFixture({
   return (
     <PdfViewerSelectionContext.Provider
       value={{
+        acknowledgeActiveThreadSelectionHandoff: () => undefined,
+        activeThreadSelectionHandoff: null,
         addDraftToContext: () => null,
+        handoffPendingEntries: (_scope, entries) => {
+          events.push(
+            `selection-handoff:${entries.map(({ id }) => id).join(",")}`,
+          );
+        },
         removePendingEntries: (entries) => {
+          events.push(
+            `selection-remove:${entries.map(({ id }) => id).join(",")}`,
+          );
           removeCapturedPendingSelections(entries.map(({ id }) => id));
         },
         viewerSelectionDraft: null,
@@ -335,12 +347,14 @@ function ChatPanelSelectionFixture({
 }
 
 function ProjectKeyedChatPanel({
+  events,
   onCapture,
   onSelectionControls,
   pendingSelectionText,
   workspaceCaptureReadiness,
   workspaceCaptureScope,
 }: {
+  events: string[];
   onCapture: (projectId: string) => MathReaderRunContext["workspaceState"];
   onSelectionControls: (controls: SelectionFixtureControls | null) => void;
   pendingSelectionText?: string;
@@ -361,6 +375,7 @@ function ProjectKeyedChatPanel({
           scopeOverride={workspaceCaptureScope}
         />
         <ChatPanelSelectionFixture
+          events={events}
           onControls={onSelectionControls}
           pendingSelectionText={pendingSelectionText}
         />
@@ -1389,6 +1404,7 @@ export function renderRuntimeHarness(
                     : null,
                   options.renderChatPanel
                     ? createElement(ProjectKeyedChatPanel, {
+                        events,
                         onCapture: handleWorkspaceCapture,
                         onSelectionControls: handleSelectionControls,
                         pendingSelectionText: options.pendingSelectionText,

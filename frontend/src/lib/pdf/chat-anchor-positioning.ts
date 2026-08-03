@@ -93,56 +93,53 @@ export function buildChatAnchorPositions({
     return [];
   }
 
-  return anchors.flatMap((anchor, index) =>
-    anchor.pages.flatMap((page) => {
-      const pageRect = toChatAnchorViewportRect(page.rect);
-      if (!pageRect) return [];
+  return anchors.flatMap((anchor, index) => {
+    const page = anchor.pages[0];
+    const pageRect = toChatAnchorViewportRect(page.rect);
+    if (!pageRect) return [];
 
-      const contentRect = getPageRectContentPosition(page.page_index, pageRect);
-      if (!contentRect) return [];
+    const contentRect = getPageRectContentPosition(page.page_index, pageRect);
+    if (!contentRect) return [];
 
-      const rectLeft = contentOrigin.left + contentRect.origin.x;
-      const rectTop = contentOrigin.top + contentRect.origin.y;
-      const rectRight = rectLeft + contentRect.size.width;
-      const rectBottom = rectTop + contentRect.size.height;
-      if (
-        rectRight < viewportBounds.left ||
-        rectLeft > viewportRight ||
-        rectBottom < viewportBounds.top ||
-        rectTop > viewportBottom
-      ) {
-        return [];
-      }
+    const rectLeft = contentOrigin.left + contentRect.origin.x;
+    const rectTop = contentOrigin.top + contentRect.origin.y;
+    const rectRight = rectLeft + contentRect.size.width;
+    const rectBottom = rectTop + contentRect.size.height;
+    if (
+      rectRight < viewportBounds.left ||
+      rectLeft > viewportRight ||
+      rectBottom < viewportBounds.top ||
+      rectTop > viewportBottom
+    ) {
+      return [];
+    }
 
-      const pageBounds = getPageContentBounds?.(page.page_index);
-      let rawLeft =
-        rectRight + CHAT_ANCHOR_GAP + (index % 3) * CHAT_ANCHOR_STAGGER_SIZE;
-      if (pageBounds) {
-        const pageLeft = contentOrigin.left + pageBounds.origin.x;
-        const pageRight = pageLeft + pageBounds.size.width;
-        const pageLeftAnchor = pageLeft + CHAT_ANCHOR_PAGE_MARGIN;
-        const pageRightAnchor =
-          pageRight - CHAT_ANCHOR_BUTTON_SIZE - CHAT_ANCHOR_PAGE_MARGIN;
-        const leftMarginSpace = rectLeft - pageLeft;
-        const rightMarginSpace = pageRight - rectRight;
+    const pageBounds = getPageContentBounds?.(page.page_index);
+    let rawLeft =
+      rectRight + CHAT_ANCHOR_GAP + (index % 3) * CHAT_ANCHOR_STAGGER_SIZE;
+    if (pageBounds) {
+      const pageLeft = contentOrigin.left + pageBounds.origin.x;
+      const pageRight = pageLeft + pageBounds.size.width;
+      const pageLeftAnchor = pageLeft + CHAT_ANCHOR_PAGE_MARGIN;
+      const pageRightAnchor =
+        pageRight - CHAT_ANCHOR_BUTTON_SIZE - CHAT_ANCHOR_PAGE_MARGIN;
+      const leftMarginSpace = rectLeft - pageLeft;
+      const rightMarginSpace = pageRight - rectRight;
 
-        rawLeft =
-          rightMarginSpace >= leftMarginSpace
-            ? pageRightAnchor
-            : pageLeftAnchor;
-      }
-      const rawTop = rectTop + Math.floor(index / 3) * CHAT_ANCHOR_STAGGER_SIZE;
-      const left = Math.max(minLeft, Math.min(rawLeft, maxLeft));
-      const top = Math.max(minTop, Math.min(rawTop, maxTop));
-      return [
-        {
-          id: `${anchor.id}:${page.page_index}`,
-          threadId: anchor.thread_id,
-          preview: anchor.preview,
-          left,
-          top,
-        },
-      ];
-    }),
-  );
+      rawLeft =
+        rightMarginSpace >= leftMarginSpace ? pageRightAnchor : pageLeftAnchor;
+    }
+    const rawTop = rectTop + Math.floor(index / 3) * CHAT_ANCHOR_STAGGER_SIZE;
+    const left = Math.max(minLeft, Math.min(rawLeft, maxLeft));
+    const top = Math.max(minTop, Math.min(rawTop, maxTop));
+    return [
+      {
+        id: anchor.id,
+        threadId: anchor.thread_id,
+        preview: anchor.preview,
+        left,
+        top,
+      },
+    ];
+  });
 }

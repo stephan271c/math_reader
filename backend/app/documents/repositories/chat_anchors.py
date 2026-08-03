@@ -14,12 +14,16 @@ from dataclasses import dataclass
 import json
 from uuid import UUID
 
-from sqlalchemy import Integer, cast, exists, func, select
+from sqlalchemy import Integer, and_, cast, exists, func, or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.chat.models import ChatMessage
+from app.chat.enums import ChatMessageRole
+from app.chat.models import ChatMessage, ChatThread
 from app.documents.enums import DocumentChatAnchorSource
-from app.documents.exceptions import DocumentChatAnchorCursorInvalidError
+from app.documents.exceptions import (
+    DocumentChatAnchorCursorInvalidError,
+    ThreadSelectionHighlightCursorInvalidError,
+)
 from app.documents.models import DocumentChatAnchor
 from app.documents.schemas import CHAT_ANCHOR_OVERLAY_PREVIEW_MAX_CODE_POINTS
 
@@ -35,11 +39,33 @@ class ChatAnchorOverlayRow:
 
 
 @dataclass(frozen=True, slots=True)
+class ThreadSelectionHighlightRow:
+    """One exact persisted rectangle plus its deterministic storage position."""
+
+    anchor_id: UUID
+    page_position: int
+    rect_position: int
+    page_index: int
+    rect_json: object
+
+
+@dataclass(frozen=True, slots=True)
 class _ChatAnchorOverlayCursor:
     anchor_id: UUID
     document_id: UUID
     page_start: int
     page_end: int
+
+
+@dataclass(frozen=True, slots=True)
+class _ThreadSelectionHighlightCursor:
+    anchor_id: UUID
+    document_id: UUID
+    page_end: int
+    page_position: int
+    page_start: int
+    rect_position: int
+    thread_id: UUID
 
 
 class DocumentChatAnchorRepository:
@@ -119,6 +145,35 @@ class DocumentChatAnchorRepository:
 
         self.session.add_all(anchors)
 
+    async def get_thread_anchor(self, thread_id: UUID) -> DocumentChatAnchor | None:
+        """Return the one explicit stable anchor for a thread, if present."""
+
+        return await self.session.scalar(
+            select(DocumentChatAnchor).where(
+                DocumentChatAnchor.thread_id == thread_id,
+                DocumentChatAnchor.source == DocumentChatAnchorSource.thread_anchor,
+            )
+        )
+
+    def add_thread_anchor(self, anchor: DocumentChatAnchor) -> None:
+        """Stage one caller-validated explicit stable thread anchor."""
+
+        self.session.add(anchor)
+
+    async def claim_thread_anchor_initialization(self, thread_id: UUID) -> bool:
+        """Atomically reserve a thread's one lifetime stable-anchor capture."""
+
+        claimed = await self.session.scalar(
+            update(ChatThread)
+            .where(
+                ChatThread.id == thread_id,
+                ChatThread.stable_anchor_initialized.is_(False),
+            )
+            .values(stable_anchor_initialized=True)
+            .returning(ChatThread.id)
+        )
+        return claimed is not None
+
     async def list_chat_anchor_overlays(
         self,
         *,
@@ -152,6 +207,7 @@ class DocumentChatAnchorRepository:
             DocumentChatAnchor.pages_json,
         ).where(
             DocumentChatAnchor.document_id == document_id,
+            DocumentChatAnchor.source == DocumentChatAnchorSource.thread_anchor,
             self._page_overlap_predicate(page_start=page_start, page_end=page_end),
         )
         if cursor_value is not None:
@@ -174,6 +230,143 @@ class DocumentChatAnchorRepository:
             else None
         )
         return page, next_cursor
+
+    async def list_thread_selection_highlights(
+        self,
+        *,
+        thread_id: UUID,
+        document_id: UUID,
+        page_start: int,
+        page_end: int,
+        cursor: str | None,
+        limit: int,
+    ) -> tuple[list[ThreadSelectionHighlightRow], str | None]:
+        """Read one bounded page of exact linked submitted-selection rectangles."""
+
+        cursor_value = None
+        if cursor is not None:
+            decoded = _decode_highlight_cursor(cursor)
+            if (
+                decoded.thread_id != thread_id
+                or decoded.document_id != document_id
+                or decoded.page_start != page_start
+                or decoded.page_end != page_end
+            ):
+                raise ThreadSelectionHighlightCursorInvalidError()
+            cursor_value = decoded
+
+        page, rect, page_position, rect_position, page_index = (
+            self._selection_rectangle_projection()
+        )
+        statement = (
+            select(
+                DocumentChatAnchor.id,
+                page_position.label("page_position"),
+                rect_position.label("rect_position"),
+                page_index.label("page_index"),
+                rect.c.value.label("rect_json"),
+            )
+            .select_from(DocumentChatAnchor)
+            .join(
+                ChatMessage,
+                and_(
+                    ChatMessage.id == DocumentChatAnchor.message_id,
+                    ChatMessage.thread_id == DocumentChatAnchor.thread_id,
+                ),
+            )
+            .join(page, true())
+            .join(rect, true())
+            .where(
+                DocumentChatAnchor.thread_id == thread_id,
+                DocumentChatAnchor.document_id == document_id,
+                DocumentChatAnchor.source
+                == DocumentChatAnchorSource.submitted_selection,
+                DocumentChatAnchor.message_id.is_not(None),
+                ChatMessage.role == ChatMessageRole.human,
+                page_index.between(page_start, page_end),
+            )
+        )
+        if cursor_value is not None:
+            statement = statement.where(
+                or_(
+                    DocumentChatAnchor.id > cursor_value.anchor_id,
+                    and_(
+                        DocumentChatAnchor.id == cursor_value.anchor_id,
+                        page_position > cursor_value.page_position,
+                    ),
+                    and_(
+                        DocumentChatAnchor.id == cursor_value.anchor_id,
+                        page_position == cursor_value.page_position,
+                        rect_position > cursor_value.rect_position,
+                    ),
+                )
+            )
+
+        result = await self.session.execute(
+            statement.order_by(
+                DocumentChatAnchor.id.asc(),
+                page_position.asc(),
+                rect_position.asc(),
+            ).limit(limit + 1)
+        )
+        rows = [ThreadSelectionHighlightRow(*row) for row in result.all()]
+        has_more = len(rows) > limit
+        bounded_page = rows[:limit]
+        last = bounded_page[-1] if bounded_page else None
+        next_cursor = (
+            _encode_highlight_cursor(
+                last,
+                thread_id=thread_id,
+                document_id=document_id,
+                page_start=page_start,
+                page_end=page_end,
+            )
+            if has_more and last is not None
+            else None
+        )
+        return bounded_page, next_cursor
+
+    def _selection_rectangle_projection(self):
+        """Build page/rectangle JSON table projections for a supported dialect."""
+
+        dialect_name = self.session.get_bind().dialect.name
+        if dialect_name == "postgresql":
+            page = (
+                func.jsonb_array_elements(DocumentChatAnchor.pages_json)
+                .table_valued("value", with_ordinality="position")
+                .render_derived()
+                .alias("selection_page")
+            )
+            rect = (
+                func.jsonb_array_elements(page.c.value.op("->")("rects"))
+                .table_valued("value", with_ordinality="position")
+                .render_derived()
+                .alias("selection_rect")
+            )
+            page_index = cast(page.c.value.op("->>")("page_index"), Integer)
+        else:
+            page = (
+                func.json_each(DocumentChatAnchor.pages_json)
+                .table_valued("key", "value")
+                .alias("selection_page")
+            )
+            rect = (
+                func.json_each(func.json_extract(page.c.value, "$.rects"))
+                .table_valued("key", "value")
+                .alias("selection_rect")
+            )
+            page_index = cast(func.json_extract(page.c.value, "$.page_index"), Integer)
+        return (
+            page,
+            rect,
+            cast(
+                page.c.position if dialect_name == "postgresql" else page.c.key, Integer
+            ),
+            cast(
+                rect.c.position if dialect_name == "postgresql" else rect.c.key, Integer
+            ),
+            page_index,
+        )
 
     def _page_overlap_predicate(self, *, page_start: int, page_end: int):
         """Build the supported-dialect JSON array overlap predicate."""
@@ -255,3 +448,72 @@ def _decode_overlay_cursor(value: str) -> _ChatAnchorOverlayCursor:
         ValueError,
     ) as exc:
         raise DocumentChatAnchorCursorInvalidError() from exc
+
+
+def _encode_highlight_cursor(
+    row: ThreadSelectionHighlightRow,
+    *,
+    thread_id: UUID,
+    document_id: UUID,
+    page_start: int,
+    page_end: int,
+) -> str:
+    payload = json.dumps(
+        {
+            "anchor_id": str(row.anchor_id),
+            "document_id": str(document_id),
+            "page_end": page_end,
+            "page_position": row.page_position,
+            "page_start": page_start,
+            "rect_position": row.rect_position,
+            "thread_id": str(thread_id),
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    return urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+
+def _decode_highlight_cursor(value: str) -> _ThreadSelectionHighlightCursor:
+    if not value or len(value) > 512:
+        raise ThreadSelectionHighlightCursorInvalidError()
+    try:
+        decoded = urlsafe_b64decode(value + "=" * (-len(value) % 4))
+        payload = json.loads(decoded)
+        if not isinstance(payload, dict) or set(payload) != {
+            "anchor_id",
+            "document_id",
+            "page_end",
+            "page_position",
+            "page_start",
+            "rect_position",
+            "thread_id",
+        }:
+            raise ValueError
+        integer_fields = (
+            payload["page_start"],
+            payload["page_end"],
+            payload["page_position"],
+            payload["rect_position"],
+        )
+        if any(type(item) is not int or item < 0 for item in integer_fields):
+            raise ValueError
+        if payload["page_end"] < payload["page_start"]:
+            raise ValueError
+        return _ThreadSelectionHighlightCursor(
+            anchor_id=UUID(payload["anchor_id"]),
+            document_id=UUID(payload["document_id"]),
+            page_end=payload["page_end"],
+            page_position=payload["page_position"],
+            page_start=payload["page_start"],
+            rect_position=payload["rect_position"],
+            thread_id=UUID(payload["thread_id"]),
+        )
+    except (
+        Base64DecodeError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        raise ThreadSelectionHighlightCursorInvalidError() from exc

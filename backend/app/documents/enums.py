@@ -35,3 +35,4 @@ class DocumentChatAnchorSource(StrEnum):
 
     manual = "manual"
     submitted_selection = "submitted_selection"
+    thread_anchor = "thread_anchor"

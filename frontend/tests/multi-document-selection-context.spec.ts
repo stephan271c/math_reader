@@ -24,6 +24,7 @@ import {
   PROJECT_ALPHA_ID,
   setupSidebarWorkflowMocks,
   THREAD_FIRST_ID,
+  THREAD_SECOND_ID,
   type SidebarWorkflowRequestLog,
 } from "./fixtures/sidebar-workflow";
 
@@ -38,6 +39,10 @@ const ALPHA_LINES = [
 const BETA_LINES = [
   { text: BETA, x: 72, y: 640 },
 ] satisfies readonly SelectionPdfLine[];
+const SECOND_THREAD_HIGHLIGHT = {
+  page_index: 0,
+  rect: { x0: 310, x1: 500, y0: 500, y1: 524 },
+} as const;
 
 type SelectionFixture = {
   log: SidebarWorkflowRequestLog;
@@ -51,6 +56,12 @@ async function setupSelectionFixture(page: Page): Promise<SelectionFixture> {
   const log = await setupSidebarWorkflowMocks(page, {
     apiOrigin: MOCK_API_ORIGIN,
     includeThreadRead: true,
+    olderSecondThreadSelection: {
+      documentId: DOC_INDEXED_ID,
+      highlight: SECOND_THREAD_HIGHLIGHT,
+      text: "Older second-thread selection",
+    },
+    withoutInitialAnchors: true,
   });
   const resolveBodies: SelectionFixture["resolveBodies"] = [];
   const pdfs = new Map([
@@ -315,14 +326,12 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
   ).toBeVisible();
   await expect(pendingCard(page, alphaText)).toBeHidden();
   await expect(pendingCard(page, betaText)).toBeHidden();
-  await expect.poll(() => readTransientHighlightCount(page)).toBe(0);
+  await expect.poll(() => readTransientHighlightCount(page)).toBe(1);
+  const firstThreadHighlightLocations =
+    await readTransientHighlightLocations(page);
 
   const startBody = log.startBodies[0] as ChatStreamSubmitRequest;
   expect(Object.keys(startBody).sort()).toEqual([
-    "agentApiKey",
-    "agentBaseUrl",
-    "agentModel",
-    "agentProvider",
     "agentReasoningEffort",
     "command",
     "selections",
@@ -379,17 +388,50 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
       threadId: THREAD_FIRST_ID,
     },
   ]);
+  expect(log.stableAnchors).toEqual([
+    expect.objectContaining({ preview: betaText, thread_id: THREAD_FIRST_ID }),
+  ]);
 
   await chooseThread(page, "Second thread");
   await showDocuments(page);
   await openOrActivateDocument(page, DOC_INDEXED_ID, "Indexed Paper");
-  await page.getByRole("button", { name: alphaText, exact: true }).click();
-  await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
-
-  await chooseThread(page, "Second thread");
-  await showDocuments(page);
+  await expect
+    .poll(
+      () =>
+        log.selectionHighlightResponses
+          .filter(
+            ({ documentId, threadId }) =>
+              documentId === DOC_INDEXED_ID && threadId === THREAD_SECOND_ID,
+          )
+          .at(-1)?.count,
+    )
+    .toBe(1);
+  await expect.poll(() => readTransientHighlightCount(page)).toBe(1);
+  await expect
+    .poll(() => readTransientHighlightLocations(page))
+    .not.toEqual(firstThreadHighlightLocations);
+  expect(
+    log.messageRequests.filter(({ threadId }) => threadId === THREAD_SECOND_ID),
+  ).toEqual([{ before: null, threadId: THREAD_SECOND_ID }]);
+  await expect(
+    page.getByRole("button", { name: alphaText, exact: true }),
+  ).toHaveCount(0);
   await openOrActivateDocument(page, DOC_SECOND_ID, "Second Indexed Paper");
-  await page.getByRole("button", { name: betaText, exact: true }).click();
+  await expect.poll(() => readTransientHighlightCount(page)).toBe(0);
+  await expect
+    .poll(
+      () =>
+        log.chatAnchorResponses
+          .filter(({ documentId }) => documentId === DOC_SECOND_ID)
+          .at(-1)?.previews,
+    )
+    .toEqual([betaText]);
+  const stableAnchor = page.getByRole("button", {
+    name: betaText,
+    exact: true,
+  });
+  await expect(stableAnchor).toHaveCount(1);
+  await stableAnchor.click();
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
 
   await page.reload();
@@ -409,15 +451,27 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
   );
   await expect.poll(() => isPdfPageReady(page), { timeout: 10_000 }).toBe(true);
   await expect.poll(() => readPdfSelectionProbe(page)).toBeNull();
-  await expect.poll(() => readTransientHighlightCount(page)).toBe(0);
+  await expect
+    .poll(
+      () =>
+        log.selectionHighlightResponses
+          .filter(
+            ({ documentId, threadId }) =>
+              documentId === DOC_INDEXED_ID && threadId === THREAD_FIRST_ID,
+          )
+          .at(-1)?.count,
+    )
+    .toBe(1);
+  await expect.poll(() => readTransientHighlightCount(page)).toBe(1);
   await expect(
     page.getByRole("button", { name: alphaText, exact: true }),
-  ).toBeVisible();
+  ).toHaveCount(0);
   await page.getByRole("tab", { name: "Second Indexed Paper" }).click();
   await expect.poll(() => isPdfPageReady(page), { timeout: 10_000 }).toBe(true);
+  await expect.poll(() => readTransientHighlightCount(page)).toBe(1);
   await expect(
     page.getByRole("button", { name: betaText, exact: true }),
-  ).toBeVisible();
+  ).toHaveCount(1);
 });
 
 test("two locations in one PDF append highlights and clear independently", async ({
@@ -518,5 +572,10 @@ test("two locations in one PDF append highlights and clear independently", async
   await expect(
     page.getByRole("button", { name: "Clear selection" }),
   ).toHaveCount(0);
-  await expect.poll(() => readTransientHighlightCount(page)).toBe(0);
+  await expect
+    .poll(async () => {
+      const locations = await readTransientHighlightLocations(page);
+      return locations.flatMap((location) => location.rects).length;
+    })
+    .toBe(2);
 });
