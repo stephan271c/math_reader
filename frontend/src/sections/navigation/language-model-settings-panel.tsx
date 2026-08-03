@@ -7,10 +7,7 @@ import {
   type AgentProvider,
   type AgentReasoningEffort,
 } from "@/lib/chat/scope";
-import {
-  DEFAULT_EXTRACTION_CHUNK_LIMIT,
-  useSettingsStore,
-} from "@/lib/settings-store";
+import { useSettingsStore } from "@/lib/settings-store";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -234,7 +231,7 @@ export function LanguageModelSettingsPanel() {
                 id="extractionApiKey"
                 type="password"
                 placeholder="sk-..."
-                value={extractionApiKey}
+                value={extractionApiKey ?? ""}
                 onChange={(event) =>
                   setExtractionSettings({
                     extractionApiKey: event.target.value,
@@ -248,7 +245,7 @@ export function LanguageModelSettingsPanel() {
               <Input
                 id="extractionModel"
                 placeholder="e.g. glm-5.1, gpt-4o, claude-3-5-sonnet-20241022"
-                value={extractionModel}
+                value={extractionModel ?? ""}
                 onChange={(event) =>
                   setExtractionSettings({
                     extractionModel: event.target.value,
@@ -259,7 +256,7 @@ export function LanguageModelSettingsPanel() {
 
             <ProviderField
               id="extractionProvider"
-              value={extractionProvider}
+              value={extractionProvider ?? ""}
               onChange={(nextProvider) =>
                 setExtractionSettings({ extractionProvider: nextProvider })
               }
@@ -270,7 +267,7 @@ export function LanguageModelSettingsPanel() {
               <Input
                 id="extractionBaseUrl"
                 placeholder="e.g. https://api.z.ai/api/paas/v4/, https://openrouter.ai/api/v1"
-                value={extractionBaseUrl}
+                value={extractionBaseUrl ?? ""}
                 onChange={(event) =>
                   setExtractionSettings({
                     extractionBaseUrl: event.target.value,
@@ -280,19 +277,20 @@ export function LanguageModelSettingsPanel() {
             </div>
 
             <div className="grid gap-2">
-              <Label htmlFor="extractionChunkLimit">Chunk Size</Label>
+              <Label htmlFor="extractionChunkLimit">Chunk Size Override</Label>
               <Input
                 id="extractionChunkLimit"
                 type="number"
                 min={1}
                 step={1000}
-                value={extractionChunkLimit}
+                value={extractionChunkLimit ?? ""}
+                placeholder="Backend default"
                 onChange={(event) => {
                   const parsed = Number.parseInt(event.target.value, 10);
                   setExtractionSettings({
                     extractionChunkLimit: Number.isFinite(parsed)
                       ? Math.max(1, parsed)
-                      : DEFAULT_EXTRACTION_CHUNK_LIMIT,
+                      : undefined,
                   });
                 }}
               />
@@ -300,7 +298,7 @@ export function LanguageModelSettingsPanel() {
 
             <ReasoningSettingsSection
               id="extractionReasoningEffort"
-              value={extractionReasoningEffort}
+              value={extractionReasoningEffort ?? ""}
               onChange={(nextEffort) =>
                 setExtractionSettings({
                   extractionReasoningEffort: nextEffort,

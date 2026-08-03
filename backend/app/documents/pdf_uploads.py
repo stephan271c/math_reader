@@ -74,7 +74,6 @@ class ValidatedSourcePdfUpload(ValidatedSourcePdf):
         cls,
         upload: UploadFile,
         *,
-        title: str,
         max_size_bytes: int,
     ) -> "ValidatedSourcePdfUpload":
         payload = await _read_bounded_upload(
@@ -82,10 +81,11 @@ class ValidatedSourcePdfUpload(ValidatedSourcePdf):
             max_size_bytes=max_size_bytes,
             purpose="Source",
         )
+        filename = _normalized_filename(upload.filename)
         return cls.from_bytes(
             payload,
-            filename=_normalized_filename(upload.filename),
-            title=title,
+            filename=filename,
+            title=filename,
             max_size_bytes=max_size_bytes,
         )
 
@@ -107,8 +107,9 @@ async def _read_bounded_upload(
 
 
 def _normalized_filename(filename: str | None) -> str:
-    normalized = (filename or "").strip()
-    return normalized or "document.pdf"
+    normalized = (filename or "").replace("\x00", "").strip()
+    normalized = normalized.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    return (normalized or "document.pdf")[:255]
 
 
 def _validated_sha256(value: object) -> str:

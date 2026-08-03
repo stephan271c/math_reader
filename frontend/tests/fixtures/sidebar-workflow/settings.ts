@@ -8,7 +8,6 @@ export function settingsHandlers(): MockApiHandler[] {
       await fulfillJson(context.route, {
         active: { provider: "glmocr" },
         configured: { provider: "glmocr" },
-        restart_required: false,
       });
       return true;
     },

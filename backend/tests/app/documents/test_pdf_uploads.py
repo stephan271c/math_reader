@@ -91,12 +91,11 @@ async def test_source_pdf_upload_accepts_valid_pdf() -> None:
 
     upload = await ValidatedSourcePdfUpload.from_upload(
         _upload(payload),
-        title=" Paper Title ",
         max_size_bytes=len(payload),
     )
 
     assert upload.filename == "paper.pdf"
-    assert upload.title == "Paper Title"
+    assert upload.title == "paper.pdf"
     assert upload.payload == payload
     assert upload.page_count == 1
     assert upload.sha256 == hashlib.sha256(payload).hexdigest()
@@ -164,7 +163,6 @@ async def test_source_pdf_upload_accepts_valid_pdf_regardless_of_content_type() 
 
     upload = await ValidatedSourcePdfUpload.from_upload(
         _upload(payload, content_type="text/plain"),
-        title="Paper",
         max_size_bytes=len(payload),
     )
 
@@ -177,11 +175,35 @@ async def test_source_pdf_upload_normalizes_blank_filename() -> None:
 
     upload = await ValidatedSourcePdfUpload.from_upload(
         _upload(payload, filename="  "),
-        title="Paper",
         max_size_bytes=len(payload),
     )
 
     assert upload.filename == "document.pdf"
+    assert upload.title == "document.pdf"
+
+
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        ("  /tmp/ Paper.pdf  ", "Paper.pdf"),
+        (r"C:\\Users\\reader\\Paper.pdf", "Paper.pdf"),
+        ("unsafe\x00.pdf", "unsafe.pdf"),
+        ("x" * 300 + ".pdf", "x" * 255),
+    ],
+)
+async def test_source_pdf_upload_derives_bounded_title_from_normalized_filename(
+    filename: str,
+    expected: str,
+) -> None:
+    payload = _one_page_pdf()
+
+    upload = await ValidatedSourcePdfUpload.from_upload(
+        _upload(payload, filename=filename),
+        max_size_bytes=len(payload),
+    )
+
+    assert upload.filename == expected
+    assert upload.title == expected
 
 
 @pytest.mark.parametrize(
@@ -217,7 +239,6 @@ async def test_source_pdf_upload_rejects_invalid_payloads(
     with pytest.raises(InvalidPdfUploadError) as exc_info:
         await ValidatedSourcePdfUpload.from_upload(
             _upload(payload),
-            title="Paper",
             max_size_bytes=max_size_bytes,
         )
 
@@ -231,7 +252,6 @@ async def test_pdf_upload_rejects_oversized_payload() -> None:
     with pytest.raises(InvalidPdfUploadError) as exc_info:
         await ValidatedSourcePdfUpload.from_upload(
             _upload(payload),
-            title="Paper",
             max_size_bytes=len(payload) - 1,
         )
 
@@ -245,7 +265,6 @@ async def test_pdf_upload_reads_exact_limit_with_one_bounded_request() -> None:
 
     validated = await ValidatedSourcePdfUpload.from_upload(
         upload,
-        title="Paper",
         max_size_bytes=len(payload),
     )
 
@@ -260,7 +279,6 @@ async def test_pdf_upload_rejects_limit_plus_one_after_one_bounded_request() -> 
     with pytest.raises(InvalidPdfUploadError) as exc_info:
         await ValidatedSourcePdfUpload.from_upload(
             upload,
-            title="Paper",
             max_size_bytes=len(valid_pdf),
         )
 

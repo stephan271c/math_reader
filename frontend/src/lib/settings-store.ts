@@ -1,15 +1,9 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type {
-  AgentProvider,
-  AgentReasoningEffort,
-  LiteLLMChatProvider,
-} from "@/lib/chat/scope";
+import type { AgentProvider, AgentReasoningEffort } from "@/lib/chat/scope";
 
 type ExtractionProvider = AgentProvider;
 type ExtractionReasoningEffort = AgentReasoningEffort;
-
-export const DEFAULT_EXTRACTION_CHUNK_LIMIT = 30000;
 
 export interface SettingsState {
   // Agent LLM Settings
@@ -20,12 +14,12 @@ export interface SettingsState {
   agentReasoningEffort: AgentReasoningEffort;
 
   // Extraction LLM Settings
-  extractionApiKey: string;
-  extractionModel: string;
-  extractionProvider: ExtractionProvider;
-  extractionBaseUrl: string;
-  extractionChunkLimit: number;
-  extractionReasoningEffort: ExtractionReasoningEffort;
+  extractionApiKey?: string;
+  extractionModel?: string;
+  extractionProvider?: ExtractionProvider;
+  extractionBaseUrl?: string;
+  extractionChunkLimit?: number;
+  extractionReasoningEffort?: ExtractionReasoningEffort;
 
   // Actions
   setAgentSettings: (
@@ -65,16 +59,64 @@ const initialState: Omit<
   agentProvider: "",
   agentBaseUrl: "",
   agentReasoningEffort: "",
-  extractionApiKey: "",
-  extractionModel: "",
-  extractionProvider: "",
-  extractionBaseUrl: "",
-  extractionChunkLimit: DEFAULT_EXTRACTION_CHUNK_LIMIT,
-  extractionReasoningEffort: "",
+  extractionApiKey: undefined,
+  extractionModel: undefined,
+  extractionProvider: undefined,
+  extractionBaseUrl: undefined,
+  extractionChunkLimit: undefined,
+  extractionReasoningEffort: undefined,
 };
 
-function hasText(value: unknown): boolean {
-  return typeof value === "string" && value.trim().length > 0;
+function extractionOverrideText(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0
+    ? value
+    : undefined;
+}
+
+function normalizeExtractionSettingsUpdate(
+  settings: Parameters<SettingsState["setExtractionSettings"]>[0],
+): Parameters<SettingsState["setExtractionSettings"]>[0] {
+  return {
+    ...(Object.hasOwn(settings, "extractionApiKey")
+      ? {
+          extractionApiKey: extractionOverrideText(settings.extractionApiKey),
+        }
+      : {}),
+    ...(Object.hasOwn(settings, "extractionBaseUrl")
+      ? {
+          extractionBaseUrl: extractionOverrideText(settings.extractionBaseUrl),
+        }
+      : {}),
+    ...(Object.hasOwn(settings, "extractionChunkLimit")
+      ? {
+          extractionChunkLimit:
+            typeof settings.extractionChunkLimit === "number" &&
+            Number.isFinite(settings.extractionChunkLimit) &&
+            settings.extractionChunkLimit >= 1
+              ? settings.extractionChunkLimit
+              : undefined,
+        }
+      : {}),
+    ...(Object.hasOwn(settings, "extractionModel")
+      ? {
+          extractionModel: extractionOverrideText(settings.extractionModel),
+        }
+      : {}),
+    ...(Object.hasOwn(settings, "extractionProvider")
+      ? {
+          extractionProvider: extractionOverrideText(
+            settings.extractionProvider,
+          ) as ExtractionProvider | undefined,
+        }
+      : {}),
+    ...(Object.hasOwn(settings, "extractionReasoningEffort")
+      ? {
+          extractionReasoningEffort: extractionOverrideText(
+            settings.extractionReasoningEffort,
+          ) as ExtractionReasoningEffort | undefined,
+        }
+      : {}),
+  };
 }
 
 export function migrateSettingsState(
@@ -85,42 +127,29 @@ export function migrateSettingsState(
     return persistedState;
   }
 
-  let migratedState = persistedState as Partial<SettingsState>;
-
-  if (
-    version === 0 &&
-    !hasText(migratedState.extractionProvider) &&
-    hasText(migratedState.extractionApiKey) &&
-    hasText(migratedState.extractionModel) &&
-    hasText(migratedState.extractionBaseUrl)
-  ) {
-    migratedState = {
-      ...migratedState,
-      extractionProvider: "openai" satisfies LiteLLMChatProvider,
-    };
-  }
-
+  const migratedState = persistedState as Partial<SettingsState>;
   const migratedChunkLimit = migratedState.extractionChunkLimit;
-  if (
-    version < 2 &&
-    (typeof migratedChunkLimit !== "number" ||
-      !Number.isFinite(migratedChunkLimit) ||
-      migratedChunkLimit < 1)
-  ) {
-    migratedState = {
-      ...migratedState,
-      extractionChunkLimit: DEFAULT_EXTRACTION_CHUNK_LIMIT,
-    };
-  }
 
-  if (version < 3 && !hasText(migratedState.extractionReasoningEffort)) {
-    migratedState = {
-      ...migratedState,
-      extractionReasoningEffort: "",
-    };
-  }
-
-  return migratedState;
+  return {
+    ...migratedState,
+    extractionApiKey: extractionOverrideText(migratedState.extractionApiKey),
+    extractionBaseUrl: extractionOverrideText(migratedState.extractionBaseUrl),
+    extractionChunkLimit:
+      version < 4 && migratedChunkLimit === 30000
+        ? undefined
+        : typeof migratedChunkLimit === "number" &&
+            Number.isFinite(migratedChunkLimit) &&
+            migratedChunkLimit >= 1
+          ? migratedChunkLimit
+          : undefined,
+    extractionModel: extractionOverrideText(migratedState.extractionModel),
+    extractionProvider: extractionOverrideText(
+      migratedState.extractionProvider,
+    ) as ExtractionProvider | undefined,
+    extractionReasoningEffort: extractionOverrideText(
+      migratedState.extractionReasoningEffort,
+    ) as ExtractionReasoningEffort | undefined,
+  };
 }
 
 export const useSettingsStore = create<SettingsState>()(
@@ -130,12 +159,15 @@ export const useSettingsStore = create<SettingsState>()(
       setAgentSettings: (settings) =>
         set((state) => ({ ...state, ...settings })),
       setExtractionSettings: (settings) =>
-        set((state) => ({ ...state, ...settings })),
+        set((state) => ({
+          ...state,
+          ...normalizeExtractionSettingsUpdate(settings),
+        })),
       reset: () => set(initialState),
     }),
     {
       name: "lg:chat:settings", // name of the item in the storage (must be unique)
-      version: 3,
+      version: 4,
       migrate: migrateSettingsState,
       // localStorage is used by default
     },

@@ -120,48 +120,6 @@ export type ArxivDocumentImportRequest = {
      */
     arxiv_reference: string;
     extraction_config?: ExtractionPipelineConfig | null;
-    /**
-     * Title
-     */
-    title?: string | null;
-};
-
-/**
- * Body_uploadProjectDocument
- */
-export type BodyUploadProjectDocument = {
-    /**
-     * Extraction Api Key
-     */
-    extraction_api_key?: string | null;
-    /**
-     * Extraction Base Url
-     */
-    extraction_base_url?: string | null;
-    /**
-     * Extraction Chunk Limit
-     */
-    extraction_chunk_limit?: number | null;
-    /**
-     * Extraction Model
-     */
-    extraction_model?: string | null;
-    /**
-     * Extraction Provider
-     */
-    extraction_provider?: string | null;
-    /**
-     * Extraction Reasoning Effort
-     */
-    extraction_reasoning_effort?: string | null;
-    /**
-     * File
-     */
-    file: Blob | File;
-    /**
-     * Title
-     */
-    title: string;
 };
 
 /**
@@ -1107,10 +1065,6 @@ export type OcrSettingsStatus = {
     } & GlmOcrPreference) | ({
         provider: 'mineru';
     } & MineruOcrPreference);
-    /**
-     * Restart Required
-     */
-    restart_required: boolean;
 };
 
 /**
@@ -1240,6 +1194,42 @@ export type ProjectDocumentSummaryRequest = {
      * Document Ids
      */
     document_ids: Array<string>;
+};
+
+/**
+ * ProjectDocumentUploadRequest
+ *
+ * Closed multipart contract for one source PDF and optional overrides.
+ */
+export type ProjectDocumentUploadRequest = {
+    /**
+     * Extraction Api Key
+     */
+    extraction_api_key?: string | null;
+    /**
+     * Extraction Base Url
+     */
+    extraction_base_url?: string | null;
+    /**
+     * Extraction Chunk Limit
+     */
+    extraction_chunk_limit?: number | null;
+    /**
+     * Extraction Model
+     */
+    extraction_model?: string | null;
+    /**
+     * Extraction Provider
+     */
+    extraction_provider?: string | null;
+    /**
+     * Extraction Reasoning Effort
+     */
+    extraction_reasoning_effort?: string | null;
+    /**
+     * File
+     */
+    file: Blob | File;
 };
 
 /**
@@ -3696,7 +3686,7 @@ export type GetProjectDocumentSummariesResponses = {
 export type GetProjectDocumentSummariesResponse = GetProjectDocumentSummariesResponses[keyof GetProjectDocumentSummariesResponses];
 
 export type UploadProjectDocumentData = {
-    body: BodyUploadProjectDocument;
+    body: ProjectDocumentUploadRequest;
     path: {
         /**
          * Project Id

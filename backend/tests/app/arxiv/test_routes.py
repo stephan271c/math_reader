@@ -148,7 +148,6 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
             headers={"X-Request-ID": "req_arxiv_import"},
             json={
                 "arxiv_reference": "https://www.arxiv.org/pdf/2012.40013?download=1",
-                "title": "Caller fallback",
                 "extraction_config": {
                     "api_key": "test-key",
                     "model": "test-model",
@@ -236,6 +235,42 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
     assert submitted_url not in str(arxiv_diagnostics)
 
 
+async def test_arxiv_import_rejects_removed_title_override(
+    app,
+    client,
+    pdf_bytes: bytes,
+) -> None:
+    project_id = await _create_project(client, name="retired arXiv title")
+    fake = _FakeArxivClient(_acquired(pdf_bytes))
+    app.state.arxiv_client = fake
+
+    response = await client.post(
+        f"/api/v1/projects/{project_id}/documents/arxiv",
+        json={"arxiv_reference": "2012.40013", "title": "Retired override"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "request_validation_failed"
+    assert fake.requests == []
+
+
+async def test_arxiv_import_uses_reference_fallback_without_acquired_title(
+    app,
+    client,
+    pdf_bytes: bytes,
+) -> None:
+    project_id = await _create_project(client, name="arXiv title fallback")
+    app.state.arxiv_client = _FakeArxivClient(_acquired(pdf_bytes, title=None))
+
+    response = await client.post(
+        f"/api/v1/projects/{project_id}/documents/arxiv",
+        json={"arxiv_reference": "2012.40013"},
+    )
+
+    assert response.status_code == 201
+    assert response.json()["title"] == "arXiv 2012.40013v2"
+
+
 async def test_arxiv_import_off_skips_observability_wiring(
     app,
     client,
@@ -288,7 +323,6 @@ def test_arxiv_request_keeps_domain_value_and_serializes_as_string() -> None:
     assert request.arxiv_reference == ArxivReference("2012.40013", 2)
     assert request.model_dump() == {
         "arxiv_reference": "2012.40013v2",
-        "title": None,
         "extraction_config": None,
     }
     assert request.model_dump(mode="json")["arxiv_reference"] == "2012.40013v2"
@@ -380,7 +414,6 @@ async def test_failed_arxiv_provenance_write_rolls_back_creation_graph(
                 project_id=project_id,
                 document_id=document_id,
                 requested=ArxivReference("2012.40013", None),
-                requested_title=None,
             )
         await session.rollback()
 
@@ -440,7 +473,6 @@ async def test_import_service_rejects_identity_mismatch_before_document_work(
                 project_id=uuid4(),
                 document_id=uuid4(),
                 requested=requested,
-                requested_title=None,
             )
 
     validation.assert_not_called()
@@ -480,7 +512,6 @@ async def test_pdf_validation_failure_survives_observer_failure(
                 project_id=uuid4(),
                 document_id=uuid4(),
                 requested=ArxivReference("2012.40013", None),
-                requested_title=None,
                 observer=observer,
             )
 
@@ -523,7 +554,6 @@ async def test_pdf_validation_without_observer_skips_diagnostic_fields(
                 project_id=uuid4(),
                 document_id=uuid4(),
                 requested=ArxivReference("2012.40013", None),
-                requested_title=None,
             )
 
     assert exc_info.value is validation_error

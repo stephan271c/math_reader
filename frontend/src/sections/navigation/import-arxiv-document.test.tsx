@@ -18,14 +18,7 @@ import { PendingArxivDocumentCard } from "./pending-arxiv-document-card";
 import { usePendingArxivImports } from "./use-import-arxiv-document";
 
 const API_URL = "http://arxiv-import.test";
-const EXTRACTION_SETTINGS: ExtractionPipelineSettings = {
-  apiKey: "secret-extraction-key",
-  baseUrl: "https://models.test/v1",
-  chunkLimit: 20000,
-  model: "extractor-model",
-  provider: "openai",
-  reasoningEffort: "medium",
-};
+const EXTRACTION_SETTINGS: ExtractionPipelineSettings = {};
 
 function createQueryClient(): QueryClient {
   return new QueryClient({

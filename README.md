@@ -47,6 +47,19 @@ Advanced LiteLLM kwargs can be merged last with `LLM_MODEL_KWARGS_JSON`, for exa
 LLM_MODEL_KWARGS_JSON='{"reasoning":{"effort":"high","summary":"auto"}}'
 ```
 
+## Document Ingestion Overrides
+
+The backend owns the effective statement-extraction defaults. Fields under
+**Settings → Language models → Extraction Pipeline** are optional request
+overrides: leaving a field blank omits it from upload, arXiv import, and retry
+requests, while changing one field sends only that field. Uploaded documents
+take their initial title from the normalized PDF filename; arXiv imports use
+the acquired canonical title or the arXiv reference fallback.
+
+OCR settings responses expose the configured and currently active preferences.
+The frontend compares those canonical values to decide whether a restart is
+needed; the backend does not transport a separate derived restart flag.
+
 The managed GLM-OCR container uses `.runtime/ocr` as its ignored local mount by
 default. Set `OCR_ARTIFACTS_MOUNT_DIR` to use a different host directory.
 

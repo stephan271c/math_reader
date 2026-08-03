@@ -42,7 +42,6 @@ function glmStatus(): OcrSettingsStatus {
   return {
     active: { provider: "glmocr" },
     configured: { provider: "glmocr" },
-    restart_required: false,
   };
 }
 
@@ -111,7 +110,6 @@ test("save is enabled only while OCR settings differ from the configured value",
     status = {
       ...status,
       configured: { provider: "mineru", mineru_executable: null },
-      restart_required: true,
     };
     return Response.json(status);
   };
@@ -192,9 +190,6 @@ test("OCR settings come from the API and saves preserve typed payloads", async (
     status = {
       ...status,
       configured,
-      restart_required:
-        configured.provider !== status.active.provider ||
-        JSON.stringify(configured) !== JSON.stringify(status.active),
     };
     return Response.json(status);
   };
@@ -250,7 +245,6 @@ test("active MinerU shows executable guidance without an API status card", async
         provider: "mineru",
         mineru_executable: "/opt/MinerU env/bin/mineru",
       },
-      restart_required: false,
     } satisfies OcrSettingsStatus);
   t.after(() => {
     globalThis.fetch = originalFetch;
@@ -280,7 +274,6 @@ test("active MinerU and failed PUT stay visible without selecting GLM", async (t
       provider: "mineru",
       mineru_executable: "/opt/mineru/bin/mineru",
     },
-    restart_required: false,
   };
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
@@ -351,7 +344,6 @@ test("duplicate save clicks start one mutation", async (t) => {
     Response.json({
       ...glmStatus(),
       configured: { provider: "mineru", mineru_executable: null },
-      restart_required: true,
     }),
   );
   await view.findByText(/Please restart the app/);
@@ -391,7 +383,6 @@ test("edits made while a save is pending survive its response", async (t) => {
   status = {
     ...status,
     configured: { provider: "mineru", mineru_executable: null },
-    restart_required: true,
   };
   pendingPut.resolve(Response.json(status));
 
@@ -426,7 +417,6 @@ test("query cache refreshes a pristine draft but preserves newer edits", async (
         provider: "mineru",
         mineru_executable: "/canonical/mineru",
       },
-      restart_required: true,
     } satisfies OcrSettingsStatus);
   });
   const input = await view.findByLabelText("Executable path");
@@ -441,7 +431,6 @@ test("query cache refreshes a pristine draft but preserves newer edits", async (
         provider: "mineru",
         mineru_executable: "/stale/cache/path",
       },
-      restart_required: true,
     } satisfies OcrSettingsStatus);
   });
 
@@ -471,7 +460,6 @@ test("reopening refreshes a pristine draft from the canonical GET", async (t) =>
       provider: "mineru",
       mineru_executable: "/canonical/after-reopen/mineru",
     },
-    restart_required: true,
   };
   const reopened = renderPanel(client);
 
@@ -491,7 +479,6 @@ test("an obsolete response updates only its original API URL query", async (t) =
   const backendAStatus: OcrSettingsStatus = {
     ...glmStatus(),
     configured: { provider: "mineru", mineru_executable: null },
-    restart_required: true,
   };
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {

@@ -22,6 +22,7 @@ from app.ingestion.extraction_config_dispatcher import (
 )
 from app.ingestion.extraction_config_handoff import (
     DatabaseExtractionConfigReference,
+    EnvironmentExtractionConfigReference,
     ExtractionConfigHandoffPlan,
     ExtractionTaskReference,
 )
@@ -34,7 +35,11 @@ from app.ingestion.maintenance import (
     prune_expired_extraction_pipeline_configs,
 )
 from app.ingestion.models import ExtractionPipelineConfigRecord
-from app.ingestion.schemas import ResolvedExtractionPipelineConfig
+from app.ingestion.schemas import (
+    ExtractionPipelineConfig,
+    ResolvedExtractionPipelineConfig,
+    resolve_extraction_pipeline_config,
+)
 import app.observability.pipeline as observability_pipeline
 from app.document_pipeline.tasks import process_document_ocr_task
 
@@ -440,6 +445,73 @@ async def test_environment_override_database_handoff_does_not_store_api_key(
     assert record.api_key is None
     assert record.model == "env-model"
     assert record.chunk_limit == 12000
+
+
+@pytest.mark.parametrize(
+    "request_config",
+    [
+        pytest.param(None, id="missing"),
+        pytest.param(ExtractionPipelineConfig(), id="empty"),
+        pytest.param(
+            ExtractionPipelineConfig(
+                provider="openai",
+                chunk_limit=30_000,
+            ),
+            id="equal-to-effective-defaults",
+        ),
+    ],
+)
+async def test_default_extraction_requests_dispatch_without_database_handoff(
+    session_factory,
+    request_config: ExtractionPipelineConfig | None,
+) -> None:
+    document_id = uuid4()
+    queued_references: list[ExtractionTaskReference | None] = []
+    settings = get_settings().model_copy(
+        update={
+            "app_extraction_llm_api_key": "env-key",
+            "app_extraction_llm_model": "env-model",
+            "app_extraction_llm_provider": "openai",
+            "app_extraction_llm_base_url": "https://env.test/v1",
+            "app_extraction_chunk_max_chars": 30_000,
+        }
+    )
+    async with session_factory() as session:
+        session.add(_document(document_id, title="Default handoff"))
+        await session.commit()
+
+    async def enqueue_ocr(
+        document_id,
+        extraction_config_reference,
+        parent_request_id,
+    ) -> EnqueuedPipelineTask:
+        queued_references.append(extraction_config_reference)
+        return _enqueued(document_id, "ocr")
+
+    resolved = resolve_extraction_pipeline_config(request_config, settings=settings)
+    dispatcher = ExtractionConfigHandoffDispatcher(
+        session_factory,
+        settings=settings,
+        publisher=_FakeDispatchGateway(ocr=enqueue_ocr),
+    )
+
+    await dispatcher.dispatch_ocr(
+        document_id,
+        extraction_config=resolved,
+        expected_generation_id=await _generation(session_factory, document_id),
+        parent_request_id=None,
+    )
+
+    assert queued_references == [EnvironmentExtractionConfigReference()]
+    async with session_factory() as session:
+        records = (
+            await session.scalars(
+                select(ExtractionPipelineConfigRecord).where(
+                    ExtractionPipelineConfigRecord.document_id == document_id
+                )
+            )
+        ).all()
+    assert records == []
 
 
 async def test_enqueue_config_handoff_does_not_commit_caller_session(

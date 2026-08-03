@@ -8,7 +8,10 @@ import {
 } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 
-import type { ProjectDocumentSummaryRead, ProjectRead } from "@/lib/api/backend";
+import type {
+  ProjectDocumentSummaryRead,
+  ProjectRead,
+} from "@/lib/api/backend";
 import {
   createLocalUploadViewerDocumentSnapshot,
   createViewerState,
@@ -62,7 +65,9 @@ function projectDocumentIds(
   projectId: string,
 ): string[] | undefined {
   return queryClient
-    .getQueryData<ProjectDocumentSummaryRead[]>(queryKeys.projectDocuments(apiUrl, projectId))
+    .getQueryData<ProjectDocumentSummaryRead[]>(
+      queryKeys.projectDocuments(apiUrl, projectId),
+    )
     ?.map((document) => document.id);
 }
 
@@ -401,7 +406,9 @@ test("local upload runtime keeps ensured project identity through public upload 
       new URL(uploadRequests[0].url).pathname,
       "/api/v1/projects/project-created/documents/upload",
     );
-    assert.equal(uploadRequests[0].formData?.get("title"), file.name);
+    assert.deepEqual(Array.from(uploadRequests[0].formData?.keys() ?? []), [
+      "file",
+    ]);
     assertQueriesNotInvalidated(harness.queryClient, invalidationGuardKeys);
   } finally {
     harness.unmount();

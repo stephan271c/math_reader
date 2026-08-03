@@ -96,7 +96,6 @@ class OcrSettingsStatus(_StrictFrozenModel):
 
     active: OcrPreference
     configured: OcrPreference
-    restart_required: bool
 
 
 DEFAULT_OCR_PREFERENCE = GlmOcrPreference(provider="glmocr")
@@ -301,7 +300,6 @@ class OcrSettingsService:
         return OcrSettingsStatus(
             active=self.active,
             configured=configured,
-            restart_required=configured != self.active,
         )
 
 

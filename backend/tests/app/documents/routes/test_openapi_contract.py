@@ -118,6 +118,27 @@ def test_openapi_project_document_contracts_are_bounded_and_compact(
         assert request["properties"]["document_ids"]["maxItems"] == 100
 
 
+def test_openapi_upload_uses_closed_file_only_title_contract(
+    openapi_schema: dict,
+) -> None:
+    operation = get_operation(
+        openapi_schema,
+        "/api/v1/projects/{project_id}/documents/upload",
+        "post",
+    )
+    request_schema = operation["requestBody"]["content"]["multipart/form-data"][
+        "schema"
+    ]
+
+    assert request_schema == {
+        "$ref": "#/components/schemas/ProjectDocumentUploadRequest"
+    }
+    upload = openapi_schema["components"]["schemas"]["ProjectDocumentUploadRequest"]
+    assert upload["additionalProperties"] is False
+    assert upload["required"] == ["file"]
+    assert "title" not in upload["properties"]
+
+
 @pytest.mark.parametrize(
     "path",
     [

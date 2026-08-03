@@ -12,7 +12,6 @@ async def _uploaded_document_and_thread(client, pdf_bytes: bytes):
     upload = await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        data={"title": "paper.pdf"},
     )
     assert upload.status_code == 201, upload.text
     thread = await _create_chat_thread(client, project["id"], title="Project chat")

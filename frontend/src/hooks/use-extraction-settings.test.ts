@@ -29,14 +29,7 @@ test("useExtractionSettings ignores unrelated settings updates", () => {
   render(createElement(Harness));
 
   assert.equal(renderCount, 1);
-  assert.deepEqual(latestSettings, {
-    apiKey: "",
-    model: "",
-    provider: "",
-    baseUrl: "",
-    chunkLimit: 30000,
-    reasoningEffort: "",
-  });
+  assert.deepEqual(latestSettings, {});
 
   act(() => {
     useSettingsStore.getState().setAgentSettings({
@@ -66,4 +59,29 @@ test("useExtractionSettings ignores unrelated settings updates", () => {
     chunkLimit: 12000,
     reasoningEffort: "high",
   });
+});
+
+test("useExtractionSettings exposes only explicit override intent", () => {
+  let latestSettings: ExtractionPipelineSettings | undefined;
+
+  function Harness() {
+    latestSettings = useExtractionSettings();
+    return null;
+  }
+
+  render(createElement(Harness));
+
+  act(() => {
+    useSettingsStore.getState().setExtractionSettings({
+      extractionChunkLimit: 9000,
+    });
+  });
+  assert.deepEqual(latestSettings, { chunkLimit: 9000 });
+
+  act(() => {
+    useSettingsStore.getState().setExtractionSettings({
+      extractionChunkLimit: undefined,
+    });
+  });
+  assert.deepEqual(latestSettings, {});
 });

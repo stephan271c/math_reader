@@ -52,7 +52,6 @@ export function useUploadDocument(options: {
         options.apiUrl,
         projectId,
         file,
-        file.name,
         options.extractionSettings,
       ),
     onSuccess: (document, variables) => {

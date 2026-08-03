@@ -61,6 +61,21 @@ def test_resolve_extraction_config_returns_none_without_credentials() -> None:
             id="env-with-request-chunk-limit",
         ),
         pytest.param(
+            ExtractionPipelineConfig(api_key="user-key"),
+            extraction_settings(**COMPLETE_ENV_CONFIG),
+            "request",
+            "database",
+            {
+                "api_key": "user-key",
+                "model": "env-model",
+                "provider": "openrouter",
+                "base_url": "https://env.test/v1",
+                "chunk_limit": 30_000,
+                "reasoning_effort": None,
+            },
+            id="single-request-api-key-delta-merges-effective-defaults",
+        ),
+        pytest.param(
             ExtractionPipelineConfig(
                 api_key="user-key",
                 model="user-model",
@@ -174,6 +189,55 @@ def test_resolve_extraction_config_success_cases(
 
 
 @pytest.mark.parametrize(
+    "config",
+    [
+        pytest.param(ExtractionPipelineConfig(), id="empty-object"),
+        pytest.param(
+            ExtractionPipelineConfig(chunk_limit=30_000),
+            id="configured-chunk-limit",
+        ),
+        pytest.param(
+            ExtractionPipelineConfig(provider="openrouter"),
+            id="configured-provider",
+        ),
+        pytest.param(
+            ExtractionPipelineConfig(
+                api_key="env-key",
+                model="env-model",
+                provider="openrouter",
+                base_url="https://env.test/v1",
+                chunk_limit=30_000,
+            ),
+            id="complete-effective-config",
+        ),
+    ],
+)
+def test_equal_to_effective_defaults_use_environment_handoff(
+    config: ExtractionPipelineConfig,
+) -> None:
+    resolved = resolve_extraction_pipeline_config(
+        config,
+        settings=extraction_settings(**COMPLETE_ENV_CONFIG),
+    )
+
+    assert resolved is not None
+    assert resolved.source == "environment"
+    assert resolved.handoff == "environment"
+
+
+def test_equal_to_unconfigured_backend_defaults_need_no_credentials() -> None:
+    resolved = resolve_extraction_pipeline_config(
+        ExtractionPipelineConfig(provider="openai", chunk_limit=41_000),
+        settings=extraction_settings(
+            app_extraction_llm_provider=None,
+            app_extraction_chunk_max_chars=41_000,
+        ),
+    )
+
+    assert resolved is None
+
+
+@pytest.mark.parametrize(
     ("config", "settings", "match"),
     [
         pytest.param(
@@ -184,22 +248,6 @@ def test_resolve_extraction_config_success_cases(
             ),
             "base_url",
             id="partial-env",
-        ),
-        pytest.param(
-            ExtractionPipelineConfig(
-                api_key="user-key",
-                base_url="https://user.test/v1",
-                chunk_limit=12_000,
-            ),
-            extraction_settings(**COMPLETE_ENV_CONFIG),
-            "model",
-            id="request-api-key-does-not-merge-env-model",
-        ),
-        pytest.param(
-            ExtractionPipelineConfig(api_key="user-key", model="user-model"),
-            extraction_settings(**COMPLETE_ENV_CONFIG),
-            "base_url",
-            id="request-api-key-does-not-merge-env-base-url",
         ),
         pytest.param(
             ExtractionPipelineConfig(chunk_limit=12_000),

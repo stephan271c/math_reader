@@ -162,13 +162,12 @@ for (const acceptedPdf of [
       new URL(uploadRequests[0].url).pathname,
       "/api/v1/projects/project-resolved/documents/upload",
     );
-    assert.equal(
-      uploadRequests[0].formData?.get("title"),
-      acceptedPdf.fileName,
-    );
-    const cachedDocuments = harness.queryClient.getQueryData<ProjectDocumentSummaryRead[]>(
-      queryKeys.projectDocuments("http://api.test", "project-resolved"),
-    );
+    assert.deepEqual(Array.from(uploadRequests[0].formData?.keys() ?? []), [
+      "file",
+    ]);
+    const cachedDocuments = harness.queryClient.getQueryData<
+      ProjectDocumentSummaryRead[]
+    >(queryKeys.projectDocuments("http://api.test", "project-resolved"));
     assert.deepEqual(
       cachedDocuments?.map((document) => document.id),
       [acceptedPdf.backendDocumentId],
@@ -448,12 +447,14 @@ test("overlapping local uploads from one hook resolve out of order independently
   );
 
   assert.deepEqual(
-    uploadResponses.map((upload) => upload.request.formData?.get("title")),
-    ["First Upload.pdf", "Second Upload.pdf"],
+    uploadResponses.map((upload) =>
+      Array.from(upload.request.formData?.keys() ?? []),
+    ),
+    [["file"], ["file"]],
   );
-  const cachedDocuments = harness.queryClient.getQueryData<ProjectDocumentSummaryRead[]>(
-    queryKeys.projectDocuments("http://api.test", "project-active"),
-  );
+  const cachedDocuments = harness.queryClient.getQueryData<
+    ProjectDocumentSummaryRead[]
+  >(queryKeys.projectDocuments("http://api.test", "project-active"));
   assert.deepEqual(
     cachedDocuments?.map((document) => document.id),
     ["backend-first", "backend-second"],
@@ -529,9 +530,9 @@ test("overlapping local uploads still invalidate when one preview is stale", asy
 
   assert.equal(harness.projectDocumentsInvalidated("project-active"), true);
   assertQueriesNotInvalidated(harness.queryClient, invalidationGuardKeys);
-  const cachedDocuments = harness.queryClient.getQueryData<ProjectDocumentSummaryRead[]>(
-    queryKeys.projectDocuments("http://api.test", "project-active"),
-  );
+  const cachedDocuments = harness.queryClient.getQueryData<
+    ProjectDocumentSummaryRead[]
+  >(queryKeys.projectDocuments("http://api.test", "project-active"));
   assert.deepEqual(
     cachedDocuments?.map((document) => document.id),
     ["backend-first", "backend-second"],

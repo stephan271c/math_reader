@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated
 
 from pydantic import (
     BaseModel,
     ConfigDict,
-    Field,
     PlainSerializer,
     StringConstraints,
     ValidateAs,
     WithJsonSchema,
-    field_validator,
 )
 
 from app.ingestion.schemas import ExtractionPipelineConfig
@@ -42,13 +40,4 @@ class ArxivDocumentImportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     arxiv_reference: ArxivRequestReference
-    title: str | None = Field(default=None, max_length=255)
     extraction_config: ExtractionPipelineConfig | None = None
-
-    @field_validator("title", mode="before")
-    @classmethod
-    def normalize_title(cls, value: Any) -> Any:
-        if value is None or not isinstance(value, str):
-            return value
-        normalized = value.strip()
-        return normalized or None

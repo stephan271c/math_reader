@@ -12,6 +12,7 @@ import type {
   ProjectDocumentSummaryRead,
   DocumentStatus,
   ExtractionPipelineConfig,
+  UploadProjectDocumentData,
   ProjectRead,
   ResolvedSelectionResponse,
 } from "@/lib/api-client/types.gen";
@@ -25,33 +26,31 @@ export type {
   ChatAnchorOverlayTargetRead,
 };
 export type ExtractionPipelineSettings = {
-  apiKey: string;
-  model: string;
-  provider: string;
-  baseUrl: string;
+  apiKey?: string;
+  model?: string;
+  provider?: string;
+  baseUrl?: string;
   chunkLimit?: number;
   reasoningEffort?: string;
 };
 export type ResolvedSelection = ResolvedSelectionResponse;
 
-function completeExtractionSettings(
+function serializeExtractionOverrides(
   settings?: ExtractionPipelineSettings,
 ): ExtractionPipelineConfig | undefined {
   if (!settings) {
     return undefined;
   }
-  const api_key = settings.apiKey.trim();
-  const model = settings.model.trim();
-  const provider = settings.provider.trim() || "openai";
-  const base_url = settings.baseUrl.trim();
+  const api_key = settings.apiKey?.trim();
+  const model = settings.model?.trim();
+  const provider = settings.provider?.trim();
+  const base_url = settings.baseUrl?.trim();
   const reasoning_effort = settings.reasoningEffort?.trim();
   const payload: ExtractionPipelineConfig = {};
-  if (api_key && model && base_url) {
-    payload.api_key = api_key;
-    payload.model = model;
-    payload.provider = provider;
-    payload.base_url = base_url;
-  }
+  if (api_key) payload.api_key = api_key;
+  if (base_url) payload.base_url = base_url;
+  if (model) payload.model = model;
+  if (provider) payload.provider = provider;
   if (reasoning_effort) {
     payload.reasoning_effort = reasoning_effort;
   }
@@ -80,42 +79,40 @@ export async function uploadProjectDocument(
   apiUrl: string,
   projectId: string,
   file: File,
-  title: string,
   extractionSettings?: ExtractionPipelineSettings,
 ): Promise<ProjectDocumentSummaryRead> {
-  const extractionPayload = completeExtractionSettings(extractionSettings);
+  const extractionPayload = serializeExtractionOverrides(extractionSettings);
+  const body: UploadProjectDocumentData["body"] = {
+    file,
+    ...(extractionPayload
+      ? {
+          ...(extractionPayload.api_key
+            ? { extraction_api_key: extractionPayload.api_key }
+            : {}),
+          ...(extractionPayload.model
+            ? { extraction_model: extractionPayload.model }
+            : {}),
+          ...(extractionPayload.provider
+            ? { extraction_provider: extractionPayload.provider }
+            : {}),
+          ...(extractionPayload.base_url
+            ? { extraction_base_url: extractionPayload.base_url }
+            : {}),
+          ...(extractionPayload.chunk_limit !== undefined
+            ? { extraction_chunk_limit: extractionPayload.chunk_limit }
+            : {}),
+          ...(extractionPayload.reasoning_effort
+            ? {
+                extraction_reasoning_effort: extractionPayload.reasoning_effort,
+              }
+            : {}),
+        }
+      : {}),
+  };
   return withRequestError("Upload failed", () =>
     uploadProjectDocumentRequest({
       client: backendClient(apiUrl),
-      body: {
-        file,
-        title,
-        ...(extractionPayload
-          ? {
-              ...(extractionPayload.api_key
-                ? { extraction_api_key: extractionPayload.api_key }
-                : {}),
-              ...(extractionPayload.model
-                ? { extraction_model: extractionPayload.model }
-                : {}),
-              ...(extractionPayload.provider
-                ? { extraction_provider: extractionPayload.provider }
-                : {}),
-              ...(extractionPayload.base_url
-                ? { extraction_base_url: extractionPayload.base_url }
-                : {}),
-              ...(extractionPayload.chunk_limit !== undefined
-                ? { extraction_chunk_limit: extractionPayload.chunk_limit }
-                : {}),
-              ...(extractionPayload.reasoning_effort
-                ? {
-                    extraction_reasoning_effort:
-                      extractionPayload.reasoning_effort,
-                  }
-                : {}),
-            }
-          : {}),
-      },
+      body,
       path: { project_id: projectId },
     }),
   );
@@ -127,7 +124,7 @@ export async function importArxivProjectDocument(
   arxivReference: string,
   extractionSettings?: ExtractionPipelineSettings,
 ): Promise<ProjectDocumentSummaryRead> {
-  const extractionPayload = completeExtractionSettings(extractionSettings);
+  const extractionPayload = serializeExtractionOverrides(extractionSettings);
   return withRequestError("arXiv import failed", () =>
     importArxivProjectDocumentRequest({
       client: backendClient(apiUrl),
@@ -145,7 +142,7 @@ export async function retryDocumentOcr(
   documentId: string,
   extractionSettings?: ExtractionPipelineSettings,
 ): Promise<void> {
-  const extractionPayload = completeExtractionSettings(extractionSettings);
+  const extractionPayload = serializeExtractionOverrides(extractionSettings);
   await withRequestError("OCR retry failed", () =>
     retryDocumentOcrRequest({
       client: backendClient(apiUrl),
@@ -160,7 +157,7 @@ export async function resumeDocumentStatements(
   documentId: string,
   extractionSettings?: ExtractionPipelineSettings,
 ): Promise<void> {
-  const extractionPayload = completeExtractionSettings(extractionSettings);
+  const extractionPayload = serializeExtractionOverrides(extractionSettings);
   await withRequestError("Statement extraction resume failed", () =>
     resumeDocumentStatementsRequest({
       client: backendClient(apiUrl),

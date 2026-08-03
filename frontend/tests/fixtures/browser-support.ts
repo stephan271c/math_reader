@@ -5,10 +5,8 @@ const SETTINGS_STORAGE_KEY = "lg:chat:settings";
 export const EXTRACTION_SETTINGS = {
   extractionApiKey: "frontend-extraction-key",
   extractionBaseUrl: "https://example.test/v1",
-  extractionChunkLimit: 30000,
   extractionModel: "openai/test-extraction",
   extractionProvider: "openai",
-  extractionReasoningEffort: "",
 };
 
 declare global {
@@ -34,7 +32,7 @@ export async function installClipboardProbe(page: Page) {
 export async function seedExtractionSettings(page: Page) {
   await page.addInitScript(
     ({ key, state }) => {
-      window.localStorage.setItem(key, JSON.stringify({ state, version: 3 }));
+      window.localStorage.setItem(key, JSON.stringify({ state, version: 4 }));
     },
     { key: SETTINGS_STORAGE_KEY, state: EXTRACTION_SETTINGS },
   );

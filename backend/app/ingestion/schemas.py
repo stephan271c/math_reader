@@ -88,32 +88,20 @@ def resolve_extraction_pipeline_config(
 ) -> ResolvedExtractionPipelineConfig | None:
     """Merge request overrides with environment defaults for one extraction run."""
 
-    request_api_key: str | None = None
-    request_model: str | None = None
-    request_provider: str | None = None
-    request_base_url: str | None = None
-    request_chunk_limit: int | None = None
-    request_reasoning_effort: str | None = None
-
-    if config is not None:
-        request_api_key = config.api_key
-        request_model = config.model
-        request_provider = config.provider
-        request_base_url = config.base_url
-        request_chunk_limit = config.chunk_limit
-        request_reasoning_effort = config.reasoning_effort
-
-    has_request_fields = any(
-        value is not None
-        for value in (
-            request_api_key,
-            request_model,
-            request_provider,
-            request_base_url,
-            request_chunk_limit,
-            request_reasoning_effort,
-        )
-    )
+    request_values = config.model_dump() if config is not None else {}
+    environment_values: dict[str, object] = {
+        "api_key": settings.app_extraction_llm_api_key,
+        "model": settings.app_extraction_llm_model,
+        "provider": settings.app_extraction_llm_provider or "openai",
+        "base_url": settings.app_extraction_llm_base_url,
+        "chunk_limit": settings.app_extraction_chunk_max_chars,
+        "reasoning_effort": settings.app_extraction_llm_reasoning_effort,
+    }
+    request_deltas = {
+        field_name: value
+        for field_name, value in request_values.items()
+        if value is not None and value != environment_values[field_name]
+    }
 
     has_env_config = any(
         bool(value)
@@ -123,61 +111,17 @@ def resolve_extraction_pipeline_config(
             settings.app_extraction_llm_base_url,
         )
     )
-    if not has_request_fields and not has_env_config:
+    if not request_deltas and not has_env_config:
         return None
-
-    if request_api_key is not None:
-        return ResolvedExtractionPipelineConfig.model_validate(
-            {
-                "api_key": request_api_key,
-                "model": request_model,
-                "provider": request_provider or "openai",
-                "base_url": request_base_url,
-                "chunk_limit": (
-                    request_chunk_limit
-                    if request_chunk_limit is not None
-                    else settings.app_extraction_chunk_max_chars
-                ),
-                "reasoning_effort": (
-                    request_reasoning_effort
-                    if request_reasoning_effort is not None
-                    else settings.app_extraction_llm_reasoning_effort
-                ),
-                "source": "request",
-                "handoff": "database",
-            }
-        )
-
+    effective_values = environment_values | request_deltas
+    credential_source: ExtractionConfigSource = (
+        "request" if "api_key" in request_deltas else "environment"
+    )
     return ResolvedExtractionPipelineConfig.model_validate(
         {
-            "api_key": settings.app_extraction_llm_api_key,
-            "model": (
-                request_model
-                if request_model is not None
-                else settings.app_extraction_llm_model
-            ),
-            "provider": (
-                request_provider
-                if request_provider is not None
-                else settings.app_extraction_llm_provider or "openai"
-            ),
-            "base_url": (
-                request_base_url
-                if request_base_url is not None
-                else settings.app_extraction_llm_base_url
-            ),
-            "chunk_limit": (
-                request_chunk_limit
-                if request_chunk_limit is not None
-                else settings.app_extraction_chunk_max_chars
-            ),
-            "reasoning_effort": (
-                request_reasoning_effort
-                if request_reasoning_effort is not None
-                else settings.app_extraction_llm_reasoning_effort
-            ),
-            "source": "environment",
-            "handoff": "database" if has_request_fields else "environment",
+            **effective_values,
+            "source": credential_source,
+            "handoff": "database" if request_deltas else "environment",
         }
     )
 

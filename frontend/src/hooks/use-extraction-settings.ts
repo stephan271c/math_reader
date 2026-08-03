@@ -8,12 +8,18 @@ import { useSettingsStore } from "@/lib/settings-store";
 export function useExtractionSettings(): ExtractionPipelineSettings {
   return useSettingsStore(
     useShallow((state): ExtractionPipelineSettings => ({
-      apiKey: state.extractionApiKey,
-      model: state.extractionModel,
-      provider: state.extractionProvider,
-      baseUrl: state.extractionBaseUrl,
-      chunkLimit: state.extractionChunkLimit,
-      reasoningEffort: state.extractionReasoningEffort,
+      ...(state.extractionApiKey ? { apiKey: state.extractionApiKey } : {}),
+      ...(state.extractionBaseUrl ? { baseUrl: state.extractionBaseUrl } : {}),
+      ...(state.extractionChunkLimit !== undefined
+        ? { chunkLimit: state.extractionChunkLimit }
+        : {}),
+      ...(state.extractionModel ? { model: state.extractionModel } : {}),
+      ...(state.extractionProvider
+        ? { provider: state.extractionProvider }
+        : {}),
+      ...(state.extractionReasoningEffort
+        ? { reasoningEffort: state.extractionReasoningEffort }
+        : {}),
     })),
   );
 }

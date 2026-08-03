@@ -6,8 +6,7 @@ import logging
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
-from pydantic import StringConstraints
+from fastapi import APIRouter, Depends, File, Query, Request, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -52,6 +51,7 @@ from app.projects.repository import (
 )
 from app.projects.schemas import (
     ProjectCreate,
+    ProjectDocumentUploadRequest,
     ProjectRead,
     ProjectUpdate,
 )
@@ -280,18 +280,7 @@ async def get_project_document_summaries(
 async def upload_project_document(
     project_id: UUID,
     request: Request,
-    title: Annotated[
-        str,
-        StringConstraints(strip_whitespace=True, min_length=1, max_length=255),
-        Form(),
-    ],
-    file: UploadFile = File(...),
-    extraction_api_key: str | None = Form(default=None),
-    extraction_model: str | None = Form(default=None),
-    extraction_provider: str | None = Form(default=None),
-    extraction_base_url: str | None = Form(default=None),
-    extraction_chunk_limit: int | None = Form(default=None),
-    extraction_reasoning_effort: str | None = Form(default=None),
+    upload_request: Annotated[ProjectDocumentUploadRequest, File()],
     session: AsyncSession = Depends(get_session),
     handoff_dispatcher: ExtractionConfigHandoffDispatcher = Depends(
         get_extraction_handoff_dispatcher
@@ -302,20 +291,19 @@ async def upload_project_document(
     await _require_project(repository, project_id)
 
     extraction_config = resolve_upload_extraction_config(
-        api_key=extraction_api_key,
-        model=extraction_model,
-        provider=extraction_provider,
-        base_url=extraction_base_url,
-        chunk_limit=extraction_chunk_limit,
-        reasoning_effort=extraction_reasoning_effort,
+        api_key=upload_request.extraction_api_key,
+        model=upload_request.extraction_model,
+        provider=upload_request.extraction_provider,
+        base_url=upload_request.extraction_base_url,
+        chunk_limit=upload_request.extraction_chunk_limit,
+        reasoning_effort=upload_request.extraction_reasoning_effort,
         settings=request.app.state.settings,
     )
     ingest = DocumentIngestService(session)
     settings = request.app.state.settings
     document = await ingest.create_upload_record(
         project_id=project_id,
-        upload=file,
-        title=title,
+        upload=upload_request.file,
         max_size_bytes=settings.pdf_upload_max_bytes,
         ocr_auto_process_on_upload=settings.ocr_auto_process_on_upload,
     )
@@ -390,7 +378,6 @@ async def import_arxiv_project_document(
         project_id=project_id,
         document_id=document_id,
         requested=requested,
-        requested_title=payload.title,
         observer=acquisition_observer,
     )
     if document.id != document_id:

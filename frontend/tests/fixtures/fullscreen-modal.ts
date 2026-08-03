@@ -1,9 +1,11 @@
 import type { Page } from "@playwright/test";
 
-import type { ProjectDocumentSummaryRead, ProjectRead } from "../../src/lib/api/backend";
+import type {
+  ProjectDocumentSummaryRead,
+  ProjectRead,
+} from "../../src/lib/api/backend";
 import type { ChatThreadDetailRead } from "../../src/lib/api-client/types.gen";
 import {
-  corsHeaders,
   errorResponse,
   fulfillJson,
   installIdleChatObservationMock,
@@ -177,7 +179,6 @@ function settingsHandlers(): MockApiHandler[] {
       await fulfillJson(context.route, {
         active: { provider: "glmocr" },
         configured: { provider: "glmocr" },
-        restart_required: false,
       });
       return true;
     },

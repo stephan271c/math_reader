@@ -3,7 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import type { OcrPreference } from "@/lib/api/ocr-settings";
+import {
+  ocrPreferencesEqual,
+  type OcrPreference,
+} from "@/lib/api/ocr-settings";
 import { getOcrSettings, updateOcrSettings } from "@/lib/api-client/sdk.gen";
 import { backendClient } from "@/lib/api/client";
 import { mutationKeys, queryKeys } from "@/lib/query-keys";
@@ -42,19 +45,6 @@ function preferenceFromDraft(draft: OcrSettingsDraft): OcrPreference {
     mineru_executable:
       draft.mineruExecutableMode === "discover" ? null : draft.mineruExecutable,
   };
-}
-
-function preferencesEqual(left: OcrPreference, right: OcrPreference): boolean {
-  if (left.provider !== right.provider) {
-    return false;
-  }
-  if (left.provider === "glmocr") {
-    return true;
-  }
-  return (
-    right.provider === "mineru" &&
-    left.mineru_executable === right.mineru_executable
-  );
 }
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -110,7 +100,7 @@ export function useOcrSettings({ apiUrl }: { apiUrl: string }) {
   const hasUnsavedChanges =
     draft !== null &&
     ocrQuery.data !== undefined &&
-    !preferencesEqual(preferenceFromDraft(draft), ocrQuery.data.configured);
+    !ocrPreferencesEqual(preferenceFromDraft(draft), ocrQuery.data.configured);
 
   function updateDraft(update: Partial<OcrSettingsDraft>) {
     draftIsDirtyRef.current = true;

@@ -125,7 +125,7 @@ async def test_upload_project_document_returns_422_for_partial_extraction_config
     response = await client.post(
         f"/api/v1/projects/{project_id}/documents/upload",
         files={"file": ("sample.pdf", b"%PDF-1.4\n", "application/pdf")},
-        data={"title": "Sample", "extraction_api_key": "request-key"},
+        data={"extraction_api_key": "request-key"},
     )
 
     assert response.status_code == 422

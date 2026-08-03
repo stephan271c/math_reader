@@ -17,7 +17,6 @@ async def test_get_ocr_settings_reports_default_active_and_configured(client) ->
     assert response.json() == {
         "active": {"provider": "glmocr"},
         "configured": {"provider": "glmocr"},
-        "restart_required": False,
     }
 
 
@@ -40,7 +39,6 @@ async def test_put_changes_configured_without_changing_active_and_can_revert(
             "provider": "mineru",
             "mineru_executable": executable,
         },
-        "restart_required": True,
     }
     reread = await client.get("/api/v1/settings/ocr")
     assert reread.json() == changed.json()
@@ -54,7 +52,6 @@ async def test_put_changes_configured_without_changing_active_and_can_revert(
     assert restored.json() == {
         "active": {"provider": "glmocr"},
         "configured": {"provider": "glmocr"},
-        "restart_required": False,
     }
 
 
@@ -102,11 +99,10 @@ async def test_get_and_put_do_not_probe_or_report_active_mineru_readiness(
     assert current.json() == {
         "active": active.model_dump(mode="json"),
         "configured": active.model_dump(mode="json"),
-        "restart_required": False,
     }
     assert changed.status_code == 200
     assert "active_mineru_runtime" not in changed.json()
-    assert changed.json()["restart_required"] is True
+    assert set(changed.json()) == {"active", "configured"}
 
 
 @pytest.mark.parametrize(
@@ -120,7 +116,6 @@ async def test_get_and_put_do_not_probe_or_report_active_mineru_readiness(
             {
                 "active": {"provider": "glmocr"},
                 "configured": {"provider": "glmocr"},
-                "restart_required": False,
             },
             id="status-response",
         ),

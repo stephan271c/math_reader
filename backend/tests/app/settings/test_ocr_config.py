@@ -394,14 +394,13 @@ def test_service_update_persists_and_returns_preference_without_rereading(
     }
     assert changed.configured is configured
     assert changed.active is active
-    assert changed.restart_required is True
+    assert set(changed.model_dump()) == {"active", "configured"}
 
     restored = service.update(active)
 
     assert OcrConfigRepository(path).read() == active
     assert restored.configured is active
     assert restored.active is active
-    assert restored.restart_required is False
 
 
 def test_runtime_status_is_not_part_of_preference_or_config_file() -> None:

@@ -11,6 +11,9 @@ from app.core.request_id import REQUEST_ID_HEADER
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDispatcher
+from app.ingestion.extraction_config_handoff import (
+    EnvironmentExtractionConfigReference,
+)
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import Project, ProjectDocument
 
@@ -97,7 +100,7 @@ async def test_upload_persists_document_and_artifact(
         f"/api/v1/projects/{project['id']}/documents/upload",
         headers={REQUEST_ID_HEADER: "req_upload_parent"},
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        data={"title": "Paper Title", **_upload_extraction_form("test-key")},
+        data=_upload_extraction_form("test-key"),
     )
 
     assert response.status_code == 201
@@ -109,7 +112,7 @@ async def test_upload_persists_document_and_artifact(
         "processing_progress",
         "rag_indexing_state",
     }
-    assert document["title"] == "Paper Title"
+    assert document["title"] == "paper.pdf"
     assert document["status"] == "ocr_pending"
     assert len(captured_document_tasks.ocr_calls) == 1
     config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
@@ -128,7 +131,7 @@ async def test_upload_persists_document_and_artifact(
             )
         )
         assert stored is not None
-        assert stored.title == "Paper Title"
+        assert stored.title == "paper.pdf"
         assert stored.original_filename == "paper.pdf"
         assert stored.file_size == len(pdf_bytes)
         assert stored.checksum_sha256 == hashlib.sha256(pdf_bytes).hexdigest()
@@ -173,10 +176,7 @@ async def test_upload_request_uses_app_owned_settings_and_session_factory(
         rejected_response = await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-            data={
-                "title": "Too large for app settings",
-                **_upload_extraction_form("test-key"),
-            },
+            data=_upload_extraction_form("test-key"),
         )
         assert rejected_response.status_code == 413
         assert (
@@ -194,10 +194,7 @@ async def test_upload_request_uses_app_owned_settings_and_session_factory(
             f"/api/v1/projects/{project['id']}/documents/upload",
             headers={REQUEST_ID_HEADER: "req_app_owned_composition"},
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-            data={
-                "title": "Accepted by app settings",
-                **_upload_extraction_form("test-key"),
-            },
+            data=_upload_extraction_form("test-key"),
         )
     finally:
         app.state.session_factory = original_session_factory
@@ -207,7 +204,7 @@ async def test_upload_request_uses_app_owned_settings_and_session_factory(
     assert project_response.status_code == 201
     assert successful_response.status_code == 201
     document = successful_response.json()
-    assert document["title"] == "Accepted by app settings"
+    assert document["title"] == "paper.pdf"
     assert document["status"] == DocumentStatus.ocr_pending.value
     assert set(document) == {
         "id",
@@ -264,7 +261,6 @@ async def test_upload_keeps_validated_digest_as_internal_provenance(
     response = await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        data={"title": "Paper Title"},
     )
 
     assert response.status_code == 201
@@ -279,6 +275,82 @@ async def test_upload_keeps_validated_digest_as_internal_provenance(
         assert artifact is not None
         assert document.checksum_sha256 == expected_digest
         assert artifact.source_pdf == pdf_bytes
+
+
+async def test_upload_persists_bounded_basename_as_title_and_filename(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Normalized filename"})
+    ).json()
+    oversized_filename = "directory/" + "x" * 300 + ".pdf"
+
+    response = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": (oversized_filename, pdf_bytes, "application/pdf")},
+    )
+
+    assert response.status_code == 201
+    expected = "x" * 255
+    assert response.json()["title"] == expected
+    async with session_factory() as session:
+        document = await session.get(Document, UUID(response.json()["id"]))
+    assert document is not None
+    assert document.title == expected
+    assert document.original_filename == expected
+
+
+@pytest.mark.parametrize(
+    "form_data",
+    [
+        pytest.param({}, id="missing"),
+        pytest.param(
+            {
+                "extraction_provider": "openai",
+                "extraction_chunk_limit": "41000",
+            },
+            id="equal-to-effective-defaults",
+        ),
+    ],
+)
+async def test_untouched_upload_uses_environment_without_database_handoff(
+    app,
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    captured_document_tasks,
+    form_data: dict[str, str],
+) -> None:
+    app.state.settings = app.state.settings.model_copy(
+        update={
+            "app_extraction_llm_api_key": "env-key",
+            "app_extraction_llm_model": "env-model",
+            "app_extraction_llm_provider": "openai",
+            "app_extraction_llm_base_url": "https://env.test/v1",
+            "app_extraction_chunk_max_chars": 41_000,
+        }
+    )
+    project = (
+        await client.post("/api/v1/projects", json={"name": f"Defaults {uuid4()}"})
+    ).json()
+
+    response = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data=form_data,
+    )
+
+    assert response.status_code == 201
+    assert len(captured_document_tasks.ocr_calls) == 1
+    reference = captured_document_tasks.ocr_calls[0].extraction_config_reference
+    assert isinstance(reference, EnvironmentExtractionConfigReference)
+    async with session_factory() as session:
+        handoff_count = await session.scalar(
+            select(func.count()).select_from(ExtractionPipelineConfigRecord)
+        )
+    assert handoff_count == 0
 
 
 async def test_upload_commits_creation_graph_before_dispatch(
@@ -325,7 +397,6 @@ async def test_upload_commits_creation_graph_before_dispatch(
     response = await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        data={"title": "Committed paper"},
     )
 
     assert response.status_code == 201
@@ -346,7 +417,6 @@ async def test_upload_queue_failure_returns_persisted_failed_document(
     response = await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        data={"title": "Saved paper"},
     )
 
     assert response.status_code == 201
@@ -387,7 +457,6 @@ async def test_upload_rejects_invalid_source_pdf_before_persistence(
     response = await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
         files={"file": ("paper.pdf", payload, "application/pdf")},
-        data={"title": "Paper Title"},
     )
 
     assert response.status_code == 422
@@ -399,12 +468,12 @@ async def test_upload_rejects_invalid_source_pdf_before_persistence(
     ) == (0, 0, 0)
 
 
-@pytest.mark.parametrize("data", [{}, {"title": "   "}])
-async def test_upload_rejects_missing_or_blank_title_before_persistence(
+@pytest.mark.parametrize("title", ["Retired title", "   "])
+async def test_upload_rejects_removed_title_field_before_persistence(
     client,
     session_factory,
     pdf_bytes: bytes,
-    data: dict[str, str],
+    title: str,
 ) -> None:
     project = (
         await client.post("/api/v1/projects", json={"name": f"P {uuid4()}"})
@@ -414,7 +483,7 @@ async def test_upload_rejects_missing_or_blank_title_before_persistence(
     response = await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        data=data,
+        data={"title": title},
     )
 
     assert response.status_code == 422

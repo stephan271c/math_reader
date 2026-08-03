@@ -27,7 +27,6 @@ def test_openapi_arxiv_import_uses_strict_shared_extraction_contract(
     assert arxiv_request["required"] == ["arxiv_reference"]
     assert set(arxiv_request["properties"]) == {
         "arxiv_reference",
-        "title",
         "extraction_config",
     }
     assert arxiv_request["properties"]["arxiv_reference"] == {
@@ -86,11 +85,9 @@ def test_openapi_ocr_settings_uses_preference_only_request_union(
     assert set(status_schema["properties"]) == {
         "active",
         "configured",
-        "restart_required",
     }
     assert set(status_schema["required"]) == {
         "active",
         "configured",
-        "restart_required",
     }
     assert "MineruRuntimeStatus" not in schemas

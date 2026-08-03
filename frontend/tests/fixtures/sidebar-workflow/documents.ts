@@ -55,10 +55,9 @@ export function documentHandlers(
         }
         const multipart = (await request.postDataBuffer()) ?? Buffer.from("");
         const text = multipart.toString("utf8");
-        const titleMatch = text.match(/name="title"\r?\n\r?\n([^\r\n]+)/);
         const fileNameMatch = text.match(/filename="([^"]+)"/);
-        const title = titleMatch?.[1] ?? fileNameMatch?.[1] ?? "Uploaded PDF";
-        state.log.uploadedFiles.push(fileNameMatch?.[1] ?? title);
+        const title = fileNameMatch?.[1] ?? "Uploaded PDF";
+        state.log.uploadedFiles.push(title);
         const document = documentFixture(DOC_UPLOADED_ID, title, "indexed");
         state.knownDocumentIds.add(document.id);
         state.documentsByProject[uploadMatch.projectId] = [

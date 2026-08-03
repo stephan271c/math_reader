@@ -94,7 +94,6 @@ async def test_lifespan_captures_only_active_ocr_preference_without_mineru_probe
             provider="mineru",
             mineru_executable=None,
         )
-        assert status.restart_required is True
         assert "active_mineru_runtime" not in status.model_dump()
 
 
@@ -134,7 +133,6 @@ async def test_lifespan_keeps_saved_mineru_pending_without_discovery_when_glm_ac
             status = app.state.ocr_settings_service.status()
             assert status.active == active
             assert status.configured == configured
-            assert status.restart_required is True
     finally:
         get_process_boot_ocr_preference.cache_clear()
 

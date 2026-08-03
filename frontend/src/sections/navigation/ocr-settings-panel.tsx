@@ -3,7 +3,10 @@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import type { OcrPreference } from "@/lib/api/ocr-settings";
+import {
+  ocrPreferencesEqual,
+  type OcrPreference,
+} from "@/lib/api/ocr-settings";
 import { useOcrSettings } from "@/sections/navigation/use-ocr-settings";
 
 function providerLabel(provider: OcrPreference["provider"]): string {
@@ -23,6 +26,8 @@ export function OcrSettingsPanel({ apiUrl }: { apiUrl: string }) {
     updateDraft,
   } = useOcrSettings({ apiUrl });
   const activeProvider = status?.active.provider ?? null;
+  const restartRequired =
+    status !== null && !ocrPreferencesEqual(status.configured, status.active);
 
   return (
     <div className="space-y-6 pb-5 pr-3">
@@ -140,7 +145,7 @@ export function OcrSettingsPanel({ apiUrl }: { apiUrl: string }) {
               </div>
             </fieldset>
           ) : null}
-          {status.restart_required && activeProvider ? (
+          {restartRequired && activeProvider ? (
             <p
               role="status"
               className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"

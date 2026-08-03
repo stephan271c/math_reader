@@ -23,23 +23,7 @@ import { useDocumentProcessingRetry } from "./document-processing-retry";
 type RetryControls = ReturnType<typeof useDocumentProcessingRetry>;
 type LiveRetryControls = { current: RetryControls };
 
-const extractionSettings: ExtractionPipelineSettings = {
-  apiKey: "frontend-key",
-  model: "openrouter/owl-alpha",
-  provider: "openrouter",
-  baseUrl: "https://openrouter.ai/api/v1",
-  chunkLimit: 30000,
-  reasoningEffort: "high",
-};
-
-const extractionRequestBody = {
-  api_key: "frontend-key",
-  model: "openrouter/owl-alpha",
-  provider: "openrouter",
-  base_url: "https://openrouter.ai/api/v1",
-  chunk_limit: 30000,
-  reasoning_effort: "high",
-};
+const extractionSettings: ExtractionPipelineSettings = {};
 
 function createQueryClient() {
   return new QueryClient({
@@ -118,7 +102,7 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
     {
       intent: { type: "resume-statements", documentId: "doc-1" },
       expectedStatus: "statements_pending",
-      expectedBody: extractionRequestBody,
+      expectedBody: undefined,
       expectedToast: "Statement extraction queued",
       expectedUrl: `http://api.test${buildApiPath(
         apiRoutes.resumeDocumentStatements,
@@ -128,7 +112,7 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
     {
       intent: { type: "retry-ocr", documentId: "doc-1" },
       expectedStatus: "ocr_pending",
-      expectedBody: extractionRequestBody,
+      expectedBody: undefined,
       expectedToast: "OCR queued",
       expectedUrl: `http://api.test${buildApiPath(apiRoutes.retryDocumentOcr, {
         document_id: "doc-1",

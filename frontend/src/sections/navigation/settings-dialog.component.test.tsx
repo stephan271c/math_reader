@@ -32,7 +32,6 @@ function glmStatus() {
   return {
     active: { provider: "glmocr" as const },
     configured: { provider: "glmocr" as const },
-    restart_required: false,
   };
 }
 
@@ -322,7 +321,6 @@ test("successful pending OCR save remains visible and closing resumes after sett
     Response.json({
       ...glmStatus(),
       configured: { provider: "mineru", mineru_executable: null },
-      restart_required: true,
     }),
   );
   await view.findByText(/Please restart the app/);

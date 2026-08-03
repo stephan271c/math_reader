@@ -195,111 +195,12 @@
                 "type": "null"
               }
             ]
-          },
-          "title": {
-            "anyOf": [
-              {
-                "maxLength": 255,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Title"
           }
         },
         "required": [
           "arxiv_reference"
         ],
         "title": "ArxivDocumentImportRequest",
-        "type": "object"
-      },
-      "Body_uploadProjectDocument": {
-        "properties": {
-          "extraction_api_key": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Extraction Api Key"
-          },
-          "extraction_base_url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Extraction Base Url"
-          },
-          "extraction_chunk_limit": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Extraction Chunk Limit"
-          },
-          "extraction_model": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Extraction Model"
-          },
-          "extraction_provider": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Extraction Provider"
-          },
-          "extraction_reasoning_effort": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Extraction Reasoning Effort"
-          },
-          "file": {
-            "contentMediaType": "application/octet-stream",
-            "title": "File",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 255,
-            "minLength": 1,
-            "title": "Title",
-            "type": "string"
-          }
-        },
-        "required": [
-          "title",
-          "file"
-        ],
-        "title": "Body_uploadProjectDocument",
         "type": "object"
       },
       "ChatAnchorOverlayPageRead": {
@@ -2210,16 +2111,11 @@
               }
             ],
             "title": "Configured"
-          },
-          "restart_required": {
-            "title": "Restart Required",
-            "type": "boolean"
           }
         },
         "required": [
           "active",
-          "configured",
-          "restart_required"
+          "configured"
         ],
         "title": "OcrSettingsStatus",
         "type": "object"
@@ -2465,6 +2361,88 @@
           "document_ids"
         ],
         "title": "ProjectDocumentSummaryRequest",
+        "type": "object"
+      },
+      "ProjectDocumentUploadRequest": {
+        "additionalProperties": false,
+        "description": "Closed multipart contract for one source PDF and optional overrides.",
+        "properties": {
+          "extraction_api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extraction Api Key"
+          },
+          "extraction_base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extraction Base Url"
+          },
+          "extraction_chunk_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extraction Chunk Limit"
+          },
+          "extraction_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extraction Model"
+          },
+          "extraction_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extraction Provider"
+          },
+          "extraction_reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extraction Reasoning Effort"
+          },
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "ProjectDocumentUploadRequest",
         "type": "object"
       },
       "ProjectRead": {
@@ -7167,7 +7145,7 @@
           "content": {
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/Body_uploadProjectDocument"
+                "$ref": "#/components/schemas/ProjectDocumentUploadRequest"
               }
             }
           },

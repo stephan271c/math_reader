@@ -34,7 +34,7 @@ test("ordinary generated operations return their response body", async () => {
   );
 });
 
-test("uploadProjectDocument sends extraction settings in multipart payload", async () => {
+test("uploadProjectDocument sends file-only multipart for untouched settings", async () => {
   const calls: RecordedFetchRequest[] = [];
   await withMockFetch(
     async (input) => {
@@ -43,20 +43,7 @@ test("uploadProjectDocument sends extraction settings in multipart payload", asy
     },
     async () => {
       const file = new File(["pdf"], "paper.pdf", { type: "application/pdf" });
-      await uploadProjectDocument(
-        "http://api.test",
-        "project-1",
-        file,
-        "Paper",
-        {
-          apiKey: "frontend-key",
-          model: "openrouter/owl-alpha",
-          provider: "openrouter",
-          baseUrl: "https://openrouter.ai/api/v1",
-          chunkLimit: 30000,
-          reasoningEffort: "high",
-        },
-      );
+      await uploadProjectDocument("http://api.test", "project-1", file);
 
       assert.equal(calls.length, 1);
       assert.equal(
@@ -68,21 +55,13 @@ test("uploadProjectDocument sends extraction settings in multipart payload", asy
       assert.equal(calls[0].method, "POST");
       const body = calls[0].formData;
       assert.ok(body instanceof FormData);
-      assert.equal(body.get("title"), "Paper");
-      assert.equal(body.get("extraction_api_key"), "frontend-key");
-      assert.equal(body.get("extraction_model"), "openrouter/owl-alpha");
-      assert.equal(body.get("extraction_provider"), "openrouter");
-      assert.equal(
-        body.get("extraction_base_url"),
-        "https://openrouter.ai/api/v1",
-      );
-      assert.equal(body.get("extraction_chunk_limit"), "30000");
-      assert.equal(body.get("extraction_reasoning_effort"), "high");
+      assert.deepEqual(Array.from(body.keys()), ["file"]);
+      assert.equal((body.get("file") as File).name, "paper.pdf");
     },
   );
 });
 
-test("importArxivProjectDocument sends a typed JSON request with extraction config", async () => {
+test("importArxivProjectDocument omits extraction config when untouched", async () => {
   const calls: RecordedFetchRequest[] = [];
   await withMockFetch(
     async (input) => {
@@ -98,14 +77,6 @@ test("importArxivProjectDocument sends a typed JSON request with extraction conf
         "http://api.test",
         "project-1",
         "https://arxiv.org/pdf/2012.40013",
-        {
-          apiKey: "frontend-key",
-          model: "openrouter/owl-alpha",
-          provider: "openrouter",
-          baseUrl: "https://openrouter.ai/api/v1",
-          chunkLimit: 30000,
-          reasoningEffort: "high",
-        },
       );
 
       assert.equal(calls.length, 1);
@@ -120,34 +91,21 @@ test("importArxivProjectDocument sends a typed JSON request with extraction conf
       assert.equal(calls[0].formData, null);
       assert.deepEqual(calls[0].jsonBody, {
         arxiv_reference: "https://arxiv.org/pdf/2012.40013",
-        extraction_config: {
-          api_key: "frontend-key",
-          base_url: "https://openrouter.ai/api/v1",
-          chunk_limit: 30000,
-          model: "openrouter/owl-alpha",
-          provider: "openrouter",
-          reasoning_effort: "high",
-        },
       });
     },
   );
 });
 
-test("retryDocumentOcr sends extraction settings as JSON", async () => {
+test("changing one setting sends exactly that extraction override", async () => {
   const calls: RecordedFetchRequest[] = [];
   await withMockFetch(
     async (input) => {
       calls.push(await captureFetchRequest(input));
-      return jsonResponse({ id: "doc-1", title: "Doc", status: "ocr_pending" });
+      return new Response(null, { status: 202 });
     },
     async () => {
       await retryDocumentOcr("http://api.test", "doc-1", {
-        apiKey: "frontend-key",
-        model: "openrouter/owl-alpha",
-        provider: "openrouter",
-        baseUrl: "https://openrouter.ai/api/v1",
-        chunkLimit: 30000,
-        reasoningEffort: "high",
+        chunkLimit: 12000,
       });
 
       assert.equal(calls.length, 1);
@@ -158,12 +116,7 @@ test("retryDocumentOcr sends extraction settings as JSON", async () => {
         })}`,
       );
       assert.deepEqual(JSON.parse(calls[0].bodyText), {
-        api_key: "frontend-key",
-        model: "openrouter/owl-alpha",
-        provider: "openrouter",
-        base_url: "https://openrouter.ai/api/v1",
-        chunk_limit: 30000,
-        reasoning_effort: "high",
+        chunk_limit: 12000,
       });
     },
   );
@@ -176,23 +129,15 @@ test("retryDocumentOcr applies partial extraction settings as JSON", async () =>
     expectedBody?: Record<string, unknown>;
   }> = [
     {
-      name: "chunk limit without partial credentials",
+      name: "chunk limit independent from credentials",
       settings: {
-        apiKey: "frontend-key",
-        model: "",
-        provider: "openrouter",
-        baseUrl: "https://openrouter.ai/api/v1",
-        chunkLimit: 30000,
+        chunkLimit: 14000,
       },
-      expectedBody: { chunk_limit: 30000 },
+      expectedBody: { chunk_limit: 14000 },
     },
     {
       name: "reasoning effort without partial credentials",
       settings: {
-        apiKey: "frontend-key",
-        model: "",
-        provider: "openrouter",
-        baseUrl: "https://openrouter.ai/api/v1",
         reasoningEffort: "none",
       },
       expectedBody: { reasoning_effort: "none" },
@@ -200,10 +145,10 @@ test("retryDocumentOcr applies partial extraction settings as JSON", async () =>
     {
       name: "omits incomplete extraction settings",
       settings: {
-        apiKey: "frontend-key",
+        apiKey: " ",
         model: "",
-        provider: "openrouter",
-        baseUrl: "https://openrouter.ai/api/v1",
+        provider: "",
+        baseUrl: " ",
       },
     },
   ];
@@ -213,11 +158,7 @@ test("retryDocumentOcr applies partial extraction settings as JSON", async () =>
     await withMockFetch(
       async (input) => {
         calls.push(await captureFetchRequest(input));
-        return jsonResponse({
-          id: "doc-1",
-          title: "Doc",
-          status: "ocr_pending",
-        });
+        return new Response(null, { status: 202 });
       },
       async () => {
         await retryDocumentOcr("http://api.test", "doc-1", settings);
@@ -234,27 +175,21 @@ test("retryDocumentOcr applies partial extraction settings as JSON", async () =>
   }
 });
 
-test("retryDocumentOcr defaults omitted provider to openai", async () => {
+test("retryDocumentOcr never infers a provider or credential peers", async () => {
   const calls: RecordedFetchRequest[] = [];
   await withMockFetch(
     async (input) => {
       calls.push(await captureFetchRequest(input));
-      return jsonResponse({ id: "doc-1", title: "Doc", status: "ocr_pending" });
+      return new Response(null, { status: 202 });
     },
     async () => {
       await retryDocumentOcr("http://api.test", "doc-1", {
         apiKey: "frontend-key",
-        model: "openrouter/owl-alpha",
-        provider: "",
-        baseUrl: "https://openrouter.ai/api/v1",
       });
 
       assert.equal(calls.length, 1);
       assert.deepEqual(JSON.parse(calls[0].bodyText), {
         api_key: "frontend-key",
-        model: "openrouter/owl-alpha",
-        provider: "openai",
-        base_url: "https://openrouter.ai/api/v1",
       });
     },
   );
@@ -265,11 +200,7 @@ test("resumeDocumentStatements uses the one resume endpoint", async () => {
   await withMockFetch(
     async (input) => {
       calls.push(await captureFetchRequest(input));
-      return jsonResponse({
-        id: "doc-1",
-        title: "Doc",
-        status: "statements_pending",
-      });
+      return new Response(null, { status: 202 });
     },
     async () => {
       await resumeDocumentStatements("http://api.test", "doc-1");
@@ -281,6 +212,8 @@ test("resumeDocumentStatements uses the one resume endpoint", async () => {
           document_id: "doc-1",
         })}`,
       );
+      assert.equal(calls[0].bodyText, "");
+      assert.equal(calls[0].contentType, "");
     },
   );
 });

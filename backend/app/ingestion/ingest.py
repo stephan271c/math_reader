@@ -59,13 +59,11 @@ class DocumentIngestService:
         *,
         project_id: UUID,
         upload: UploadFile,
-        title: str,
         max_size_bytes: int,
         ocr_auto_process_on_upload: bool,
     ) -> Document:
         validated_upload = await ValidatedSourcePdfUpload.from_upload(
             upload,
-            title=title,
             max_size_bytes=max_size_bytes,
         )
         return await self.create_validated_document_record(
