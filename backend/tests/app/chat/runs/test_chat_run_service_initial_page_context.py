@@ -171,10 +171,8 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
     assert snapshots[0]["title"] == "Scoped document"
     assert snapshots[0]["status"] == "uploaded"
     assert "has_ocr" not in snapshots[0]
-    assert isinstance(snapshots[0]["checksum_sha256"], str)
-    assert snapshots[0]["source_pdf_sha256"] is None
-    assert snapshots[0]["ocr_markdown_sha256"] is None
-    assert snapshots[0]["ocr_blocks_sha256"] is None
+    assert isinstance(snapshots[0]["pipeline_generation_id"], str)
+    assert snapshots[0]["ocr_revision"] == 0
     assert prepared.context.baseline.to_metadata()["initialCurrentPdf"]["page"] == {
         "page_index": 6,
         "markdown_window": None,

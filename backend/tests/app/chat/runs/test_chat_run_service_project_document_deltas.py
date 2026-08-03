@@ -5,7 +5,7 @@ from uuid import uuid4
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.context.turn_context_snapshot import TurnContextSnapshotV1
+from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.runs.service import ChatRunService
@@ -73,9 +73,7 @@ async def test_document_delta_is_stored_only_in_the_human_snapshot(
         )
         stored_messages = await list_persisted_chat_messages(session, thread_id)
 
-    changed = TurnContextSnapshotV1.from_metadata(
-        turn_context
-    ).project_documents_changed
+    changed = TurnContextSnapshot.from_metadata(turn_context).project_documents_changed
     assert [event.snapshot.title for event in changed] == ["Renamed.pdf"]
     assert isinstance(turn_context, dict)
     assert "<project_document_changed>" in turn_context["frozen_model_context"]

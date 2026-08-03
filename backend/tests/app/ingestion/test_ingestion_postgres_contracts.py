@@ -4,7 +4,7 @@ import asyncio
 from uuid import UUID
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
@@ -12,7 +12,6 @@ from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.alignment.service import AlignmentIndexService
 from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
-from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.ingestion.ingest import DocumentIngestService
 from app.ingestion.ocr import DocumentOcrService
 from app.ingestion.ocr_providers.contracts import (
@@ -20,14 +19,14 @@ from app.ingestion.ocr_providers.contracts import (
     OcrProviderIdentity,
 )
 from app.observability.pipeline import PipelineTaskOutcome
-from app.rag.drafts import RagChunkDraft, RagIndexingResult, RagSourceSnapshot
+from app.rag.drafts import RagChunkDraft, RagIndexingResult
 from app.rag.models import DocumentChunk
 from app.rag.ownership import (
     RAGAdmissionOutcome,
     RAGExecutionFence,
     RAGLeasePolicy,
     RAGWorkRepository,
-    rag_plan_sha256,
+    rag_embedding_plan_key,
 )
 from app.rag.repository import (
     RAGCheckpointRepository,
@@ -104,10 +103,10 @@ class _PausedCanonicalProvider(_CanonicalProvider):
         return await super().parse_pdf(source_pdf)
 
 
-def _rag_result(document_id: UUID, source: RagSourceSnapshot):
+def _rag_result(document_id: UUID, *, ocr_revision: int):
     result = RagIndexingResult(
         document_id=document_id,
-        source=source,
+        ocr_revision=ocr_revision,
         chunker=RagChunkerSnapshot(
             version="postgres-contract",
             config=RAGChunkingConfig(max_chars=120, min_chunk_chars=0),
@@ -244,11 +243,7 @@ async def test_postgres_checkpoint_hydrates_pgvector_as_builtin_floats(
     document_id = await app_factory.create_statement_ready_document()
     result = RagIndexingResult(
         document_id=document_id,
-        source=RagSourceSnapshot(
-            ocr_markdown_sha256=None,
-            ocr_blocks_sha256=None,
-            source_pdf_sha256=None,
-        ),
+        ocr_revision=1,
         chunker=RagChunkerSnapshot(
             version="postgres-checkpoint",
             config=RAGChunkingConfig(max_chars=120, min_chunk_chars=0),
@@ -283,24 +278,27 @@ async def test_postgres_checkpoint_hydrates_pgvector_as_builtin_floats(
         assert document is not None
         document.status = DocumentStatus.indexing_failed
         ownership = RAGWorkRepository(session, lease_policy)
-        admission = await ownership.admit(document_id, request_id=None)
+        admission = await ownership.admit(document_id)
         assert admission is not None
         assert await ownership.claim(
             document_id,
             run_token=admission.run_token,
-            owner_task_id="postgres-checkpoint-owner",
         )
         fence = RAGExecutionFence(
             document_id=document_id,
             pipeline_generation_id=admission.pipeline_generation_id,
             run_token=admission.run_token,
-            owner_task_id="postgres-checkpoint-owner",
         )
-        await ownership.claim_plan(
+        await ownership.claim_embedding_plan(
             fence=fence,
-            plan_sha256=rag_plan_sha256(result),
+            plan_key=rag_embedding_plan_key(
+                result,
+                model_name=get_settings().embedding_model_name,
+                backend=get_settings().embedding_backend,
+                dimensions=dimensions,
+            ),
         )
-        checkpoint = RAGCheckpointRepository(session, lease_policy)
+        checkpoint = RAGCheckpointRepository(session)
         assert await checkpoint.load_or_create_chunk_embeddings(
             result=result,
             fence=fence,
@@ -308,13 +306,15 @@ async def test_postgres_checkpoint_hydrates_pgvector_as_builtin_floats(
         await checkpoint.store_chunk_embeddings(
             embeddings={"checkpoint": expected_embedding},
             fence=fence,
+            completed=1,
+            total=1,
+            expected_dimensions=dimensions,
         )
         await session.commit()
 
     async with factory() as session:
         hydrated = await RAGCheckpointRepository(
-            session,
-            lease_policy,
+            session
         ).load_or_create_chunk_embeddings(
             result=result,
             fence=fence,
@@ -362,8 +362,7 @@ async def test_postgres_stale_ocr_publication_preserves_newer_source(
         artifact.ocr_markdown = "# Newer OCR"
         artifact.ocr_blocks_json = newer_blocks
         artifact.rag_manifest_json = {"revision": "newer"}
-        set_artifact_source_hashes(artifact)
-        document.checksum_sha256 = artifact.source_pdf_sha256 or ""
+        artifact.ocr_revision += 1
         await session.commit()
 
     provider.resume.set()
@@ -394,30 +393,40 @@ async def test_postgres_stale_rag_publication_preserves_newer_graph(
         assert document is not None
         assert artifact is not None
         document.status = DocumentStatus.indexing_pending
-        stale_source = RagSourceSnapshot(
-            ocr_markdown_sha256=artifact.ocr_markdown_sha256,
-            ocr_blocks_sha256=artifact.ocr_blocks_sha256,
-            source_pdf_sha256=artifact.source_pdf_sha256,
+        stale_result = _rag_result(
+            document_id,
+            ocr_revision=artifact.ocr_revision,
+        )
+        session.add(
+            DocumentChunk(
+                document_id=document_id,
+                chunk_id="stale",
+                text="Stale text.",
+                search_text="stale text",
+                embedding=[0.1] * get_settings().pgvector_dimensions,
+            )
         )
         await session.commit()
 
     claim_reached = asyncio.Event()
     resume_claim = asyncio.Event()
-    original_claim = RAGRepository._claim_current_source_snapshot
+    original_claim = RAGRepository._store_manifest_for_current_ocr_revision
 
     async def paused_claim(self, *, result):
         claim_reached.set()
         await resume_claim.wait()
         return await original_claim(self, result=result)
 
-    monkeypatch.setattr(RAGRepository, "_claim_current_source_snapshot", paused_claim)
+    monkeypatch.setattr(
+        RAGRepository,
+        "_store_manifest_for_current_ocr_revision",
+        paused_claim,
+    )
 
     async def publish_stale() -> None:
         async with factory() as session:
             with pytest.raises(RAGIndexingSourceStaleError):
-                await RAGRepository(session).store_rag_result(
-                    result=_rag_result(document_id, stale_source)
-                )
+                await RAGRepository(session).store_rag_result(result=stale_result)
 
     stale_task = asyncio.create_task(publish_stale())
     await claim_reached.wait()
@@ -429,8 +438,11 @@ async def test_postgres_stale_rag_publication_preserves_newer_graph(
         artifact.ocr_markdown = "# Newer source"
         artifact.ocr_blocks_json = canonical_ocr_payload("Newer source", index=7)
         artifact.rag_manifest_json = {"revision": "newer"}
-        set_artifact_source_hashes(artifact)
+        artifact.ocr_revision += 1
         document.status = DocumentStatus.indexed
+        await session.execute(
+            delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
         session.add(
             DocumentChunk(
                 document_id=document_id,

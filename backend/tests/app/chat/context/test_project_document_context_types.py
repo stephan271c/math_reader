@@ -20,10 +20,8 @@ def _snapshot_metadata() -> ProjectDocumentSnapshotMetadata:
         "id": "doc-1",
         "title": "Paper.pdf",
         "status": "uploaded",
-        "checksum_sha256": None,
-        "source_pdf_sha256": None,
-        "ocr_markdown_sha256": None,
-        "ocr_blocks_sha256": None,
+        "pipeline_generation_id": "generation-1",
+        "ocr_revision": 0,
     }
 
 
@@ -32,10 +30,8 @@ def _snapshot() -> ProjectDocumentSnapshot:
         id="doc-1",
         title="Paper.pdf",
         status="uploaded",
-        checksum_sha256=None,
-        source_pdf_sha256=None,
-        ocr_markdown_sha256=None,
-        ocr_blocks_sha256=None,
+        pipeline_generation_id="generation-1",
+        ocr_revision=0,
     )
 
 
@@ -57,7 +53,7 @@ def test_project_document_context_event_round_trips_fresh_metadata() -> None:
     second = hydrated.to_metadata()
     first["model_status"] = "fully_indexed"
     first["snapshot"]["title"] = "mutated"
-    first["snapshot"]["checksum_sha256"] = "mutated"
+    first["snapshot"]["pipeline_generation_id"] = "mutated"
 
     assert hydrated == event
     assert second == _event_metadata()
@@ -121,10 +117,8 @@ def test_project_document_snapshot_serializes_without_derived_has_ocr() -> None:
         id="doc-1",
         title="Ready.pdf",
         status="ocr_ready",
-        checksum_sha256=None,
-        source_pdf_sha256=None,
-        ocr_markdown_sha256=None,
-        ocr_blocks_sha256=None,
+        pipeline_generation_id="generation-1",
+        ocr_revision=1,
     )
 
     assert snapshot.has_ocr is True

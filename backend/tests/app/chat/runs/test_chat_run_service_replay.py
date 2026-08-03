@@ -93,10 +93,8 @@ async def test_prepare_edit_replays_historical_project_document_event_facts(
         id=page_context["document_id"],
         title="Historical title.pdf",
         status="uploaded",
-        checksum_sha256="historical-checksum",
-        source_pdf_sha256=None,
-        ocr_markdown_sha256=None,
-        ocr_blocks_sha256=None,
+        pipeline_generation_id="historical-generation",
+        ocr_revision=0,
     )
     async with session_factory() as session:
         human = await session.get(ChatMessage, human_id)

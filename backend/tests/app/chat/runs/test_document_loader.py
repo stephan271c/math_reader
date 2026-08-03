@@ -16,10 +16,8 @@ def _document(document_id: UUID, title: str) -> ProjectDocumentSnapshot:
         id=str(document_id),
         title=title,
         status="uploaded",
-        checksum_sha256=None,
-        source_pdf_sha256=None,
-        ocr_markdown_sha256=None,
-        ocr_blocks_sha256=None,
+        pipeline_generation_id="generation-1",
+        ocr_revision=0,
     )
 
 

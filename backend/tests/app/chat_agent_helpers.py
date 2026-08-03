@@ -182,15 +182,13 @@ def _pdf_chat_context_baseline(
                 "id": baseline_document_id,
                 "title": title,
                 "status": "uploaded",
-                "checksum_sha256": None,
-                "source_pdf_sha256": None,
-                "ocr_markdown_sha256": None,
-                "ocr_blocks_sha256": None,
+                "pipeline_generation_id": "test-generation",
+                "ocr_revision": 0,
             }
         ]
 
     return {
-        "schemaVersion": 3,
+        "schemaVersion": 4,
         "projectDocumentSnapshots": project_document_snapshots,
         "initialCurrentPdf": current_pdf.to_metadata(),
     }

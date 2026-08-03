@@ -32,10 +32,8 @@ def _document(
         id=document_id,
         title=title,
         status=status,
-        checksum_sha256="checksum",
-        source_pdf_sha256=None,
-        ocr_markdown_sha256=None,
-        ocr_blocks_sha256=None,
+        pipeline_generation_id="generation-1",
+        ocr_revision=0,
     )
 
 
@@ -44,19 +42,15 @@ def _snapshot_metadata(
     *,
     title: str = "Paper.pdf",
     status: str = "uploaded",
-    checksum_sha256: str | None = "checksum",
-    source_pdf_sha256: str | None = None,
-    ocr_markdown_sha256: str | None = None,
-    ocr_blocks_sha256: str | None = None,
+    pipeline_generation_id: str = "generation-1",
+    ocr_revision: int = 0,
 ) -> dict[str, object]:
     return {
         "id": document_id,
         "title": title,
         "status": status,
-        "checksum_sha256": checksum_sha256,
-        "source_pdf_sha256": source_pdf_sha256,
-        "ocr_markdown_sha256": ocr_markdown_sha256,
-        "ocr_blocks_sha256": ocr_blocks_sha256,
+        "pipeline_generation_id": pipeline_generation_id,
+        "ocr_revision": ocr_revision,
     }
 
 
@@ -107,7 +101,7 @@ class _Loader:
         return list(self.documents)
 
 
-def test_project_document_baseline_snapshot_metadata_rejects_absent_digest_keys() -> (
+def test_project_document_baseline_snapshot_metadata_rejects_absent_revision_keys() -> (
     None
 ):
     snapshot = ProjectDocumentSnapshot.from_metadata(
@@ -125,7 +119,7 @@ def test_pdf_chat_context_baseline_round_trips_one_current_pdf_value() -> None:
     baseline = _baseline()
     metadata = baseline.to_metadata()
 
-    assert metadata["schemaVersion"] == 3
+    assert metadata["schemaVersion"] == 4
     assert set(metadata) == {
         "schemaVersion",
         "projectDocumentSnapshots",
@@ -164,7 +158,7 @@ def test_pdf_chat_context_baseline_metadata_is_fresh_and_detached() -> None:
     materialized = baseline.to_metadata()
 
     materialized["projectDocumentSnapshots"][0]["title"] = "Mutated.pdf"
-    materialized["projectDocumentSnapshots"][0]["checksum_sha256"] = "mutated"
+    materialized["projectDocumentSnapshots"][0]["pipeline_generation_id"] = "mutated"
     page = materialized["initialCurrentPdf"]["page"]
     assert page is not None
     page["page_index"] = 99
@@ -172,7 +166,7 @@ def test_pdf_chat_context_baseline_metadata_is_fresh_and_detached() -> None:
     assert baseline.to_metadata() == expected
 
 
-@pytest.mark.parametrize("schema_version", [None, 1, 2, True, "3"])
+@pytest.mark.parametrize("schema_version", [None, 1, 2, 3, True, "4"])
 def test_pdf_chat_context_baseline_rejects_unsupported_schema_version(
     schema_version: object,
 ) -> None:
@@ -228,7 +222,7 @@ def test_pdf_chat_context_baseline_rejects_present_non_object(metadata: object) 
         ),
     ],
 )
-def test_pdf_chat_context_baseline_rejects_mechanically_undecodable_v3(
+def test_pdf_chat_context_baseline_rejects_mechanically_undecodable_v4(
     metadata: object,
     reason: str,
 ) -> None:
@@ -242,7 +236,8 @@ def test_pdf_chat_context_baseline_rejects_mechanically_undecodable_v3(
         (("projectDocumentSnapshots", 0, "id"), 7),
         (("projectDocumentSnapshots", 0, "title"), False),
         (("projectDocumentSnapshots", 0, "status"), None),
-        (("projectDocumentSnapshots", 0, "checksum_sha256"), True),
+        (("projectDocumentSnapshots", 0, "pipeline_generation_id"), True),
+        (("projectDocumentSnapshots", 0, "ocr_revision"), True),
         (("initialCurrentPdf", "name"), 7),
         (("initialCurrentPdf", "document_id"), False),
         (("initialCurrentPdf", "page", "page_index"), False),
@@ -277,7 +272,7 @@ def test_pdf_chat_context_baseline_rejects_invalid_scalar_shapes(
 
     with pytest.raises(
         ChatContextBaselineInvalidError,
-        match="version 3 is mechanically undecodable",
+        match="version 4 is mechanically undecodable",
     ):
         PdfChatContextBaseline.from_metadata(metadata)
 
@@ -291,7 +286,7 @@ def test_pdf_chat_context_baseline_rejects_partial_current_pdf_metadata() -> Non
 
     with pytest.raises(
         ChatContextBaselineInvalidError,
-        match="version 3 is mechanically undecodable",
+        match="version 4 is mechanically undecodable",
     ):
         PdfChatContextBaseline.from_metadata(metadata)
 
@@ -321,7 +316,7 @@ async def test_missing_context_baseline_builds_and_persists_new_shape() -> None:
     )
 
     assert baseline.initial_current_pdf is current_pdf
-    assert baseline.schema_version == 3
+    assert baseline.schema_version == 4
     assert baseline.project_document_snapshots == (document,)
     assert loader.list_calls == 1
     assert loader.session.flush_calls == 0
@@ -329,7 +324,7 @@ async def test_missing_context_baseline_builds_and_persists_new_shape() -> None:
         "retained": "value",
         "context_baseline": baseline.to_metadata(),
         "project_document_snapshot_ledger": {
-            "schema_version": 1,
+            "schema_version": 2,
             "snapshots": [document.to_metadata()],
         },
     }
@@ -389,7 +384,7 @@ async def test_missing_context_baseline_uses_explicit_thread_metadata_helper(
         "thread_workspace_state": workspace_metadata,
         "context_baseline": baseline.to_metadata(),
         "project_document_snapshot_ledger": {
-            "schema_version": 1,
+            "schema_version": 2,
             "snapshots": [document.to_metadata()],
         },
     }

@@ -649,7 +649,7 @@ async def test_mark_statement_extraction_pending_for_resume_rejects_stale_line_i
     assert stored.status == DocumentStatus.statement_failed
 
 
-async def test_mark_statement_extraction_pending_for_resume_is_idempotent_when_pending(
+async def test_mark_statement_extraction_pending_for_resume_republishes_when_pending(
     session_factory,
     app_factory,
     pdf_bytes: bytes,
@@ -669,7 +669,7 @@ async def test_mark_statement_extraction_pending_for_resume_is_idempotent_when_p
             session, session_factory
         ).mark_statement_extraction_pending_for_resume(document_id)
 
-    assert preparation.should_enqueue is False
+    assert preparation.should_enqueue is True
     assert preparation.document.status == DocumentStatus.statements_pending
 
 
@@ -740,7 +740,7 @@ async def test_concurrent_rag_retries_admit_exactly_one_transition(
     results = await asyncio.gather(retry(), retry(), return_exceptions=True)
 
     assert all(not isinstance(result, Exception) for result in results)
-    assert sorted(result.outcome.value for result in results) == ["joined", "resumed"]
+    assert sorted(result.outcome.value for result in results) == ["admitted", "joined"]
     async with session_factory() as session:
         stored = await session.get(Document, document_id)
     assert stored is not None

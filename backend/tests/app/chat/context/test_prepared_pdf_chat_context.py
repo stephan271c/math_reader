@@ -20,10 +20,8 @@ def test_prepared_pdf_chat_context_retains_typed_immutable_values() -> None:
         id=str(document_id),
         title="Paper.pdf",
         status="uploaded",
-        checksum_sha256=None,
-        source_pdf_sha256=None,
-        ocr_markdown_sha256=None,
-        ocr_blocks_sha256=None,
+        pipeline_generation_id="generation-1",
+        ocr_revision=0,
     )
     baseline = PdfChatContextBaseline(
         schema_version=PdfChatContextBaseline.SCHEMA_VERSION,

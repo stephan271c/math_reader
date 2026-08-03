@@ -24,6 +24,13 @@ from tests.app.ingestion.document_ocr.scenarios import (
 from tests.app.observability.logging_helpers import capture_app_logger
 
 
+async def _generation(session_factory, document_id: UUID) -> UUID:
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+    assert document is not None
+    return document.pipeline_generation_id
+
+
 async def test_document_ocr_service_records_success_stage_events(
     session_factory,
     app_factory,
@@ -47,7 +54,12 @@ async def test_document_ocr_service_records_success_stage_events(
     )
 
     with capture_app_logger(caplog, logging.INFO, "app.observability.diagnostics"):
-        await service.process_document(document_id)
+        await service.process_document(
+            document_id,
+            expected_pipeline_generation_id=await _generation(
+                session_factory, document_id
+            ),
+        )
 
     events = await _events_for_document(session_factory, document_id)
     by_type = {event.event_type: event for event in events}
@@ -141,7 +153,12 @@ async def test_document_ocr_service_standard_retains_terminal_stage_events(
     )
 
     with capture_app_logger(caplog, logging.INFO, "app.observability.diagnostics"):
-        await service.process_document(document_id)
+        await service.process_document(
+            document_id,
+            expected_pipeline_generation_id=await _generation(
+                session_factory, document_id
+            ),
+        )
 
     events = await _events_for_document(session_factory, document_id)
     by_type = {event.event_type: event for event in events}
@@ -214,7 +231,12 @@ async def test_document_ocr_service_standard_retains_failed_alignment_event(
     )
 
     with pytest.raises(RuntimeError, match="alignment failed"):
-        await service.process_document(document_id)
+        await service.process_document(
+            document_id,
+            expected_pipeline_generation_id=await _generation(
+                session_factory, document_id
+            ),
+        )
 
     events = await _events_for_document(session_factory, document_id)
     by_type = {event.event_type: event for event in events}
@@ -283,7 +305,12 @@ async def test_document_ocr_service_off_skips_optional_observability_work(
     )
 
     with capture_app_logger(caplog, logging.INFO, "app.ingestion.ocr"):
-        await service.process_document(document_id)
+        await service.process_document(
+            document_id,
+            expected_pipeline_generation_id=await _generation(
+                session_factory, document_id
+            ),
+        )
 
     assert provider.ready_calls == 1
     assert provider.parse_calls == 1
@@ -311,8 +338,13 @@ async def test_document_ocr_service_records_load_failure_for_unexpected_source_p
     document_id = await app_factory.create_ocr_pending_document()
     provider = _FakeProvider()
 
-    async def fail_load_source_pdf(self, loaded_document_id: UUID) -> bytes:
+    async def fail_load_source_pdf(
+        self,
+        loaded_document_id: UUID,
+        expected_pipeline_generation_id: UUID,
+    ) -> bytes:
         assert loaded_document_id == document_id
+        assert isinstance(expected_pipeline_generation_id, UUID)
         raise RuntimeError("load failed")
 
     monkeypatch.setattr(
@@ -328,7 +360,12 @@ async def test_document_ocr_service_records_load_failure_for_unexpected_source_p
     service.settings.diagnostic_event_persistence_enabled = True
 
     with pytest.raises(RuntimeError, match="load failed"):
-        await service.process_document(document_id)
+        await service.process_document(
+            document_id,
+            expected_pipeline_generation_id=await _generation(
+                session_factory, document_id
+            ),
+        )
 
     assert provider.ready_calls == 0
     assert provider.parse_calls == 0
@@ -371,7 +408,12 @@ async def test_document_ocr_service_records_runtime_ensure_failure(
 
     with capture_app_logger(caplog, logging.INFO, "app.observability.diagnostics"):
         with pytest.raises(RuntimeError, match="runtime failed"):
-            await service.process_document(document_id)
+            await service.process_document(
+                document_id,
+                expected_pipeline_generation_id=await _generation(
+                    session_factory, document_id
+                ),
+            )
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -426,7 +468,12 @@ async def test_document_ocr_service_records_storage_failure(
     )
 
     with pytest.raises(RuntimeError, match="storage failed"):
-        await service.process_document(document_id)
+        await service.process_document(
+            document_id,
+            expected_pipeline_generation_id=await _generation(
+                session_factory, document_id
+            ),
+        )
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -469,7 +516,12 @@ async def test_document_ocr_service_records_expected_unsupported_alignment_warni
     service.settings.diagnostic_event_persistence_enabled = True
 
     with capture_app_logger(caplog, logging.WARNING, "app"):
-        await service.process_document(document_id)
+        await service.process_document(
+            document_id,
+            expected_pipeline_generation_id=await _generation(
+                session_factory, document_id
+            ),
+        )
 
     await _assert_document_status(
         session_factory, document_id, DocumentStatus.ocr_ready
@@ -532,7 +584,12 @@ async def test_document_ocr_service_off_retains_unsupported_alignment_warning(
     )
 
     with capture_app_logger(caplog, logging.WARNING, "app"):
-        await service.process_document(document_id)
+        await service.process_document(
+            document_id,
+            expected_pipeline_generation_id=await _generation(
+                session_factory, document_id
+            ),
+        )
 
     await _assert_document_status(
         session_factory,

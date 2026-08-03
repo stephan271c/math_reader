@@ -76,10 +76,8 @@ async def test_active_document_without_page_uses_trusted_backend_title() -> None
         id=str(document_id),
         title="Trusted backend title.pdf",
         status="uploaded",
-        checksum_sha256="checksum",
-        source_pdf_sha256=None,
-        ocr_markdown_sha256=None,
-        ocr_blocks_sha256=None,
+        pipeline_generation_id="generation-trusted",
+        ocr_revision=0,
     )
     loader = _DocumentLoader([document])
     workspace = ThreadWorkspaceState(
@@ -114,10 +112,8 @@ async def test_admitted_current_pdf_reaches_mentions_without_second_loader_scan(
         id=str(document_id),
         title="Admitted.pdf",
         status="uploaded",
-        checksum_sha256=None,
-        source_pdf_sha256=None,
-        ocr_markdown_sha256=None,
-        ocr_blocks_sha256=None,
+        pipeline_generation_id="generation-admitted",
+        ocr_revision=0,
     )
     loader = _DocumentLoader([document])
     workspace = ThreadWorkspaceState(
@@ -229,10 +225,8 @@ def test_resolved_current_pdf_rejects_partial_or_mismatched_facts() -> None:
         id=str(document_id),
         title="Admitted.pdf",
         status="uploaded",
-        checksum_sha256=None,
-        source_pdf_sha256=None,
-        ocr_markdown_sha256=None,
-        ocr_blocks_sha256=None,
+        pipeline_generation_id="generation-admitted",
+        ocr_revision=0,
     )
 
     with pytest.raises(ValueError, match="complete"):

@@ -6,6 +6,7 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from app.core.config import get_settings
+from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.ingestion.ocr import DocumentOcrService
@@ -44,7 +45,10 @@ async def test_document_ocr_service_clears_stale_statement_index(
             ]
         }
         artifact = await session.get(DocumentArtifact, document_id)
+        document = await session.get(Document, document_id)
         assert artifact is not None
+        assert document is not None
+        generation_id = document.pipeline_generation_id
         artifact.rag_manifest_json = {"chunk_count": 1}
         session.add(
             DocumentChunk(
@@ -73,7 +77,10 @@ async def test_document_ocr_service_clears_stale_statement_index(
         settings=get_settings(),
     )
 
-    await service.process_document(document_id)
+    await service.process_document(
+        document_id,
+        expected_pipeline_generation_id=generation_id,
+    )
 
     async with session_factory() as session:
         artifact = await session.get(DocumentArtifact, document_id)
@@ -99,6 +106,10 @@ async def test_document_ocr_service_suppresses_stale_source_publication(
         source_pdf=b"%PDF-1.4 fake",
         annotated_pdf=None,
     )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        generation_id = document.pipeline_generation_id
     provider = _PausedParseProvider()
     processing = asyncio.create_task(
         DocumentOcrService(
@@ -107,12 +118,26 @@ async def test_document_ocr_service_suppresses_stale_source_publication(
             settings=get_settings().model_copy(
                 update={"diagnostic_event_persistence_enabled": True}
             ),
-        ).process_document(document_id)
+        ).process_document(
+            document_id,
+            expected_pipeline_generation_id=generation_id,
+        )
     )
     await provider.parse_started.wait()
 
     replacement_pdf = default_ocr_source_pdf()
     replacement_blocks = canonical_ocr_payload("Newer OCR", index=9)
+    async with session_factory() as session:
+        state = DocumentPipelineStateService(session)
+        replacement_generation_id = await state.begin_fresh_pipeline_generation(
+            document_id
+        )
+        await state.update_status(
+            document_id,
+            DocumentStatus.ocr_pending,
+            expected_pipeline_generation_id=replacement_generation_id,
+        )
+        await session.commit()
     await app_factory.add_artifact(
         document_id,
         source_pdf=replacement_pdf,
@@ -122,7 +147,7 @@ async def test_document_ocr_service_suppresses_stale_source_publication(
     )
     provider.resume_parse.set()
 
-    assert await processing is PipelineTaskOutcome.SKIPPED
+    assert await processing is PipelineTaskOutcome.SKIPPED_STALE_GENERATION
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         artifact = await session.get(DocumentArtifact, document_id)
@@ -139,7 +164,7 @@ async def test_document_ocr_service_suppresses_stale_source_publication(
         document_id,
         "document_pipeline.ocr.storage.skipped",
     )
-    assert storage_event.payload_json["stale_source"] is True
+    assert storage_event.payload_json["stale_generation"] is True
 
 
 async def test_document_ocr_service_skips_missing_document_without_events(
@@ -151,7 +176,10 @@ async def test_document_ocr_service_skips_missing_document_without_events(
         session_factory,
         provider=_FakeProvider(),
         settings=get_settings(),
-    ).process_document(document_id)
+    ).process_document(
+        document_id,
+        expected_pipeline_generation_id=uuid4(),
+    )
 
     assert outcome == PipelineTaskOutcome.SKIPPED
     assert await _events_for_document(session_factory, document_id) == []

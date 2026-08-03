@@ -717,7 +717,9 @@ def test_process_document_task_wrappers_delegate_lifecycle_correlation_to_runner
         celery_task_id=celery_task_id,
         parent_request_id="req_parent",
     )
-    assert captured["kwargs"] == ({"redelivered": False} if phase == "rag" else {})
+    assert captured["kwargs"] == (
+        {"redelivered": False, "run_token": None} if phase == "rag" else {}
+    )
 
 
 async def test_run_document_rag_task_uses_task_scoped_session_factory(

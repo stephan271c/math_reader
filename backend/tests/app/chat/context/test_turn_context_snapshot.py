@@ -13,7 +13,7 @@ from app.chat.context.selection_types import (
 from app.chat.context.turn_context_snapshot import (
     TurnContextBuildInputs,
     TurnContextSnapshotDecodeError,
-    TurnContextSnapshotV1,
+    TurnContextSnapshot,
     snapshot_from_turn_context,
 )
 from app.chat.schemas import ChatMessageRead
@@ -56,10 +56,8 @@ def test_turn_context_full_and_empty_round_trip_preserves_every_field() -> None:
             id=str(uuid4()),
             title="Added.pdf",
             status="uploaded",
-            checksum_sha256="added-checksum",
-            source_pdf_sha256=None,
-            ocr_markdown_sha256=None,
-            ocr_blocks_sha256=None,
+            pipeline_generation_id="added-generation",
+            ocr_revision=0,
         ),
         model_status="no_ocr_markdown",
     )
@@ -68,10 +66,8 @@ def test_turn_context_full_and_empty_round_trip_preserves_every_field() -> None:
             id=str(uuid4()),
             title="Changed.pdf",
             status="indexed",
-            checksum_sha256="changed-checksum",
-            source_pdf_sha256="source",
-            ocr_markdown_sha256="markdown",
-            ocr_blocks_sha256="blocks",
+            pipeline_generation_id="changed-generation",
+            ocr_revision=1,
         ),
         model_status="fully_indexed",
     )
@@ -91,7 +87,7 @@ def test_turn_context_full_and_empty_round_trip_preserves_every_field() -> None:
             ),
         ),
     )
-    full = TurnContextSnapshotV1(
+    full = TurnContextSnapshot(
         frozen_model_context="historical bytes",
         selections=(selection,),
         project_documents_added=(added,),
@@ -110,7 +106,7 @@ def test_turn_context_full_and_empty_round_trip_preserves_every_field() -> None:
     )
 
     metadata = full.to_metadata()
-    assert TurnContextSnapshotV1.from_metadata(metadata) == full
+    assert TurnContextSnapshot.from_metadata(metadata) == full
     assert [item["text"] for item in metadata["selections"]] == ["selected text"]
     assert [
         event["snapshot"]["title"] for event in metadata["project_documents_added"]
@@ -118,16 +114,16 @@ def test_turn_context_full_and_empty_round_trip_preserves_every_field() -> None:
     assert [
         event["snapshot"]["title"] for event in metadata["project_documents_changed"]
     ] == ["Changed.pdf"]
-    assert TurnContextSnapshotV1.from_metadata(empty.to_metadata()) == empty
+    assert TurnContextSnapshot.from_metadata(empty.to_metadata()) == empty
     assert empty.frozen_model_context == ""
     assert empty.emitted_reading_position is None
     assert empty.last_announced_reading_position == full.emitted_reading_position
 
     malformed_unrelated = {
-        "version": 1,
+        "version": 2,
         "frozen_model_context": "frozen",
         "selections": "malformed but unrelated",
     }
-    with pytest.raises(TurnContextSnapshotDecodeError, match="exact V1 fields"):
-        TurnContextSnapshotV1.from_metadata(malformed_unrelated)
+    with pytest.raises(TurnContextSnapshotDecodeError, match="exact V2 fields"):
+        TurnContextSnapshot.from_metadata(malformed_unrelated)
     assert "turn_context_json" not in ChatMessageRead.model_json_schema()["properties"]

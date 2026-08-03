@@ -152,16 +152,14 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
         _prepared_pdf_chat_context(
             project_id=UUID("9db6430f-139d-4c7d-a5ea-1659c16fe3d4"),
             context_baseline={
-                "schemaVersion": 3,
+                "schemaVersion": 4,
                 "projectDocumentSnapshots": [
                     {
                         "id": "doc-1",
                         "title": "Paper.pdf",
                         "status": "ocr_ready",
-                        "checksum_sha256": None,
-                        "source_pdf_sha256": None,
-                        "ocr_markdown_sha256": "ocr-markdown",
-                        "ocr_blocks_sha256": None,
+                        "pipeline_generation_id": "generation-1",
+                        "ocr_revision": 1,
                     }
                 ],
                 "initialCurrentPdf": {
@@ -311,10 +309,8 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
                         id=document_id,
                         title=f"Added {index}.pdf",
                         status="uploaded",
-                        checksum_sha256=None,
-                        source_pdf_sha256=None,
-                        ocr_markdown_sha256=None,
-                        ocr_blocks_sha256=None,
+                        pipeline_generation_id="generation-added",
+                        ocr_revision=0,
                     ),
                     model_status="no_ocr_markdown",
                 )
@@ -326,10 +322,8 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
                         id=document_id,
                         title=f"Changed {index}.pdf",
                         status="uploaded",
-                        checksum_sha256=None,
-                        source_pdf_sha256=None,
-                        ocr_markdown_sha256="ocr",
-                        ocr_blocks_sha256=None,
+                        pipeline_generation_id="generation-changed",
+                        ocr_revision=1,
                     ),
                     model_status="no_ocr_markdown",
                 )
@@ -753,10 +747,8 @@ def test_project_document_manifest_is_bounded_and_escaped() -> None:
             id=str(uuid4()),
             title='A <bad "title">.pdf',
             status=DocumentStatus.ocr_ready.value,
-            checksum_sha256=uuid4().hex,
-            source_pdf_sha256=None,
-            ocr_markdown_sha256=uuid4().hex,
-            ocr_blocks_sha256=None,
+            pipeline_generation_id=str(uuid4()),
+            ocr_revision=1,
         )
         for _ in range(3)
     ]
@@ -773,7 +765,8 @@ def test_project_document_manifest_is_bounded_and_escaped() -> None:
     assert 'current="true"' in rendered
     assert "&lt;bad &quot;title&quot;&gt;" in rendered
     assert 'status="ocr_markdown_no_rag_chunks"' in rendered
-    assert "ocr_markdown_sha256" not in rendered
+    assert "pipeline_generation_id" not in rendered
+    assert "ocr_revision" not in rendered
     assert "has_ocr" not in rendered
 
 
@@ -822,37 +815,29 @@ def test_project_document_projection_derives_order_counts_status_and_current(
             id="pending-first",
             title="Pending first.pdf",
             status="uploaded",
-            checksum_sha256=None,
-            source_pdf_sha256=None,
-            ocr_markdown_sha256=None,
-            ocr_blocks_sha256=None,
+            pipeline_generation_id="generation-pending-first",
+            ocr_revision=0,
         ),
         ProjectDocumentSnapshot(
             id="ocr-ready",
             title="OCR ready.pdf",
             status="uploaded",
-            checksum_sha256=None,
-            source_pdf_sha256=None,
-            ocr_markdown_sha256="ocr",
-            ocr_blocks_sha256=None,
+            pipeline_generation_id="generation-ocr-ready",
+            ocr_revision=1,
         ),
         ProjectDocumentSnapshot(
             id="current",
             title="Current.pdf",
             status="indexed",
-            checksum_sha256=None,
-            source_pdf_sha256=None,
-            ocr_markdown_sha256="ocr-current",
-            ocr_blocks_sha256=None,
+            pipeline_generation_id="generation-current",
+            ocr_revision=1,
         ),
         ProjectDocumentSnapshot(
             id="pending-last",
             title="Pending last.pdf",
             status="uploaded",
-            checksum_sha256=None,
-            source_pdf_sha256=None,
-            ocr_markdown_sha256=None,
-            ocr_blocks_sha256=None,
+            pipeline_generation_id="generation-pending-last",
+            ocr_revision=0,
         ),
     ]
     monkeypatch.setattr(project_documents_module, "MAX_PROJECT_DOCUMENT_ENTRIES", 2)
@@ -943,10 +928,8 @@ def test_project_document_manifest_uses_current_status_without_hash() -> None:
         id=str(uuid4()),
         title="OCR Ready.pdf",
         status=DocumentStatus.ocr_ready.value,
-        checksum_sha256=uuid4().hex,
-        source_pdf_sha256=None,
-        ocr_markdown_sha256=None,
-        ocr_blocks_sha256=None,
+        pipeline_generation_id=str(uuid4()),
+        ocr_revision=1,
     )
 
     context = project_documents_context_from_snapshots(

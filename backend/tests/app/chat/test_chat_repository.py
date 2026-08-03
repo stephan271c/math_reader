@@ -13,7 +13,7 @@ from app.chat.context.assistant_metadata import (
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.turn_context_snapshot import (
     TurnContextSnapshotDecodeError,
-    TurnContextSnapshotV1,
+    TurnContextSnapshot,
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
@@ -25,8 +25,8 @@ from tests.app.chat_message_test_support import (
 from tests.app.factories import AppTestFactory
 
 
-def _empty_snapshot() -> TurnContextSnapshotV1:
-    return TurnContextSnapshotV1(
+def _empty_snapshot() -> TurnContextSnapshot:
+    return TurnContextSnapshot(
         frozen_model_context="",
         selections=(),
         project_documents_added=(),
@@ -210,7 +210,7 @@ async def test_repository_snapshot_decode_failure_includes_human_identity(
             turn_context=_empty_snapshot(),
             turn_id=turn_id,
         )
-        message.turn_context_json = {"version": 1}
+        message.turn_context_json = {"version": 2}
         await session.commit()
 
     async with session_factory() as session:
@@ -222,7 +222,7 @@ async def test_repository_snapshot_decode_failure_includes_human_identity(
             )
 
     assert str(human_id) in str(exc_info.value)
-    assert "exact V1 fields" in str(exc_info.value)
+    assert "exact V2 fields" in str(exc_info.value)
 
 
 async def test_canonical_revision_advances_and_rolls_back_with_transcript(

@@ -464,7 +464,7 @@ async def test_llm_extraction_observer_records_one_completed_event_per_new_chunk
     assert completed_event["fields"]["chunk_total"] == 2
     assert completed_event["fields"]["provider"] == "openrouter"
     assert completed_event["fields"]["cache_persisted"] is True
-    assert "run_key_sha256" in completed_event["fields"]
+    assert "run_key_sha256" not in completed_event["fields"]
     assert {
         event["stage"]
         for event in events

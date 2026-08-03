@@ -11,7 +11,7 @@ from app.chat.context.assistant_metadata import (
 )
 from app.chat.context.current_pdf import CurrentPdfContext, CurrentPdfPage
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
-from app.chat.context.turn_context_snapshot import TurnContextSnapshotV1
+from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
@@ -40,8 +40,8 @@ def _snapshot(
     frozen: str,
     added: tuple[ProjectDocumentContextEvent, ...] = (),
     last_reading: CurrentPdfContext | None = None,
-) -> TurnContextSnapshotV1:
-    return TurnContextSnapshotV1(
+) -> TurnContextSnapshot:
+    return TurnContextSnapshot(
         frozen_model_context=frozen,
         selections=(),
         project_documents_added=added,
@@ -67,19 +67,15 @@ async def test_fork_copies_visible_prefix_snapshot_ledger_and_sparse_state(
         id="baseline-doc",
         title="Baseline.pdf",
         status="uploaded",
-        checksum_sha256="baseline",
-        source_pdf_sha256=None,
-        ocr_markdown_sha256=None,
-        ocr_blocks_sha256=None,
+        pipeline_generation_id="baseline-generation",
+        ocr_revision=0,
     )
     added_document = ProjectDocumentSnapshot(
         id=str(document_id),
         title="Historical Current.pdf",
         status="uploaded",
-        checksum_sha256="historical",
-        source_pdf_sha256=None,
-        ocr_markdown_sha256=None,
-        ocr_blocks_sha256=None,
+        pipeline_generation_id="historical-generation",
+        ocr_revision=0,
     )
     reading = CurrentPdfContext(
         name="Historical Current.pdf",
@@ -233,6 +229,7 @@ async def test_fork_copies_visible_prefix_snapshot_ledger_and_sparse_state(
     assert fork_thread is not None and isinstance(fork_thread.metadata_json, dict)
     assert fork_thread.canonical_revision == 1
     ledger = fork_thread.metadata_json["project_document_snapshot_ledger"]
+    assert ledger["schema_version"] == 2
     assert [snapshot["id"] for snapshot in ledger["snapshots"]] == [
         baseline_document.id,
         str(document_id),

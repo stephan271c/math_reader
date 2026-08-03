@@ -8,6 +8,8 @@ from app.chat.agent.tool.read_file import (
     read_file_impl,
     read_file_with_sources_impl,
 )
+from app.documents.enums import DocumentStatus
+from app.documents.models import Document
 from app.rag.models import DocumentChunk
 
 
@@ -73,6 +75,9 @@ async def test_read_file_exposes_overlapping_chunks_as_citation_sources(
         title="paper.pdf", ocr_markdown=markdown
     )
     async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.indexed
         session.add_all(
             [
                 DocumentChunk(
@@ -128,6 +133,58 @@ async def test_read_file_exposes_overlapping_chunks_as_citation_sources(
         "chunk_001",
         "chunk_002",
     ]
+
+
+async def test_read_file_hides_embedding_checkpoints_until_rag_is_published(
+    app_factory,
+    session_factory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_ocr_document(
+        title="paper.pdf",
+        ocr_markdown="Alpha\nBeta",
+    )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.indexing_pending
+        session.add_all(
+            [
+                DocumentChunk(
+                    document_id=document_id,
+                    chunk_id="embedded",
+                    text="Alpha",
+                    search_text="alpha",
+                    markdown_start_line=1,
+                    markdown_end_line=1,
+                    page_indices_json=[0],
+                    line_regions_json=[],
+                    pdf_regions_json=[],
+                    embedding=[0.1] * 1024,
+                ),
+                DocumentChunk(
+                    document_id=document_id,
+                    chunk_id="pending",
+                    text="Beta",
+                    search_text="beta",
+                    markdown_start_line=2,
+                    markdown_end_line=2,
+                    page_indices_json=[0],
+                    line_regions_json=[],
+                    pdf_regions_json=[],
+                    embedding=None,
+                ),
+            ]
+        )
+        await session.commit()
+
+    result, artifact = await read_file_with_sources_impl(
+        session_factory=session_factory,
+        project_id=project_id,
+        document_id=str(document_id),
+    )
+
+    assert result["text"] == "00001 | Alpha\n00002 | Beta"
+    assert artifact["sources"] == []
 
 
 async def test_read_file_honors_source_line_limit_and_splits_long_lines(

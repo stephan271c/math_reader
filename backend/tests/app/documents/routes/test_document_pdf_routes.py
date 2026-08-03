@@ -53,7 +53,6 @@ async def test_annotated_pdf_save_serves_display_copy_and_preserves_originals(
     assert save.json() == {
         "document_id": str(document_id),
         "annotation_revision": 1,
-        "annotated_pdf_sha256": hashlib.sha256(annotated_pdf).hexdigest(),
         "has_annotated_pdf": True,
     }
 
@@ -110,7 +109,6 @@ async def test_annotated_pdf_save_rejects_non_pdf(
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
         assert artifact.annotated_pdf is None
-        assert artifact.annotated_pdf_sha256 is None
         assert artifact.annotation_revision == 0
 
     accepted = await client.put(

@@ -735,34 +735,6 @@ def test_app_resolved_statements_rejects_malformed_region_fields(
         _app_resolved(payload)
 
 
-async def test_statement_index_omits_unused_source_resolved_hash(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-    await _seed_statement_index(
-        session_factory,
-        document_id=document_id,
-        statements=[
-            {
-                "index": 0,
-                "type": "Lemma",
-                "author_label": "1",
-                "statement": "Lemma 1.",
-            },
-        ],
-    )
-
-    async with session_factory() as session:
-        result = await session.execute(
-            select(DocumentStatement.source_resolved_statements_sha256).where(
-                DocumentStatement.document_id == document_id
-            )
-        )
-        source_hash = result.scalar_one()
-
-    assert source_hash is None
-
-
 def test_app_resolved_statements_rejects_non_dict_pipeline_payload() -> None:
     with pytest.raises(StatementIndexContractError, match="must be a dictionary"):
         AppResolvedStatements.from_pipeline_payload([])

@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 import app.chat.runs.service as chat_run_service_module
 from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.agent.runtime_config import PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
-from app.chat.context.turn_context_snapshot import TurnContextSnapshotV1
+from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
     ChatSelectionContextInvalidError,
@@ -444,7 +444,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert workspace_state.active_document_id == document_id
     assert workspace_state.page_by_document_id == {document_id: 4}
     baseline = thread.metadata_json["context_baseline"]
-    assert baseline["schemaVersion"] == 3
+    assert baseline["schemaVersion"] == 4
     assert baseline["initialCurrentPdf"] == prepared.context.current_pdf.to_metadata()
     assert "projectDocuments" not in baseline
     assert "projectDocumentIds" not in baseline
@@ -793,7 +793,7 @@ async def test_new_turn_document_diff_has_history_independent_sql_work(
             )
         changed_titles = [
             record.snapshot.title
-            for record in TurnContextSnapshotV1.from_metadata(
+            for record in TurnContextSnapshot.from_metadata(
                 turn_context
             ).project_documents_changed
         ]

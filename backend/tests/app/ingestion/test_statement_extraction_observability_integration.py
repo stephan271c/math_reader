@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
@@ -11,7 +11,6 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.documents.repositories.artifacts import (
     DocumentPdfLineIndexUnavailableError,
-    set_artifact_source_hashes,
 )
 from app.document_pipeline.state import StatementPublicationSourceStaleError
 from app.ingestion.statements import StatementExtractionService
@@ -63,15 +62,15 @@ async def _seed_document(
             original_filename="doc.pdf",
             file_size=15,
             checksum_sha256="a" * 64,
-            status=DocumentStatus.ocr_ready,
+            status=DocumentStatus.statements_pending,
         )
         artifact = DocumentArtifact(
             document_id=document_id,
             source_pdf=source_pdf,
             ocr_markdown=markdown,
             ocr_blocks_json=blocks,
+            ocr_revision=1,
         )
-        set_artifact_source_hashes(artifact)
         if include_pdf_line_index:
             pdf_line_index = build_pdf_line_index(source_pdf)
             artifact.pdf_line_index_json = pdf_line_index.to_payload()
@@ -96,6 +95,15 @@ async def _statement_observability_events(
                 )
             )
         ).all()
+
+
+async def _generation(session_factory, document_id: UUID) -> UUID:
+    async with session_factory() as session:
+        generation_id = await session.scalar(
+            select(Document.pipeline_generation_id).where(Document.id == document_id)
+        )
+    assert generation_id is not None
+    return generation_id
 
 
 async def _llm_usage_events(session_factory, document_id) -> list[LlmUsageEvent]:
@@ -160,6 +168,7 @@ async def test_statement_extraction_trusts_application_written_persisted_ocr_blo
         settings=_persistent_settings(),
     ).run_statement_extraction(
         document_id=document_id,
+        expected_pipeline_generation_id=await _generation(session_factory, document_id),
         config=StatementPipelineConfig(extraction=deterministic_extraction_config()),
     )
 
@@ -210,6 +219,9 @@ async def test_stale_statement_storage_is_observed_as_skipped(
             settings=_persistent_settings(),
         ).run_statement_extraction(
             document_id=document_id,
+            expected_pipeline_generation_id=await _generation(
+                session_factory, document_id
+            ),
             config=StatementPipelineConfig(
                 extraction=deterministic_extraction_config()
             ),
@@ -255,6 +267,7 @@ async def test_statement_extraction_service_persists_joinable_observability(
         ),
     ).run_statement_extraction(
         document_id=document_id,
+        expected_pipeline_generation_id=await _generation(session_factory, document_id),
         config=StatementPipelineConfig(
             extraction_chunk_limit=1000,
             extraction=ExtractionConfig(
@@ -321,7 +334,7 @@ async def test_statement_extraction_service_persists_joinable_observability(
     assert terminal_event.payload_json["chunk_id"] == "chunk_001"
     assert terminal_event.payload_json["llm_call_id"] == usage_event.llm_call_id
     assert terminal_event.payload_json["cache_persisted"] is True
-    assert "run_key_sha256" in terminal_event.payload_json
+    assert "run_key_sha256" not in terminal_event.payload_json
     assert not any(
         event.event_type.startswith(
             (
@@ -392,6 +405,7 @@ async def test_statement_extraction_off_keeps_llm_usage_without_stage_events(
         ),
     ).run_statement_extraction(
         document_id=document_id,
+        expected_pipeline_generation_id=await _generation(session_factory, document_id),
         config=StatementPipelineConfig(extraction=deterministic_extraction_config()),
     )
 
@@ -424,6 +438,7 @@ async def test_statement_extraction_standard_keeps_coarse_events_without_chunks(
         ),
     ).run_statement_extraction(
         document_id=document_id,
+        expected_pipeline_generation_id=await _generation(session_factory, document_id),
         config=StatementPipelineConfig(extraction=deterministic_extraction_config()),
     )
 
@@ -464,6 +479,9 @@ async def test_statement_extraction_requires_ocr_retry_for_preindex_artifact(
             settings=_persistent_settings(),
         ).run_statement_extraction(
             document_id=document_id,
+            expected_pipeline_generation_id=await _generation(
+                session_factory, document_id
+            ),
             config=StatementPipelineConfig(),
         )
 

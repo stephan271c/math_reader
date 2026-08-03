@@ -396,7 +396,7 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
 
     assert thread is not None
     assert thread.metadata_json is not None
-    assert thread.metadata_json["context_baseline"]["schemaVersion"] == 3
+    assert thread.metadata_json["context_baseline"]["schemaVersion"] == 4
     assert [message.role for message in all_messages] == [
         ChatMessageRole.human,
         ChatMessageRole.ai,

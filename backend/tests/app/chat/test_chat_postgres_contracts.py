@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.streaming.persistence as chat_persistence
 from app.chat.checkpoints import CanonicalCheckpointRef
-from app.chat.context.turn_context_snapshot import TurnContextSnapshotV1
+from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread, ChatThreadCreationRequest
 from app.chat.repository import ChatRepository
@@ -139,7 +139,7 @@ async def test_postgres_regeneration_replacement_is_atomic_on_constraint_failure
         document_title="Anchored source",
     )
     turn_context_payload = dict(
-        TurnContextSnapshotV1(
+        TurnContextSnapshot(
             frozen_model_context="<active_selections>durable</active_selections>",
             selections=(selection,),
             project_documents_added=(),
