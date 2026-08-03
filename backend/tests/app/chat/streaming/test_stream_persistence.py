@@ -289,20 +289,6 @@ async def test_persistence_appends_part_relative_annotations_before_commit(
                     "overlap_group": None,
                     "statement_index": 4,
                     "statement_name": "Theorem 4.5",
-                    "resolution": {
-                        "method": "exact",
-                        "matched_label_kind": "author_label",
-                        "label_normalization_tier": "exact",
-                        "canonical_type": "theorem",
-                        "matched_alias": None,
-                        "type_edit_distance": None,
-                        "type_match_method": "exact",
-                        "candidate_count": 1,
-                        "tied_candidate_count": 1,
-                        "ambiguous": False,
-                        "tie_breaker": "none",
-                        "alternatives": [],
-                    },
                 }
             ]
         },
@@ -475,9 +461,7 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         AssistantStatementSearchOutputPart,
         completed.persisted_ui_parts[3],
     )
-    assert completed_statement.input.model_dump(exclude_unset=True) == (
-        statement_input_event.input
-    )
+    assert "input" not in completed_statement.model_dump(exclude_unset=True)
 
     async with session_factory() as session:
         stored = await ChatRepository(session).get_message(
@@ -491,9 +475,9 @@ async def test_repository_json_is_detached_from_completed_stream_state(
             dict[str, Any],
             stored.metadata_json["ui_parts"][3],
         )
-        assert stored_tool["input"] == tool_input_event.input
-        assert stored_tool["output"][0]["title"] == "Notes"
-        assert stored_statement["input"] == statement_input_event.input
+        assert "input" not in stored_tool
+        assert "output" not in stored_tool
+        assert "input" not in stored_statement
         projected = project_public_chat_message_metadata(
             message_id=stored.id,
             role=stored.role,
@@ -502,12 +486,12 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         assert projected is not None
         projected_tool = projected.model_dump(mode="json")["ui_parts"][1]
         projected_statement = projected.model_dump(mode="json")["ui_parts"][3]
-        assert projected_tool["input"] == tool_input_event.input
-        assert projected_tool["output"][0]["title"] == "Notes"
-        assert projected_statement["input"] == statement_input_event.input
-        stored_tool["output"][0]["title"] = "ORM mutation"
+        assert "input" not in projected_tool
+        assert "output" not in projected_tool
+        assert "input" not in projected_statement
+        stored_tool["title"] = "ORM mutation"
 
-    assert completed_tool.output[0].title == "Notes"
+    assert completed_tool.title != "ORM mutation"
 
 
 async def test_assistant_database_failure_preserves_previous_canonical_assistant(
