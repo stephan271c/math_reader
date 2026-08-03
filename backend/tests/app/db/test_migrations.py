@@ -214,7 +214,10 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
             "pdf_line_index_json",
             "pdf_line_index_version",
             "ocr_revision",
+            "annotations_json",
+            "annotation_revision",
         }.issubset(artifact_columns)
+        assert "annotated_pdf" not in artifact_columns
         assert "pdf_line_index_source_pdf_sha256" not in artifact_columns
 
         alignment_columns = {

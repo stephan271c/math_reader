@@ -138,7 +138,11 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
     )
     await app_factory.add_artifact(
         document_id,
-        annotated_pdf=b"%PDF-1.4 user display copy",
+        annotations_json={
+            "version": 1,
+            "annotations": [],
+            "deleted_annotation_ids": ["source-note"],
+        },
     )
     await app_factory.request_extraction_config_record(document_id=document_id)
 
@@ -149,7 +153,7 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
         assert artifact is not None
         old_generation_id = document.pipeline_generation_id
         source_pdf = artifact.source_pdf
-        annotated_pdf = artifact.annotated_pdf
+        annotations_json = artifact.annotations_json
         annotation_revision = artifact.annotation_revision
 
         document.status = DocumentStatus.indexing_failed
@@ -222,7 +226,7 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
         assert document.rag_indexing_run_token is None
         assert document.rag_embedding_plan_key is None
         assert artifact.source_pdf == source_pdf
-        assert artifact.annotated_pdf == annotated_pdf
+        assert artifact.annotations_json == annotations_json
         assert artifact.annotation_revision == annotation_revision
         assert artifact.ocr_markdown is None
         assert artifact.ocr_blocks_json is None

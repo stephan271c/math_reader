@@ -44,7 +44,6 @@ function createRuntimeMembers(): HighlightRuntimeMembers {
       reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
     },
     replaceTransientHighlightOwner: () => ({ status: "applied" }),
-    withTransientHighlightsSuspended: async ({ run }) => run(),
   };
 }
 

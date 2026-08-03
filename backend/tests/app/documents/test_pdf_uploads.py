@@ -13,7 +13,6 @@ from starlette.datastructures import Headers
 from app.documents.exceptions import InvalidPdfUploadError
 from app.documents import pdf_uploads
 from app.documents.pdf_uploads import (
-    ValidatedAnnotatedPdfUpload,
     ValidatedSourcePdf,
     ValidatedSourcePdfUpload,
 )
@@ -160,11 +159,12 @@ def test_source_pdf_bytes_reject_noncanonical_trusted_digest() -> None:
         )
 
 
-async def test_pdf_upload_accepts_valid_pdf_regardless_of_content_type() -> None:
+async def test_source_pdf_upload_accepts_valid_pdf_regardless_of_content_type() -> None:
     payload = _one_page_pdf()
 
-    upload = await ValidatedAnnotatedPdfUpload.from_upload(
+    upload = await ValidatedSourcePdfUpload.from_upload(
         _upload(payload, content_type="text/plain"),
+        title="Paper",
         max_size_bytes=len(payload),
     )
 
@@ -172,11 +172,12 @@ async def test_pdf_upload_accepts_valid_pdf_regardless_of_content_type() -> None
     assert upload.page_count == 1
 
 
-async def test_pdf_upload_normalizes_blank_filename() -> None:
+async def test_source_pdf_upload_normalizes_blank_filename() -> None:
     payload = _one_page_pdf()
 
-    upload = await ValidatedAnnotatedPdfUpload.from_upload(
+    upload = await ValidatedSourcePdfUpload.from_upload(
         _upload(payload, filename="  "),
+        title="Paper",
         max_size_bytes=len(payload),
     )
 
@@ -207,15 +208,16 @@ async def test_pdf_upload_normalizes_blank_filename() -> None:
         ),
     ],
 )
-async def test_pdf_upload_rejects_invalid_payloads(
+async def test_source_pdf_upload_rejects_invalid_payloads(
     payload: bytes,
     max_size_bytes: int,
     reason: str,
     status_code: int,
 ) -> None:
     with pytest.raises(InvalidPdfUploadError) as exc_info:
-        await ValidatedAnnotatedPdfUpload.from_upload(
+        await ValidatedSourcePdfUpload.from_upload(
             _upload(payload),
+            title="Paper",
             max_size_bytes=max_size_bytes,
         )
 
@@ -237,48 +239,30 @@ async def test_pdf_upload_rejects_oversized_payload() -> None:
     assert exc_info.value.status_code == int(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
 
 
-@pytest.mark.parametrize("upload_kind", ["source", "annotated"])
-async def test_pdf_upload_reads_exact_limit_with_one_bounded_request(
-    upload_kind: str,
-) -> None:
+async def test_pdf_upload_reads_exact_limit_with_one_bounded_request() -> None:
     payload = _one_page_pdf()
     upload, stream = _instrumented_upload(payload)
 
-    if upload_kind == "source":
-        validated = await ValidatedSourcePdfUpload.from_upload(
-            upload,
-            title="Paper",
-            max_size_bytes=len(payload),
-        )
-    else:
-        validated = await ValidatedAnnotatedPdfUpload.from_upload(
-            upload,
-            max_size_bytes=len(payload),
-        )
+    validated = await ValidatedSourcePdfUpload.from_upload(
+        upload,
+        title="Paper",
+        max_size_bytes=len(payload),
+    )
 
     assert validated.payload == payload
     assert stream.read_sizes == [len(payload) + 1]
 
 
-@pytest.mark.parametrize("upload_kind", ["source", "annotated"])
-async def test_pdf_upload_rejects_limit_plus_one_after_one_bounded_request(
-    upload_kind: str,
-) -> None:
+async def test_pdf_upload_rejects_limit_plus_one_after_one_bounded_request() -> None:
     valid_pdf = _one_page_pdf()
     upload, stream = _instrumented_upload(valid_pdf + b"x")
 
     with pytest.raises(InvalidPdfUploadError) as exc_info:
-        if upload_kind == "source":
-            await ValidatedSourcePdfUpload.from_upload(
-                upload,
-                title="Paper",
-                max_size_bytes=len(valid_pdf),
-            )
-        else:
-            await ValidatedAnnotatedPdfUpload.from_upload(
-                upload,
-                max_size_bytes=len(valid_pdf),
-            )
+        await ValidatedSourcePdfUpload.from_upload(
+            upload,
+            title="Paper",
+            max_size_bytes=len(valid_pdf),
+        )
 
     assert exc_info.value.details == {"reason": "pdf_upload_too_large"}
     assert exc_info.value.status_code == int(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)

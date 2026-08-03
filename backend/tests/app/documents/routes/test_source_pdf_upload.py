@@ -134,7 +134,11 @@ async def test_upload_persists_document_and_artifact(
         assert stored.checksum_sha256 == hashlib.sha256(pdf_bytes).hexdigest()
         assert artifact is not None
         assert artifact.source_pdf == pdf_bytes
-        assert artifact.annotated_pdf is None
+        assert artifact.annotations_json == {
+            "version": 1,
+            "annotations": [],
+            "deleted_annotation_ids": [],
+        }
         assert artifact.annotation_revision == 0
 
 

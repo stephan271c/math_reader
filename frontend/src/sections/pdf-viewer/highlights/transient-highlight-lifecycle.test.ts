@@ -208,31 +208,3 @@ test("viewer identity replacement settles every current owner", () => {
   assert.deepEqual(controller.getTransientHighlightRefs(documentId), []);
   assert.deepEqual(visibleAnnotationAdapter.visibleRefsFor(documentId), []);
 });
-
-test("document close and disposal both prevent a pending restore", async () => {
-  for (const action of ["close", "dispose"] as const) {
-    const documentId = `document-${action}`;
-    const { controller, visibleAnnotationAdapter } = createController([
-      documentId,
-    ]);
-    seed(controller, documentId);
-    const entered = deferred<void>();
-    const release = deferred<void>();
-    const suspension = controller.withTransientHighlightsSuspended({
-      isCurrent: () => true,
-      run: async () => {
-        entered.resolve();
-        await release.promise;
-      },
-      viewerDocumentId: documentId,
-    });
-    await entered.promise;
-    if (action === "close") controller.reconcileOpenDocuments([]);
-    else controller.dispose();
-    release.resolve();
-    await suspension;
-
-    assert.deepEqual(controller.getTransientHighlightRefs(documentId), []);
-    assert.deepEqual(visibleAnnotationAdapter.visibleRefsFor(documentId), []);
-  }
-});

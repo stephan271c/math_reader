@@ -30,6 +30,7 @@ import {
   twoPagePdfBuffer,
 } from "./api-factories";
 import { apiRoutes, matchApiRoute } from "./api-routes";
+import { documentAnnotationHandlers } from "./document-annotations";
 import {
   ChatThreadCreateMockValidationError,
   chatThreadCreationOperationKey,
@@ -452,6 +453,9 @@ function documentHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
 
       return false;
     },
+    ...documentAnnotationHandlers((documentId) =>
+      state.validDocumentIds.has(documentId),
+    ),
   ];
 }
 

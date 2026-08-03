@@ -104,7 +104,6 @@ async def test_document_ocr_service_suppresses_stale_source_publication(
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document(
         source_pdf=b"%PDF-1.4 fake",
-        annotated_pdf=None,
     )
     async with session_factory() as session:
         document = await session.get(Document, document_id)

@@ -137,7 +137,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["x-resumable-stream-id", "x-chat-canonical-revision"],
+        expose_headers=["x-resumable-stream-id", "x-chat-canonical-revision", "ETag"],
     )
 
     app.state.settings = settings

@@ -27,6 +27,17 @@ class DocumentOcrNotReadyError(ConflictError):
     message = "Document OCR artifacts are not yet available."
 
 
+class DocumentAnnotationRevisionConflictError(ConflictError):
+    code = "document_annotation_revision_conflict"
+    message = "Document annotations changed since they were loaded."
+
+
+class DocumentAnnotationPayloadTooLargeError(AppError):
+    status_code = int(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+    code = "document_annotation_payload_too_large"
+    message = "Document annotation payload exceeds the maximum allowed size."
+
+
 class DocumentOcrRetryNotAllowedError(ConflictError):
     code = "document_ocr_retry_not_allowed"
     message = "Document OCR cannot be retried from its current state."
@@ -67,11 +78,11 @@ class DocumentAlignmentUnavailableError(ConflictError):
 
 
 class InvalidPdfUploadError(AppError):
-    """Raised when source or annotated PDF bytes fail upload boundary checks."""
+    """Raised when source PDF bytes fail upload boundary checks."""
 
     status_code = int(HTTPStatus.UNPROCESSABLE_ENTITY)
     code = "invalid_pdf_upload"
-    message = "Annotated PDF upload is invalid."
+    message = "Source PDF upload is invalid."
 
     def __init__(
         self,

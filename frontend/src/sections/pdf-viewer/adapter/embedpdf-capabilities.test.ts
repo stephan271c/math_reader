@@ -116,7 +116,7 @@ test("readViewerCapabilities returns null for plugins without provides", () => {
   assert.equal(result.capabilities.annotationAutosave, null);
 });
 
-test("readViewerCapabilities exposes annotation autosave only when annotation and export are present", () => {
+test("readViewerCapabilities exposes structured autosave whenever annotations are present", () => {
   const annotationOnly = readViewerCapabilities(
     registry({
       "document-manager": plugin(documentManager),
@@ -126,7 +126,9 @@ test("readViewerCapabilities exposes annotation autosave only when annotation an
   assert.ok(annotationOnly.ok);
   assert.equal(annotationOnly.capabilities.annotation, annotation);
   assert.equal(annotationOnly.capabilities.exportApi, null);
-  assert.equal(annotationOnly.capabilities.annotationAutosave, null);
+  assert.deepEqual(annotationOnly.capabilities.annotationAutosave, {
+    annotation,
+  });
 
   const exportOnly = readViewerCapabilities(
     registry({
@@ -149,6 +151,5 @@ test("readViewerCapabilities exposes annotation autosave only when annotation an
   assert.ok(both.ok);
   assert.deepEqual(both.capabilities.annotationAutosave, {
     annotation,
-    exportApi,
   });
 });

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
@@ -77,6 +78,16 @@ class DocumentPdfLineIndexInvariantError(ValueError):
     """Current application-written PDF geometry cannot be mechanically hydrated."""
 
 
+@dataclass(frozen=True, slots=True)
+class DocumentAnnotationStateRow:
+    """Compact structured-annotation state without loading either PDF payload."""
+
+    document_id: UUID
+    has_source_pdf: bool
+    annotations_json: dict[str, Any] | None
+    annotation_revision: int | None
+
+
 def require_current_pdf_line_index_metadata(
     artifact: DocumentArtifact,
     *,
@@ -138,6 +149,56 @@ class DocumentArtifactRepository:
                 DocumentArtifact.document_id == document_id
             )
         )
+
+    async def get_annotation_state(
+        self,
+        document_id: UUID,
+    ) -> DocumentAnnotationStateRow | None:
+        result = await self.session.execute(
+            select(
+                Document.id,
+                DocumentArtifact.source_pdf.is_not(None),
+                DocumentArtifact.annotations_json,
+                DocumentArtifact.annotation_revision,
+            )
+            .outerjoin(DocumentArtifact, DocumentArtifact.document_id == Document.id)
+            .where(Document.id == document_id)
+        )
+        row = result.one_or_none()
+        if row is None:
+            return None
+        return DocumentAnnotationStateRow(
+            document_id=row[0],
+            has_source_pdf=bool(row[1]),
+            annotations_json=row[2],
+            annotation_revision=row[3],
+        )
+
+    async def replace_annotations_if_revision_matches(
+        self,
+        *,
+        document_id: UUID,
+        expected_revision: int,
+        annotations_json: dict[str, Any],
+    ) -> bool:
+        """Atomically replace the snapshot only at the caller's revision."""
+
+        result = await self.session.execute(
+            update(DocumentArtifact)
+            .where(
+                DocumentArtifact.document_id == document_id,
+                DocumentArtifact.source_pdf.is_not(None),
+                DocumentArtifact.annotation_revision == expected_revision,
+            )
+            .values(
+                annotations_json=annotations_json,
+                annotation_revision=DocumentArtifact.annotation_revision + 1,
+            )
+        )
+        if dml_rowcount(result) != 1:
+            return False
+        await self.session.flush()
+        return True
 
     async def create_artifact(
         self,
@@ -231,28 +292,3 @@ class DocumentArtifactRepository:
             return False
         await self.session.flush()
         return True
-
-    async def store_annotated_pdf(
-        self,
-        *,
-        document_id: UUID,
-        annotated_pdf: bytes,
-    ) -> DocumentArtifact:
-        """Store a display PDF copy without changing source PDF provenance."""
-
-        artifact = await self.get_or_create_artifact(document_id)
-        artifact.annotated_pdf = annotated_pdf
-        artifact.annotation_revision += 1
-        await self.session.flush()
-        await self.session.refresh(artifact)
-        return artifact
-
-    async def clear_annotated_pdf(self, *, document_id: UUID) -> DocumentArtifact:
-        """Clear the display PDF copy without changing source PDF provenance."""
-
-        artifact = await self.get_or_create_artifact(document_id)
-        artifact.annotated_pdf = None
-        artifact.annotation_revision += 1
-        await self.session.flush()
-        await self.session.refresh(artifact)
-        return artifact

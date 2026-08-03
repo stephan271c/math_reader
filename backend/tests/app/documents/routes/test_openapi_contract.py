@@ -23,12 +23,32 @@ def test_openapi_documents_binary_pdf_response(openapi_schema: dict) -> None:
         "format": "binary",
     }
 
-    original_content = get_operation(
+    assert "/api/v1/documents/{document_id}/pdf/original" not in openapi_schema["paths"]
+    assert (
+        "/api/v1/documents/{document_id}/pdf/annotated" not in openapi_schema["paths"]
+    )
+
+
+def test_openapi_annotation_save_advertises_etag_and_payload_limit_error(
+    openapi_schema: dict,
+) -> None:
+    responses = get_operation(
         openapi_schema,
-        "/api/v1/documents/{document_id}/pdf/original",
-        "get",
-    )["responses"]["200"]["content"]
-    assert original_content == content
+        "/api/v1/documents/{document_id}/annotations",
+        "put",
+    )["responses"]
+
+    assert responses["204"]["headers"]["ETag"]["schema"] == {"type": "string"}
+    assert responses["413"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/ErrorResponse"
+    }
+
+    annotation = openapi_schema["components"]["schemas"]["DocumentAnnotationObject"]
+    for field_name in ("created", "modified"):
+        timestamp_schema = annotation["properties"][field_name]["anyOf"][0]
+        assert timestamp_schema["type"] == "string"
+        assert annotation["properties"][field_name]["format"] == "date-time"
+        assert timestamp_schema["maxLength"] == 64
 
 
 def test_openapi_statement_resume_has_no_force_query(openapi_schema: dict) -> None:

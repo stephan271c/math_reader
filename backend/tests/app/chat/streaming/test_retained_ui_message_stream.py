@@ -86,7 +86,7 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
     assert {
         header.strip()
         for header in response.headers["access-control-expose-headers"].split(",")
-    } == {RESUMABLE_STREAM_ID_HEADER, "x-chat-canonical-revision"}
+    } == {RESUMABLE_STREAM_ID_HEADER, "x-chat-canonical-revision", "ETag"}
     UUID(response.headers[RESUMABLE_STREAM_ID_HEADER])
     assert _chunk_types(response.text) == [
         "start",
@@ -155,36 +155,20 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
                     "type": "tool-list_project_documents",
                     "toolCallId": "list-private",
                     "state": "output-available",
-                    "input": {},
-                    "output": [
-                        {
-                            "id": "private-document",
-                            "title": "Private document",
-                            "status": "fully_indexed",
-                        }
-                    ],
                     "title": "Listing documents",
                 },
                 {
                     "type": "data-rag-sources",
                     "id": "retrieve-private",
                     "data": {
-                        "toolCallId": "retrieve-private",
                         "sources": [
                             {
-                                "sourceId": "private-document:chunk:private-chunk",
                                 "sourceRef": "private-chunk",
                                 "documentId": "private-document",
-                                "documentRef": "D1",
-                                "documentTitle": "Private document",
                                 "chunkId": "private-chunk",
                                 "citationId": "private-document:chunk:private-chunk",
                                 "title": "Private document",
-                                "pageIndices": [0],
-                                "markdownStartLine": None,
-                                "markdownEndLine": None,
-                                "line_regions": [],
-                                "pdf_regions": [],
+                                "target": None,
                                 "snippet": None,
                             }
                         ],
@@ -214,36 +198,20 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
             "type": "tool-list_project_documents",
             "toolCallId": "list-private",
             "state": "output-available",
-            "input": {},
-            "output": [
-                {
-                    "id": "private-document",
-                    "title": "Private document",
-                    "status": "fully_indexed",
-                }
-            ],
             "title": "Listing documents",
         },
         {
             "type": "data-rag-sources",
             "id": "retrieve-private",
             "data": {
-                "toolCallId": "retrieve-private",
                 "sources": [
                     {
-                        "sourceId": "private-document:chunk:private-chunk",
                         "sourceRef": "private-chunk",
                         "documentId": "private-document",
-                        "documentRef": "D1",
-                        "documentTitle": "Private document",
                         "chunkId": "private-chunk",
                         "citationId": "private-document:chunk:private-chunk",
                         "title": "Private document",
-                        "pageIndices": [0],
-                        "markdownStartLine": None,
-                        "markdownEndLine": None,
-                        "line_regions": [],
-                        "pdf_regions": [],
+                        "target": None,
                         "snippet": None,
                     }
                 ],

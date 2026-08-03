@@ -10,6 +10,7 @@ import type {
   PdfViewportRect,
 } from "@/sections/pdf-viewer/pdf-viewer-geometry-types";
 import type { PdfViewerRuntimeSnapshot } from "./pdf-viewer-runtime-store";
+import type { AnnotationSnapshot } from "../annotations/annotation-snapshot";
 
 export interface PdfAnnotationEvent {
   type?: string;
@@ -66,8 +67,13 @@ export interface PdfSelectionAdapterPort {
 }
 
 export interface AnnotationAutosaveHandle {
-  commitAnnotations: (viewerDocumentId: string) => Promise<void>;
-  exportAnnotatedPdf: (viewerDocumentId: string) => Promise<ArrayBuffer>;
+  applySnapshot: (
+    viewerDocumentId: string,
+    snapshot: AnnotationSnapshot,
+  ) => Promise<void>;
+  captureSourceAnnotations: (viewerDocumentId: string) => void;
+  resetDocument: (viewerDocumentId: string) => void;
+  serializeSnapshot: (viewerDocumentId: string) => Promise<AnnotationSnapshot>;
 }
 
 export interface AnnotationAutosaveAdapterPort {

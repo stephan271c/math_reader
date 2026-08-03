@@ -31,7 +31,6 @@ type PdfViewerHighlightRuntimeValue = {
   clearTransientHighlightOwner: TransientHighlights["clearTransientHighlightOwner"];
   facade: PdfViewerHighlightContextValue;
   replaceTransientHighlightOwner: TransientHighlights["replaceTransientHighlightOwner"];
-  withTransientHighlightsSuspended: TransientHighlights["withTransientHighlightsSuspended"];
 };
 
 const PdfViewerHighlightRuntimeContext = createContext<
@@ -97,9 +96,6 @@ export function PdfViewerHighlightRuntime({
       replaceTransientHighlightOwner={
         transientHighlights.replaceTransientHighlightOwner
       }
-      withTransientHighlightsSuspended={
-        transientHighlights.withTransientHighlightsSuspended
-      }
     >
       {children}
     </PdfViewerHighlightRuntimeProviders>
@@ -112,7 +108,6 @@ export function PdfViewerHighlightRuntimeProviders({
   clearTransientHighlightOwner,
   facade,
   replaceTransientHighlightOwner,
-  withTransientHighlightsSuspended,
 }: PdfViewerHighlightRuntimeValue & { children?: ReactNode }) {
   const highlightController = useMemo<PdfViewerHighlightRuntimeValue>(
     () => ({
@@ -120,14 +115,12 @@ export function PdfViewerHighlightRuntimeProviders({
       clearTransientHighlightOwner,
       facade,
       replaceTransientHighlightOwner,
-      withTransientHighlightsSuspended,
     }),
     [
       clearDocumentHighlights,
       clearTransientHighlightOwner,
       facade,
       replaceTransientHighlightOwner,
-      withTransientHighlightsSuspended,
     ],
   );
 

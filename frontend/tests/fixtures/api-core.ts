@@ -5,11 +5,11 @@ import { reportBrowserContractViolation } from "./browser-contract";
 export const API_ORIGIN = "http://localhost:8000";
 
 export const corsHeaders = {
-  "access-control-allow-headers": "content-type",
+  "access-control-allow-headers": "content-type, if-none-match",
   "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
   "access-control-allow-origin": "*",
   "access-control-expose-headers":
-    "x-chat-canonical-revision, x-resumable-stream-id",
+    "etag, x-chat-canonical-revision, x-resumable-stream-id",
 };
 
 export type MockApiContext = {

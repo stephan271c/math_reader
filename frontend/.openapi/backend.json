@@ -215,20 +215,6 @@
         "title": "ArxivDocumentImportRequest",
         "type": "object"
       },
-      "Body_saveAnnotatedDocumentPdf": {
-        "properties": {
-          "file": {
-            "contentMediaType": "application/octet-stream",
-            "title": "File",
-            "type": "string"
-          }
-        },
-        "required": [
-          "file"
-        ],
-        "title": "Body_saveAnnotatedDocumentPdf",
-        "type": "object"
-      },
       "Body_uploadProjectDocument": {
         "properties": {
           "extraction_api_key": {
@@ -979,29 +965,767 @@
         "title": "ChatThreadWorkspaceStateUpdate",
         "type": "object"
       },
-      "DocumentAnnotationMetadata": {
-        "description": "Revision metadata for the mutable annotated PDF copy.",
+      "DocumentAnnotationInkStroke": {
+        "additionalProperties": false,
         "properties": {
-          "annotation_revision": {
-            "title": "Annotation Revision",
-            "type": "integer"
-          },
-          "document_id": {
-            "format": "uuid",
-            "title": "Document Id",
-            "type": "string"
-          },
-          "has_annotated_pdf": {
-            "title": "Has Annotated Pdf",
-            "type": "boolean"
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentAnnotationPosition"
+            },
+            "maxItems": 4096,
+            "minItems": 1,
+            "title": "Points",
+            "type": "array"
           }
         },
         "required": [
-          "document_id",
-          "annotation_revision",
-          "has_annotated_pdf"
+          "points"
         ],
-        "title": "DocumentAnnotationMetadata",
+        "title": "DocumentAnnotationInkStroke",
+        "type": "object"
+      },
+      "DocumentAnnotationLineEndings": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "title": "End",
+            "type": "integer"
+          },
+          "start": {
+            "title": "Start",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "DocumentAnnotationLineEndings",
+        "type": "object"
+      },
+      "DocumentAnnotationLinePoints": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "$ref": "#/components/schemas/DocumentAnnotationPosition"
+          },
+          "start": {
+            "$ref": "#/components/schemas/DocumentAnnotationPosition"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "DocumentAnnotationLinePoints",
+        "type": "object"
+      },
+      "DocumentAnnotationObject": {
+        "additionalProperties": false,
+        "description": "JSON-safe allowlist for one durable EmbedPDF annotation object.",
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "maxLength": 16384,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "background_color": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Background Color"
+          },
+          "blend_mode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blend Mode"
+          },
+          "callout_line": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DocumentAnnotationPosition"
+                },
+                "maxItems": 3,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Callout Line"
+          },
+          "cloudy_border_intensity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cloudy Border Intensity"
+          },
+          "color": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color"
+          },
+          "contents": {
+            "anyOf": [
+              {
+                "maxLength": 16384,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contents"
+          },
+          "created": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "format": "date-time",
+            "title": "Created"
+          },
+          "default_style": {
+            "anyOf": [
+              {
+                "maxLength": 16384,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Style"
+          },
+          "flags": {
+            "items": {
+              "enum": [
+                "invisible",
+                "hidden",
+                "print",
+                "noZoom",
+                "noRotate",
+                "noView",
+                "readOnly",
+                "locked",
+                "toggleNoView",
+                "lockedContents"
+              ],
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Flags",
+            "type": "array"
+          },
+          "font_color": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Font Color"
+          },
+          "font_family": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Font Family"
+          },
+          "font_size": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Font Size"
+          },
+          "icon": {
+            "anyOf": [
+              {
+                "maximum": 37.0,
+                "minimum": -1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Icon"
+          },
+          "id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "in_reply_to_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "In Reply To Id"
+          },
+          "ink_list": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DocumentAnnotationInkStroke"
+                },
+                "maxItems": 4096,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ink List"
+          },
+          "intent": {
+            "anyOf": [
+              {
+                "maxLength": 16384,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intent"
+          },
+          "line_ending": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Ending"
+          },
+          "line_endings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentAnnotationLineEndings"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "line_points": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentAnnotationLinePoints"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "modified": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "format": "date-time",
+            "title": "Modified"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maximum": 37.0,
+                "minimum": -1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "opacity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Opacity"
+          },
+          "overlay_color": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlay Color"
+          },
+          "overlay_text": {
+            "anyOf": [
+              {
+                "maxLength": 16384,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlay Text"
+          },
+          "overlay_text_repeat": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlay Text Repeat"
+          },
+          "page_index": {
+            "minimum": 0.0,
+            "title": "Page Index",
+            "type": "integer"
+          },
+          "rect": {
+            "$ref": "#/components/schemas/DocumentAnnotationRect"
+          },
+          "rectangle_differences": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentAnnotationRectDifferences"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reply_type": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply Type"
+          },
+          "rich_content": {
+            "anyOf": [
+              {
+                "maxLength": 16384,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rich Content"
+          },
+          "rotation": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rotation"
+          },
+          "segment_rects": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DocumentAnnotationRect"
+                },
+                "maxItems": 4096,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segment Rects"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "Marked",
+                  "Unmarked",
+                  "Accepted",
+                  "Rejected",
+                  "Completed",
+                  "Cancelled",
+                  "None"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "state_model": {
+            "anyOf": [
+              {
+                "enum": [
+                  "Marked",
+                  "Review"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State Model"
+          },
+          "stroke_color": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stroke Color"
+          },
+          "stroke_dash_array": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 4096,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stroke Dash Array"
+          },
+          "stroke_style": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stroke Style"
+          },
+          "stroke_width": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stroke Width"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "maxLength": 16384,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject"
+          },
+          "text_align": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text Align"
+          },
+          "type": {
+            "enum": [
+              1,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              14,
+              15,
+              28
+            ],
+            "title": "Type",
+            "type": "integer"
+          },
+          "unrotated_rect": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentAnnotationRect"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "vertical_align": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vertical Align"
+          },
+          "vertices": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DocumentAnnotationPosition"
+                },
+                "maxItems": 4096,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vertices"
+          }
+        },
+        "required": [
+          "id",
+          "page_index",
+          "type",
+          "rect"
+        ],
+        "title": "DocumentAnnotationObject",
+        "type": "object"
+      },
+      "DocumentAnnotationPosition": {
+        "additionalProperties": false,
+        "properties": {
+          "x": {
+            "title": "X",
+            "type": "number"
+          },
+          "y": {
+            "title": "Y",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y"
+        ],
+        "title": "DocumentAnnotationPosition",
+        "type": "object"
+      },
+      "DocumentAnnotationRect": {
+        "additionalProperties": false,
+        "properties": {
+          "origin": {
+            "$ref": "#/components/schemas/DocumentAnnotationPosition"
+          },
+          "size": {
+            "$ref": "#/components/schemas/DocumentAnnotationSize"
+          }
+        },
+        "required": [
+          "origin",
+          "size"
+        ],
+        "title": "DocumentAnnotationRect",
+        "type": "object"
+      },
+      "DocumentAnnotationRectDifferences": {
+        "additionalProperties": false,
+        "properties": {
+          "bottom": {
+            "title": "Bottom",
+            "type": "number"
+          },
+          "left": {
+            "title": "Left",
+            "type": "number"
+          },
+          "right": {
+            "title": "Right",
+            "type": "number"
+          },
+          "top": {
+            "title": "Top",
+            "type": "number"
+          }
+        },
+        "required": [
+          "left",
+          "top",
+          "right",
+          "bottom"
+        ],
+        "title": "DocumentAnnotationRectDifferences",
+        "type": "object"
+      },
+      "DocumentAnnotationSize": {
+        "additionalProperties": false,
+        "properties": {
+          "height": {
+            "minimum": 0.0,
+            "title": "Height",
+            "type": "number"
+          },
+          "width": {
+            "minimum": 0.0,
+            "title": "Width",
+            "type": "number"
+          }
+        },
+        "required": [
+          "width",
+          "height"
+        ],
+        "title": "DocumentAnnotationSize",
+        "type": "object"
+      },
+      "DocumentAnnotationSnapshot": {
+        "additionalProperties": false,
+        "description": "Complete bounded materialized overlay for one immutable source PDF.",
+        "properties": {
+          "annotations": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentAnnotationObject"
+            },
+            "maxItems": 1000,
+            "title": "Annotations",
+            "type": "array"
+          },
+          "deleted_annotation_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "title": "Deleted Annotation Ids",
+            "type": "array"
+          },
+          "version": {
+            "const": 1,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "annotations",
+          "deleted_annotation_ids"
+        ],
+        "title": "DocumentAnnotationSnapshot",
+        "type": "object"
+      },
+      "DocumentAnnotationsRead": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/DocumentAnnotationSnapshot"
+          }
+        },
+        "required": [
+          "revision",
+          "snapshot"
+        ],
+        "title": "DocumentAnnotationsRead",
         "type": "object"
       },
       "DocumentChatAnchorCreate": {
@@ -3038,6 +3762,26 @@
         "title": "ResolvedSelectionResponse",
         "type": "object"
       },
+      "SaveDocumentAnnotationsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "maximum": 2147483646.0,
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/DocumentAnnotationSnapshot"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "snapshot"
+        ],
+        "title": "SaveDocumentAnnotationsRequest",
+        "type": "object"
+      },
       "SelectionOffsetRange": {
         "additionalProperties": false,
         "description": "Nullable pair of zero-based half-open offsets for resolved source text.",
@@ -4207,6 +4951,265 @@
         ]
       }
     },
+    "/api/v1/documents/{document_id}/annotations": {
+      "get": {
+        "description": "Read the bounded annotation overlay, conditionally by revision ETag.",
+        "operationId": "getDocumentAnnotations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Document Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-None-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentAnnotationsRead"
+                }
+              }
+            },
+            "description": "Current structured annotation snapshot.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Document Annotations",
+        "tags": [
+          "documents"
+        ]
+      },
+      "put": {
+        "description": "Atomically replace annotations when the expected revision is current.",
+        "operationId": "saveDocumentAnnotations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Document Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveDocumentAnnotationsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Annotation snapshot saved.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Save Document Annotations",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
     "/api/v1/documents/{document_id}/chat-anchors": {
       "get": {
         "operationId": "listDocumentChatAnchors",
@@ -4647,7 +5650,7 @@
     },
     "/api/v1/documents/{document_id}/pdf": {
       "get": {
-        "description": "Serve the current PDF, preferring annotated bytes over source bytes.",
+        "description": "Serve the immutable source PDF without loading unrelated artifacts.",
         "operationId": "getDocumentPdf",
         "parameters": [
           {
@@ -4671,7 +5674,7 @@
                 }
               }
             },
-            "description": "Document PDF bytes."
+            "description": "Immutable source PDF bytes."
           },
           "400": {
             "content": {
@@ -4745,327 +5748,6 @@
           }
         },
         "summary": "Get Document Pdf",
-        "tags": [
-          "documents"
-        ]
-      }
-    },
-    "/api/v1/documents/{document_id}/pdf/annotated": {
-      "delete": {
-        "description": "Remove annotated bytes and return the document's annotation metadata.",
-        "operationId": "resetAnnotatedDocumentPdf",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "document_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Document Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DocumentAnnotationMetadata"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "Reset Annotated Document Pdf",
-        "tags": [
-          "documents"
-        ]
-      },
-      "put": {
-        "description": "Validate and store annotated PDF bytes without replacing the source PDF.",
-        "operationId": "saveAnnotatedDocumentPdf",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "document_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Document Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/Body_saveAnnotatedDocumentPdf"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DocumentAnnotationMetadata"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "Save Annotated Document Pdf",
-        "tags": [
-          "documents"
-        ]
-      }
-    },
-    "/api/v1/documents/{document_id}/pdf/original": {
-      "get": {
-        "description": "Serve the original source PDF uploaded for the document.",
-        "operationId": "getOriginalDocumentPdf",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "document_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Document Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/pdf": {
-                "schema": {
-                  "format": "binary",
-                  "type": "string"
-                }
-              }
-            },
-            "description": "Original uploaded PDF bytes."
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "Get Original Document Pdf",
         "tags": [
           "documents"
         ]

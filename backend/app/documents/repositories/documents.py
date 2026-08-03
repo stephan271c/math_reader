@@ -52,6 +52,23 @@ class OcrLayoutSourceIdentityRow:
     has_pdf_line_index: bool
 
 
+@dataclass(frozen=True, slots=True)
+class SourcePdfReadRow:
+    """Scalar source-PDF response projection with no unrelated artifacts."""
+
+    document_id: UUID
+    filename: str
+    source_pdf: bytes | None
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentPdfPresenceRow:
+    """Document state plus a source-presence flag, without loading PDF bytes."""
+
+    document: Document
+    has_source_pdf: bool
+
+
 class DocumentsRepository:
     """Persists document aggregate rows; callers own commit and rollback scope."""
 
@@ -228,17 +245,38 @@ class DocumentsRepository:
             .where(Document.id == document_id)
         )
 
-    async def get_for_pdf_read(self, document_id: UUID) -> Document | None:
-        return await self.session.scalar(
-            select(Document)
-            .options(
-                selectinload(Document.artifact).load_only(
-                    DocumentArtifact.source_pdf,
-                    DocumentArtifact.annotated_pdf,
-                )
+    async def get_source_pdf_read(self, document_id: UUID) -> SourcePdfReadRow | None:
+        """Select only identity, filename, and the immutable PDF bytes served."""
+
+        result = await self.session.execute(
+            select(
+                Document.id,
+                Document.original_filename,
+                DocumentArtifact.source_pdf,
             )
+            .outerjoin(DocumentArtifact, DocumentArtifact.document_id == Document.id)
             .where(Document.id == document_id)
         )
+        row = result.one_or_none()
+        if row is None:
+            return None
+        return SourcePdfReadRow(*row)
+
+    async def get_pdf_presence(
+        self,
+        document_id: UUID,
+    ) -> DocumentPdfPresenceRow | None:
+        """Read document state and source existence without selecting blob bytes."""
+
+        result = await self.session.execute(
+            select(Document, DocumentArtifact.source_pdf.is_not(None))
+            .outerjoin(DocumentArtifact, DocumentArtifact.document_id == Document.id)
+            .where(Document.id == document_id)
+        )
+        row = result.one_or_none()
+        if row is None:
+            return None
+        return DocumentPdfPresenceRow(document=row[0], has_source_pdf=bool(row[1]))
 
     async def get_for_ocr_pdf_read(self, document_id: UUID) -> Document | None:
         """Load immutable source PDF bytes for OCR."""

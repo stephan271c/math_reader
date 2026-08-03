@@ -6,6 +6,13 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from app.documents.schemas import (
+    DOCUMENT_ANNOTATION_MAX_COUNT,
+    DOCUMENT_ANNOTATION_MAX_EXPECTED_REVISION,
+    DOCUMENT_ANNOTATION_MAX_GEOMETRY_POINTS,
+    DOCUMENT_ANNOTATION_MAX_SNAPSHOT_BYTES,
+    DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH,
+    DocumentAnnotationSnapshot,
+    SaveDocumentAnnotationsRequest,
     DocumentChatAnchorCreate,
     DocumentChatAnchorPageCreate,
     DocumentStatementLinesCitationTarget,
@@ -17,6 +24,214 @@ from app.selection.sentence_indices import SentenceIndex
 
 
 SENTENCE_INDEX_ADAPTER = TypeAdapter(SentenceIndex)
+
+
+def _annotation(**overrides: object) -> dict[str, object]:
+    value: dict[str, object] = {
+        "id": "annotation-1",
+        "page_index": 0,
+        "type": 9,
+        "rect": {
+            "origin": {"x": 1.0, "y": 2.0},
+            "size": {"width": 3.0, "height": 4.0},
+        },
+    }
+    value.update(overrides)
+    return value
+
+
+def _snapshot(**overrides: object) -> dict[str, object]:
+    value: dict[str, object] = {
+        "version": 1,
+        "annotations": [_annotation()],
+        "deleted_annotation_ids": [],
+    }
+    value.update(overrides)
+    return value
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        _annotation(custom={"transient": True}),
+        _annotation(runtime_handle="viewer-owned"),
+        _annotation(contents="x" * (DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH + 1)),
+        _annotation(
+            vertices=[
+                {"x": float(index), "y": 0.0}
+                for index in range(DOCUMENT_ANNOTATION_MAX_GEOMETRY_POINTS + 1)
+            ]
+        ),
+        _annotation(
+            rect={
+                "origin": {"x": float("nan"), "y": 0.0},
+                "size": {"width": 1.0, "height": 1.0},
+            }
+        ),
+        _annotation(
+            rect={
+                "origin": {"x": 0.0, "y": 0.0},
+                "size": {"width": -1.0, "height": 1.0},
+            }
+        ),
+    ],
+)
+def test_annotation_snapshot_rejects_unbounded_or_unknown_annotation_fields(
+    annotation: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        DocumentAnnotationSnapshot.model_validate(_snapshot(annotations=[annotation]))
+
+
+def test_annotation_snapshot_rejects_duplicate_or_overlapping_ids() -> None:
+    annotation = _annotation()
+    with pytest.raises(ValidationError, match="unique"):
+        DocumentAnnotationSnapshot.model_validate(
+            _snapshot(annotations=[annotation, annotation])
+        )
+    with pytest.raises(ValidationError, match="disjoint"):
+        DocumentAnnotationSnapshot.model_validate(
+            _snapshot(deleted_annotation_ids=[annotation["id"]])
+        )
+
+
+@pytest.mark.parametrize("invalid_type", [True, 1.0])
+def test_annotation_object_rejects_non_integer_literal_types(
+    invalid_type: object,
+) -> None:
+    with pytest.raises(ValidationError, match="type must be an integer"):
+        DocumentAnnotationSnapshot.model_validate(
+            _snapshot(annotations=[_annotation(type=invalid_type)])
+        )
+
+
+@pytest.mark.parametrize("invalid_version", [True, 1.0])
+def test_annotation_snapshot_rejects_non_integer_literal_versions(
+    invalid_version: object,
+) -> None:
+    with pytest.raises(ValidationError, match="version must be an integer"):
+        DocumentAnnotationSnapshot.model_validate(_snapshot(version=invalid_version))
+
+
+def test_annotation_object_accepts_stable_base_and_text_annotation_fields() -> None:
+    annotation = _annotation(
+        type=1,
+        unrotated_rect={
+            "origin": {"x": 1.0, "y": 2.0},
+            "size": {"width": 3.0, "height": 4.0},
+        },
+        state="Accepted",
+        state_model="Review",
+        name=2,
+        icon=-1,
+        created="2026-08-03T12:34:56.789Z",
+        modified="2026-08-03T08:35:00-04:00",
+    )
+
+    snapshot = DocumentAnnotationSnapshot.model_validate(
+        _snapshot(annotations=[annotation])
+    )
+    saved = snapshot.model_dump(mode="json", exclude_none=True)
+
+    assert saved["annotations"][0]["unrotated_rect"] == annotation["unrotated_rect"]
+    assert saved["annotations"][0]["state"] == "Accepted"
+    assert saved["annotations"][0]["state_model"] == "Review"
+    assert saved["annotations"][0]["name"] == 2
+    assert saved["annotations"][0]["icon"] == -1
+    assert saved["annotations"][0]["created"] == "2026-08-03T12:34:56.789Z"
+    assert saved["annotations"][0]["modified"] == "2026-08-03T12:35:00.000Z"
+
+
+@pytest.mark.parametrize(
+    ("timestamp", "expected"),
+    [
+        ("2026-08-03T15:04:05.123456Z", "2026-08-03T15:04:05.123Z"),
+        ("2026-08-03T17:34:05.001+02:30", "2026-08-03T15:04:05.001Z"),
+        ("2026-08-03T11:04:05-04:00", "2026-08-03T15:04:05.000Z"),
+    ],
+)
+def test_annotation_object_normalizes_timestamps_to_javascript_iso_format(
+    timestamp: str,
+    expected: str,
+) -> None:
+    snapshot = DocumentAnnotationSnapshot.model_validate(
+        _snapshot(annotations=[_annotation(created=timestamp)])
+    )
+
+    assert snapshot.annotations[0].created == expected
+
+
+@pytest.mark.parametrize(
+    "timestamp",
+    [
+        "2026-08-03T12:34:56",
+        "not-a-timestamp",
+        1_786_000_000,
+        True,
+        "9999-12-31T23:59:59-23:59",
+        "0001-01-01T00:00:00+23:59",
+        "2026-08-03T12:34:56.12345678901234567890123456789012345678901234567890Z",
+    ],
+)
+def test_annotation_object_rejects_invalid_timestamps(timestamp: object) -> None:
+    with pytest.raises(ValidationError):
+        DocumentAnnotationSnapshot.model_validate(
+            _snapshot(annotations=[_annotation(created=timestamp)])
+        )
+
+
+def test_annotation_snapshot_caps_combined_items() -> None:
+    with pytest.raises(ValidationError, match="item count"):
+        DocumentAnnotationSnapshot.model_validate(
+            _snapshot(
+                deleted_annotation_ids=[
+                    f"source-{index}" for index in range(DOCUMENT_ANNOTATION_MAX_COUNT)
+                ],
+            )
+        )
+
+
+def test_annotation_snapshot_caps_aggregate_serialized_bytes() -> None:
+    oversized_text = "x" * DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH
+    annotations = [
+        _annotation(id=f"annotation-{index}", contents=oversized_text)
+        for index in range(
+            DOCUMENT_ANNOTATION_MAX_SNAPSHOT_BYTES
+            // DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH
+            + 1
+        )
+    ]
+    with pytest.raises(ValidationError, match="maximum size"):
+        DocumentAnnotationSnapshot.model_validate(_snapshot(annotations=annotations))
+
+
+def test_annotation_snapshot_counts_unicode_as_utf8_request_bytes() -> None:
+    annotations = [
+        _annotation(
+            id=f"annotation-{index}",
+            contents="é" * DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH,
+        )
+        for index in range(60)
+    ]
+
+    snapshot = DocumentAnnotationSnapshot.model_validate(
+        _snapshot(annotations=annotations)
+    )
+
+    assert len(snapshot.annotations) == 60
+
+
+@pytest.mark.parametrize(
+    "revision",
+    [True, 1.0, DOCUMENT_ANNOTATION_MAX_EXPECTED_REVISION + 1],
+)
+def test_annotation_save_request_rejects_non_db_safe_revisions(
+    revision: object,
+) -> None:
+    with pytest.raises(ValidationError):
+        SaveDocumentAnnotationsRequest.model_validate(
+            {"expected_revision": revision, "snapshot": _snapshot()}
+        )
 
 
 def _region(index: int) -> dict[str, object]:

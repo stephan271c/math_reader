@@ -25,7 +25,6 @@ type DocumentTransientHighlightInventory = {
 };
 
 type DocumentTransientHighlightState = {
-  activeLease: symbol | null;
   generation: number;
   lifecycleRevision: number;
   open: boolean;
@@ -42,16 +41,6 @@ type PurgeResult = {
   hadRejection: boolean;
   remainingRefs: ViewerHighlightAnnotationRef[];
 };
-
-export type WithTransientHighlightsSuspended = <T>({
-  isCurrent,
-  run,
-  viewerDocumentId,
-}: {
-  isCurrent: () => boolean;
-  run: () => Promise<T>;
-  viewerDocumentId: string;
-}) => Promise<T | undefined>;
 
 export type TransientHighlightOwnerMutationOutcome =
   { status: "applied" } | { status: "failed"; cause?: unknown };
@@ -141,20 +130,6 @@ function cloneInventory(
   };
 }
 
-function cloneOwnerInventories(
-  inventories: ReadonlyMap<
-    TransientHighlightOwnerKey,
-    DocumentTransientHighlightInventory
-  >,
-): Map<TransientHighlightOwnerKey, DocumentTransientHighlightInventory> {
-  return new Map(
-    [...inventories].map(([ownerKey, inventory]) => [
-      ownerKey,
-      cloneInventory(inventory),
-    ]),
-  );
-}
-
 function emptyInventory(): DocumentTransientHighlightInventory {
   return { desired: [], appliedRefs: [] };
 }
@@ -202,7 +177,6 @@ export class TransientHighlightController {
     DocumentTransientHighlightState
   >();
   private readonly openDocumentIds = new Set<string>();
-  private readonly suspensionTails = new Map<string, Promise<void>>();
   private disposed = false;
   private focusCommandRevision = 0;
   private focusPorts: DocumentHighlightFocusPortIdentity | null = null;
@@ -269,131 +243,6 @@ export class TransientHighlightController {
       options,
     );
   };
-
-  readonly withTransientHighlightsSuspended: WithTransientHighlightsSuspended =
-    async ({ isCurrent, run, viewerDocumentId }) => {
-      if (this.disposed) return undefined;
-      const requestedState = this.documentStateFor(viewerDocumentId);
-      const requestedGeneration = requestedState.generation;
-      const predecessor = this.suspensionTails.get(viewerDocumentId);
-      let releaseQueue!: () => void;
-      const queueGate = new Promise<void>((resolve) => {
-        releaseQueue = resolve;
-      });
-      const normalizedPredecessor = predecessor?.catch(() => undefined);
-      const queueTail = (normalizedPredecessor ?? Promise.resolve()).then(
-        async () => await queueGate,
-      );
-      this.suspensionTails.set(viewerDocumentId, queueTail);
-
-      await normalizedPredecessor;
-      let lease: symbol | null = null;
-      try {
-        const state = this.documentStates.get(viewerDocumentId);
-        if (
-          this.disposed ||
-          !isCurrent() ||
-          !state ||
-          !state.open ||
-          state.generation !== requestedGeneration
-        ) {
-          return undefined;
-        }
-
-        const suspendedInventories = cloneOwnerInventories(
-          state.ownerInventories,
-        );
-        const suspendedOwnerRevisions = new Map(
-          [...suspendedInventories.keys()].map((ownerKey) => [
-            ownerKey,
-            this.ownerRevision(state, ownerKey),
-          ]),
-        );
-        const suspendedLifecycleRevision = state.lifecycleRevision;
-        lease = Symbol(`transient-highlight-suspension:${viewerDocumentId}`);
-        state.activeLease = lease;
-
-        const purge = this.purgeDocumentInventories(
-          viewerDocumentId,
-          state,
-          this.annotationPort,
-        );
-        if (purge.hadError || purge.hadRejection) {
-          const primaryError = purge.hadError
-            ? purge.firstError
-            : pdfAnnotationsInitializingError();
-          try {
-            this.restoreOwnerInventories({
-              expectedLease: lease,
-              expectedLifecycleRevision: suspendedLifecycleRevision,
-              expectedOwnerRevisions: suspendedOwnerRevisions,
-              state,
-              suspendedInventories,
-              viewerDocumentId,
-            });
-          } catch (rollbackError) {
-            logApiError(
-              "Failed to restore transient highlights",
-              rollbackError,
-            );
-          }
-          throw primaryError;
-        }
-
-        let result: Awaited<ReturnType<typeof run>> | undefined;
-        let primaryError: unknown;
-        let hadPrimaryError = false;
-        try {
-          result = await run();
-        } catch (error) {
-          primaryError = error;
-          hadPrimaryError = true;
-        }
-
-        if (
-          !this.disposed &&
-          isCurrent() &&
-          state.open &&
-          state.generation === requestedGeneration &&
-          state.lifecycleRevision === suspendedLifecycleRevision &&
-          state.activeLease === lease
-        ) {
-          try {
-            this.restoreOwnerInventories({
-              expectedLease: lease,
-              expectedLifecycleRevision: suspendedLifecycleRevision,
-              expectedOwnerRevisions: suspendedOwnerRevisions,
-              state,
-              suspendedInventories,
-              viewerDocumentId,
-            });
-          } catch (restoreError) {
-            if (hadPrimaryError) {
-              logApiError(
-                "Failed to restore transient highlights",
-                restoreError,
-              );
-            } else {
-              throw restoreError;
-            }
-          }
-        }
-
-        if (hadPrimaryError) throw primaryError;
-        return result;
-      } finally {
-        const currentState = this.documentStates.get(viewerDocumentId);
-        if (lease && currentState?.activeLease === lease) {
-          currentState.activeLease = null;
-        }
-        releaseQueue();
-        void queueTail.then(() => {
-          if (this.suspensionTails.get(viewerDocumentId) === queueTail) {
-            this.suspensionTails.delete(viewerDocumentId);
-          }
-        });
-      }
-    };
 
   readonly highlightBackendDocumentRegions = async ({
     backendDocumentId,
@@ -568,7 +417,6 @@ export class TransientHighlightController {
 
     this.invalidateFocusCommands();
     for (const [documentId, state] of this.documentStates) {
-      state.activeLease = null;
       state.generation = this.nextDocumentGeneration++;
       state.lifecycleRevision += 1;
       const purge = this.purgeDocumentInventories(
@@ -607,14 +455,12 @@ export class TransientHighlightController {
         state.open = true;
         state.generation = this.nextDocumentGeneration++;
         state.lifecycleRevision += 1;
-        state.activeLease = null;
         continue;
       }
       if (state.open && !nextOpenIds.has(documentId)) {
         state.open = false;
         state.generation = this.nextDocumentGeneration++;
         state.lifecycleRevision += 1;
-        state.activeLease = null;
         const purge = this.purgeDocumentInventories(
           documentId,
           state,
@@ -642,7 +488,6 @@ export class TransientHighlightController {
       state.open = false;
       state.generation = this.nextDocumentGeneration++;
       state.lifecycleRevision += 1;
-      state.activeLease = null;
     }
     for (const [documentId, state] of this.documentStates) {
       const purge = this.purgeDocumentInventories(
@@ -656,7 +501,6 @@ export class TransientHighlightController {
     }
     this.documentStates.clear();
     this.openDocumentIds.clear();
-    this.suspensionTails.clear();
   }
 
   private invalidateFocusCommands(): void {
@@ -681,7 +525,6 @@ export class TransientHighlightController {
     const existing = this.documentStates.get(viewerDocumentId);
     if (existing) return existing;
     const state: DocumentTransientHighlightState = {
-      activeLease: null,
       generation: this.nextDocumentGeneration++,
       lifecycleRevision: 0,
       open: this.openDocumentIds.has(viewerDocumentId),
@@ -964,7 +807,6 @@ export class TransientHighlightController {
       const state = this.documentStates.get(documentId);
       if (state) {
         state.lifecycleRevision += 1;
-        state.activeLease = null;
         aggregate = combinePurgeResults(
           aggregate,
           this.purgeDocumentInventories(documentId, state, this.annotationPort),
@@ -972,106 +814,5 @@ export class TransientHighlightController {
       }
     }
     return aggregate;
-  }
-
-  private restoreOwnerInventories({
-    expectedLease,
-    expectedLifecycleRevision,
-    expectedOwnerRevisions,
-    state,
-    suspendedInventories,
-    viewerDocumentId,
-  }: {
-    expectedLease: symbol;
-    expectedLifecycleRevision: number;
-    expectedOwnerRevisions: ReadonlyMap<TransientHighlightOwnerKey, number>;
-    state: DocumentTransientHighlightState;
-    suspendedInventories: ReadonlyMap<
-      TransientHighlightOwnerKey,
-      DocumentTransientHighlightInventory
-    >;
-    viewerDocumentId: string;
-  }): void {
-    if (
-      state.activeLease !== expectedLease ||
-      state.lifecycleRevision !== expectedLifecycleRevision
-    ) {
-      return;
-    }
-
-    let firstError: unknown = null;
-    let hadError = false;
-    for (const [ownerKey, suspendedInventory] of suspendedInventories) {
-      if (
-        this.ownerRevision(state, ownerKey) !==
-        expectedOwnerRevisions.get(ownerKey)
-      ) {
-        continue;
-      }
-      try {
-        this.restoreOwnerInventory(
-          viewerDocumentId,
-          state,
-          ownerKey,
-          suspendedInventory,
-        );
-      } catch (error) {
-        if (!hadError) {
-          firstError = error;
-          hadError = true;
-        }
-      }
-    }
-    if (hadError) throw firstError;
-  }
-
-  private restoreOwnerInventory(
-    viewerDocumentId: string,
-    state: DocumentTransientHighlightState,
-    ownerKey: TransientHighlightOwnerKey,
-    suspendedInventory: DocumentTransientHighlightInventory,
-  ): void {
-    if (!suspendedInventory.desired.length) return;
-    const desiredIds = new Set(
-      suspendedInventory.desired.map((highlight) => highlight.annotation.id),
-    );
-    const restoredRefsById = new Map(
-      (state.ownerInventories.get(ownerKey)?.appliedRefs ?? [])
-        .filter((ref) => desiredIds.has(ref.id))
-        .map((ref): [string, ViewerHighlightAnnotationRef] => [ref.id, ref]),
-    );
-    const restoredRefs = () =>
-      suspendedInventory.desired.flatMap((highlight) => {
-        const ref = restoredRefsById.get(highlight.annotation.id);
-        return ref ? [ref] : [];
-      });
-    const commitProgress = () => {
-      const refs = restoredRefs();
-      this.commitOwnerInventory(state, ownerKey, {
-        desired: desiredHighlightsForRefs(suspendedInventory.desired, refs),
-        appliedRefs: refs,
-      });
-    };
-
-    for (const highlight of suspendedInventory.desired) {
-      if (restoredRefsById.has(highlight.annotation.id)) continue;
-      let created: ViewerHighlightAnnotationRef | null;
-      try {
-        created = this.createTransientHighlight(
-          this.annotationPort,
-          viewerDocumentId,
-          highlight,
-        );
-      } catch (error) {
-        commitProgress();
-        throw error;
-      }
-      if (!created) {
-        commitProgress();
-        throw pdfAnnotationsInitializingError();
-      }
-      restoredRefsById.set(created.id, created);
-    }
-    commitProgress();
   }
 }

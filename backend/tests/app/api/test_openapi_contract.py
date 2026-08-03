@@ -34,16 +34,12 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ("get", "/api/v1/documents/{document_id}/pdf"): "getDocumentPdf",
         (
             "get",
-            "/api/v1/documents/{document_id}/pdf/original",
-        ): "getOriginalDocumentPdf",
+            "/api/v1/documents/{document_id}/annotations",
+        ): "getDocumentAnnotations",
         (
             "put",
-            "/api/v1/documents/{document_id}/pdf/annotated",
-        ): "saveAnnotatedDocumentPdf",
-        (
-            "delete",
-            "/api/v1/documents/{document_id}/pdf/annotated",
-        ): "resetAnnotatedDocumentPdf",
+            "/api/v1/documents/{document_id}/annotations",
+        ): "saveDocumentAnnotations",
         ("post", "/api/v1/documents/{document_id}/ocr/retry"): "retryDocumentOcr",
         (
             "post",
@@ -113,7 +109,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 35
+    assert len(actual) == 34
 
 
 def test_openapi_omits_dead_document_and_project_crud(openapi_schema: dict) -> None:

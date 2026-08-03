@@ -1,4 +1,4 @@
-"""Validate source and annotated PDF uploads before artifacts are persisted."""
+"""Validate immutable source PDF uploads before artifacts are persisted."""
 
 from __future__ import annotations
 
@@ -88,53 +88,6 @@ class ValidatedSourcePdfUpload(ValidatedSourcePdf):
             title=title,
             max_size_bytes=max_size_bytes,
         )
-
-
-@dataclass(frozen=True, slots=True)
-class ValidatedAnnotatedPdfUpload(ValidatedPdfUpload):
-    """Validated display PDF replacement that leaves source provenance unchanged."""
-
-    @classmethod
-    async def from_upload(
-        cls,
-        upload: UploadFile,
-        *,
-        max_size_bytes: int,
-    ) -> "ValidatedAnnotatedPdfUpload":
-        validated_upload = await _validated_upload(
-            upload,
-            max_size_bytes=max_size_bytes,
-            purpose="Annotated",
-        )
-        return cls(
-            filename=validated_upload.filename,
-            payload=validated_upload.payload,
-            page_count=validated_upload.page_count,
-        )
-
-
-async def _validated_upload(
-    upload: UploadFile,
-    *,
-    max_size_bytes: int,
-    purpose: str,
-) -> ValidatedPdfUpload:
-    payload = await _read_bounded_upload(
-        upload,
-        max_size_bytes=max_size_bytes,
-        purpose=purpose,
-    )
-    filename = _normalized_filename(upload.filename)
-    page_count = _validated_page_count(
-        payload,
-        max_size_bytes=max_size_bytes,
-        purpose=purpose,
-    )
-    return ValidatedPdfUpload(
-        filename=filename,
-        payload=payload,
-        page_count=page_count,
-    )
 
 
 async def _read_bounded_upload(

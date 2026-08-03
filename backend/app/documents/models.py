@@ -133,7 +133,15 @@ class DocumentArtifact(TimestampMixin, Base):
         primary_key=True,
     )
     source_pdf: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    annotated_pdf: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    annotations_json: Mapped[dict[str, Any]] = mapped_column(
+        NulStrippingJSON(),
+        default=lambda: {
+            "version": 1,
+            "annotations": [],
+            "deleted_annotation_ids": [],
+        },
+        nullable=False,
+    )
     ocr_markdown: Mapped[str | None] = mapped_column(Text(), nullable=True)
     ocr_blocks_json: Mapped[OcrBlocksPayload | None] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql"),

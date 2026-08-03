@@ -11,7 +11,7 @@ from app.documents.exceptions import (
     DocumentPdfNotFoundError,
 )
 from app.documents.repositories.documents import DocumentsRepository
-from app.documents.routes.pdf_helpers import current_pdf, source_pdf
+from app.documents.routes.pdf_helpers import source_pdf
 
 
 async def require_basic_document(
@@ -25,36 +25,15 @@ async def require_basic_document(
     return document
 
 
-async def require_pdf_read_document(
-    repository: DocumentsRepository,
-    document_id: UUID,
-):
-    """Load the document with PDF artifacts for byte-serving routes."""
-    document = await repository.get_for_pdf_read(document_id)
-    if document is None:
-        raise DocumentNotFoundError()
-    return document
-
-
-async def require_current_pdf(
-    repository: DocumentsRepository,
-    document_id: UUID,
-):
-    """Require a servable current PDF or raise the public PDF-not-found error."""
-    document = await require_pdf_read_document(repository, document_id)
-    pdf = current_pdf(document)
-    if pdf is None:
-        raise DocumentPdfNotFoundError()
-    return pdf
-
-
 async def require_source_pdf(
     repository: DocumentsRepository,
     document_id: UUID,
 ):
     """Require the original source PDF before annotation reads or mutations."""
-    document = await require_pdf_read_document(repository, document_id)
-    pdf = source_pdf(document)
+    row = await repository.get_source_pdf_read(document_id)
+    if row is None:
+        raise DocumentNotFoundError()
+    pdf = source_pdf(row)
     if pdf is None:
         raise DocumentPdfNotFoundError()
     return pdf

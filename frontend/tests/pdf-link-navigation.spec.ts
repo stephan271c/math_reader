@@ -4,6 +4,10 @@ import type {
   AnnotationEvent,
 } from "@embedpdf/plugin-annotation";
 
+import type {
+  DocumentAnnotationSnapshot,
+  SaveDocumentAnnotationsRequest,
+} from "../src/lib/api-client/types.gen";
 import { API_ORIGIN, corsHeaders } from "./fixtures/api-core";
 import { linkNavigationPdfBuffer } from "./fixtures/api-factories";
 import {
@@ -171,8 +175,15 @@ test("existing PDF links navigate in one click without becoming editable", async
   await setupWorkspacePersistenceMocks(page);
 
   const documentPdfUrl = `${API_ORIGIN}/api/v1/documents/${DOC_ALPHA_FIRST_ID}/pdf`;
-  const annotatedPdfUrl = `${documentPdfUrl}/annotated`;
-  let annotatedPdfUploads = 0;
+  const annotationsUrl = `${API_ORIGIN}/api/v1/documents/${DOC_ALPHA_FIRST_ID}/annotations`;
+  let annotationRevision = 0;
+  let annotationSnapshot: DocumentAnnotationSnapshot = {
+    annotations: [],
+    deleted_annotation_ids: [],
+    version: 1,
+  };
+  const annotationSaves: SaveDocumentAnnotationsRequest[] = [];
+  const annotationSaveContentTypes: string[] = [];
   await page.route(documentPdfUrl, async (route) => {
     await route.fulfill({
       body: linkNavigationPdfBuffer(),
@@ -180,16 +191,64 @@ test("existing PDF links navigate in one click without becoming editable", async
       status: 200,
     });
   });
-  await page.route(annotatedPdfUrl, async (route) => {
-    if (route.request().method() === "PUT") annotatedPdfUploads += 1;
+  await page.route(annotationsUrl, async (route) => {
+    const request = route.request();
+    const etag = `"${annotationRevision}"`;
+    if (request.method() === "OPTIONS") {
+      await route.fulfill({ body: "", headers: corsHeaders, status: 204 });
+      return;
+    }
+    if (request.method() === "GET") {
+      if (request.headers()["if-none-match"] === etag) {
+        await route.fulfill({
+          body: "",
+          headers: { ...corsHeaders, ETag: etag },
+          status: 304,
+        });
+        return;
+      }
+      await route.fulfill({
+        body: JSON.stringify({
+          revision: annotationRevision,
+          snapshot: annotationSnapshot,
+        }),
+        headers: {
+          ...corsHeaders,
+          "content-type": "application/json",
+          ETag: etag,
+        },
+        status: 200,
+      });
+      return;
+    }
+    if (request.method() !== "PUT") {
+      await route.abort("blockedbyclient");
+      return;
+    }
+    const save = request.postDataJSON() as SaveDocumentAnnotationsRequest;
+    annotationSaves.push(save);
+    annotationSaveContentTypes.push(request.headers()["content-type"] ?? "");
+    if (save.expected_revision !== annotationRevision) {
+      await route.fulfill({
+        body: JSON.stringify({
+          error: {
+            code: "document_annotation_revision_conflict",
+            details: { current_revision: annotationRevision },
+            message: "Document annotations changed elsewhere.",
+            request_id: "pdf-link-navigation",
+          },
+        }),
+        headers: { ...corsHeaders, "content-type": "application/json" },
+        status: 409,
+      });
+      return;
+    }
+    annotationSnapshot = save.snapshot;
+    annotationRevision += 1;
     await route.fulfill({
-      body: JSON.stringify({
-        annotation_revision: annotatedPdfUploads,
-        document_id: DOC_ALPHA_FIRST_ID,
-        has_annotated_pdf: true,
-      }),
-      headers: { ...corsHeaders, "content-type": "application/json" },
-      status: 200,
+      body: "",
+      headers: { ...corsHeaders, ETag: `"${annotationRevision}"` },
+      status: 204,
     });
   });
 
@@ -234,7 +293,7 @@ test("existing PDF links navigate in one click without becoming editable", async
       (selectedAnnotationIds) => selectedAnnotationIds.length === 0,
     ),
   ).toBe(true);
-  expect(annotatedPdfUploads).toBe(0);
+  expect(annotationSaves).toHaveLength(0);
 
   await page.getByRole("button", { name: "View", exact: true }).click();
   await page.getByRole("menuitem", { name: "Annotate", exact: true }).click();
@@ -271,6 +330,15 @@ test("existing PDF links navigate in one click without becoming editable", async
     .poll(async () => (await annotationProbe(page)).mutationTypes)
     .toEqual(expect.arrayContaining(["create", "delete"]));
   await expect
-    .poll(() => annotatedPdfUploads, { timeout: 10_000 })
+    .poll(() => annotationSaves.length, { timeout: 10_000 })
     .toBeGreaterThan(0);
+  expect(annotationSaveContentTypes).toEqual(
+    annotationSaves.map(() => expect.stringContaining("application/json")),
+  );
+  annotationSaves.forEach((save, index) => {
+    expect(save.expected_revision).toBe(index);
+    expect(save.snapshot).toMatchObject({ version: 1 });
+    expect(save.snapshot.annotations).toBeInstanceOf(Array);
+    expect(save.snapshot.deleted_annotation_ids).toBeInstanceOf(Array);
+  });
 });

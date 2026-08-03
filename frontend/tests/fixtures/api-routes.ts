@@ -9,6 +9,7 @@ import type {
   ForkChatThreadAtMessageData,
   GetChatThreadData,
   GetDocumentPdfData,
+  GetDocumentAnnotationsData,
   GetDocumentStatementCitationTargetData,
   GetOcrSettingsData,
   ImportArxivProjectDocumentData,
@@ -18,13 +19,12 @@ import type {
   ListProjectDocumentsData,
   ListProjectsData,
   ObserveChatThreadData,
-  ResetAnnotatedDocumentPdfData,
   ResolveDocumentSelectionData,
   ResumeChatResponseStreamData,
   ResumeDocumentStatementsData,
   RetryDocumentOcrData,
   RetryDocumentRagData,
-  SaveAnnotatedDocumentPdfData,
+  SaveDocumentAnnotationsData,
   StreamChatResponseData,
   StopActiveChatResponseStreamData,
   SyncChatThreadMessagesData,
@@ -122,10 +122,10 @@ const documentChatAnchorsUrl = sharedUrl<
   ListDocumentChatAnchorsData,
   CreateDocumentChatAnchorData
 >("/api/v1/documents/{document_id}/chat-anchors");
-const documentPdfAnnotatedUrl = sharedUrl<
-  SaveAnnotatedDocumentPdfData,
-  ResetAnnotatedDocumentPdfData
->("/api/v1/documents/{document_id}/pdf/annotated");
+const documentAnnotationsUrl = sharedUrl<
+  GetDocumentAnnotationsData,
+  SaveDocumentAnnotationsData
+>("/api/v1/documents/{document_id}/annotations");
 const projectChatThreadsUrl = sharedUrl<
   ListProjectChatThreadsData,
   CreateProjectChatThreadData
@@ -198,9 +198,9 @@ export const apiRoutes = {
     "GET",
     "/api/v1/chat/threads/{thread_id}/observation",
   )({ thread_id: "threadId" }),
-  resetAnnotatedDocumentPdf: route<ResetAnnotatedDocumentPdfData>(
-    "DELETE",
-    documentPdfAnnotatedUrl,
+  getDocumentAnnotations: route<GetDocumentAnnotationsData>(
+    "GET",
+    documentAnnotationsUrl,
   )({ document_id: "documentId" }),
   resolveDocumentSelection: route<ResolveDocumentSelectionData>(
     "POST",
@@ -218,9 +218,9 @@ export const apiRoutes = {
     "POST",
     "/api/v1/documents/{document_id}/rag/retry",
   )({ document_id: "documentId" }),
-  saveAnnotatedDocumentPdf: route<SaveAnnotatedDocumentPdfData>(
+  saveDocumentAnnotations: route<SaveDocumentAnnotationsData>(
     "PUT",
-    documentPdfAnnotatedUrl,
+    documentAnnotationsUrl,
   )({ document_id: "documentId" }),
   streamChatResponse: route<StreamChatResponseData>(
     "POST",

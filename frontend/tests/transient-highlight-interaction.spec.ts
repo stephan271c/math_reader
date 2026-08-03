@@ -14,8 +14,10 @@ import type { ScrollPlugin } from "@embedpdf/plugin-scroll";
 import type { SelectionPlugin } from "@embedpdf/plugin-selection";
 
 import type {
+  DocumentAnnotationSnapshot,
   DocumentStatementCitationTargetRead,
   ResolvedSelectionResponse,
+  SaveDocumentAnnotationsRequest,
 } from "../src/lib/api-client/types.gen";
 import { API_ORIGIN, corsHeaders, fulfillJson } from "./fixtures/api-core";
 import { selectionPdfBuffer } from "./fixtures/api-factories";
@@ -447,29 +449,84 @@ async function setupInteractionMocks(page: Page) {
     await fulfillJson(route, resolvedSelection);
   });
 
-  let annotatedPdfUploads = 0;
-  const annotatedPdfUrl = `${pdfUrl}/annotated`;
-  await page.route(annotatedPdfUrl, async (route) => {
-    if (route.request().method() === "OPTIONS") {
+  let annotationRevision = 0;
+  let annotationSnapshot: DocumentAnnotationSnapshot = {
+    annotations: [],
+    deleted_annotation_ids: [],
+    version: 1,
+  };
+  const annotationSaves: SaveDocumentAnnotationsRequest[] = [];
+  const annotationSaveContentTypes: string[] = [];
+  const annotationsUrl = `${API_ORIGIN}/api/v1/documents/${DOC_INDEXED_ID}/annotations`;
+  await page.route(annotationsUrl, async (route) => {
+    const request = route.request();
+    const etag = `"${annotationRevision}"`;
+    if (request.method() === "OPTIONS") {
       await route.fulfill({
         body: "",
-        headers: {
-          ...corsHeaders,
-          "access-control-allow-methods": "GET,POST,PATCH,PUT,DELETE,OPTIONS",
-        },
+        headers: corsHeaders,
         status: 204,
       });
       return;
     }
-    if (route.request().method() === "PUT") annotatedPdfUploads += 1;
-    await fulfillJson(route, {
-      annotation_revision: annotatedPdfUploads,
-      document_id: DOC_INDEXED_ID,
-      has_annotated_pdf: true,
+    if (request.method() === "GET") {
+      if (request.headers()["if-none-match"] === etag) {
+        await route.fulfill({
+          body: "",
+          headers: { ...corsHeaders, ETag: etag },
+          status: 304,
+        });
+        return;
+      }
+      await route.fulfill({
+        body: JSON.stringify({
+          revision: annotationRevision,
+          snapshot: annotationSnapshot,
+        }),
+        headers: {
+          ...corsHeaders,
+          "content-type": "application/json",
+          ETag: etag,
+        },
+        status: 200,
+      });
+      return;
+    }
+    if (request.method() !== "PUT") {
+      await route.abort("blockedbyclient");
+      return;
+    }
+    const save = request.postDataJSON() as SaveDocumentAnnotationsRequest;
+    annotationSaves.push(save);
+    annotationSaveContentTypes.push(request.headers()["content-type"] ?? "");
+    if (save.expected_revision !== annotationRevision) {
+      await route.fulfill({
+        body: JSON.stringify({
+          error: {
+            code: "document_annotation_revision_conflict",
+            details: { current_revision: annotationRevision },
+            message: "Document annotations changed elsewhere.",
+            request_id: "transient-highlight-interaction",
+          },
+        }),
+        headers: { ...corsHeaders, "content-type": "application/json" },
+        status: 409,
+      });
+      return;
+    }
+    annotationSnapshot = save.snapshot;
+    annotationRevision += 1;
+    await route.fulfill({
+      body: "",
+      headers: { ...corsHeaders, ETag: `"${annotationRevision}"` },
+      status: 204,
     });
   });
 
-  return { annotatedPdfUploads: () => annotatedPdfUploads };
+  return {
+    annotationSaveContentTypes: () => [...annotationSaveContentTypes],
+    annotationSaves: () => [...annotationSaves],
+  };
 }
 
 test.afterEach(async ({ page }) => {
@@ -604,17 +661,36 @@ test("Math Reader transient highlights defer pointer interaction to the PDF text
   );
 
   await page.waitForTimeout(1_100);
-  expect(mocks.annotatedPdfUploads()).toBe(0);
+  expect(mocks.annotationSaves()).toHaveLength(0);
 
   await page.getByRole("button", { name: "Highlight", exact: true }).click();
   await expect.poll(() => readOrdinaryHighlightProbes(page)).toHaveLength(1);
   await expect
-    .poll(() => mocks.annotatedPdfUploads(), { timeout: 10_000 })
+    .poll(() => mocks.annotationSaves().length, { timeout: 10_000 })
     .toBeGreaterThan(0);
-  const uploadsAfterCreate = mocks.annotatedPdfUploads();
 
   const ordinary = (await readOrdinaryHighlightProbes(page))[0];
   if (!ordinary) throw new Error("Ordinary highlight was not created.");
+  const savesAfterCreate = mocks.annotationSaves();
+  expect(
+    savesAfterCreate.some((save) =>
+      save.snapshot.annotations.some(
+        (annotation) => annotation.id === ordinary.id,
+      ),
+    ),
+  ).toBe(true);
+  expect(
+    savesAfterCreate.flatMap((save) => save.snapshot.annotations),
+  ).not.toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: transient.id })]),
+  );
+  expect(mocks.annotationSaveContentTypes()).toEqual(
+    savesAfterCreate.map(() => expect.stringContaining("application/json")),
+  );
+  expect(savesAfterCreate.map((save) => save.expected_revision)).toEqual(
+    savesAfterCreate.map((_, index) => index),
+  );
+  const saveCountAfterCreate = savesAfterCreate.length;
   expect(ordinary.pageIndex).toBe(settledInitial.singlePage.index);
   await page.mouse.click(ordinary.browserPoint.x, ordinary.browserPoint.y);
   await expect
@@ -631,6 +707,10 @@ test("Math Reader transient highlights defer pointer interaction to the PDF text
   await deleteAnnotation.click();
   await expect.poll(() => readOrdinaryHighlightProbes(page)).toHaveLength(0);
   await expect
-    .poll(() => mocks.annotatedPdfUploads(), { timeout: 10_000 })
-    .toBeGreaterThan(uploadsAfterCreate);
+    .poll(() => mocks.annotationSaves().length, { timeout: 10_000 })
+    .toBeGreaterThan(saveCountAfterCreate);
+  const finalSave = mocks.annotationSaves().at(-1);
+  expect(finalSave?.snapshot.annotations).not.toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: ordinary.id })]),
+  );
 });

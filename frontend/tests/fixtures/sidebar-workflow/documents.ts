@@ -12,6 +12,7 @@ import {
 } from "./state";
 import { apiRoutes, matchApiRoute } from "../api-routes";
 import { samplePdfBuffer } from "../api-factories";
+import { documentAnnotationHandlers } from "../document-annotations";
 
 export function documentHandlers(
   state: SidebarWorkflowState,
@@ -142,5 +143,8 @@ export function documentHandlers(
 
       return false;
     },
+    ...documentAnnotationHandlers((documentId) =>
+      state.knownDocumentIds.has(documentId),
+    ),
   ];
 }

@@ -117,17 +117,20 @@ class DocumentIngestService:
         if document is not None:
             return DocumentWorkAdmission(document=document, should_enqueue=True)
 
-        current = await self.documents.get_for_pdf_read(document_id)
+        current = await self.documents.get_pdf_presence(document_id)
         if current is None:
             raise DocumentNotFoundError()
-        if current.artifact is None or current.artifact.source_pdf is None:
+        if not current.has_source_pdf:
             raise DocumentPdfNotFoundError()
-        if current.status == DocumentStatus.ocr_pending:
-            return DocumentWorkAdmission(document=current, should_enqueue=False)
+        if current.document.status == DocumentStatus.ocr_pending:
+            return DocumentWorkAdmission(
+                document=current.document,
+                should_enqueue=False,
+            )
         raise DocumentOcrRetryNotAllowedError(
             details={
                 "document_id": str(document_id),
-                "status": str(current.status),
+                "status": str(current.document.status),
             }
         )
 

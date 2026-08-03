@@ -1,6 +1,7 @@
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import type { ViewportCapability } from "@embedpdf/plugin-viewport";
 import type { PdfTask } from "@embedpdf/models";
+import type { PdfAnnotationObject } from "@embedpdf/models";
 
 import type { PdfViewportRect } from "@/sections/pdf-viewer/pdf-viewer-geometry-types";
 
@@ -70,10 +71,21 @@ export interface DocumentManagerCapability {
 }
 
 export interface AnnotationDocumentScope {
-  commit?: () => TaskLike<unknown>;
   createAnnotation: (pageIndex: number, annotation: unknown) => void;
   deleteAnnotation?: (pageIndex: number, annotationId: string) => void;
+  getAnnotations?: () => Array<{
+    commitState: "new" | "dirty" | "moved" | "deleted" | "synced" | "ignored";
+    object: PdfAnnotationObject;
+  }>;
+  importAnnotations?: (
+    items: Array<{ annotation: PdfAnnotationObject }>,
+  ) => void;
   purgeAnnotation?: (pageIndex: number, annotationId: string) => void;
+  updateAnnotation?: (
+    pageIndex: number,
+    annotationId: string,
+    patch: Partial<PdfAnnotationObject>,
+  ) => void;
 }
 
 export interface AnnotationCapability {
@@ -113,7 +125,6 @@ export interface ExportCapability extends ExportDocumentScope {
 
 export interface AnnotationAutosaveCapabilities {
   annotation: AnnotationCapability;
-  exportApi: ExportCapability;
 }
 
 export interface ViewerCapabilities {
@@ -175,8 +186,7 @@ export function readViewerCapabilities(
       scroll: readPluginCapability<ScrollCapability>(registry, "scroll"),
       viewport: readPluginCapability<ViewportCapability>(registry, "viewport"),
       exportApi,
-      annotationAutosave:
-        annotation && exportApi ? { annotation, exportApi } : null,
+      annotationAutosave: annotation ? { annotation } : null,
     },
   };
 }

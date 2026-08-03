@@ -7,7 +7,6 @@ import {
   TransientHighlightController,
   type ClearTransientHighlightOwner,
   type ReplaceTransientHighlightOwner,
-  type WithTransientHighlightsSuspended,
 } from "./transient-highlight-controller";
 
 interface UseTransientHighlightsOptions {
@@ -16,11 +15,7 @@ interface UseTransientHighlightsOptions {
   viewerState: ViewerState;
 }
 
-export type {
-  ClearTransientHighlightOwner,
-  ReplaceTransientHighlightOwner,
-  WithTransientHighlightsSuspended,
-};
+export type { ClearTransientHighlightOwner, ReplaceTransientHighlightOwner };
 
 export function useTransientHighlights({
   annotationPort,

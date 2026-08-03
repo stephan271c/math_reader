@@ -127,16 +127,6 @@ export type ArxivDocumentImportRequest = {
 };
 
 /**
- * Body_saveAnnotatedDocumentPdf
- */
-export type BodySaveAnnotatedDocumentPdf = {
-    /**
-     * File
-     */
-    file: Blob | File;
-};
-
-/**
  * Body_uploadProjectDocument
  */
 export type BodyUploadProjectDocument = {
@@ -545,23 +535,301 @@ export type ChatThreadWorkspaceStateUpdate = {
 };
 
 /**
- * DocumentAnnotationMetadata
- *
- * Revision metadata for the mutable annotated PDF copy.
+ * DocumentAnnotationInkStroke
  */
-export type DocumentAnnotationMetadata = {
+export type DocumentAnnotationInkStroke = {
     /**
-     * Annotation Revision
+     * Points
      */
-    annotation_revision: number;
+    points: Array<DocumentAnnotationPosition>;
+};
+
+/**
+ * DocumentAnnotationLineEndings
+ */
+export type DocumentAnnotationLineEndings = {
     /**
-     * Document Id
+     * End
      */
-    document_id: string;
+    end: number;
     /**
-     * Has Annotated Pdf
+     * Start
      */
-    has_annotated_pdf: boolean;
+    start: number;
+};
+
+/**
+ * DocumentAnnotationLinePoints
+ */
+export type DocumentAnnotationLinePoints = {
+    end: DocumentAnnotationPosition;
+    start: DocumentAnnotationPosition;
+};
+
+/**
+ * DocumentAnnotationObject
+ *
+ * JSON-safe allowlist for one durable EmbedPDF annotation object.
+ */
+export type DocumentAnnotationObject = {
+    /**
+     * Author
+     */
+    author?: string | null;
+    /**
+     * Background Color
+     */
+    background_color?: string | null;
+    /**
+     * Blend Mode
+     */
+    blend_mode?: number | null;
+    /**
+     * Callout Line
+     */
+    callout_line?: Array<DocumentAnnotationPosition> | null;
+    /**
+     * Cloudy Border Intensity
+     */
+    cloudy_border_intensity?: number | null;
+    /**
+     * Color
+     */
+    color?: string | null;
+    /**
+     * Contents
+     */
+    contents?: string | null;
+    /**
+     * Created
+     */
+    created?: string | null;
+    /**
+     * Default Style
+     */
+    default_style?: string | null;
+    /**
+     * Flags
+     */
+    flags?: Array<'invisible' | 'hidden' | 'print' | 'noZoom' | 'noRotate' | 'noView' | 'readOnly' | 'locked' | 'toggleNoView' | 'lockedContents'>;
+    /**
+     * Font Color
+     */
+    font_color?: string | null;
+    /**
+     * Font Family
+     */
+    font_family?: number | null;
+    /**
+     * Font Size
+     */
+    font_size?: number | null;
+    /**
+     * Icon
+     */
+    icon?: number | null;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * In Reply To Id
+     */
+    in_reply_to_id?: string | null;
+    /**
+     * Ink List
+     */
+    ink_list?: Array<DocumentAnnotationInkStroke> | null;
+    /**
+     * Intent
+     */
+    intent?: string | null;
+    /**
+     * Line Ending
+     */
+    line_ending?: number | null;
+    line_endings?: DocumentAnnotationLineEndings | null;
+    line_points?: DocumentAnnotationLinePoints | null;
+    /**
+     * Modified
+     */
+    modified?: string | null;
+    /**
+     * Name
+     */
+    name?: number | null;
+    /**
+     * Opacity
+     */
+    opacity?: number | null;
+    /**
+     * Overlay Color
+     */
+    overlay_color?: string | null;
+    /**
+     * Overlay Text
+     */
+    overlay_text?: string | null;
+    /**
+     * Overlay Text Repeat
+     */
+    overlay_text_repeat?: boolean | null;
+    /**
+     * Page Index
+     */
+    page_index: number;
+    rect: DocumentAnnotationRect;
+    rectangle_differences?: DocumentAnnotationRectDifferences | null;
+    /**
+     * Reply Type
+     */
+    reply_type?: number | null;
+    /**
+     * Rich Content
+     */
+    rich_content?: string | null;
+    /**
+     * Rotation
+     */
+    rotation?: number | null;
+    /**
+     * Segment Rects
+     */
+    segment_rects?: Array<DocumentAnnotationRect> | null;
+    /**
+     * State
+     */
+    state?: 'Marked' | 'Unmarked' | 'Accepted' | 'Rejected' | 'Completed' | 'Cancelled' | 'None' | null;
+    /**
+     * State Model
+     */
+    state_model?: 'Marked' | 'Review' | null;
+    /**
+     * Stroke Color
+     */
+    stroke_color?: string | null;
+    /**
+     * Stroke Dash Array
+     */
+    stroke_dash_array?: Array<number> | null;
+    /**
+     * Stroke Style
+     */
+    stroke_style?: number | null;
+    /**
+     * Stroke Width
+     */
+    stroke_width?: number | null;
+    /**
+     * Subject
+     */
+    subject?: string | null;
+    /**
+     * Text Align
+     */
+    text_align?: number | null;
+    /**
+     * Type
+     */
+    type: 1 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 14 | 15 | 28;
+    unrotated_rect?: DocumentAnnotationRect | null;
+    /**
+     * Vertical Align
+     */
+    vertical_align?: number | null;
+    /**
+     * Vertices
+     */
+    vertices?: Array<DocumentAnnotationPosition> | null;
+};
+
+/**
+ * DocumentAnnotationPosition
+ */
+export type DocumentAnnotationPosition = {
+    /**
+     * X
+     */
+    x: number;
+    /**
+     * Y
+     */
+    y: number;
+};
+
+/**
+ * DocumentAnnotationRect
+ */
+export type DocumentAnnotationRect = {
+    origin: DocumentAnnotationPosition;
+    size: DocumentAnnotationSize;
+};
+
+/**
+ * DocumentAnnotationRectDifferences
+ */
+export type DocumentAnnotationRectDifferences = {
+    /**
+     * Bottom
+     */
+    bottom: number;
+    /**
+     * Left
+     */
+    left: number;
+    /**
+     * Right
+     */
+    right: number;
+    /**
+     * Top
+     */
+    top: number;
+};
+
+/**
+ * DocumentAnnotationSize
+ */
+export type DocumentAnnotationSize = {
+    /**
+     * Height
+     */
+    height: number;
+    /**
+     * Width
+     */
+    width: number;
+};
+
+/**
+ * DocumentAnnotationSnapshot
+ *
+ * Complete bounded materialized overlay for one immutable source PDF.
+ */
+export type DocumentAnnotationSnapshot = {
+    /**
+     * Annotations
+     */
+    annotations: Array<DocumentAnnotationObject>;
+    /**
+     * Deleted Annotation Ids
+     */
+    deleted_annotation_ids: Array<string>;
+    /**
+     * Version
+     */
+    version: 1;
+};
+
+/**
+ * DocumentAnnotationsRead
+ */
+export type DocumentAnnotationsRead = {
+    /**
+     * Revision
+     */
+    revision: number;
+    snapshot: DocumentAnnotationSnapshot;
 };
 
 /**
@@ -1725,6 +1993,17 @@ export type ResolvedSelectionResponse = {
 };
 
 /**
+ * SaveDocumentAnnotationsRequest
+ */
+export type SaveDocumentAnnotationsRequest = {
+    /**
+     * Expected Revision
+     */
+    expected_revision: number;
+    snapshot: DocumentAnnotationSnapshot;
+};
+
+/**
  * SelectionOffsetRange
  *
  * Nullable pair of zero-based half-open offsets for resolved source text.
@@ -2331,6 +2610,124 @@ export type ResumeChatResponseStreamResponses = {
 
 export type ResumeChatResponseStreamResponse = ResumeChatResponseStreamResponses[keyof ResumeChatResponseStreamResponses];
 
+export type GetDocumentAnnotationsData = {
+    body?: never;
+    headers?: {
+        /**
+         * If-None-Match
+         */
+        'If-None-Match'?: string | null;
+    };
+    path: {
+        /**
+         * Document Id
+         */
+        document_id: string;
+    };
+    query?: never;
+    url: '/api/v1/documents/{document_id}/annotations';
+};
+
+export type GetDocumentAnnotationsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type GetDocumentAnnotationsError = GetDocumentAnnotationsErrors[keyof GetDocumentAnnotationsErrors];
+
+export type GetDocumentAnnotationsResponses = {
+    /**
+     * Current structured annotation snapshot.
+     */
+    200: DocumentAnnotationsRead;
+};
+
+export type GetDocumentAnnotationsResponse = GetDocumentAnnotationsResponses[keyof GetDocumentAnnotationsResponses];
+
+export type SaveDocumentAnnotationsData = {
+    body: SaveDocumentAnnotationsRequest;
+    path: {
+        /**
+         * Document Id
+         */
+        document_id: string;
+    };
+    query?: never;
+    url: '/api/v1/documents/{document_id}/annotations';
+};
+
+export type SaveDocumentAnnotationsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Content Too Large
+     */
+    413: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type SaveDocumentAnnotationsError = SaveDocumentAnnotationsErrors[keyof SaveDocumentAnnotationsErrors];
+
+export type SaveDocumentAnnotationsResponses = {
+    /**
+     * Annotation snapshot saved.
+     */
+    204: void;
+};
+
+export type SaveDocumentAnnotationsResponse = SaveDocumentAnnotationsResponses[keyof SaveDocumentAnnotationsResponses];
+
 export type ListDocumentChatAnchorsData = {
     body?: never;
     path: {
@@ -2601,174 +2998,12 @@ export type GetDocumentPdfError = GetDocumentPdfErrors[keyof GetDocumentPdfError
 
 export type GetDocumentPdfResponses = {
     /**
-     * Document PDF bytes.
+     * Immutable source PDF bytes.
      */
     200: Blob | File;
 };
 
 export type GetDocumentPdfResponse = GetDocumentPdfResponses[keyof GetDocumentPdfResponses];
-
-export type ResetAnnotatedDocumentPdfData = {
-    body?: never;
-    path: {
-        /**
-         * Document Id
-         */
-        document_id: string;
-    };
-    query?: never;
-    url: '/api/v1/documents/{document_id}/pdf/annotated';
-};
-
-export type ResetAnnotatedDocumentPdfErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type ResetAnnotatedDocumentPdfError = ResetAnnotatedDocumentPdfErrors[keyof ResetAnnotatedDocumentPdfErrors];
-
-export type ResetAnnotatedDocumentPdfResponses = {
-    /**
-     * Successful Response
-     */
-    200: DocumentAnnotationMetadata;
-};
-
-export type ResetAnnotatedDocumentPdfResponse = ResetAnnotatedDocumentPdfResponses[keyof ResetAnnotatedDocumentPdfResponses];
-
-export type SaveAnnotatedDocumentPdfData = {
-    body: BodySaveAnnotatedDocumentPdf;
-    path: {
-        /**
-         * Document Id
-         */
-        document_id: string;
-    };
-    query?: never;
-    url: '/api/v1/documents/{document_id}/pdf/annotated';
-};
-
-export type SaveAnnotatedDocumentPdfErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type SaveAnnotatedDocumentPdfError = SaveAnnotatedDocumentPdfErrors[keyof SaveAnnotatedDocumentPdfErrors];
-
-export type SaveAnnotatedDocumentPdfResponses = {
-    /**
-     * Successful Response
-     */
-    200: DocumentAnnotationMetadata;
-};
-
-export type SaveAnnotatedDocumentPdfResponse = SaveAnnotatedDocumentPdfResponses[keyof SaveAnnotatedDocumentPdfResponses];
-
-export type GetOriginalDocumentPdfData = {
-    body?: never;
-    path: {
-        /**
-         * Document Id
-         */
-        document_id: string;
-    };
-    query?: never;
-    url: '/api/v1/documents/{document_id}/pdf/original';
-};
-
-export type GetOriginalDocumentPdfErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type GetOriginalDocumentPdfError = GetOriginalDocumentPdfErrors[keyof GetOriginalDocumentPdfErrors];
-
-export type GetOriginalDocumentPdfResponses = {
-    /**
-     * Original uploaded PDF bytes.
-     */
-    200: Blob | File;
-};
-
-export type GetOriginalDocumentPdfResponse = GetOriginalDocumentPdfResponses[keyof GetOriginalDocumentPdfResponses];
 
 export type RetryDocumentRagData = {
     body?: never;

@@ -89,7 +89,7 @@ class AppTestFactory:
         document_id: UUID,
         *,
         source_pdf: bytes | None | _Unset = _UNSET,
-        annotated_pdf: bytes | None | _Unset = _UNSET,
+        annotations_json: dict[str, Any] | _Unset = _UNSET,
         ocr_markdown: str | None | _Unset = _UNSET,
         ocr_blocks_json: OcrBlocksPayload | None | _Unset = _UNSET,
         rag_manifest_json: dict[str, Any] | None | _Unset = _UNSET,
@@ -105,9 +105,8 @@ class AppTestFactory:
             if source_pdf_value is not None:
                 document.file_size = len(source_pdf_value)
                 document.checksum_sha256 = hashlib.sha256(source_pdf_value).hexdigest()
-        if annotated_pdf is not _UNSET:
-            annotated_pdf_value = cast(bytes | None, annotated_pdf)
-            artifact.annotated_pdf = annotated_pdf_value
+        if annotations_json is not _UNSET:
+            artifact.annotations_json = cast(dict[str, Any], annotations_json)
         ocr_changed = ocr_markdown is not _UNSET or ocr_blocks_json is not _UNSET
         if ocr_markdown is not _UNSET:
             artifact.ocr_markdown = cast(str | None, ocr_markdown)
@@ -161,7 +160,6 @@ class AppTestFactory:
         title: str = "Doc",
         original_filename: str = "doc.pdf",
         source_pdf: bytes | None = b"%PDF-1.4 fake",
-        annotated_pdf: bytes | None = b"%PDF-1.4 annotated copy",
     ) -> UUID:
         async with self._session_factory() as session:
             document_id = await self._create_document_in_session(
@@ -174,7 +172,6 @@ class AppTestFactory:
                 session,
                 document_id,
                 source_pdf=source_pdf,
-                annotated_pdf=annotated_pdf,
             )
             await session.commit()
             return document_id
@@ -382,7 +379,7 @@ class AppTestFactory:
         document_id: UUID,
         *,
         source_pdf: bytes | None | _Unset = _UNSET,
-        annotated_pdf: bytes | None | _Unset = _UNSET,
+        annotations_json: dict[str, Any] | _Unset = _UNSET,
         ocr_markdown: str | None | _Unset = _UNSET,
         ocr_blocks_json: OcrBlocksPayload | None | _Unset = _UNSET,
         rag_manifest_json: dict[str, Any] | None | _Unset = _UNSET,
@@ -392,7 +389,7 @@ class AppTestFactory:
                 session,
                 document_id,
                 source_pdf=source_pdf,
-                annotated_pdf=annotated_pdf,
+                annotations_json=annotations_json,
                 ocr_markdown=ocr_markdown,
                 ocr_blocks_json=ocr_blocks_json,
                 rag_manifest_json=rag_manifest_json,

@@ -461,7 +461,6 @@ async def test_postgres_stale_ocr_publication_preserves_newer_source(
     source_pdf = default_ocr_source_pdf()
     document_id = await app_factory.create_ocr_pending_document(
         source_pdf=source_pdf,
-        annotated_pdf=None,
     )
     provider = _PausedCanonicalProvider()
     processing = asyncio.create_task(

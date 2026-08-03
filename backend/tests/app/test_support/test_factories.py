@@ -145,7 +145,6 @@ async def test_app_factory_create_ocr_pending_document_creates_source_artifact(
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document(
         source_pdf=b"%PDF-source",
-        annotated_pdf=b"%PDF-annotated",
     )
 
     async with session_factory() as session:
@@ -156,7 +155,11 @@ async def test_app_factory_create_ocr_pending_document_creates_source_artifact(
     assert document.status == DocumentStatus.ocr_pending
     assert artifact is not None
     assert artifact.source_pdf == b"%PDF-source"
-    assert artifact.annotated_pdf == b"%PDF-annotated"
+    assert artifact.annotations_json == {
+        "version": 1,
+        "annotations": [],
+        "deleted_annotation_ids": [],
+    }
 
 
 async def test_app_factory_create_ocr_ready_document_creates_ocr_artifact(

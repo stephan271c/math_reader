@@ -847,7 +847,11 @@ async def _add_document_with_metadata(session, document_id: UUID, title: str) ->
         DocumentArtifact(
             document_id=document_id,
             source_pdf=b"%PDF-1.4 source",
-            annotated_pdf=b"%PDF-1.4 annotated",
+            annotations_json={
+                "version": 1,
+                "annotations": [],
+                "deleted_annotation_ids": ["source-note"],
+            },
             ocr_markdown="Theorem 1. Metadata survives.",
             ocr_blocks_json=[],
             rag_manifest_json={"chunk_count": 1},

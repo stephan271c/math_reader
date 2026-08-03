@@ -1,26 +1,31 @@
 import type {
   AnnotationAutosaveAdapterPort,
-  AnnotationAutosaveHandle,
   PdfAnnotationEvent,
 } from "@/sections/pdf-viewer/adapter/types";
-import type { WithTransientHighlightsSuspended } from "@/sections/pdf-viewer/highlights/transient-highlight-controller";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import {
   autosaveAttempt,
-  isCurrentAutosaveAttempt,
   autosaveDebounceTimer,
-  isAutosaveStateTracked,
-  shouldScheduleAutosave,
   cleanAutosaveState,
   clearAutosaveDebounce,
   completeAutosaveAttempt,
+  isAutosaveStateTracked,
+  isCurrentAutosaveAttempt,
   markAutosaveDebouncing,
   markAutosaveDirty,
   retireAutosaveAttempt,
+  shouldScheduleAutosave,
   startAutosaveAttempt,
   type AnnotationAutosaveAttempt,
   type AnnotationAutosaveDocumentState,
 } from "./annotation-autosave-lifecycle";
+import {
+  assertBoundedAnnotationSnapshot,
+  emptyAnnotationSnapshot,
+  type AnnotationSnapshot,
+  type PersistedAnnotation,
+  type AnnotationSnapshotRead,
+} from "./annotation-snapshot";
 
 const ANNOTATION_AUTOSAVE_DELAY_MS = 900;
 
@@ -28,21 +33,32 @@ export type AnnotationAutosaveContext = Readonly<{
   annotationAutosavePort: AnnotationAutosaveAdapterPort;
   apiUrl: string;
   viewerIdentity: ViewerDocumentIdentityResolver;
-  withTransientHighlightsSuspended: WithTransientHighlightsSuspended;
 }>;
 
 export type AnnotationAutosaveFailure = Readonly<{
   error: unknown;
-  type: "save-failed";
+  type: "save-failed" | "hydration-failed" | "revision-conflict";
   viewerDocumentId: string;
 }>;
 
-export type AnnotationAutosaveUploadPort = (input: {
+export type AnnotationReadResult =
+  | Readonly<{ etag: string; status: "not-modified" }>
+  | Readonly<{ etag: string; status: "ok"; value: AnnotationSnapshotRead }>;
+
+export type AnnotationAutosaveReadPort = (input: {
   apiUrl: string;
   backendDocumentId: string;
-  file: File;
+  etag?: string;
   signal: AbortSignal;
-}) => Promise<unknown>;
+}) => Promise<AnnotationReadResult>;
+
+export type AnnotationAutosaveSavePort = (input: {
+  apiUrl: string;
+  backendDocumentId: string;
+  expectedRevision: number;
+  signal: AbortSignal;
+  snapshot: AnnotationSnapshot;
+}) => Promise<Readonly<{ etag: string; revision: number }>>;
 
 export type AnnotationAutosaveClock = Readonly<{
   cancel: (timer: number) => void;
@@ -54,11 +70,135 @@ const browserClock: AnnotationAutosaveClock = {
   schedule: (callback, delayMs) => window.setTimeout(callback, delayMs),
 };
 
-class StaleAutosaveError extends Error {
-  constructor() {
-    super("Annotation autosave became stale.");
-    this.name = "StaleAutosaveError";
+export class AnnotationRevisionConflictError extends Error {
+  readonly code = "document_annotation_revision_conflict";
+
+  constructor(
+    readonly currentRevision: number | null,
+    readonly expectedRevision: number,
+  ) {
+    super(
+      "Document annotations changed elsewhere. The latest annotations were reloaded.",
+    );
+    this.name = "AnnotationRevisionConflictError";
   }
+}
+
+type CachedAnnotations = Readonly<{
+  etag: string;
+  revision: number;
+  snapshot: AnnotationSnapshot;
+}>;
+
+type HydrationAttempt = Readonly<{
+  apiUrl: string;
+  backendDocumentId: string;
+  controller: AbortController;
+}>;
+
+type SnapshotEntry =
+  | Readonly<{ annotation: PersistedAnnotation; kind: "annotation" }>
+  | Readonly<{ kind: "deleted" }>;
+
+type ConflictReloadOutcome = "failed" | "replay-ready" | "resolved" | "stale";
+
+function snapshotEntries(
+  snapshot: AnnotationSnapshot,
+): Map<string, SnapshotEntry> {
+  const entries = new Map<string, SnapshotEntry>();
+  snapshot.annotations.forEach((annotation) =>
+    entries.set(annotation.id, { annotation, kind: "annotation" }),
+  );
+  snapshot.deleted_annotation_ids.forEach((id) =>
+    entries.set(id, { kind: "deleted" }),
+  );
+  return entries;
+}
+
+function snapshotEntriesEqual(
+  left: SnapshotEntry | undefined,
+  right: SnapshotEntry | undefined,
+): boolean {
+  if (left?.kind !== right?.kind) return false;
+  if (!left || !right || left.kind === "deleted" || right.kind === "deleted")
+    return true;
+  return jsonValuesEqual(left.annotation, right.annotation);
+}
+
+function jsonValuesEqual(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return (
+      Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((value, index) => jsonValuesEqual(value, right[index]))
+    );
+  }
+  if (
+    left === null ||
+    right === null ||
+    typeof left !== "object" ||
+    typeof right !== "object"
+  )
+    return false;
+  const leftRecord = left as Readonly<Record<string, unknown>>;
+  const rightRecord = right as Readonly<Record<string, unknown>>;
+  const leftKeys = Object.keys(leftRecord).sort();
+  const rightKeys = Object.keys(rightRecord).sort();
+  return (
+    leftKeys.length === rightKeys.length &&
+    leftKeys.every(
+      (key, index) =>
+        key === rightKeys[index] &&
+        jsonValuesEqual(leftRecord[key], rightRecord[key]),
+    )
+  );
+}
+
+function annotationSnapshotsEqual(
+  left: AnnotationSnapshot,
+  right: AnnotationSnapshot,
+): boolean {
+  const leftEntries = snapshotEntries(left);
+  const rightEntries = snapshotEntries(right);
+  if (leftEntries.size !== rightEntries.size) return false;
+  return [...leftEntries].every(([id, entry]) =>
+    snapshotEntriesEqual(entry, rightEntries.get(id)),
+  );
+}
+
+/** Applies local stable-ID changes relative to base on top of remote state. */
+export function mergeAnnotationSnapshots(
+  base: AnnotationSnapshot,
+  local: AnnotationSnapshot,
+  remote: AnnotationSnapshot,
+): AnnotationSnapshot {
+  const baseEntries = snapshotEntries(base);
+  const localEntries = snapshotEntries(local);
+  const mergedEntries = snapshotEntries(remote);
+  const locallyObservedIds = new Set([
+    ...baseEntries.keys(),
+    ...localEntries.keys(),
+  ]);
+
+  for (const id of locallyObservedIds) {
+    const baseEntry = baseEntries.get(id);
+    const localEntry = localEntries.get(id);
+    if (snapshotEntriesEqual(baseEntry, localEntry)) continue;
+    if (localEntry) mergedEntries.set(id, localEntry);
+    else mergedEntries.delete(id);
+  }
+
+  return assertBoundedAnnotationSnapshot({
+    annotations: [...mergedEntries.values()].flatMap((entry) =>
+      entry.kind === "annotation" ? [entry.annotation] : [],
+    ),
+    deleted_annotation_ids: [...mergedEntries].flatMap(([id, entry]) =>
+      entry.kind === "deleted" ? [id] : [],
+    ),
+    version: 1,
+  });
 }
 
 export class AnnotationAutosaveCoordinator {
@@ -69,72 +209,84 @@ export class AnnotationAutosaveCoordinator {
     AnnotationAutosaveDocumentState
   >();
   private readonly openDocumentIds = new Set<string>();
+  private readonly annotationCache = new Map<string, CachedAnnotations>();
+  private readonly hydratedSessions = new Map<string, string>();
+  private readonly viewerReadyIds = new Set<string>();
+  private readonly hydrationAttempts = new Map<string, HydrationAttempt>();
+  private readonly hydrationSuppression = new Set<string>();
+  private readonly mutationGenerations = new Map<string, number>();
+  private readonly conflictReplayIds = new Set<string>();
   private readonly reportFailure: (failure: AnnotationAutosaveFailure) => void;
-  private readonly uploadAnnotatedPdf: AnnotationAutosaveUploadPort;
+  private readonly readAnnotations: AnnotationAutosaveReadPort;
+  private readonly saveAnnotations: AnnotationAutosaveSavePort;
   private disposed = false;
 
   constructor({
     clock = browserClock,
     context,
     initialOpenDocumentIds = [],
+    readAnnotations,
     reportFailure,
-    uploadAnnotatedPdf,
+    saveAnnotations,
   }: {
     clock?: AnnotationAutosaveClock;
     context: AnnotationAutosaveContext;
     initialOpenDocumentIds?: readonly string[];
+    readAnnotations: AnnotationAutosaveReadPort;
     reportFailure: (failure: AnnotationAutosaveFailure) => void;
-    uploadAnnotatedPdf: AnnotationAutosaveUploadPort;
+    saveAnnotations: AnnotationAutosaveSavePort;
   }) {
     this.clock = clock;
     this.context = context;
+    this.readAnnotations = readAnnotations;
     this.reportFailure = reportFailure;
-    this.uploadAnnotatedPdf = uploadAnnotatedPdf;
-    for (const documentId of initialOpenDocumentIds) {
-      this.openDocumentIds.add(documentId);
-    }
+    this.saveAnnotations = saveAnnotations;
+    initialOpenDocumentIds.forEach((id) => this.openDocumentIds.add(id));
   }
 
   readonly handleAnnotationEvent = (
     event: PdfAnnotationEvent,
     fallbackDocumentId?: string | null,
   ): void => {
-    if (event.type === "loaded") return;
-    const custom = event.annotation?.custom ?? event.annotation?.object?.custom;
-    if (custom?.transient) return;
     const viewerDocumentId = event.documentId ?? fallbackDocumentId;
     if (!viewerDocumentId) return;
+    if (event.type === "loaded") {
+      this.viewerReadyIds.add(viewerDocumentId);
+      void this.hydrateDocument(viewerDocumentId);
+      return;
+    }
+    if (this.hydrationSuppression.has(viewerDocumentId)) return;
+    const custom = event.annotation?.custom ?? event.annotation?.object?.custom;
+    if (custom?.transient) return;
+    this.mutationGenerations.set(
+      viewerDocumentId,
+      (this.mutationGenerations.get(viewerDocumentId) ?? 0) + 1,
+    );
     this.markDirty(viewerDocumentId);
   };
 
   readonly markDirty = (viewerDocumentId: string): void => {
-    if (
-      this.disposed ||
-      !this.openDocumentIds.has(viewerDocumentId) ||
-      !this.context.annotationAutosavePort.getAutosaveHandle()
-    ) {
-      return;
-    }
-
+    if (this.disposed || !this.openDocumentIds.has(viewerDocumentId)) return;
+    const handle = this.context.annotationAutosavePort.getAutosaveHandle();
+    if (!handle) return;
     const state = this.documentState(viewerDocumentId);
     const timer = autosaveDebounceTimer(state);
-    if (timer !== null) {
-      this.clock.cancel(timer);
-    }
-    const dirtyState = markAutosaveDirty(clearAutosaveDebounce(state));
-    this.commitDocumentState(viewerDocumentId, dirtyState);
+    if (timer !== null) this.clock.cancel(timer);
+    this.commitDocumentState(
+      viewerDocumentId,
+      markAutosaveDirty(clearAutosaveDebounce(state)),
+    );
     this.scheduleIfEligible(viewerDocumentId);
   };
 
   reconcileContext(context: AnnotationAutosaveContext): void {
     if (this.disposed) return;
+    const previousApiUrl = this.context.apiUrl;
     this.context = context;
-
     for (const [viewerDocumentId, state] of [...this.documentStates]) {
       const attempt = autosaveAttempt(state);
       const backendDocumentId =
         context.viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
-
       if (
         attempt &&
         (attempt.apiUrl !== context.apiUrl ||
@@ -148,38 +300,207 @@ export class AnnotationAutosaveCoordinator {
       } else if (!backendDocumentId) {
         this.clearDebounce(viewerDocumentId);
       }
-
       this.scheduleIfEligible(viewerDocumentId);
     }
+    for (const [viewerDocumentId, attempt] of this.hydrationAttempts) {
+      const currentBackendDocumentId =
+        context.viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
+      if (
+        previousApiUrl !== context.apiUrl ||
+        attempt.apiUrl !== context.apiUrl ||
+        attempt.backendDocumentId !== currentBackendDocumentId
+      ) {
+        this.hydrationAttempts.delete(viewerDocumentId);
+        attempt.controller.abort();
+      }
+    }
+    if (previousApiUrl !== context.apiUrl) {
+      this.hydratedSessions.clear();
+      this.conflictReplayIds.clear();
+    } else {
+      for (const viewerDocumentId of this.viewerReadyIds) {
+        const backendDocumentId =
+          context.viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
+        if (
+          !backendDocumentId ||
+          this.hydratedSessions.get(viewerDocumentId) !==
+            this.sessionKey(context.apiUrl, backendDocumentId)
+        ) {
+          this.conflictReplayIds.delete(viewerDocumentId);
+        }
+      }
+    }
+    for (const viewerDocumentId of this.viewerReadyIds)
+      void this.hydrateDocument(viewerDocumentId);
   }
 
   reconcileOpenDocuments(openIds: readonly string[]): void {
     if (this.disposed) return;
-    const nextOpenDocumentIds = new Set(openIds);
-    for (const [viewerDocumentId, state] of [...this.documentStates]) {
-      if (nextOpenDocumentIds.has(viewerDocumentId)) continue;
+    const next = new Set(openIds);
+    for (const viewerDocumentId of this.openDocumentIds) {
+      if (next.has(viewerDocumentId)) continue;
+      const state = this.documentStates.get(viewerDocumentId);
+      if (state) {
+        const timer = autosaveDebounceTimer(state);
+        if (timer !== null) this.clock.cancel(timer);
+        autosaveAttempt(state)?.controller.abort();
+      }
       this.documentStates.delete(viewerDocumentId);
-      const timer = autosaveDebounceTimer(state);
-      if (timer !== null) this.clock.cancel(timer);
-      autosaveAttempt(state)?.controller.abort();
+      this.hydratedSessions.delete(viewerDocumentId);
+      this.viewerReadyIds.delete(viewerDocumentId);
+      this.hydrationSuppression.delete(viewerDocumentId);
+      this.mutationGenerations.delete(viewerDocumentId);
+      this.conflictReplayIds.delete(viewerDocumentId);
+      const hydration = this.hydrationAttempts.get(viewerDocumentId);
+      this.hydrationAttempts.delete(viewerDocumentId);
+      hydration?.controller.abort();
+      this.context.annotationAutosavePort
+        .getAutosaveHandle()
+        ?.resetDocument(viewerDocumentId);
     }
     this.openDocumentIds.clear();
-    for (const viewerDocumentId of nextOpenDocumentIds) {
-      this.openDocumentIds.add(viewerDocumentId);
-    }
+    openIds.forEach((id) => this.openDocumentIds.add(id));
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    const ownedStates = [...this.documentStates.values()];
-    this.documentStates.clear();
-    this.openDocumentIds.clear();
-    for (const state of ownedStates) {
+    for (const [viewerDocumentId, state] of this.documentStates) {
       const timer = autosaveDebounceTimer(state);
       if (timer !== null) this.clock.cancel(timer);
       autosaveAttempt(state)?.controller.abort();
+      this.context.annotationAutosavePort
+        .getAutosaveHandle()
+        ?.resetDocument(viewerDocumentId);
     }
+    this.hydrationAttempts.forEach((attempt) => attempt.controller.abort());
+    this.documentStates.clear();
+    this.hydrationAttempts.clear();
+    this.hydratedSessions.clear();
+    this.viewerReadyIds.clear();
+    this.hydrationSuppression.clear();
+    this.mutationGenerations.clear();
+    this.conflictReplayIds.clear();
+    this.openDocumentIds.clear();
+  }
+
+  private cacheKey(apiUrl: string, backendDocumentId: string): string {
+    return `${apiUrl}\n${backendDocumentId}`;
+  }
+
+  private sessionKey(apiUrl: string, backendDocumentId: string): string {
+    return this.cacheKey(apiUrl, backendDocumentId);
+  }
+
+  private async hydrateDocument(
+    viewerDocumentId: string,
+    force = false,
+  ): Promise<void> {
+    if (
+      this.disposed ||
+      !this.openDocumentIds.has(viewerDocumentId) ||
+      !this.viewerReadyIds.has(viewerDocumentId)
+    )
+      return;
+    const handle = this.context.annotationAutosavePort.getAutosaveHandle();
+    const backendDocumentId =
+      this.context.viewerIdentity.backendDocumentIdForViewerId(
+        viewerDocumentId,
+      );
+    if (!handle || !backendDocumentId) return;
+    const apiUrl = this.context.apiUrl;
+    const session = this.sessionKey(apiUrl, backendDocumentId);
+    if (!force && this.hydratedSessions.get(viewerDocumentId) === session)
+      return;
+    const existingAttempt = this.hydrationAttempts.get(viewerDocumentId);
+    if (existingAttempt) return;
+    const attempt: HydrationAttempt = {
+      apiUrl,
+      backendDocumentId,
+      controller: new AbortController(),
+    };
+    this.hydrationAttempts.set(viewerDocumentId, attempt);
+    const cacheKey = this.cacheKey(apiUrl, backendDocumentId);
+    const cached = this.annotationCache.get(cacheKey);
+    const mutationGeneration =
+      this.mutationGenerations.get(viewerDocumentId) ?? 0;
+    try {
+      handle.captureSourceAnnotations(viewerDocumentId);
+      let result = await this.readAnnotations({
+        apiUrl,
+        backendDocumentId,
+        ...(force ? {} : cached ? { etag: cached.etag } : {}),
+        signal: attempt.controller.signal,
+      });
+      if (result.status === "not-modified" && !cached) {
+        result = await this.readAnnotations({
+          apiUrl,
+          backendDocumentId,
+          signal: attempt.controller.signal,
+        });
+      }
+      if (!this.hydrationIsCurrent(viewerDocumentId, attempt)) return;
+      const canonical =
+        result.status === "not-modified"
+          ? cached
+          : {
+              etag: result.etag,
+              revision: result.value.revision,
+              snapshot: result.value.snapshot,
+            };
+      if (!canonical)
+        throw new Error(
+          "Annotation cache was unavailable for a not-modified response.",
+        );
+      const hasLocalEdits =
+        (this.mutationGenerations.get(viewerDocumentId) ?? 0) !==
+        mutationGeneration;
+      const snapshot = hasLocalEdits
+        ? mergeAnnotationSnapshots(
+            emptyAnnotationSnapshot(),
+            await handle.serializeSnapshot(viewerDocumentId),
+            canonical.snapshot,
+          )
+        : canonical.snapshot;
+      this.hydrationSuppression.add(viewerDocumentId);
+      try {
+        await handle.applySnapshot(viewerDocumentId, snapshot);
+      } finally {
+        this.hydrationSuppression.delete(viewerDocumentId);
+      }
+      if (!this.hydrationIsCurrent(viewerDocumentId, attempt)) return;
+      this.annotationCache.set(cacheKey, canonical);
+      this.hydratedSessions.set(viewerDocumentId, session);
+      this.scheduleIfEligible(viewerDocumentId);
+    } catch (error) {
+      if (this.hydrationIsCurrent(viewerDocumentId, attempt)) {
+        this.reportFailure({
+          error,
+          type: "hydration-failed",
+          viewerDocumentId,
+        });
+      }
+    } finally {
+      if (this.hydrationAttempts.get(viewerDocumentId) === attempt) {
+        this.hydrationAttempts.delete(viewerDocumentId);
+      }
+    }
+  }
+
+  private hydrationIsCurrent(
+    viewerDocumentId: string,
+    attempt: HydrationAttempt,
+  ): boolean {
+    return (
+      !this.disposed &&
+      this.openDocumentIds.has(viewerDocumentId) &&
+      this.hydrationAttempts.get(viewerDocumentId) === attempt &&
+      this.context.apiUrl === attempt.apiUrl &&
+      this.context.viewerIdentity.viewerDocumentMatchesBackendDocumentId(
+        viewerDocumentId,
+        attempt.backendDocumentId,
+      )
+    );
   }
 
   private documentState(
@@ -192,11 +513,9 @@ export class AnnotationAutosaveCoordinator {
     viewerDocumentId: string,
     state: AnnotationAutosaveDocumentState,
   ): void {
-    if (isAutosaveStateTracked(state)) {
+    if (isAutosaveStateTracked(state))
       this.documentStates.set(viewerDocumentId, state);
-    } else {
-      this.documentStates.delete(viewerDocumentId);
-    }
+    else this.documentStates.delete(viewerDocumentId);
   }
 
   private clearDebounce(viewerDocumentId: string): void {
@@ -210,22 +529,27 @@ export class AnnotationAutosaveCoordinator {
   private scheduleIfEligible(viewerDocumentId: string): void {
     if (this.disposed || !this.openDocumentIds.has(viewerDocumentId)) return;
     const state = this.documentState(viewerDocumentId);
-    if (!shouldScheduleAutosave(state)) return;
-    if (!this.context.annotationAutosavePort.getAutosaveHandle()) return;
     if (
-      !this.context.viewerIdentity.backendDocumentIdForViewerId(
+      !shouldScheduleAutosave(state) ||
+      !this.context.annotationAutosavePort.getAutosaveHandle()
+    )
+      return;
+    const backendDocumentId =
+      this.context.viewerIdentity.backendDocumentIdForViewerId(
         viewerDocumentId,
-      )
-    ) {
+      );
+    if (!backendDocumentId) return;
+    const session = this.sessionKey(this.context.apiUrl, backendDocumentId);
+    if (this.hydratedSessions.get(viewerDocumentId) !== session) {
+      void this.hydrateDocument(viewerDocumentId);
       return;
     }
-
     const timer = this.clock.schedule(() => {
-      const currentState = this.documentState(viewerDocumentId);
-      if (autosaveDebounceTimer(currentState) !== timer) return;
+      const current = this.documentState(viewerDocumentId);
+      if (autosaveDebounceTimer(current) !== timer) return;
       this.commitDocumentState(
         viewerDocumentId,
-        clearAutosaveDebounce(currentState),
+        clearAutosaveDebounce(current),
       );
       void this.runAutosave(viewerDocumentId);
     }, ANNOTATION_AUTOSAVE_DELAY_MS);
@@ -254,14 +578,18 @@ export class AnnotationAutosaveCoordinator {
   private async runAutosave(viewerDocumentId: string): Promise<void> {
     const state = this.documentState(viewerDocumentId);
     if (!shouldScheduleAutosave(state)) return;
-    const autosaveHandle =
-      this.context.annotationAutosavePort.getAutosaveHandle();
+    const handle = this.context.annotationAutosavePort.getAutosaveHandle();
     const backendDocumentId =
       this.context.viewerIdentity.backendDocumentIdForViewerId(
         viewerDocumentId,
       );
-    if (!autosaveHandle || !backendDocumentId) return;
-
+    if (!handle || !backendDocumentId) return;
+    const cacheKey = this.cacheKey(this.context.apiUrl, backendDocumentId);
+    const cached = this.annotationCache.get(cacheKey);
+    if (!cached) {
+      void this.hydrateDocument(viewerDocumentId);
+      return;
+    }
     const attempt: AnnotationAutosaveAttempt = {
       apiUrl: this.context.apiUrl,
       backendDocumentId,
@@ -270,84 +598,141 @@ export class AnnotationAutosaveCoordinator {
     const savingState = startAutosaveAttempt(state, attempt);
     if (!isCurrentAutosaveAttempt(savingState, attempt)) return;
     this.commitDocumentState(viewerDocumentId, savingState);
-
-    const suspension = this.context.withTransientHighlightsSuspended;
-    let ranSuspendedWork = false;
     let savedCurrentAttempt = false;
     let canceledOrStale = false;
-    const isCurrent = () => this.attemptIsCurrent(viewerDocumentId, attempt);
-
+    let conflictOutcome: ConflictReloadOutcome | null = null;
+    const isConflictReplay = this.conflictReplayIds.has(viewerDocumentId);
     try {
-      this.throwIfNotCurrent(isCurrent);
-      await suspension({
-        isCurrent,
-        run: async () => {
-          ranSuspendedWork = true;
-          const file = await this.exportAnnotatedPdf({
-            attempt,
-            autosaveHandle,
-            isCurrent,
-            viewerDocumentId,
-          });
-          this.throwIfNotCurrent(isCurrent);
-          await this.uploadAnnotatedPdf({
-            apiUrl: attempt.apiUrl,
-            backendDocumentId: attempt.backendDocumentId,
-            file,
-            signal: attempt.controller.signal,
-          });
-          this.throwIfNotCurrent(isCurrent);
-          savedCurrentAttempt = true;
-        },
-        viewerDocumentId,
+      const snapshot = await handle.serializeSnapshot(viewerDocumentId);
+      if (!this.attemptIsCurrent(viewerDocumentId, attempt))
+        throw new Error("Annotation autosave became stale.");
+      const saved = await this.saveAnnotations({
+        apiUrl: attempt.apiUrl,
+        backendDocumentId,
+        expectedRevision: cached.revision,
+        signal: attempt.controller.signal,
+        snapshot,
       });
-      if (!ranSuspendedWork) {
-        this.throwIfNotCurrent(isCurrent);
-        throw new Error("Transient highlights could not be suspended.");
-      }
-      this.throwIfNotCurrent(isCurrent);
+      if (!this.attemptIsCurrent(viewerDocumentId, attempt))
+        throw new Error("Annotation autosave became stale.");
+      this.annotationCache.set(cacheKey, {
+        etag: saved.etag,
+        revision: saved.revision,
+        snapshot,
+      });
+      this.conflictReplayIds.delete(viewerDocumentId);
+      savedCurrentAttempt = true;
     } catch (error) {
-      if (!isCurrent()) {
+      if (!this.attemptIsCurrent(viewerDocumentId, attempt)) {
         canceledOrStale = true;
+      } else if (error instanceof AnnotationRevisionConflictError) {
+        conflictOutcome = await this.reloadAfterConflict(
+          viewerDocumentId,
+          attempt,
+          error,
+          cached.snapshot,
+          isConflictReplay,
+        );
       } else {
         this.reportFailure({ error, type: "save-failed", viewerDocumentId });
       }
     } finally {
-      const currentState = this.documentState(viewerDocumentId);
-      if (!isCurrentAutosaveAttempt(currentState, attempt)) return;
-      const nextState = completeAutosaveAttempt(currentState, attempt, {
-        canceledOrStale,
-        savedCurrentAttempt,
-      });
-      this.commitDocumentState(viewerDocumentId, nextState);
+      const current = this.documentState(viewerDocumentId);
+      if (!isCurrentAutosaveAttempt(current, attempt)) return;
+      if (conflictOutcome === "replay-ready") {
+        this.commitDocumentState(viewerDocumentId, {
+          phase: "retryable-dirty",
+        });
+        this.scheduleIfEligible(viewerDocumentId);
+        return;
+      }
+      if (conflictOutcome === "resolved") {
+        this.commitDocumentState(viewerDocumentId, cleanAutosaveState());
+        return;
+      }
+      if (conflictOutcome === "failed") {
+        this.commitDocumentState(viewerDocumentId, { phase: "failed" });
+        return;
+      }
+      this.commitDocumentState(
+        viewerDocumentId,
+        completeAutosaveAttempt(current, attempt, {
+          canceledOrStale,
+          savedCurrentAttempt,
+        }),
+      );
       this.scheduleIfEligible(viewerDocumentId);
     }
   }
 
-  private async exportAnnotatedPdf({
-    attempt,
-    autosaveHandle,
-    isCurrent,
-    viewerDocumentId,
-  }: {
-    attempt: AnnotationAutosaveAttempt;
-    autosaveHandle: AnnotationAutosaveHandle;
-    isCurrent: () => boolean;
-    viewerDocumentId: string;
-  }): Promise<File> {
-    this.throwIfNotCurrent(isCurrent);
-    await autosaveHandle.commitAnnotations(viewerDocumentId);
-    this.throwIfNotCurrent(isCurrent);
-    const buffer = await autosaveHandle.exportAnnotatedPdf(viewerDocumentId);
-    this.throwIfNotCurrent(isCurrent);
-    return new File(
-      [new Blob([buffer], { type: "application/pdf" })],
-      `${attempt.backendDocumentId}-annotated.pdf`,
-      { type: "application/pdf" },
-    );
-  }
-
-  private throwIfNotCurrent(isCurrent: () => boolean): void {
-    if (!isCurrent()) throw new StaleAutosaveError();
+  private async reloadAfterConflict(
+    viewerDocumentId: string,
+    attempt: AnnotationAutosaveAttempt,
+    error: AnnotationRevisionConflictError,
+    baseSnapshot: AnnotationSnapshot,
+    isConflictReplay: boolean,
+  ): Promise<ConflictReloadOutcome> {
+    const handle = this.context.annotationAutosavePort.getAutosaveHandle();
+    if (!handle) return "failed";
+    try {
+      const result = await this.readAnnotations({
+        apiUrl: attempt.apiUrl,
+        backendDocumentId: attempt.backendDocumentId,
+        signal: attempt.controller.signal,
+      });
+      if (
+        result.status !== "ok" ||
+        !this.attemptIsCurrent(viewerDocumentId, attempt)
+      )
+        return "stale";
+      const localSnapshot = await handle.serializeSnapshot(viewerDocumentId);
+      const mergedSnapshot = mergeAnnotationSnapshots(
+        baseSnapshot,
+        localSnapshot,
+        result.value.snapshot,
+      );
+      this.hydrationSuppression.add(viewerDocumentId);
+      try {
+        await handle.applySnapshot(viewerDocumentId, mergedSnapshot);
+      } finally {
+        this.hydrationSuppression.delete(viewerDocumentId);
+      }
+      if (!this.attemptIsCurrent(viewerDocumentId, attempt)) return "stale";
+      this.annotationCache.set(
+        this.cacheKey(attempt.apiUrl, attempt.backendDocumentId),
+        {
+          etag: result.etag,
+          revision: result.value.revision,
+          snapshot: result.value.snapshot,
+        },
+      );
+      this.reportFailure({
+        error,
+        type: "revision-conflict",
+        viewerDocumentId,
+      });
+      if (annotationSnapshotsEqual(mergedSnapshot, result.value.snapshot)) {
+        this.conflictReplayIds.delete(viewerDocumentId);
+        return "resolved";
+      }
+      if (isConflictReplay) {
+        this.conflictReplayIds.delete(viewerDocumentId);
+        return "failed";
+      }
+      this.conflictReplayIds.add(viewerDocumentId);
+      return "replay-ready";
+    } catch (reloadError) {
+      if (this.attemptIsCurrent(viewerDocumentId, attempt)) {
+        this.reportFailure({
+          error: reloadError,
+          type: "save-failed",
+          viewerDocumentId,
+        });
+      }
+      this.conflictReplayIds.delete(viewerDocumentId);
+      return this.attemptIsCurrent(viewerDocumentId, attempt)
+        ? "failed"
+        : "stale";
+    }
   }
 }

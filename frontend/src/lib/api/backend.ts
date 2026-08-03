@@ -6,7 +6,6 @@ import {
   uploadProjectDocument as uploadProjectDocumentRequest,
 } from "@/lib/api-client/sdk.gen";
 import type {
-  DocumentAnnotationMetadata,
   DocumentChatAnchorCreate,
   DocumentChatAnchorRead,
   ProjectDocumentSummaryRead,
@@ -19,11 +18,7 @@ import { backendClient } from "@/lib/api/client";
 import { toApiError } from "@/lib/api/errors";
 
 export type { ProjectDocumentSummaryRead, DocumentStatus, ProjectRead };
-export type {
-  DocumentAnnotationMetadata,
-  DocumentChatAnchorCreate,
-  DocumentChatAnchorRead,
-};
+export type { DocumentChatAnchorCreate, DocumentChatAnchorRead };
 export type ExtractionPipelineSettings = {
   apiKey: string;
   model: string;

@@ -3,6 +3,7 @@ from __future__ import annotations
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import event
 
 import app.db.models  # noqa: F401
 from app.documents.repositories.artifacts import (
@@ -11,6 +12,7 @@ from app.documents.repositories.artifacts import (
     require_ocr_source_artifact,
     require_ocr_text_artifact,
 )
+from app.documents.repositories.documents import DocumentsRepository
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 
@@ -156,3 +158,99 @@ async def test_get_required_ocr_source_artifact_delegates_required_source_valida
             await DocumentArtifactRepository(session).get_required_ocr_source_artifact(
                 document_id
             )
+
+
+async def test_annotation_snapshot_replace_is_atomic_and_revision_fenced(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    snapshot = {
+        "version": 1,
+        "annotations": [],
+        "deleted_annotation_ids": ["source-note"],
+    }
+    async with session_factory() as session:
+        session.add(_document(document_id))
+        session.add(
+            DocumentArtifact(
+                document_id=document_id,
+                source_pdf=b"%PDF-1.4 source",
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        repository = DocumentArtifactRepository(session)
+        assert await repository.replace_annotations_if_revision_matches(
+            document_id=document_id,
+            expected_revision=0,
+            annotations_json=snapshot,
+        )
+        assert not await repository.replace_annotations_if_revision_matches(
+            document_id=document_id,
+            expected_revision=0,
+            annotations_json={
+                "version": 1,
+                "annotations": [],
+                "deleted_annotation_ids": ["stale"],
+            },
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        state = await DocumentArtifactRepository(session).get_annotation_state(
+            document_id
+        )
+    assert state is not None
+    assert state.annotation_revision == 1
+    assert state.annotations_json == snapshot
+
+
+async def test_pdf_scalar_projections_do_not_select_unrelated_payloads(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    async with session_factory() as session:
+        session.add(_document(document_id))
+        session.add(
+            DocumentArtifact(
+                document_id=document_id,
+                source_pdf=b"%PDF-1.4 source",
+                ocr_markdown="large OCR payload",
+                annotations_json={
+                    "version": 1,
+                    "annotations": [],
+                    "deleted_annotation_ids": [],
+                },
+            )
+        )
+        await session.commit()
+
+    statements: list[str] = []
+    engine = session_factory.kw["bind"]
+
+    def capture_sql(conn, cursor, statement, parameters, context, executemany):
+        del conn, cursor, parameters, context, executemany
+        if statement.lstrip().lower().startswith("select"):
+            statements.append(" ".join(statement.lower().split()))
+
+    event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
+    try:
+        async with session_factory() as session:
+            source = await DocumentsRepository(session).get_source_pdf_read(document_id)
+            presence = await DocumentsRepository(session).get_pdf_presence(document_id)
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
+
+    assert source is not None
+    assert source.source_pdf == b"%PDF-1.4 source"
+    assert presence is not None
+    assert presence.has_source_pdf
+    assert len(statements) == 2
+    source_select, presence_select = statements
+    assert "document_artifacts.source_pdf" in source_select
+    assert "annotations_json" not in source_select
+    assert "ocr_markdown" not in source_select
+    assert "source_pdf is not null" in presence_select
+    assert "annotations_json" not in presence_select
+    assert "ocr_markdown" not in presence_select
