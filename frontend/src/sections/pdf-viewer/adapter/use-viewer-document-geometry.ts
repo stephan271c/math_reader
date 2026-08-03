@@ -27,6 +27,25 @@ export function useViewerDocumentGeometry({
   viewerRef,
   viewportRef,
 }: UseViewerDocumentGeometryOptions) {
+  const getVisiblePageNumbers = useCallback(
+    (documentId: string): readonly number[] => {
+      const scroll = scrollRef.current;
+      if (!scroll) {
+        return [];
+      }
+
+      try {
+        const scrollScope = scroll.forDocument(
+          documentId,
+        ) as ScopedScrollCapability;
+        return scrollScope.getMetrics().visiblePages;
+      } catch {
+        return [];
+      }
+    },
+    [scrollRef],
+  );
+
   const getPageRectContentPosition = useCallback(
     (
       documentId: string,
@@ -134,6 +153,7 @@ export function useViewerDocumentGeometry({
   return {
     getPageContentBounds,
     getPageRectContentPosition,
+    getVisiblePageNumbers,
     getViewerLayoutElements,
     getViewerLayoutMutationTarget,
     subscribeToPdfViewportChanges,

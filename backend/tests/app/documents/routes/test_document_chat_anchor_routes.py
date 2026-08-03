@@ -4,6 +4,7 @@ from uuid import UUID
 
 from app.documents.models import DocumentChatAnchor
 from app.documents.schemas import (
+    CHAT_ANCHOR_OVERLAY_PAGE_INDEX_MAX,
     CHAT_ANCHOR_OVERLAY_PAGE_RANGE_MAX,
     CHAT_ANCHOR_OVERLAY_RESULT_MAX,
 )
@@ -153,6 +154,24 @@ async def test_chat_anchor_overlay_requires_a_valid_bounded_page_range(
         )
 
 
+async def test_chat_anchor_overlay_rejects_page_indexes_above_database_integer_range(
+    client,
+    app_factory,
+) -> None:
+    _, document_id = await app_factory.create_project_with_document()
+    oversized_page_index = CHAT_ANCHOR_OVERLAY_PAGE_INDEX_MAX + 1
+
+    response = await client.get(
+        f"/api/v1/documents/{document_id}/chat-anchors",
+        params={
+            "page_start": oversized_page_index,
+            "page_end": oversized_page_index,
+        },
+    )
+
+    assert response.status_code == 422
+
+
 async def test_chat_anchor_overlay_uses_hard_keyset_pages_and_scoped_cursor(
     client,
     session_factory,
@@ -169,33 +188,44 @@ async def test_chat_anchor_overlay_uses_hard_keyset_pages_and_scoped_cursor(
                     selected_text=f"anchor {index}",
                     pages_json=[_page(0, (1, 1, 2, 2))],
                 )
-                for index in range(CHAT_ANCHOR_OVERLAY_RESULT_MAX + 1)
+                for index in range(250)
             ]
         )
         await session.commit()
 
     url = f"/api/v1/documents/{document_id}/chat-anchors"
-    first = await client.get(url, params={"page_start": 0, "page_end": 0})
-    assert first.status_code == 200, first.text
-    assert len(first.json()["items"]) == CHAT_ANCHOR_OVERLAY_RESULT_MAX
-    cursor = first.json()["next_cursor"]
-    assert isinstance(cursor, str) and cursor
+    responses = []
+    cursor = None
+    while True:
+        response = await client.get(
+            url,
+            params={
+                "page_start": 0,
+                "page_end": 0,
+                **({"cursor": cursor} if cursor else {}),
+            },
+        )
+        assert response.status_code == 200, response.text
+        responses.append(response.json())
+        cursor = response.json()["next_cursor"]
+        if cursor is None:
+            break
 
-    second = await client.get(
-        url,
-        params={"page_start": 0, "page_end": 0, "cursor": cursor},
-    )
-    assert second.status_code == 200
-    assert len(second.json()["items"]) == 1
-    assert second.json()["next_cursor"] is None
-    assert not (
-        {item["id"] for item in first.json()["items"]}
-        & {item["id"] for item in second.json()["items"]}
-    )
+    assert [len(response["items"]) for response in responses] == [
+        CHAT_ANCHOR_OVERLAY_RESULT_MAX,
+        CHAT_ANCHOR_OVERLAY_RESULT_MAX,
+        50,
+    ]
+    anchor_ids = [item["id"] for response in responses for item in response["items"]]
+    assert len(anchor_ids) == len(set(anchor_ids)) == 250
 
     wrong_range = await client.get(
         url,
-        params={"page_start": 1, "page_end": 1, "cursor": cursor},
+        params={
+            "page_start": 1,
+            "page_end": 1,
+            "cursor": responses[0]["next_cursor"],
+        },
     )
     malformed = await client.get(
         url,

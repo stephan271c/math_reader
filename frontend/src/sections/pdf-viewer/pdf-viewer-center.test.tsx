@@ -142,6 +142,7 @@ function CenterHarness({
                       backendDocumentIdForViewerId: (documentId) => documentId,
                       getPageContentBounds: () => null,
                       getPageRectContentPosition: () => null,
+                      getVisiblePageNumbers: () => [1],
                       getViewerLayoutElements: () => null,
                       getViewerLayoutMutationTarget: () => null,
                       subscribeToPdfViewportChanges: () => () => undefined,

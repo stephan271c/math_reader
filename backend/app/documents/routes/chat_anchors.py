@@ -11,6 +11,7 @@ from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.routes.helpers import require_basic_document
 from app.documents.schemas import (
+    CHAT_ANCHOR_OVERLAY_PAGE_INDEX_MAX,
     CHAT_ANCHOR_OVERLAY_PAGE_RANGE_MAX,
     CHAT_ANCHOR_OVERLAY_RESULT_MAX,
     ChatAnchorOverlayPageRead,
@@ -27,8 +28,8 @@ router = APIRouter()
 )
 async def list_document_chat_anchors(
     document_id: UUID,
-    page_start: int = Query(ge=0),
-    page_end: int = Query(ge=0),
+    page_start: int = Query(ge=0, le=CHAT_ANCHOR_OVERLAY_PAGE_INDEX_MAX),
+    page_end: int = Query(ge=0, le=CHAT_ANCHOR_OVERLAY_PAGE_INDEX_MAX),
     cursor: str | None = Query(default=None, min_length=1, max_length=512),
     session: AsyncSession = Depends(get_session),
 ) -> ChatAnchorOverlayPageRead:

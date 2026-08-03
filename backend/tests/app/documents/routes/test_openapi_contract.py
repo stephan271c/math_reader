@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.documents.schemas import CHAT_ANCHOR_OVERLAY_PAGE_INDEX_MAX
 from tests.app.openapi_contract_support import (
     assert_non_negative_sentence_indices,
     assert_selection_offset_range,
@@ -295,6 +296,9 @@ def test_openapi_chat_anchor_overlay_is_bounded_compact_and_read_only(
     for name in ("page_start", "page_end"):
         assert parameters[name]["required"] is True
         assert parameters[name]["schema"]["minimum"] == 0
+        assert (
+            parameters[name]["schema"]["maximum"] == CHAT_ANCHOR_OVERLAY_PAGE_INDEX_MAX
+        )
     assert (
         "/api/v1/documents/{document_id}/chat-anchors/{anchor_id}"
         not in openapi_schema["paths"]

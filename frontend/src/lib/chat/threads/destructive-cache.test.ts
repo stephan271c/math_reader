@@ -3,10 +3,7 @@ import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { QueryClient } from "@tanstack/react-query";
 
-import type {
-  ChatAnchorOverlayPageRead,
-  ChatAnchorOverlayRead,
-} from "@/lib/api/backend";
+import type { ChatAnchorOverlayRead } from "@/lib/api/backend";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ProjectThreadInfiniteData } from "@/lib/chat/threads/pagination";
 import type { ChatThread } from "@/lib/chat/types";
@@ -45,10 +42,6 @@ function anchorFixture(
     preview: "Open conversation",
     thread_id: threadId,
   };
-}
-
-function anchorPage(items: ChatAnchorOverlayRead[]): ChatAnchorOverlayPageRead {
-  return { items, next_cursor: null };
 }
 
 test("deleted-thread cleanup removes every scoped representation and owns detail removal once", (t) => {
@@ -100,24 +93,17 @@ test("deleted-thread cleanup removes every scoped representation and owns detail
   queryClient.setQueryData(messagesKey, [{ id: "message-remove" }]);
   queryClient.setQueryData(siblingMessagesKey, [{ id: "message-keep" }]);
   queryClient.setQueryData(otherApiMessagesKey, [{ id: "message-other-api" }]);
-  queryClient.setQueryData(
-    firstAnchorsKey,
-    anchorPage([
-      anchorFixture("anchor-remove-1", "doc-1", deletedThread.id),
-      anchorFixture("anchor-keep-1", "doc-1", siblingThread.id),
-    ]),
-  );
-  queryClient.setQueryData(
-    secondAnchorsKey,
-    anchorPage([
-      anchorFixture("anchor-remove-2", "doc-2", deletedThread.id),
-      anchorFixture("anchor-keep-2", "doc-2", siblingThread.id),
-    ]),
-  );
-  queryClient.setQueryData(
-    otherApiAnchorsKey,
-    anchorPage([anchorFixture("anchor-other-api", "doc-1", deletedThread.id)]),
-  );
+  queryClient.setQueryData(firstAnchorsKey, [
+    anchorFixture("anchor-remove-1", "doc-1", deletedThread.id),
+    anchorFixture("anchor-keep-1", "doc-1", siblingThread.id),
+  ]);
+  queryClient.setQueryData(secondAnchorsKey, [
+    anchorFixture("anchor-remove-2", "doc-2", deletedThread.id),
+    anchorFixture("anchor-keep-2", "doc-2", siblingThread.id),
+  ]);
+  queryClient.setQueryData(otherApiAnchorsKey, [
+    anchorFixture("anchor-other-api", "doc-1", deletedThread.id),
+  ]);
 
   const removals: Parameters<QueryClient["removeQueries"]>[0][] = [];
   const removeQueries = queryClient.removeQueries.bind(queryClient);
@@ -143,14 +129,12 @@ test("deleted-thread cleanup removes every scoped representation and owns detail
     pages: [[siblingThread], []],
   });
   assert.equal(queryClient.getQueryData(messagesKey), undefined);
-  assert.deepEqual(
-    queryClient.getQueryData(firstAnchorsKey),
-    anchorPage([anchorFixture("anchor-keep-1", "doc-1", siblingThread.id)]),
-  );
-  assert.deepEqual(
-    queryClient.getQueryData(secondAnchorsKey),
-    anchorPage([anchorFixture("anchor-keep-2", "doc-2", siblingThread.id)]),
-  );
+  assert.deepEqual(queryClient.getQueryData(firstAnchorsKey), [
+    anchorFixture("anchor-keep-1", "doc-1", siblingThread.id),
+  ]);
+  assert.deepEqual(queryClient.getQueryData(secondAnchorsKey), [
+    anchorFixture("anchor-keep-2", "doc-2", siblingThread.id),
+  ]);
   assert.equal(
     removals.filter(
       (filters) =>
@@ -171,10 +155,9 @@ test("deleted-thread cleanup removes every scoped representation and owns detail
   assert.deepEqual(queryClient.getQueryData(otherApiMessagesKey), [
     { id: "message-other-api" },
   ]);
-  assert.deepEqual(
-    queryClient.getQueryData(otherApiAnchorsKey),
-    anchorPage([anchorFixture("anchor-other-api", "doc-1", deletedThread.id)]),
-  );
+  assert.deepEqual(queryClient.getQueryData(otherApiAnchorsKey), [
+    anchorFixture("anchor-other-api", "doc-1", deletedThread.id),
+  ]);
 });
 
 test("project deletion removes list-discovered and direct-only thread details", () => {

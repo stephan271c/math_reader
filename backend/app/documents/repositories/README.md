@@ -1,0 +1,81 @@
+# Document Repositories
+
+This package is the SQLAlchemy persistence boundary for the document aggregate and
+its application-owned artifacts, alignment pages, and chat anchors. It gives routes
+and services explicit query shapes and mutation operations without embedding HTTP
+serialization, workflow orchestration, or document-processing algorithms.
+
+Callers own transaction scope: repository methods may stage changes, flush, or
+refresh rows, but they do not commit or roll back. Domain validation and cross-resource
+authorization generally belong in the surrounding service; ORM mappings and database
+constraints live in `app.documents.models` and related model packages.
+
+## Structure
+
+- `documents.py`: the main document aggregate repository. It handles core document
+  reads and writes, project-link lookups, specialized artifact loading, and explicit
+  cleanup of unlinked documents and their dependent rows.
+- `artifacts.py`: artifact payload persistence and provenance. It maintains source
+  digests, OCR/PDF-line-index contracts, OCR-success upserts, compare-and-update
+  writes, and annotated PDF revisions.
+- `alignment.py`: page-sharded alignment persistence. It stores validated shards and
+  exposes lightweight identity and summary projections that avoid loading large JSON.
+- `chat_anchors.py`: document-scoped chat-anchor queries and mutations, including
+  bounded deterministic overlay pagination and indexed reconciliation of
+  submitted selections.
+- `__init__.py`: package marker; consumers import repository classes and helpers from
+  their defining modules rather than through a package-level facade.
+
+## How it works
+
+```text
+route or service
+    -> repository bound to the caller's AsyncSession
+    -> focused SQLAlchemy query or staged ORM mutation
+    -> ORM row, scalar projection, or typed source DTO
+    -> caller validates/serializes and commits or rolls back
+```
+
+`DocumentsRepository` is the usual entry point for document-facing code. Its
+specialized getters select only the relationship fields needed by OCR and alignment
+source adapters. Alignment services then use `DocumentAlignmentRepository` and
+`DocumentArtifactRepository` together to compare source provenance and atomically
+replace cached pages. Chat-anchor services pair `DocumentsRepository` with
+`DocumentChatAnchorRepository` to enforce document, thread, and message scope before
+persisting selection payloads.
+
+## Usage
+
+Construct a repository with the request or worker's existing `AsyncSession`:
+
+```py
+documents = DocumentsRepository(session)
+document = await documents.get_for_read(document_id)
+```
+
+Choose the narrowest supported getter for the consumer. In particular, use the
+alignment source getters rather than loading a generic `Document` and touching its
+artifact relationship later. Large payloads such as OCR blocks, PDFs, alignment JSON,
+and geometry indexes are deliberately excluded from identity and summary queries.
+
+The primary upstream callers are document routes, ingestion and OCR services, chat
+runs, alignment services, and project cleanup. Downstream dependencies are the ORM
+models, SQLAlchemy's async session, database upsert helpers, and typed artifact and
+alignment contracts from `doc_processing`.
+
+## Key invariants
+
+- Source hash columns must describe the OCR markdown, OCR blocks, and source PDF
+  payloads from the same artifact revision.
+- A persisted PDF line index is usable only when its payload, version, and source-PDF
+  digest are all present and match the current source artifact.
+- OCR replacement clears the RAG manifest derived from the prior text; annotated PDF
+  writes do not alter source PDF provenance.
+- Alignment scalar columns and JSON are copied from a validated `AlignmentPageShard`;
+  repositories do not reinterpret the shard contract.
+- Summary and identity projections intentionally omit large JSON or binary payloads.
+- Submitted chat anchors are keyed by message-relative selection index. Manual anchors
+  remain separate, and reconciliation updates, inserts, or removes only the submitted
+  collection supplied by the caller.
+- Bulk orphan deletion must remove dependent rows explicitly because it bypasses ORM
+  cascades, and it must never delete documents that still have project links.

@@ -13,6 +13,7 @@ import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigatio
 import { usePdfViewerGeometry } from "@/sections/pdf-viewer/pdf-viewer-geometry-context";
 import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { useChatAnchorPositions } from "./use-chat-anchor-positions";
+import { useVisibleChatAnchorPageRange } from "./use-visible-chat-anchor-page-range";
 
 export function ChatAnchorOverlay() {
   const { apiUrl } = useWorkspaceScope();
@@ -25,6 +26,7 @@ export function ChatAnchorOverlay() {
     getPageContentBounds,
     getViewerLayoutElements,
     getViewerLayoutMutationTarget,
+    getVisiblePageNumbers,
     subscribeToPdfViewportChanges,
   } = usePdfViewerGeometry();
   const activeDocumentId = activeViewerDocumentId;
@@ -34,16 +36,18 @@ export function ChatAnchorOverlay() {
   const currentPageNumber = activeDocumentId
     ? (currentPageByDocument[activeDocumentId] ?? 1)
     : 1;
-  const currentPageIndex = Math.max(0, currentPageNumber - 1);
-  const visiblePageIndexes =
-    currentPageIndex === 0
-      ? [0, 1]
-      : [currentPageIndex - 1, currentPageIndex, currentPageIndex + 1];
+  const visiblePageRange = useVisibleChatAnchorPageRange({
+    activeViewerDocumentId: activeDocumentId,
+    currentPageNumber,
+    getVisiblePageNumbers,
+    subscribeToPdfViewportChanges,
+  });
   const anchors = useDocumentChatAnchors(
     apiUrl,
     backendDocumentId ?? "",
-    visiblePageIndexes,
-    Boolean(backendDocumentId),
+    visiblePageRange?.pageStart ?? 0,
+    visiblePageRange?.pageEnd ?? 0,
+    Boolean(backendDocumentId && visiblePageRange),
   );
 
   const { overlayRef, positions } = useChatAnchorPositions({

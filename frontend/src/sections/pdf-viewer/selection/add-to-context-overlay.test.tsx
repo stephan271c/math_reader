@@ -76,6 +76,7 @@ test("overlay positions the accessible button, preserves selection on pointer-do
     activeViewerDocumentId: "viewer-a",
     backendDocumentIdForViewerId: () => "backend-a",
     getPageContentBounds: () => null,
+    getVisiblePageNumbers: () => [],
     getPageRectContentPosition: (
       _documentId: string,
       _pageIndex: number,
@@ -166,6 +167,7 @@ test("overlay explains unsynced drafts and hides stale active-document drafts", 
     activeViewerDocumentId: "viewer-a" as string | null,
     backendDocumentIdForViewerId: () => null,
     getPageContentBounds: () => null,
+    getVisiblePageNumbers: () => [],
     getPageRectContentPosition: () => ({
       origin: { x: 100, y: 100 },
       size: { width: 100, height: 20 },

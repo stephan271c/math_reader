@@ -2,10 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
-import type {
-  ChatAnchorOverlayPageRead,
-  ChatAnchorOverlayRead,
-} from "@/lib/api/backend";
+import type { ChatAnchorOverlayRead } from "@/lib/api/backend";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   invalidateChatAnchorMutationScope,
@@ -23,26 +20,19 @@ function anchor(id: string, threadId: string): ChatAnchorOverlayRead {
   };
 }
 
-function page(items: ChatAnchorOverlayRead[]): ChatAnchorOverlayPageRead {
-  return { items, next_cursor: null };
-}
-
 test("removeChatAnchorsForThreadFromDocument removes deleted thread anchors from one document", () => {
   const keep = anchor("anchor-keep", "thread-keep");
   const remove = anchor("anchor-remove", "thread-delete");
   const deletedThreadId = canonicalThreadId("thread-delete");
 
   assert.deepEqual(
-    removeChatAnchorsForThreadFromDocument(
-      page([remove, keep]),
-      deletedThreadId,
-    ),
-    page([keep]),
+    removeChatAnchorsForThreadFromDocument([remove, keep], deletedThreadId),
+    [keep],
   );
 });
 
 test("removeChatAnchorsForThreadFromDocument preserves cache identity when unchanged", () => {
-  const anchors = page([anchor("anchor-keep", "thread-keep")]);
+  const anchors = [anchor("anchor-keep", "thread-keep")];
   const deletedThreadId = canonicalThreadId("thread-delete");
 
   assert.equal(
@@ -67,14 +57,13 @@ test("removeChatAnchorsForThreadFromCachedDocuments patches only matching docume
     0,
     0,
   );
-  queryClient.setQueryData(firstKey, page([removeOne, keep]));
-  queryClient.setQueryData(secondKey, page([removeTwo]));
+  queryClient.setQueryData(firstKey, [removeOne, keep]);
+  queryClient.setQueryData(secondKey, [removeTwo]);
   const unrelatedKey = ["backend", apiUrl, "documents", "doc-1", "metadata"];
   queryClient.setQueryData(unrelatedKey, { preserved: true });
-  queryClient.setQueryData(
-    otherApiKey,
-    page([anchor("other-api-anchor", "thread-delete")]),
-  );
+  queryClient.setQueryData(otherApiKey, [
+    anchor("other-api-anchor", "thread-delete"),
+  ]);
 
   removeChatAnchorsForThreadFromCachedDocuments(
     queryClient,
@@ -82,13 +71,12 @@ test("removeChatAnchorsForThreadFromCachedDocuments patches only matching docume
     deletedThreadId,
   );
 
-  assert.deepEqual(queryClient.getQueryData(firstKey), page([keep]));
-  assert.deepEqual(queryClient.getQueryData(secondKey), page([]));
+  assert.deepEqual(queryClient.getQueryData(firstKey), [keep]);
+  assert.deepEqual(queryClient.getQueryData(secondKey), []);
   assert.deepEqual(queryClient.getQueryData(unrelatedKey), { preserved: true });
-  assert.deepEqual(
-    queryClient.getQueryData(otherApiKey),
-    page([anchor("other-api-anchor", "thread-delete")]),
-  );
+  assert.deepEqual(queryClient.getQueryData(otherApiKey), [
+    anchor("other-api-anchor", "thread-delete"),
+  ]);
 });
 
 test("exact anchor mutation scope refetches only active affected document queries", async () => {
@@ -98,31 +86,28 @@ test("exact anchor mutation scope refetches only active affected document querie
   const apiUrl = "http://api.test";
   const requests: string[] = [];
   const targets = [
-    [apiUrl, "doc-1", 0, 0],
-    [apiUrl, "doc-1", 1, 1],
+    [apiUrl, "doc-1", 0, 3],
+    [apiUrl, "doc-1", 4, 6],
     [apiUrl, "doc-2", 0, 0],
     [apiUrl, "doc-unaffected", 0, 0],
     ["http://other-api.test", "doc-1", 0, 0],
   ] as const;
   const observers = targets.map(
     ([targetApiUrl, documentId, pageStart, pageEnd]) => {
-      const observer = new QueryObserver<ChatAnchorOverlayPageRead>(
-        queryClient,
-        {
-          queryFn: async () => {
-            requests.push(
-              `${targetApiUrl}:${documentId}:${pageStart}-${pageEnd}`,
-            );
-            return page([]);
-          },
-          queryKey: queryKeys.documentChatAnchors(
-            targetApiUrl,
-            documentId,
-            pageStart,
-            pageEnd,
-          ),
+      const observer = new QueryObserver<ChatAnchorOverlayRead[]>(queryClient, {
+        queryFn: async () => {
+          requests.push(
+            `${targetApiUrl}:${documentId}:${pageStart}-${pageEnd}`,
+          );
+          return [];
         },
-      );
+        queryKey: queryKeys.documentChatAnchors(
+          targetApiUrl,
+          documentId,
+          pageStart,
+          pageEnd,
+        ),
+      });
       return { observer, unsubscribe: observer.subscribe(() => undefined) };
     },
   );
@@ -140,7 +125,7 @@ test("exact anchor mutation scope refetches only active affected document querie
       ],
     });
 
-    assert.deepEqual(requests, [`${apiUrl}:doc-1:0-0`, `${apiUrl}:doc-2:0-0`]);
+    assert.deepEqual(requests, [`${apiUrl}:doc-1:0-3`, `${apiUrl}:doc-2:0-0`]);
   } finally {
     observers.forEach(({ unsubscribe }) => unsubscribe());
     queryClient.clear();
@@ -155,10 +140,10 @@ test("empty and unknown anchor mutation scopes retain distinct invalidation beha
   const requests: string[] = [];
   const documentIds = ["doc-1", "doc-2"] as const;
   const observers = documentIds.map((documentId) => {
-    const observer = new QueryObserver<ChatAnchorOverlayPageRead>(queryClient, {
+    const observer = new QueryObserver<ChatAnchorOverlayRead[]>(queryClient, {
       queryFn: async () => {
         requests.push(documentId);
-        return page([]);
+        return [];
       },
       queryKey: queryKeys.documentChatAnchors(apiUrl, documentId, 0, 0),
     });

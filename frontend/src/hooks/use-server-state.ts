@@ -5,7 +5,6 @@ import {
   queryOptions,
   useInfiniteQuery,
   useQuery,
-  useQueries,
   useQueryClient,
   type QueryClient,
   type UseQueryOptions,
@@ -55,10 +54,12 @@ import {
   projectsQueryOptions,
   projectThreadsInfiniteQueryOptions,
 } from "@/lib/workspace/query-options";
+import { patchProjectDocumentStatuses } from "@/lib/workspace/project-document-cache";
 
 const STATEMENT_CITATION_TARGET_STALE_TIME_MS = 60_000;
 const DOCUMENT_STATUS_POLL_INTERVAL_MS = 5_000;
 const DOCUMENT_STATUS_REQUEST_MAX_IDS = 100;
+const EMPTY_CHAT_ANCHOR_OVERLAYS: ChatAnchorOverlayRead[] = [];
 
 type ServerQueryOptions<TData> = Omit<
   UseQueryOptions<TData, Error, TData, readonly unknown[]>,
@@ -234,49 +235,6 @@ export function activeProjectDocumentIds(
     if (isDocumentProcessing(document)) ids.add(document.id);
   }
   return [...ids].slice(0, DOCUMENT_STATUS_REQUEST_MAX_IDS);
-}
-
-function sameProcessingProgress(
-  left: ProjectDocumentSummaryRead["processing_progress"],
-  right: ProjectDocumentStatusRead["processing_progress"],
-): boolean {
-  return (
-    left?.phase === right?.phase &&
-    left?.completed === right?.completed &&
-    left?.total === right?.total &&
-    left?.unit === right?.unit
-  );
-}
-
-export function patchProjectDocumentStatuses(
-  documents: ProjectDocumentSummaryRead[] | undefined,
-  statuses: readonly ProjectDocumentStatusRead[],
-): ProjectDocumentSummaryRead[] | undefined {
-  if (!documents || statuses.length === 0) return documents;
-  const statusById = new Map(statuses.map((status) => [status.id, status]));
-  let changed = false;
-  const patched = documents.map((document) => {
-    const status = statusById.get(document.id);
-    if (
-      !status ||
-      (document.status === status.status &&
-        document.rag_indexing_state === status.rag_indexing_state &&
-        sameProcessingProgress(
-          document.processing_progress,
-          status.processing_progress,
-        ))
-    ) {
-      return document;
-    }
-    changed = true;
-    return {
-      ...document,
-      processing_progress: status.processing_progress,
-      rag_indexing_state: status.rag_indexing_state,
-      status: status.status,
-    };
-  });
-  return changed ? patched : documents;
 }
 
 export function mergeProjectDocumentPage(
@@ -492,18 +450,19 @@ export async function loadOlderChatThreadMessages(
   return applied;
 }
 
-export function documentChatAnchorPageQueryOptions(
+export function documentChatAnchorRangeQueryOptions(
   apiUrl: string,
   documentId: string,
-  pageIndex: number,
+  pageStart: number,
+  pageEnd: number,
   enabled = true,
 ) {
-  return queryOptions<ChatAnchorOverlayPageRead, Error>({
+  return queryOptions<ChatAnchorOverlayRead[], Error>({
     queryKey: queryKeys.documentChatAnchors(
       apiUrl,
       documentId,
-      pageIndex,
-      pageIndex,
+      pageStart,
+      pageEnd,
     ),
     queryFn: async ({ signal }) => {
       const pages: ChatAnchorOverlayPageRead[] = [];
@@ -515,8 +474,8 @@ export function documentChatAnchorPageQueryOptions(
           path: { document_id: documentId },
           query: {
             ...(cursor ? { cursor } : {}),
-            page_end: pageIndex,
-            page_start: pageIndex,
+            page_end: pageEnd,
+            page_start: pageStart,
           },
           signal,
         });
@@ -531,10 +490,7 @@ export function documentChatAnchorPageQueryOptions(
           seenCursors.add(cursor);
         }
       } while (cursor);
-      return {
-        items: mergeDocumentChatAnchorPages(pages),
-        next_cursor: null,
-      };
+      return mergeDocumentChatAnchorPages(pages);
     },
     enabled: queryEnabled([apiUrl, documentId], enabled),
   });
@@ -568,29 +524,23 @@ export function mergeDocumentChatAnchorPages(
   return [...anchorsById.values()];
 }
 
-function combineDocumentChatAnchorPageResults(
-  results: readonly { data?: ChatAnchorOverlayPageRead }[],
-) {
-  return mergeDocumentChatAnchorPages(results.map((result) => result.data));
-}
-
 export function useDocumentChatAnchors(
   apiUrl: string,
   documentId: string,
-  pageIndexes: readonly number[],
+  pageStart: number,
+  pageEnd: number,
   enabled = true,
 ) {
-  return useQueries({
-    queries: pageIndexes.map((pageIndex) =>
-      documentChatAnchorPageQueryOptions(
-        apiUrl,
-        documentId,
-        pageIndex,
-        enabled,
-      ),
+  const query = useQuery(
+    documentChatAnchorRangeQueryOptions(
+      apiUrl,
+      documentId,
+      pageStart,
+      pageEnd,
+      enabled,
     ),
-    combine: combineDocumentChatAnchorPageResults,
-  });
+  );
+  return query.data ?? EMPTY_CHAT_ANCHOR_OVERLAYS;
 }
 
 export function documentStatementCitationTargetQueryOptions(

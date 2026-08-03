@@ -3,10 +3,7 @@ import assert from "node:assert/strict";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { queryKeys } from "@/lib/query-keys";
-import type {
-  ChatAnchorOverlayPageRead,
-  ChatAnchorOverlayRead,
-} from "@/lib/api/backend";
+import type { ChatAnchorOverlayRead } from "@/lib/api/backend";
 import type { ChatThread } from "@/lib/chat/types";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { deleteThreadWithCache } from "./delete-thread";
@@ -39,10 +36,6 @@ function anchorFixture(id: string, threadId: string): ChatAnchorOverlayRead {
     preview: "Open conversation",
     thread_id: threadId,
   };
-}
-
-function anchorPage(items: ChatAnchorOverlayRead[]): ChatAnchorOverlayPageRead {
-  return { items, next_cursor: null };
 }
 
 test("deleteThreadWithCache deletes with captured scope and removes from that cache key", async (t) => {
@@ -82,13 +75,10 @@ test("deleteThreadWithCache deletes with captured scope and removes from that ca
   ]);
   queryClient.setQueryData(singleThreadKey, threadFixture("thread-1"));
   queryClient.setQueryData(otherKey, [otherThread]);
-  queryClient.setQueryData(
-    anchorsKey,
-    anchorPage([
-      anchorFixture("anchor-remove", request.threadId),
-      anchorFixture("anchor-keep", "thread-2"),
-    ]),
-  );
+  queryClient.setQueryData(anchorsKey, [
+    anchorFixture("anchor-remove", request.threadId),
+    anchorFixture("anchor-keep", "thread-2"),
+  ]);
   queryClient.setQueryData(messagesKey, [{ id: "message-remove" }]);
   queryClient.setQueryData(otherThreadMessagesKey, [{ id: "message-keep" }]);
   queryClient.setQueryData(otherApiMessagesKey, [{ id: "message-other-api" }]);
@@ -124,10 +114,9 @@ test("deleteThreadWithCache deletes with captured scope and removes from that ca
   assert.deepEqual(queryClient.getQueryData(key), [threadFixture("thread-2")]);
   assert.equal(queryClient.getQueryData(singleThreadKey), undefined);
   assert.deepEqual(queryClient.getQueryData(otherKey), [otherThread]);
-  assert.deepEqual(
-    queryClient.getQueryData(anchorsKey),
-    anchorPage([anchorFixture("anchor-keep", "thread-2")]),
-  );
+  assert.deepEqual(queryClient.getQueryData(anchorsKey), [
+    anchorFixture("anchor-keep", "thread-2"),
+  ]);
   assert.equal(queryClient.getQueryData(messagesKey), undefined);
   assert.deepEqual(queryClient.getQueryData(otherThreadMessagesKey), [
     { id: "message-keep" },

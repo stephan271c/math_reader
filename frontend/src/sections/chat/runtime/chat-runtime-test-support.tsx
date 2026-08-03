@@ -729,7 +729,7 @@ export function renderRuntimeHarness(
         fixture.pageIndex ?? 0,
         fixture.pageIndex ?? 0,
       ),
-      { items: fixture.anchors, next_cursor: null },
+      fixture.anchors,
     );
   }
   let latest: RuntimeSnapshot | undefined;
@@ -1570,9 +1570,9 @@ export function renderRuntimeHarness(
         queryKeys.chatThread(apiUrl, canonicalThreadId(threadId)),
       ),
     getCachedDocumentAnchors: (documentId, pageIndex = 0) =>
-      queryClient.getQueryData<{ items: ChatAnchorOverlayRead[] }>(
+      queryClient.getQueryData<ChatAnchorOverlayRead[]>(
         queryKeys.documentChatAnchors(apiUrl, documentId, pageIndex, pageIndex),
-      )?.items,
+      ),
     getCachedMessages: (threadId) =>
       queryClient.getQueryData<CanonicalChatHistory>(
         queryKeys.threadMessages(apiUrl, canonicalThreadId(threadId)),

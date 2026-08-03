@@ -23,11 +23,11 @@ import { PROJECT_FOLDER_THREAD_PREVIEW_PROFILE } from "@/sections/navigation/thr
 import {
   fetchChatThreadDetail,
   activeProjectDocumentIds,
+  documentChatAnchorRangeQueryOptions,
   isSelectedThreadQueryAuthoritative,
   mergeProjectDocumentPage,
   mergeDocumentChatAnchorPages,
   newestCanonicalHistory,
-  patchProjectDocumentStatuses,
   useChatThread,
   useDocumentChatAnchors,
   useProjectDocuments,
@@ -35,6 +35,7 @@ import {
   useProjectThreadsInfinite,
   useThreadMessages,
 } from "./use-server-state";
+import { patchProjectDocumentStatuses } from "@/lib/workspace/project-document-cache";
 import {
   projectDocumentsQueryOptions,
   projectsQueryOptions,
@@ -137,14 +138,21 @@ function DocumentChatAnchorsProbe({
   apiUrl,
   documentId,
   onAnchors,
-  pageIndexes,
+  pageEnd,
+  pageStart,
 }: {
   apiUrl: string;
   documentId: string;
   onAnchors?: (anchors: ChatAnchorOverlayRead[]) => void;
-  pageIndexes: readonly number[];
+  pageEnd: number;
+  pageStart: number;
 }) {
-  const anchors = useDocumentChatAnchors(apiUrl, documentId, pageIndexes);
+  const anchors = useDocumentChatAnchors(
+    apiUrl,
+    documentId,
+    pageStart,
+    pageEnd,
+  );
   useEffect(() => {
     onAnchors?.(anchors);
   }, [anchors, onAnchors]);
@@ -190,9 +198,9 @@ test("chat anchor page projections merge repeated anchors across exact pages", (
   );
 });
 
-test("chat anchor page changes reuse adjacent exact-page query caches", async (t) => {
+test("chat anchor range changes issue one range request and reuse exact caches", async (t) => {
   const originalFetch = globalThis.fetch;
-  const requestedPages: number[] = [];
+  const requestedRanges: string[] = [];
   t.after(() => {
     globalThis.fetch = originalFetch;
   });
@@ -200,9 +208,9 @@ test("chat anchor page changes reuse adjacent exact-page query caches", async (t
     const request = input instanceof Request ? input : new Request(input, init);
     const url = new URL(request.url);
     const pageStart = Number(url.searchParams.get("page_start"));
-    assert.equal(url.searchParams.get("page_end"), String(pageStart));
+    const pageEnd = Number(url.searchParams.get("page_end"));
     assert.equal(url.searchParams.get("cursor"), null);
-    requestedPages.push(pageStart);
+    requestedRanges.push(`${pageStart}-${pageEnd}`);
     return Response.json({ items: [], next_cursor: null });
   };
 
@@ -210,7 +218,8 @@ test("chat anchor page changes reuse adjacent exact-page query caches", async (t
   const props = {
     apiUrl: "http://api.test",
     documentId: "document-1",
-    pageIndexes: [3, 4, 5],
+    pageEnd: 5,
+    pageStart: 3,
   };
   const view = render(
     createElement(
@@ -219,7 +228,7 @@ test("chat anchor page changes reuse adjacent exact-page query caches", async (t
       createElement(DocumentChatAnchorsProbe, props),
     ),
   );
-  await waitFor(() => assert.deepEqual(requestedPages.toSorted(), [3, 4, 5]));
+  await waitFor(() => assert.deepEqual(requestedRanges, ["3-5"]));
 
   view.rerender(
     createElement(
@@ -227,17 +236,25 @@ test("chat anchor page changes reuse adjacent exact-page query caches", async (t
       { queryClient },
       createElement(DocumentChatAnchorsProbe, {
         ...props,
-        pageIndexes: [4, 5, 6],
+        pageEnd: 6,
+        pageStart: 4,
       }),
     ),
   );
-  await waitFor(() =>
-    assert.deepEqual(requestedPages.toSorted(), [3, 4, 5, 6]),
+  await waitFor(() => assert.deepEqual(requestedRanges, ["3-5", "4-6"]));
+  view.rerender(
+    createElement(
+      QueryHarness,
+      { queryClient },
+      createElement(DocumentChatAnchorsProbe, props),
+    ),
   );
+  await act(async () => undefined);
+  assert.deepEqual(requestedRanges, ["3-5", "4-6"]);
   queryClient.clear();
 });
 
-test("chat anchor exact-page queries follow opaque cursors to completion", async (t) => {
+test("chat anchor range queries drain 250 anchors through bounded pages", async (t) => {
   const originalFetch = globalThis.fetch;
   const requestedCursors: Array<string | null> = [];
   t.after(() => {
@@ -248,17 +265,21 @@ test("chat anchor exact-page queries follow opaque cursors to completion", async
     const url = new URL(request.url);
     const cursor = url.searchParams.get("cursor");
     requestedCursors.push(cursor);
-    const anchorId = cursor ? "anchor-2" : "anchor-1";
+    const pageOffset =
+      cursor === "page-2" ? 100 : cursor === "page-3" ? 200 : 0;
+    const itemCount = pageOffset === 200 ? 50 : 100;
     return Response.json({
-      items: [
-        {
+      items: Array.from({ length: itemCount }, (_, index) => {
+        const anchorId = `anchor-${pageOffset + index}`;
+        return {
           id: anchorId,
           pages: [{ page_index: 4, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
           preview: anchorId,
           thread_id: `thread-${anchorId}`,
-        },
-      ],
-      next_cursor: cursor ? null : "next-anchor-page",
+        };
+      }),
+      next_cursor:
+        pageOffset === 0 ? "page-2" : pageOffset === 100 ? "page-3" : null,
     });
   };
 
@@ -274,19 +295,129 @@ test("chat anchor exact-page queries follow opaque cursors to completion", async
         onAnchors: (nextAnchors) => {
           anchors = nextAnchors;
         },
-        pageIndexes: [4],
+        pageEnd: 4,
+        pageStart: 4,
       }),
     ),
   );
 
   await waitFor(() =>
-    assert.deepEqual(requestedCursors, [null, "next-anchor-page"]),
+    assert.deepEqual(requestedCursors, [null, "page-2", "page-3"]),
   );
+  await waitFor(() => assert.deepEqual(anchors.length, 250));
+  queryClient.clear();
+});
+
+test("chat anchor cursor loops fail explicitly", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async () =>
+    Response.json({ items: [], next_cursor: "repeated-cursor" });
+
+  const queryClient = createTestQueryClient();
+  await assert.rejects(
+    queryClient.fetchQuery(
+      documentChatAnchorRangeQueryOptions(
+        "http://api.test",
+        "document-1",
+        2,
+        6,
+      ),
+    ),
+    /repeated cursor/,
+  );
+  queryClient.clear();
+});
+
+test("chat anchor range changes abort obsolete drains and never publish them", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let obsoleteDrainAborted = false;
+  let obsoleteContinuationRequested = false;
+  let resolveObsoleteContinuation: (response: Response) => void = () =>
+    undefined;
+  const obsoleteContinuation = new Promise<Response>((resolve) => {
+    resolveObsoleteContinuation = resolve;
+  });
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    const pageStart = Number(url.searchParams.get("page_start"));
+    const cursor = url.searchParams.get("cursor");
+    if (pageStart === 0 && !cursor) {
+      return Response.json({ items: [], next_cursor: "obsolete-page-2" });
+    }
+    if (pageStart === 0) {
+      obsoleteContinuationRequested = true;
+      request.signal.addEventListener("abort", () => {
+        obsoleteDrainAborted = true;
+      });
+      return obsoleteContinuation;
+    }
+    return Response.json({
+      items: [
+        {
+          id: "current-anchor",
+          pages: [{ page_index: 5, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+          preview: "current",
+          thread_id: "current-thread",
+        },
+      ],
+      next_cursor: null,
+    });
+  };
+
+  const queryClient = createTestQueryClient();
+  let anchors: ChatAnchorOverlayRead[] = [];
+  const probe = (pageStart: number) =>
+    createElement(
+      QueryHarness,
+      { queryClient },
+      createElement(DocumentChatAnchorsProbe, {
+        apiUrl: "http://api.test",
+        documentId: "document-1",
+        onAnchors: (nextAnchors) => {
+          anchors = nextAnchors;
+        },
+        pageEnd: pageStart,
+        pageStart,
+      }),
+    );
+  const view = render(probe(0));
+  await waitFor(() => assert.equal(obsoleteContinuationRequested, true));
+
+  view.rerender(probe(5));
+  await waitFor(() => assert.equal(obsoleteDrainAborted, true));
   await waitFor(() =>
     assert.deepEqual(
       anchors.map((anchor) => anchor.id),
-      ["anchor-1", "anchor-2"],
+      ["current-anchor"],
     ),
+  );
+
+  await act(async () => {
+    resolveObsoleteContinuation(
+      Response.json({
+        items: [
+          {
+            id: "obsolete-anchor",
+            pages: [{ page_index: 0, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+            preview: "obsolete",
+            thread_id: "obsolete-thread",
+          },
+        ],
+        next_cursor: null,
+      }),
+    );
+    await obsoleteContinuation;
+  });
+  assert.deepEqual(
+    anchors.map((anchor) => anchor.id),
+    ["current-anchor"],
   );
   queryClient.clear();
 });

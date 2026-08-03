@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import type { ChatAnchorOverlayPageRead } from "@/lib/api/backend";
+import type { ChatAnchorOverlayRead } from "@/lib/api/backend";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { queryKeys } from "@/lib/query-keys";
 
@@ -15,15 +15,15 @@ export type ChatAnchorMutationScope =
   | Readonly<{ kind: "unknown" }>;
 
 export function removeChatAnchorsForThreadFromDocument(
-  page: ChatAnchorOverlayPageRead | undefined,
+  anchors: ChatAnchorOverlayRead[] | undefined,
   threadId: CanonicalThreadId,
-): ChatAnchorOverlayPageRead | undefined {
-  if (!page) {
+): ChatAnchorOverlayRead[] | undefined {
+  if (!anchors) {
     return undefined;
   }
 
-  const items = page.items.filter((anchor) => anchor.thread_id !== threadId);
-  return items.length === page.items.length ? page : { ...page, items };
+  const filtered = anchors.filter((anchor) => anchor.thread_id !== threadId);
+  return filtered.length === anchors.length ? anchors : filtered;
 }
 
 export function removeChatAnchorsForThreadFromCachedDocuments(
@@ -31,7 +31,7 @@ export function removeChatAnchorsForThreadFromCachedDocuments(
   apiUrl: string,
   threadId: CanonicalThreadId,
 ): void {
-  queryClient.setQueriesData<ChatAnchorOverlayPageRead>(
+  queryClient.setQueriesData<ChatAnchorOverlayRead[]>(
     { queryKey: queryKeys.documentChatAnchorsRoot(apiUrl) },
     (anchors) => removeChatAnchorsForThreadFromDocument(anchors, threadId),
   );
@@ -49,24 +49,34 @@ export async function invalidateChatAnchorMutationScope(
     return;
   }
 
-  await Promise.all(
-    [
-      ...new Map(
-        scope.targets.map((target) => [
-          `${target.documentId}:${target.pageIndex}`,
-          target,
-        ]),
-      ).values(),
-    ].map(({ documentId, pageIndex }) =>
-      queryClient.invalidateQueries({
-        exact: true,
-        queryKey: queryKeys.documentChatAnchors(
-          apiUrl,
-          documentId,
-          pageIndex,
-          pageIndex,
-        ),
-      }),
-    ),
-  );
+  const pageIndexesByDocument = new Map<string, Set<number>>();
+  for (const { documentId, pageIndex } of scope.targets) {
+    const pageIndexes = pageIndexesByDocument.get(documentId) ?? new Set();
+    pageIndexes.add(pageIndex);
+    pageIndexesByDocument.set(documentId, pageIndexes);
+  }
+  if (pageIndexesByDocument.size === 0) {
+    return;
+  }
+
+  await queryClient.invalidateQueries({
+    queryKey: queryKeys.documentChatAnchorsRoot(apiUrl),
+    predicate: ({ queryKey }) => {
+      const documentId = queryKey[3];
+      const pageStart = queryKey[5];
+      const pageEnd = queryKey[6];
+      const affectedPageIndexes =
+        typeof documentId === "string"
+          ? pageIndexesByDocument.get(documentId)
+          : undefined;
+      return (
+        affectedPageIndexes !== undefined &&
+        typeof pageStart === "number" &&
+        typeof pageEnd === "number" &&
+        [...affectedPageIndexes].some(
+          (pageIndex) => pageStart <= pageIndex && pageIndex <= pageEnd,
+        )
+      );
+    },
+  });
 }
