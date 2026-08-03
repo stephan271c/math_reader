@@ -463,7 +463,7 @@ test("buildProjectDocumentListItems exposes interrupted indexing resume action",
   ]);
 });
 
-test("buildProjectDocumentListItems exposes OCR-complete checkpoint progress", () => {
+test("buildProjectDocumentListItems routes OCR-complete stale progress to statements", () => {
   const document: DocumentRead = {
     ...documentFixture("doc-1"),
     status: "ocr_ready",
@@ -496,20 +496,20 @@ test("buildProjectDocumentListItems exposes OCR-complete checkpoint progress", (
     },
   });
 
-  assert.equal(item.statusLabel, "Ready to index");
+  assert.equal(item.statusLabel, "OCR complete");
   assert.deepEqual(
     item.retryActions.map((action) => action.label),
-    ["Start indexing"],
+    ["Resume extraction"],
   );
 
   item.retryActions[0]?.onClick?.();
 
   assert.deepEqual(retryRequests, [
-    { type: "start-indexing", documentId: "doc-1" },
+    { type: "resume-statements", documentId: "doc-1" },
   ]);
 });
 
-test("buildProjectDocumentListItems exposes zero-progress documents as ready to index", () => {
+test("buildProjectDocumentListItems routes zero stale embedding progress to statements", () => {
   const document: DocumentRead = {
     ...documentFixture("doc-1"),
     status: "ocr_ready",
@@ -543,16 +543,16 @@ test("buildProjectDocumentListItems exposes zero-progress documents as ready to 
     },
   });
 
-  assert.equal(item.statusLabel, "Ready to index");
+  assert.equal(item.statusLabel, "OCR complete");
   assert.deepEqual(
     item.retryActions.map((action) => action.label),
-    ["Start indexing"],
+    ["Resume extraction"],
   );
 
   item.retryActions[0]?.onClick?.();
 
   assert.deepEqual(retryRequests, [
-    { type: "start-indexing", documentId: "doc-1" },
+    { type: "resume-statements", documentId: "doc-1" },
   ]);
 });
 

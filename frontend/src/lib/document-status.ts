@@ -161,13 +161,6 @@ export function documentStatusLabelForDocument(
   }
 
   if (
-    document.status === "ocr_ready" &&
-    isEmbeddingProgress(document.processing_progress)
-  ) {
-    return "Ready to index";
-  }
-
-  if (
     document.status === "indexing_pending" ||
     document.status === "chunks_pending"
   ) {

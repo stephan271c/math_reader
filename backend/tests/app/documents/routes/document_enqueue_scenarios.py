@@ -7,10 +7,11 @@ from uuid import UUID
 from sqlalchemy import null, update
 
 
-from app.documents.enums import DocumentStatus
+from app.documents.enums import DocumentStatus, RAGIndexingState
 
 
 from app.documents.models import Document, DocumentArtifact
+from app.rag.ownership import RAGWorkRepository
 
 
 from app.statement_index.repository import StatementIndexRepository
@@ -142,7 +143,14 @@ async def _rag_failed_document_for_retry(
         )
         document = await session.get(Document, document_id)
         assert document is not None
+        document.status = DocumentStatus.statements_ready
+        admission = await RAGWorkRepository(session).admit_prepared_handoff(
+            document_id,
+            expected_generation_id=document.pipeline_generation_id,
+        )
+        assert admission is not None
         document.status = DocumentStatus.indexing_failed
+        document.rag_indexing_state = RAGIndexingState.interrupted
         await session.commit()
     return project_id, document_id
 

@@ -933,7 +933,7 @@ This branch is independent of FastAPI/Celery/Next.js runtime state.
 
 ### 5.5 Current Constraints
 
-- Public APIs do not yet expose manual statement/RAG pipeline execution; those flows are app-service/task-level.
+- Public recovery is limited to the phase-specific application Retry/Resume routes listed above; arbitrary/direct statement or RAG execution and operator endpoints are not exposed.
 - FastAPI route `operation_id` values are part of the frontend generation contract because Hey API uses them for SDK function names.
 - Extraction settings can be supplied at upload/retry time for automatic post-OCR processing, while regular chat uses separate agent settings from the frontend.
 - Chat edit/regenerate are intentionally limited to the latest human/assistant turn because the server prunes persisted messages and graph checkpoint state linearly.

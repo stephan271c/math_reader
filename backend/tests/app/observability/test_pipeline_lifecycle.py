@@ -61,73 +61,76 @@ def test_celery_retry_attempt_rejects_malformed_present_values(retries) -> None:
 
 
 @pytest.mark.parametrize(
-    ("headers", "expected"),
+    ("celery_request", "expected"),
     (
         (None, None),
-        ({}, None),
-        ({PARENT_REQUEST_ID_HEADER: "req_parent"}, "req_parent"),
+        (SimpleNamespace(), None),
+        (SimpleNamespace(headers=None), None),
+        (SimpleNamespace(headers=[]), None),
+        (SimpleNamespace(headers={}), None),
+        (
+            SimpleNamespace(headers={PARENT_REQUEST_ID_HEADER: "req_parent"}),
+            "req_parent",
+        ),
+        (
+            SimpleNamespace(headers={PARENT_REQUEST_ID_HEADER: "  req_parent  "}),
+            "  req_parent  ",
+        ),
+        (SimpleNamespace(headers={PARENT_REQUEST_ID_HEADER: ""}), None),
+        (SimpleNamespace(headers={PARENT_REQUEST_ID_HEADER: "   "}), None),
+        (SimpleNamespace(headers={PARENT_REQUEST_ID_HEADER: 123}), None),
+        (SimpleNamespace(headers={PARENT_REQUEST_ID_HEADER: uuid4()}), None),
+        (SimpleNamespace(headers={PARENT_REQUEST_ID_HEADER: object()}), None),
     ),
 )
-def test_celery_parent_request_id_reads_valid_headers(headers, expected) -> None:
-    assert (
-        pipeline.celery_parent_request_id(SimpleNamespace(headers=headers)) == expected
-    )
-
-
-@pytest.mark.parametrize(
-    ("headers", "expected_error", "match"),
-    (
-        ({PARENT_REQUEST_ID_HEADER: 123}, TypeError, "parent_request_id"),
-        ({PARENT_REQUEST_ID_HEADER: ""}, ValueError, "parent_request_id"),
-        ({PARENT_REQUEST_ID_HEADER: "   "}, ValueError, "parent_request_id"),
-    ),
-)
-def test_celery_parent_request_id_rejects_invalid_headers(
-    headers,
-    expected_error,
-    match,
+def test_celery_parent_request_id_is_best_effort(
+    celery_request,
+    expected,
 ) -> None:
-    with pytest.raises(expected_error, match=match):
-        pipeline.celery_parent_request_id(SimpleNamespace(headers=headers))
-
-
-def test_celery_parent_request_id_ignores_non_mapping_headers() -> None:
-    assert pipeline.celery_parent_request_id(SimpleNamespace(headers=[])) is None
+    assert pipeline.celery_parent_request_id(celery_request) == expected
 
 
 @pytest.mark.parametrize(
-    ("parent_request_id", "expected_error"),
+    "parent_request_id",
     [
-        (123, TypeError),
-        ("", ValueError),
-        ("   ", ValueError),
+        123,
+        "",
+        "   ",
+        uuid4(),
+        object(),
     ],
 )
-async def test_lifecycle_rejects_malformed_parent_header_before_operation(
+async def test_lifecycle_ignores_malformed_parent_header_and_runs_operation(
     parent_request_id: object,
-    expected_error: type[Exception],
 ) -> None:
-    operation_called = False
+    captured: list[CorrelationSnapshot] = []
 
-    async def operation(_correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
-        nonlocal operation_called
-        operation_called = True
+    async def operation(correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
+        captured.append(correlation)
         return PipelineTaskOutcome.COMPLETED
 
-    with pytest.raises(expected_error, match="parent_request_id"):
-        await run_pipeline_task_lifecycle(
-            document_id=uuid4(),
-            pipeline_phase="ocr",
-            celery_request=SimpleNamespace(
-                id="task-id",
-                retries=0,
-                headers={PARENT_REQUEST_ID_HEADER: parent_request_id},
-            ),
-            operation=operation,
-            settings=pipeline_tasks.settings,
-        )
+    document_id = uuid4()
+    outcome = await run_pipeline_task_lifecycle(
+        document_id=document_id,
+        pipeline_phase="ocr",
+        celery_request=SimpleNamespace(
+            id="task-id",
+            retries=0,
+            headers={PARENT_REQUEST_ID_HEADER: parent_request_id},
+        ),
+        operation=operation,
+        settings=pipeline_tasks.settings,
+    )
 
-    assert operation_called is False
+    assert outcome is PipelineTaskOutcome.COMPLETED
+    assert captured == [
+        CorrelationSnapshot(
+            document_id=document_id,
+            celery_task_id="task-id",
+            parent_request_id=None,
+            pipeline_phase="ocr",
+        )
+    ]
 
 
 async def _events_for_document(session_factory, document_id: UUID):

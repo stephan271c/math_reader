@@ -24,7 +24,7 @@ test("upload finished toast reports explicit status warnings and neutral boundar
       level: "warning",
       title: "PDF saved, statement extraction failed",
       description:
-        "Statements.pdf is synced to the project. Resume or restart extraction from the document list.",
+        "Statements.pdf is synced to the project. Resume extraction from the document list.",
     },
   );
 

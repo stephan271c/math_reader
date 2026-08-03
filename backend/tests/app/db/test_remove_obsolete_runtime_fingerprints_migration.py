@@ -104,6 +104,319 @@ def test_legacy_snapshot_matching_rejects_noncanonical_digests(digest: str) -> N
     assert not module._legacy_snapshot_has_ocr(snapshot)  # noqa: SLF001
 
 
+@pytest.mark.parametrize(
+    "digest",
+    ["broken", "a" * 63, "A" * 64, "g" * 64, ""],
+)
+def test_runtime_fingerprint_migration_omits_malformed_ocr_ready_identity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    digest: str,
+) -> None:
+    with migration_database(
+        tmp_path,
+        monkeypatch,
+        f"migration-remove-malformed-ocr-ready-{len(digest)}-{ord(digest[:1] or '0')}.sqlite3",
+    ) as (_, config, engine):
+        command.upgrade(config, LEGACY_REVISION)
+        metadata = MetaData()
+        projects = Table("projects", metadata, autoload_with=engine)
+        documents = Table("documents", metadata, autoload_with=engine)
+        threads = Table("chat_threads", metadata, autoload_with=engine)
+        messages = Table("chat_messages", metadata, autoload_with=engine)
+        project_id = uuid4()
+        document_id = uuid4()
+        thread_id = uuid4()
+        snapshot = _legacy_snapshot(
+            document_id,
+            title="Malformed OCR identity",
+            status="ocr_ready",
+            checksum_sha256=digest,
+            source_pdf_sha256=digest,
+            ocr_markdown_sha256=digest,
+            ocr_blocks_sha256=digest,
+        )
+
+        with engine.begin() as connection:
+            connection.execute(
+                projects.insert().values(id=project_id.hex, name="Malformed identity")
+            )
+            connection.execute(
+                documents.insert().values(
+                    id=document_id.hex,
+                    title="Current document",
+                    original_filename="current.pdf",
+                    file_size=4,
+                    checksum_sha256="a" * 64,
+                    pipeline_generation_id=uuid4().hex,
+                    status="ocr_ready",
+                )
+            )
+            connection.execute(
+                threads.insert().values(
+                    id=thread_id.hex,
+                    project_id=project_id.hex,
+                    title="Malformed identity thread",
+                    metadata_json={
+                        "context_baseline": {
+                            "schemaVersion": 3,
+                            "projectDocumentSnapshots": [snapshot],
+                            "initialCurrentPdf": None,
+                        },
+                        "project_document_snapshot_ledger": {
+                            "schema_version": 1,
+                            "snapshots": [snapshot],
+                        },
+                    },
+                )
+            )
+            connection.execute(
+                messages.insert().values(
+                    id=uuid4().hex,
+                    thread_id=thread_id.hex,
+                    role="human",
+                    content="Question",
+                    metadata_json=None,
+                    turn_context_json=_legacy_turn_context(snapshot, snapshot),
+                    turn_id=uuid4().hex,
+                )
+            )
+
+        command.upgrade(config, CURRENT_REVISION)
+
+        migrated = MetaData()
+        migrated_threads = Table("chat_threads", migrated, autoload_with=engine)
+        migrated_messages = Table("chat_messages", migrated, autoload_with=engine)
+        with engine.connect() as connection:
+            thread_metadata = connection.scalar(
+                select(migrated_threads.c.metadata_json).where(
+                    migrated_threads.c.id == thread_id.hex
+                )
+            )
+            turn_context = connection.scalar(
+                select(migrated_messages.c.turn_context_json).where(
+                    migrated_messages.c.thread_id == thread_id.hex
+                )
+            )
+
+        assert thread_metadata["context_baseline"]["projectDocumentSnapshots"] == []
+        assert thread_metadata["project_document_snapshot_ledger"]["snapshots"] == []
+        assert turn_context["project_documents_added"] == []
+
+
+def test_runtime_fingerprint_migration_prunes_orphans_before_discarded_fields(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with migration_database(
+        tmp_path,
+        monkeypatch,
+        "migration-remove-runtime-fingerprints-prune-orphans.sqlite3",
+    ) as (_, config, engine):
+        command.upgrade(config, LEGACY_REVISION)
+        metadata = MetaData()
+        projects = Table("projects", metadata, autoload_with=engine)
+        documents = Table("documents", metadata, autoload_with=engine)
+        artifacts = Table("document_artifacts", metadata, autoload_with=engine)
+        threads = Table("chat_threads", metadata, autoload_with=engine)
+        messages = Table("chat_messages", metadata, autoload_with=engine)
+        project_id = uuid4()
+        document_id = uuid4()
+        orphan_id = uuid4()
+        generation_id = uuid4()
+        legacy_thread_id = uuid4()
+        current_thread_id = uuid4()
+        live_legacy = _legacy_snapshot(document_id, title="Historical title")
+        legacy_orphans: list[dict[str, object]] = [
+            {"id": str(orphan_id)},
+            {"id": 17, "title": None, "status": None},
+            {"id": "not-a-uuid", "title": None, "status": None},
+            {},
+        ]
+        live_current = {
+            "id": str(document_id),
+            "title": "Current-shaped title",
+            "status": "indexing_pending",
+            "pipeline_generation_id": str(generation_id),
+            "ocr_revision": 1,
+        }
+        current_orphan = {
+            "id": str(orphan_id),
+            "title": None,
+            "status": None,
+            "pipeline_generation_id": "not-a-generation",
+            "ocr_revision": "not-a-revision",
+        }
+
+        with engine.begin() as connection:
+            connection.execute(
+                projects.insert().values(id=project_id.hex, name="Orphan pruning")
+            )
+            connection.execute(
+                documents.insert().values(
+                    id=document_id.hex,
+                    title="Current title",
+                    original_filename="current.pdf",
+                    file_size=4,
+                    checksum_sha256="a" * 64,
+                    pipeline_generation_id=generation_id.hex,
+                    status="indexing_pending",
+                )
+            )
+            connection.execute(
+                artifacts.insert().values(
+                    document_id=document_id.hex,
+                    source_pdf=b"%PDF",
+                    source_pdf_sha256="b" * 64,
+                    ocr_markdown="Markdown",
+                    ocr_markdown_sha256="c" * 64,
+                    ocr_blocks_json=[],
+                    ocr_blocks_sha256="d" * 64,
+                    ocr_revision=1,
+                )
+            )
+            connection.execute(
+                threads.insert(),
+                [
+                    {
+                        "id": legacy_thread_id.hex,
+                        "project_id": project_id.hex,
+                        "title": "Legacy snapshots",
+                        "metadata_json": {
+                            "context_baseline": {
+                                "schemaVersion": 3,
+                                "projectDocumentSnapshots": [
+                                    live_legacy,
+                                    *legacy_orphans,
+                                ],
+                                "initialCurrentPdf": None,
+                            },
+                            "project_document_snapshot_ledger": {
+                                "schema_version": 1,
+                                "snapshots": [live_legacy, *legacy_orphans],
+                            },
+                        },
+                    },
+                    {
+                        "id": current_thread_id.hex,
+                        "project_id": project_id.hex,
+                        "title": "Current snapshots",
+                        "metadata_json": {
+                            "context_baseline": {
+                                "schemaVersion": 4,
+                                "projectDocumentSnapshots": [
+                                    live_current,
+                                    current_orphan,
+                                ],
+                                "initialCurrentPdf": None,
+                            },
+                            "project_document_snapshot_ledger": {
+                                "schema_version": 2,
+                                "snapshots": [live_current, current_orphan],
+                            },
+                        },
+                    },
+                ],
+            )
+            connection.execute(
+                messages.insert(),
+                [
+                    {
+                        "id": uuid4().hex,
+                        "thread_id": legacy_thread_id.hex,
+                        "role": "human",
+                        "content": "Legacy question",
+                        "metadata_json": None,
+                        "turn_context_json": {
+                            **_legacy_turn_context(live_legacy, legacy_orphans[0]),
+                            "project_documents_added": [
+                                {
+                                    "snapshot": live_legacy,
+                                    "model_status": "ocr_markdown_no_rag_chunks",
+                                },
+                                {
+                                    "snapshot": legacy_orphans[0],
+                                    "model_status": {"opaque": True},
+                                },
+                                {
+                                    "snapshot": legacy_orphans[1],
+                                    "model_status": 17,
+                                },
+                                {
+                                    "snapshot": legacy_orphans[2],
+                                    "model_status": [],
+                                },
+                                {
+                                    "snapshot": legacy_orphans[3],
+                                    "model_status": None,
+                                },
+                            ],
+                        },
+                        "turn_id": uuid4().hex,
+                    },
+                    {
+                        "id": uuid4().hex,
+                        "thread_id": current_thread_id.hex,
+                        "role": "human",
+                        "content": "Current question",
+                        "metadata_json": None,
+                        "turn_context_json": {
+                            **_legacy_turn_context(live_current, current_orphan),
+                            "version": 2,
+                            "project_documents_added": [
+                                {
+                                    "snapshot": live_current,
+                                    "model_status": "ocr_markdown_no_rag_chunks",
+                                },
+                                {
+                                    "snapshot": current_orphan,
+                                    "model_status": {"opaque": True},
+                                },
+                            ],
+                        },
+                        "turn_id": uuid4().hex,
+                    },
+                ],
+            )
+
+        command.upgrade(config, CURRENT_REVISION)
+
+        migrated = MetaData()
+        migrated_threads = Table("chat_threads", migrated, autoload_with=engine)
+        migrated_messages = Table("chat_messages", migrated, autoload_with=engine)
+        with engine.connect() as connection:
+            stored_threads = {
+                str(row.id): row.metadata_json
+                for row in connection.execute(select(migrated_threads))
+            }
+            stored_turns = {
+                str(row.thread_id): row.turn_context_json
+                for row in connection.execute(select(migrated_messages))
+            }
+
+        expected_by_thread = {
+            legacy_thread_id.hex: {
+                **live_current,
+                "title": "Historical title",
+            },
+            current_thread_id.hex: live_current,
+        }
+        for thread_id, expected_snapshot in expected_by_thread.items():
+            thread_metadata = stored_threads[thread_id]
+            assert thread_metadata["context_baseline"]["projectDocumentSnapshots"] == [
+                expected_snapshot
+            ]
+            assert thread_metadata["project_document_snapshot_ledger"]["snapshots"] == [
+                expected_snapshot
+            ]
+            assert stored_turns[thread_id]["project_documents_added"] == [
+                {
+                    "snapshot": expected_snapshot,
+                    "model_status": "ocr_markdown_no_rag_chunks",
+                }
+            ]
+
+
 def test_runtime_fingerprint_migration_rewrites_chat_and_preserves_completed_rag(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -795,6 +1108,125 @@ def test_runtime_fingerprint_migration_preserves_snapshot_change_identity(
             documents=(*migrated_snapshots, added_current),
         )
         assert [event.snapshot for event in readded_diff.added] == [added_current]
+
+
+def test_runtime_fingerprint_migration_rejects_live_event_status_atomically(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with migration_database(
+        tmp_path,
+        monkeypatch,
+        "migration-remove-runtime-fingerprints-live-event-status.sqlite3",
+    ) as (_, config, engine):
+        command.upgrade(config, LEGACY_REVISION)
+        metadata = MetaData()
+        projects = Table("projects", metadata, autoload_with=engine)
+        documents = Table("documents", metadata, autoload_with=engine)
+        threads = Table("chat_threads", metadata, autoload_with=engine)
+        messages = Table("chat_messages", metadata, autoload_with=engine)
+        project_id = uuid4()
+        document_id = uuid4()
+        thread_id = uuid4()
+        generation_id = uuid4()
+        snapshot = _legacy_snapshot(
+            document_id,
+            title="Historical live document",
+            status="failed",
+            ocr_markdown_sha256=None,
+            ocr_blocks_sha256=None,
+        )
+        progress = {
+            "phase": "indexing",
+            "completed": 1,
+            "total": 2,
+            "unit": "chunks",
+        }
+        thread_metadata = {
+            "context_baseline": {
+                "schemaVersion": 3,
+                "projectDocumentSnapshots": [snapshot],
+                "initialCurrentPdf": None,
+            }
+        }
+        turn_context = {
+            **_legacy_turn_context(snapshot, snapshot),
+            "project_documents_added": [
+                {
+                    "snapshot": snapshot,
+                    "model_status": {"opaque": True},
+                }
+            ],
+        }
+
+        with engine.begin() as connection:
+            connection.execute(
+                projects.insert().values(id=project_id.hex, name="Atomic event error")
+            )
+            connection.execute(
+                documents.insert().values(
+                    id=document_id.hex,
+                    title="Current live document",
+                    original_filename="current.pdf",
+                    file_size=4,
+                    checksum_sha256="a" * 64,
+                    pipeline_generation_id=generation_id.hex,
+                    status="failed",
+                    processing_progress_json=progress,
+                )
+            )
+            connection.execute(
+                threads.insert().values(
+                    id=thread_id.hex,
+                    project_id=project_id.hex,
+                    title="Invalid live event",
+                    metadata_json=thread_metadata,
+                )
+            )
+            connection.execute(
+                messages.insert().values(
+                    id=uuid4().hex,
+                    thread_id=thread_id.hex,
+                    role="human",
+                    content="Question",
+                    metadata_json=None,
+                    turn_context_json=turn_context,
+                    turn_id=uuid4().hex,
+                )
+            )
+
+        with pytest.raises(RuntimeError, match="model status is invalid"):
+            command.upgrade(config, CURRENT_REVISION)
+
+        with engine.connect() as connection:
+            assert connection.scalar(
+                text("SELECT version_num FROM alembic_version")
+            ) == (LEGACY_REVISION)
+            assert (
+                connection.scalar(
+                    select(threads.c.metadata_json).where(threads.c.id == thread_id.hex)
+                )
+                == thread_metadata
+            )
+            assert (
+                connection.scalar(
+                    select(messages.c.turn_context_json).where(
+                        messages.c.thread_id == thread_id.hex
+                    )
+                )
+                == turn_context
+            )
+            assert (
+                connection.scalar(
+                    select(documents.c.processing_progress_json).where(
+                        documents.c.id == document_id.hex
+                    )
+                )
+                == progress
+            )
+        assert "ix_documents_checksum_sha256" in {
+            str(index["name"]) for index in inspect(engine).get_indexes("documents")
+        }
 
 
 def test_runtime_fingerprint_migration_preflights_chat_before_mutation(

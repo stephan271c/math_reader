@@ -9,7 +9,10 @@ from sqlalchemy import JSON, and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.results import dml_rowcount
-from app.document_pipeline.state import DocumentPipelineDocumentMissing
+from app.document_pipeline.state import (
+    DocumentPipelineDocumentMissing,
+    embedding_progress,
+)
 from app.documents.models import Document, DocumentArtifact
 from app.rag.drafts import (
     RagChunkDraft,
@@ -48,7 +51,7 @@ class RAGCheckpointRepository:
     ) -> dict[str, list[float] | None]:
         """Return resumable embeddings, creating null checkpoint rows if needed."""
 
-        await RAGWorkRepository(self.session).lock_active(fence=fence)
+        document = await RAGWorkRepository(self.session).lock_active(fence=fence)
         rows = (
             await self.session.execute(
                 select(DocumentChunk.chunk_id, DocumentChunk.embedding).where(
@@ -69,12 +72,11 @@ class RAGCheckpointRepository:
             embeddings: dict[str, list[float] | None] = {
                 chunk.chunk_id: None for chunk in result.chunks
             }
-            await _store_progress(
-                self.session,
-                fence=fence,
+            document.processing_progress_json = embedding_progress(
                 completed=0,
                 total=len(result.chunks),
-            )
+            ).model_dump(mode="json")
+            await self.session.flush()
             return embeddings
 
         embeddings = {
@@ -87,12 +89,6 @@ class RAGCheckpointRepository:
                 f"Stored chunk IDs for document {fence.document_id} do not match "
                 "the current indexing plan."
             )
-        await _store_progress(
-            self.session,
-            fence=fence,
-            completed=sum(value is not None for value in embeddings.values()),
-            total=len(result.chunks),
-        )
         return embeddings
 
     async def store_chunk_embeddings(
@@ -114,7 +110,7 @@ class RAGCheckpointRepository:
             raise ValueError(
                 "RAG checkpoint progress must satisfy 0 <= completed <= total."
             )
-        await RAGWorkRepository(self.session).lock_active(fence=fence)
+        document = await RAGWorkRepository(self.session).lock_active(fence=fence)
         updated = 0
         for chunk_id, embedding in embeddings.items():
             result = await self.session.execute(
@@ -158,26 +154,11 @@ class RAGCheckpointRepository:
                 f"Embedding checkpoint count for document {fence.document_id} "
                 "does not match the current indexing plan."
             )
-        await _store_progress(
-            self.session,
-            fence=fence,
+        document.processing_progress_json = embedding_progress(
             completed=durable_completed,
             total=total,
-        )
-
-
-async def _store_progress(
-    session: AsyncSession,
-    *,
-    fence: RAGExecutionFence,
-    completed: int,
-    total: int,
-) -> None:
-    await RAGWorkRepository(session).store_progress(
-        fence=fence,
-        completed=completed,
-        total=total,
-    )
+        ).model_dump(mode="json")
+        await self.session.flush()
 
 
 def _validate_embedding_batch(

@@ -23,7 +23,6 @@ import { mutationKeys, queryKeys } from "@/lib/query-keys";
 export type DocumentProcessingRetryIntent =
   | { type: "resume-statements"; documentId: string }
   | { type: "retry-ocr"; documentId: string }
-  | { type: "start-indexing"; documentId: string }
   | { type: "resume-indexing"; documentId: string };
 
 interface UseDocumentProcessingRetryOptions {
@@ -49,12 +48,6 @@ export function documentProcessingRetryIntentsForDocument(
     document.rag_indexing_state === "interrupted"
   ) {
     return [{ type: "resume-indexing", documentId: document.id }];
-  }
-  if (
-    document.status === "ocr_ready" &&
-    document.processing_progress?.phase === "embedding"
-  ) {
-    return [{ type: "start-indexing", documentId: document.id }];
   }
   if (
     document.status === "indexing_pending" &&
@@ -208,7 +201,6 @@ async function dispatchRetryIntent(
     case "retry-ocr":
       await retryDocumentOcr(apiUrl, intent.documentId, extractionSettings);
       return;
-    case "start-indexing":
     case "resume-indexing":
       await retryDocumentRag({
         client: backendClient(apiUrl),
@@ -238,11 +230,6 @@ function retrySuccessToast(intent: DocumentProcessingRetryIntent): {
         title: "OCR queued",
         description: "The document has been queued for OCR processing.",
       };
-    case "start-indexing":
-      return {
-        title: "Indexing started",
-        description: "The document has been queued for indexing.",
-      };
     case "resume-indexing":
       return {
         title: "Indexing resumed",
@@ -261,8 +248,6 @@ function retryFallbackError(intent: DocumentProcessingRetryIntent): string {
       return "Statement extraction resume failed.";
     case "retry-ocr":
       return "OCR retry failed.";
-    case "start-indexing":
-      return "Indexing start failed.";
     case "resume-indexing":
       return "Indexing resume failed.";
     default: {
@@ -278,8 +263,6 @@ function retryErrorTitle(intent: DocumentProcessingRetryIntent): string {
       return "Resume extraction failed";
     case "retry-ocr":
       return "OCR retry failed";
-    case "start-indexing":
-      return "Indexing start failed";
     case "resume-indexing":
       return "Indexing resume failed";
     default: {

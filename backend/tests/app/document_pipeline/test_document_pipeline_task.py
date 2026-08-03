@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 import logging
 from types import SimpleNamespace
@@ -45,7 +46,10 @@ from app.rag.models import DocumentChunk
 from app.rag.ownership import (
     RAGWorkRepository,
 )
-from app.rag.repository import RAGIndexingSourceStaleError
+from app.rag.repository import (
+    RAGIndexingCheckpointMismatchError,
+    RAGIndexingSourceStaleError,
+)
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 from tests.ocr_fixtures import canonical_ocr_payload
 from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
@@ -380,7 +384,7 @@ async def test_rag_compensation_failure_preserves_publication_exception(
     assert "compensation database unavailable" in caplog.text
 
 
-async def test_generic_rag_phase_admits_and_dispatches_the_durable_run_token(
+async def test_automatic_handoff_delivers_exact_durable_token_to_bound_worker(
     session_factory,
     app_factory,
     monkeypatch: pytest.MonkeyPatch,
@@ -411,17 +415,23 @@ async def test_generic_rag_phase_admits_and_dispatches_the_durable_run_token(
         capture_enqueue_event,
     )
 
-    dispatch = await _rag_phase_dispatcher(
-        session_factory
-    ).admit_prepared_handoff_and_dispatch(
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.chunks_pending
+        generation_id = document.pipeline_generation_id
+        await session.commit()
+
+    outcome = await process_document_statements(
         document_id,
-        expected_generation_id=await _generation_for_document(
-            session_factory, document_id
-        ),
-        parent_request_id="req_parent",
+        ExtractionConfigReference.environment().to_task_arg(),
+        expected_generation_id=generation_id,
+        correlation=CorrelationSnapshot(parent_request_id="req_parent"),
+        settings=pipeline_tasks.settings,
+        session_factory=session_factory,
     )
 
-    assert dispatch is not None
+    assert outcome is pipeline.PipelineTaskOutcome.COMPLETED
     assert captured["args"] == [document_id]
     assert captured["queue"] == "math_reader.ocr"
     headers = captured["headers"]
@@ -438,10 +448,65 @@ async def test_generic_rag_phase_admits_and_dispatches_the_durable_run_token(
     assert document.rag_indexing_state == RAGIndexingState.queued
     assert document.rag_indexing_run_token == headers[RAG_RUN_TOKEN_HEADER]
     assert document.pipeline_generation_id == headers[PIPELINE_GENERATION_ID_HEADER]
-    assert captured["observed_task"] is dispatch
+    observed_task = captured["observed_task"]
+    assert isinstance(observed_task, EnqueuedPipelineTask)
+    assert observed_task.document_id == document_id
     assert captured["settings"] is pipeline_tasks.settings
     assert captured["session_factory"] is session_factory
     assert captured["retry_attempt"] is None
+
+    runner_capture: dict[str, object] = {}
+
+    async def capture_runner(
+        runner_document_id,
+        *,
+        correlation,
+        expected_generation_id,
+        run_token,
+        redelivered,
+    ):
+        runner_capture.update(
+            document_id=runner_document_id,
+            correlation=correlation,
+            expected_generation_id=expected_generation_id,
+            run_token=run_token,
+            redelivered=redelivered,
+        )
+        return pipeline.PipelineTaskOutcome.COMPLETED
+
+    async def ignore_lifecycle_event(**_kwargs) -> None:
+        return None
+
+    monkeypatch.setattr(pipeline_tasks, "_run_document_rag_task", capture_runner)
+    monkeypatch.setattr(
+        pipeline, "record_pipeline_lifecycle_event", ignore_lifecycle_event
+    )
+
+    def run_bound_task() -> None:
+        process_document_rag_task.push_request(
+            id=str(captured["task_id"]),
+            retries=0,
+            headers=headers,
+        )
+        try:
+            process_document_rag_task.run(document_id)
+        finally:
+            process_document_rag_task.pop_request()
+
+    await asyncio.to_thread(run_bound_task)
+
+    assert runner_capture == {
+        "document_id": document_id,
+        "correlation": CorrelationSnapshot(
+            document_id=document_id,
+            celery_task_id=str(captured["task_id"]),
+            parent_request_id="req_parent",
+            pipeline_phase="rag",
+        ),
+        "expected_generation_id": document.pipeline_generation_id,
+        "run_token": document.rag_indexing_run_token,
+        "redelivered": False,
+    }
 
 
 async def test_generic_rag_phase_republishes_same_token_for_handoff_repair(
@@ -636,49 +701,114 @@ def test_rag_run_token_header_rejection_outcomes_are_distinct(
 
 
 @pytest.mark.parametrize(
-    ("token_headers", "expected"),
+    ("headers", "expected"),
     [
-        ({}, pipeline.PipelineTaskOutcome.REJECTED_MISSING_RUN_TOKEN),
         (
-            {RAG_RUN_TOKEN_HEADER: "not-a-uuid"},
+            {
+                PARENT_REQUEST_ID_HEADER: 123,
+                RAG_RUN_TOKEN_HEADER: uuid4(),
+            },
+            pipeline.PipelineTaskOutcome.REJECTED_MISSING_GENERATION,
+        ),
+        (
+            {
+                PARENT_REQUEST_ID_HEADER: "",
+                PIPELINE_GENERATION_ID_HEADER: "not-a-uuid",
+                RAG_RUN_TOKEN_HEADER: uuid4(),
+            },
+            pipeline.PipelineTaskOutcome.REJECTED_MALFORMED_GENERATION,
+        ),
+        (
+            {
+                PARENT_REQUEST_ID_HEADER: uuid4(),
+                PIPELINE_GENERATION_ID_HEADER: uuid4(),
+            },
+            pipeline.PipelineTaskOutcome.REJECTED_MISSING_RUN_TOKEN,
+        ),
+        (
+            {
+                PARENT_REQUEST_ID_HEADER: object(),
+                PIPELINE_GENERATION_ID_HEADER: uuid4(),
+                RAG_RUN_TOKEN_HEADER: "not-a-uuid",
+            },
             pipeline.PipelineTaskOutcome.REJECTED_MALFORMED_RUN_TOKEN,
         ),
     ],
 )
-def test_bound_rag_task_rejects_invalid_token_before_execution(
+def test_bound_rag_task_ignores_malformed_parent_and_returns_authority_rejection(
     monkeypatch: pytest.MonkeyPatch,
-    token_headers: dict[str, object],
+    headers: dict[str, object],
     expected: pipeline.PipelineTaskOutcome,
 ) -> None:
-    captured: dict[str, object] = {}
+    statuses: list[str] = []
 
     async def reject_runner(*_args, **_kwargs):
         raise AssertionError("rejected RAG delivery must not execute")
 
-    async def capture_lifecycle(**kwargs):
-        outcome = await kwargs["operation"](
-            CorrelationSnapshot(document_id=kwargs["document_id"])
-        )
-        captured["outcome"] = outcome
-        return outcome
+    async def capture_event(**kwargs):
+        statuses.append(kwargs["status"])
 
     monkeypatch.setattr(pipeline_tasks, "_run_document_rag_task", reject_runner)
-    monkeypatch.setattr(
-        pipeline_tasks,
-        "run_pipeline_task_lifecycle",
-        capture_lifecycle,
-    )
+    monkeypatch.setattr(pipeline, "record_pipeline_lifecycle_event", capture_event)
     process_document_rag_task.push_request(
-        id="rag-invalid-token",
+        id="rag-invalid-authority",
         retries=0,
-        headers={PIPELINE_GENERATION_ID_HEADER: uuid4(), **token_headers},
+        headers=headers,
     )
     try:
         process_document_rag_task.run(uuid4())
     finally:
         process_document_rag_task.pop_request()
 
-    assert captured["outcome"] is expected
+    assert statuses == [expected.value]
+
+
+@pytest.mark.parametrize("parent_request_id", [123, "", "   ", uuid4(), object()])
+def test_bound_rag_task_ignores_malformed_parent_with_valid_authority(
+    monkeypatch: pytest.MonkeyPatch,
+    parent_request_id: object,
+) -> None:
+    captured: dict[str, object] = {}
+    document_id = uuid4()
+    generation_id = uuid4()
+    run_token = uuid4()
+
+    async def capture_runner(*args, **kwargs):
+        captured["args"] = args
+        captured["kwargs"] = kwargs
+        return pipeline.PipelineTaskOutcome.COMPLETED
+
+    async def ignore_event(**_kwargs):
+        return None
+
+    monkeypatch.setattr(pipeline_tasks, "_run_document_rag_task", capture_runner)
+    monkeypatch.setattr(pipeline, "record_pipeline_lifecycle_event", ignore_event)
+    process_document_rag_task.push_request(
+        id="rag-valid-authority",
+        retries=0,
+        headers={
+            PARENT_REQUEST_ID_HEADER: parent_request_id,
+            PIPELINE_GENERATION_ID_HEADER: generation_id,
+            RAG_RUN_TOKEN_HEADER: run_token,
+        },
+    )
+    try:
+        process_document_rag_task.run(document_id)
+    finally:
+        process_document_rag_task.pop_request()
+
+    assert captured["args"] == (document_id,)
+    assert captured["kwargs"] == {
+        "correlation": CorrelationSnapshot(
+            document_id=document_id,
+            celery_task_id="rag-valid-authority",
+            parent_request_id=None,
+            pipeline_phase="rag",
+        ),
+        "expected_generation_id": generation_id,
+        "run_token": run_token,
+        "redelivered": False,
+    }
 
 
 def test_bound_task_lifecycle_rejects_non_mapping_headers_without_type_error(
@@ -1297,6 +1427,73 @@ async def test_process_document_rag_task_marks_failed_on_exception(
         document = await session.get(Document, document_id)
         assert document is not None
         assert document.status == DocumentStatus.indexing_failed
+
+
+async def test_checkpoint_mismatch_discards_plan_chunks_and_progress(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_statement_ready_document()
+    admission = await _admit_rag(session_factory, document_id)
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.rag_embedding_plan_key = "a" * 64
+        document.processing_progress_json = {
+            "phase": "embedding",
+            "completed": 1,
+            "total": 2,
+            "unit": "chunks",
+            "message": None,
+        }
+        session.add(
+            DocumentChunk(
+                document_id=document_id,
+                chunk_id="incompatible",
+                text="Incompatible",
+                search_text="incompatible",
+                embedding=[1.0, 0.0],
+            )
+        )
+        await session.commit()
+
+    class _MismatchedService:
+        def __init__(self, *args, **kwargs) -> None:
+            del args, kwargs
+
+        async def run_rag_chunking(self, *, config, fence, correlation):
+            del config, fence, correlation
+            raise RAGIndexingCheckpointMismatchError("incompatible checkpoint")
+
+    monkeypatch.setattr(pipeline_tasks, "RAGIndexingService", _MismatchedService)
+
+    with pytest.raises(
+        RAGIndexingCheckpointMismatchError,
+        match="incompatible checkpoint",
+    ):
+        await _process_document_rag(
+            document_id,
+            settings=pipeline_tasks.settings,
+            session_factory=session_factory,
+            embedding_runtime=StubEmbeddingRuntime(),
+            expected_generation_id=admission.pipeline_generation_id,
+            run_token=admission.run_token,
+        )
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        chunks = list(
+            await session.scalars(
+                select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+            )
+        )
+        assert document is not None
+        assert document.status is DocumentStatus.indexing_failed
+        assert document.rag_indexing_state is RAGIndexingState.interrupted
+        assert document.rag_embedding_plan_key is None
+        assert document.processing_progress_json is None
+        assert chunks == []
 
 
 @pytest.mark.parametrize(

@@ -180,10 +180,10 @@ def captured_document_tasks(
     ):
         from app.document_pipeline.publication import EnqueuedPipelineTask
 
-        del run_token
         captures.record_rag(
             document_id,
             expected_generation_id=expected_generation_id,
+            run_token=run_token,
             parent_request_id=parent_request_id,
             thread_id=threading.get_ident(),
         )

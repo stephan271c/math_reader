@@ -101,7 +101,9 @@ def celery_parent_request_id(celery_request: object | None) -> str | None:
         # diagnostic-only and must not prevent that typed outcome from running.
         return None
     parent_request_id = headers.get(pipeline_publication.PARENT_REQUEST_ID_HEADER)
-    return pipeline_publication.validate_optional_parent_request_id(parent_request_id)
+    if isinstance(parent_request_id, str) and parent_request_id.strip():
+        return parent_request_id
+    return None
 
 
 async def run_pipeline_task_lifecycle(

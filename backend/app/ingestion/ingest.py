@@ -223,7 +223,7 @@ class DocumentIngestService:
         self,
         document_id: UUID,
     ) -> RAGWorkAdmission:
-        """Explicitly start or replace resumable indexing."""
+        """Explicitly replace resumable indexing."""
 
         admission = await RAGWorkRepository(self.session).resume(document_id)
         if admission is not None:

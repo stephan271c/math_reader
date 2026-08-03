@@ -839,6 +839,71 @@ async def test_checkpoint_resume_selects_only_identity_and_embedding(
         assert unneeded_column not in selected_sql
 
 
+async def test_existing_checkpoint_hydration_preserves_committed_progress_until_batch(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id = await app_factory.create_document(
+        status=DocumentStatus.indexing_pending
+    )
+    fence = await _claim_fence(session_factory, document_id)
+    result = _checkpoint_result(document_id, chunk_count=2)
+    await _claim_plan(session_factory, fence, result)
+    persisted_progress = {
+        "phase": "embedding",
+        "completed": 0,
+        "total": 2,
+        "unit": "chunks",
+        "message": None,
+    }
+    async with session_factory() as session:
+        repository = _checkpoint_repository(session)
+        await repository.load_or_create_chunk_embeddings(result=result, fence=fence)
+        chunk = await session.scalar(
+            select(DocumentChunk).where(DocumentChunk.chunk_id == "chunk_000")
+        )
+        document = await session.get(Document, document_id)
+        assert chunk is not None
+        assert document is not None
+        chunk.embedding = [1.0] * get_settings().pgvector_dimensions
+        document.processing_progress_json = persisted_progress
+        await session.commit()
+
+    async with session_factory() as session:
+        embeddings = await _checkpoint_repository(
+            session
+        ).load_or_create_chunk_embeddings(result=result, fence=fence)
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert embeddings["chunk_000"] is not None
+        assert embeddings["chunk_001"] is None
+        assert document.processing_progress_json == persisted_progress
+        await session.commit()
+
+    async with session_factory() as session:
+        await _checkpoint_repository(session).store_chunk_embeddings(
+            embeddings={
+                "chunk_001": [2.0] * get_settings().pgvector_dimensions,
+            },
+            fence=fence,
+            completed=2,
+            total=2,
+            expected_dimensions=get_settings().pgvector_dimensions,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.processing_progress_json == {
+            "phase": "embedding",
+            "completed": 2,
+            "total": 2,
+            "unit": "chunks",
+            "message": None,
+        }
+
+
 async def test_duplicate_embedding_batch_accepts_already_committed_checkpoints(
     session_factory,
     app_factory,

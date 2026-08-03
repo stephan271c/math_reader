@@ -23,6 +23,7 @@ from app.documents.pdf_uploads import ValidatedSourcePdf
 from app.ingestion.ingest import DocumentIngestService
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
+from app.rag.ownership import RAGWorkRepository
 from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
 
 
@@ -714,7 +715,11 @@ async def test_concurrent_explicit_rag_retries_create_distinct_tokens(
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
-        document.status = DocumentStatus.indexing_failed
+        admission = await RAGWorkRepository(session).admit_prepared_handoff(
+            document_id,
+            expected_generation_id=document.pipeline_generation_id,
+        )
+        assert admission is not None
         await session.commit()
 
     ready = 0
@@ -737,7 +742,7 @@ async def test_concurrent_explicit_rag_retries_create_distinct_tokens(
 
     results = await asyncio.gather(retry(), retry())
 
-    assert [result.outcome.value for result in results] == ["admitted", "admitted"]
+    assert [result.outcome.value for result in results] == ["resumed", "resumed"]
     assert results[0].run_token != results[1].run_token
     async with session_factory() as session:
         stored = await session.get(Document, document_id)

@@ -15,6 +15,7 @@ from app.rag.ownership import (
     rag_embedding_plan_key,
 )
 from app.rag.repository import RAGCheckpointRepository
+import app.rag.repository as rag_repository
 from doc_processing.retrieval.contracts import (
     RAGChunkingConfig,
     RagChunkerSnapshot,
@@ -63,8 +64,11 @@ async def _admit_ready(app_factory: AppTestFactory, session_factory, pdf_bytes: 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
-        document.status = DocumentStatus.indexing_failed
-        admission = await RAGWorkRepository(session).resume(document_id)
+        document.status = DocumentStatus.statements_ready
+        admission = await RAGWorkRepository(session).admit_prepared_handoff(
+            document_id,
+            expected_generation_id=document.pipeline_generation_id,
+        )
         assert admission is not None
         await session.commit()
     return document_id, admission
@@ -230,12 +234,67 @@ async def test_complete_legacy_revision_zero_artifact_is_rag_ready(
         artifact = await session.get(DocumentArtifact, document_id)
         assert document is not None
         assert artifact is not None
-        document.status = DocumentStatus.indexing_failed
+        document.status = DocumentStatus.statements_ready
         artifact.ocr_revision = 0
-        admission = await RAGWorkRepository(session).resume(document_id)
+        admission = await RAGWorkRepository(session).admit_prepared_handoff(
+            document_id,
+            expected_generation_id=document.pipeline_generation_id,
+        )
 
     assert admission is not None
     assert admission.outcome == RAGAdmissionOutcome.admitted
+
+
+@pytest.mark.parametrize(
+    "status",
+    [DocumentStatus.ocr_ready, DocumentStatus.indexing_failed],
+)
+async def test_explicit_resume_rejects_status_without_rag_authority(
+    app_factory: AppTestFactory,
+    session_factory,
+    pdf_bytes: bytes,
+    status: DocumentStatus,
+) -> None:
+    _, document_id = await app_factory.create_project_with_ocr_document(
+        source_pdf=pdf_bytes
+    )
+    progress = {
+        "phase": "embedding",
+        "completed": 1,
+        "total": 2,
+        "unit": "chunks",
+        "message": None,
+    }
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = status
+        document.processing_progress_json = progress
+        document.rag_embedding_plan_key = "a" * 64
+        session.add(
+            DocumentChunk(
+                document_id=document_id,
+                chunk_id="preserved",
+                text="Preserved",
+                search_text="preserved",
+                embedding=[1.0, 0.0],
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        assert await RAGWorkRepository(session).resume(document_id) is None
+        document = await session.get(Document, document_id)
+        chunk = await session.scalar(
+            select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
+        assert document is not None
+        assert document.rag_indexing_state is None
+        assert document.rag_indexing_run_token is None
+        assert document.rag_embedding_plan_key == "a" * 64
+        assert document.processing_progress_json == progress
+        assert chunk is not None
+        assert chunk.embedding is not None
 
 
 async def test_claim_allows_only_explicit_broker_redelivery_of_active_token(
@@ -309,11 +368,11 @@ async def test_checkpoint_batch_and_progress_are_one_fenced_transaction(
 
     async with session_factory() as session:
 
-        async def fail_progress(*_args, **_kwargs) -> None:
+        def fail_progress(*_args, **_kwargs):
             raise RuntimeError("progress write failed")
 
         with monkeypatch.context() as patch:
-            patch.setattr(RAGWorkRepository, "store_progress", fail_progress)
+            patch.setattr(rag_repository, "embedding_progress", fail_progress)
             with pytest.raises(RuntimeError, match="progress write failed"):
                 await RAGCheckpointRepository(session).store_chunk_embeddings(
                     embeddings={"chunk_0": [1.0, 0.0]},
@@ -396,8 +455,6 @@ async def test_replaced_token_cannot_mutate_the_resumed_run(
                 expected_dimensions=2,
             )
         with pytest.raises(RAGOwnershipLostError):
-            await repository.store_progress(fence=old_fence, completed=1, total=1)
-        with pytest.raises(RAGOwnershipLostError):
             await repository.complete(fence=old_fence)
         assert not await repository.fail_if_owned(fence=old_fence)
         assert not await repository.interrupt_if_current(fence=old_fence)
@@ -408,6 +465,73 @@ async def test_replaced_token_cannot_mutate_the_resumed_run(
         assert document.rag_indexing_run_token == replacement.run_token
         assert document.rag_indexing_state is RAGIndexingState.queued
         assert document.processing_progress_json is None
+
+
+async def test_checkpoint_discard_rolls_back_plan_chunks_and_progress_together(
+    app_factory: AppTestFactory,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    document_id, admission = await _admit_ready(app_factory, session_factory, pdf_bytes)
+    fence = _fence(admission)
+    progress = {
+        "phase": "embedding",
+        "completed": 1,
+        "total": 2,
+        "unit": "chunks",
+        "message": None,
+    }
+    async with session_factory() as session:
+        repository = RAGWorkRepository(session)
+        assert await repository.claim(
+            document_id,
+            run_token=admission.run_token,
+            expected_generation_id=admission.pipeline_generation_id,
+        )
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.rag_embedding_plan_key = "a" * 64
+        document.processing_progress_json = progress
+        session.add(
+            DocumentChunk(
+                document_id=document_id,
+                chunk_id="checkpoint",
+                text="Checkpoint",
+                search_text="checkpoint",
+                embedding=[1.0, 0.0],
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        assert await RAGWorkRepository(session).fail_if_owned(
+            fence=fence,
+            discard_checkpoint=True,
+        )
+        document = await session.get(Document, document_id)
+        chunks = list(
+            await session.scalars(
+                select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+            )
+        )
+        assert document is not None
+        assert document.rag_embedding_plan_key is None
+        assert document.processing_progress_json is None
+        assert chunks == []
+        await session.rollback()
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        chunk = await session.scalar(
+            select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
+        assert document is not None
+        assert document.status is DocumentStatus.indexing_pending
+        assert document.rag_indexing_state is RAGIndexingState.active
+        assert document.rag_embedding_plan_key == "a" * 64
+        assert document.processing_progress_json == progress
+        assert chunk is not None
+        assert chunk.embedding is not None
 
 
 async def test_stale_generation_cannot_checkpoint_progress(
@@ -431,8 +555,10 @@ async def test_stale_generation_cannot_checkpoint_progress(
         await session.commit()
     async with session_factory() as session:
         with pytest.raises(RAGOwnershipLostError):
-            await RAGWorkRepository(session).store_progress(
+            await RAGCheckpointRepository(session).store_chunk_embeddings(
+                embeddings={"missing": [1.0, 0.0]},
                 fence=fence,
                 completed=0,
                 total=1,
+                expected_dimensions=2,
             )

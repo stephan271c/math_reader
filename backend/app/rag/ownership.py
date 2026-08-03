@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import EmbeddingBackend
 from app.db.results import dml_rowcount
-from app.document_pipeline.state import embedding_progress
 from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document, DocumentArtifact
 from app.rag.drafts import RagIndexingResult
@@ -148,30 +147,17 @@ class RAGWorkRepository:
         artifact = await self.session.get(DocumentArtifact, document_id)
         if not _artifact_is_rag_ready(artifact):
             return None
-        resumable = document.rag_indexing_state in {
+        if document.rag_indexing_state not in {
             RAGIndexingState.queued,
             RAGIndexingState.active,
             RAGIndexingState.interrupted,
-        }
-        if not resumable and document.status not in {
-            DocumentStatus.ocr_ready,
-            DocumentStatus.indexing_failed,
         }:
             return None
         document.status = DocumentStatus.chunks_pending
         document.rag_indexing_state = RAGIndexingState.queued
         document.rag_indexing_run_token = uuid4()
-        if not resumable:
-            document.rag_embedding_plan_key = None
-            document.processing_progress_json = None
-            await self.session.execute(
-                delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
-            )
         await self.session.flush()
-        return _admission(
-            document,
-            RAGAdmissionOutcome.resumed if resumable else RAGAdmissionOutcome.admitted,
-        )
+        return _admission(document, RAGAdmissionOutcome.resumed)
 
     async def _lock_document(self, document_id: UUID) -> Document | None:
         return await self.session.scalar(
@@ -230,7 +216,7 @@ class RAGWorkRepository:
     async def lock_active(self, *, fence: RAGExecutionFence) -> Document:
         """Lock and validate the canonical owner before derived-row mutations."""
 
-        locked = await self.session.execute(
+        document = await self.session.scalar(
             update(Document)
             .where(
                 Document.id == fence.document_id,
@@ -238,15 +224,11 @@ class RAGWorkRepository:
                 Document.rag_indexing_run_token == fence.run_token,
                 Document.rag_indexing_state == RAGIndexingState.active,
             )
-            .values(rag_indexing_run_token=fence.run_token)
-        )
-        if dml_rowcount(locked) != 1:
-            raise RAGOwnershipLostError(
-                f"RAG run {fence.run_token} no longer owns active work."
+            .values(
+                rag_indexing_run_token=fence.run_token,
+                updated_at=Document.updated_at,
             )
-        document = await self.session.scalar(
-            select(Document)
-            .where(Document.id == fence.document_id)
+            .returning(Document)
             .execution_options(populate_existing=True)
         )
         if document is None:
@@ -295,6 +277,7 @@ class RAGWorkRepository:
         document.rag_indexing_state = RAGIndexingState.interrupted
         if discard_checkpoint:
             document.rag_embedding_plan_key = None
+            document.processing_progress_json = None
             await self.session.execute(
                 delete(DocumentChunk).where(
                     DocumentChunk.document_id == fence.document_id
@@ -302,19 +285,6 @@ class RAGWorkRepository:
             )
         await self.session.flush()
         return True
-
-    async def store_progress(
-        self,
-        *,
-        fence: RAGExecutionFence,
-        completed: int,
-        total: int,
-    ) -> None:
-        document = await self.lock_active(fence=fence)
-        document.processing_progress_json = embedding_progress(
-            completed=completed, total=total
-        ).model_dump(mode="json")
-        await self.session.flush()
 
 
 def _admission(document: Document, outcome: RAGAdmissionOutcome) -> RAGWorkAdmission:

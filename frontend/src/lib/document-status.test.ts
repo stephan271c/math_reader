@@ -235,7 +235,7 @@ test("documentStatusLabelForDocument distinguishes ready, interrupted, and unkno
         message: null,
       },
     }),
-    "Ready to index",
+    "OCR complete",
   );
   assert.equal(
     documentStatusLabelForDocument({

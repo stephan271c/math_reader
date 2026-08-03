@@ -24,7 +24,7 @@ test("documentProcessingRetryIntentsForDocument resolves retryable statuses", ()
         message: null,
       },
     }),
-    [{ type: "start-indexing", documentId: "doc-ready-to-index" }],
+    [{ type: "resume-statements", documentId: "doc-ready-to-index" }],
   );
   assert.deepEqual(
     documentProcessingRetryIntentsForDocument({

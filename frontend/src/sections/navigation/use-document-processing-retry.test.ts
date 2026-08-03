@@ -135,15 +135,6 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
       })}`,
     },
     {
-      intent: { type: "start-indexing", documentId: "doc-1" },
-      expectedStatus: "chunks_pending",
-      expectedBody: undefined,
-      expectedToast: "Indexing started",
-      expectedUrl: `http://api.test${buildApiPath(apiRoutes.retryDocumentRag, {
-        document_id: "doc-1",
-      })}`,
-    },
-    {
       intent: { type: "resume-indexing", documentId: "doc-1" },
       expectedStatus: "chunks_pending",
       expectedBody: undefined,

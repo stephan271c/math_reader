@@ -63,6 +63,7 @@ class StatementTaskCall:
 class RagTaskCall:
     document_id: str
     expected_generation_id: str
+    run_token: str
     parent_request_id: str | None
     thread_id: int
 
@@ -133,6 +134,7 @@ class CapturedDocumentTasks:
         document_id: object,
         *,
         expected_generation_id: object,
+        run_token: object,
         parent_request_id: str | None,
         thread_id: int,
     ) -> None:
@@ -142,6 +144,7 @@ class CapturedDocumentTasks:
             RagTaskCall(
                 document_id=str(document_id),
                 expected_generation_id=str(expected_generation_id),
+                run_token=str(run_token),
                 parent_request_id=parent_request_id,
                 thread_id=thread_id,
             )

@@ -137,16 +137,6 @@ function retryActionForIntent(
         variant: "outline",
         onClick: () => options.onRetryProcessing(intent),
       };
-    case "start-indexing":
-      return {
-        disabled: options.retrying,
-        icon: "refresh",
-        id: `${intent.documentId}:start-indexing`,
-        label: "Start indexing",
-        loading: options.retrying,
-        variant: "outline",
-        onClick: () => options.onRetryProcessing(intent),
-      };
     case "resume-indexing":
       return {
         disabled: options.retrying,

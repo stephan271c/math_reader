@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 from uuid import UUID, uuid4
 
 import pytest
@@ -17,7 +18,10 @@ from app.ingestion.ingest import DocumentIngestService, DocumentWorkAdmission
 from app.ingestion.ocr import DocumentOcrService
 from app.ingestion.ocr_providers.contracts import OcrParseResult
 from app.observability.pipeline import PipelineTaskOutcome
-from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
+from doc_processing.layout.artifacts.pdf_line_index import (
+    PDF_LINE_INDEX_VERSION,
+    build_pdf_line_index,
+)
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from tests.alignment_fixtures import alignment_source_fixture
 from tests.app.documents.routes.document_enqueue_scenarios import (
@@ -210,6 +214,7 @@ async def test_retry_document_ocr_repairs_complete_older_line_index_in_same_gene
     captured_document_tasks,
 ) -> None:
     source_fixture = alignment_source_fixture("Repaired mapped text.")
+    expected_line_index = build_pdf_line_index(source_fixture.source_pdf).to_payload()
     _, document_id = await app_factory.create_project_with_ocr_document(
         source_pdf=source_fixture.source_pdf,
         ocr_markdown=source_fixture.markdown_text,
@@ -220,6 +225,7 @@ async def test_retry_document_ocr_repairs_complete_older_line_index_in_same_gene
         artifact = await session.get(DocumentArtifact, document_id)
         assert document is not None
         assert artifact is not None
+        assert artifact.pdf_line_index_json == expected_line_index
         generation_id = document.pipeline_generation_id
         built = await AlignmentIndexService().rebuild_document_alignment(
             document_id=document_id,
@@ -236,6 +242,10 @@ async def test_retry_document_ocr_repairs_complete_older_line_index_in_same_gene
             **legacy_page.alignment_json,
             "pipeline_generation_id": str(uuid4()),
         }
+        legacy_line_index = deepcopy(expected_line_index)
+        assert legacy_line_index["lines"]
+        legacy_line_index["lines"][0]["norm"] = "legacy normalization sentinel"
+        artifact.pdf_line_index_json = legacy_line_index
         artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION - 1
         await session.commit()
 
@@ -297,6 +307,7 @@ async def test_retry_document_ocr_repairs_complete_older_line_index_in_same_gene
     assert document.pipeline_generation_id == generation_id
     assert document.status is DocumentStatus.ocr_ready
     assert artifact.pdf_line_index_version == PDF_LINE_INDEX_VERSION
+    assert artifact.pdf_line_index_json == expected_line_index
     assert pages
     assert {page.pipeline_generation_id for page in pages} == {generation_id}
     assert all("pipeline_generation_id" not in page.alignment_json for page in pages)

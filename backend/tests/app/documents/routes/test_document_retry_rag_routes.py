@@ -15,6 +15,7 @@ from app.documents.models import Document, DocumentArtifact
 from app.ingestion.ingest import record_rag_admission
 from app.observability.models import ObservabilityEvent
 from app.rag.dispatch import DurableAdmittedRAGPhaseDispatcher
+from app.rag.models import DocumentChunk
 from app.rag.ownership import RAGWorkRepository
 from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
 from tests.app.documents.routes.document_enqueue_scenarios import (
@@ -78,6 +79,9 @@ async def test_retry_document_rag_requeues_failed_indexing_once(
         assert captured_document_tasks.rag_calls[0].expected_generation_id == str(
             document.pipeline_generation_id
         )
+        assert captured_document_tasks.rag_calls[0].run_token == str(
+            document.rag_indexing_run_token
+        )
 
 
 async def test_retry_document_rag_explicitly_replaces_existing_admission(
@@ -127,11 +131,14 @@ async def test_retry_document_rag_explicitly_replaces_existing_admission(
     assert [
         (event.status, event.correlation_json.get("request_id")) for event in events
     ] == [
-        ("admitted", "req-rag-resumed"),
+        ("resumed", "req-rag-resumed"),
         ("resumed", "req-rag-joined"),
     ]
     assert events[0].payload_json is not None
     assert events[0].payload_json["run_token"] != events[1].payload_json["run_token"]
+    assert captured_document_tasks.rag_calls[0].run_token != (
+        captured_document_tasks.rag_calls[1].run_token
+    )
 
 
 async def test_concurrent_explicit_rag_resumes_each_publish_a_new_token(
@@ -260,6 +267,8 @@ async def test_retry_document_rag_rejects_nonfailed_indexing_statuses(
         document = await session.get(Document, document_id)
         assert document is not None
         document.status = status
+        document.rag_indexing_state = None
+        document.rag_indexing_run_token = None
         await session.commit()
 
     response = await client.post(f"/api/v1/documents/{document_id}/rag/retry")
@@ -316,7 +325,14 @@ async def test_retry_document_rag_accepts_zero_statement_rows(
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
+        document.status = DocumentStatus.statements_ready
+        admission = await RAGWorkRepository(session).admit_prepared_handoff(
+            document_id,
+            expected_generation_id=document.pipeline_generation_id,
+        )
+        assert admission is not None
         document.status = DocumentStatus.indexing_failed
+        document.rag_indexing_state = RAGIndexingState.interrupted
         await session.commit()
 
     response = await client.post(f"/api/v1/documents/{document_id}/rag/retry")
@@ -326,21 +342,62 @@ async def test_retry_document_rag_accepts_zero_statement_rows(
     assert captured_document_tasks.rag_payloads() == [str(document_id)]
 
 
-async def test_retry_document_rag_starts_ocr_ready_document(
+@pytest.mark.parametrize(
+    "status",
+    [DocumentStatus.ocr_ready, DocumentStatus.indexing_failed],
+)
+async def test_retry_document_rag_rejects_status_only_document(
     client,
     app_factory: AppTestFactory,
+    session_factory,
     pdf_bytes: bytes,
     captured_document_tasks,
+    status: DocumentStatus,
 ) -> None:
     _, document_id = await app_factory.create_project_with_ocr_document(
         source_pdf=pdf_bytes
     )
+    progress = {
+        "phase": "embedding",
+        "completed": 1,
+        "total": 2,
+        "unit": "chunks",
+        "message": None,
+    }
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = status
+        document.rag_embedding_plan_key = "a" * 64
+        document.processing_progress_json = progress
+        session.add(
+            DocumentChunk(
+                document_id=document_id,
+                chunk_id="preserved",
+                text="Preserved",
+                search_text="preserved",
+                embedding=[1.0] * 1024,
+            )
+        )
+        await session.commit()
 
     response = await client.post(f"/api/v1/documents/{document_id}/rag/retry")
 
-    assert response.status_code == 200
-    assert response.json()["status"] == "chunks_pending"
-    assert captured_document_tasks.rag_payloads() == [str(document_id)]
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "document_rag_retry_not_allowed"
+    assert captured_document_tasks.rag_calls == []
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        chunk = await session.scalar(
+            select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
+        assert document is not None
+        assert document.rag_indexing_state is None
+        assert document.rag_indexing_run_token is None
+        assert document.rag_embedding_plan_key == "a" * 64
+        assert document.processing_progress_json == progress
+        assert chunk is not None
+        assert chunk.embedding is not None
 
 
 async def test_retry_document_rag_rejects_ocr_incomplete_failed_document(

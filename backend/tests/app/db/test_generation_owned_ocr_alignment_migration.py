@@ -88,6 +88,8 @@ def test_generation_owned_ocr_alignment_migration_backfills_and_rewrites_shards(
 
         document_id = uuid4()
         generation_id = uuid4()
+        legacy_nested_generation_id = uuid4()
+        assert legacy_nested_generation_id != generation_id
         stale_document_id = uuid4()
         stale_generation_id = uuid4()
         source_pdf_sha256 = "c" * 64
@@ -96,6 +98,7 @@ def test_generation_owned_ocr_alignment_migration_backfills_and_rewrites_shards(
             "source_alignment_version": 9,
             "document_id": str(document_id),
             "page_index": 0,
+            "pipeline_generation_id": str(legacy_nested_generation_id),
             "source_hashes": {
                 "ocr_markdown_sha256": "a" * 64,
                 "ocr_blocks_sha256": "b" * 64,
@@ -243,6 +246,7 @@ def test_generation_owned_ocr_alignment_migration_backfills_and_rewrites_shards(
         assert page_row.alignment_version == 9
         expected_alignment = dict(legacy_alignment)
         expected_alignment.pop("source_hashes")
+        expected_alignment.pop("pipeline_generation_id")
         expected_alignment.update(version=5)
         assert page_row.alignment_json == expected_alignment
         assert "source_hashes" not in page_row.alignment_json

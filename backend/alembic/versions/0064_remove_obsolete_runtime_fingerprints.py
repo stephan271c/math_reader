@@ -201,8 +201,21 @@ def _rewrite_snapshot(
     context: str,
 ) -> dict[str, Any] | None:
     snapshot = _require_object(value, context=context)
-    if not all(isinstance(snapshot.get(key), str) for key in ("id", "title", "status")):
-        raise RuntimeError(f"{context} identity, title, or status is invalid")
+    document_id = snapshot.get("id")
+    if not isinstance(document_id, str):
+        return None
+    try:
+        lookup_id = str(UUID(document_id))
+    except ValueError:
+        # Historical snapshots were not foreign-key backed. A malformed or
+        # deleted reference is an orphan, not a reason to strand the upgrade.
+        return None
+    identity = identities.get(lookup_id)
+    if identity is None:
+        return None
+
+    if not all(isinstance(snapshot.get(key), str) for key in ("title", "status")):
+        raise RuntimeError(f"{context} title or status is invalid")
 
     pipeline_generation_id: str | None = None
     if not legacy:
@@ -214,24 +227,20 @@ def _rewrite_snapshot(
             snapshot["pipeline_generation_id"],
             context=f"{context} pipeline generation ID",
         )
-
-    try:
-        lookup_id = str(UUID(snapshot["id"]))
-    except ValueError:
-        # Historical snapshots were not foreign-key backed. A malformed or
-        # deleted reference is an orphan, not a reason to strand the upgrade.
-        return None
-    identity = identities.get(lookup_id)
-    if identity is None:
-        return None
-    if not legacy:
         return {
-            "id": snapshot["id"],
+            "id": document_id,
             "title": snapshot["title"],
             "status": snapshot["status"],
             "pipeline_generation_id": pipeline_generation_id,
             "ocr_revision": snapshot["ocr_revision"],
         }
+
+    legacy_digests = _legacy_snapshot_digests(snapshot)
+    if legacy_digests is None and snapshot["status"] in _OCR_READY_STATUSES:
+        # The five-field snapshot contract derives OCR availability from both
+        # revision and status. Malformed legacy identity cannot conservatively
+        # represent an OCR-ready historical snapshot, so omit it.
+        return None
     historical_has_ocr = _legacy_snapshot_has_ocr(snapshot)
     current_identity_preserves_ocr = bool(
         identity.ocr_revision > 0 or snapshot["status"] in _OCR_READY_STATUSES
@@ -246,7 +255,7 @@ def _rewrite_snapshot(
         )
         ocr_revision = 1 if historical_has_ocr else 0
     return {
-        "id": snapshot["id"],
+        "id": document_id,
         "title": snapshot["title"],
         "status": snapshot["status"],
         "pipeline_generation_id": pipeline_generation_id,
@@ -332,17 +341,20 @@ def _rewrite_project_document_events(
     for index, raw_event in enumerate(value):
         event_context = f"{context} entry {index}"
         event = _require_object(raw_event, context=event_context)
-        model_status = event.get("model_status")
-        if model_status not in _MODEL_DOCUMENT_STATUSES:
-            raise RuntimeError(f"{event_context} model status is invalid")
         snapshot = _rewrite_snapshot(
             event.get("snapshot"),
             identities=identities,
             legacy=legacy,
             context=f"{event_context} snapshot",
         )
-        if snapshot is not None:
-            rewritten.append({"snapshot": snapshot, "model_status": model_status})
+        if snapshot is None:
+            continue
+        model_status = event.get("model_status")
+        if not isinstance(model_status, str) or (
+            model_status not in _MODEL_DOCUMENT_STATUSES
+        ):
+            raise RuntimeError(f"{event_context} model status is invalid")
+        rewritten.append({"snapshot": snapshot, "model_status": model_status})
     return rewritten
 
 

@@ -17,7 +17,7 @@ export function uploadFinishedToastForDocument(
       return {
         level: "warning",
         title: "PDF saved, statement extraction failed",
-        description: `${fileName} is synced to the project. Resume or restart extraction from the document list.`,
+        description: `${fileName} is synced to the project. Resume extraction from the document list.`,
       };
     case "indexing_failed":
       return {

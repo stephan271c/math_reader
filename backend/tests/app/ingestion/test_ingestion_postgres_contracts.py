@@ -195,7 +195,11 @@ async def test_postgres_explicit_rag_retries_replace_in_document_lock_order(
     async with factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
-        document.status = DocumentStatus.indexing_failed
+        admission = await RAGWorkRepository(session).admit_prepared_handoff(
+            document_id,
+            expected_generation_id=document.pipeline_generation_id,
+        )
+        assert admission is not None
         await session.commit()
 
     barrier = _TwoPartyBarrier()
@@ -221,10 +225,7 @@ async def test_postgres_explicit_rag_retries_replace_in_document_lock_order(
 
     first, second = await asyncio.gather(retry(), retry())
 
-    assert {first.outcome, second.outcome} == {
-        RAGAdmissionOutcome.admitted,
-        RAGAdmissionOutcome.resumed,
-    }
+    assert first.outcome is second.outcome is RAGAdmissionOutcome.resumed
     assert first.run_token != second.run_token
 
     async with factory() as session:
@@ -274,9 +275,11 @@ async def test_postgres_checkpoint_hydrates_pgvector_as_builtin_floats(
     async with factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
-        document.status = DocumentStatus.indexing_failed
         ownership = RAGWorkRepository(session)
-        admission = await ownership.resume(document_id)
+        admission = await ownership.admit_prepared_handoff(
+            document_id,
+            expected_generation_id=document.pipeline_generation_id,
+        )
         assert admission is not None
         assert await ownership.claim(
             document_id,
@@ -368,9 +371,11 @@ async def test_postgres_resume_fences_waiting_stale_batch_without_deadlock(
     async with factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
-        document.status = DocumentStatus.indexing_failed
         ownership = RAGWorkRepository(session)
-        admission = await ownership.resume(document_id)
+        admission = await ownership.admit_prepared_handoff(
+            document_id,
+            expected_generation_id=document.pipeline_generation_id,
+        )
         assert admission is not None
         assert await ownership.claim(
             document_id,
