@@ -28,6 +28,7 @@ async def test_read_file_reads_default_window(
         document_id=str(document_id),
     )
 
+    assert result["title"] == "paper.pdf"
     assert result["content_type"] == "ocr_markdown"
     assert result["line_numbering"] == "1-indexed"
     assert result["offset"] == 1
@@ -132,6 +133,14 @@ async def test_read_file_exposes_overlapping_chunks_as_citation_sources(
     assert [source["sourceRef"] for source in artifact["sources"]] == [
         "chunk_001",
         "chunk_002",
+    ]
+    assert [source["documentTitle"] for source in artifact["sources"]] == [
+        "paper.pdf",
+        "paper.pdf",
+    ]
+    assert [source["title"] for source in artifact["sources"]] == [
+        "paper.pdf",
+        "paper.pdf",
     ]
 
 

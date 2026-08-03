@@ -226,7 +226,7 @@ class DocumentsRepository:
         return await self.session.scalar(
             select(Document)
             .options(
-                load_only(Document.id, raiseload=True),
+                load_only(Document.id, Document.title, raiseload=True),
                 selectinload(Document.artifact).load_only(
                     DocumentArtifact.ocr_markdown,
                     raiseload=True,
