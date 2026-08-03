@@ -152,21 +152,27 @@ class DocumentsRepository:
             return None
         return OcrLayoutSourceIdentityRow(*row)
 
-    async def _get_with_artifact_fields(
+    async def _get_alignment_source_with_artifact_fields(
         self,
         document_id: UUID,
         *artifact_fields: Any,
     ) -> Document | None:
-        """Load only the exact artifact columns a specialized reader expects."""
+        """Load only document identity and artifacts consumed by alignment."""
 
-        if artifact_fields:
-            artifact_option = selectinload(Document.artifact).load_only(
-                *artifact_fields
-            )
-        else:
-            artifact_option = selectinload(Document.artifact)
         return await self.session.scalar(
-            select(Document).options(artifact_option).where(Document.id == document_id)
+            select(Document)
+            .options(
+                load_only(
+                    Document.id,
+                    Document.pipeline_generation_id,
+                    raiseload=True,
+                ),
+                selectinload(Document.artifact).load_only(
+                    *artifact_fields,
+                    raiseload=True,
+                ),
+            )
+            .where(Document.id == document_id)
         )
 
     async def get_alignment_read_source(
@@ -175,7 +181,7 @@ class DocumentsRepository:
     ) -> AlignmentReadSource | None:
         """Return current-generation OCR Markdown for alignment-backed reads."""
 
-        document = await self._get_with_artifact_fields(
+        document = await self._get_alignment_source_with_artifact_fields(
             document_id,
             DocumentArtifact.ocr_markdown,
             DocumentArtifact.ocr_revision,
@@ -190,7 +196,7 @@ class DocumentsRepository:
     ) -> AlignmentPageBuildSource | None:
         """Return only the OCR and line-index material consumed by alignment."""
 
-        document = await self._get_with_artifact_fields(
+        document = await self._get_alignment_source_with_artifact_fields(
             document_id,
             DocumentArtifact.ocr_markdown,
             DocumentArtifact.ocr_blocks_json,
@@ -208,7 +214,7 @@ class DocumentsRepository:
     ) -> PageAlignmentSummaryReadSource | None:
         """Return current generation for page-summary freshness checks."""
 
-        document = await self._get_with_artifact_fields(
+        document = await self._get_alignment_source_with_artifact_fields(
             document_id,
             DocumentArtifact.ocr_revision,
         )
@@ -217,16 +223,28 @@ class DocumentsRepository:
         return page_alignment_summary_read_source_from_document(document)
 
     async def get_for_markdown_read(self, document_id: UUID) -> Document | None:
-        return await self._get_with_artifact_fields(
-            document_id,
-            DocumentArtifact.ocr_markdown,
+        return await self.session.scalar(
+            select(Document)
+            .options(
+                load_only(Document.id, raiseload=True),
+                selectinload(Document.artifact).load_only(
+                    DocumentArtifact.ocr_markdown,
+                    raiseload=True,
+                ),
+            )
+            .where(Document.id == document_id)
         )
 
     async def get_for_pdf_read(self, document_id: UUID) -> Document | None:
-        return await self._get_with_artifact_fields(
-            document_id,
-            DocumentArtifact.source_pdf,
-            DocumentArtifact.annotated_pdf,
+        return await self.session.scalar(
+            select(Document)
+            .options(
+                selectinload(Document.artifact).load_only(
+                    DocumentArtifact.source_pdf,
+                    DocumentArtifact.annotated_pdf,
+                )
+            )
+            .where(Document.id == document_id)
         )
 
     async def get_for_ocr_pdf_read(self, document_id: UUID) -> Document | None:

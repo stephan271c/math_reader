@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import argparse
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import lru_cache
-import json
 import os
 from pathlib import Path, PurePosixPath
 import sys
@@ -316,52 +314,3 @@ def _validation_issues(exc: ValidationError) -> list[dict[str, object]]:
         }
         for error in exc.errors()
     ]
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="Read the backend-owned Math Reader OCR preference."
-    )
-    parser.add_argument(
-        "command",
-        choices=("provider", "status"),
-        help="Print only the provider or a diagnostic JSON status payload.",
-    )
-    return parser
-
-
-def run_cli(
-    args: argparse.Namespace,
-    *,
-    repository: OcrConfigRepository,
-) -> int:
-    preference = repository.read()
-    if args.command == "provider":
-        print(preference.provider)
-        return 0
-    print(
-        json.dumps(
-            {
-                "config_path": str(repository.path),
-                "configured": preference.model_dump(mode="json"),
-            },
-            sort_keys=True,
-        )
-    )
-    return 0
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    try:
-        return run_cli(
-            args,
-            repository=OcrConfigRepository(resolve_process_ocr_config_path()),
-        )
-    except OcrConfigurationError as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

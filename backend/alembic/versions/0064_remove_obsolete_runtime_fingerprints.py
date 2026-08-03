@@ -27,26 +27,6 @@ _LEGACY_SNAPSHOT_DIGEST_KEYS = (
     "ocr_markdown_sha256",
     "ocr_blocks_sha256",
 )
-_CURRENT_SNAPSHOT_KEYS = frozenset(
-    {"id", "title", "status", "pipeline_generation_id", "ocr_revision"}
-)
-_BASELINE_KEYS = frozenset(
-    {"schemaVersion", "projectDocumentSnapshots", "initialCurrentPdf"}
-)
-_LEDGER_KEYS = frozenset({"schema_version", "snapshots"})
-_TURN_CONTEXT_KEYS = frozenset(
-    {
-        "version",
-        "frozen_model_context",
-        "selections",
-        "project_documents_added",
-        "project_documents_changed",
-        "mentioned_statements",
-        "emitted_reading_position",
-        "last_announced_reading_position",
-    }
-)
-_PROJECT_DOCUMENT_EVENT_KEYS = frozenset({"snapshot", "model_status"})
 _MODEL_DOCUMENT_STATUSES = frozenset(
     {"no_ocr_markdown", "ocr_markdown_no_rag_chunks", "fully_indexed"}
 )
@@ -100,16 +80,6 @@ def _require_object(value: object, *, context: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise RuntimeError(f"{context} is not an object")
     return value
-
-
-def _require_exact_keys(
-    value: Mapping[str, object],
-    expected: frozenset[str],
-    *,
-    context: str,
-) -> None:
-    if frozenset(value) != expected:
-        raise RuntimeError(f"{context} does not have the exact supported keys")
 
 
 def _strict_nonnegative_int(value: object) -> bool:
@@ -187,26 +157,35 @@ def _legacy_snapshot_matches_current(
 
 def _legacy_snapshot_digests(
     snapshot: Mapping[str, object],
-) -> tuple[object, ...] | None:
-    digests: list[object] = []
+) -> tuple[str | None, ...] | None:
+    digests: list[str | None] = []
     for key in _LEGACY_SNAPSHOT_DIGEST_KEYS:
         if key not in snapshot:
             return None
         digest = snapshot[key]
-        if digest is not None and not isinstance(digest, str):
+        if digest is None:
+            if key == "checksum_sha256":
+                return None
+        elif not _is_canonical_sha256(digest):
             return None
         digests.append(digest)
     return tuple(digests)
 
 
-def _legacy_snapshot_has_ocr(snapshot: Mapping[str, object]) -> bool:
-    if _legacy_snapshot_digests(snapshot) is None:
-        return False
-    markdown_digest = snapshot.get("ocr_markdown_sha256")
+def _is_canonical_sha256(value: object) -> bool:
     return bool(
-        (isinstance(markdown_digest, str) and markdown_digest)
-        or snapshot["status"] in _OCR_READY_STATUSES
+        isinstance(value, str)
+        and len(value) == 64
+        and value == value.lower()
+        and all(character in "0123456789abcdef" for character in value)
     )
+
+
+def _legacy_snapshot_has_ocr(snapshot: Mapping[str, object]) -> bool:
+    digests = _legacy_snapshot_digests(snapshot)
+    if digests is None:
+        return False
+    return bool(digests[2] is not None or snapshot["status"] in _OCR_READY_STATUSES)
 
 
 def _historical_generation_id(current_generation_id: str) -> str:
@@ -222,17 +201,16 @@ def _rewrite_snapshot(
     context: str,
 ) -> dict[str, Any] | None:
     snapshot = _require_object(value, context=context)
-    if not legacy:
-        _require_exact_keys(snapshot, _CURRENT_SNAPSHOT_KEYS, context=context)
     if not all(isinstance(snapshot.get(key), str) for key in ("id", "title", "status")):
         raise RuntimeError(f"{context} identity, title, or status is invalid")
 
+    pipeline_generation_id: str | None = None
     if not legacy:
-        if not isinstance(snapshot["pipeline_generation_id"], str) or not (
-            _strict_nonnegative_int(snapshot["ocr_revision"])
+        if not isinstance(snapshot.get("pipeline_generation_id"), str) or not (
+            _strict_nonnegative_int(snapshot.get("ocr_revision"))
         ):
             raise RuntimeError(f"{context} generation or OCR revision is invalid")
-        _canonical_uuid(
+        pipeline_generation_id = _canonical_uuid(
             snapshot["pipeline_generation_id"],
             context=f"{context} pipeline generation ID",
         )
@@ -247,7 +225,13 @@ def _rewrite_snapshot(
     if identity is None:
         return None
     if not legacy:
-        return dict(snapshot)
+        return {
+            "id": snapshot["id"],
+            "title": snapshot["title"],
+            "status": snapshot["status"],
+            "pipeline_generation_id": pipeline_generation_id,
+            "ocr_revision": snapshot["ocr_revision"],
+        }
     historical_has_ocr = _legacy_snapshot_has_ocr(snapshot)
     current_identity_preserves_ocr = bool(
         identity.ocr_revision > 0 or snapshot["status"] in _OCR_READY_STATUSES
@@ -298,14 +282,11 @@ def _rewrite_baseline(
     identities: Mapping[str, _DocumentIdentity],
 ) -> dict[str, Any]:
     baseline = _require_object(value, context="stored chat context baseline")
-    _require_exact_keys(
-        baseline,
-        _BASELINE_KEYS,
-        context="stored chat context baseline",
-    )
-    version = baseline["schemaVersion"]
+    version = baseline.get("schemaVersion")
     if type(version) is not int or version not in {3, 4}:
         raise RuntimeError("stored chat context baseline has an unsupported version")
+    if "initialCurrentPdf" not in baseline:
+        raise RuntimeError("stored chat context baseline has no initial current PDF")
     return {
         "schemaVersion": 4,
         "projectDocumentSnapshots": _rewrite_snapshot_array(
@@ -324,12 +305,7 @@ def _rewrite_ledger(
     identities: Mapping[str, _DocumentIdentity],
 ) -> dict[str, Any]:
     ledger = _require_object(value, context="stored project document ledger")
-    _require_exact_keys(
-        ledger,
-        _LEDGER_KEYS,
-        context="stored project document ledger",
-    )
-    version = ledger["schema_version"]
+    version = ledger.get("schema_version")
     if type(version) is not int or version not in {1, 2}:
         raise RuntimeError("stored project document ledger has an unsupported version")
     return {
@@ -356,19 +332,17 @@ def _rewrite_project_document_events(
     for index, raw_event in enumerate(value):
         event_context = f"{context} entry {index}"
         event = _require_object(raw_event, context=event_context)
-        _require_exact_keys(event, _PROJECT_DOCUMENT_EVENT_KEYS, context=event_context)
-        if event["model_status"] not in _MODEL_DOCUMENT_STATUSES:
+        model_status = event.get("model_status")
+        if model_status not in _MODEL_DOCUMENT_STATUSES:
             raise RuntimeError(f"{event_context} model status is invalid")
         snapshot = _rewrite_snapshot(
-            event["snapshot"],
+            event.get("snapshot"),
             identities=identities,
             legacy=legacy,
             context=f"{event_context} snapshot",
         )
         if snapshot is not None:
-            rewritten.append(
-                {"snapshot": snapshot, "model_status": event["model_status"]}
-            )
+            rewritten.append({"snapshot": snapshot, "model_status": model_status})
     return rewritten
 
 
@@ -378,24 +352,39 @@ def _rewrite_turn_context(
     identities: Mapping[str, _DocumentIdentity],
 ) -> dict[str, Any]:
     snapshot = _require_object(value, context="stored human turn context")
-    _require_exact_keys(
-        snapshot,
-        _TURN_CONTEXT_KEYS,
-        context="stored human turn context",
-    )
-    version = snapshot["version"]
+    version = snapshot.get("version")
     if type(version) is not int or version not in {1, 2}:
         raise RuntimeError("stored human turn context has an unsupported version")
-    rewritten = dict(snapshot)
-    rewritten["version"] = 2
-    for field in ("project_documents_added", "project_documents_changed"):
-        rewritten[field] = _rewrite_project_document_events(
-            snapshot[field],
+    retained_fields = (
+        "frozen_model_context",
+        "selections",
+        "mentioned_statements",
+        "emitted_reading_position",
+        "last_announced_reading_position",
+    )
+    missing = next((field for field in retained_fields if field not in snapshot), None)
+    if missing is not None:
+        raise RuntimeError(f"stored human turn context has no {missing}")
+    return {
+        "version": 2,
+        "frozen_model_context": snapshot["frozen_model_context"],
+        "selections": snapshot["selections"],
+        "project_documents_added": _rewrite_project_document_events(
+            snapshot.get("project_documents_added"),
             identities=identities,
             legacy=version == 1,
-            context=f"stored human turn context {field}",
-        )
-    return rewritten
+            context="stored human turn context project_documents_added",
+        ),
+        "project_documents_changed": _rewrite_project_document_events(
+            snapshot.get("project_documents_changed"),
+            identities=identities,
+            legacy=version == 1,
+            context="stored human turn context project_documents_changed",
+        ),
+        "mentioned_statements": snapshot["mentioned_statements"],
+        "emitted_reading_position": snapshot["emitted_reading_position"],
+        "last_announced_reading_position": snapshot["last_announced_reading_position"],
+    }
 
 
 def _stage_chat_rewrites(

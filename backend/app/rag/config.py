@@ -7,7 +7,7 @@ from doc_processing.retrieval.contracts import RAGChunkingConfig
 
 
 def app_rag_chunking_config(settings: Settings) -> RAGChunkingConfig:
-    """Build the chunker config used by app-managed indexing and reindexing."""
+    """Build the chunker config used by app-managed indexing."""
 
     return RAGChunkingConfig(
         max_chars=settings.app_rag_chunk_max_chars,

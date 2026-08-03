@@ -14,6 +14,7 @@ from app.chat.context.project_documents import (
 )
 from app.projects.snapshots import ProjectDocumentSnapshot
 from tests.app.db.migration_test_support import migration_database
+from tests.app.db.migration_test_support import load_migration_module
 
 
 LEGACY_REVISION = "0063_simplify_rag_resume"
@@ -72,6 +73,35 @@ def _legacy_turn_context(
         "emitted_reading_position": None,
         "last_announced_reading_position": None,
     }
+
+
+@pytest.mark.parametrize(
+    "digest",
+    ["broken", "a" * 63, "A" * 64, "g" * 64, ""],
+)
+def test_legacy_snapshot_matching_rejects_noncanonical_digests(digest: str) -> None:
+    module = load_migration_module("0064_remove_obsolete_runtime_fingerprints.py")
+    document_id = uuid4()
+    snapshot = _legacy_snapshot(
+        document_id,
+        title="Malformed",
+        status="failed",
+        checksum_sha256=digest,
+        source_pdf_sha256=digest,
+        ocr_markdown_sha256=digest,
+        ocr_blocks_sha256=digest,
+    )
+    identity = module._DocumentIdentity(  # noqa: SLF001
+        pipeline_generation_id=str(uuid4()),
+        ocr_revision=1,
+        checksum_sha256=digest,
+        source_pdf_sha256=digest,
+        ocr_markdown_sha256=digest,
+        ocr_blocks_sha256=digest,
+    )
+
+    assert not module._legacy_snapshot_matches_current(snapshot, identity)  # noqa: SLF001
+    assert not module._legacy_snapshot_has_ocr(snapshot)  # noqa: SLF001
 
 
 def test_runtime_fingerprint_migration_rewrites_chat_and_preserves_completed_rag(
@@ -478,6 +508,7 @@ def test_runtime_fingerprint_migration_preserves_snapshot_change_identity(
             title="Matching",
             status="failed",
         )
+        matching_snapshot["opaque_snapshot_field"] = {"keep": False}
         changed_snapshot = _legacy_snapshot(
             changed_id,
             title="Changed",
@@ -521,8 +552,13 @@ def test_runtime_fingerprint_migration_preserves_snapshot_change_identity(
             "schemaVersion": 3,
             "projectDocumentSnapshots": snapshots,
             "initialCurrentPdf": None,
+            "opaque_baseline_field": {"keep": False},
         }
-        ledger = {"schema_version": 1, "snapshots": snapshots}
+        ledger = {
+            "schema_version": 1,
+            "snapshots": snapshots,
+            "opaque_ledger_field": {"keep": False},
+        }
         turn_context = {
             "version": 1,
             "frozen_model_context": "Historical context.",
@@ -531,6 +567,7 @@ def test_runtime_fingerprint_migration_preserves_snapshot_change_identity(
                 {
                     "snapshot": snapshot,
                     "model_status": "no_ocr_markdown",
+                    "opaque_event_field": {"keep": False},
                 }
                 for snapshot in snapshots
             ],
@@ -538,6 +575,7 @@ def test_runtime_fingerprint_migration_preserves_snapshot_change_identity(
             "mentioned_statements": None,
             "emitted_reading_position": None,
             "last_announced_reading_position": None,
+            "opaque_turn_context_field": {"keep": False},
         }
 
         with engine.begin() as connection:
@@ -657,6 +695,40 @@ def test_runtime_fingerprint_migration_preserves_snapshot_change_identity(
             thread_metadata["context_baseline"]["projectDocumentSnapshots"]
             == migrated_metadata
         )
+        assert set(thread_metadata["context_baseline"]) == {
+            "schemaVersion",
+            "projectDocumentSnapshots",
+            "initialCurrentPdf",
+        }
+        assert set(thread_metadata["project_document_snapshot_ledger"]) == {
+            "schema_version",
+            "snapshots",
+        }
+        assert set(stored_turn) == {
+            "version",
+            "frozen_model_context",
+            "selections",
+            "project_documents_added",
+            "project_documents_changed",
+            "mentioned_statements",
+            "emitted_reading_position",
+            "last_announced_reading_position",
+        }
+        assert all(
+            set(event) == {"snapshot", "model_status"}
+            for event in stored_turn["project_documents_added"]
+        )
+        assert all(
+            set(snapshot)
+            == {
+                "id",
+                "title",
+                "status",
+                "pipeline_generation_id",
+                "ocr_revision",
+            }
+            for snapshot in migrated_metadata
+        )
         assert [
             event["snapshot"] for event in stored_turn["project_documents_added"]
         ] == migrated_metadata
@@ -708,6 +780,9 @@ def test_runtime_fingerprint_migration_preserves_snapshot_change_identity(
         assert by_id[str(current_ocr_id)].ocr_revision == 0
         assert not by_id[str(malformed_id)].has_ocr
         assert by_id[str(malformed_id)].ocr_revision == 0
+        assert by_id[str(malformed_id)].pipeline_generation_id != str(
+            generations[malformed_id]
+        )
 
         added_current = ProjectDocumentSnapshot(
             id=str(orphan_id),

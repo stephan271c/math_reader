@@ -115,7 +115,7 @@ def upgrade() -> None:
         generation_id = row["pipeline_generation_id"]
         payload = dict(row["alignment_json"])
         payload.pop("source_hashes", None)
-        payload["pipeline_generation_id"] = str(UUID(str(generation_id)))
+        payload.pop("pipeline_generation_id", None)
         payload["version"] = 5
         bind.execute(
             pages.update()

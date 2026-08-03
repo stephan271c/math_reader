@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -24,10 +23,8 @@ from app.settings.ocr import (
     OcrConfigurationError,
     OcrSettingsService,
     get_process_boot_ocr_preference,
-    main,
     resolve_boot_ocr_preference,
     resolve_ocr_config_path,
-    run_cli,
     serialize_ocr_boot_preference,
 )
 
@@ -582,40 +579,3 @@ def test_boot_preference_missing_environment_never_reads_configured_file(
 
     with pytest.raises(OcrConfigurationError, match="required for process startup"):
         resolve_boot_ocr_preference(environ={})
-
-
-def test_cli_provider_and_status_use_shared_repository(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    repository = OcrConfigRepository(tmp_path / "config.json")
-    preference = MineruOcrPreference(provider="mineru", mineru_executable=None)
-    repository.write(preference)
-
-    assert run_cli(argparse.Namespace(command="provider"), repository=repository) == 0
-    assert capsys.readouterr().out == "mineru\n"
-
-    assert run_cli(argparse.Namespace(command="status"), repository=repository) == 0
-    status_payload = json.loads(capsys.readouterr().out)
-    assert status_payload == {
-        "config_path": str(repository.path),
-        "configured": {
-            "provider": "mineru",
-            "mineru_executable": None,
-        },
-    }
-
-
-def test_cli_reports_present_invalid_config_and_returns_nonzero(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    path = tmp_path / "config.json"
-    path.write_text("{invalid", encoding="utf-8")
-    monkeypatch.setenv("MATH_READER_CONFIG_PATH", str(path))
-
-    assert main(["status"]) == 1
-    output = capsys.readouterr()
-    assert output.out == ""
-    assert str(path) in output.err

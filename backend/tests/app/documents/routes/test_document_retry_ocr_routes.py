@@ -4,14 +4,22 @@ import asyncio
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import JSON
+from sqlalchemy import JSON, select
 
+from app.core.config import get_settings
 from app.core.request_id import REQUEST_ID_HEADER
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
+from app.documents.alignment.service import AlignmentIndexService
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document, DocumentArtifact
+from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
+from app.documents.repositories.documents import DocumentsRepository
 from app.ingestion.ingest import DocumentIngestService, DocumentWorkAdmission
+from app.ingestion.ocr import DocumentOcrService
+from app.ingestion.ocr_providers.contracts import OcrParseResult
+from app.observability.pipeline import PipelineTaskOutcome
 from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
+from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
+from tests.alignment_fixtures import alignment_source_fixture
 from tests.app.documents.routes.document_enqueue_scenarios import (
     _document_status,
     _failed_ocr_document_for_retry,
@@ -19,6 +27,7 @@ from tests.app.documents.routes.document_enqueue_scenarios import (
     _request_extraction_config,
 )
 from tests.app.factories import AppTestFactory
+from tests.app.ingestion.document_ocr.scenarios import _FakeProvider
 
 
 async def test_retry_document_ocr_requeues_failed_document(
@@ -198,11 +207,13 @@ async def test_retry_document_ocr_repairs_complete_older_line_index_in_same_gene
     client,
     app_factory: AppTestFactory,
     session_factory,
-    pdf_bytes: bytes,
     captured_document_tasks,
 ) -> None:
+    source_fixture = alignment_source_fixture("Repaired mapped text.")
     _, document_id = await app_factory.create_project_with_ocr_document(
-        source_pdf=pdf_bytes
+        source_pdf=source_fixture.source_pdf,
+        ocr_markdown=source_fixture.markdown_text,
+        ocr_blocks_json=source_fixture.ocr_blocks,
     )
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -210,6 +221,21 @@ async def test_retry_document_ocr_repairs_complete_older_line_index_in_same_gene
         assert document is not None
         assert artifact is not None
         generation_id = document.pipeline_generation_id
+        built = await AlignmentIndexService().rebuild_document_alignment(
+            document_id=document_id,
+            session=session,
+            commit_on_success=False,
+        )
+        assert built.page_count == 1
+        legacy_page = await session.get(
+            DocumentAlignmentPage,
+            {"document_id": document_id, "page_index": 0},
+        )
+        assert legacy_page is not None
+        legacy_page.alignment_json = {
+            **legacy_page.alignment_json,
+            "pipeline_generation_id": str(uuid4()),
+        }
         artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION - 1
         await session.commit()
 
@@ -223,10 +249,60 @@ async def test_retry_document_ocr_repairs_complete_older_line_index_in_same_gene
     assert len(captured_document_tasks.ocr_calls) == 1
     call = captured_document_tasks.ocr_calls[0]
     assert call.expected_generation_id == str(generation_id)
+
+    class _RepairProvider(_FakeProvider):
+        async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+            assert source_pdf == source_fixture.source_pdf
+            return OcrParseResult(
+                content=CanonicalOcrContent(
+                    markdown=source_fixture.markdown_text,
+                    blocks=source_fixture.ocr_blocks,
+                )
+            )
+
+    outcome = await DocumentOcrService(
+        session_factory,
+        provider=_RepairProvider(),
+        settings=get_settings(),
+    ).process_document(
+        document_id,
+        expected_generation_id=generation_id,
+    )
+    assert outcome is PipelineTaskOutcome.COMPLETED
+
     async with session_factory() as session:
         document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        pages = list(
+            (
+                await session.scalars(
+                    select(DocumentAlignmentPage)
+                    .where(DocumentAlignmentPage.document_id == document_id)
+                    .order_by(DocumentAlignmentPage.page_index.asc())
+                )
+            ).all()
+        )
+        read_source = await DocumentsRepository(session).get_alignment_read_source(
+            document_id
+        )
+        assert read_source is not None
+        selection_index = await AlignmentIndexService().require_current_alignment_index(
+            source=read_source,
+            page_indices={0},
+            session=session,
+        )
+
     assert document is not None
+    assert artifact is not None
     assert document.pipeline_generation_id == generation_id
+    assert document.status is DocumentStatus.ocr_ready
+    assert artifact.pdf_line_index_version == PDF_LINE_INDEX_VERSION
+    assert pages
+    assert {page.pipeline_generation_id for page in pages} == {generation_id}
+    assert all("pipeline_generation_id" not in page.alignment_json for page in pages)
+    assert [line.text for line in selection_index.lines] == [
+        source_fixture.markdown_text
+    ]
 
 
 async def test_retry_document_ocr_rejects_nonretryable_status(

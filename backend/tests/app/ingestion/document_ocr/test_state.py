@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.core.config import get_settings
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document, DocumentArtifact
+from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.ingestion.ocr import DocumentOcrService
 from app.observability.pipeline import PipelineTaskOutcome
 from app.rag.models import DocumentChunk
@@ -151,6 +151,15 @@ async def test_document_ocr_service_suppresses_stale_source_publication(
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         artifact = await session.get(DocumentArtifact, document_id)
+        alignment_pages = list(
+            (
+                await session.scalars(
+                    select(DocumentAlignmentPage).where(
+                        DocumentAlignmentPage.document_id == document_id
+                    )
+                )
+            ).all()
+        )
 
     assert document is not None
     assert artifact is not None
@@ -159,6 +168,7 @@ async def test_document_ocr_service_suppresses_stale_source_publication(
     assert artifact.ocr_markdown == "# Newer OCR"
     assert artifact.ocr_blocks_json == replacement_blocks
     assert artifact.rag_manifest_json == {"revision": "newer"}
+    assert alignment_pages == []
     storage_event = await _event_by_type(
         session_factory,
         document_id,

@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import event
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.db.models  # noqa: F401
@@ -330,16 +331,25 @@ async def test_alignment_source_projection_fails_fast_without_loaded_revision(
         document_id = document.id
 
     async with session_factory() as session:
-        document = await DocumentsRepository(session)._get_with_artifact_fields(
+        document = await DocumentsRepository(
+            session
+        )._get_alignment_source_with_artifact_fields(
             document_id,
             DocumentArtifact.ocr_markdown,
         )
         assert document is not None
+        with pytest.raises(InvalidRequestError, match="Document.title"):
+            _ = document.title
+        assert document.artifact is not None
+        with pytest.raises(InvalidRequestError, match="DocumentArtifact.source_pdf"):
+            _ = document.artifact.source_pdf
         with pytest.raises(AlignmentSourceInvariantError, match="ocr_revision"):
             alignment_read_source_from_document(document)
 
     async with session_factory() as session:
-        document = await DocumentsRepository(session)._get_with_artifact_fields(
+        document = await DocumentsRepository(
+            session
+        )._get_alignment_source_with_artifact_fields(
             document_id,
             DocumentArtifact.ocr_revision,
         )

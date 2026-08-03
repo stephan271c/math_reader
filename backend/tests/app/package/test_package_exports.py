@@ -65,6 +65,11 @@ REMOVED_DOCUMENT_FLAT_MODULES = (
     "statement_serialization",
 )
 
+REMOVED_APPLICATION_CLI_MODULES = (
+    "app.rag.reindex",
+    "app.rag.search_text_refresh",
+)
+
 DOCUMENT_NAMESPACE_PACKAGES = {
     "app.documents.alignment": {"service", "sources"},
     "app.documents.chat_anchors": {"service"},
@@ -188,6 +193,13 @@ def test_legacy_compatibility_shims_are_absent() -> None:
     assert_no_import_references(
         removed_document_modules,
         message="Source contains stale imports for removed document flat modules.",
+    )
+    for module_name in REMOVED_APPLICATION_CLI_MODULES:
+        assert importlib.util.find_spec(module_name) is None
+
+    assert_no_import_references(
+        REMOVED_APPLICATION_CLI_MODULES,
+        message="Source contains stale imports for removed application CLI modules.",
     )
 
     tool_package = importlib.import_module("app.chat.agent.tool")

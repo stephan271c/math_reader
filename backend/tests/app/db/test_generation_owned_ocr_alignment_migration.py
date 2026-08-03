@@ -243,12 +243,10 @@ def test_generation_owned_ocr_alignment_migration_backfills_and_rewrites_shards(
         assert page_row.alignment_version == 9
         expected_alignment = dict(legacy_alignment)
         expected_alignment.pop("source_hashes")
-        expected_alignment.update(
-            version=5,
-            pipeline_generation_id=str(generation_id),
-        )
+        expected_alignment.update(version=5)
         assert page_row.alignment_json == expected_alignment
         assert "source_hashes" not in page_row.alignment_json
+        assert "pipeline_generation_id" not in page_row.alignment_json
         assert stale_artifact_row.pdf_line_index_json is None
         assert stale_artifact_row.pdf_line_index_version is None
         assert stale_page is None

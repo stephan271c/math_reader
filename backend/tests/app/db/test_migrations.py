@@ -1679,12 +1679,13 @@ def test_rag_fts_english_migration_replaces_simple_search_index() -> None:
     migration.upgrade()
 
     assert [operation[0] for operation in recorder.operations] == [
+        "bind_execute",
         "execute",
         "execute",
     ]
     _assert_concurrent_index_sql(
-        recorder.operations[0][1],
         recorder.operations[1][1],
+        recorder.operations[2][1],
         index_name="ix_document_chunks_search_text_english_gin",
         table_name="document_chunks",
         expression_fragment="USING gin (to_tsvector('english', search_text))",
@@ -1713,6 +1714,97 @@ def test_rag_fts_english_migration_replaces_simple_search_index() -> None:
             "ix_document_chunks_search_text_english_gin"
         ),
     )
+
+
+def test_rag_fts_english_migration_backfills_frozen_normalization_idempotently(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    with _migration_database(tmp_path, monkeypatch, "rag-english-v1.sqlite3") as (
+        _,
+        config,
+        engine,
+    ):
+        command.upgrade(config, "0054_repair_observability_cost")
+
+        document_id = uuid4()
+        documents = sa.table(
+            "documents",
+            sa.column("id", sa.Uuid()),
+            sa.column("title", sa.String()),
+            sa.column("original_filename", sa.String()),
+            sa.column("file_size", sa.Integer()),
+            sa.column("checksum_sha256", sa.String()),
+            sa.column("status", sa.String()),
+        )
+        chunks = sa.table(
+            "document_chunks",
+            sa.column("id", sa.Uuid()),
+            sa.column("document_id", sa.Uuid()),
+            sa.column("chunk_id", sa.String()),
+            sa.column("text", sa.Text()),
+            sa.column("search_text", sa.Text()),
+        )
+        with engine.begin() as connection:
+            connection.execute(
+                documents.insert().values(
+                    id=document_id,
+                    title="Legacy normalization",
+                    original_filename="legacy.pdf",
+                    file_size=1,
+                    checksum_sha256="a" * 64,
+                    status="indexed",
+                )
+            )
+            connection.execute(
+                chunks.insert(),
+                [
+                    {
+                        "id": uuid4(),
+                        "document_id": document_id,
+                        "chunk_id": "set",
+                        "text": "The integers form a ring.",
+                        "search_text": "the integer form a ring",
+                    },
+                    {
+                        "id": uuid4(),
+                        "document_id": document_id,
+                        "chunk_id": "arrow",
+                        "text": r"Compact groups map $x \rightarrow y$.",
+                        "search_text": "compact groups map x to y",
+                    },
+                    {
+                        "id": uuid4(),
+                        "document_id": document_id,
+                        "chunk_id": "nul",
+                        "text": "A\x00B",
+                        "search_text": "unexpected legacy value",
+                    },
+                ],
+            )
+
+        command.upgrade(config, "0055_use_english_rag_fts")
+
+        def stored_search_text() -> list[tuple[str, str]]:
+            with engine.connect() as connection:
+                rows = connection.execute(
+                    select(chunks.c.chunk_id, chunks.c.search_text).order_by(
+                        chunks.c.chunk_id
+                    )
+                ).all()
+            return [(row.chunk_id, row.search_text) for row in rows]
+
+        expected = [
+            ("arrow", "compact groups map x math_to y"),
+            ("nul", "a b"),
+            ("set", "the integer set_integer form a ring"),
+        ]
+        assert stored_search_text() == expected
+
+        command.downgrade(config, "0054_repair_observability_cost")
+        command.upgrade(config, "0055_use_english_rag_fts")
+
+        assert stored_search_text() == expected
 
 
 def test_rag_bm25_migration_has_ordered_upgrade_and_rollback_ddl() -> None:
@@ -1828,7 +1920,7 @@ def test_document_chunks_search_text_migration_backfills_existing_chunks(
 
         assert [(row.chunk_id, row.search_text) for row in rows] == [
             ("chunk_001", "the rendered inequality alpha le beta appears here"),
-            ("chunk_002", "the integer form a ring"),
+            ("chunk_002", "the integer set_integer form a ring"),
         ]
 
 
