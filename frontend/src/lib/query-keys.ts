@@ -54,8 +54,20 @@ export const queryKeys = {
     ["backend", apiUrl, "threads", threadId, "messages"] as const,
   documentChatAnchorsRoot: (apiUrl: string) =>
     ["backend", apiUrl, "document-chat-anchors"] as const,
-  documentChatAnchors: (apiUrl: string, documentId: string) =>
+  documentChatAnchorsForDocument: (apiUrl: string, documentId: string) =>
     [...queryKeys.documentChatAnchorsRoot(apiUrl), documentId] as const,
+  documentChatAnchors: (
+    apiUrl: string,
+    documentId: string,
+    pageStart: number,
+    pageEnd: number,
+  ) =>
+    [
+      ...queryKeys.documentChatAnchorsForDocument(apiUrl, documentId),
+      "pages",
+      pageStart,
+      pageEnd,
+    ] as const,
   documentStatementCitationTargetsRoot: (apiUrl: string, documentId: string) =>
     [
       "backend",

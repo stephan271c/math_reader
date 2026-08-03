@@ -32,9 +32,9 @@ function expectedObservationHandoffInvalidations(
   projectId: string,
 ): unknown[][] {
   return [
-    [...queryKeys.documentChatAnchorsRoot(targetApiUrl)],
+    [...queryKeys.documentChatAnchors(targetApiUrl, "doc-1", 0, 0)],
+    [...queryKeys.documentChatAnchors(targetApiUrl, "doc-2", 1, 1)],
     [...queryKeys.projectThreadsRoot(targetApiUrl, projectId)],
-    [...queryKeys.threadMessages(targetApiUrl, threadA)],
   ];
 }
 
@@ -835,9 +835,36 @@ test(
     await act(async () => {
       runtime.actions.appendRunToSelected("Question with selections", {
         selections: [
-          { document_id: "doc-1", pages: [], text: "First" },
-          { document_id: "doc-2", pages: [], text: "Second" },
-          { document_id: "doc-1", pages: [], text: "Same document again" },
+          {
+            document_id: "doc-1",
+            pages: [
+              {
+                page_index: 0,
+                rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }],
+              },
+            ],
+            text: "First",
+          },
+          {
+            document_id: "doc-2",
+            pages: [
+              {
+                page_index: 1,
+                rects: [{ x0: 5, y0: 6, x1: 7, y1: 8 }],
+              },
+            ],
+            text: "Second",
+          },
+          {
+            document_id: "doc-1",
+            pages: [
+              {
+                page_index: 0,
+                rects: [{ x0: 9, y0: 10, x1: 11, y1: 12 }],
+              },
+            ],
+            text: "Same document again",
+          },
         ],
         settings: {},
         workspaceState: {
@@ -865,6 +892,9 @@ test(
         expectedObservationHandoffInvalidations(apiUrl, projectA),
       );
     }, boundedWait);
+    assert.ok(
+      harness.syncRequests.some((request) => request.threadId === threadA),
+    );
   },
 );
 

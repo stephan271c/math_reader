@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import type { DocumentChatAnchorRead } from "@/lib/api/backend";
+import type { ChatAnchorOverlayRead } from "@/lib/api/backend";
 import {
   buildChatAnchorPositions,
   toChatAnchorViewportRect,
@@ -9,20 +9,13 @@ import {
 
 function chatAnchor(
   id: string,
-  pages: DocumentChatAnchorRead["pages"],
-): DocumentChatAnchorRead {
+  pages: ChatAnchorOverlayRead["pages"],
+): ChatAnchorOverlayRead {
   return {
     id,
-    document_id: "doc-1",
     thread_id: `thread-${id}`,
-    message_id: null,
     pages,
-    selected_text: "A selected theorem statement",
-    selection_index: 0,
-    sentence_indices: null,
-    source_offsets: null,
-    created_at: "2026-05-25T00:00:00Z",
-    updated_at: "2026-05-25T00:00:00Z",
+    preview: "A selected theorem statement",
   };
 }
 
@@ -39,8 +32,8 @@ test("uses unique positioned ids for multi-page anchors", () => {
   const positions = buildChatAnchorPositions({
     anchors: [
       chatAnchor("anchor-1", [
-        { page_index: 0, rects: [{ x0: 5, y0: 5, x1: 15, y1: 15 }] },
-        { page_index: 1, rects: [{ x0: 8, y0: 8, x1: 18, y1: 18 }] },
+        { page_index: 0, rect: { x0: 5, y0: 5, x1: 15, y1: 15 } },
+        { page_index: 1, rect: { x0: 8, y0: 8, x1: 18, y1: 18 } },
       ]),
     ],
     viewportBounds: { left: 0, top: 0, width: 200, height: 200 },
@@ -61,7 +54,7 @@ test("positions anchors in overlay coordinates and clamps them inside viewport b
   const positions = buildChatAnchorPositions({
     anchors: [
       chatAnchor("anchor-1", [
-        { page_index: 0, rects: [{ x0: 1, y0: 1, x1: 5, y1: 5 }] },
+        { page_index: 0, rect: { x0: 1, y0: 1, x1: 5, y1: 5 } },
       ]),
     ],
     viewportBounds: { left: 10, top: 20, width: 100, height: 80 },
@@ -77,16 +70,13 @@ test("positions anchors in overlay coordinates and clamps them inside viewport b
   assert.equal(positions[0].top, 72);
 });
 
-test("positions anchors from the union of page selection rects", () => {
+test("positions anchors from the server-projected page rectangle", () => {
   const positions = buildChatAnchorPositions({
     anchors: [
       chatAnchor("anchor-1", [
         {
           page_index: 0,
-          rects: [
-            { x0: 10, y0: 10, x1: 20, y1: 20 },
-            { x0: 100, y0: 30, x1: 110, y1: 40 },
-          ],
+          rect: { x0: 10, y0: 10, x1: 110, y1: 40 },
         },
       ]),
     ],
@@ -103,7 +93,7 @@ test("uses the page margin when page bounds are available", () => {
   const positions = buildChatAnchorPositions({
     anchors: [
       chatAnchor("anchor-1", [
-        { page_index: 0, rects: [{ x0: 50, y0: 60, x1: 110, y1: 75 }] },
+        { page_index: 0, rect: { x0: 50, y0: 60, x1: 110, y1: 75 } },
       ]),
     ],
     viewportBounds: { left: 0, top: 0, width: 260, height: 260 },
@@ -124,7 +114,7 @@ test("filters anchors whose viewport rect is fully offscreen", () => {
   const positions = buildChatAnchorPositions({
     anchors: [
       chatAnchor("anchor-1", [
-        { page_index: 0, rects: [{ x0: 1, y0: 1, x1: 5, y1: 5 }] },
+        { page_index: 0, rect: { x0: 1, y0: 1, x1: 5, y1: 5 } },
       ]),
     ],
     viewportBounds: { left: 0, top: 0, width: 100, height: 100 },
@@ -141,7 +131,7 @@ test("filters anchors whose viewport rect is fully offscreen", () => {
 test("moves anchors when the scroller origin moves inside the viewport", () => {
   const anchors = [
     chatAnchor("anchor-1", [
-      { page_index: 0, rects: [{ x0: 1, y0: 1, x1: 5, y1: 5 }] },
+      { page_index: 0, rect: { x0: 1, y0: 1, x1: 5, y1: 5 } },
     ]),
   ];
   const viewportBounds = { left: 0, top: 0, width: 300, height: 200 };

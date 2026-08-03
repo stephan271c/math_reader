@@ -13,8 +13,8 @@ import type {
   ChatAssistantHistoryMessageRead,
   ChatHumanHistoryMessageRead,
   ChatStreamRequest,
-  DocumentChatAnchorRead,
 } from "../../src/lib/api-client/types.gen";
+import type { ChatAnchorOverlayRead } from "../../src/lib/api/backend";
 import { installMockApi, fulfillNoContent } from "./api-core";
 import { apiRoutes, matchApiRoute } from "./api-routes";
 import {
@@ -192,19 +192,12 @@ function canonicalAssistant(
   };
 }
 
-function persistedAnchor(run: ControlledRun): DocumentChatAnchorRead {
+function persistedAnchor(run: ControlledRun): ChatAnchorOverlayRead {
   return {
-    created_at: now,
-    document_id: DOC_INDEXED_ID,
     id: `77777777-7777-4777-8777-${run.streamId.slice(-12)}`,
-    message_id: run.assistantId,
-    pages: [{ page_index: 0, rects: [] }],
-    selected_text: "Retained lifecycle source",
-    selection_index: 0,
-    sentence_indices: null,
-    source_offsets: null,
+    pages: [{ page_index: 0, rect: { x0: 72, y0: 690, x1: 280, y1: 724 } }],
+    preview: "Retained lifecycle source",
     thread_id: run.threadId,
-    updated_at: now,
   };
 }
 

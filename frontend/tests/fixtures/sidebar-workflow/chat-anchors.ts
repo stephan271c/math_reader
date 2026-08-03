@@ -24,10 +24,18 @@ export function chatAnchorHandlers(
         );
         return true;
       }
-      await fulfillJson(
-        route,
-        state.anchorsByDocument[chatAnchorsMatch.documentId] ?? [],
-      );
+      const pageStart = Number(context.url.searchParams.get("page_start"));
+      const pageEnd = Number(context.url.searchParams.get("page_end"));
+      const items = (state.anchorsByDocument[chatAnchorsMatch.documentId] ?? [])
+        .map((anchor) => ({
+          ...anchor,
+          pages: anchor.pages.filter(
+            (page) =>
+              page.page_index >= pageStart && page.page_index <= pageEnd,
+          ),
+        }))
+        .filter((anchor) => anchor.pages.length > 0);
+      await fulfillJson(route, { items, next_cursor: null });
       return true;
     },
   ];

@@ -60,7 +60,7 @@ function expectedSettlementInvalidations(
     ...(affectedDocumentIds === "unknown"
       ? [[...queryKeys.documentChatAnchorsRoot(targetApiUrl)]]
       : affectedDocumentIds.map((documentId) => [
-          ...queryKeys.documentChatAnchors(targetApiUrl, documentId),
+          ...queryKeys.documentChatAnchorsForDocument(targetApiUrl, documentId),
         ])),
     [...queryKeys.projectThreadsRoot(targetApiUrl, projectId)],
   ];
@@ -504,15 +504,15 @@ test(
         {
           anchors: [
             {
-              created_at: "2026-07-23T12:00:00.000Z",
-              document_id: "doc-1",
               id: "anchor-thread-b",
-              message_id: null,
-              pages: [],
-              selected_text: null,
-              selection_index: null,
+              pages: [
+                {
+                  page_index: 0,
+                  rect: { x0: 1, y0: 2, x1: 3, y1: 4 },
+                },
+              ],
+              preview: "Open conversation",
               thread_id: threadB,
-              updated_at: "2026-07-23T12:00:00.000Z",
             },
           ],
           documentId: "doc-1",

@@ -19,7 +19,6 @@ from app.chat.repository import ChatRepository
 from app.chat.runs.service import PreparedChatRun
 from app.chat.streaming.protocol import StartChunk
 from app.documents.models import DocumentChatAnchor
-from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from tests.app.chat_agent_helpers import _pdf_chat_model_call_context
 from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.chat_streaming_helpers import (
@@ -359,8 +358,7 @@ async def test_fork_copies_only_relational_anchor_prefix(
 
     async with session_factory() as session:
         repository = ChatRepository(session)
-        anchor_repository = DocumentChatAnchorRepository(session)
-        prefix_anchor = await anchor_repository.create_chat_anchor(
+        prefix_anchor = DocumentChatAnchor(
             document_id=document_id,
             thread_id=source_thread_id,
             message_id=first_human_id,
@@ -374,7 +372,7 @@ async def test_fork_copies_only_relational_anchor_prefix(
             source_offsets_json={"start": 0, "end": 6},
             sentence_indices_json=[0],
         )
-        later_anchor = await anchor_repository.create_chat_anchor(
+        later_anchor = DocumentChatAnchor(
             document_id=document_id,
             thread_id=source_thread_id,
             message_id=second_human_id,
@@ -388,6 +386,8 @@ async def test_fork_copies_only_relational_anchor_prefix(
             source_offsets_json={"start": 7, "end": 12},
             sentence_indices_json=[1],
         )
+        session.add_all([prefix_anchor, later_anchor])
+        await session.flush()
         await session.commit()
 
         source_row_snapshot = _message_graph_snapshot(

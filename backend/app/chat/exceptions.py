@@ -103,18 +103,6 @@ class ChatRunQuiescenceError(ServiceUnavailableError):
     message = "Chat execution could not be stopped safely. Please try again."
 
 
-class ChatThreadNotFoundForAnchorError(UnprocessableEntityError):
-    code = "chat_thread_not_found_for_anchor"
-    message = "Chat thread not found."
-
-
-class ChatMessageThreadMismatchError(UnprocessableEntityError):
-    """Raised when anchor metadata references a message outside the target thread."""
-
-    code = "chat_message_thread_mismatch"
-    message = "Chat message does not belong to this thread."
-
-
 class ChatCurrentPageInvalidError(UnprocessableEntityError):
     """Raised when current-page context cannot be tied to a valid project document."""
 

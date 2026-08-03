@@ -1,8 +1,11 @@
-import type { ProjectDocumentSummaryRead, ProjectRead } from "../../src/lib/api/backend";
+import type {
+  ChatAnchorOverlayRead,
+  ProjectDocumentSummaryRead,
+  ProjectRead,
+} from "../../src/lib/api/backend";
 import type {
   ChatThreadDetailRead,
   ChatThreadSummaryRead,
-  DocumentChatAnchorRead,
 } from "../../src/lib/api-client/types.gen";
 
 export const defaultMockNow = "2026-05-31T12:00:00.000Z";
@@ -57,28 +60,21 @@ export function threadSummaryFixture(
 
 export function chatAnchorFixture(
   id: string,
-  documentId: string,
+  _documentId: string,
   threadId: string,
-  messageId: string | null,
-  now = defaultMockNow,
-): DocumentChatAnchorRead {
+  _messageId: string | null,
+  _now = defaultMockNow,
+): ChatAnchorOverlayRead {
   return {
-    created_at: now,
-    document_id: documentId,
     id,
-    message_id: messageId,
     pages: [
       {
         page_index: 0,
-        rects: [{ x0: 72, x1: 280, y0: 690, y1: 724 }],
+        rect: { x0: 72, x1: 280, y0: 690, y1: 724 },
       },
     ],
-    selected_text: "Anchor theorem text",
-    selection_index: null,
-    sentence_indices: null,
-    source_offsets: null,
+    preview: "Anchor theorem text",
     thread_id: threadId,
-    updated_at: now,
   };
 }
 

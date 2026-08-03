@@ -51,14 +51,6 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ): "listDocumentChatAnchors",
         (
             "post",
-            "/api/v1/documents/{document_id}/chat-anchors",
-        ): "createDocumentChatAnchor",
-        (
-            "delete",
-            "/api/v1/documents/{document_id}/chat-anchors/{anchor_id}",
-        ): "deleteDocumentChatAnchor",
-        (
-            "post",
             "/api/v1/documents/{document_id}/statements/resume",
         ): "resumeDocumentStatements",
         (
@@ -109,7 +101,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 34
+    assert len(actual) == 32
 
 
 def test_openapi_omits_dead_document_and_project_crud(openapi_schema: dict) -> None:

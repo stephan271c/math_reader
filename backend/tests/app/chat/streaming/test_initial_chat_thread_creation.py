@@ -511,32 +511,34 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
     ]
 
     anchors_by_document: list[list[dict[str, object]]] = []
-    for document_id in (document_a_id, document_b_id):
-        response = await client.get(f"/api/v1/documents/{document_id}/chat-anchors")
+    for document_id, selection in zip(
+        (document_a_id, document_b_id),
+        (selection_a, selection_b),
+        strict=True,
+    ):
+        page_indices = [page["page_index"] for page in selection["pages"]]
+        response = await client.get(
+            f"/api/v1/documents/{document_id}/chat-anchors",
+            params={"page_start": min(page_indices), "page_end": max(page_indices)},
+        )
         assert response.status_code == 200, response.text
-        anchors_by_document.append(response.json())
+        anchors_by_document.append(response.json()["items"])
 
     assert [len(anchors) for anchors in anchors_by_document] == [1, 1]
-    for selection_index, (document_id, selection, anchors) in enumerate(
-        zip(
-            (document_a_id, document_b_id),
-            (selection_a, selection_b),
-            anchors_by_document,
-            strict=True,
-        )
+    for document_id, selection, anchors in zip(
+        (document_a_id, document_b_id),
+        (selection_a, selection_b),
+        anchors_by_document,
+        strict=True,
     ):
-        assert anchors[0] | {"id": None, "created_at": None, "updated_at": None} == {
+        assert anchors[0] | {"id": None} == {
             "id": None,
-            "document_id": str(document_id),
             "thread_id": str(thread_id),
-            "message_id": str(message_id),
-            "selection_index": selection_index,
-            "selected_text": selection["text"],
-            "pages": selection["pages"],
-            "source_offsets": selection["source_offsets"],
-            "sentence_indices": selection["sentence_indices"],
-            "created_at": None,
-            "updated_at": None,
+            "preview": selection["text"][:80],
+            "pages": [
+                {"page_index": page["page_index"], "rect": page["rects"][0]}
+                for page in selection["pages"]
+            ],
         }
 
     async with session_factory() as session:

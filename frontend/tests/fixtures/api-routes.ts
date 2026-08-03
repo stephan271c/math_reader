@@ -1,8 +1,6 @@
 import { createClient } from "../../src/lib/api-client/client";
 import type {
-  CreateDocumentChatAnchorData,
   CreateProjectData,
-  DeleteDocumentChatAnchorData,
   DeleteProjectChatThreadData,
   DeleteProjectData,
   CreateProjectChatThreadData,
@@ -118,10 +116,6 @@ const projectsUrl = sharedUrl<ListProjectsData, CreateProjectData>(
 const projectUrl = sharedUrl<UpdateProjectData, DeleteProjectData>(
   "/api/v1/projects/{project_id}",
 );
-const documentChatAnchorsUrl = sharedUrl<
-  ListDocumentChatAnchorsData,
-  CreateDocumentChatAnchorData
->("/api/v1/documents/{document_id}/chat-anchors");
 const documentAnnotationsUrl = sharedUrl<
   GetDocumentAnnotationsData,
   SaveDocumentAnnotationsData
@@ -132,19 +126,11 @@ const projectChatThreadsUrl = sharedUrl<
 >("/api/v1/projects/{project_id}/chat/threads");
 
 export const apiRoutes = {
-  createDocumentChatAnchor: route<CreateDocumentChatAnchorData>(
-    "POST",
-    documentChatAnchorsUrl,
-  )({ document_id: "documentId" }),
   createProject: route<CreateProjectData>("POST", projectsUrl)({}),
   createProjectChatThread: route<CreateProjectChatThreadData>(
     "POST",
     projectChatThreadsUrl,
   )({ project_id: "projectId" }),
-  deleteDocumentChatAnchor: route<DeleteDocumentChatAnchorData>(
-    "DELETE",
-    "/api/v1/documents/{document_id}/chat-anchors/{anchor_id}",
-  )({ document_id: "documentId", anchor_id: "anchorId" }),
   deleteProject: route<DeleteProjectData>(
     "DELETE",
     projectUrl,
@@ -183,7 +169,7 @@ export const apiRoutes = {
   )({ thread_id: "threadId" }),
   listDocumentChatAnchors: route<ListDocumentChatAnchorsData>(
     "GET",
-    documentChatAnchorsUrl,
+    "/api/v1/documents/{document_id}/chat-anchors",
   )({ document_id: "documentId" }),
   listProjectChatThreads: route<ListProjectChatThreadsData>(
     "GET",

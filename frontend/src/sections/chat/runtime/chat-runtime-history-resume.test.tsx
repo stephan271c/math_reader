@@ -94,7 +94,7 @@ function expectedSettlementInvalidations(
     ...(affectedDocumentIds === "unknown"
       ? [[...queryKeys.documentChatAnchorsRoot(targetApiUrl)]]
       : affectedDocumentIds.map((documentId) => [
-          ...queryKeys.documentChatAnchors(targetApiUrl, documentId),
+          ...queryKeys.documentChatAnchorsForDocument(targetApiUrl, documentId),
         ])),
     [...queryKeys.projectThreadsRoot(targetApiUrl, projectId)],
   ];

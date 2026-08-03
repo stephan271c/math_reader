@@ -26,7 +26,10 @@ import {
 } from "@/hooks/use-server-state";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
-import { invalidateChatAnchorMutationScope } from "@/lib/chat/threads/anchor-cache";
+import {
+  invalidateChatAnchorMutationScope,
+  type ChatAnchorMutationScope,
+} from "@/lib/chat/threads/anchor-cache";
 import type { CanonicalChatHistory } from "@/lib/chat/threads/history-cache";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
@@ -190,6 +193,9 @@ export function usePerThreadChatRuntime({
     | undefined
   >(undefined);
   const ownedSubmissionRef = useRef(false);
+  const ownedAnchorMutationScopeRef = useRef<ChatAnchorMutationScope>({
+    kind: "unknown",
+  });
   const sawRunningObservationRef = useRef(false);
   const incompleteCheckRef = useRef<
     Readonly<{ revision: number; sequence: number }> | undefined
@@ -221,6 +227,18 @@ export function usePerThreadChatRuntime({
         requestMetadata: options.requestMetadata,
         trigger: options.trigger,
       });
+      ownedAnchorMutationScopeRef.current =
+        action.kind === "submit"
+          ? {
+              kind: "exact",
+              targets: action.selections.flatMap((selection) =>
+                selection.pages.map((page) => ({
+                  documentId: selection.document_id,
+                  pageIndex: page.page_index,
+                })),
+              ),
+            }
+          : { kind: "unknown" };
       return prepareMathReaderStreamRequest({
         action,
         apiUrl: scope.apiUrl,
@@ -380,9 +398,13 @@ export function usePerThreadChatRuntime({
       revision: observation.canonicalRevision,
       sequence: observationSnapshot.sequence,
     };
-    void invalidateChatAnchorMutationScope(queryClient, ownedApiUrl, {
-      kind: "unknown",
-    });
+    const anchorMutationScope = ownedAnchorMutationScopeRef.current;
+    ownedAnchorMutationScopeRef.current = { kind: "unknown" };
+    void invalidateChatAnchorMutationScope(
+      queryClient,
+      ownedApiUrl,
+      anchorMutationScope,
+    );
     if (ownedProjectId) {
       void queryClient.invalidateQueries({
         queryKey: queryKeys.projectThreadsRoot(ownedApiUrl, ownedProjectId),

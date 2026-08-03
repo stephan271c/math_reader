@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import type { DocumentChatAnchorRead } from "@/lib/api/backend";
+import type { ChatAnchorOverlayRead } from "@/lib/api/backend";
 import {
   buildChatAnchorPositions,
   type ChatAnchorViewportRect,
@@ -17,7 +17,7 @@ import { useViewerLayoutObservation } from "@/sections/pdf-viewer/use-viewer-lay
 export interface UseChatAnchorPositionsOptions {
   activeBackendDocumentId: string | null;
   activeViewerDocumentId: string | null;
-  anchors: DocumentChatAnchorRead[];
+  anchors: ChatAnchorOverlayRead[];
   getPageRectContentPosition: (
     documentId: string,
     pageIndex: number,

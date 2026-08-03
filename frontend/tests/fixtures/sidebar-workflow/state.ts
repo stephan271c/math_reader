@@ -1,9 +1,12 @@
-import type { ProjectDocumentSummaryRead, ProjectRead } from "../../../src/lib/api/backend";
+import type {
+  ChatAnchorOverlayRead,
+  ProjectDocumentSummaryRead,
+  ProjectRead,
+} from "../../../src/lib/api/backend";
 import type {
   ChatAssistantHistoryMessageRead,
   ChatHumanHistoryMessageRead,
   ChatThreadDetailRead,
-  DocumentChatAnchorRead,
   ExtractionPipelineConfig,
 } from "../../../src/lib/api-client/types.gen";
 import {
@@ -51,7 +54,13 @@ export type SidebarWorkflowRequestLog = {
   }>;
   regenerateBodies: unknown[];
   startBodies: unknown[];
-  submittedAnchors: DocumentChatAnchorRead[];
+  submittedAnchors: Array<{
+    document_id: string;
+    message_id: string;
+    selected_text: string;
+    selection_index: number;
+    thread_id: string;
+  }>;
   stopRequests: string[];
   threadCreateBodies: Array<{
     body: unknown;
@@ -68,7 +77,7 @@ export type SidebarWorkflowRequestLog = {
 };
 
 export type SidebarWorkflowState = {
-  anchorsByDocument: Partial<Record<string, DocumentChatAnchorRead[]>>;
+  anchorsByDocument: Partial<Record<string, ChatAnchorOverlayRead[]>>;
   canonicalChangesByThread: Partial<
     Record<
       string,
@@ -107,7 +116,7 @@ export function threadFixture(
   return baseThreadFixture(id, title, projectId, now);
 }
 
-export function chatAnchorFixture(documentId: string): DocumentChatAnchorRead {
+export function chatAnchorFixture(documentId: string): ChatAnchorOverlayRead {
   return baseChatAnchorFixture(
     ANCHOR_THEOREM_ID,
     documentId,
@@ -125,7 +134,9 @@ function alphaExtraThread(index: number): ChatThreadDetailRead {
 }
 
 export function createSidebarWorkflowState(): SidebarWorkflowState {
-  const documentsByProject: Partial<Record<string, ProjectDocumentSummaryRead[]>> = {
+  const documentsByProject: Partial<
+    Record<string, ProjectDocumentSummaryRead[]>
+  > = {
     [PROJECT_ALPHA_ID]: [
       documentFixture(DOC_INDEXED_ID, "Indexed Paper", "indexed"),
       documentFixture(DOC_SECOND_ID, "Second Indexed Paper", "indexed"),

@@ -1,239 +1,222 @@
-"""Document chat-anchor HTTP ownership tests."""
+"""Bounded document chat-anchor overlay HTTP contract tests."""
 
-from uuid import uuid4
+from uuid import UUID
 
-from sqlalchemy import func, select
-
-from app.chat.enums import ChatMessageRole
-from app.chat.models import ChatMessage
-from app.documents.enums import DocumentStatus
 from app.documents.models import DocumentChatAnchor
+from app.documents.schemas import (
+    CHAT_ANCHOR_OVERLAY_PAGE_RANGE_MAX,
+    CHAT_ANCHOR_OVERLAY_RESULT_MAX,
+)
 
 
-async def test_document_chat_anchor_create_list_delete_validates_scope(
+def _page(page_index: int, *rects: tuple[float, float, float, float]):
+    return {
+        "page_index": page_index,
+        "rects": [{"x0": x0, "y0": y0, "x1": x1, "y1": y1} for x0, y0, x1, y1 in rects],
+    }
+
+
+async def _insert_anchor(
+    session_factory,
+    *,
+    document_id,
+    thread_id,
+    text: str | None,
+    pages: list[dict[str, object]],
+) -> UUID:
+    async with session_factory() as session:
+        anchor = DocumentChatAnchor(
+            document_id=document_id,
+            thread_id=thread_id,
+            selected_text=text,
+            pages_json=pages,
+        )
+        session.add(anchor)
+        await session.flush()
+        anchor_id = anchor.id
+        await session.commit()
+    return anchor_id
+
+
+async def test_chat_anchor_overlay_is_compact_unicode_bounded_and_page_scoped(
     client,
     session_factory,
     app_factory,
 ) -> None:
-    first_project_id, document_id = await app_factory.create_project_with_document()
-    second_project_id = await app_factory.create_project(name="P2")
-    _, thread_id = await app_factory.create_thread(
-        project_id=first_project_id,
-        title="First project chat",
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    selected_text = "😀" * 81 + "not displayed"
+    anchor_id = await _insert_anchor(
+        session_factory,
+        document_id=document_id,
+        thread_id=thread_id,
+        text=selected_text,
+        pages=[
+            _page(1, (10, 20, 30, 40), (4, 22, 50, 60)),
+            _page(1, (8, 2, 20, 35)),
+            _page(2, (100, 110, 120, 130)),
+            _page(9, (1, 1, 2, 2)),
+        ],
     )
-    _, other_thread_id = await app_factory.create_thread(
-        project_id=second_project_id,
-        title="Second project chat",
+    await _insert_anchor(
+        session_factory,
+        document_id=document_id,
+        thread_id=thread_id,
+        text="out of range",
+        pages=[_page(7, (1, 1, 2, 2))],
     )
-    message_id = uuid4()
-    async with session_factory() as session:
-        session.add(
-            ChatMessage(
-                id=message_id,
-                thread_id=thread_id,
-                role=ChatMessageRole.human,
-                content="Explain this",
-            )
-        )
-        await session.commit()
 
-    body = {
-        "thread_id": str(thread_id),
-        "message_id": str(message_id),
-        "selected_text": "selected integral",
-        "pages": [
+    response = await client.get(
+        f"/api/v1/documents/{document_id}/chat-anchors",
+        params={"page_start": 1, "page_end": 2},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "items": [
             {
-                "page_index": 0,
-                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+                "id": str(anchor_id),
+                "thread_id": str(thread_id),
+                "preview": "😀" * 80,
+                "pages": [
+                    {
+                        "page_index": 1,
+                        "rect": {"x0": 4.0, "y0": 2.0, "x1": 50.0, "y1": 60.0},
+                    },
+                    {
+                        "page_index": 2,
+                        "rect": {
+                            "x0": 100.0,
+                            "y0": 110.0,
+                            "x1": 120.0,
+                            "y1": 130.0,
+                        },
+                    },
+                ],
             }
         ],
-        "source_offsets": {"start": 10, "end": 20},
-        "sentence_indices": [0, 2],
+        "next_cursor": None,
     }
-    create = await client.post(
-        f"/api/v1/documents/{document_id}/chat-anchors",
-        json=body,
-    )
-    assert create.status_code == 201
-    anchor = create.json()
-    assert "project_id" not in anchor
-    assert anchor["document_id"] == str(document_id)
-    assert anchor["thread_id"] == str(thread_id)
-    assert anchor["message_id"] == str(message_id)
-    assert anchor["selection_index"] is None
-    assert anchor["selected_text"] == "selected integral"
-    assert anchor["pages"] == body["pages"]
-    assert anchor["source_offsets"] == {"start": 10, "end": 20}
-    assert anchor["sentence_indices"] == [0, 2]
-
-    listed = await client.get(f"/api/v1/documents/{document_id}/chat-anchors")
-    assert listed.status_code == 200
-    assert [item["id"] for item in listed.json()] == [anchor["id"]]
-    assert "project_id" not in listed.json()[0]
-
-    await app_factory.link_document(second_project_id, document_id)
-
-    listed_after_link = await client.get(
-        f"/api/v1/documents/{document_id}/chat-anchors"
-    )
-    assert listed_after_link.status_code == 200
-    assert [item["id"] for item in listed_after_link.json()] == [anchor["id"]]
-
-    wrong_thread = await client.post(
-        f"/api/v1/documents/{document_id}/chat-anchors",
-        json={**body, "thread_id": str(uuid4()), "message_id": None},
-    )
-    assert wrong_thread.status_code == 422
-    assert wrong_thread.json()["error"]["code"] == "chat_thread_not_found_for_anchor"
-
-    wrong_message_thread = await client.post(
-        f"/api/v1/documents/{document_id}/chat-anchors",
-        json={**body, "thread_id": str(other_thread_id)},
-    )
-    assert wrong_message_thread.status_code == 422
-    assert (
-        wrong_message_thread.json()["error"]["code"] == "chat_message_thread_mismatch"
-    )
-
-    delete = await client.delete(
-        f"/api/v1/documents/{document_id}/chat-anchors/{anchor['id']}"
-    )
-    assert delete.status_code == 204
-    listed_after_delete = await client.get(
-        f"/api/v1/documents/{document_id}/chat-anchors"
-    )
-    assert listed_after_delete.json() == []
+    assert set(response.json()["items"][0]) == {"id", "thread_id", "preview", "pages"}
 
 
-async def test_document_chat_anchor_create_rejects_malformed_pages_before_persistence(
+async def test_chat_anchor_overlay_uses_server_preview_fallback(
     client,
     session_factory,
     app_factory,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
-
-    response = await client.post(
-        f"/api/v1/documents/{document_id}/chat-anchors",
-        json={
-            "thread_id": str(thread_id),
-            "selected_text": "selected integral",
-            "pages": [{"page_index": 0, "rects": []}],
-        },
-    )
-
-    assert response.status_code == 422
-    assert response.json()["error"]["code"] == "request_validation_failed"
-    async with session_factory() as session:
-        anchor_count = await session.scalar(
-            select(func.count())
-            .select_from(DocumentChatAnchor)
-            .where(DocumentChatAnchor.document_id == document_id)
+    for text in (None, ""):
+        await _insert_anchor(
+            session_factory,
+            document_id=document_id,
+            thread_id=thread_id,
+            text=text,
+            pages=[_page(0, (1, 1, 2, 2))],
         )
-    assert anchor_count == 0
+
+    response = await client.get(
+        f"/api/v1/documents/{document_id}/chat-anchors",
+        params={"page_start": 0, "page_end": 0},
+    )
+
+    assert response.status_code == 200
+    assert [item["preview"] for item in response.json()["items"]] == [
+        "Open conversation",
+        "Open conversation",
+    ]
 
 
-async def test_document_chat_anchor_create_accepts_null_sentence_indices(
+async def test_chat_anchor_overlay_requires_a_valid_bounded_page_range(
     client,
     app_factory,
 ) -> None:
-    project_id, document_id = await app_factory.create_project_with_document()
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    _, document_id = await app_factory.create_project_with_document()
+    url = f"/api/v1/documents/{document_id}/chat-anchors"
 
-    response = await client.post(
-        f"/api/v1/documents/{document_id}/chat-anchors",
-        json={
-            "thread_id": str(thread_id),
-            "selected_text": "selected integral",
-            "pages": [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": 0, "y0": 0, "x1": 10, "y1": 5}],
-                }
-            ],
-            "sentence_indices": None,
+    missing = await client.get(url)
+    reversed_range = await client.get(url, params={"page_start": 3, "page_end": 2})
+    oversized = await client.get(
+        url,
+        params={
+            "page_start": 0,
+            "page_end": CHAT_ANCHOR_OVERLAY_PAGE_RANGE_MAX,
         },
     )
 
-    assert response.status_code == 201
-    assert response.json()["sentence_indices"] is None
+    assert missing.status_code == 422
+    for response in (reversed_range, oversized):
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == (
+            "document_chat_anchor_page_range_invalid"
+        )
 
 
-async def test_document_chat_anchor_list_serializes_legacy_empty_pages_and_rects(
+async def test_chat_anchor_overlay_uses_hard_keyset_pages_and_scoped_cursor(
     client,
     session_factory,
     app_factory,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
-
     async with session_factory() as session:
         session.add_all(
             [
                 DocumentChatAnchor(
                     document_id=document_id,
                     thread_id=thread_id,
-                    selected_text="legacy empty pages",
-                    pages_json=[],
-                ),
-                DocumentChatAnchor(
-                    document_id=document_id,
-                    thread_id=thread_id,
-                    selected_text="legacy empty rects",
-                    pages_json=[{"page_index": 0, "rects": []}],
-                ),
+                    selected_text=f"anchor {index}",
+                    pages_json=[_page(0, (1, 1, 2, 2))],
+                )
+                for index in range(CHAT_ANCHOR_OVERLAY_RESULT_MAX + 1)
             ]
         )
         await session.commit()
 
-    listed = await client.get(f"/api/v1/documents/{document_id}/chat-anchors")
+    url = f"/api/v1/documents/{document_id}/chat-anchors"
+    first = await client.get(url, params={"page_start": 0, "page_end": 0})
+    assert first.status_code == 200, first.text
+    assert len(first.json()["items"]) == CHAT_ANCHOR_OVERLAY_RESULT_MAX
+    cursor = first.json()["next_cursor"]
+    assert isinstance(cursor, str) and cursor
 
-    assert listed.status_code == 200
-    anchors = {anchor["selected_text"]: anchor for anchor in listed.json()}
-    assert anchors["legacy empty pages"]["pages"] == []
-    assert anchors["legacy empty rects"]["pages"] == [{"page_index": 0, "rects": []}]
+    second = await client.get(
+        url,
+        params={"page_start": 0, "page_end": 0, "cursor": cursor},
+    )
+    assert second.status_code == 200
+    assert len(second.json()["items"]) == 1
+    assert second.json()["next_cursor"] is None
+    assert not (
+        {item["id"] for item in first.json()["items"]}
+        & {item["id"] for item in second.json()["items"]}
+    )
+
+    wrong_range = await client.get(
+        url,
+        params={"page_start": 1, "page_end": 1, "cursor": cursor},
+    )
+    malformed = await client.get(
+        url,
+        params={"page_start": 0, "page_end": 0, "cursor": "not-a-cursor"},
+    )
+    for response in (wrong_range, malformed):
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == (
+            "document_chat_anchor_cursor_invalid"
+        )
 
 
-async def test_document_chat_anchor_delete_requires_matching_document(
+async def test_manual_chat_anchor_mutation_routes_are_removed(
     client,
     app_factory,
 ) -> None:
-    project_id, first_document_id = await app_factory.create_project_with_document()
-    second_document_id = await app_factory.add_project_document(
-        project_id,
-        title="paper-b.pdf",
-        status=DocumentStatus.uploaded,
-        with_ocr=False,
-    )
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    _, document_id = await app_factory.create_project_with_document()
+    url = f"/api/v1/documents/{document_id}/chat-anchors"
 
-    body = {
-        "thread_id": str(thread_id),
-        "message_id": None,
-        "selected_text": "selected text",
-        "pages": [
-            {
-                "page_index": 0,
-                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
-            }
-        ],
-        "source_offsets": None,
-        "sentence_indices": None,
-    }
-    create = await client.post(
-        f"/api/v1/documents/{first_document_id}/chat-anchors",
-        json=body,
-    )
-    assert create.status_code == 201
-    anchor = create.json()
+    create = await client.post(url, json={})
+    delete = await client.delete(f"{url}/{UUID(int=1)}")
 
-    wrong_document_delete = await client.delete(
-        f"/api/v1/documents/{second_document_id}/chat-anchors/{anchor['id']}"
-    )
-    assert wrong_document_delete.status_code == 404
-
-    listed_after_failed_delete = await client.get(
-        f"/api/v1/documents/{first_document_id}/chat-anchors"
-    )
-    assert listed_after_failed_delete.status_code == 200
-    assert [item["id"] for item in listed_after_failed_delete.json()] == [anchor["id"]]
+    assert create.status_code == 405
+    assert delete.status_code == 404

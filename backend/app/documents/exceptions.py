@@ -53,9 +53,14 @@ class DocumentRagRetryNotAllowedError(ConflictError):
     message = "Document indexing cannot be retried from its current state."
 
 
-class ChatAnchorNotFoundError(NotFoundError):
-    code = "document_chat_anchor_not_found"
-    message = "Chat anchor not found."
+class DocumentChatAnchorCursorInvalidError(UnprocessableEntityError):
+    code = "document_chat_anchor_cursor_invalid"
+    message = "Chat anchor cursor is invalid for this page range."
+
+
+class DocumentChatAnchorPageRangeInvalidError(UnprocessableEntityError):
+    code = "document_chat_anchor_page_range_invalid"
+    message = "Chat anchor page range is invalid or exceeds the maximum size."
 
 
 class DocumentStatementNotFoundError(NotFoundError):

@@ -3,7 +3,6 @@
 import { MessageCircle } from "lucide-react";
 
 import { useDocumentChatAnchors } from "@/hooks/use-server-state";
-import type { DocumentChatAnchorRead } from "@/lib/api/backend";
 import {
   Tooltip,
   TooltipContent,
@@ -12,13 +11,13 @@ import {
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 import { usePdfViewerGeometry } from "@/sections/pdf-viewer/pdf-viewer-geometry-context";
+import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { useChatAnchorPositions } from "./use-chat-anchor-positions";
-
-const EMPTY_CHAT_ANCHORS: DocumentChatAnchorRead[] = [];
 
 export function ChatAnchorOverlay() {
   const { apiUrl } = useWorkspaceScope();
   const { selectThreadById } = useWorkspaceNavigation();
+  const { currentPageByDocument } = usePdfViewerDocument();
   const {
     activeViewerDocumentId,
     backendDocumentIdForViewerId,
@@ -32,10 +31,20 @@ export function ChatAnchorOverlay() {
   const backendDocumentId = activeDocumentId
     ? backendDocumentIdForViewerId(activeDocumentId)
     : null;
-  const anchorsQuery = useDocumentChatAnchors(apiUrl, backendDocumentId ?? "", {
-    enabled: Boolean(backendDocumentId),
-  });
-  const anchors = anchorsQuery.data ?? EMPTY_CHAT_ANCHORS;
+  const currentPageNumber = activeDocumentId
+    ? (currentPageByDocument[activeDocumentId] ?? 1)
+    : 1;
+  const currentPageIndex = Math.max(0, currentPageNumber - 1);
+  const visiblePageIndexes =
+    currentPageIndex === 0
+      ? [0, 1]
+      : [currentPageIndex - 1, currentPageIndex, currentPageIndex + 1];
+  const anchors = useDocumentChatAnchors(
+    apiUrl,
+    backendDocumentId ?? "",
+    visiblePageIndexes,
+    Boolean(backendDocumentId),
+  );
 
   const { overlayRef, positions } = useChatAnchorPositions({
     activeBackendDocumentId: backendDocumentId,

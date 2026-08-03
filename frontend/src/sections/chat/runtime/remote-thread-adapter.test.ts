@@ -577,11 +577,14 @@ test("confirmed deletion performs exact cleanup after backend success", async ()
     { id: "message-b" },
   ]);
   queryClient.setQueryData(
-    queryKeys.documentChatAnchors(apiUrl, "document-b"),
-    [
-      { id: "anchor-b", thread_id: threadB },
-      { id: "anchor-a", thread_id: threadA },
-    ],
+    queryKeys.documentChatAnchors(apiUrl, "document-b", 0, 0),
+    {
+      items: [
+        { id: "anchor-b", thread_id: threadB },
+        { id: "anchor-a", thread_id: threadA },
+      ],
+      next_cursor: null,
+    },
   );
 
   await adapter.delete(threadB);
@@ -604,10 +607,10 @@ test("confirmed deletion performs exact cleanup after backend success", async ()
     [],
   );
   assert.deepEqual(
-    queryClient.getQueryData<Array<{ id: string }>>(
-      queryKeys.documentChatAnchors(apiUrl, "document-b"),
+    queryClient.getQueryData<{ items: Array<{ id: string }> }>(
+      queryKeys.documentChatAnchors(apiUrl, "document-b", 0, 0),
     ),
-    [{ id: "anchor-a", thread_id: threadA }],
+    { items: [{ id: "anchor-a", thread_id: threadA }], next_cursor: null },
   );
   assert.equal(
     queryClient.getQueryData<ChatThread>(queryKeys.chatThread(apiUrl, threadA))

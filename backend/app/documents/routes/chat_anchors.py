@@ -2,71 +2,65 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
+from app.documents.exceptions import DocumentChatAnchorPageRangeInvalidError
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
-from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.routes.helpers import require_basic_document
-from app.documents.schemas import DocumentChatAnchorCreate, DocumentChatAnchorRead
-from app.documents.serialization.documents import serialize_chat_anchor
+from app.documents.schemas import (
+    CHAT_ANCHOR_OVERLAY_PAGE_RANGE_MAX,
+    CHAT_ANCHOR_OVERLAY_RESULT_MAX,
+    ChatAnchorOverlayPageRead,
+)
+from app.documents.serialization.documents import serialize_chat_anchor_overlay
 
 router = APIRouter()
 
 
 @router.get(
     "/documents/{document_id}/chat-anchors",
-    response_model=list[DocumentChatAnchorRead],
+    response_model=ChatAnchorOverlayPageRead,
     operation_id="listDocumentChatAnchors",
 )
 async def list_document_chat_anchors(
     document_id: UUID,
+    page_start: int = Query(ge=0),
+    page_end: int = Query(ge=0),
+    cursor: str | None = Query(default=None, min_length=1, max_length=512),
     session: AsyncSession = Depends(get_session),
-) -> list[DocumentChatAnchorRead]:
+) -> ChatAnchorOverlayPageRead:
+    if (
+        page_end < page_start
+        or page_end - page_start + 1 > CHAT_ANCHOR_OVERLAY_PAGE_RANGE_MAX
+    ):
+        raise DocumentChatAnchorPageRangeInvalidError()
     documents = DocumentsRepository(session)
     chat_anchors = DocumentChatAnchorRepository(session)
     await require_basic_document(documents, document_id)
-    anchors = await chat_anchors.list_chat_anchors(document_id=document_id)
-    return [serialize_chat_anchor(anchor) for anchor in anchors]
-
-
-@router.post(
-    "/documents/{document_id}/chat-anchors",
-    response_model=DocumentChatAnchorRead,
-    status_code=status.HTTP_201_CREATED,
-    operation_id="createDocumentChatAnchor",
-)
-async def create_document_chat_anchor(
-    document_id: UUID,
-    payload: DocumentChatAnchorCreate,
-    session: AsyncSession = Depends(get_session),
-) -> DocumentChatAnchorRead:
-    documents = DocumentsRepository(session)
-    chat_anchors = DocumentChatAnchorRepository(session)
-    anchor = await DocumentChatAnchorService(documents, chat_anchors).create_anchor(
+    anchors, next_cursor = await chat_anchors.list_chat_anchor_overlays(
         document_id=document_id,
-        payload=payload,
+        page_start=page_start,
+        page_end=page_end,
+        cursor=cursor,
+        limit=CHAT_ANCHOR_OVERLAY_RESULT_MAX,
     )
-    await session.commit()
-    return serialize_chat_anchor(anchor)
-
-
-@router.delete(
-    "/documents/{document_id}/chat-anchors/{anchor_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    operation_id="deleteDocumentChatAnchor",
-)
-async def delete_document_chat_anchor(
-    document_id: UUID,
-    anchor_id: UUID,
-    session: AsyncSession = Depends(get_session),
-) -> None:
-    documents = DocumentsRepository(session)
-    chat_anchors = DocumentChatAnchorRepository(session)
-    await DocumentChatAnchorService(documents, chat_anchors).delete_anchor(
-        document_id=document_id,
-        anchor_id=anchor_id,
+    items = [
+        overlay
+        for anchor in anchors
+        if (
+            overlay := serialize_chat_anchor_overlay(
+                anchor,
+                document_id=document_id,
+                page_start=page_start,
+                page_end=page_end,
+            )
+        )
+        is not None
+    ]
+    return ChatAnchorOverlayPageRead(
+        items=items,
+        next_cursor=next_cursor,
     )
-    await session.commit()

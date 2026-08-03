@@ -1,33 +1,29 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import type { DocumentChatAnchorRead } from "@/lib/api/backend";
+import type { ChatAnchorOverlayPageRead } from "@/lib/api/backend";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { queryKeys } from "@/lib/query-keys";
 
 export type ChatAnchorMutationScope =
   | Readonly<{
-      documentIds: readonly string[];
       kind: "exact";
+      targets: readonly Readonly<{
+        documentId: string;
+        pageIndex: number;
+      }>[];
     }>
   | Readonly<{ kind: "unknown" }>;
 
-export function upsertChatAnchorInDocument(
-  anchors: DocumentChatAnchorRead[] | undefined,
-  anchor: DocumentChatAnchorRead,
-): DocumentChatAnchorRead[] {
-  return [anchor, ...(anchors ?? []).filter((item) => item.id !== anchor.id)];
-}
-
 export function removeChatAnchorsForThreadFromDocument(
-  anchors: DocumentChatAnchorRead[] | undefined,
+  page: ChatAnchorOverlayPageRead | undefined,
   threadId: CanonicalThreadId,
-): DocumentChatAnchorRead[] | undefined {
-  if (!anchors) {
+): ChatAnchorOverlayPageRead | undefined {
+  if (!page) {
     return undefined;
   }
 
-  const next = anchors.filter((anchor) => anchor.thread_id !== threadId);
-  return next.length === anchors.length ? anchors : next;
+  const items = page.items.filter((anchor) => anchor.thread_id !== threadId);
+  return items.length === page.items.length ? page : { ...page, items };
 }
 
 export function removeChatAnchorsForThreadFromCachedDocuments(
@@ -35,7 +31,7 @@ export function removeChatAnchorsForThreadFromCachedDocuments(
   apiUrl: string,
   threadId: CanonicalThreadId,
 ): void {
-  queryClient.setQueriesData<DocumentChatAnchorRead[]>(
+  queryClient.setQueriesData<ChatAnchorOverlayPageRead>(
     { queryKey: queryKeys.documentChatAnchorsRoot(apiUrl) },
     (anchors) => removeChatAnchorsForThreadFromDocument(anchors, threadId),
   );
@@ -54,10 +50,22 @@ export async function invalidateChatAnchorMutationScope(
   }
 
   await Promise.all(
-    [...new Set(scope.documentIds)].map((documentId) =>
+    [
+      ...new Map(
+        scope.targets.map((target) => [
+          `${target.documentId}:${target.pageIndex}`,
+          target,
+        ]),
+      ).values(),
+    ].map(({ documentId, pageIndex }) =>
       queryClient.invalidateQueries({
         exact: true,
-        queryKey: queryKeys.documentChatAnchors(apiUrl, documentId),
+        queryKey: queryKeys.documentChatAnchors(
+          apiUrl,
+          documentId,
+          pageIndex,
+          pageIndex,
+        ),
       }),
     ),
   );

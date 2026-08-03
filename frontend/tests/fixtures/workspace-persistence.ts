@@ -1,6 +1,9 @@
 import { expect, type Page } from "@playwright/test";
 
-import type { ProjectDocumentSummaryRead, ProjectRead } from "../../src/lib/api/backend";
+import type {
+  ProjectDocumentSummaryRead,
+  ProjectRead,
+} from "../../src/lib/api/backend";
 import type {
   ChatForkRequest,
   ChatAssistantHistoryMessageRead,
@@ -145,7 +148,9 @@ function documentFixture(
   return baseDocumentFixture(id, title, "indexed");
 }
 
-function documentsByProject(): Partial<Record<string, ProjectDocumentSummaryRead[]>> {
+function documentsByProject(): Partial<
+  Record<string, ProjectDocumentSummaryRead[]>
+> {
   return {
     [PROJECT_ALPHA_ID]: [
       documentFixture(
@@ -828,7 +833,7 @@ function chatAnchorHandlers(
         );
         return true;
       }
-      await fulfillJson(route, []);
+      await fulfillJson(route, { items: [], next_cursor: null });
       return true;
     },
   ];

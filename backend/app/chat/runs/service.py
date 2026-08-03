@@ -63,7 +63,6 @@ from app.chat.runs.turn_context import (
 from app.chat.thread_workspace_state import ThreadWorkspaceState
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
-from app.documents.repositories.documents import DocumentsRepository
 
 
 class CanonicalRunBaseKind(StrEnum):
@@ -283,8 +282,7 @@ class ChatRunService:
             turn_id=turn_id,
         )
         await DocumentChatAnchorService(
-            DocumentsRepository(self.session),
-            DocumentChatAnchorRepository(self.session),
+            DocumentChatAnchorRepository(self.session)
         ).create_for_submitted_message_selections(
             human_message=human_message,
             selections=selections,

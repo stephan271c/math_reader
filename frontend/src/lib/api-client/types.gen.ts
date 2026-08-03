@@ -165,6 +165,59 @@ export type BodyUploadProjectDocument = {
 };
 
 /**
+ * ChatAnchorOverlayPageRead
+ *
+ * One hard-bounded keyset page of visible chat-anchor overlays.
+ */
+export type ChatAnchorOverlayPageRead = {
+    /**
+     * Items
+     */
+    items: Array<ChatAnchorOverlayRead>;
+    /**
+     * Next Cursor
+     */
+    next_cursor?: string | null;
+};
+
+/**
+ * ChatAnchorOverlayRead
+ *
+ * Compact public projection for one persisted chat selection anchor.
+ */
+export type ChatAnchorOverlayRead = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Pages
+     */
+    pages: Array<ChatAnchorOverlayTargetRead>;
+    /**
+     * Preview
+     */
+    preview: string;
+    /**
+     * Thread Id
+     */
+    thread_id: string;
+};
+
+/**
+ * ChatAnchorOverlayTargetRead
+ *
+ * One page-local union rectangle used to position a chat overlay.
+ */
+export type ChatAnchorOverlayTargetRead = {
+    /**
+     * Page Index
+     */
+    page_index: number;
+    rect: StrictSelectionRect;
+};
+
+/**
  * ChatAssistantHistoryMessageRead
  *
  * Consumer-shaped assistant history row with ordered UI parts only.
@@ -830,100 +883,6 @@ export type DocumentAnnotationsRead = {
      */
     revision: number;
     snapshot: DocumentAnnotationSnapshot;
-};
-
-/**
- * DocumentChatAnchorCreate
- *
- * Create payload for preserving a chat selection against a document.
- */
-export type DocumentChatAnchorCreate = {
-    /**
-     * Message Id
-     */
-    message_id?: string | null;
-    /**
-     * Pages
-     */
-    pages: Array<DocumentChatAnchorPageCreate>;
-    /**
-     * Selected Text
-     */
-    selected_text?: string | null;
-    /**
-     * Sentence Indices
-     */
-    sentence_indices?: Array<number> | null;
-    source_offsets?: SelectionOffsetRange | null;
-    /**
-     * Thread Id
-     */
-    thread_id: string;
-};
-
-/**
- * DocumentChatAnchorPageCreate
- *
- * Selection geometry persisted with a chat anchor for one PDF page.
- */
-export type DocumentChatAnchorPageCreate = {
-    /**
-     * Page Index
-     */
-    page_index: number;
-    /**
-     * Rects
-     */
-    rects: Array<StrictSelectionRect>;
-};
-
-/**
- * DocumentChatAnchorRead
- *
- * Persisted chat anchor rehydrated with selection geometry and source offsets.
- */
-export type DocumentChatAnchorRead = {
-    /**
-     * Created At
-     */
-    created_at: string;
-    /**
-     * Document Id
-     */
-    document_id: string;
-    /**
-     * Id
-     */
-    id: string;
-    /**
-     * Message Id
-     */
-    message_id: string | null;
-    /**
-     * Pages
-     */
-    pages: Array<SelectionPageRead>;
-    /**
-     * Selected Text
-     */
-    selected_text: string | null;
-    /**
-     * Selection Index
-     */
-    selection_index: number | null;
-    /**
-     * Sentence Indices
-     */
-    sentence_indices?: Array<number> | null;
-    source_offsets?: SelectionOffsetRange | null;
-    /**
-     * Thread Id
-     */
-    thread_id: string;
-    /**
-     * Updated At
-     */
-    updated_at: string;
 };
 
 /**
@@ -2020,22 +1979,6 @@ export type SelectionOffsetRange = {
 };
 
 /**
- * SelectionPageRead
- *
- * Persisted selection rectangles grouped by zero-based PDF page.
- */
-export type SelectionPageRead = {
-    /**
-     * Page Index
-     */
-    page_index: number;
-    /**
-     * Rects
-     */
-    rects: Array<StrictSelectionRect>;
-};
-
-/**
  * SelectionResolvePageRequest
  *
  * Client selection rectangles for one zero-based PDF page.
@@ -2736,7 +2679,20 @@ export type ListDocumentChatAnchorsData = {
          */
         document_id: string;
     };
-    query?: never;
+    query: {
+        /**
+         * Page Start
+         */
+        page_start: number;
+        /**
+         * Page End
+         */
+        page_end: number;
+        /**
+         * Cursor
+         */
+        cursor?: string | null;
+    };
     url: '/api/v1/documents/{document_id}/chat-anchors';
 };
 
@@ -2775,126 +2731,12 @@ export type ListDocumentChatAnchorsError = ListDocumentChatAnchorsErrors[keyof L
 
 export type ListDocumentChatAnchorsResponses = {
     /**
-     * Response Listdocumentchatanchors
-     *
      * Successful Response
      */
-    200: Array<DocumentChatAnchorRead>;
+    200: ChatAnchorOverlayPageRead;
 };
 
 export type ListDocumentChatAnchorsResponse = ListDocumentChatAnchorsResponses[keyof ListDocumentChatAnchorsResponses];
-
-export type CreateDocumentChatAnchorData = {
-    body: DocumentChatAnchorCreate;
-    path: {
-        /**
-         * Document Id
-         */
-        document_id: string;
-    };
-    query?: never;
-    url: '/api/v1/documents/{document_id}/chat-anchors';
-};
-
-export type CreateDocumentChatAnchorErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type CreateDocumentChatAnchorError = CreateDocumentChatAnchorErrors[keyof CreateDocumentChatAnchorErrors];
-
-export type CreateDocumentChatAnchorResponses = {
-    /**
-     * Successful Response
-     */
-    201: DocumentChatAnchorRead;
-};
-
-export type CreateDocumentChatAnchorResponse = CreateDocumentChatAnchorResponses[keyof CreateDocumentChatAnchorResponses];
-
-export type DeleteDocumentChatAnchorData = {
-    body?: never;
-    path: {
-        /**
-         * Document Id
-         */
-        document_id: string;
-        /**
-         * Anchor Id
-         */
-        anchor_id: string;
-    };
-    query?: never;
-    url: '/api/v1/documents/{document_id}/chat-anchors/{anchor_id}';
-};
-
-export type DeleteDocumentChatAnchorErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type DeleteDocumentChatAnchorError = DeleteDocumentChatAnchorErrors[keyof DeleteDocumentChatAnchorErrors];
-
-export type DeleteDocumentChatAnchorResponses = {
-    /**
-     * Successful Response
-     */
-    204: void;
-};
-
-export type DeleteDocumentChatAnchorResponse = DeleteDocumentChatAnchorResponses[keyof DeleteDocumentChatAnchorResponses];
 
 export type RetryDocumentOcrData = {
     /**

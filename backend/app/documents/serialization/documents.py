@@ -1,13 +1,10 @@
-"""Document API serializers for persisted rows and chat-anchor JSON.
-
-Chat anchor geometry and offsets are stored as JSON, so this boundary validates
-those payloads before exposing them as app-owned response models.
-"""
+"""Compact API projections for persisted chat-anchor geometry."""
 
 from __future__ import annotations
 
 from math import isfinite
 from typing import Self
+from uuid import UUID
 
 from pydantic import BaseModel
 from pydantic import ConfigDict
@@ -19,13 +16,15 @@ from pydantic import model_validator
 from pydantic_core import ErrorDetails
 
 from app.documents.exceptions import DocumentSelectionInvariantError
+from app.documents.repositories.chat_anchors import ChatAnchorOverlayRow
 from app.documents.schemas import (
-    DocumentChatAnchorRead,
-    SelectionPageRead,
+    CHAT_ANCHOR_OVERLAY_PREVIEW_MAX_CODE_POINTS,
+    ChatAnchorOverlayRead,
+    ChatAnchorOverlayTargetRead,
 )
-from app.selection.contracts import SelectionOffsetRange
 from app.selection.geometry import StrictSelectionRect
-from app.selection.sentence_indices import validate_optional_sentence_index_list
+
+_EMPTY_CHAT_ANCHOR_PREVIEW = "Open conversation"
 
 
 class _PersistedChatAnchorRect(BaseModel):
@@ -55,9 +54,6 @@ class _PersistedChatAnchorRect(BaseModel):
             )
         return self
 
-    def to_read_model(self) -> StrictSelectionRect:
-        return StrictSelectionRect(x0=self.x0, y0=self.y0, x1=self.x1, y1=self.y1)
-
 
 class _PersistedChatAnchorPage(BaseModel):
     """Stored anchor geometry grouped by zero-based PDF page index."""
@@ -65,99 +61,77 @@ class _PersistedChatAnchorPage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     page_index: int = Field(strict=True, ge=0)
-    rects: list[_PersistedChatAnchorRect]
-
-    def to_read_model(self) -> SelectionPageRead:
-        return SelectionPageRead(
-            page_index=self.page_index,
-            rects=[rect.to_read_model() for rect in self.rects],
-        )
+    rects: list[_PersistedChatAnchorRect] = Field(min_length=1)
 
 
 _PERSISTED_CHAT_ANCHOR_PAGES = TypeAdapter(list[_PersistedChatAnchorPage])
 
 
-def serialize_chat_anchor(anchor) -> DocumentChatAnchorRead:
-    """Expose a persisted chat anchor without recomputing its selection result.
+def serialize_chat_anchor_overlay(
+    anchor: ChatAnchorOverlayRow,
+    *,
+    document_id: UUID,
+    page_start: int,
+    page_end: int,
+) -> ChatAnchorOverlayRead | None:
+    """Validate, range-filter, and union a scalar anchor projection."""
 
-    Identity, thread linkage, and timestamps come from the row; geometry,
-    offsets, and sentence indices are validated from the stored JSON payloads.
-    """
+    pages = _anchor_pages_from_persisted_json(
+        anchor.pages_json,
+        document_id=document_id,
+        anchor_id=anchor.id,
+    )
+    rects_by_page: dict[int, list[_PersistedChatAnchorRect]] = {}
+    for page in pages:
+        if page_start <= page.page_index <= page_end and page.rects:
+            rects_by_page.setdefault(page.page_index, []).extend(page.rects)
+    if not rects_by_page:
+        return None
 
-    return DocumentChatAnchorRead(
+    targets = [
+        ChatAnchorOverlayTargetRead(
+            page_index=page_index,
+            rect=_union_rectangles(rects),
+        )
+        for page_index, rects in sorted(rects_by_page.items())
+    ]
+    preview = (anchor.preview or _EMPTY_CHAT_ANCHOR_PREVIEW)[
+        :CHAT_ANCHOR_OVERLAY_PREVIEW_MAX_CODE_POINTS
+    ]
+    return ChatAnchorOverlayRead(
         id=anchor.id,
-        document_id=anchor.document_id,
         thread_id=anchor.thread_id,
-        message_id=anchor.message_id,
-        selection_index=anchor.selection_index,
-        selected_text=anchor.selected_text,
-        pages=_anchor_pages_from_persisted_json(anchor.pages_json, anchor=anchor),
-        source_offsets=_anchor_source_offsets_from_persisted_json(
-            anchor.source_offsets_json,
-            anchor=anchor,
-        ),
-        sentence_indices=_anchor_sentence_indices_from_persisted_json(
-            anchor.sentence_indices_json,
-            anchor=anchor,
-        ),
-        created_at=anchor.created_at,
-        updated_at=anchor.updated_at,
+        preview=preview,
+        pages=targets,
     )
 
 
-def _anchor_context(anchor) -> str:
-    return f"document_id={anchor.document_id} anchor_id={anchor.id}"
+def _union_rectangles(
+    rects: list[_PersistedChatAnchorRect],
+) -> StrictSelectionRect:
+    return StrictSelectionRect(
+        x0=min(rect.x0 for rect in rects),
+        y0=min(rect.y0 for rect in rects),
+        x1=max(rect.x1 for rect in rects),
+        y1=max(rect.y1 for rect in rects),
+    )
 
 
 def _anchor_pages_from_persisted_json(
     value: object,
     *,
-    anchor,
-) -> list[SelectionPageRead]:
-    """Validate stored page geometry before returning response models."""
+    document_id: UUID,
+    anchor_id: UUID,
+) -> list[_PersistedChatAnchorPage]:
+    """Validate stored page geometry before compacting the public projection."""
 
     try:
-        pages = _PERSISTED_CHAT_ANCHOR_PAGES.validate_python(value)
+        return _PERSISTED_CHAT_ANCHOR_PAGES.validate_python(value)
     except ValidationError as exc:
         raise DocumentSelectionInvariantError(
-            f"Malformed chat anchor pages_json for {_anchor_context(anchor)}: "
+            f"Malformed chat anchor pages_json for document_id={document_id} "
+            f"anchor_id={anchor_id}: "
             f"{_validation_error_details(exc, root='pages_json')}."
-        ) from exc
-    return [page.to_read_model() for page in pages]
-
-
-def _anchor_source_offsets_from_persisted_json(
-    value: object,
-    *,
-    anchor,
-) -> SelectionOffsetRange | None:
-    """Validate the persisted half-open source span, if one was resolved."""
-
-    if value is None:
-        return None
-    try:
-        offsets = SelectionOffsetRange.model_validate(value)
-    except ValidationError as exc:
-        raise DocumentSelectionInvariantError(
-            f"Malformed chat anchor source_offsets_json for {_anchor_context(anchor)}: "
-            f"{_validation_error_details(exc, root='source_offsets_json')}."
-        ) from exc
-    if not offsets.has_known_span:
-        return None
-    return offsets
-
-
-def _anchor_sentence_indices_from_persisted_json(
-    value: object,
-    *,
-    anchor,
-) -> list[int] | None:
-    try:
-        return validate_optional_sentence_index_list(value)
-    except ValidationError as exc:
-        raise DocumentSelectionInvariantError(
-            f"Malformed chat anchor sentence_indices_json for {_anchor_context(anchor)}: "
-            f"{_validation_error_details(exc, root='sentence_indices_json')}."
         ) from exc
 
 

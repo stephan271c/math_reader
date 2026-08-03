@@ -3,9 +3,9 @@ import type {
   ChatAssistantHistoryMessageRead,
   ChatHumanHistoryMessageRead,
   ChatStreamRequest,
-  DocumentChatAnchorRead,
   PublicChatSelection,
 } from "../../../src/lib/api-client/types.gen";
+import type { ChatAnchorOverlayRead } from "../../../src/lib/api/backend";
 import {
   corsHeaders,
   errorResponse,
@@ -42,6 +42,24 @@ function submittedAnchorId(index: number): string {
   return `66666666-6666-4666-8666-${String(index + 1).padStart(12, "0")}`;
 }
 
+function unionSelectionRects(
+  rects: ActiveSelectionRequest["pages"][number]["rects"],
+) {
+  const [firstRect, ...rest] = rects;
+  if (!firstRect) {
+    throw new Error("Submitted selection fixture page has no geometry.");
+  }
+  return rest.reduce(
+    (union, rect) => ({
+      x0: Math.min(union.x0, rect.x0),
+      y0: Math.min(union.y0, rect.y0),
+      x1: Math.max(union.x1, rect.x1),
+      y1: Math.max(union.y1, rect.y1),
+    }),
+    firstRect,
+  );
+}
+
 function persistSubmittedAnchors(
   state: SidebarWorkflowState,
   threadId: string,
@@ -49,20 +67,22 @@ function persistSubmittedAnchors(
   selections: ActiveSelectionRequest[],
 ): void {
   selections.forEach((selection, selectionIndex) => {
-    const anchor: DocumentChatAnchorRead = {
-      created_at: now,
-      document_id: selection.document_id,
+    const anchor: ChatAnchorOverlayRead = {
       id: submittedAnchorId(state.log.submittedAnchors.length),
+      pages: selection.pages.map((page) => ({
+        page_index: page.page_index,
+        rect: unionSelectionRects(page.rects),
+      })),
+      preview: Array.from(selection.text).slice(0, 80).join(""),
+      thread_id: threadId,
+    };
+    state.log.submittedAnchors.push({
+      document_id: selection.document_id,
       message_id: humanMessageId,
-      pages: selection.pages,
       selected_text: selection.text,
       selection_index: selectionIndex,
-      sentence_indices: selection.sentence_indices ?? null,
-      source_offsets: selection.source_offsets ?? null,
       thread_id: threadId,
-      updated_at: now,
-    };
-    state.log.submittedAnchors.push(anchor);
+    });
     state.anchorsByDocument[selection.document_id] = [
       ...(state.anchorsByDocument[selection.document_id] ?? []),
       anchor,

@@ -10,15 +10,16 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.core.schemas import ORMModel
 from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.regions import MAX_CITATION_TARGET_REGIONS
 from app.selection.contracts import SelectionOffsetRange
 from app.selection.geometry import StrictSelectionRect
-from app.selection.sentence_indices import SentenceIndex
 
 PROJECT_DOCUMENT_PAGE_DEFAULT = 50
 PROJECT_DOCUMENT_PAGE_MAX = 100
+CHAT_ANCHOR_OVERLAY_PAGE_RANGE_MAX = 8
+CHAT_ANCHOR_OVERLAY_RESULT_MAX = 100
+CHAT_ANCHOR_OVERLAY_PREVIEW_MAX_CODE_POINTS = 80
 DOCUMENT_ANNOTATION_MAX_COUNT = 1_000
 DOCUMENT_ANNOTATION_MAX_GEOMETRY_POINTS = 4_096
 DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH = 16_384
@@ -358,20 +359,6 @@ class SelectionResolvePageRequest(BaseModel):
     rects: list[StrictSelectionRect] = Field(min_length=1)
 
 
-class DocumentChatAnchorPageCreate(BaseModel):
-    """Selection geometry persisted with a chat anchor for one PDF page."""
-
-    page_index: int = Field(strict=True, ge=0)
-    rects: list[StrictSelectionRect] = Field(min_length=1)
-
-
-class SelectionPageRead(BaseModel):
-    """Persisted selection rectangles grouped by zero-based PDF page."""
-
-    page_index: int = Field(strict=True, ge=0)
-    rects: list[StrictSelectionRect]
-
-
 class ResolvedSelectionPageRead(BaseModel):
     """Complete drawable geometry for one resolved-selection response page."""
 
@@ -504,28 +491,32 @@ class DocumentStatementCitationTargetRead(BaseModel):
     target: DocumentStatementCitationTarget | None
 
 
-class DocumentChatAnchorCreate(BaseModel):
-    """Create payload for preserving a chat selection against a document."""
+class ChatAnchorOverlayTargetRead(BaseModel):
+    """One page-local union rectangle used to position a chat overlay."""
 
-    thread_id: UUID
-    message_id: UUID | None = None
-    selected_text: str | None = None
-    pages: list[DocumentChatAnchorPageCreate] = Field(min_length=1)
-    source_offsets: SelectionOffsetRange | None = None
-    sentence_indices: list[SentenceIndex] | None = None
+    model_config = ConfigDict(extra="forbid")
+
+    page_index: int = Field(strict=True, ge=0)
+    rect: StrictSelectionRect
 
 
-class DocumentChatAnchorRead(ORMModel):
-    """Persisted chat anchor rehydrated with selection geometry and source offsets."""
+class ChatAnchorOverlayRead(BaseModel):
+    """Compact public projection for one persisted chat selection anchor."""
+
+    model_config = ConfigDict(extra="forbid")
 
     id: UUID
-    document_id: UUID
     thread_id: UUID
-    message_id: UUID | None
-    selection_index: int | None = Field(ge=0)
-    selected_text: str | None
-    pages: list[SelectionPageRead]
-    source_offsets: SelectionOffsetRange | None = None
-    sentence_indices: list[SentenceIndex] | None = None
-    created_at: datetime
-    updated_at: datetime
+    preview: str = Field(max_length=CHAT_ANCHOR_OVERLAY_PREVIEW_MAX_CODE_POINTS)
+    pages: list[ChatAnchorOverlayTargetRead] = Field(min_length=1)
+
+
+class ChatAnchorOverlayPageRead(BaseModel):
+    """One hard-bounded keyset page of visible chat-anchor overlays."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[ChatAnchorOverlayRead] = Field(
+        max_length=CHAT_ANCHOR_OVERLAY_RESULT_MAX
+    )
+    next_cursor: str | None = None

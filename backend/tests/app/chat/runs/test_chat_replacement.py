@@ -33,7 +33,6 @@ from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
-from app.documents.repositories.documents import DocumentsRepository
 from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.factories import AppTestFactory
 from tests.app.chat_selection_helpers import admitted_chat_selection
@@ -99,8 +98,7 @@ async def _create_anchored_human_message(
         human_message = await session.get(ChatMessage, human_message_id)
         assert human_message is not None
         await DocumentChatAnchorService(
-            DocumentsRepository(session),
-            DocumentChatAnchorRepository(session),
+            DocumentChatAnchorRepository(session)
         ).reconcile_for_submitted_message_selections(
             human_message=human_message,
             selections=[original_selection],

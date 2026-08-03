@@ -6,7 +6,10 @@ import { createElement, useEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 
-import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
+import type {
+  ChatAnchorOverlayRead,
+  ProjectDocumentSummaryRead,
+} from "@/lib/api/backend";
 import type { ProjectDocumentStatusRead } from "@/lib/api-client/types.gen";
 import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
@@ -22,9 +25,11 @@ import {
   activeProjectDocumentIds,
   isSelectedThreadQueryAuthoritative,
   mergeProjectDocumentPage,
+  mergeDocumentChatAnchorPages,
   newestCanonicalHistory,
   patchProjectDocumentStatuses,
   useChatThread,
+  useDocumentChatAnchors,
   useProjectDocuments,
   useProjects,
   useProjectThreadsInfinite,
@@ -127,6 +132,164 @@ function ThreadMessagesProbe({
   useThreadMessages(apiUrl, canonicalThreadId(threadId));
   return null;
 }
+
+function DocumentChatAnchorsProbe({
+  apiUrl,
+  documentId,
+  onAnchors,
+  pageIndexes,
+}: {
+  apiUrl: string;
+  documentId: string;
+  onAnchors?: (anchors: ChatAnchorOverlayRead[]) => void;
+  pageIndexes: readonly number[];
+}) {
+  const anchors = useDocumentChatAnchors(apiUrl, documentId, pageIndexes);
+  useEffect(() => {
+    onAnchors?.(anchors);
+  }, [anchors, onAnchors]);
+  return null;
+}
+
+test("chat anchor page projections merge repeated anchors across exact pages", () => {
+  const shared = {
+    id: "anchor-1",
+    preview: "Selected theorem",
+    thread_id: "thread-1",
+  };
+  assert.deepEqual(
+    mergeDocumentChatAnchorPages([
+      {
+        items: [
+          {
+            ...shared,
+            pages: [{ page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+          },
+        ],
+        next_cursor: null,
+      },
+      {
+        items: [
+          {
+            ...shared,
+            pages: [{ page_index: 3, rect: { x0: 5, y0: 6, x1: 7, y1: 8 } }],
+          },
+        ],
+        next_cursor: null,
+      },
+    ]),
+    [
+      {
+        ...shared,
+        pages: [
+          { page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } },
+          { page_index: 3, rect: { x0: 5, y0: 6, x1: 7, y1: 8 } },
+        ],
+      },
+    ],
+  );
+});
+
+test("chat anchor page changes reuse adjacent exact-page query caches", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const requestedPages: number[] = [];
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    const pageStart = Number(url.searchParams.get("page_start"));
+    assert.equal(url.searchParams.get("page_end"), String(pageStart));
+    assert.equal(url.searchParams.get("cursor"), null);
+    requestedPages.push(pageStart);
+    return Response.json({ items: [], next_cursor: null });
+  };
+
+  const queryClient = createTestQueryClient();
+  const props = {
+    apiUrl: "http://api.test",
+    documentId: "document-1",
+    pageIndexes: [3, 4, 5],
+  };
+  const view = render(
+    createElement(
+      QueryHarness,
+      { queryClient },
+      createElement(DocumentChatAnchorsProbe, props),
+    ),
+  );
+  await waitFor(() => assert.deepEqual(requestedPages.toSorted(), [3, 4, 5]));
+
+  view.rerender(
+    createElement(
+      QueryHarness,
+      { queryClient },
+      createElement(DocumentChatAnchorsProbe, {
+        ...props,
+        pageIndexes: [4, 5, 6],
+      }),
+    ),
+  );
+  await waitFor(() =>
+    assert.deepEqual(requestedPages.toSorted(), [3, 4, 5, 6]),
+  );
+  queryClient.clear();
+});
+
+test("chat anchor exact-page queries follow opaque cursors to completion", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const requestedCursors: Array<string | null> = [];
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    const cursor = url.searchParams.get("cursor");
+    requestedCursors.push(cursor);
+    const anchorId = cursor ? "anchor-2" : "anchor-1";
+    return Response.json({
+      items: [
+        {
+          id: anchorId,
+          pages: [{ page_index: 4, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+          preview: anchorId,
+          thread_id: `thread-${anchorId}`,
+        },
+      ],
+      next_cursor: cursor ? null : "next-anchor-page",
+    });
+  };
+
+  const queryClient = createTestQueryClient();
+  let anchors: ChatAnchorOverlayRead[] = [];
+  render(
+    createElement(
+      QueryHarness,
+      { queryClient },
+      createElement(DocumentChatAnchorsProbe, {
+        apiUrl: "http://api.test",
+        documentId: "document-1",
+        onAnchors: (nextAnchors) => {
+          anchors = nextAnchors;
+        },
+        pageIndexes: [4],
+      }),
+    ),
+  );
+
+  await waitFor(() =>
+    assert.deepEqual(requestedCursors, [null, "next-anchor-page"]),
+  );
+  await waitFor(() =>
+    assert.deepEqual(
+      anchors.map((anchor) => anchor.id),
+      ["anchor-1", "anchor-2"],
+    ),
+  );
+  queryClient.clear();
+});
 
 function ChatThreadProbe({
   apiUrl,

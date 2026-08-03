@@ -5,13 +5,15 @@ import {
   queryOptions,
   useInfiniteQuery,
   useQuery,
+  useQueries,
   useQueryClient,
   type QueryClient,
   type UseQueryOptions,
 } from "@tanstack/react-query";
 
 import {
-  type DocumentChatAnchorRead,
+  type ChatAnchorOverlayRead,
+  type ChatAnchorOverlayPageRead,
   type ProjectDocumentSummaryRead,
   type ProjectRead,
 } from "@/lib/api/backend";
@@ -490,21 +492,104 @@ export async function loadOlderChatThreadMessages(
   return applied;
 }
 
+export function documentChatAnchorPageQueryOptions(
+  apiUrl: string,
+  documentId: string,
+  pageIndex: number,
+  enabled = true,
+) {
+  return queryOptions<ChatAnchorOverlayPageRead, Error>({
+    queryKey: queryKeys.documentChatAnchors(
+      apiUrl,
+      documentId,
+      pageIndex,
+      pageIndex,
+    ),
+    queryFn: async ({ signal }) => {
+      const pages: ChatAnchorOverlayPageRead[] = [];
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await listDocumentChatAnchors({
+          client: backendClient(apiUrl),
+          path: { document_id: documentId },
+          query: {
+            ...(cursor ? { cursor } : {}),
+            page_end: pageIndex,
+            page_start: pageIndex,
+          },
+          signal,
+        });
+        pages.push(page);
+        cursor = page.next_cursor ?? undefined;
+        if (cursor) {
+          if (seenCursors.has(cursor)) {
+            throw new Error(
+              "Chat anchor pagination returned a repeated cursor.",
+            );
+          }
+          seenCursors.add(cursor);
+        }
+      } while (cursor);
+      return {
+        items: mergeDocumentChatAnchorPages(pages),
+        next_cursor: null,
+      };
+    },
+    enabled: queryEnabled([apiUrl, documentId], enabled),
+  });
+}
+
+export function mergeDocumentChatAnchorPages(
+  pages: readonly (ChatAnchorOverlayPageRead | undefined)[],
+): ChatAnchorOverlayRead[] {
+  const anchorsById = new Map<string, ChatAnchorOverlayRead>();
+  for (const page of pages) {
+    for (const anchor of page?.items ?? []) {
+      const existing = anchorsById.get(anchor.id);
+      if (!existing) {
+        anchorsById.set(anchor.id, anchor);
+        continue;
+      }
+      const pageIndexes = new Set(
+        existing.pages.map((target) => target.page_index),
+      );
+      const addedTargets = anchor.pages.filter(
+        (target) => !pageIndexes.has(target.page_index),
+      );
+      if (addedTargets.length > 0) {
+        anchorsById.set(anchor.id, {
+          ...existing,
+          pages: [...existing.pages, ...addedTargets],
+        });
+      }
+    }
+  }
+  return [...anchorsById.values()];
+}
+
+function combineDocumentChatAnchorPageResults(
+  results: readonly { data?: ChatAnchorOverlayPageRead }[],
+) {
+  return mergeDocumentChatAnchorPages(results.map((result) => result.data));
+}
+
 export function useDocumentChatAnchors(
   apiUrl: string,
   documentId: string,
-  options?: ServerQueryOptions<DocumentChatAnchorRead[]>,
+  pageIndexes: readonly number[],
+  enabled = true,
 ) {
-  return useQuery<DocumentChatAnchorRead[], Error>({
-    ...options,
-    queryKey: queryKeys.documentChatAnchors(apiUrl, documentId),
-    queryFn: ({ signal }) =>
-      listDocumentChatAnchors({
-        client: backendClient(apiUrl),
-        path: { document_id: documentId },
-        signal,
-      }),
-    enabled: queryEnabled([apiUrl, documentId], options?.enabled),
+  return useQueries({
+    queries: pageIndexes.map((pageIndex) =>
+      documentChatAnchorPageQueryOptions(
+        apiUrl,
+        documentId,
+        pageIndex,
+        enabled,
+      ),
+    ),
+    combine: combineDocumentChatAnchorPageResults,
   });
 }
 

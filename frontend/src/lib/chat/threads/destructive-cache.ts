@@ -48,8 +48,7 @@ function removeDocumentCaches(
   documentId: string,
 ): void {
   queryClient.removeQueries({
-    exact: true,
-    queryKey: queryKeys.documentChatAnchors(apiUrl, documentId),
+    queryKey: queryKeys.documentChatAnchorsForDocument(apiUrl, documentId),
   });
   queryClient.removeQueries({
     queryKey: queryKeys.documentStatementCitationTargetsRoot(

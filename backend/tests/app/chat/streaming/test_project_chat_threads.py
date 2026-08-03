@@ -746,34 +746,30 @@ async def test_project_chat_thread_delete_removes_thread_messages_and_anchors(
     )
     message_id = uuid4()
     async with session_factory() as session:
-        session.add(
-            ChatMessage(
-                id=message_id,
-                thread_id=UUID(thread["id"]),
-                role=ChatMessageRole.human,
-                content="Explain this selection",
-            )
+        message = ChatMessage(
+            id=message_id,
+            thread_id=UUID(thread["id"]),
+            role=ChatMessageRole.human,
+            content="Explain this selection",
         )
-        await session.commit()
-
-    anchor_response = await client.post(
-        f"/api/v1/documents/{document_id}/chat-anchors",
-        json={
-            "thread_id": thread["id"],
-            "message_id": str(message_id),
-            "selected_text": "selected text",
-            "pages": [
+        anchor = DocumentChatAnchor(
+            document_id=document_id,
+            thread_id=UUID(thread["id"]),
+            message_id=message_id,
+            selected_text="selected text",
+            pages_json=[
                 {
                     "page_index": 0,
                     "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
                 }
             ],
-            "source_offsets": {"start": 0, "end": 13},
-            "sentence_indices": [0],
-        },
-    )
-    assert anchor_response.status_code == 201
-    anchor = anchor_response.json()
+            source_offsets_json={"start": 0, "end": 13},
+            sentence_indices_json=[0],
+        )
+        session.add_all([message, anchor])
+        await session.flush()
+        anchor_id = UUID(str(anchor.id))
+        await session.commit()
     thread_id = UUID(thread["id"])
     await _seed_checkpoint(app, thread_id)
     history = app.state.pdf_chat_checkpoint_history
@@ -799,11 +795,14 @@ async def test_project_chat_thread_delete_removes_thread_messages_and_anchors(
         f"/api/v1/chat/threads/{thread['id']}/messages"
     )
     assert messages_response.status_code == 404
-    anchors_response = await client.get(f"/api/v1/documents/{document_id}/chat-anchors")
-    assert anchors_response.json() == []
+    anchors_response = await client.get(
+        f"/api/v1/documents/{document_id}/chat-anchors",
+        params={"page_start": 0, "page_end": 0},
+    )
+    assert anchors_response.json() == {"items": [], "next_cursor": None}
     async with session_factory() as session:
         assert await session.get(ChatMessage, message_id) is None
-        assert await session.get(DocumentChatAnchor, UUID(anchor["id"])) is None
+        assert await session.get(DocumentChatAnchor, anchor_id) is None
     assert checkpoint_cleanup_calls == [thread_id]
     assert not await _checkpoint_exists(app, thread_id)
 

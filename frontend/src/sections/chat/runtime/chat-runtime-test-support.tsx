@@ -25,8 +25,8 @@ import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 import type {
   ChatStreamRequest,
   ChatThreadCreate,
-  DocumentChatAnchorRead,
 } from "@/lib/api-client/types.gen";
+import type { ChatAnchorOverlayRead } from "@/lib/api/backend";
 import { createPendingSelection } from "@/lib/chat/scope";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
@@ -394,7 +394,8 @@ export type RuntimeHarness = Readonly<{
   getCachedMessages: (threadId: string) => PdfChatMessage[] | undefined;
   getCachedDocumentAnchors: (
     documentId: string,
-  ) => DocumentChatAnchorRead[] | undefined;
+    pageIndex?: number,
+  ) => ChatAnchorOverlayRead[] | undefined;
   events: string[];
   invalidatedQueryKeys: readonly unknown[][];
   invalidateThreadMessages: (threadId: string) => Promise<void>;
@@ -475,8 +476,9 @@ export function renderRuntimeHarness(
     initialMessages?: ChatHistoryFixtureMessage[];
     initialRunningThreadIds?: readonly string[];
     initialDocumentAnchors?: readonly Readonly<{
-      anchors: DocumentChatAnchorRead[];
+      anchors: ChatAnchorOverlayRead[];
       documentId: string;
+      pageIndex?: number;
     }>[];
     messagesResponse?: RuntimeHarnessResponse;
     messagesForRequest?: (
@@ -721,8 +723,13 @@ export function renderRuntimeHarness(
   }) as typeof queryClient.invalidateQueries;
   for (const fixture of options.initialDocumentAnchors ?? []) {
     queryClient.setQueryData(
-      queryKeys.documentChatAnchors(apiUrl, fixture.documentId),
-      fixture.anchors,
+      queryKeys.documentChatAnchors(
+        apiUrl,
+        fixture.documentId,
+        fixture.pageIndex ?? 0,
+        fixture.pageIndex ?? 0,
+      ),
+      { items: fixture.anchors, next_cursor: null },
     );
   }
   let latest: RuntimeSnapshot | undefined;
@@ -1562,10 +1569,10 @@ export function renderRuntimeHarness(
       queryClient.getQueryData<ChatThread>(
         queryKeys.chatThread(apiUrl, canonicalThreadId(threadId)),
       ),
-    getCachedDocumentAnchors: (documentId) =>
-      queryClient.getQueryData<DocumentChatAnchorRead[]>(
-        queryKeys.documentChatAnchors(apiUrl, documentId),
-      ),
+    getCachedDocumentAnchors: (documentId, pageIndex = 0) =>
+      queryClient.getQueryData<{ items: ChatAnchorOverlayRead[] }>(
+        queryKeys.documentChatAnchors(apiUrl, documentId, pageIndex, pageIndex),
+      )?.items,
     getCachedMessages: (threadId) =>
       queryClient.getQueryData<CanonicalChatHistory>(
         queryKeys.threadMessages(apiUrl, canonicalThreadId(threadId)),

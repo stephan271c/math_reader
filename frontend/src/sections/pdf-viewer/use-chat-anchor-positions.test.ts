@@ -5,7 +5,7 @@ import test from "node:test";
 import { act, render, waitFor } from "@testing-library/react";
 import { createElement, useEffect } from "react";
 
-import type { DocumentChatAnchorRead } from "@/lib/api/backend";
+import type { ChatAnchorOverlayRead } from "@/lib/api/backend";
 import type { PositionedChatAnchor } from "@/lib/pdf/chat-anchor-positioning";
 import type {
   PdfViewerLayoutElementOptions,
@@ -24,24 +24,17 @@ type ElementBox = {
   height: number;
 };
 
-function anchorFixture(id = "anchor-1"): DocumentChatAnchorRead {
+function anchorFixture(id = "anchor-1"): ChatAnchorOverlayRead {
   return {
     id,
-    document_id: "backend-doc-1",
     thread_id: `thread-${id}`,
-    message_id: null,
     pages: [
       {
         page_index: 0,
-        rects: [{ x0: 1, y0: 1, x1: 5, y1: 5 }],
+        rect: { x0: 1, y0: 1, x1: 5, y1: 5 },
       },
     ],
-    selected_text: "A selected theorem statement",
-    selection_index: 0,
-    sentence_indices: null,
-    source_offsets: null,
-    created_at: "2026-05-25T00:00:00Z",
-    updated_at: "2026-05-25T00:00:00Z",
+    preview: "A selected theorem statement",
   };
 }
 
@@ -188,7 +181,7 @@ function createHookOptions({
 }: {
   activeBackendDocumentId?: string | null;
   activeViewerDocumentId?: string | null;
-  anchors?: DocumentChatAnchorRead[];
+  anchors?: ChatAnchorOverlayRead[];
   events?: string[];
   layout: ReturnType<typeof createLayoutFixture>;
   onPageRect?: (documentId: string) => void;

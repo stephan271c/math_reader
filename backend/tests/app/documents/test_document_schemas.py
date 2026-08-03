@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from uuid import uuid4
-
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
@@ -13,8 +11,6 @@ from app.documents.schemas import (
     DOCUMENT_ANNOTATION_MAX_TEXT_LENGTH,
     DocumentAnnotationSnapshot,
     SaveDocumentAnnotationsRequest,
-    DocumentChatAnchorCreate,
-    DocumentChatAnchorPageCreate,
     DocumentStatementLinesCitationTarget,
     DocumentStatementPdfCitationTarget,
 )
@@ -238,37 +234,6 @@ def _region(index: int) -> dict[str, object]:
     return {"page_index": index, "bbox_2d": [0, 0, 1, 1]}
 
 
-def _valid_anchor_body(**overrides: object) -> dict[str, object]:
-    body: dict[str, object] = {
-        "thread_id": str(uuid4()),
-        "selected_text": "selected integral",
-        "pages": [
-            {
-                "page_index": 0,
-                "rects": [{"x0": 0, "y0": 0, "x1": 10, "y1": 5}],
-            }
-        ],
-    }
-    body.update(overrides)
-    return body
-
-
-def test_document_chat_anchor_create_schema_accepts_composed_payload() -> None:
-    anchor = DocumentChatAnchorCreate.model_validate(
-        _valid_anchor_body(
-            source_offsets={"start": 10, "end": 20},
-            sentence_indices=[0, 2],
-        )
-    )
-
-    assert anchor.thread_id is not None
-    assert anchor.pages[0].page_index == 0
-    assert anchor.pages[0].rects[0].x1 == 10
-    assert anchor.source_offsets == SelectionOffsetRange(start=10, end=20)
-    assert type(anchor.source_offsets) is SelectionOffsetRange
-    assert anchor.sentence_indices == [0, 2]
-
-
 def test_statement_lines_citation_target_rejects_more_than_64_regions() -> None:
     with pytest.raises(ValidationError):
         DocumentStatementLinesCitationTarget.model_validate(
@@ -293,38 +258,6 @@ def test_statement_pdf_citation_target_rejects_more_than_64_geometry_entries(
 
     with pytest.raises(ValidationError):
         DocumentStatementPdfCitationTarget.model_validate(payload)
-
-
-def test_document_chat_anchor_create_rejects_empty_pages_wrapper_invariant() -> None:
-    with pytest.raises(ValidationError):
-        DocumentChatAnchorCreate.model_validate(_valid_anchor_body(pages=[]))
-
-
-def test_document_chat_anchor_page_create_accepts_valid_page_payload() -> None:
-    page = DocumentChatAnchorPageCreate.model_validate(
-        {"page_index": 0, "rects": [{"x0": 0, "y0": 0.5, "x1": 10, "y1": 5.5}]}
-    )
-
-    assert page.page_index == 0
-    assert page.rects == [StrictSelectionRect(x0=0, y0=0.5, x1=10, y1=5.5)]
-
-
-@pytest.mark.parametrize("page_index", [-1, "0", 0.0, True])
-def test_document_chat_anchor_page_create_rejects_invalid_page_indexes(
-    page_index: object,
-) -> None:
-    with pytest.raises(ValidationError):
-        DocumentChatAnchorPageCreate.model_validate(
-            {
-                "page_index": page_index,
-                "rects": [{"x0": 0, "y0": 0, "x1": 10, "y1": 5}],
-            }
-        )
-
-
-def test_document_chat_anchor_page_create_rejects_empty_rects() -> None:
-    with pytest.raises(ValidationError):
-        DocumentChatAnchorPageCreate.model_validate({"page_index": 0, "rects": []})
 
 
 def test_strict_selection_rect_accepts_valid_int_and_float_geometry() -> None:

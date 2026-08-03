@@ -6,8 +6,9 @@ import {
   uploadProjectDocument as uploadProjectDocumentRequest,
 } from "@/lib/api-client/sdk.gen";
 import type {
-  DocumentChatAnchorCreate,
-  DocumentChatAnchorRead,
+  ChatAnchorOverlayPageRead,
+  ChatAnchorOverlayRead,
+  ChatAnchorOverlayTargetRead,
   ProjectDocumentSummaryRead,
   DocumentStatus,
   ExtractionPipelineConfig,
@@ -18,7 +19,11 @@ import { backendClient } from "@/lib/api/client";
 import { toApiError } from "@/lib/api/errors";
 
 export type { ProjectDocumentSummaryRead, DocumentStatus, ProjectRead };
-export type { DocumentChatAnchorCreate, DocumentChatAnchorRead };
+export type {
+  ChatAnchorOverlayPageRead,
+  ChatAnchorOverlayRead,
+  ChatAnchorOverlayTargetRead,
+};
 export type ExtractionPipelineSettings = {
   apiKey: string;
   model: string;

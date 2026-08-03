@@ -138,8 +138,6 @@ def test_openapi_processing_commands_are_empty_202(
 @pytest.mark.parametrize(
     ("schema_name", "field_name"),
     [
-        ("DocumentChatAnchorCreate", "source_offsets"),
-        ("DocumentChatAnchorRead", "source_offsets"),
         ("ActiveSelectionRequest", "source_offsets"),
     ],
 )
@@ -233,8 +231,6 @@ def test_openapi_statement_citation_target_is_compact_and_discriminated(
 @pytest.mark.parametrize(
     ("schema_name", "field_name"),
     [
-        ("DocumentChatAnchorCreate", "sentence_indices"),
-        ("DocumentChatAnchorRead", "sentence_indices"),
         ("ActiveSelectionRequest", "sentence_indices"),
     ],
 )
@@ -248,14 +244,37 @@ def test_openapi_selection_sentence_indices_are_non_negative_integers(
     )
 
 
-def test_openapi_chat_anchor_exposes_nullable_selection_index(
+def test_openapi_chat_anchor_overlay_is_bounded_compact_and_read_only(
     openapi_schema: dict,
 ) -> None:
-    anchor_schema = openapi_schema["components"]["schemas"]["DocumentChatAnchorRead"]
-    selection_index = anchor_schema["properties"]["selection_index"]
+    components = openapi_schema["components"]["schemas"]
+    anchor = components["ChatAnchorOverlayRead"]
+    target = components["ChatAnchorOverlayTargetRead"]
+    page = components["ChatAnchorOverlayPageRead"]
+    assert anchor["additionalProperties"] is False
+    assert target["additionalProperties"] is False
+    assert page["additionalProperties"] is False
+    assert set(anchor["properties"]) == {"id", "thread_id", "preview", "pages"}
+    assert set(target["properties"]) == {"page_index", "rect"}
+    assert anchor["properties"]["preview"]["maxLength"] == 80
+    assert page["properties"]["items"]["maxItems"] == 100
+    assert {
+        "DocumentChatAnchorCreate",
+        "DocumentChatAnchorPageCreate",
+        "DocumentChatAnchorRead",
+        "SelectionPageRead",
+    }.isdisjoint(components)
 
-    assert selection_index["anyOf"] == [
-        {"minimum": 0.0, "type": "integer"},
-        {"type": "null"},
-    ]
-    assert "selection_index" in anchor_schema["required"]
+    path = openapi_schema["paths"]["/api/v1/documents/{document_id}/chat-anchors"]
+    assert set(path) == {"get"}
+    parameters = {
+        parameter["name"]: parameter for parameter in path["get"]["parameters"]
+    }
+    assert {"document_id", "page_start", "page_end", "cursor"} == set(parameters)
+    for name in ("page_start", "page_end"):
+        assert parameters[name]["required"] is True
+        assert parameters[name]["schema"]["minimum"] == 0
+    assert (
+        "/api/v1/documents/{document_id}/chat-anchors/{anchor_id}"
+        not in openapi_schema["paths"]
+    )
