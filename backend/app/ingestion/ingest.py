@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 from fastapi import UploadFile
-from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import PipelineDiagnosticDetail, Settings
@@ -18,9 +17,8 @@ from app.documents.exceptions import (
     DocumentPdfNotFoundError,
     DocumentRagRetryNotAllowedError,
     DocumentStatementExtractionNotResumableError,
-    DocumentStatementExtractionBusyError,
 )
-from app.documents.models import Document, DocumentStatementExtractionPart
+from app.documents.models import Document
 from app.documents.pdf_uploads import ValidatedSourcePdf, ValidatedSourcePdfUpload
 from app.documents.repositories.artifacts import (
     DocumentArtifactRepository,
@@ -31,7 +29,7 @@ from app.documents.repositories.documents import DocumentsRepository
 from app.observability.contracts import CorrelationSnapshot, DiagnosticEvent
 from app.observability.diagnostics import DiagnosticRecorder
 from app.projects.repository import ProjectsRepository
-from app.rag.ownership import RAGLeasePolicy, RAGWorkAdmission, RAGWorkRepository
+from app.rag.ownership import RAGWorkAdmission, RAGWorkRepository
 
 
 logger = logging.getLogger(__name__)
@@ -154,8 +152,6 @@ class DocumentIngestService:
     async def mark_statement_extraction_pending_for_resume(
         self,
         document_id: UUID,
-        *,
-        force_refresh: bool = False,
     ) -> DocumentWorkAdmission:
         """Admit statement work only from current OCR and line-index artifacts."""
 
@@ -191,13 +187,6 @@ class DocumentIngestService:
             raise DocumentOcrNotReadyError() from exc
 
         if document.status == DocumentStatus.statements_pending:
-            if force_refresh:
-                raise DocumentStatementExtractionBusyError(
-                    details={
-                        "document_id": str(document_id),
-                        "status": str(document.status),
-                    }
-                )
             # An explicit resume also repairs historical commit-before-publish
             # gaps. Completed parts remain the idempotent paid-work boundary.
             return DocumentWorkAdmission(document=document, should_enqueue=True)
@@ -217,22 +206,13 @@ class DocumentIngestService:
             ):
                 return DocumentWorkAdmission(
                     document=document,
-                    should_enqueue=False,
+                    should_enqueue=True,
                 )
             raise DocumentStatementExtractionNotResumableError(
                 details={
                     "document_id": str(document_id),
                     "status": str(document.status) if document is not None else None,
                 }
-            )
-        if force_refresh:
-            # Force refresh is an admission action, not a worker action. Clearing
-            # here means a broker redelivery can safely reuse parts completed by
-            # the original delivery instead of deleting them a second time.
-            await self.session.execute(
-                delete(DocumentStatementExtractionPart).where(
-                    DocumentStatementExtractionPart.document_id == document_id
-                )
             )
         return DocumentWorkAdmission(
             document=document,
@@ -242,21 +222,10 @@ class DocumentIngestService:
     async def mark_rag_pending_for_retry(
         self,
         document_id: UUID,
-        *,
-        allow_prepared_handoff: bool = False,
-        force_reindex: bool = False,
-        lease_policy: RAGLeasePolicy,
     ) -> RAGWorkAdmission:
-        """Admit a manual start, retry, or resume of indexing."""
+        """Explicitly start or replace resumable indexing."""
 
-        admission = await RAGWorkRepository(
-            self.session,
-            lease_policy,
-        ).admit(
-            document_id,
-            allow_prepared_handoff=allow_prepared_handoff,
-            force_reindex=force_reindex,
-        )
+        admission = await RAGWorkRepository(self.session).resume(document_id)
         if admission is not None:
             return admission
 

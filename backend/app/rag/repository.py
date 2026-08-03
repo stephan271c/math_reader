@@ -48,6 +48,7 @@ class RAGCheckpointRepository:
     ) -> dict[str, list[float] | None]:
         """Return resumable embeddings, creating null checkpoint rows if needed."""
 
+        await RAGWorkRepository(self.session).lock_active(fence=fence)
         rows = (
             await self.session.execute(
                 select(DocumentChunk.chunk_id, DocumentChunk.embedding).where(
@@ -113,6 +114,7 @@ class RAGCheckpointRepository:
             raise ValueError(
                 "RAG checkpoint progress must satisfy 0 <= completed <= total."
             )
+        await RAGWorkRepository(self.session).lock_active(fence=fence)
         updated = 0
         for chunk_id, embedding in embeddings.items():
             result = await self.session.execute(

@@ -231,11 +231,10 @@ export const getOriginalDocumentPdf = <ThrowOnError extends boolean = true>(opti
 /**
  * Retry Document Rag
  *
- * Reopen failed or interrupted indexing and publish the committed work.
+ * Explicitly replace recoverable indexing and publish its new run token.
  *
- * A fully prepared ``ocr_ready``, ``indexing_failed``, or manually resumed
- * ``indexing_pending`` document can transition to ``chunks_pending``. The
- * conditional transition prevents duplicate requests before the worker starts.
+ * Compatible completed embeddings and exact progress remain durable. A queued,
+ * active, or interrupted run is fenced immediately by the newly committed token.
  */
 export const retryDocumentRag = <ThrowOnError extends boolean = true>(options: Options<RetryDocumentRagData, ThrowOnError>): RequestResult<RetryDocumentRagResponses, RetryDocumentRagErrors, ThrowOnError, 'data'> => (options.client ?? client).post<RetryDocumentRagResponses, RetryDocumentRagErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',

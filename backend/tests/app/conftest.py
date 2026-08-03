@@ -141,7 +141,6 @@ def captured_document_tasks(
         self,
         document_id,
         extraction_config_reference=None,
-        force_refresh=False,
         *,
         expected_generation_id,
         parent_request_id,
@@ -151,7 +150,6 @@ def captured_document_tasks(
         captures.record_statements(
             document_id,
             extraction_config_reference,
-            force_refresh=force_refresh,
             expected_generation_id=expected_generation_id,
             parent_request_id=parent_request_id,
             thread_id=threading.get_ident(),

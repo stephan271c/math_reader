@@ -35,6 +35,8 @@ class PipelineTaskOutcome(StrEnum):
     SKIPPED_STALE_GENERATION = "skipped_stale_generation"
     REJECTED_MISSING_GENERATION = "rejected_missing_generation"
     REJECTED_MALFORMED_GENERATION = "rejected_malformed_generation"
+    REJECTED_MISSING_RUN_TOKEN = "rejected_missing_run_token"
+    REJECTED_MALFORMED_RUN_TOKEN = "rejected_malformed_run_token"
 
 
 def _pipeline_task_outcome_status(
@@ -95,7 +97,9 @@ def celery_parent_request_id(celery_request: object | None) -> str | None:
     if headers is None:
         return None
     if not isinstance(headers, Mapping):
-        raise TypeError("Celery request headers must be a mapping or None.")
+        # Task identity parsing owns malformed envelope rejection. Correlation is
+        # diagnostic-only and must not prevent that typed outcome from running.
+        return None
     parent_request_id = headers.get(pipeline_publication.PARENT_REQUEST_ID_HEADER)
     return pipeline_publication.validate_optional_parent_request_id(parent_request_id)
 

@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from typing import cast
 from uuid import UUID
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.upsert import dialect_upsert_insert
@@ -101,28 +101,6 @@ class DocumentStatementExtractionCache:
                 chunk_id=row.chunk_id,
             )
         return payloads
-
-    async def clear_parts(
-        self,
-        *,
-        run_key: str,
-        chunks: list[MarkdownChunk],
-    ) -> None:
-        if not chunks:
-            return
-
-        async with self.session_factory() as session:
-            await self._require_generation(session, lock=True)
-            await session.execute(
-                delete(DocumentStatementExtractionPart).where(
-                    DocumentStatementExtractionPart.document_id == self.document_id,
-                    DocumentStatementExtractionPart.run_key == run_key,
-                    DocumentStatementExtractionPart.chunk_id.in_(
-                        [chunk.chunk_id for chunk in chunks]
-                    ),
-                )
-            )
-            await session.commit()
 
     async def store_part(
         self,

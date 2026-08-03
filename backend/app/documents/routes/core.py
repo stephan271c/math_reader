@@ -25,7 +25,6 @@ from app.ingestion.ingest import record_rag_admission
 from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDispatcher
 from app.ingestion.schemas import ExtractionPipelineConfig
 from app.rag.dispatch import AdmittedRAGPhasePublisher
-from app.rag.ownership import RAGLeasePolicy
 
 router = APIRouter()
 
@@ -120,29 +119,21 @@ async def retry_document_rag(
         get_admitted_rag_phase_dispatcher
     ),
 ) -> DocumentRead:
-    """Reopen failed or interrupted indexing and publish the committed work.
+    """Explicitly replace recoverable indexing and publish its new run token.
 
-    A fully prepared ``ocr_ready``, ``indexing_failed``, or manually resumed
-    ``indexing_pending`` document can transition to ``chunks_pending``. The
-    conditional transition prevents duplicate requests before the worker starts.
+    Compatible completed embeddings and exact progress remain durable. A queued,
+    active, or interrupted run is fenced immediately by the newly committed token.
     """
 
     ingest = DocumentIngestService(session)
     request_id = get_request_id(request)
-    admission = await ingest.mark_rag_pending_for_retry(
-        document_id,
-        lease_policy=RAGLeasePolicy.from_settings(request.app.state.settings),
-    )
+    admission = await ingest.mark_rag_pending_for_retry(document_id)
     document = admission.document
     await session.commit()
     try:
-        dispatch = (
-            await rag_dispatcher.dispatch(
-                admission,
-                parent_request_id=request_id,
-            )
-            if admission.should_dispatch
-            else None
+        dispatch = await rag_dispatcher.dispatch(
+            admission,
+            parent_request_id=request_id,
         )
     except DocumentPipelineDispatchError as exc:
         document = await ingest.record_rag_enqueue_failure(document_id)

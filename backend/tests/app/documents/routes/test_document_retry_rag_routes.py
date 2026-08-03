@@ -80,7 +80,7 @@ async def test_retry_document_rag_requeues_failed_indexing_once(
         )
 
 
-async def test_retry_document_rag_joins_existing_admission_without_reenqueue(
+async def test_retry_document_rag_explicitly_replaces_existing_admission(
     app,
     client,
     app_factory: AppTestFactory,
@@ -106,7 +106,10 @@ async def test_retry_document_rag_joins_existing_admission_without_reenqueue(
 
     assert first.status_code == second.status_code == 200
     assert first.json()["status"] == second.json()["status"] == "chunks_pending"
-    assert captured_document_tasks.rag_payloads() == [str(document_id)]
+    assert captured_document_tasks.rag_payloads() == [
+        str(document_id),
+        str(document_id),
+    ]
     async with session_factory() as session:
         events = list(
             await session.scalars(
@@ -125,13 +128,13 @@ async def test_retry_document_rag_joins_existing_admission_without_reenqueue(
         (event.status, event.correlation_json.get("request_id")) for event in events
     ] == [
         ("admitted", "req-rag-resumed"),
-        ("joined", "req-rag-joined"),
+        ("resumed", "req-rag-joined"),
     ]
     assert events[0].payload_json is not None
-    assert events[0].payload_json["run_token"] == events[1].payload_json["run_token"]
+    assert events[0].payload_json["run_token"] != events[1].payload_json["run_token"]
 
 
-async def test_concurrent_retry_document_rag_requests_publish_once(
+async def test_concurrent_explicit_rag_resumes_each_publish_a_new_token(
     client,
     app_factory: AppTestFactory,
     session_factory,
@@ -142,7 +145,7 @@ async def test_concurrent_retry_document_rag_requests_publish_once(
     _, document_id = await _rag_failed_document_for_retry(
         app_factory, session_factory, pdf_bytes
     )
-    original_admit = RAGWorkRepository.admit
+    original_admit = RAGWorkRepository.resume
     admission_gate = asyncio.Event()
     release_admission = asyncio.Event()
     arrival_lock = asyncio.Lock()
@@ -158,7 +161,7 @@ async def test_concurrent_retry_document_rag_requests_publish_once(
         await release_admission.wait()
         return await original_admit(self, *args, **kwargs)
 
-    monkeypatch.setattr(RAGWorkRepository, "admit", gated_admit)
+    monkeypatch.setattr(RAGWorkRepository, "resume", gated_admit)
 
     first_request = asyncio.create_task(
         client.post(f"/api/v1/documents/{document_id}/rag/retry")
@@ -175,10 +178,13 @@ async def test_concurrent_retry_document_rag_requests_publish_once(
 
     assert first.status_code == second.status_code == 200
     assert len(admission_callers) == 2
-    assert captured_document_tasks.rag_payloads() == [str(document_id)]
+    assert captured_document_tasks.rag_payloads() == [
+        str(document_id),
+        str(document_id),
+    ]
 
 
-async def test_retry_joins_after_admission_commit_before_dispatch_publication(
+async def test_retry_replaces_after_admission_commit_before_dispatch_publication(
     client,
     app_factory: AppTestFactory,
     session_factory,
@@ -215,19 +221,21 @@ async def test_retry_joins_after_admission_commit_before_dispatch_publication(
         client.post(f"/api/v1/documents/{document_id}/rag/retry")
     )
     await asyncio.wait_for(first_dispatch_boundary.wait(), timeout=10)
-    try:
-        second = await asyncio.wait_for(
-            client.post(f"/api/v1/documents/{document_id}/rag/retry"),
-            timeout=10,
-        )
-    finally:
-        release_dispatch.set()
+    second_request = asyncio.create_task(
+        client.post(f"/api/v1/documents/{document_id}/rag/retry")
+    )
+    while dispatch_arrivals < 2:
+        await asyncio.sleep(0)
+    release_dispatch.set()
 
-    first = await first_request
+    first, second = await asyncio.gather(first_request, second_request)
 
     assert first.status_code == second.status_code == 200
-    assert dispatch_arrivals == 1
-    assert captured_document_tasks.rag_payloads() == [str(document_id)]
+    assert dispatch_arrivals == 2
+    assert captured_document_tasks.rag_payloads() == [
+        str(document_id),
+        str(document_id),
+    ]
 
 
 @pytest.mark.parametrize(

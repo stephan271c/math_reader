@@ -1,11 +1,8 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-
 import pytest
 from sqlalchemy import select
 
-from app.core.config import get_settings
 from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document, DocumentArtifact
 from app.rag.drafts import RagChunkDraft, RagIndexingResult
@@ -13,7 +10,6 @@ from app.rag.models import DocumentChunk
 from app.rag.ownership import (
     RAGAdmissionOutcome,
     RAGExecutionFence,
-    RAGLeasePolicy,
     RAGOwnershipLostError,
     RAGWorkRepository,
     rag_embedding_plan_key,
@@ -26,10 +22,6 @@ from doc_processing.retrieval.contracts import (
     RagStatementSpanValidationSnapshot,
 )
 from tests.app.factories import AppTestFactory
-
-
-def _policy() -> RAGLeasePolicy:
-    return RAGLeasePolicy.from_settings(get_settings())
 
 
 def _result(document_id, *, chunk_count: int = 2) -> RagIndexingResult:
@@ -72,7 +64,7 @@ async def _admit_ready(app_factory: AppTestFactory, session_factory, pdf_bytes: 
         document = await session.get(Document, document_id)
         assert document is not None
         document.status = DocumentStatus.indexing_failed
-        admission = await RAGWorkRepository(session, _policy()).admit(document_id)
+        admission = await RAGWorkRepository(session).resume(document_id)
         assert admission is not None
         await session.commit()
     return document_id, admission
@@ -123,23 +115,23 @@ def test_embedding_plan_key_covers_embedding_contract() -> None:
     )
 
 
-async def test_live_admission_joins_and_expired_admission_resumes(
+async def test_automatic_handoff_joins_and_explicit_resume_replaces(
     app_factory: AppTestFactory,
     session_factory,
     pdf_bytes: bytes,
 ) -> None:
     document_id, first = await _admit_ready(app_factory, session_factory, pdf_bytes)
     async with session_factory() as session:
-        joined = await RAGWorkRepository(session, _policy()).admit(document_id)
+        joined = await RAGWorkRepository(session).admit_prepared_handoff(
+            document_id,
+            expected_generation_id=first.pipeline_generation_id,
+        )
         assert joined is not None
         assert joined.outcome == RAGAdmissionOutcome.joined
-        assert not joined.should_dispatch
+        assert joined.should_dispatch
         assert joined.run_token == first.run_token
 
         document = joined.document
-        document.rag_indexing_lease_expires_at = datetime.now(UTC) - timedelta(
-            seconds=1
-        )
         document.rag_embedding_plan_key = "a" * 64
         session.add(
             DocumentChunk(
@@ -153,7 +145,7 @@ async def test_live_admission_joins_and_expired_admission_resumes(
         await session.commit()
 
     async with session_factory() as session:
-        resumed = await RAGWorkRepository(session, _policy()).admit(document_id)
+        resumed = await RAGWorkRepository(session).resume(document_id)
         assert resumed is not None
         assert resumed.outcome == RAGAdmissionOutcome.resumed
         assert resumed.should_dispatch
@@ -165,6 +157,64 @@ async def test_live_admission_joins_and_expired_admission_resumes(
             )
             is not None
         )
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        RAGIndexingState.queued,
+        RAGIndexingState.active,
+        RAGIndexingState.interrupted,
+    ],
+)
+async def test_explicit_resume_replaces_every_recoverable_state_and_keeps_checkpoint(
+    app_factory: AppTestFactory,
+    session_factory,
+    pdf_bytes: bytes,
+    state: RAGIndexingState,
+) -> None:
+    document_id, first = await _admit_ready(app_factory, session_factory, pdf_bytes)
+    progress = {
+        "phase": "embedding",
+        "completed": 1,
+        "total": 2,
+        "unit": "chunks",
+        "message": None,
+    }
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.rag_indexing_state = state
+        document.status = (
+            DocumentStatus.indexing_failed
+            if state is RAGIndexingState.interrupted
+            else DocumentStatus.indexing_pending
+        )
+        document.rag_embedding_plan_key = "a" * 64
+        document.processing_progress_json = progress
+        session.add(
+            DocumentChunk(
+                document_id=document_id,
+                chunk_id="paid",
+                text="Paid checkpoint",
+                search_text="paid checkpoint",
+                embedding=[1.0, 0.0],
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        resumed = await RAGWorkRepository(session).resume(document_id)
+        assert resumed is not None
+        assert resumed.outcome is RAGAdmissionOutcome.resumed
+        assert resumed.run_token != first.run_token
+        assert resumed.document.rag_embedding_plan_key == "a" * 64
+        assert resumed.document.processing_progress_json == progress
+        checkpoint = await session.scalar(
+            select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
+        assert checkpoint is not None
+        assert checkpoint.embedding is not None
 
 
 async def test_complete_legacy_revision_zero_artifact_is_rag_ready(
@@ -182,160 +232,39 @@ async def test_complete_legacy_revision_zero_artifact_is_rag_ready(
         assert artifact is not None
         document.status = DocumentStatus.indexing_failed
         artifact.ocr_revision = 0
-        admission = await RAGWorkRepository(session, _policy()).admit(document_id)
+        admission = await RAGWorkRepository(session).resume(document_id)
 
     assert admission is not None
     assert admission.outcome == RAGAdmissionOutcome.admitted
 
 
-async def test_claim_preserves_fixed_deadline_for_broker_redelivery(
+async def test_claim_allows_only_explicit_broker_redelivery_of_active_token(
     app_factory: AppTestFactory,
     session_factory,
     pdf_bytes: bytes,
 ) -> None:
     document_id, admission = await _admit_ready(app_factory, session_factory, pdf_bytes)
     async with session_factory() as session:
-        repository = RAGWorkRepository(session, _policy())
-        document = await session.get(Document, document_id)
-        assert document is not None
-        admitted_deadline = document.rag_indexing_lease_expires_at
-        first_deadline = await repository.claim(
-            document_id, run_token=admission.run_token
-        )
-        assert first_deadline is not None
-        assert first_deadline == admitted_deadline
-        await session.commit()
-    async with session_factory() as session:
-        repository = RAGWorkRepository(session, _policy())
-        assert not await repository.claim(document_id, run_token=admission.run_token)
-        redelivered_deadline = await repository.claim(
+        repository = RAGWorkRepository(session)
+        assert await repository.claim(
             document_id,
             run_token=admission.run_token,
-            redelivered=True,
-        )
-        assert redelivered_deadline is not None
-        document = await session.get(Document, document_id)
-        assert document is not None
-        assert redelivered_deadline == document.rag_indexing_lease_expires_at
-        assert redelivered_deadline == first_deadline
-
-
-@pytest.mark.parametrize("mode", ["queued", "active", "indexing_pending"])
-async def test_force_reindex_replaces_live_or_pending_run_and_clears_checkpoint(
-    app_factory: AppTestFactory,
-    session_factory,
-    pdf_bytes: bytes,
-    mode: str,
-) -> None:
-    document_id, first = await _admit_ready(app_factory, session_factory, pdf_bytes)
-    async with session_factory() as session:
-        repository = RAGWorkRepository(session, _policy())
-        if mode == "active":
-            assert await repository.claim(document_id, run_token=first.run_token)
-        document = await session.get(Document, document_id)
-        assert document is not None
-        if mode == "indexing_pending":
-            document.status = DocumentStatus.indexing_pending
-            document.rag_indexing_state = RAGIndexingState.interrupted
-        document.processing_progress_json = {
-            "phase": "embedding",
-            "completed": 1,
-            "total": 2,
-            "unit": "chunks",
-            "message": None,
-        }
-        document.rag_embedding_plan_key = "a" * 64
-        session.add(
-            DocumentChunk(
-                document_id=document_id,
-                chunk_id="old-checkpoint",
-                text="Old checkpoint",
-                search_text="old checkpoint",
-                embedding=[1.0, 0.0],
-            )
+            expected_generation_id=admission.pipeline_generation_id,
         )
         await session.commit()
-
-    async with session_factory() as session:
-        replacement = await RAGWorkRepository(session, _policy()).admit(
-            document_id,
-            force_reindex=True,
-        )
-        assert replacement is not None
-        assert replacement.outcome == RAGAdmissionOutcome.replaced
-        assert replacement.run_token != first.run_token
-        assert replacement.document.status == DocumentStatus.chunks_pending
-        assert replacement.document.rag_indexing_state == RAGIndexingState.queued
-        assert replacement.document.rag_embedding_plan_key is None
-        assert replacement.document.processing_progress_json is None
-        assert (
-            await session.scalar(
-                select(DocumentChunk.id).where(DocumentChunk.document_id == document_id)
-            )
-            is None
-        )
-
-
-async def test_replaced_run_token_cannot_mutate_new_run(
-    app_factory: AppTestFactory,
-    session_factory,
-    pdf_bytes: bytes,
-) -> None:
-    document_id, first = await _admit_ready(app_factory, session_factory, pdf_bytes)
-    old_fence = _fence(first)
-    async with session_factory() as session:
-        repository = RAGWorkRepository(session, _policy())
-        assert await repository.claim(document_id, run_token=first.run_token)
-        replacement = await repository.admit(document_id, force_reindex=True)
-        assert replacement is not None
-        assert replacement.outcome == RAGAdmissionOutcome.replaced
-        await session.commit()
-
-    new_fence = _fence(replacement)
-    result = _result(document_id, chunk_count=1)
-    async with session_factory() as session:
-        repository = RAGWorkRepository(session, _policy())
-        assert await repository.claim(document_id, run_token=replacement.run_token)
-        await repository.claim_embedding_plan(fence=new_fence, plan_key="b" * 64)
-        await RAGCheckpointRepository(session).load_or_create_chunk_embeddings(
-            result=result,
-            fence=new_fence,
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        with pytest.raises(RAGOwnershipLostError):
-            await RAGCheckpointRepository(session).store_chunk_embeddings(
-                embeddings={"chunk_0": [1.0, 0.0]},
-                fence=old_fence,
-                completed=1,
-                total=1,
-                expected_dimensions=2,
-            )
-        await session.rollback()
     async with session_factory() as session:
         repository = RAGWorkRepository(session)
-        with pytest.raises(RAGOwnershipLostError):
-            await repository.store_progress(fence=old_fence, completed=1, total=1)
-        with pytest.raises(RAGOwnershipLostError):
-            await repository.complete(fence=old_fence)
-        assert not await repository.fail_if_owned(fence=old_fence)
-    async with session_factory() as session:
-        checkpoint = await session.scalar(
-            select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        assert not await repository.claim(
+            document_id,
+            run_token=admission.run_token,
+            expected_generation_id=admission.pipeline_generation_id,
         )
-        document = await session.get(Document, document_id)
-        assert checkpoint is not None
-        assert checkpoint.embedding is None
-        assert document is not None
-        assert document.rag_indexing_run_token == replacement.run_token
-        assert document.processing_progress_json == {
-            "phase": "embedding",
-            "completed": 0,
-            "total": 1,
-            "unit": "chunks",
-            "message": None,
-        }
+        assert await repository.claim(
+            document_id,
+            run_token=admission.run_token,
+            expected_generation_id=admission.pipeline_generation_id,
+            redelivered=True,
+        )
 
 
 async def test_checkpoint_batch_and_progress_are_one_fenced_transaction(
@@ -354,8 +283,12 @@ async def test_checkpoint_batch_and_progress_are_one_fenced_transaction(
         dimensions=2,
     )
     async with session_factory() as session:
-        repository = RAGWorkRepository(session, _policy())
-        assert await repository.claim(document_id, run_token=admission.run_token)
+        repository = RAGWorkRepository(session)
+        assert await repository.claim(
+            document_id,
+            run_token=admission.run_token,
+            expected_generation_id=admission.pipeline_generation_id,
+        )
         await repository.claim_embedding_plan(fence=fence, plan_key=plan_key)
         await RAGCheckpointRepository(session).load_or_create_chunk_embeddings(
             result=result,
@@ -432,6 +365,51 @@ async def test_checkpoint_batch_and_progress_are_one_fenced_transaction(
         }
 
 
+async def test_replaced_token_cannot_mutate_the_resumed_run(
+    app_factory: AppTestFactory,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
+    document_id, first = await _admit_ready(app_factory, session_factory, pdf_bytes)
+    old_fence = _fence(first)
+    async with session_factory() as session:
+        repository = RAGWorkRepository(session)
+        assert await repository.claim(
+            document_id,
+            run_token=first.run_token,
+            expected_generation_id=first.pipeline_generation_id,
+        )
+        await session.commit()
+    async with session_factory() as session:
+        replacement = await RAGWorkRepository(session).resume(document_id)
+        assert replacement is not None
+        await session.commit()
+
+    async with session_factory() as session:
+        repository = RAGWorkRepository(session)
+        with pytest.raises(RAGOwnershipLostError):
+            await RAGCheckpointRepository(session).store_chunk_embeddings(
+                embeddings={"chunk_0": [1.0, 0.0]},
+                fence=old_fence,
+                completed=1,
+                total=1,
+                expected_dimensions=2,
+            )
+        with pytest.raises(RAGOwnershipLostError):
+            await repository.store_progress(fence=old_fence, completed=1, total=1)
+        with pytest.raises(RAGOwnershipLostError):
+            await repository.complete(fence=old_fence)
+        assert not await repository.fail_if_owned(fence=old_fence)
+        assert not await repository.interrupt_if_current(fence=old_fence)
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.rag_indexing_run_token == replacement.run_token
+        assert document.rag_indexing_state is RAGIndexingState.queued
+        assert document.processing_progress_json is None
+
+
 async def test_stale_generation_cannot_checkpoint_progress(
     app_factory: AppTestFactory,
     session_factory,
@@ -440,8 +418,10 @@ async def test_stale_generation_cannot_checkpoint_progress(
     document_id, admission = await _admit_ready(app_factory, session_factory, pdf_bytes)
     fence = _fence(admission)
     async with session_factory() as session:
-        assert await RAGWorkRepository(session, _policy()).claim(
-            document_id, run_token=admission.run_token
+        assert await RAGWorkRepository(session).claim(
+            document_id,
+            run_token=admission.run_token,
+            expected_generation_id=admission.pipeline_generation_id,
         )
         document = await session.get(Document, document_id)
         assert document is not None

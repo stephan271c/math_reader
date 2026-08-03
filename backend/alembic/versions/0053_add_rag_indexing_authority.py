@@ -34,9 +34,6 @@ _COLUMNS = (
     ),
     sa.Column("rag_indexing_source_pdf_sha256", sa.String(length=64), nullable=True),
     sa.Column("rag_indexing_plan_sha256", sa.String(length=64), nullable=True),
-    sa.Column(
-        "rag_indexing_lease_expires_at", sa.DateTime(timezone=True), nullable=True
-    ),
 )
 
 

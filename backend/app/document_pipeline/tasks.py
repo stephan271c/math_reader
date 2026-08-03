@@ -53,7 +53,6 @@ from app.rag.embeddings import EmbeddingRuntime
 from app.rag.indexing import RAGIndexingService
 from app.rag.ownership import (
     RAGExecutionFence,
-    RAGLeasePolicy,
     RAGOwnershipLostError,
     RAGWorkRepository,
 )
@@ -68,7 +67,6 @@ from doc_processing.extraction.contracts import (
 
 
 settings = get_settings()
-rag_lease_policy = RAGLeasePolicy.from_settings(settings)
 
 
 def _build_document_pipeline_flow(
@@ -78,13 +76,11 @@ def _build_document_pipeline_flow(
     """Compose task-owned transition publication after task symbols exist."""
 
     publisher = build_celery_document_pipeline_publisher(session_factory, flow_settings)
-    lease_policy = RAGLeasePolicy.from_settings(flow_settings)
     return DocumentPipelineFlow(
         session_factory,
         publisher,
         DurableAdmittedRAGPhaseDispatcher(
             session_factory,
-            lease_policy=lease_policy,
             publisher=publisher,
         ),
     )
@@ -376,11 +372,7 @@ def process_document_statements_task(
     self,
     document_id: UUID,
     extraction_config_reference: ExtractionConfigReferencePayload | None = None,
-    force_refresh: bool = False,
 ) -> None:
-    # Temporary edge compatibility for already-serialized local queue payloads.
-    # Admission owns cache invalidation; workers intentionally discard this bit.
-    del force_refresh
     expected_generation_id = _task_pipeline_generation(self.request)
     operation = (
         (lambda _correlation: _return_task_outcome(expected_generation_id))
@@ -405,16 +397,15 @@ def process_document_statements_task(
     )
 
 
-async def process_document_rag(
+async def _process_document_rag(
     document_id: UUID,
     *,
     settings: Settings,
-    lease_policy: RAGLeasePolicy,
     session_factory: async_sessionmaker[AsyncSession],
     embedding_runtime: EmbeddingRuntime,
     expected_generation_id: UUID,
     correlation: CorrelationSnapshot | None = None,
-    run_token: UUID | None = None,
+    run_token: UUID,
     redelivered: bool = False,
 ) -> PipelineTaskOutcome:
     """Run RAG indexing and mark authoritative failures before surfacing them.
@@ -424,7 +415,7 @@ async def process_document_rag(
     user-visible failure transition.
     """
 
-    # Public service helper: direct callers may omit lifecycle correlation.
+    # Task-only helper: admission has already committed this exact fence.
     task_correlation = (correlation or CorrelationSnapshot()).merge(
         document_id=document_id,
         pipeline_phase=PipelinePhase.RAG,
@@ -437,41 +428,20 @@ async def process_document_rag(
         return PipelineTaskOutcome.SKIPPED
     if current_generation_id != expected_generation_id:
         return PipelineTaskOutcome.SKIPPED_STALE_GENERATION
-    resolved_run_token = run_token
-    if resolved_run_token is None:
-        # Header-less legacy/direct work may create an authority only when none
-        # exists. A delayed old delivery must never attach to a newer run.
-        async with session_factory() as session:
-            document = await session.get(Document, document_id)
-            if document is None:
-                return PipelineTaskOutcome.SKIPPED
-            if document.rag_indexing_state is not None:
-                return PipelineTaskOutcome.SKIPPED
-            admission = await RAGWorkRepository(session, lease_policy).admit(
-                document_id,
-                allow_prepared_handoff=True,
-                require_ready_artifact=(task_correlation.celery_task_id is not None),
-                expected_generation_id=(expected_generation_id),
-            )
-            if admission is None:
-                return PipelineTaskOutcome.SKIPPED
-            resolved_run_token = admission.run_token
-            await session.commit()
-
     async with session_factory() as session:
-        recovery_deadline = await RAGWorkRepository(session, lease_policy).claim(
+        claimed = await RAGWorkRepository(session).claim(
             document_id,
-            run_token=resolved_run_token,
+            run_token=run_token,
             expected_generation_id=expected_generation_id,
             redelivered=redelivered,
         )
         await session.commit()
-    if recovery_deadline is None:
+    if not claimed:
         return PipelineTaskOutcome.SKIPPED
     fence = RAGExecutionFence(
         document_id=document_id,
         pipeline_generation_id=expected_generation_id,
-        run_token=resolved_run_token,
+        run_token=run_token,
     )
     try:
         rag_service = RAGIndexingService(
@@ -494,10 +464,7 @@ async def process_document_rag(
         # Re-raise after status marking so lifecycle logs keep the root cause.
         async with session_factory() as session:
             try:
-                owns_failure = await RAGWorkRepository(
-                    session,
-                    lease_policy,
-                ).fail_if_owned(
+                owns_failure = await RAGWorkRepository(session).fail_if_owned(
                     fence=fence,
                     discard_checkpoint=isinstance(
                         exc,
@@ -519,18 +486,17 @@ async def _run_document_rag_task(
     *,
     correlation: CorrelationSnapshot,
     expected_generation_id: UUID,
-    run_token: UUID | None = None,
+    run_token: UUID,
     redelivered: bool = False,
 ) -> PipelineTaskOutcome:
     async with task_session_factory_context() as session_factory:
-        return await process_document_rag(
+        return await _process_document_rag(
             document_id,
             correlation=correlation,
             run_token=run_token,
             redelivered=redelivered,
             expected_generation_id=expected_generation_id,
             settings=settings,
-            lease_policy=rag_lease_policy,
             session_factory=session_factory,
             embedding_runtime=embedding_runtime,
         )
@@ -546,13 +512,15 @@ async def _run_document_rag_task(
     lazy=False,
 )
 def process_document_rag_task(self, document_id: UUID) -> None:
-    run_token = _task_uuid_header(self.request, RAG_RUN_TOKEN_HEADER)
+    run_token = _task_rag_run_token(self.request)
     expected_generation_id = _task_pipeline_generation(self.request)
     redelivered = _task_was_redelivered(self.request)
 
     async def operation(correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
         if isinstance(expected_generation_id, PipelineTaskOutcome):
             return expected_generation_id
+        if isinstance(run_token, PipelineTaskOutcome):
+            return run_token
         return await _run_document_rag_task(
             document_id,
             correlation=correlation,
@@ -591,17 +559,21 @@ def _task_pipeline_generation(
         return PipelineTaskOutcome.REJECTED_MALFORMED_GENERATION
 
 
-def _task_uuid_header(celery_request: object, header_name: str) -> UUID | None:
-    headers = getattr(celery_request, "headers", None) or {}
-    value = headers.get(header_name)
-    if value is None:
-        return None
+def _task_rag_run_token(celery_request: object) -> UUID | PipelineTaskOutcome:
+    headers = getattr(celery_request, "headers", None)
+    if headers is None or (
+        isinstance(headers, Mapping) and RAG_RUN_TOKEN_HEADER not in headers
+    ):
+        return PipelineTaskOutcome.REJECTED_MISSING_RUN_TOKEN
+    if not isinstance(headers, Mapping):
+        return PipelineTaskOutcome.REJECTED_MALFORMED_RUN_TOKEN
+    value = headers[RAG_RUN_TOKEN_HEADER]
     if isinstance(value, UUID):
         return value
     try:
         return UUID(str(value))
     except (TypeError, ValueError):
-        return None
+        return PipelineTaskOutcome.REJECTED_MALFORMED_RUN_TOKEN
 
 
 def _task_was_redelivered(celery_request: object) -> bool:

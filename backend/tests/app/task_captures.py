@@ -51,7 +51,6 @@ class StatementTaskCall:
     extraction_config_reference: (
         ExtractionConfigReferencePayload | ExtractionTaskReference | None
     )
-    force_refresh: bool
     parent_request_id: str | None
     thread_id: int
 
@@ -106,7 +105,6 @@ class CapturedDocumentTasks:
         extraction_config_reference: (
             ExtractionConfigReferencePayload | ExtractionTaskReference | None
         ) = None,
-        force_refresh: bool = False,
         *,
         expected_generation_id: object,
         parent_request_id: str | None,
@@ -119,7 +117,6 @@ class CapturedDocumentTasks:
                 document_id=str(document_id),
                 expected_generation_id=str(expected_generation_id),
                 extraction_config_reference=extraction_config_reference,
-                force_refresh=force_refresh,
                 parent_request_id=parent_request_id,
                 thread_id=thread_id,
             )
@@ -169,9 +166,9 @@ class CapturedDocumentTasks:
             (call.document_id, call.extraction_config_id) for call in self.ocr_calls
         ]
 
-    def statement_payloads(self) -> list[tuple[str, str | None, bool]]:
+    def statement_payloads(self) -> list[tuple[str, str | None]]:
         return [
-            (call.document_id, call.extraction_config_id, call.force_refresh)
+            (call.document_id, call.extraction_config_id)
             for call in self.statement_calls
         ]
 

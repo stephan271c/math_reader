@@ -509,7 +509,6 @@ def _invalidate_legacy_incomplete_rag(bind: sa.Connection) -> None:
         sa.column("rag_indexing_state", sa.String()),
         sa.column("rag_indexing_run_token", sa.Uuid()),
         sa.column("rag_embedding_plan_key", sa.String()),
-        sa.column("rag_indexing_lease_expires_at", sa.DateTime(timezone=True)),
     )
     chunks = sa.table(
         "document_chunks",
@@ -552,7 +551,6 @@ def _invalidate_legacy_incomplete_rag(bind: sa.Connection) -> None:
             status="indexing_failed",
             processing_progress_json=None,
             rag_indexing_state="interrupted",
-            rag_indexing_lease_expires_at=None,
         )
     )
 

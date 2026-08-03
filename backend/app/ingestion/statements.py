@@ -226,7 +226,6 @@ class StatementExtractionService:
                 document_id=document_id,
                 expected_generation_id=(expected_generation_id),
             ),
-            force_refresh=False,
             progress_callback=report_progress,
             observer=pipeline_observer,
             usage_observer=usage_recorder,

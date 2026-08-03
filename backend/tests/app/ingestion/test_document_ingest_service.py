@@ -23,7 +23,6 @@ from app.documents.pdf_uploads import ValidatedSourcePdf
 from app.ingestion.ingest import DocumentIngestService
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
-from app.rag.ownership import RAGLeasePolicy
 from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
 
 
@@ -695,7 +694,7 @@ async def test_record_statement_extraction_enqueue_failure_marks_statement_faile
     assert document.status == DocumentStatus.statement_failed
 
 
-async def test_concurrent_rag_retries_admit_exactly_one_transition(
+async def test_concurrent_explicit_rag_retries_create_distinct_tokens(
     session_factory,
     app_factory,
 ) -> None:
@@ -731,16 +730,15 @@ async def test_concurrent_rag_retries_admit_exactly_one_transition(
                     release.set()
             await release.wait()
             result = await _ingest(session, session_factory).mark_rag_pending_for_retry(
-                document_id,
-                lease_policy=RAGLeasePolicy.from_settings(get_settings()),
+                document_id
             )
             await session.commit()
             return result
 
-    results = await asyncio.gather(retry(), retry(), return_exceptions=True)
+    results = await asyncio.gather(retry(), retry())
 
-    assert all(not isinstance(result, Exception) for result in results)
-    assert sorted(result.outcome.value for result in results) == ["admitted", "joined"]
+    assert [result.outcome.value for result in results] == ["admitted", "admitted"]
+    assert results[0].run_token != results[1].run_token
     async with session_factory() as session:
         stored = await session.get(Document, document_id)
     assert stored is not None

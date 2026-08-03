@@ -114,7 +114,6 @@ def test_simplified_rag_migration_invalidates_only_incomplete_checkpoints(
                 sa.select(
                     documents.c.status,
                     documents.c.rag_indexing_state,
-                    documents.c.rag_indexing_lease_expires_at,
                 ).where(documents.c.id == interrupted_id)
             ).one()
             preserved_statement_progress = connection.scalar(
@@ -127,7 +126,6 @@ def test_simplified_rag_migration_invalidates_only_incomplete_checkpoints(
         assert completed_artifact == completed_id
         assert interrupted.status == "indexing_failed"
         assert interrupted.rag_indexing_state == "interrupted"
-        assert interrupted.rag_indexing_lease_expires_at is None
         assert preserved_statement_progress == statement_progress
 
 
@@ -151,7 +149,6 @@ def _document_row(
         "rag_indexing_state": rag_state,
         "rag_indexing_run_token": uuid4().hex,
         "rag_indexing_plan_sha256": "b" * 64,
-        "rag_indexing_lease_expires_at": now,
         "processing_progress_json": progress,
         "created_at": now,
         "updated_at": now,

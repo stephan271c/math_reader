@@ -370,7 +370,6 @@ async def test_llm_extraction_explicitly_omits_standard_chunk_details(
         "chunk_count": 2,
         "cached_chunk_count": 1,
         "uncached_chunk_count": 1,
-        "force_refresh": False,
     }
     assert _terminal_chunk_events(observer.events) == []
     assert "observability_metadata" not in request_kwargs[0]

@@ -14,8 +14,8 @@ from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.document_pipeline.state import DocumentPipelineGenerationStaleError
 from app.documents.models import Document
 from app.rag.ownership import (
+    RAGAdmissionOutcome,
     RAGExecutionFence,
-    RAGLeasePolicy,
     RAGWorkAdmission,
     RAGWorkRepository,
 )
@@ -54,11 +54,9 @@ class DurableAdmittedRAGPhaseDispatcher:
         self,
         session_factory: async_sessionmaker[AsyncSession],
         *,
-        lease_policy: RAGLeasePolicy,
         publisher: RAGPhasePublisher,
     ) -> None:
         self.session_factory = session_factory
-        self.lease_policy = lease_policy
         self.publisher = publisher
 
     async def admit_prepared_handoff_and_dispatch(
@@ -71,12 +69,8 @@ class DurableAdmittedRAGPhaseDispatcher:
         """Durably admit an automatic statement-to-RAG handoff, then publish it."""
 
         async with self.session_factory() as session:
-            admission = await RAGWorkRepository(
-                session,
-                self.lease_policy,
-            ).admit(
+            admission = await RAGWorkRepository(session).admit_prepared_handoff(
                 document_id,
-                allow_prepared_handoff=True,
                 expected_generation_id=expected_generation_id,
             )
             if admission is None:
@@ -94,7 +88,7 @@ class DurableAdmittedRAGPhaseDispatcher:
                     f"Document {document_id} could not admit prepared RAG work."
                 )
             await session.commit()
-        if not admission.should_dispatch:
+        if admission.outcome is RAGAdmissionOutcome.already_complete:
             return None
         return await self.dispatch(
             admission,
@@ -123,10 +117,7 @@ class DurableAdmittedRAGPhaseDispatcher:
         except Exception:
             try:
                 async with self.session_factory() as session:
-                    await RAGWorkRepository(
-                        session,
-                        self.lease_policy,
-                    ).interrupt_if_current(fence=fence)
+                    await RAGWorkRepository(session).interrupt_if_current(fence=fence)
                     await session.commit()
             except Exception:
                 logger.warning(

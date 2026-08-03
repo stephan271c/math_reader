@@ -10,7 +10,6 @@ from app.ingestion.extraction_config_dispatcher import (
     ExtractionConfigHandoffDispatcher,
 )
 from app.rag.dispatch import DurableAdmittedRAGPhaseDispatcher
-from app.rag.ownership import RAGLeasePolicy
 
 
 def build_extraction_handoff_dispatcher(
@@ -36,6 +35,5 @@ def build_admitted_rag_phase_dispatcher(
 
     return DurableAdmittedRAGPhaseDispatcher(
         session_factory,
-        lease_policy=RAGLeasePolicy.from_settings(settings),
         publisher=build_celery_document_pipeline_publisher(session_factory, settings),
     )

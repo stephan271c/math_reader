@@ -22,7 +22,6 @@ import { mutationKeys, queryKeys } from "@/lib/query-keys";
 
 export type DocumentProcessingRetryIntent =
   | { type: "resume-statements"; documentId: string }
-  | { type: "restart-statements"; documentId: string }
   | { type: "retry-ocr"; documentId: string }
   | { type: "start-indexing"; documentId: string }
   | { type: "resume-indexing"; documentId: string };
@@ -44,7 +43,11 @@ export function documentProcessingRetryIntentsForDocument(
   document: Pick<DocumentRead, "id" | "status" | "processing_progress"> &
     Pick<DocumentRead, "rag_indexing_state">,
 ): DocumentProcessingRetryIntent[] {
-  if (document.rag_indexing_state === "interrupted") {
+  if (
+    document.rag_indexing_state === "queued" ||
+    document.rag_indexing_state === "active" ||
+    document.rag_indexing_state === "interrupted"
+  ) {
     return [{ type: "resume-indexing", documentId: document.id }];
   }
   if (
@@ -63,18 +66,12 @@ export function documentProcessingRetryIntentsForDocument(
     return [{ type: "resume-statements", documentId: document.id }];
   }
   if (document.status === "ocr_ready") {
-    return [
-      { type: "resume-statements", documentId: document.id },
-      { type: "restart-statements", documentId: document.id },
-    ];
+    return [{ type: "resume-statements", documentId: document.id }];
   }
 
   switch (documentStatusRetryCategory(document.status)) {
     case "statements":
-      return [
-        { type: "resume-statements", documentId: document.id },
-        { type: "restart-statements", documentId: document.id },
-      ];
+      return [{ type: "resume-statements", documentId: document.id }];
     case "ocr":
       return [{ type: "retry-ocr", documentId: document.id }];
     case "indexing":
@@ -208,14 +205,6 @@ async function dispatchRetryIntent(
         extractionSettings,
       );
       return;
-    case "restart-statements":
-      await resumeDocumentStatements(
-        apiUrl,
-        intent.documentId,
-        extractionSettings,
-        { forceRefresh: true },
-      );
-      return;
     case "retry-ocr":
       await retryDocumentOcr(apiUrl, intent.documentId, extractionSettings);
       return;
@@ -244,12 +233,6 @@ function retrySuccessToast(intent: DocumentProcessingRetryIntent): {
         description:
           "The document has been queued to resume statement extraction.",
       };
-    case "restart-statements":
-      return {
-        title: "Statement extraction restarted",
-        description:
-          "Cached extraction parts were cleared and the document has been queued again.",
-      };
     case "retry-ocr":
       return {
         title: "OCR queued",
@@ -276,8 +259,6 @@ function retryFallbackError(intent: DocumentProcessingRetryIntent): string {
   switch (intent.type) {
     case "resume-statements":
       return "Statement extraction resume failed.";
-    case "restart-statements":
-      return "Statement extraction restart failed.";
     case "retry-ocr":
       return "OCR retry failed.";
     case "start-indexing":
@@ -295,8 +276,6 @@ function retryErrorTitle(intent: DocumentProcessingRetryIntent): string {
   switch (intent.type) {
     case "resume-statements":
       return "Resume extraction failed";
-    case "restart-statements":
-      return "Restart extraction failed";
     case "retry-ocr":
       return "OCR retry failed";
     case "start-indexing":

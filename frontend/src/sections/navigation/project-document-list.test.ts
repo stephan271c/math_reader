@@ -362,18 +362,13 @@ test("buildProjectDocumentListItems exposes statement extraction retry actions",
       label: action.label,
       loading: action.loading,
     })),
-    [
-      { disabled: true, label: "Resume extraction", loading: true },
-      { disabled: true, label: "Restart extraction", loading: true },
-    ],
+    [{ disabled: true, label: "Resume extraction", loading: true }],
   );
 
   item.retryActions[0]?.onClick?.();
-  item.retryActions[1]?.onClick?.();
 
   assert.deepEqual(retryRequests, [
     { type: "resume-statements", documentId: "doc-1" },
-    { type: "restart-statements", documentId: "doc-1" },
   ]);
 });
 

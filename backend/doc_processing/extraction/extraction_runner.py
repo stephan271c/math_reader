@@ -63,13 +63,6 @@ class StatementExtractionCache(Protocol):
         chunks: list[MarkdownChunk],
     ) -> Mapping[str, NormalizedExtractionPayload]: ...
 
-    async def clear_parts(
-        self,
-        *,
-        run_key: str,
-        chunks: list[MarkdownChunk],
-    ) -> None: ...
-
     async def store_part(
         self,
         *,
@@ -342,7 +335,6 @@ async def _run_llm_extraction(
     markdown_text: str,
     chunk_limit: int,
     extraction_cache: StatementExtractionCache | None = None,
-    force_refresh: bool = False,
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
@@ -358,20 +350,16 @@ async def _run_llm_extraction(
     )
     cached_payloads: Mapping[str, NormalizedExtractionPayload] = {}
     if extraction_cache is not None:
-        if force_refresh:
-            await extraction_cache.clear_parts(run_key=run_key, chunks=chunks)
-        else:
-            cached_payloads = await extraction_cache.load_parts(
-                run_key=run_key,
-                chunks=chunks,
-            )
+        cached_payloads = await extraction_cache.load_parts(
+            run_key=run_key,
+            chunks=chunks,
+        )
     cached_count = len(cached_payloads)
     if observer is not None:
         cache_fields: dict[str, JsonValue] = {
             "chunk_count": len(chunks),
             "cached_chunk_count": cached_count,
             "uncached_chunk_count": max(0, len(chunks) - cached_count),
-            "force_refresh": force_refresh,
         }
         if include_diagnostic_details:
             cached_chunk_ids: list[JsonValue] = []
@@ -508,7 +496,6 @@ async def _run_extraction_async(
     chunk_limit: int,
     extraction_payloads: list[dict[str, Any]] | None = None,
     extraction_cache: StatementExtractionCache | None = None,
-    force_refresh: bool = False,
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
@@ -555,7 +542,6 @@ async def _run_extraction_async(
         markdown_text=markdown_text,
         chunk_limit=chunk_limit,
         extraction_cache=extraction_cache,
-        force_refresh=force_refresh,
         progress_callback=progress_callback,
         observer=observer,
         usage_observer=usage_observer,

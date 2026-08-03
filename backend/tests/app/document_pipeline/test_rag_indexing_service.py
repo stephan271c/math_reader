@@ -19,7 +19,6 @@ from app.rag.models import DocumentChunk
 from app.rag.ownership import (
     RAGAuthorityInvariantError,
     RAGExecutionFence,
-    RAGLeasePolicy,
     RAGOwnershipLostError,
     RAGWorkRepository,
     rag_embedding_plan_key,
@@ -61,12 +60,8 @@ _EMPTY_STATEMENT_SPAN_VALIDATION = RagStatementSpanValidationSnapshot(
 )
 
 
-def _lease_policy() -> RAGLeasePolicy:
-    return RAGLeasePolicy.from_settings(get_settings())
-
-
 def _work_repository(session) -> RAGWorkRepository:
-    return RAGWorkRepository(session, _lease_policy())
+    return RAGWorkRepository(session)
 
 
 def _checkpoint_repository(session) -> RAGCheckpointRepository:
@@ -135,25 +130,21 @@ async def _claim_fence(
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
-        document.status = DocumentStatus.indexing_failed
-        artifact = await session.get(DocumentArtifact, document_id)
-        if artifact is None:
-            session.add(DocumentArtifact(document_id=document_id))
-            await session.flush()
-        admission = await _work_repository(session).admit(
-            document_id,
-            require_ready_artifact=False,
-        )
-        assert admission is not None
+        token = uuid4()
+        document.status = DocumentStatus.chunks_pending
+        document.rag_indexing_state = RAGIndexingState.queued
+        document.rag_indexing_run_token = token
         assert await _work_repository(session).claim(
             document_id,
-            run_token=admission.run_token,
+            run_token=token,
+            expected_generation_id=document.pipeline_generation_id,
         )
+        generation_id = document.pipeline_generation_id
         await session.commit()
     return RAGExecutionFence(
         document_id=document_id,
-        run_token=admission.run_token,
-        pipeline_generation_id=admission.pipeline_generation_id,
+        run_token=token,
+        pipeline_generation_id=generation_id,
     )
 
 

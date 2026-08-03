@@ -163,7 +163,6 @@ export async function resumeDocumentStatements(
   apiUrl: string,
   documentId: string,
   extractionSettings?: ExtractionPipelineSettings,
-  options?: { forceRefresh?: boolean },
 ): Promise<DocumentRead> {
   const extractionPayload = completeExtractionSettings(extractionSettings);
   return withRequestError("Statement extraction resume failed", () =>
@@ -171,7 +170,6 @@ export async function resumeDocumentStatements(
       client: backendClient(apiUrl),
       body: extractionPayload,
       path: { document_id: documentId },
-      query: options?.forceRefresh ? { force_refresh: true } : undefined,
     }),
   );
 }

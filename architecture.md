@@ -32,7 +32,7 @@ Recent commits and working-tree changes materially shifted the system in these w
 
 1. Statement persistence is normalized. `DocumentArtifact.resolved_statements_json` has been removed; runtime statement extraction now materializes rows in `document_statements` and `document_statement_labels` through `app.statement_index`.
 
-2. RAG indexing reads statements from the normalized statement index. `StatementIndexService.get_resolved_payload(...)` reconstructs the payload shape needed by the pure chunking library, and `app.rag.reindex` targets documents with OCR artifacts plus statement rows.
+2. RAG indexing reads statements from the normalized statement index. `StatementIndexService.get_resolved_payload(...)` reconstructs the payload shape needed by the pure chunking library; automatic statement publication and explicit application resume are the only RAG admission boundaries.
 
 3. Selection alignment is page-sharded. Cached alignment moved from a single artifact JSON field to `document_alignment_pages`, keyed by document and page index with source hashes and alignment version metadata.
 
@@ -53,6 +53,10 @@ Recent commits and working-tree changes materially shifted the system in these w
 11. Reference analysis tooling expanded. Reference sweeps now surface one-sided structured/programmatic mismatches with nearest counterpart diagnostics, and new stage-6 utilities build gold review queues, aggregate reference verifier reports, build balanced eval sets, and inventory benchmark refactors.
 
 12. Domain package roots are intentionally narrow, and callers import concrete modules instead of broad package-root re-exports.
+
+13. Document processing uses destructive generations instead of copied artifact fingerprints. A new generation atomically invalidates downstream work, every later write is generation-fenced, and embedding writes additionally require the active RAG run token.
+
+14. Durable resume is intentionally limited to expensive repeatable work. Statement extraction commits one cache row per completed LLM part, and RAG indexing commits validated embedding batches into nullable chunk embeddings. OCR, statement enrichment/index publication, and chunk-plan publication are atomic and rerun as whole units.
 
 ## 2. Core Components
 
@@ -128,7 +132,7 @@ This package is the product backend.
   - `ingestion/`: upload registration, provider-neutral OCR orchestration, GLM/MinerU adapters, and statement extraction orchestration.
   - `document_pipeline/`: provider-neutral Celery task payloads, dispatch, lifecycle state, and phase continuation.
   - `settings/`: backend-owned OCR preference persistence, active boot status, and settings routes.
-  - `rag/`: chunk model, embedding model access, indexing orchestration, chunk persistence, retrieval, reindex CLI, and RAG task implementation.
+  - `rag/`: chunk model, embedding model access, indexing orchestration, checkpoint persistence, retrieval, and RAG task implementation.
   - `shared/` and `core/`: cross-cutting Pydantic/utility primitives.
 
 The REST surface is product-oriented. Public routes currently cover project/document management, PDF bytes, annotation bytes, chat anchors, selection resolution, and chat. Statement extraction and RAG indexing are app-domain services/tasks rather than standalone public API routes.
@@ -145,7 +149,7 @@ The application model centers on projects, documents, artifacts, alignment pages
 
 - `Project`: user-visible workspace bucket with a unique name.
 - `ProjectDocument`: many-to-many join between projects and documents.
-- `Document`: PDF metadata and processing status.
+- `Document`: PDF metadata, immutable original-PDF checksum provenance, processing status/progress, pipeline generation, and the active RAG run's token, plan key, and state.
 - `DocumentArtifact`: heavyweight per-document payloads:
   - `source_pdf`
   - `annotated_pdf`
@@ -156,7 +160,8 @@ The application model centers on projects, documents, artifacts, alignment pages
   - `annotation_revision`
 - `DocumentAlignmentPage`: page-level selection alignment shard with source hashes, confidence, markdown offsets/lines, and serialized alignment JSON.
 - `DocumentChatAnchor`: persisted selected PDF regions linked to a chat thread and optional message.
-- `DocumentStatement`: normalized statement/proof text, offsets, line numbers, page indices, regions, equations, references, reverse `used_by`, and source payload hash.
+- `DocumentStatementExtractionPart`: one completed paid extraction part, owned by a pipeline generation/OCR revision and keyed by its deterministic extraction run key plus part index.
+- `DocumentStatement`: normalized statement/proof text, offsets, line numbers, page indices, regions, equations, references, and reverse `used_by`.
 - `DocumentStatementLabel`: normalized author-label/system-number lookup rows for statement search.
 - `DocumentChunk`: retrieval chunk text, source offsets, page/region metadata, statement indices, chunker metadata, and optional embedding vector.
 - `ChatThread`: project-owned thread with required non-blank title and metadata, including initial context baseline.
@@ -180,7 +185,7 @@ Repository classes keep persistence logic out of route handlers:
 - `documents/repository.py`: document/artifact creation, OCR persistence, artifact hashes, alignment pages, annotations, chat anchors, status updates, and statement-index replacement orchestration.
 - `statement_index/repository.py`: statement/label replacement, lookup by label, overlap queries, listing, and resolved-payload serialization.
 - `chat/repository.py`: thread/message CRUD, private human-turn snapshot projections, preview resolution, edit/rerun helpers, and thread timestamp updates.
-- `rag/repository.py`: chunk replacement and RAG manifest persistence.
+- `rag/repository.py`: nullable embedding checkpoints, progress, and atomic RAG publication.
 
 Pydantic schemas live with their owning domains: `projects/schemas.py`, `documents/schemas.py`, `chat/schemas.py`, and `ingestion/schemas.py`. Selection geometry types such as `Rect` live with document route contracts rather than shared schemas. `statement_index/schemas.py` uses dataclasses for service-level records.
 
@@ -214,24 +219,25 @@ The runtime document lifecycle is split across product-domain app packages and C
 
 - `ingestion/statements.py`:
   - reads OCR artifacts
-  - calls the in-memory statement pipeline
-  - admits each resolved statement once into immutable app-owned rows
-  - derives the canonical source hash and any compatibility export from those rows without retaining a duplicate frozen JSON graph
-  - materializes statements and labels through `StatementIndexRepository`
+  - commits each completed paid LLM extraction part under a deterministic extraction run key, so a retried task skips completed parts
+  - reruns fast reference enrichment after all parts are present
+  - atomically materializes the complete statement and label index through `StatementIndexRepository`
   - transitions to `chunks_pending`
 
 - `rag/indexing.py` and `rag/repository.py`:
   - reads OCR artifacts and reconstructs resolved statements from the normalized statement index
-  - calls runtime chunking to create statement-aware chunks and a manifest
-  - embeds chunks through `sentence-transformers`
-  - stores `DocumentChunk` rows and `rag_manifest_json`
-  - transitions to `indexed`
+  - reruns fast deterministic statement-aware chunk planning when a task resumes
+  - admits the current embedding plan as `DocumentChunk` rows with nullable embeddings
+  - embeds only incomplete chunks through `sentence-transformers` and commits each validated batch with exact completed/total progress
+  - atomically publishes the completed chunk set and `rag_manifest_json`, then transitions to `indexed`
 
 - `document_pipeline/tasks.py`:
   - composes the process boot-selected OCR provider for each OCR task
   - keeps OCR task messages free of provider or executable configuration
   - optionally continues to statement extraction after OCR
-  - runs statement extraction and RAG phases through the same pipeline lifecycle
+  - uses late acknowledgement and worker-loss rejection for resumable statement and embedding tasks
+  - generation-fences statement writes and generation-plus-run-token-fences embedding writes
+  - runs OCR, enrichment, and chunk planning without intra-phase resume state
 
 - `celery_app.py`:
   - Celery configuration and queue routing.
@@ -379,8 +385,9 @@ design.
 - `statement_index/service.py`: service wrapper for normalized statement lookup and resolved-payload reconstruction.
 - `statement_index/sanitization.py`: strips or removes app-internal/programmatic fields that should not persist in the runtime app schema.
 - `rag/embeddings.py`: LRU-cached `SentenceTransformer` loader and `embed_texts`/`embed_query` helpers.
+- `rag/repository.py`: generation-fenced nullable embedding checkpoints, atomic index publication, and exact completed/total progress persistence.
 - `rag/retrieval.py`: PostgreSQL-only hybrid retrieval with pgvector maximum-inner-product semantic candidates and pg_textsearch English BM25 candidates over canonical `DocumentChunk.search_text`; both paths enforce project and optional exact-document scope before reciprocal rank fusion.
-- `rag/reindex.py`: CLI for regenerating chunks/embeddings for one document or all indexable documents.
+- `rag/ownership.py`: automatic handoff admission, explicit user resume, and generation-plus-token fencing for every durable RAG mutation.
 - `documents/selection_resolution.py`: resolves frontend PDF selections to OCR markdown using current page alignment shards and falls back to raw PDF text when alignment is unavailable.
 - `documents/routes.py`: owns PDF byte routes, annotation save/reset routes, selection resolution, and chat-anchor CRUD.
 
@@ -407,7 +414,7 @@ This pipeline integrates through files, not the product database.
 - `research_pipeline/s06_analysis/statement_verifier`: research-owned candidate-vs-gold statement matching, policy evaluation, recovery, reporting, and reference-aware analysis.
 
 Tests are split by architectural layer:
-- `backend/tests/app/`: API routes, chat streaming/edit/rerun, repositories, app-domain services, OCR tasks, statement-index persistence, RAG indexing/reindexing, selection resolution, migrations, annotations, tool-call safety, and agent behavior.
+- `backend/tests/app/`: API routes, chat streaming/edit/rerun, repositories, app-domain services, OCR tasks, statement-index persistence, RAG indexing/resume, selection resolution, migrations, annotations, tool-call safety, and agent behavior.
 - `backend/tests/doc_processing/`: document-processing algorithms, selection alignment/resolution core, TeX extraction, reference resolution, LLM payload handling, research scripts, and statement verification.
 - `frontend/src/**/*.test.ts`: frontend utility tests for chat APIs/state, scope construction, document status, projects, PDF viewer state, highlights, EmbedPDF selection conversion, annotations, and chat anchors.
 
@@ -500,7 +507,7 @@ Generated data directories, caches, dependency folders, and large experiment out
 │   │   │   ├── models.py                          # DocumentChunk
 │   │   │   ├── embeddings.py                      # sentence-transformers embeddings
 │   │   │   ├── indexing.py                        # RAG indexing orchestration
-│   │   │   ├── reindex.py                         # RAG reindex CLI
+│   │   │   ├── ownership.py                       # RAG admission and stale-write fences
 │   │   │   ├── repository.py                      # chunk/manifest persistence
 │   │   │   └── retrieval.py                       # PostgreSQL pgvector/BM25 retrieval
 │   │   ├── statement_index/
@@ -593,6 +600,7 @@ Generated data directories, caches, dependency folders, and large experiment out
 - The frontend posts a PDF to `POST /api/v1/projects/{project_id}/documents/upload`.
 - Optional extraction settings can be sent with the upload form.
 - `DocumentIngestService` stores PDF bytes, metadata, checksum, project linkage, and initial status.
+- The document's pipeline generation owns all derived OCR, statement, and RAG state. A destructive retry rotates the generation and invalidates that state in one transaction, so work from an older generation cannot become current again.
 - If auto-OCR is enabled, it enqueues `process_document_ocr_task`.
 
 3. OCR:
@@ -623,49 +631,71 @@ Generated data directories, caches, dependency folders, and large experiment out
 - `process_document_statements_task` sets `statements_pending`.
 - `StatementExtractionService.run_statement_extraction(...)` calls the in-memory statement pipeline.
 - Each newly normalized LLM chunk is committed immediately to
-  `document_statement_extraction_parts`; this per-chunk cache is the resume
-  authority, and `force_refresh` explicitly clears matching parts.
+  `document_statement_extraction_parts`; the deterministic extraction run key and
+  part index identify this resume cache. A retried or redelivered task skips every
+  matching completed part and calls the LLM only for missing parts.
+- Resume preserves every compatible completed part. Redelivery and concurrent
+  repair publication never clear successfully cached paid work.
 - Per-chunk durable diagnostics are limited to one best-effort
   `chunk_completed` event after the cache commit. Provider usage/cost records
   retain their exact call correlation independently.
 - User-visible extraction progress is written directly on the document at the
-  initial state, deterministic ten-percent milestones (every chunk for jobs of
-  at most ten chunks), and final completion. Progress persistence and diagnostic
-  failures are best effort unless the document itself was deleted.
-- Resolved statements, offsets/regions, forward references, reverse `used_by` links, equations, and labels are stored as `DocumentStatement`/`DocumentStatementLabel` rows.
+  initial state and after each committed part. The frontend displays exact
+  `X/Y parts` progress, including the completed count retained after interruption.
+- After all paid parts exist, reference enrichment reruns as a fast atomic step.
+  Resolved statements, offsets/regions, forward references, reverse `used_by`
+  links, equations, and labels are published together as
+  `DocumentStatement`/`DocumentStatementLabel` rows.
 - Status moves to `chunks_pending`; the task enqueues RAG indexing.
 
 6. RAG indexing:
 - `process_document_rag_task` sets `indexing_pending`.
 - `RAGIndexingService.run_rag_chunking(...)` reads the hydrated OCR/line-index artifact and reconstructs resolved statements from `StatementIndexService`.
-- Runtime chunking creates statement-aware chunks and a manifest.
-- `rag/embeddings.py` embeds chunk text.
-- `RAGRepository` writes `DocumentChunk` rows and stores the RAG manifest.
-- Status moves to `indexed`.
+- Runtime chunk planning is fast and deterministic, so it is recomputed rather
+  than checkpointed. One embedding-plan cache key covers the plan and embedding
+  contract. A changed key invalidates incomplete embedding checkpoints.
+- The current plan is admitted atomically as ordered `DocumentChunk` rows with
+  nullable embeddings. Incomplete rows remain unavailable to retrieval until
+  final publication.
+- `rag/embeddings.py` embeds only rows whose embedding is null. Each validated
+  batch commits its vectors and exact `X/Y chunks` processing progress under the
+  `embedding` phase in the same transaction, so a crash loses at most the active
+  batch.
+- After every chunk has an embedding, one atomic transaction publishes the RAG
+  manifest and completed chunk set and moves the document to `indexed`.
+- The frontend polls document state and displays exact `Embedding X/Y chunks`
+  progress, preserving the last durable count for interrupted or failed runs.
 
 Failure states are explicit:
 - OCR enqueue/runtime failures use `failed`.
 - statement extraction failures use `statement_failed`.
 - indexing failures use `indexing_failed`.
 
-Manual recovery is phase-specific and conservative:
+Manual recovery is phase-specific:
 - OCR failures use `POST /documents/{document_id}/ocr/retry`.
 - `POST /documents/{document_id}/statements/resume` resumes
   `statement_failed` or explicitly starts an `ocr_ready` document when current
-  extraction settings are supplied. It does not republish `statements_pending`.
-- `POST /documents/{document_id}/rag/retry` atomically admits only a fully
-  prepared `indexing_failed` document. `chunks_pending` and `indexing_pending`
-  are rejected because they may still have active work.
+  extraction settings are supplied. It can also explicitly republish pending
+  work left by a process death between database commit and queue publication.
+  Matching per-part cache rows survive process loss and are reused.
+- `POST /documents/{document_id}/rag/retry` explicitly replaces queued, active,
+  or interrupted work with a new token and reuses matching non-null embeddings.
 
-The local pipeline intentionally commits phase/source state before publishing
-the next Celery task, so workers using separate sessions see durable inputs.
-Ordinary publish failures are caught and written as the target phase's failure
-status. Abrupt process death in the small commit-to-publish interval can leave a
-pending state without a queued task; there is no outbox, scanner, or lease-based
-reconciler. Explicit OCR, statement-from-`ocr_ready`, and failed-indexing actions
-recover valuable durable artifacts where intent is unambiguous; ambiguous
-`statements_pending`, `chunks_pending`, and `indexing_pending` remain an accepted
-local process-loss limitation.
+The local pipeline intentionally commits phase state before publishing the next
+Celery task, so workers using separate sessions see durable inputs. Statement
+and embedding tasks use late acknowledgement and worker-loss rejection; after a
+worker process dies, Celery can redeliver the task and it resumes from the durable
+part or batch boundary. Statement parts are generation- and OCR-revision-owned
+and keyed by the extraction run key. Redis visibility exceeds the longest late-
+ack task hard limit, preventing a healthy long extraction from being redelivered
+merely because it is still running. Every admitted embedding run has one opaque
+run token. Automatic handoff reuses the current token to repair duplicate
+publication; explicit user resume creates a new token and immediately fences the
+old execution while preserving compatible checkpoints. Each checkpoint batch
+locks and validates the document owner before touching chunks, then commits
+vectors and exact progress together. There is no deadline, heartbeat,
+task-identity ownership, dispatch reservation, or background reaper. Ordinary
+publish failures are written as the target phase's failure status.
 
 ### 4.2 Reader, PDF, Annotation, and Anchor Flow
 

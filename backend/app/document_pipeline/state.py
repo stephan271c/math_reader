@@ -558,7 +558,6 @@ def _clear_rag_generation(document: Document) -> None:
     document.rag_indexing_state = None
     document.rag_indexing_run_token = None
     document.rag_embedding_plan_key = None
-    document.rag_indexing_lease_expires_at = None
 
 
 async def begin_fresh_pipeline_generation(

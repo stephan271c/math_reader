@@ -32,6 +32,18 @@ def test_openapi_documents_binary_pdf_response(openapi_schema: dict) -> None:
     assert original_content == content
 
 
+def test_openapi_statement_resume_has_no_force_query(openapi_schema: dict) -> None:
+    operation = get_operation(
+        openapi_schema,
+        "/api/v1/documents/{document_id}/statements/resume",
+        "post",
+    )
+
+    assert [parameter["name"] for parameter in operation["parameters"]] == [
+        "document_id"
+    ]
+
+
 @pytest.mark.parametrize(
     ("schema_name", "field_name"),
     [

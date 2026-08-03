@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Query, Request
+from fastapi import APIRouter, Body, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_extraction_handoff_dispatcher, get_session
@@ -45,7 +45,6 @@ async def resume_document_statements(
     document_id: UUID,
     request: Request,
     extraction_config: ExtractionPipelineConfig | None = Body(default=None),
-    force_refresh: bool = Query(default=False),
     session: AsyncSession = Depends(get_session),
     handoff_dispatcher: ExtractionConfigHandoffDispatcher = Depends(
         get_extraction_handoff_dispatcher
@@ -69,7 +68,6 @@ async def resume_document_statements(
     ingest = DocumentIngestService(session)
     admission = await ingest.mark_statement_extraction_pending_for_resume(
         document_id,
-        force_refresh=force_refresh,
     )
     document = admission.document
     if admission.should_enqueue:

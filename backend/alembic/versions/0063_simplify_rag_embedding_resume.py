@@ -43,10 +43,7 @@ def upgrade() -> None:
             "status = CASE WHEN rag_indexing_state IN ('queued', 'active') "
             "THEN 'indexing_failed' ELSE status END, "
             "rag_indexing_state = CASE WHEN rag_indexing_state IN ('queued', 'active') "
-            "THEN 'interrupted' ELSE rag_indexing_state END, "
-            "rag_indexing_lease_expires_at = CASE "
-            "WHEN rag_indexing_state IN ('queued', 'active') THEN NULL "
-            "ELSE rag_indexing_lease_expires_at END "
+            "THEN 'interrupted' ELSE rag_indexing_state END "
             "WHERE rag_indexing_state IN ('interrupted', 'queued', 'active')"
         )
     )

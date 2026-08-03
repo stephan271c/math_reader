@@ -4,9 +4,9 @@ from typing import cast
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import null, select, update
 
-from app.core.config import PipelineDiagnosticDetail, Settings, get_settings
+from app.core.config import PipelineDiagnosticDetail, Settings
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
@@ -19,7 +19,6 @@ from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
 from app.rag.ownership import (
     RAGExecutionFence,
-    RAGLeasePolicy,
     RAGWorkRepository,
 )
 from app.rag.repository import RAGIndexingSourceStaleError
@@ -68,7 +67,6 @@ def _rag_service(
 def _work_repository(session) -> RAGWorkRepository:
     return RAGWorkRepository(
         session,
-        RAGLeasePolicy.from_settings(get_settings()),
     )
 
 
@@ -668,6 +666,7 @@ async def _seed_document(
     if blocks is _DEFAULT_BLOCKS:
         blocks = canonical_ocr_payload(markdown or "Theorem 1.")
     source_pdf = source_pdf if source_pdf is not None else default_ocr_source_pdf()
+    admission_pdf = default_ocr_source_pdf()
     async with session_factory() as session:
         session.add(
             Document(
@@ -681,14 +680,15 @@ async def _seed_document(
         )
         artifact = DocumentArtifact(
             document_id=document_id,
-            source_pdf=source_pdf,
-            ocr_markdown=markdown,
-            ocr_blocks_json=blocks,
+            source_pdf=admission_pdf,
+            ocr_markdown=markdown if markdown and markdown.strip() else "Admission OCR",
+            ocr_blocks_json=(
+                blocks if blocks is not None else canonical_ocr_payload("Admission OCR")
+            ),
             ocr_revision=1,
         )
-        if include_pdf_line_index:
-            artifact.pdf_line_index_json = build_pdf_line_index(source_pdf).to_payload()
-            artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION
+        artifact.pdf_line_index_json = build_pdf_line_index(admission_pdf).to_payload()
+        artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION
         session.add(artifact)
         await session.flush()
         if index_statements:
@@ -714,15 +714,32 @@ async def _seed_document(
                 ocr_markdown=markdown or "Theorem 1.",
             )
         repository = _work_repository(session)
-        admission = await repository.admit(
+        document = await session.get(Document, document_id)
+        assert document is not None
+        admission = await repository.admit_prepared_handoff(
             document_id,
-            allow_prepared_handoff=True,
-            require_ready_artifact=False,
+            expected_generation_id=document.pipeline_generation_id,
         )
         assert admission is not None
+        # Admission requires complete prepared input. Corrupt it only after the
+        # fence exists so these tests exercise service rejection without adding
+        # a production authority bypass.
+        artifact.source_pdf = source_pdf
+        artifact.ocr_markdown = markdown
+        artifact.ocr_blocks_json = blocks
+        if not include_pdf_line_index:
+            await session.execute(
+                update(DocumentArtifact)
+                .where(DocumentArtifact.document_id == document_id)
+                .values(
+                    pdf_line_index_json=null(),
+                    pdf_line_index_version=None,
+                )
+            )
         assert await repository.claim(
             document_id,
             run_token=admission.run_token,
+            expected_generation_id=admission.pipeline_generation_id,
         )
         await session.commit()
     return RAGExecutionFence(

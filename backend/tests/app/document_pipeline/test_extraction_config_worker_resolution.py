@@ -59,7 +59,6 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
             document_id: UUID,
             expected_generation_id: UUID,
             config,
-            force_refresh=False,
             correlation=None,
         ):
             captured["document_id"] = document_id
@@ -177,7 +176,6 @@ async def test_process_document_statements_task_delegates_config_and_continues_f
             document_id: UUID,
             expected_generation_id: UUID,
             config,
-            force_refresh=False,
             correlation=None,
         ):
             captured["document_id"] = document_id
@@ -286,7 +284,6 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
             document_id: UUID,
             expected_generation_id: UUID,
             config,
-            force_refresh=False,
             correlation=None,
         ):
             raise RuntimeError("statement extraction failed")
@@ -346,7 +343,6 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
             document_id: UUID,
             expected_generation_id: UUID,
             config,
-            force_refresh=False,
             correlation=None,
         ):
             async with self.session_factory() as session:
@@ -445,7 +441,6 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
             document_id: UUID,
             expected_generation_id: UUID,
             config,
-            force_refresh=False,
             correlation=None,
         ):
             payload = {"statements": [], "summary": {}}

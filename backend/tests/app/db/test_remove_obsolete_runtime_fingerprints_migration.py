@@ -401,7 +401,6 @@ def test_runtime_fingerprint_migration_rewrites_chat_and_preserves_completed_rag
         assert partial_row.status == "indexing_failed"
         assert partial_row.rag_indexing_state == "interrupted"
         assert partial_row.processing_progress_json is None
-        assert partial_row.rag_indexing_lease_expires_at is None
         assert artifact_rows[partial_id.hex].rag_manifest_json is None
         assert completed_row.status == "indexed"
         assert completed_row.rag_indexing_state == "completed"

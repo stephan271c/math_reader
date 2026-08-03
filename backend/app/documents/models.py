@@ -6,7 +6,6 @@ chat. JSON columns stay close to the serialized boundary shapes they cache.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
@@ -19,7 +18,6 @@ from sqlalchemy import (
     JSON,
     LargeBinary,
     Text,
-    DateTime,
     Uuid,
     text,
 )
@@ -81,17 +79,12 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=True,
     )
     # A run token plus pipeline generation fences resumable embedding writes.
-    # The fixed deadline is only inspected when a later request lazily recovers
-    # work left active by a stopped process.
     rag_indexing_state: Mapped[RAGIndexingState | None] = mapped_column(
         Enum(RAGIndexingState, native_enum=False), nullable=True
     )
     rag_indexing_run_token: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
     rag_embedding_plan_key: Mapped[str | None] = mapped_column(
         NulStrippingString(64), nullable=True
-    )
-    rag_indexing_lease_expires_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
     )
 
     @property

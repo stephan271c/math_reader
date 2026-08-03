@@ -126,16 +126,6 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
       )}`,
     },
     {
-      intent: { type: "restart-statements", documentId: "doc-1" },
-      expectedStatus: "statements_pending",
-      expectedBody: extractionRequestBody,
-      expectedToast: "Statement extraction restarted",
-      expectedUrl: `http://api.test${buildApiPath(
-        apiRoutes.resumeDocumentStatements,
-        { document_id: "doc-1" },
-      )}?force_refresh=true`,
-    },
-    {
       intent: { type: "retry-ocr", documentId: "doc-1" },
       expectedStatus: "ocr_pending",
       expectedBody: extractionRequestBody,

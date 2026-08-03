@@ -57,7 +57,7 @@ async def test_resume_document_statements_enqueues_without_ocr(
             document.pipeline_generation_id
         )
     assert captured_document_tasks.statement_payloads() == [
-        (str(document_id), config_id, False)
+        (str(document_id), config_id)
     ]
 
 
@@ -71,13 +71,12 @@ async def test_resume_document_statements_commits_pending_state_before_dispatch(
         app_factory,
         pdf_bytes,
     )
-    observed_dispatches: list[tuple[str, object, bool, str | None]] = []
+    observed_dispatches: list[tuple[str, object, str | None]] = []
 
     async def observe_dispatch(
         publisher,
         dispatched_document_id,
         extraction_config_reference=None,
-        force_refresh=False,
         *,
         expected_generation_id,
         parent_request_id,
@@ -94,7 +93,6 @@ async def test_resume_document_statements_commits_pending_state_before_dispatch(
             (
                 str(dispatched_document_id),
                 extraction_config_reference,
-                force_refresh,
                 parent_request_id,
             )
         )
@@ -105,7 +103,7 @@ async def test_resume_document_statements_commits_pending_state_before_dispatch(
     )
 
     response = await client.post(
-        f"/api/v1/documents/{document_id}/statements/resume?force_refresh=true",
+        f"/api/v1/documents/{document_id}/statements/resume",
         headers={REQUEST_ID_HEADER: "req_statement_commit_visibility"},
         json=_request_extraction_config("statement-commit-key"),
     )
@@ -113,12 +111,9 @@ async def test_resume_document_statements_commits_pending_state_before_dispatch(
     assert response.status_code == 200
     assert response.json()["status"] == "statements_pending"
     assert len(observed_dispatches) == 1
-    dispatched_id, config_reference, force_refresh, parent_request_id = (
-        observed_dispatches[0]
-    )
+    dispatched_id, config_reference, parent_request_id = observed_dispatches[0]
     assert dispatched_id == str(document_id)
     assert config_reference is not None
-    assert force_refresh is False
     assert parent_request_id == "req_statement_commit_visibility"
 
 
@@ -176,48 +171,6 @@ async def test_resume_document_statements_republishes_pending_work_without_clear
     assert response.status_code == 200
     assert response.json()["status"] == "statements_pending"
     assert len(captured_document_tasks.statement_calls) == 1
-    assert captured_document_tasks.statement_calls[0].force_refresh is False
-    async with session_factory() as session:
-        remaining = await session.scalar(
-            select(func.count())
-            .select_from(DocumentStatementExtractionPart)
-            .where(DocumentStatementExtractionPart.document_id == document_id)
-        )
-    assert remaining == 1
-
-
-async def test_resume_document_statements_rejects_force_refresh_while_pending(
-    client,
-    app_factory: AppTestFactory,
-    session_factory,
-    pdf_bytes: bytes,
-    captured_document_tasks,
-) -> None:
-    _, document_id = await _statement_failed_document_for_resume(app_factory, pdf_bytes)
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-        assert document is not None
-        document.status = DocumentStatus.statements_pending
-        session.add(
-            DocumentStatementExtractionPart(
-                document_id=document_id,
-                run_key="q" * 64,
-                chunk_id="chunk-0",
-                source_start=0,
-                source_end=4,
-                payload_json={"statements": []},
-            )
-        )
-        await session.commit()
-
-    response = await client.post(
-        f"/api/v1/documents/{document_id}/statements/resume?force_refresh=true",
-        json=_request_extraction_config("pending-force-key"),
-    )
-
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "document_statement_extraction_busy"
-    assert captured_document_tasks.statement_calls == []
     async with session_factory() as session:
         remaining = await session.scalar(
             select(func.count())
@@ -252,43 +205,6 @@ async def test_resume_document_statements_rejects_stale_line_index_without_enque
     assert await _document_status(session_factory, document_id) == (
         DocumentStatus.statement_failed
     )
-
-
-async def test_resume_document_statements_force_refresh_clears_cache_before_enqueue(
-    client,
-    app_factory: AppTestFactory,
-    session_factory,
-    pdf_bytes: bytes,
-    captured_document_tasks,
-) -> None:
-    _, document_id = await _statement_failed_document_for_resume(app_factory, pdf_bytes)
-    async with session_factory() as session:
-        session.add(
-            DocumentStatementExtractionPart(
-                document_id=document_id,
-                run_key="r" * 64,
-                chunk_id="chunk-0",
-                source_start=0,
-                source_end=4,
-                payload_json={"statements": []},
-            )
-        )
-        await session.commit()
-
-    response = await client.post(
-        f"/api/v1/documents/{document_id}/statements/resume?force_refresh=true",
-        json=_request_extraction_config("refresh-key"),
-    )
-
-    assert response.status_code == 200
-    assert captured_document_tasks.statement_calls[0].force_refresh is False
-    async with session_factory() as session:
-        remaining = await session.scalar(
-            select(func.count())
-            .select_from(DocumentStatementExtractionPart)
-            .where(DocumentStatementExtractionPart.document_id == document_id)
-        )
-    assert remaining == 0
 
 
 async def test_resume_document_statements_returns_503_when_enqueue_fails(
@@ -372,9 +288,8 @@ async def test_resume_document_statements_returns_422_without_extraction_setting
     assert error["code"] == "request_validation_failed"
     assert error["details"]["issues"] == [
         {
-            "path": ["body", field],
-            "message": "Input should be a valid string",
-            "type": "string_type",
+            "path": ["body"],
+            "message": "Statement extraction requires LLM extraction settings.",
+            "type": "value_error",
         }
-        for field in ("api_key", "model", "base_url")
     ]

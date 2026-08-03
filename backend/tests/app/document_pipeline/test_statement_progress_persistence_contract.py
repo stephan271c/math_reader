@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
@@ -23,6 +23,7 @@ from doc_processing.extraction.contracts import (
     ExtractionConfig,
     StatementPipelineConfig,
 )
+import doc_processing.extraction.statement_pipeline as statement_pipeline
 from doc_processing.extraction.statement_pipeline import StatementPipelineResult
 from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
@@ -38,19 +39,18 @@ from tests.app.factories import default_ocr_source_pdf
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
-async def _seed_ocr_ready_document(session_factory, document_id) -> None:
+async def _seed_ocr_ready_document(session_factory, document_id) -> UUID:
     source_pdf = default_ocr_source_pdf()
     async with session_factory() as session:
-        session.add(
-            Document(
-                id=document_id,
-                title="Doc",
-                original_filename="doc.pdf",
-                file_size=15,
-                checksum_sha256="a" * 64,
-                status=DocumentStatus.ocr_ready,
-            )
+        document = Document(
+            id=document_id,
+            title="Doc",
+            original_filename="doc.pdf",
+            file_size=15,
+            checksum_sha256="a" * 64,
+            status=DocumentStatus.statements_pending,
         )
+        session.add(document)
         artifact = DocumentArtifact(
             document_id=document_id,
             source_pdf=source_pdf,
@@ -62,6 +62,7 @@ async def _seed_ocr_ready_document(session_factory, document_id) -> None:
         artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION
         session.add(artifact)
         await session.commit()
+        return document.pipeline_generation_id
 
 
 def _empty_pipeline_result() -> StatementPipelineResult:
@@ -83,7 +84,7 @@ async def test_statement_progress_persistence_failure_is_best_effort(
     monkeypatch,
 ) -> None:
     document_id = uuid4()
-    await _seed_ocr_ready_document(session_factory, document_id)
+    generation_id = await _seed_ocr_ready_document(session_factory, document_id)
 
     async def fail_update_processing_progress(
         self, *, document_id, progress, expected_generation_id
@@ -127,6 +128,7 @@ async def test_statement_progress_persistence_failure_is_best_effort(
         settings=get_settings(),
     ).run_statement_extraction(
         document_id=document_id,
+        expected_generation_id=generation_id,
         config=StatementPipelineConfig(
             extraction=ExtractionConfig(
                 api_key="test-key",
@@ -162,13 +164,112 @@ async def test_statement_progress_persistence_failure_is_best_effort(
         assert cached_parts[0].payload_json["response"] == []
 
 
+async def test_statement_resume_after_paid_parts_recreates_only_cheap_tail(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = uuid4()
+    generation_id = await _seed_ocr_ready_document(session_factory, document_id)
+    provider_calls = 0
+
+    async def fake_acompletion(**kwargs):
+        nonlocal provider_calls
+        del kwargs
+        provider_calls += 1
+
+        class _Completion:
+            def model_dump(self) -> dict:
+                return {
+                    "id": "completion-id",
+                    "model": "test-model",
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {"content": '{"response": []}'},
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 1,
+                        "completion_tokens": 1,
+                        "total_tokens": 2,
+                    },
+                }
+
+        return _Completion()
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (fake_acompletion, RuntimeError, RuntimeError, RuntimeError),
+    )
+    original_structural = statement_pipeline.run_structural_reconciliation_stage
+
+    def fail_after_paid_parts(*_args, **_kwargs):
+        raise RuntimeError("cheap tail failed")
+
+    monkeypatch.setattr(
+        statement_pipeline,
+        "run_structural_reconciliation_stage",
+        fail_after_paid_parts,
+    )
+    config = StatementPipelineConfig(
+        extraction=ExtractionConfig(
+            api_key="test-key",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        )
+    )
+
+    with pytest.raises(RuntimeError, match="cheap tail failed"):
+        await StatementExtractionService(
+            session_factory,
+            settings=get_settings(),
+        ).run_statement_extraction(
+            document_id=document_id,
+            expected_generation_id=generation_id,
+            config=config,
+        )
+
+    assert provider_calls == 1
+    async with session_factory() as session:
+        parts = list(
+            await session.scalars(
+                select(DocumentStatementExtractionPart).where(
+                    DocumentStatementExtractionPart.document_id == document_id
+                )
+            )
+        )
+    assert len(parts) == 1
+
+    monkeypatch.setattr(
+        statement_pipeline,
+        "run_structural_reconciliation_stage",
+        original_structural,
+    )
+    statement_count = await StatementExtractionService(
+        session_factory,
+        settings=get_settings(),
+    ).run_statement_extraction(
+        document_id=document_id,
+        expected_generation_id=generation_id,
+        config=config,
+    )
+
+    assert statement_count == 0
+    assert provider_calls == 1
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == DocumentStatus.chunks_pending
+
+
 async def test_statement_progress_construction_error_is_not_best_effort(
     session_factory,
     monkeypatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     document_id = uuid4()
-    await _seed_ocr_ready_document(session_factory, document_id)
+    generation_id = await _seed_ocr_ready_document(session_factory, document_id)
     sentinel = RuntimeError("progress construction failed")
 
     def fail_progress_construction(*, completed, total):
@@ -195,6 +296,7 @@ async def test_statement_progress_construction_error_is_not_best_effort(
             settings=get_settings(),
         ).run_statement_extraction(
             document_id=document_id,
+            expected_generation_id=generation_id,
             config=StatementPipelineConfig(),
         )
 
@@ -210,7 +312,7 @@ async def test_statement_progress_deleted_document_raises_typed_error(
     monkeypatch,
 ) -> None:
     document_id = uuid4()
-    await _seed_ocr_ready_document(session_factory, document_id)
+    generation_id = await _seed_ocr_ready_document(session_factory, document_id)
 
     async def fake_run_statement_pipeline_async(**kwargs):
         async with session_factory() as session:
@@ -232,5 +334,6 @@ async def test_statement_progress_deleted_document_raises_typed_error(
             settings=get_settings(),
         ).run_statement_extraction(
             document_id=document_id,
+            expected_generation_id=generation_id,
             config=StatementPipelineConfig(),
         )

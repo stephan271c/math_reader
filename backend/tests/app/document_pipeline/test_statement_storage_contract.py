@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -388,9 +387,6 @@ async def test_late_same_generation_statement_delivery_preserves_current_rag_wor
         document.rag_indexing_state = RAGIndexingState.active
         document.rag_indexing_run_token = run_token
         document.rag_embedding_plan_key = "p" * 64
-        document.rag_indexing_lease_expires_at = datetime.now(UTC) + timedelta(
-            minutes=5
-        )
         artifact.rag_manifest_json = {"chunk_count": 1}
         session.add(
             DocumentChunk(

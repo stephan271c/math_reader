@@ -4051,12 +4051,7 @@ export type ResumeDocumentStatementsData = {
          */
         document_id: string;
     };
-    query?: {
-        /**
-         * Force Refresh
-         */
-        force_refresh?: boolean;
-    };
+    query?: never;
     url: '/api/v1/documents/{document_id}/statements/resume';
 };
 

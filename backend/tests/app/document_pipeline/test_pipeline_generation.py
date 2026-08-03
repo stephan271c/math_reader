@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -160,9 +159,6 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
         document.rag_indexing_state = RAGIndexingState.interrupted
         document.rag_indexing_run_token = uuid4()
         document.rag_embedding_plan_key = "d" * 64
-        document.rag_indexing_lease_expires_at = datetime.now(UTC) + timedelta(
-            minutes=5
-        )
         session.add_all(
             [
                 DocumentAlignmentPage(
@@ -225,7 +221,6 @@ async def test_fresh_generation_atomically_clears_pipeline_owned_graph(
         assert document.rag_indexing_state is None
         assert document.rag_indexing_run_token is None
         assert document.rag_embedding_plan_key is None
-        assert document.rag_indexing_lease_expires_at is None
         assert artifact.source_pdf == source_pdf
         assert artifact.annotated_pdf == annotated_pdf
         assert artifact.annotation_revision == annotation_revision

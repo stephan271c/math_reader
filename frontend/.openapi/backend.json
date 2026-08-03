@@ -7044,7 +7044,7 @@
     },
     "/api/v1/documents/{document_id}/rag/retry": {
       "post": {
-        "description": "Reopen failed or interrupted indexing and publish the committed work.\n\nA fully prepared ``ocr_ready``, ``indexing_failed``, or manually resumed\n``indexing_pending`` document can transition to ``chunks_pending``. The\nconditional transition prevents duplicate requests before the worker starts.",
+        "description": "Explicitly replace recoverable indexing and publish its new run token.\n\nCompatible completed embeddings and exact progress remain durable. A queued,\nactive, or interrupted run is fenced immediately by the newly committed token.",
         "operationId": "retryDocumentRag",
         "parameters": [
           {
@@ -7381,16 +7381,6 @@
               "format": "uuid",
               "title": "Document Id",
               "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "force_refresh",
-            "required": false,
-            "schema": {
-              "default": false,
-              "title": "Force Refresh",
-              "type": "boolean"
             }
           }
         ],

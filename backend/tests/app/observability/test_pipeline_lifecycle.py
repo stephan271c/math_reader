@@ -77,7 +77,6 @@ def test_celery_parent_request_id_reads_valid_headers(headers, expected) -> None
 @pytest.mark.parametrize(
     ("headers", "expected_error", "match"),
     (
-        ([], TypeError, "headers"),
         ({PARENT_REQUEST_ID_HEADER: 123}, TypeError, "parent_request_id"),
         ({PARENT_REQUEST_ID_HEADER: ""}, ValueError, "parent_request_id"),
         ({PARENT_REQUEST_ID_HEADER: "   "}, ValueError, "parent_request_id"),
@@ -90,6 +89,10 @@ def test_celery_parent_request_id_rejects_invalid_headers(
 ) -> None:
     with pytest.raises(expected_error, match=match):
         pipeline.celery_parent_request_id(SimpleNamespace(headers=headers))
+
+
+def test_celery_parent_request_id_ignores_non_mapping_headers() -> None:
+    assert pipeline.celery_parent_request_id(SimpleNamespace(headers=[])) is None
 
 
 @pytest.mark.parametrize(
@@ -347,6 +350,7 @@ async def test_lifecycle_invalid_outcome_records_failed_and_propagates(
             "ocr",
             lambda document_id, correlation: pipeline_tasks._run_document_ocr_task(
                 document_id,
+                expected_generation_id=uuid4(),
                 correlation=correlation,
             ),
         ),
@@ -356,6 +360,7 @@ async def test_lifecycle_invalid_outcome_records_failed_and_propagates(
                 pipeline_tasks._run_document_statements_task(
                     document_id,
                     None,
+                    expected_generation_id=uuid4(),
                     correlation=correlation,
                 )
             ),
@@ -364,6 +369,8 @@ async def test_lifecycle_invalid_outcome_records_failed_and_propagates(
             "rag",
             lambda document_id, correlation: pipeline_tasks._run_document_rag_task(
                 document_id,
+                expected_generation_id=uuid4(),
+                run_token=uuid4(),
                 correlation=correlation,
             ),
         ),

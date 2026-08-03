@@ -126,8 +126,9 @@ def test_process_document_ocr_task_invokes_service_and_continues_flow(
 
         async def process_document(
             self, document_id: UUID, *, expected_generation_id, correlation
-        ) -> None:
+        ) -> PipelineTaskOutcome:
             captured["document_id"] = document_id
+            return PipelineTaskOutcome.COMPLETED
 
     monkeypatch.setattr("app.document_pipeline.tasks.DocumentOcrService", _FakeService)
 
@@ -203,8 +204,8 @@ def test_existing_task_payload_uses_the_provider_selected_after_restart(
 
         async def process_document(
             self, document_id: UUID, *, expected_generation_id, correlation
-        ) -> None:
-            return None
+        ) -> PipelineTaskOutcome:
+            return PipelineTaskOutcome.COMPLETED
 
     class _FakeFlow:
         def __init__(
@@ -295,7 +296,7 @@ def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(
 
         async def process_document(
             self, document_id: UUID, *, expected_generation_id, correlation
-        ) -> None:
+        ) -> PipelineTaskOutcome:
             raise RuntimeError("ocr failed")
 
     monkeypatch.setattr(
@@ -550,6 +551,7 @@ def test_process_document_ocr_task_marks_statement_failed_when_flow_enqueue_fail
                     expected_generation_id=(expected_generation_id),
                 )
                 await session.commit()
+            return PipelineTaskOutcome.COMPLETED
 
     captured: dict[str, object] = {}
 
@@ -558,7 +560,6 @@ def test_process_document_ocr_task_marks_statement_failed_when_flow_enqueue_fail
         document_id,
         extraction_config_reference,
         *,
-        force_refresh,
         expected_generation_id,
         parent_request_id,
     ) -> None:
@@ -566,7 +567,6 @@ def test_process_document_ocr_task_marks_statement_failed_when_flow_enqueue_fail
         captured["flow_document_id"] = document_id
         captured["flow_extraction_config_reference"] = extraction_config_reference
         captured["flow_parent_request_id"] = parent_request_id
-        captured["force_refresh"] = force_refresh
         raise ConnectionError("Redis is unavailable.")
 
     _patch_task_session_factory_context(monkeypatch, session_factory)

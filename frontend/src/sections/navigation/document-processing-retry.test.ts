@@ -9,10 +9,7 @@ test("documentProcessingRetryIntentsForDocument resolves retryable statuses", ()
       id: "doc-ocr-ready",
       status: "ocr_ready",
     }),
-    [
-      { type: "resume-statements", documentId: "doc-ocr-ready" },
-      { type: "restart-statements", documentId: "doc-ocr-ready" },
-    ],
+    [{ type: "resume-statements", documentId: "doc-ocr-ready" }],
   );
   assert.deepEqual(
     documentProcessingRetryIntentsForDocument({
@@ -34,10 +31,7 @@ test("documentProcessingRetryIntentsForDocument resolves retryable statuses", ()
       id: "doc-statements",
       status: "statement_failed",
     }),
-    [
-      { type: "resume-statements", documentId: "doc-statements" },
-      { type: "restart-statements", documentId: "doc-statements" },
-    ],
+    [{ type: "resume-statements", documentId: "doc-statements" }],
   );
   assert.deepEqual(
     documentProcessingRetryIntentsForDocument({
@@ -85,12 +79,21 @@ test("documentProcessingRetryIntentsForDocument resolves retryable statuses", ()
   );
   assert.deepEqual(
     documentProcessingRetryIntentsForDocument({
-      id: "doc-queued-expired",
+      id: "doc-queued",
       status: "chunks_pending",
-      rag_indexing_state: "interrupted",
+      rag_indexing_state: "queued",
       processing_progress: null,
     }),
-    [{ type: "resume-indexing", documentId: "doc-queued-expired" }],
+    [{ type: "resume-indexing", documentId: "doc-queued" }],
+  );
+  assert.deepEqual(
+    documentProcessingRetryIntentsForDocument({
+      id: "doc-active",
+      status: "indexing_pending",
+      rag_indexing_state: "active",
+      processing_progress: null,
+    }),
+    [{ type: "resume-indexing", documentId: "doc-active" }],
   );
 });
 
@@ -104,13 +107,4 @@ test("documentProcessingRetryIntentsForDocument ignores statuses without retry a
       [],
     );
   }
-  assert.deepEqual(
-    documentProcessingRetryIntentsForDocument({
-      id: "doc-indexing-without-checkpoint",
-      status: "indexing_pending",
-      rag_indexing_state: "active",
-      processing_progress: null,
-    }),
-    [],
-  );
 });

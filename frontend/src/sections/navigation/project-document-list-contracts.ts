@@ -127,16 +127,6 @@ function retryActionForIntent(
         variant: "outline",
         onClick: () => options.onRetryProcessing(intent),
       };
-    case "restart-statements":
-      return {
-        disabled: options.retrying,
-        icon: "refresh",
-        id: `${intent.documentId}:restart-extraction`,
-        label: "Restart extraction",
-        loading: options.retrying,
-        variant: "outline",
-        onClick: () => options.onRetryProcessing(intent),
-      };
     case "retry-ocr":
       return {
         disabled: options.retrying,

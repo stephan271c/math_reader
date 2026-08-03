@@ -260,7 +260,7 @@ test("retryDocumentOcr defaults omitted provider to openai", async () => {
   );
 });
 
-test("resumeDocumentStatements can request force refresh", async () => {
+test("resumeDocumentStatements uses the one resume endpoint", async () => {
   const calls: RecordedFetchRequest[] = [];
   await withMockFetch(
     async (input) => {
@@ -272,16 +272,14 @@ test("resumeDocumentStatements can request force refresh", async () => {
       });
     },
     async () => {
-      await resumeDocumentStatements("http://api.test", "doc-1", undefined, {
-        forceRefresh: true,
-      });
+      await resumeDocumentStatements("http://api.test", "doc-1");
 
       assert.equal(calls.length, 1);
       assert.equal(
         calls[0].url,
         `http://api.test${buildApiPath(apiRoutes.resumeDocumentStatements, {
           document_id: "doc-1",
-        })}?force_refresh=true`,
+        })}`,
       );
     },
   );

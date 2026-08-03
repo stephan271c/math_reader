@@ -8,14 +8,14 @@ from sqlalchemy import select
 import doc_processing.layout.resolution.resolver as layout_regions_module
 from app.core.config import Settings
 from app.documents.alignment.service import AlignmentIndexService
-from app.documents.models import DocumentAlignmentPage
+from app.documents.enums import DocumentStatus
+from app.documents.models import Document, DocumentAlignmentPage
 from app.ingestion.statements import StatementExtractionService
 from app.observability.models import ObservabilityEvent
 from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
 from app.rag.ownership import (
     RAGExecutionFence,
-    RAGLeasePolicy,
     RAGWorkRepository,
 )
 from app.statement_index.models import DocumentStatement
@@ -55,6 +55,13 @@ async def test_persisted_alignment_is_reused_by_statements_and_rag(
     )
 
     async with session_factory() as session:
+        generation_id = await session.scalar(
+            select(Document.pipeline_generation_id).where(Document.id == document_id)
+        )
+        assert generation_id is not None
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.statements_pending
         build_result = await AlignmentIndexService().rebuild_document_alignment(
             document_id=document_id,
             session=session,
@@ -66,6 +73,7 @@ async def test_persisted_alignment_is_reused_by_statements_and_rag(
                 )
             )
         )
+        await session.commit()
 
     assert build_result.page_count == len(expected_page_indices)
     assert persisted_page_indices == expected_page_indices
@@ -102,19 +110,22 @@ async def test_persisted_alignment_is_reused_by_statements_and_rag(
         settings=settings,
     ).run_statement_extraction(
         document_id=document_id,
+        expected_generation_id=generation_id,
         config=StatementPipelineConfig(extraction=deterministic_extraction_config()),
     )
     async with session_factory() as session:
-        lease_policy = RAGLeasePolicy.from_settings(settings)
-        repository = RAGWorkRepository(session, lease_policy)
-        admission = await repository.admit(
+        repository = RAGWorkRepository(session)
+        document = await session.get(Document, document_id)
+        assert document is not None
+        admission = await repository.admit_prepared_handoff(
             document_id,
-            allow_prepared_handoff=True,
+            expected_generation_id=document.pipeline_generation_id,
         )
         assert admission is not None
         assert await repository.claim(
             document_id,
             run_token=admission.run_token,
+            expected_generation_id=admission.pipeline_generation_id,
         )
         await session.commit()
     fence = RAGExecutionFence(
