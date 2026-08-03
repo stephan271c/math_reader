@@ -23,6 +23,7 @@ from app.chat.routes import (
 )
 from app.chat.runs.commands import ExplicitEditSelections, OmittedEditSelections
 from app.chat.runs.retained import (
+    RetainedChatRunReader,
     RetainedChatRunLimits,
     RetainedChatRunManager,
     RetainedChatRunOutcome,
@@ -467,6 +468,7 @@ async def test_pre_commit_retained_delivery_limit_and_timing_settle_as_failed(
     app,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
+    app.state.settings.diagnostic_event_persistence_enabled = True
     await app.state.retained_chat_run_manager.shutdown()
     failure_contract = (
         encode_ui_sse_chunk(ErrorChunk(errorText="The assistant response failed."))
@@ -487,8 +489,10 @@ async def test_pre_commit_retained_delivery_limit_and_timing_settle_as_failed(
         app,
         _submit_body(thread["id"], sensitive_content),
     )
-    stream_id = UUID(response.headers[RESUMABLE_STREAM_ID_HEADER])
-    run = manager._active_runs_by_stream[stream_id]
+    reader = response.body_iterator
+    assert isinstance(reader, RetainedChatRunReader)
+    run = reader._run
+    assert UUID(response.headers[RESUMABLE_STREAM_ID_HEADER]) == run.stream_id
     body = b"".join([chunk async for chunk in response.body_iterator])
 
     assert body == failure_contract
@@ -507,11 +511,11 @@ async def test_pre_commit_retained_delivery_limit_and_timing_settle_as_failed(
     )
     assert len(timing_events) == 1
     timing = timing_events[0]
-    assert timing.request_id == f"req-{thread['id']}"
+    assert timing.correlation_json["request_id"] == f"req-{thread['id']}"
     assert timing.status == "failed"
     assert timing.error_type == "_RetainedBufferLimitError"
     assert timing.error_message is None
-    assert timing.payload_json == {"status": "failed"}
+    assert timing.payload_json == {}
     assert sensitive_content not in repr(vars(timing))
 
 
@@ -522,6 +526,7 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    app.state.settings.diagnostic_event_persistence_enabled = True
     thread = await _new_thread(client, "Post-commit retained delivery limit")
     thread_id = UUID(thread["id"])
     human_id = uuid4()
@@ -657,7 +662,7 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
         assert timing.message == "PDF chat stream delivery failed."
         assert timing.error_type == "_RetainedBufferLimitError"
         assert timing.error_message is None
-        assert timing.payload_json == {"status": "failed"}
+        assert timing.payload_json == {}
 
         terminal = await client.get(
             f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}"
