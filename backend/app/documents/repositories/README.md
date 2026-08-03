@@ -17,7 +17,7 @@ constraints live in `app.documents.models` and related model packages.
   cleanup of unlinked documents and their dependent rows.
 - `artifacts.py`: artifact payload persistence and provenance. It maintains source
   digests, OCR/PDF-line-index contracts, OCR-success upserts, compare-and-update
-  writes, and annotated PDF revisions.
+  writes, and revisioned structured annotation snapshots.
 - `alignment.py`: page-sharded alignment persistence. It stores validated shards and
   exposes lightweight identity and summary projections that avoid loading large JSON.
 - `chat_anchors.py`: document-scoped chat-anchor queries and mutations, including
@@ -69,8 +69,8 @@ alignment contracts from `doc_processing`.
   payloads from the same artifact revision.
 - A persisted PDF line index is usable only when its payload, version, and source-PDF
   digest are all present and match the current source artifact.
-- OCR replacement clears the RAG manifest derived from the prior text; annotated PDF
-  writes do not alter source PDF provenance.
+- OCR replacement clears the RAG manifest derived from the prior text; structured
+  annotation snapshot writes do not alter immutable source PDF bytes or provenance.
 - Alignment scalar columns and JSON are copied from a validated `AlignmentPageShard`;
   repositories do not reinterpret the shard contract.
 - Summary and identity projections intentionally omit large JSON or binary payloads.

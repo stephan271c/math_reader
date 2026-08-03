@@ -11,7 +11,7 @@ The codebase has three cooperating systems:
 - PostgreSQL stores projects, uploaded PDFs, OCR artifacts, page-alignment shards, normalized statements, retrieval chunks, chat anchors, and chat history.
 - Redis and Celery run OCR, statement extraction, and retrieval indexing outside request/response latency.
 - LangChain/LangGraph power the scoped PDF chat agent with PostgreSQL checkpointing.
-- Next.js provides the reader workspace, PDF viewer, project/document controls, annotation save/reset, chat anchors, and AI SDK streaming chat UI.
+- Next.js provides the reader workspace, PDF viewer, project/document controls, structured annotation autosave, chat anchors, and AI SDK streaming chat UI.
 
 2. Runtime document-processing library:
 - Capability packages under `backend/doc_processing/` transform OCR markdown and OCR layout blocks into resolved statements, layout regions, selection-alignment shards, and retrieval chunks.
@@ -36,7 +36,7 @@ Recent commits and working-tree changes materially shifted the system in these w
 
 3. Selection alignment is page-sharded. Cached alignment moved from a single artifact JSON field to `document_alignment_pages`, keyed by document and page index with source hashes and alignment version metadata.
 
-4. Document annotation state became part of the document domain. `DocumentArtifact` can store an annotated PDF, annotation hash, and revision counter; document routes can serve annotated bytes by default, serve original bytes explicitly, save annotation exports, and reset annotations.
+4. Document annotation state became part of the document domain. `DocumentArtifact` stores a bounded native EmbedPDF transfer snapshot and annotation revision alongside one immutable source PDF. Stamp appearance bytes are base64-encoded in the snapshot, and explicit Close flushes dirty state before the viewer document closes.
 
 5. Chat anchors became document-owned records. `document_chat_anchors` link document selections to chat threads/messages so the reader can display clickable selection markers over PDFs.
 
@@ -74,7 +74,7 @@ This is the user-facing Next.js application.
 - `src/sections/navigation/settings-dialog.tsx`: local agent/extraction settings plus the backend-owned OCR service panel.
 - `src/sections/chat/thread/`: human/assistant AI SDK messages, markdown/math rendering, tool-call display, and command bars.
 - `src/hooks/use-server-state.ts`: React Query hooks for project, document, thread, and message state loaded from FastAPI.
-- `src/sections/pdf-viewer/PdfViewerRuntime.tsx`: open-document tabs, active document, selection capture, annotation export/reset, chat-anchor loading, and highlight target coordination.
+- `src/sections/pdf-viewer/PdfViewerRuntime.tsx`: open-document tabs, active document, selection capture, structured annotation persistence, chat-anchor loading, and highlight target coordination.
 - `src/sections/workspace/workspace-scope.tsx` and `workspace-navigation.tsx`: URL-backed project/thread scope and navigation used by chat.
 - `src/sections/chat/runtime/chat-runtime-provider.tsx`: the session-level assistant-ui remote thread list and one AI SDK request/message runtime per thread; it also performs canonical message hydration after settlement.
 - `src/sections/chat/messages/message-list.tsx` and `chat-composer.tsx`: assistant-ui transcript, scroll, edit, submit, and Stop primitives with Math Reader renderers.
@@ -135,7 +135,7 @@ This package is the product backend.
   - `rag/`: chunk model, embedding model access, indexing orchestration, checkpoint persistence, retrieval, and RAG task implementation.
   - `shared/` and `core/`: cross-cutting Pydantic/utility primitives.
 
-The REST surface is product-oriented. Public routes currently cover project/document management, PDF bytes, annotation bytes, chat anchors, selection resolution, and chat. Statement extraction and RAG indexing are app-domain services/tasks rather than standalone public API routes.
+The REST surface is product-oriented. Public routes currently cover project/document management, immutable PDF bytes, structured annotation snapshots, chat anchors, selection resolution, and chat. Statement extraction and RAG indexing are app-domain services/tasks rather than standalone public API routes.
 
 #### Diagnostic Strictness Decisions
 
@@ -152,8 +152,8 @@ The application model centers on projects, documents, artifacts, alignment pages
 - `Document`: PDF metadata, immutable original-PDF checksum provenance, processing status/progress, pipeline generation, and the active RAG run's token, plan key, and state.
 - `DocumentArtifact`: heavyweight per-document payloads:
   - `source_pdf`
-  - `annotated_pdf`
-  - source/annotation/OCR hash fields
+  - `annotations_json`
+  - source/OCR hash fields
   - `ocr_markdown`
   - `ocr_blocks_json`
   - `rag_manifest_json`
@@ -389,7 +389,7 @@ design.
 - `rag/retrieval.py`: PostgreSQL-only hybrid retrieval with pgvector maximum-inner-product semantic candidates and pg_textsearch English BM25 candidates over canonical `DocumentChunk.search_text`; both paths enforce project and optional exact-document scope before reciprocal rank fusion.
 - `rag/ownership.py`: automatic handoff admission, explicit user resume, and generation-plus-token fencing for every durable RAG mutation.
 - `documents/selection_resolution.py`: resolves frontend PDF selections to OCR markdown using current page alignment shards and falls back to raw PDF text when alignment is unavailable.
-- `documents/routes.py`: owns PDF byte routes, annotation save/reset routes, selection resolution, and chat-anchor CRUD.
+- `documents/routes/`: owns immutable PDF reads, revisioned annotation snapshot reads/writes, selection resolution, and chat-anchor CRUD.
 
 The chat path can use indexed chunks when available. Selection resolution, reading-position context, and `read_file` also let users ask about OCR-ready documents before a full RAG index exists.
 
@@ -701,10 +701,10 @@ publish failures are written as the target phase's failure status.
 
 1. The frontend loads project documents from `/api/v1/projects/{project_id}/documents`.
 2. Opening a document adds it to PDF viewer state and requests bytes through the Next.js proxy route.
-3. The proxy fetches `GET /api/v1/documents/{document_id}/pdf`, which returns annotated bytes when present and original bytes otherwise.
-4. `GET /api/v1/documents/{document_id}/pdf/original` returns the immutable uploaded PDF.
+3. The proxy fetches `GET /api/v1/documents/{document_id}/pdf`, which always returns the immutable uploaded PDF.
+4. The annotation runtime conditionally reads `GET /api/v1/documents/{document_id}/annotations` using the revision ETag and imports the native transfer items after viewer identity is established.
 5. EmbedPDF renders the bytes and reports active document, current page, text, raw PDF text, and selection rectangles.
-6. Annotation export/save writes `PUT /api/v1/documents/{document_id}/pdf/annotated`; reset uses `DELETE /api/v1/documents/{document_id}/pdf/annotated`.
+6. Native annotation export saves a bounded structured snapshot with `PUT /api/v1/documents/{document_id}/annotations`; stamp PNG/JPEG/PDF appearance bytes remain separate from the immutable source PDF, and explicit Close flushes this operation first.
 7. Selection payloads can be resolved through `POST /api/v1/documents/{document_id}/selection/resolve`.
 8. Selection-backed chat messages can create `document_chat_anchors`; the viewer loads anchors and overlays clickable markers that navigate back to the linked thread.
 

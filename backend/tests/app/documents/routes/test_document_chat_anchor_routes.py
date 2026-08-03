@@ -138,6 +138,13 @@ async def test_chat_anchor_overlay_requires_a_valid_bounded_page_range(
 
     missing = await client.get(url)
     reversed_range = await client.get(url, params={"page_start": 3, "page_end": 2})
+    maximum_range = await client.get(
+        url,
+        params={
+            "page_start": 0,
+            "page_end": CHAT_ANCHOR_OVERLAY_PAGE_RANGE_MAX - 1,
+        },
+    )
     oversized = await client.get(
         url,
         params={
@@ -147,6 +154,7 @@ async def test_chat_anchor_overlay_requires_a_valid_bounded_page_range(
     )
 
     assert missing.status_code == 422
+    assert maximum_range.status_code == 200
     for response in (reversed_range, oversized):
         assert response.status_code == 422
         assert response.json()["error"]["code"] == (

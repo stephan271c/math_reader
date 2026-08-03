@@ -24,8 +24,9 @@ the runtime coordinates them rather than redefining them.
   and disposable stream readers.
 - `resumable-chat-session.ts`, `resumable-chat.ts`, and
   `retained-stream-continuation.ts`: capture opaque stream capabilities, resume
-  them after remount or connection loss, and present replayed bytes to one AI
-  SDK parser without duplicating the delivered prefix.
+  them after remount or connection loss, and feed one AI SDK parser with the
+  initial reader followed by suffix-only continuations from confirmed complete
+  SSE-event boundaries.
 - `chat-thread-observation.ts` and `chat-thread-presentation.ts`: track the
   backend's current activity/revision snapshot and project connection state for
   the composer and message list.
@@ -86,7 +87,8 @@ are implementation details of the provider.
   running/idle state; canonical history is authoritative for the settled
   transcript.
 - Resumable capabilities are stored by API origin and canonical thread ID.
-  Unresolved drafts cannot read or overwrite them, and replay must suppress all
-  bytes already delivered to the parser.
+  Unresolved drafts cannot read or overwrite them, and continuation starts at
+  the last confirmed complete SSE-event boundary so the backend returns only
+  the unconsumed suffix.
 - Confirmed destructive actions detach only matching readers. Ordinary disposal
   leaves the capability available for a later remount.

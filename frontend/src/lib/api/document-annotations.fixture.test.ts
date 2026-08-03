@@ -61,8 +61,7 @@ test("shared annotation fixture serves and revisions structured snapshots", asyn
         "access-control-allow-headers": "content-type, if-none-match",
         "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
         "access-control-allow-origin": "*",
-        "access-control-expose-headers":
-          "etag, x-chat-canonical-revision, x-resumable-stream-id",
+        "access-control-expose-headers": "etag, x-resumable-stream-id",
         "content-type": "application/json",
         ETag: '"0"',
       },

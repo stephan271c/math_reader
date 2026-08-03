@@ -2,7 +2,7 @@
 
 import { MessageCircle } from "lucide-react";
 
-import { useDocumentChatAnchorsForRanges } from "@/hooks/use-server-state";
+import { useDocumentChatAnchors } from "@/hooks/use-server-state";
 import {
   Tooltip,
   TooltipContent,
@@ -13,7 +13,7 @@ import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigatio
 import { usePdfViewerGeometry } from "@/sections/pdf-viewer/pdf-viewer-geometry-context";
 import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { useChatAnchorPositions } from "./use-chat-anchor-positions";
-import { useVisibleChatAnchorPageRanges } from "./use-visible-chat-anchor-page-range";
+import { chatAnchorActivePageRange } from "./chat-anchor-active-page-range";
 
 export function ChatAnchorOverlay() {
   const { apiUrl } = useWorkspaceScope();
@@ -26,7 +26,6 @@ export function ChatAnchorOverlay() {
     getPageContentBounds,
     getViewerLayoutElements,
     getViewerLayoutMutationTarget,
-    getVisiblePageNumbers,
     subscribeToPdfViewportChanges,
   } = usePdfViewerGeometry();
   const activeDocumentId = activeViewerDocumentId;
@@ -36,17 +35,13 @@ export function ChatAnchorOverlay() {
   const currentPageNumber = activeDocumentId
     ? (currentPageByDocument[activeDocumentId] ?? 1)
     : 1;
-  const visiblePageRanges = useVisibleChatAnchorPageRanges({
-    activeViewerDocumentId: activeDocumentId,
-    currentPageNumber,
-    getVisiblePageNumbers,
-    subscribeToPdfViewportChanges,
-  });
-  const anchors = useDocumentChatAnchorsForRanges(
+  const { pageEnd, pageStart } = chatAnchorActivePageRange(currentPageNumber);
+  const anchors = useDocumentChatAnchors(
     apiUrl,
     backendDocumentId ?? "",
-    visiblePageRanges,
-    Boolean(backendDocumentId && visiblePageRanges.length > 0),
+    pageStart,
+    pageEnd,
+    Boolean(backendDocumentId),
   );
 
   const { overlayRef, positions } = useChatAnchorPositions({

@@ -8,8 +8,7 @@ export const corsHeaders = {
   "access-control-allow-headers": "content-type, if-none-match",
   "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
   "access-control-allow-origin": "*",
-  "access-control-expose-headers":
-    "etag, x-chat-canonical-revision, x-resumable-stream-id",
+  "access-control-expose-headers": "etag, x-resumable-stream-id",
 };
 
 export type MockApiContext = {
@@ -49,7 +48,6 @@ export async function installIdleChatObservationMock(
             `data: ${JSON.stringify({
               activity: "idle",
               canonical_revision: canonicalRevision,
-              thread_id: threadId,
             })}\n\n`,
           );
           controller.enqueue(event);

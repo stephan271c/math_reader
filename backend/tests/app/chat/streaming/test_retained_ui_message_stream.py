@@ -86,7 +86,7 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
     assert {
         header.strip()
         for header in response.headers["access-control-expose-headers"].split(",")
-    } == {RESUMABLE_STREAM_ID_HEADER, "x-chat-canonical-revision", "ETag"}
+    } == {RESUMABLE_STREAM_ID_HEADER, "ETag"}
     UUID(response.headers[RESUMABLE_STREAM_ID_HEADER])
     assert _chunk_types(response.text) == [
         "start",

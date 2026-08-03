@@ -61,11 +61,11 @@ and capabilities for their independent lifecycles. The center renders the host
 and overlays; geometry observers recompute overlay positions after scrolling,
 resizing, or viewer DOM replacement.
 
-The chat-anchor overlay reads EmbedPDF's actual one-based `visiblePages`
-metrics, converts the selected range to backend zero-based indices once, and
-requests one contiguous range. When more than eight pages are visible, it uses
-the eight-page window nearest the active page, with the extra page in the
-forward reading direction.
+The chat-anchor overlay converts the active one-based viewer page to a
+zero-based backend index once and requests one contiguous nine-page window.
+The window normally covers four page indexes on either side; near page zero it
+shifts forward to keep all nine indexes available. Marker positioning continues
+to observe the live viewport independently of query scope.
 
 ## Usage
 
@@ -92,7 +92,7 @@ entry module directly.
 - Geometry operations address viewer document IDs and may return no usable
   layout or capability. Overlay code must tolerate that absence and discard
   positions scoped to a previously active document.
-- Chat-anchor completeness is local to the selected visible range: backend
+- Chat-anchor completeness is local to the active nine-page window: backend
   responses stay bounded and cursor-paginated, but every page is drained before
   the overlay publishes its aggregate collection.
 - A workspace hydration failure takes precedence over the empty state and makes

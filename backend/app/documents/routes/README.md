@@ -18,15 +18,16 @@ coordinate those components rather than reimplementing them.
 - `core.py`: global document list/detail reads and OCR/RAG retry endpoints.
 - `statements.py`: statement-extraction resume plus statement catalog and detail
   reads.
-- `pdf.py`: current/original PDF serving and annotated-copy save/reset routes.
+- `pdf.py`: immutable source-PDF reads plus revisioned structured annotation
+  snapshot reads and writes.
 - `selection.py`: resolves PDF selection geometry against current OCR alignment
   data.
 - `chat_anchors.py`: lists document-scoped chat-anchor overlays for a bounded
   page range with deterministic opaque-cursor pagination.
 - `helpers.py`: shared repository guards that distinguish a missing document,
   missing PDF, and OCR-not-ready alignment source.
-- `pdf_helpers.py`: validates persisted PDF bytes, selects source versus
-  annotated variants, and constructs inline responses and annotation metadata.
+- `pdf_helpers.py`: validates persisted source-PDF bytes and constructs immutable
+  inline PDF responses.
 
 The aggregate router is imported by `app.api.router`, tagged as `documents`,
 and mounted by the application under its configured API prefix (normally
@@ -77,15 +78,15 @@ to `StatementIndexService`, selection mapping to
   work returns the current document instead of publishing a duplicate task.
 - Worker-visible state and source artifacts must be committed before pipeline
   dispatch because workers use independent database sessions.
-- The original source PDF is never replaced by annotation updates. The current
-  PDF prefers a valid annotated copy and otherwise serves the source copy.
+- `GET /pdf` always serves the immutable source PDF. Annotation updates replace
+  only the revisioned structured transfer snapshot through `PUT /annotations`.
 - Persisted PDF bytes are validated again before serving; malformed stored data
   is an invariant error rather than an arbitrary binary response.
 - Selection resolution uses zero-based PDF pages and requires alignment shards
   whose source hashes match the current OCR artifacts. Missing or stale shards
   become the document alignment-unavailable API contract.
-- Chat-anchor overlay reads accept at most eight pages and return at most 100
+- Chat-anchor overlay reads accept at most nine pages and return at most 100
   compact anchors per response. Frontend cursor draining provides completeness
-  for the visible range without weakening the HTTP bound.
+  for the active-page window without weakening the HTTP bound.
 - Route responses use app-owned schemas and serializers. Do not expose ORM
   objects or persisted JSON fields directly.

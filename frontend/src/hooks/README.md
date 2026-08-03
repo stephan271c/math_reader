@@ -75,7 +75,7 @@ same keys and semantics as the declarative hooks.
 - Query identity includes the backend `apiUrl` and the relevant project,
   document, or canonical thread identity. Missing required identities disable a
   query instead of issuing a partial request.
-- Chat-anchor overlay queries use one bounded visible page range. Each HTTP
+- Chat-anchor overlay queries use one bounded active-page window. Each HTTP
   response contains at most 100 anchors, while the hook follows opaque cursors
   and exposes the complete local `ChatAnchorOverlayRead[]` collection.
 - Cached thread-list data is only placeholder detail. A selected thread becomes
