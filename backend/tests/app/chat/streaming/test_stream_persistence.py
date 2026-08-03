@@ -8,7 +8,11 @@ from langchain_core.messages import AIMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.checkpoints import CanonicalCheckpointRef
-from app.chat.assistant_payloads import AssistantProjectDocumentSummary
+from app.chat.assistant_payloads import (
+    AssistantProjectDocumentSummary,
+    AssistantProjectDocumentsResult,
+    AssistantToolInputSummary,
+)
 from app.chat.context.assistant_metadata import (
     AssistantCitationContext,
     AssistantListProjectDocumentsOutputPart,
@@ -412,23 +416,27 @@ async def test_repository_json_is_detached_from_completed_stream_state(
     )
     tool_input_event = events[1]
     assert isinstance(tool_input_event, ToolInputAvailableChunk)
-    assert tool_input_event.input == {}
+    assert tool_input_event.input == AssistantToolInputSummary(
+        summary="All project documents"
+    )
     statement_input_event = events[3]
     assert isinstance(statement_input_event, ToolInputAvailableChunk)
-    assert statement_input_event.input == {
-        "query": "Theorem 1.1",
-        "document_id": "doc-1",
-    }
+    assert statement_input_event.input == AssistantToolInputSummary(
+        summary="Query: Theorem 1.1"
+    )
     state.complete_tool_call(
         tool_call_id="call-1",
         output_result=ToolOutputResult(
             status="success",
-            output=(
-                AssistantProjectDocumentSummary(
-                    id="doc-1",
-                    title="Notes",
-                    status="fully_indexed",
+            output=AssistantProjectDocumentsResult(
+                documents=(
+                    AssistantProjectDocumentSummary(
+                        id="doc-1",
+                        title="Notes",
+                        status="fully_indexed",
+                    ),
                 ),
+                truncated=False,
             ),
             tool_name="list_project_documents",
         ),

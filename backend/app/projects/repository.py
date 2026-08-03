@@ -19,6 +19,8 @@ from app.documents.models import Document, DocumentArtifact
 from app.projects.models import Project, ProjectDocument
 from app.projects.snapshots import ProjectDocumentSnapshot
 
+PROJECT_DOCUMENT_TOOL_LIMIT = 50
+
 
 @dataclass(frozen=True, slots=True)
 class ProjectDocumentSummaryRow:
@@ -245,8 +247,8 @@ class ProjectsRepository:
     async def list_document_tool_sources(
         self,
         project_id: UUID,
-    ) -> list[ProjectDocumentToolRow]:
-        """Read the bounded fields consumed by the internal chat document tool."""
+    ) -> tuple[list[ProjectDocumentToolRow], bool]:
+        """Read at most 50 model-tool rows plus one truncation sentinel row."""
 
         result = await self.session.execute(
             select(
@@ -262,8 +264,11 @@ class ProjectsRepository:
                 ProjectDocument.created_at.desc(),
                 ProjectDocument.document_id.desc(),
             )
+            .limit(PROJECT_DOCUMENT_TOOL_LIMIT + 1)
         )
-        return [ProjectDocumentToolRow(*row) for row in result.all()]
+        rows = [ProjectDocumentToolRow(*row) for row in result.all()]
+        truncated = len(rows) > PROJECT_DOCUMENT_TOOL_LIMIT
+        return rows[:PROJECT_DOCUMENT_TOOL_LIMIT], truncated
 
     async def has_document(self, project_id: UUID, document_id: UUID) -> bool:
         result = await self.session.scalar(

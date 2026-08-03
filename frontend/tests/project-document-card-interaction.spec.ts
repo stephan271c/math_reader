@@ -74,6 +74,10 @@ test("retry-row whitespace opens the card while Retry and Close stay independent
   await openOrActivateProjectDocument(page, DOC_INDEXED_ID, "Indexed Paper");
   await retryButton.click();
   await expect.poll(() => retryRequests).toBe(1);
+  await expect(retryButton).not.toBeVisible();
+  await expect(
+    failedCard.getByText("OCR pending", { exact: true }),
+  ).toBeVisible();
   await expect(page.getByTestId("workspace-probe")).toHaveAttribute(
     "data-active-document-id",
     DOC_INDEXED_ID,
@@ -110,5 +114,5 @@ test("retry-row whitespace opens the card while Retry and Close stay independent
   await expect(
     page.getByRole("button", { exact: true, name: "Activate Indexed Paper" }),
   ).toHaveAttribute("aria-current", "true");
-  await expect(retryButton).toBeVisible();
+  await expect(retryButton).not.toBeVisible();
 });

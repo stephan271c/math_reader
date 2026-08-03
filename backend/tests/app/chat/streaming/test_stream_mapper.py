@@ -7,6 +7,7 @@ import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
 from app.chat.agent.tool.registration import canonicalize_pdf_chat_tool_input
+from app.chat.assistant_payloads import AssistantProjectDocumentsResult
 from app.chat.context.assistant_metadata import AssistantUiPartV2
 from app.chat.streaming import mapper as stream_mapper_module
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
@@ -355,7 +356,7 @@ def test_stream_event_mapper_restarts_reasoning_after_tool_step_finish() -> None
                 "tools": {
                     "messages": [
                         ToolMessage(
-                            content="[]",
+                            content='{"documents": [], "truncated": false}',
                             name="list_project_documents",
                             tool_call_id="call-list",
                         )
@@ -406,7 +407,7 @@ def test_stream_event_mapper_ignores_duplicate_completed_tool_outputs() -> None:
             "tools": {
                 "messages": [
                     ToolMessage(
-                        content="[]",
+                        content='{"documents": [], "truncated": false}',
                         name="list_project_documents",
                         tool_call_id="call-list",
                     )
@@ -462,7 +463,7 @@ def test_stream_event_mapper_ignores_owned_tool_input_before_unused_validation(
                     "tools": {
                         "messages": [
                             ToolMessage(
-                                content="[]",
+                                content='{"documents": [], "truncated": false}',
                                 name="list_project_documents",
                                 tool_call_id="call-list",
                             )
@@ -780,7 +781,7 @@ def test_stream_event_mapper_finishes_uncompleted_tool_steps_on_failure() -> Non
         "call-done",
         ToolOutputResult(
             status="success",
-            output=(),
+            output=AssistantProjectDocumentsResult(documents=(), truncated=False),
             tool_name="list_project_documents",
         ),
     )

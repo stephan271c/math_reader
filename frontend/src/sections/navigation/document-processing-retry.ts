@@ -5,6 +5,7 @@ import {
   useMutation,
   useMutationState,
   useQueryClient,
+  type QueryClient,
 } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -14,11 +15,15 @@ import {
   type ProjectDocumentSummaryRead,
   type ExtractionPipelineSettings,
 } from "@/lib/api/backend";
-import { retryDocumentRag } from "@/lib/api-client/sdk.gen";
+import {
+  getProjectDocumentStatuses,
+  retryDocumentRag,
+} from "@/lib/api-client/sdk.gen";
 import { backendClient } from "@/lib/api/client";
 import { documentStatusRetryCategory } from "@/lib/document-status";
 import { logApiError } from "@/lib/frontend-logger";
 import { mutationKeys, queryKeys } from "@/lib/query-keys";
+import { patchProjectDocumentStatuses } from "@/lib/workspace/project-document-cache";
 
 export type DocumentProcessingRetryIntent =
   | { type: "resume-statements"; documentId: string }
@@ -140,8 +145,13 @@ export function useDocumentProcessingRetry(
         description: message,
       });
     },
-    onSuccess: (_data, variables) => {
-      void queryClient.invalidateQueries({
+    onSuccess: async (_data, variables) => {
+      try {
+        await refreshRetriedProjectDocumentStatus(queryClient, variables);
+      } catch (error) {
+        logApiError("Failed to observe retried document processing", error);
+      }
+      await queryClient.invalidateQueries({
         exact: true,
         queryKey: queryKeys.projectDocuments(
           variables.apiUrl,
@@ -186,6 +196,24 @@ export function useDocumentProcessingRetry(
     retryingDocumentIds,
     retryProcessing,
   };
+}
+
+export async function refreshRetriedProjectDocumentStatus(
+  queryClient: QueryClient,
+  variables: Pick<
+    DocumentProcessingRetryMutationVariables,
+    "apiUrl" | "intent" | "projectId"
+  >,
+): Promise<void> {
+  const statuses = await getProjectDocumentStatuses({
+    client: backendClient(variables.apiUrl),
+    body: { document_ids: [variables.intent.documentId] },
+    path: { project_id: variables.projectId },
+  });
+  queryClient.setQueryData<ProjectDocumentSummaryRead[]>(
+    queryKeys.projectDocuments(variables.apiUrl, variables.projectId),
+    (current) => patchProjectDocumentStatuses(current, statuses),
+  );
 }
 
 async function dispatchRetryIntent(

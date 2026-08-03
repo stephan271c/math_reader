@@ -6,14 +6,14 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.agent.tool.types import ProjectDocumentToolResult
+from app.chat.agent.tool.types import ProjectDocumentsToolResult
 from app.chat.context.model_document_status import model_document_status
 from app.projects.repository import ProjectDocumentToolRow, ProjectsRepository
 
 
 async def load_project_documents(
     *, session: AsyncSession, project_id: UUID
-) -> list[ProjectDocumentToolRow]:
+) -> tuple[list[ProjectDocumentToolRow], bool]:
     """Load documents through the project boundary used by chat tools."""
 
     projects = ProjectsRepository(session)
@@ -28,19 +28,24 @@ async def list_project_documents_impl(
     *,
     session_factory: async_sessionmaker[AsyncSession],
     project_id: UUID,
-) -> list[ProjectDocumentToolResult]:
+) -> ProjectDocumentsToolResult:
     """Return summaries the model can use to choose explicit document ids."""
 
     async with session_factory() as session:
-        documents = await load_project_documents(session=session, project_id=project_id)
-    return [
-        ProjectDocumentToolResult(
-            id=str(document.id),
-            title=document.title,
-            status=model_document_status(
-                document.status.value,
-                has_ocr_markdown=document.ocr_revision > 0,
-            ),
+        documents, truncated = await load_project_documents(
+            session=session, project_id=project_id
         )
-        for document in documents
-    ]
+    return {
+        "documents": [
+            {
+                "id": str(document.id),
+                "title": document.title,
+                "status": model_document_status(
+                    document.status.value,
+                    has_ocr_markdown=document.ocr_revision > 0,
+                ),
+            }
+            for document in documents
+        ],
+        "truncated": truncated,
+    }

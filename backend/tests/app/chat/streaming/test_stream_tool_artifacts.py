@@ -273,21 +273,23 @@ def test_read_file_chunk_sources_use_compact_rag_source_data_part() -> None:
     assert chunks[0].data.sources[0].source_ref == "chunk_002"
 
 
-def test_non_string_tool_output_is_detached_at_message_boundary() -> None:
+def test_project_document_tool_output_admits_bounded_result() -> None:
     message = ToolMessage(
-        content=[{"id": "doc-1", "title": "Notes", "status": "fully_indexed"}],
+        content=json.dumps(
+            {
+                "documents": [
+                    {"id": "doc-1", "title": "Notes", "status": "fully_indexed"}
+                ],
+                "truncated": True,
+            }
+        ),
         name="list_project_documents",
         tool_call_id="call-list",
     )
     output_result = tool_output_result(message)
 
-    message_content = message.content
-    assert isinstance(message_content, list)
-    provider_part = message_content[0]
-    assert isinstance(provider_part, dict)
-    provider_part["title"] = "Mutated provider value"
-
-    assert output_result.output[0].title == "Notes"
+    assert output_result.output.documents[0].title == "Notes"
+    assert output_result.output.truncated is True
 
 
 @pytest.mark.parametrize(

@@ -139,6 +139,11 @@ class AssistantProjectDocumentSummary(AssistantPayload):
     status: ModelDocumentStatus
 
 
+class AssistantProjectDocumentsResult(AssistantPayload):
+    documents: tuple[AssistantProjectDocumentSummary, ...]
+    truncated: StrictBool
+
+
 class AssistantMarkdownLocation(AssistantPayload):
     start_line: StrictInt | None
     end_line: StrictInt | None
@@ -369,7 +374,7 @@ class AssistantRagSourcesData(AssistantRagSourcesPayload):
 
 
 type AssistantToolOutput = (
-    tuple[AssistantProjectDocumentSummary, ...]
+    AssistantProjectDocumentsResult
     | tuple[AssistantRetrievalResult, ...]
     | AssistantDocumentMarkdownRead
     | AssistantStatementSearchResult

@@ -8,8 +8,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { ToastT } from "sonner";
 
-import type { ExtractionPipelineSettings } from "@/lib/api/backend";
+import type {
+  ExtractionPipelineSettings,
+  ProjectDocumentSummaryRead,
+} from "@/lib/api/backend";
 import { queryKeys } from "@/lib/query-keys";
+import { activeProjectDocumentIds } from "@/hooks/use-server-state";
 import type { DocumentProcessingRetryIntent } from "@/sections/navigation/document-processing-retry";
 import {
   captureFetchRequest,
@@ -132,8 +136,20 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
   for (const retryCase of cases) {
     const calls: RecordedFetchRequest[] = [];
     const invalidations: unknown[] = [];
-    const { controls } = renderRetryHarness({
+    const { controls, queryClient } = renderRetryHarness({
       configureQueryClient: (queryClient) => {
+        queryClient.setQueryData(
+          queryKeys.projectDocuments("http://api.test", "project-1"),
+          [
+            {
+              id: retryCase.intent.documentId,
+              processing_progress: null,
+              rag_indexing_state: null,
+              status: "failed",
+              title: "Doc",
+            },
+          ],
+        );
         t.mock.method(queryClient, "invalidateQueries", (filters: unknown) => {
           invalidations.push(filters);
           return Promise.resolve();
@@ -143,12 +159,19 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
 
     await withMockFetch(
       async (input) => {
-        calls.push(await captureFetchRequest(input));
-        return jsonResponse({
-          id: retryCase.intent.documentId,
-          title: "Doc",
-          status: retryCase.expectedStatus,
-        });
+        const request = await captureFetchRequest(input);
+        calls.push(request);
+        if (request.url.endsWith("/projects/project-1/documents/status")) {
+          return jsonResponse([
+            {
+              id: retryCase.intent.documentId,
+              processing_progress: null,
+              rag_indexing_state: null,
+              status: retryCase.expectedStatus,
+            },
+          ]);
+        }
+        return new Response(null, { status: 202 });
       },
       async () => {
         await act(async () => {
@@ -157,17 +180,107 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
       },
     );
 
-    assert.equal(calls.length, 1, retryCase.intent.type);
+    assert.equal(calls.length, 2, retryCase.intent.type);
     assert.equal(calls[0].url, retryCase.expectedUrl, retryCase.intent.type);
     assert.deepEqual(calls[0].jsonBody, retryCase.expectedBody);
+    assert.equal(
+      calls[1].url,
+      "http://api.test/api/v1/projects/project-1/documents/status",
+    );
+    assert.deepEqual(calls[1].jsonBody, {
+      document_ids: [retryCase.intent.documentId],
+    });
     assert.deepEqual(invalidations, [
       {
         exact: true,
         queryKey: queryKeys.projectDocuments("http://api.test", "project-1"),
       },
     ]);
+    const cached = queryClient.getQueryData<ProjectDocumentSummaryRead[]>(
+      queryKeys.projectDocuments("http://api.test", "project-1"),
+    );
+    assert.equal(cached?.[0].status, retryCase.expectedStatus);
+    assert.deepEqual(activeProjectDocumentIds(cached), [
+      retryCase.intent.documentId,
+    ]);
     assert.equal(lastToast().title, retryCase.expectedToast);
   }
+});
+
+test("successful retry patches a continuation-tail summary in place for polling", async () => {
+  const firstPage = Array.from({ length: 50 }, (_, index) => ({
+    id: `doc-${index}`,
+    processing_progress: null,
+    rag_indexing_state: null,
+    status: "indexed" as const,
+    title: `Document ${index}`,
+  }));
+  const tail = {
+    id: "doc-tail",
+    processing_progress: null,
+    rag_indexing_state: null,
+    status: "failed" as const,
+    title: "Tail",
+  };
+  const otherProjectDocument = { ...tail, title: "Other project tail" };
+  const { controls, queryClient } = renderRetryHarness({
+    configureQueryClient: (client) => {
+      client.setQueryData(
+        queryKeys.projectDocuments("http://api.test", "project-1"),
+        [...firstPage, tail],
+      );
+      client.setQueryData(
+        queryKeys.projectDocuments("http://api.test", "project-2"),
+        [otherProjectDocument],
+      );
+    },
+  });
+
+  await withMockFetch(
+    async (input) => {
+      const request = await captureFetchRequest(input);
+      if (request.url.endsWith("/projects/project-1/documents/status")) {
+        return jsonResponse([
+          {
+            id: tail.id,
+            processing_progress: {
+              completed: 0,
+              phase: "ocr",
+              total: 1,
+              unit: "pages",
+            },
+            rag_indexing_state: null,
+            status: "ocr_pending",
+          },
+        ]);
+      }
+      return new Response(null, { status: 202 });
+    },
+    async () => {
+      await act(async () => {
+        await controls.current.retryProcessing({
+          type: "retry-ocr",
+          documentId: tail.id,
+        });
+      });
+    },
+  );
+
+  const cached = queryClient.getQueryData<ProjectDocumentSummaryRead[]>(
+    queryKeys.projectDocuments("http://api.test", "project-1"),
+  );
+  assert.deepEqual(
+    cached?.map((document) => document.id),
+    [...firstPage.map((document) => document.id), tail.id],
+  );
+  assert.equal(cached?.at(-1)?.status, "ocr_pending");
+  assert.deepEqual(activeProjectDocumentIds(cached), [tail.id]);
+  assert.deepEqual(
+    queryClient.getQueryData(
+      queryKeys.projectDocuments("http://api.test", "project-2"),
+    ),
+    [otherProjectDocument],
+  );
 });
 
 test("useDocumentProcessingRetry exposes concurrent pending document ids and clears them independently", async () => {
@@ -182,6 +295,17 @@ test("useDocumentProcessingRetry exposes concurrent pending document ids and cle
     async (input) => {
       const request = await captureFetchRequest(input);
       calls.push(request);
+      if (request.url.endsWith("/projects/project-1/documents/status")) {
+        const body = request.jsonBody as { document_ids: string[] };
+        return jsonResponse(
+          body.document_ids.map((id) => ({
+            id,
+            processing_progress: null,
+            rag_indexing_state: null,
+            status: id === "doc-1" ? "statements_pending" : "ocr_pending",
+          })),
+        );
+      }
       if (request.url.includes("/doc-1/")) {
         return doc1Response.promise;
       }
@@ -207,13 +331,7 @@ test("useDocumentProcessingRetry exposes concurrent pending document ids and cle
       });
 
       await act(async () => {
-        doc1Response.resolve(
-          jsonResponse({
-            id: "doc-1",
-            title: "Doc 1",
-            status: "statements_pending",
-          }),
-        );
+        doc1Response.resolve(new Response(null, { status: 202 }));
         await doc1Retry;
       });
       await waitFor(() => {
@@ -221,13 +339,7 @@ test("useDocumentProcessingRetry exposes concurrent pending document ids and cle
       });
 
       await act(async () => {
-        doc2Response.resolve(
-          jsonResponse({
-            id: "doc-2",
-            title: "Doc 2",
-            status: "ocr_pending",
-          }),
-        );
+        doc2Response.resolve(new Response(null, { status: 202 }));
         await doc2Retry;
       });
       await waitFor(() => {
@@ -236,7 +348,7 @@ test("useDocumentProcessingRetry exposes concurrent pending document ids and cle
     },
   );
 
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 4);
   assert.equal(
     calls[0].url,
     `http://api.test${buildApiPath(apiRoutes.resumeDocumentStatements, {
@@ -260,7 +372,18 @@ test("useDocumentProcessingRetry suppresses duplicate concurrent retries for one
 
   await withMockFetch(
     async (input) => {
-      calls.push(await captureFetchRequest(input));
+      const request = await captureFetchRequest(input);
+      calls.push(request);
+      if (request.url.endsWith("/projects/project-1/documents/status")) {
+        return jsonResponse([
+          {
+            id: "doc-1",
+            processing_progress: null,
+            rag_indexing_state: "queued",
+            status: "indexed",
+          },
+        ]);
+      }
       return deferredResponse.promise;
     },
     async () => {
@@ -280,13 +403,7 @@ test("useDocumentProcessingRetry suppresses duplicate concurrent retries for one
       });
 
       await act(async () => {
-        deferredResponse.resolve(
-          jsonResponse({
-            id: "doc-1",
-            title: "Doc",
-            status: "chunks_pending",
-          }),
-        );
+        deferredResponse.resolve(new Response(null, { status: 202 }));
         await Promise.all([firstRetry, duplicateRetry]);
       });
       await waitFor(() => {
@@ -295,7 +412,7 @@ test("useDocumentProcessingRetry suppresses duplicate concurrent retries for one
     },
   );
 
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
   assert.equal(
     calls[0].url,
     `http://api.test${buildApiPath(apiRoutes.retryDocumentRag, {
@@ -307,7 +424,21 @@ test("useDocumentProcessingRetry suppresses duplicate concurrent retries for one
 test("useDocumentProcessingRetry shows a failure toast and clears the pending document", async (t) => {
   const calls: RecordedFetchRequest[] = [];
   const toastCount = toast.getToasts().length;
-  const { controls } = renderRetryHarness();
+  const failedSummary = {
+    id: "doc-1",
+    processing_progress: null,
+    rag_indexing_state: null,
+    status: "indexing_failed" as const,
+    title: "Failed document",
+  };
+  const { controls, queryClient } = renderRetryHarness({
+    configureQueryClient: (client) => {
+      client.setQueryData(
+        queryKeys.projectDocuments("http://api.test", "project-1"),
+        [failedSummary],
+      );
+    },
+  });
   t.mock.method(console, "error", () => undefined);
 
   await withMockFetch(
@@ -338,6 +469,12 @@ test("useDocumentProcessingRetry shows a failure toast and clears the pending do
   );
 
   assert.equal(calls.length, 1);
+  assert.deepEqual(
+    queryClient.getQueryData(
+      queryKeys.projectDocuments("http://api.test", "project-1"),
+    ),
+    [failedSummary],
+  );
   assert.equal(toast.getToasts().length, toastCount + 1);
   const toastEntry = lastToast();
   assert.equal(toastEntry.title, "Indexing resume failed");

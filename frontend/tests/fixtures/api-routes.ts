@@ -10,6 +10,7 @@ import type {
   GetDocumentAnnotationsData,
   GetDocumentStatementCitationTargetData,
   GetOcrSettingsData,
+  GetProjectDocumentStatusesData,
   ImportArxivProjectDocumentData,
   ListChatThreadMessagesData,
   ListDocumentChatAnchorsData,
@@ -178,6 +179,10 @@ export const apiRoutes = {
   listProjectDocuments: route<ListProjectDocumentsData>(
     "GET",
     "/api/v1/projects/{project_id}/documents",
+  )({ project_id: "projectId" }),
+  getProjectDocumentStatuses: route<GetProjectDocumentStatusesData>(
+    "POST",
+    "/api/v1/projects/{project_id}/documents/status",
   )({ project_id: "projectId" }),
   listProjects: route<ListProjectsData>("GET", projectsUrl)({}),
   observeChatThread: route<ObserveChatThreadData>(

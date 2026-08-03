@@ -7,6 +7,7 @@ from langchain_core.messages import ToolMessage
 
 from app.chat.assistant_payloads import (
     AssistantDocumentMarkdownRead,
+    AssistantProjectDocumentsResult,
     AssistantRetrievalResult,
     AssistantStatementSearchResult,
 )
@@ -103,7 +104,7 @@ def test_tool_step_ledger_tracks_each_tool_lifecycle_once() -> None:
         "call-list",
         ToolOutputResult(
             status="success",
-            output=(),
+            output=AssistantProjectDocumentsResult(documents=(), truncated=False),
             tool_name="list_project_documents",
         ),
     )
@@ -111,7 +112,7 @@ def test_tool_step_ledger_tracks_each_tool_lifecycle_once() -> None:
         "call-list",
         ToolOutputResult(
             status="success",
-            output=(),
+            output=AssistantProjectDocumentsResult(documents=(), truncated=False),
             tool_name="list_project_documents",
         ),
     )

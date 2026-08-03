@@ -429,7 +429,10 @@ function documentHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
           );
           return true;
         }
-        await fulfillJson(route, projectDocuments);
+        await fulfillJson(route, {
+          items: projectDocuments,
+          next_cursor: null,
+        });
         return true;
       }
 

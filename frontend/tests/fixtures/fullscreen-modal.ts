@@ -88,7 +88,7 @@ function documentHandlers(state: FullscreenModalState): MockApiHandler[] {
         );
         return true;
       }
-      await fulfillJson(route, documents);
+      await fulfillJson(route, { items: documents, next_cursor: null });
       return true;
     },
   ];

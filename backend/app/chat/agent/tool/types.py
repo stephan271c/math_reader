@@ -23,6 +23,13 @@ class ProjectDocumentToolResult(TypedDict):
     status: ModelDocumentStatus
 
 
+class ProjectDocumentsToolResult(TypedDict):
+    """Bounded document discovery result with no unsupported continuation."""
+
+    documents: list[ProjectDocumentToolResult]
+    truncated: bool
+
+
 class ReadFileResult(TypedDict):
     """Bounded OCR markdown window with one-indexed source-line pagination."""
 
@@ -97,6 +104,7 @@ ToolArtifact = RetrievalSourceArtifact | _StatementSearchSourceArtifact
 
 __all__ = [
     "ProjectDocumentToolResult",
+    "ProjectDocumentsToolResult",
     "ReadFileResult",
     "CitationPreferredTarget",
     "RetrievalArtifactSource",

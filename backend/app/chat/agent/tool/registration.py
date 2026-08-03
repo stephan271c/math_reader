@@ -33,7 +33,7 @@ from app.chat.agent.tool.retrieval import retrieve_project_context_impl
 from app.chat.agent.tool.statement_search import statement_search_impl
 from app.chat.agent.tool.runtime import PdfChatToolRuntime
 from app.chat.agent.tool.types import (
-    ProjectDocumentToolResult,
+    ProjectDocumentsToolResult,
     ReadFileResult,
     RetrievalSourceArtifact,
 )
@@ -111,8 +111,8 @@ def build_pdf_chat_tools(
     @tool(args_schema=_ListProjectDocumentsRuntimeInput)
     async def list_project_documents(
         runtime: ToolRuntime[PdfChatModelCallContext],
-    ) -> list[ProjectDocumentToolResult]:
-        """List the documents available in the current project."""
+    ) -> ProjectDocumentsToolResult:
+        """List a bounded set of documents available in the current project."""
         tool_runtime = PdfChatToolRuntime.from_langchain(
             runtime,
             session_factory=session_factory,

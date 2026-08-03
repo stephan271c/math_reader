@@ -3,7 +3,7 @@ from __future__ import annotations
 from uuid import UUID
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from app.chat.agent.tool.document_target import resolve_statement_search_document_id
 from app.chat.agent.tool.project_documents import list_project_documents_impl
@@ -80,9 +80,11 @@ async def test_list_project_documents_returns_project_documents(
         session_factory=session_factory,
         project_id=UUID(project["id"]),
     )
-    documents_by_id = {document["id"]: document for document in documents}
+    document_items = documents["documents"]
+    documents_by_id = {document["id"]: document for document in document_items}
 
-    assert {document["id"] for document in documents} == {
+    assert documents["truncated"] is False
+    assert {document["id"] for document in document_items} == {
         first_document["id"],
         second_document["id"],
     }
@@ -96,6 +98,44 @@ async def test_list_project_documents_returns_project_documents(
         "title": "second",
         "status": "no_ocr_markdown",
     }
+
+
+async def test_list_project_documents_caps_sql_and_reports_truncation(
+    app_factory, session_factory
+) -> None:
+    project_id, _ = await app_factory.create_project_with_document(title="document-0")
+    for index in range(1, 52):
+        await app_factory.add_project_document(
+            project_id,
+            title=f"document-{index}",
+            status=DocumentStatus.uploaded,
+            with_ocr=False,
+        )
+
+    statements: list[str] = []
+    engine = session_factory.kw["bind"]
+
+    def capture_sql(conn, cursor, statement, parameters, context, executemany):
+        del conn, cursor, parameters, context, executemany
+        statements.append(" ".join(statement.lower().split()))
+
+    event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
+    try:
+        result = await list_project_documents_impl(
+            session_factory=session_factory,
+            project_id=project_id,
+        )
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
+
+    assert len(result["documents"]) == 50
+    assert result["truncated"] is True
+    source_select = next(
+        statement
+        for statement in statements
+        if "from documents join project_documents" in statement
+    )
+    assert " limit " in source_select
 
 
 async def test_retrieve_project_context_defaults_to_project_and_can_filter_document(

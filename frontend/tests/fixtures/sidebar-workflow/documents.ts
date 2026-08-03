@@ -34,7 +34,37 @@ export function documentHandlers(
           );
           return true;
         }
-        await fulfillJson(route, documents);
+        await fulfillJson(route, { items: documents, next_cursor: null });
+        return true;
+      }
+
+      const statusesMatch = matchApiRoute(
+        context,
+        apiRoutes.getProjectDocumentStatuses,
+      );
+      if (statusesMatch) {
+        const documents = state.documentsByProject[statusesMatch.projectId];
+        if (!documents) {
+          await fulfillJson(
+            route,
+            errorResponse("project_not_found", "Project not found."),
+            404,
+          );
+          return true;
+        }
+        const body = request.postDataJSON() as { document_ids: string[] };
+        const requestedIds = new Set(body.document_ids);
+        await fulfillJson(
+          route,
+          documents
+            .filter((document) => requestedIds.has(document.id))
+            .map((document) => ({
+              id: document.id,
+              processing_progress: document.processing_progress,
+              rag_indexing_state: document.rag_indexing_state,
+              status: document.status,
+            })),
+        );
         return true;
       }
 
@@ -112,10 +142,17 @@ export function documentHandlers(
           );
           return true;
         }
-        await fulfillJson(
-          route,
-          documentFixture(retryMatch.documentId, "Failed OCR", "ocr_ready"),
-        );
+        for (const [projectId, documents] of Object.entries(
+          state.documentsByProject,
+        )) {
+          if (!documents) continue;
+          state.documentsByProject[projectId] = documents.map((document) =>
+            document.id === retryMatch.documentId
+              ? { ...document, status: "ocr_pending" }
+              : document,
+          );
+        }
+        await route.fulfill({ status: 202 });
         return true;
       }
 

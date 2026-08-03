@@ -179,7 +179,7 @@ def _render_project_documents_truncation_line(
     omitted = max(total_count - rendered_count, 0)
     return (
         f"... {omitted} more documents omitted. Use list_project_documents "
-        "for the complete list."
+        "for a larger bounded list."
     )
 
 

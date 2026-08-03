@@ -801,8 +801,8 @@ def test_project_document_manifest_exact_format() -> None:
         '1. title="Current &lt;Paper&gt;.pdf" '
         'document_id="doc-1&amp;&quot;" status="fully_indexed" current="true"\n'
         '2. title="Pending.pdf" document_id="doc-2" status="no_ocr_markdown"\n'
-        "... 1 more documents omitted. Use list_project_documents for the "
-        "complete list.\n"
+        "... 1 more documents omitted. Use list_project_documents for "
+        "a larger bounded list.\n"
         "</project_documents>"
     )
 

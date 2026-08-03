@@ -684,13 +684,16 @@ async def test_agent_list_project_documents_uses_runtime_project_scope(
     ]
     assert len(tool_messages) == 1
     assert tool_messages[0].name == "list_project_documents"
-    assert json.loads(tool_messages[0].content) == [
-        {
-            "id": str(document_id),
-            "title": "Captured project document",
-            "status": "no_ocr_markdown",
-        }
-    ]
+    assert json.loads(tool_messages[0].content) == {
+        "documents": [
+            {
+                "id": str(document_id),
+                "title": "Captured project document",
+                "status": "no_ocr_markdown",
+            }
+        ],
+        "truncated": False,
+    }
     assert str(external_document_id) not in tool_messages[0].content
 
 
