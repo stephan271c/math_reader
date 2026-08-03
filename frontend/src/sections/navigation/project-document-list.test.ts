@@ -216,10 +216,12 @@ test("ProjectDocumentList renders valid local document cards", () => {
 
   assert.match(html, /Local\.pdf/);
   assert.match(html, /uploading/);
-  assert.match(html, /Active/);
+  assert.match(html, /aria-label="Activate Local\.pdf"/);
+  assert.doesNotMatch(html, />Activate</);
+  assert.doesNotMatch(html, />Active</);
 });
 
-test("ProjectDocumentList exposes project cards as named regions", () => {
+test("ProjectDocumentList makes unopened project cards the open control", () => {
   const document = documentFixture("doc-1");
   const html = renderToString(
     createElement(
@@ -230,6 +232,10 @@ test("ProjectDocumentList exposes project cards as named regions", () => {
 
   assert.match(html, /role="group"/);
   assert.match(html, /aria-label="Document: doc-1\.pdf"/);
+  assert.match(html, /aria-label="Open doc-1\.pdf"/);
+  assert.doesNotMatch(html, />Open</);
+  assert.doesNotMatch(html, />Ready</);
+  assert.doesNotMatch(html, /Open tabs define chat scope/);
 });
 
 test("ProjectDocumentList renders pending arXiv imports as processing cards", () => {
@@ -253,7 +259,34 @@ test("ProjectDocumentList renders pending arXiv imports as processing cards", ()
   assert.doesNotMatch(html, /No documents are linked/);
 });
 
-test("buildProjectDocumentListItems maps backend documents to open viewer ids", () => {
+test("buildProjectDocumentListItems opens unopened documents through the card action", () => {
+  const document = documentFixture("doc-1");
+  const openedDocumentIds: string[] = [];
+  const viewerState: ViewerState = {
+    activeDocumentId: null,
+    documents: {},
+    openDocumentIds: [],
+  };
+
+  const [item] = buildProjectDocumentListItems({
+    activateDocument: () => {},
+    closeDocument: () => {},
+    onRetryProcessing: () => {},
+    openDocument: (targetDocument) => openedDocumentIds.push(targetDocument.id),
+    projectDocuments: [document],
+    retryingDocumentIds: new Set(),
+    viewerIdentity: navigationViewerIdentity(viewerState),
+    viewerState,
+  });
+
+  assert.equal(item.cardAction.label, "Open doc-1.pdf");
+
+  item.cardAction.onClick();
+
+  assert.deepEqual(openedDocumentIds, ["doc-1"]);
+});
+
+test("buildProjectDocumentListItems activates documents already open in the viewer", () => {
   const document = documentFixture("doc-1");
   const activatedDocumentIds: string[] = [];
   const closedDocumentIds: string[] = [];
@@ -283,10 +316,11 @@ test("buildProjectDocumentListItems maps backend documents to open viewer ids", 
     viewerState,
   });
 
-  assert.equal(item.open, true);
-  assert.equal(item.primaryAction.label, "Activate");
+  assert.ok(item.closeAction);
+  assert.equal(item.cardAction.label, "Activate doc-1.pdf");
+  assert.equal(item.statusLabel, null);
 
-  item.primaryAction.onClick?.();
+  item.cardAction.onClick();
   item.closeAction?.onClick();
 
   assert.deepEqual(activatedDocumentIds, ["temp-1"]);
@@ -557,6 +591,7 @@ test("buildProjectDocumentListItems routes zero stale embedding progress to stat
 });
 
 test("buildLocalDocumentListItems exposes local upload retry policy", () => {
+  const activatedDocumentIds: string[] = [];
   const retriedDocumentIds: string[] = [];
   const viewerState: ViewerState = {
     openDocumentIds: ["temp-1"],
@@ -572,7 +607,7 @@ test("buildLocalDocumentListItems exposes local upload retry policy", () => {
   };
 
   const [item] = buildLocalDocumentListItems({
-    activateDocument: () => {},
+    activateDocument: (documentId) => activatedDocumentIds.push(documentId),
     closeDocument: () => {},
     localUploadRowStateByViewerId: localUploadListState("temp-1", {
       status: "error",
@@ -584,9 +619,12 @@ test("buildLocalDocumentListItems exposes local upload retry policy", () => {
   });
 
   assert.equal(item.statusLabel, "local only");
+  assert.equal(item.cardAction.label, "Activate Local.pdf");
   assert.equal(item.retryUploadAction?.label, "Retry upload");
 
+  item.cardAction.onClick();
   item.retryUploadAction?.onClick();
 
+  assert.deepEqual(activatedDocumentIds, ["temp-1"]);
   assert.deepEqual(retriedDocumentIds, ["temp-1"]);
 });

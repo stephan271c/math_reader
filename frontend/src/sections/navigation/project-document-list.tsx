@@ -31,9 +31,7 @@ interface ProjectDocumentListProps {
 
 export function ProjectDocumentList(props: ProjectDocumentListProps) {
   const projectItems = buildProjectDocumentListItems({
-    activateDocument: (documentId) => {
-      props.activateDocument(documentId);
-    },
+    activateDocument: props.activateDocument,
     closeDocument: (documentId) => {
       void props.closeDocument(documentId);
     },
@@ -49,9 +47,7 @@ export function ProjectDocumentList(props: ProjectDocumentListProps) {
     viewerState: props.viewerState,
   });
   const localItems = buildLocalDocumentListItems({
-    activateDocument: (documentId) => {
-      props.activateDocument(documentId);
-    },
+    activateDocument: props.activateDocument,
     closeDocument: (documentId) => {
       void props.closeDocument(documentId);
     },

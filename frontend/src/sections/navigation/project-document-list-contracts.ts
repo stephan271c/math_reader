@@ -10,41 +10,41 @@ import {
   type DocumentProcessingRetryIntent,
 } from "@/sections/navigation/document-processing-retry";
 
-export type DocumentListItemActionIcon = "open" | "refresh";
-
 export interface DocumentListItemAction {
   disabled?: boolean;
-  icon?: DocumentListItemActionIcon;
   id: string;
   label: string;
   loading?: boolean;
-  variant: "primary" | "secondary" | "outline";
   onClick?: () => void;
+}
+
+interface DocumentCardAction {
+  label: string;
+  onClick: () => void;
 }
 
 export interface ProjectDocumentListItem {
   active: boolean;
+  cardAction: DocumentCardAction;
   closeAction?: {
     label: string;
     onClick: () => void;
   };
   error?: string | null;
   id: string;
-  open: boolean;
-  primaryAction: DocumentListItemAction;
   retryActions: DocumentListItemAction[];
-  statusLabel: string;
+  statusLabel: string | null;
   title: string;
 }
 
 export interface LocalDocumentListItem {
   active: boolean;
+  cardAction: DocumentCardAction;
   closeAction: {
     label: string;
     onClick: () => void;
   };
   id: string;
-  primaryAction: DocumentListItemAction;
   retryUploadAction?: {
     label: string;
     onClick: () => void;
@@ -96,7 +96,8 @@ function projectDocumentStatusLabel(
     return viewerDocument.status;
   }
 
-  return documentStatusLabelForDocument(document);
+  const statusLabel = documentStatusLabelForDocument(document);
+  return statusLabel === "Ready" ? null : statusLabel;
 }
 
 function projectDocumentRetryActions(options: {
@@ -120,31 +121,25 @@ function retryActionForIntent(
     case "resume-statements":
       return {
         disabled: options.retrying,
-        icon: "refresh",
         id: `${intent.documentId}:resume-extraction`,
         label: "Resume extraction",
         loading: options.retrying,
-        variant: "outline",
         onClick: () => options.onRetryProcessing(intent),
       };
     case "retry-ocr":
       return {
         disabled: options.retrying,
-        icon: "refresh",
         id: `${intent.documentId}:retry-processing`,
         label: "Retry OCR",
         loading: options.retrying,
-        variant: "outline",
         onClick: () => options.onRetryProcessing(intent),
       };
     case "resume-indexing":
       return {
         disabled: options.retrying,
-        icon: "refresh",
         id: `${intent.documentId}:resume-indexing`,
         label: "Resume indexing",
         loading: options.retrying,
-        variant: "outline",
         onClick: () => options.onRetryProcessing(intent),
       };
     default: {
@@ -167,48 +162,32 @@ export function buildProjectDocumentListItems(options: {
   return options.projectDocuments.map((document) => {
     const openDocumentViewerId =
       options.viewerIdentity.openViewerDocumentIdForBackendId(document.id);
-    const open = !!openDocumentViewerId;
     const active =
       options.viewerState.activeDocumentId === openDocumentViewerId;
     const viewerDocument = openDocumentViewerId
       ? options.viewerState.documents[openDocumentViewerId]
       : options.viewerState.documents[document.id];
-    const viewerId = openDocumentViewerId || document.id;
-
-    const primaryAction: DocumentListItemAction = !open
+    const cardAction = openDocumentViewerId
       ? {
-          icon: "open",
-          id: `${document.id}:open`,
-          label: "Open",
-          variant: "primary",
-          onClick: () => options.openDocument(document),
+          label: `Activate ${document.title}`,
+          onClick: () => options.activateDocument(openDocumentViewerId),
         }
-      : active
-        ? {
-            disabled: true,
-            id: `${document.id}:active`,
-            label: "Active",
-            variant: "secondary",
-          }
-        : {
-            id: `${document.id}:activate`,
-            label: "Activate",
-            variant: "outline",
-            onClick: () => options.activateDocument(viewerId),
-          };
+      : {
+          label: `Open ${document.title}`,
+          onClick: () => options.openDocument(document),
+        };
 
     return {
       active,
-      closeAction: open
+      cardAction,
+      closeAction: openDocumentViewerId
         ? {
             label: `Close ${document.title}`,
-            onClick: () => options.closeDocument(viewerId),
+            onClick: () => options.closeDocument(openDocumentViewerId),
           }
         : undefined,
       error: viewerDocument?.error,
       id: document.id,
-      open,
-      primaryAction,
       retryActions: projectDocumentRetryActions({
         document,
         retrying: options.retryingDocumentIds.has(document.id),
@@ -235,24 +214,15 @@ export function buildLocalDocumentListItems(options: {
 
     return {
       active,
+      cardAction: {
+        label: `Activate ${document.name}`,
+        onClick: () => options.activateDocument(document.id),
+      },
       closeAction: {
         label: `Close ${document.name}`,
         onClick: () => options.closeDocument(document.id),
       },
       id: document.id,
-      primaryAction: active
-        ? {
-            disabled: true,
-            id: `${document.id}:active`,
-            label: "Active",
-            variant: "secondary",
-          }
-        : {
-            id: `${document.id}:activate`,
-            label: "Activate",
-            variant: "outline",
-            onClick: () => options.activateDocument(document.id),
-          },
       retryUploadAction:
         uploadState?.status === "error"
           ? {
