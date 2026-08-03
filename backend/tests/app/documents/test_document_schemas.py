@@ -276,6 +276,8 @@ def test_strict_selection_rect_accepts_valid_int_and_float_geometry() -> None:
         {"x0": 1, "y0": 0, "x1": 1, "y1": 5},
         {"x0": 0, "y0": 5, "x1": 10, "y1": 5},
         {"x0": 10, "y0": 5, "x1": 0, "y1": 1},
+        {"x0": -1e308, "y0": 0, "x1": 1e308, "y1": 5},
+        {"x0": 0, "y0": -1e308, "x1": 5, "y1": 1e308},
     ],
 )
 def test_strict_selection_rect_rejects_invalid_geometry(

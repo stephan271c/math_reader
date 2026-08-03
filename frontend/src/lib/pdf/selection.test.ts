@@ -512,6 +512,38 @@ test("rejects invalid resolved OCR pending selection payloads", () => {
       ],
     },
     {
+      name: "overflowing width",
+      pages: [
+        {
+          page_index: 1,
+          rects: [
+            {
+              x0: -1e308,
+              y0: 5,
+              x1: 1e308,
+              y1: 7,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "overflowing height",
+      pages: [
+        {
+          page_index: 1,
+          rects: [
+            {
+              x0: 4,
+              y0: -1e308,
+              x1: 6,
+              y1: 1e308,
+            },
+          ],
+        },
+      ],
+    },
+    {
       name: "empty page geometry",
       pages: [{ page_index: 1, rects: [] }],
     },

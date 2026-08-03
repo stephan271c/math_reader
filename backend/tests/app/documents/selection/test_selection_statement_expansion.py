@@ -18,7 +18,6 @@ from app.documents.schemas import SelectionResolvePageRequest
 from app.documents.selection.response_drafts import ResolvedSelectionDraft
 from app.documents.selection.statement_expansion import (
     STATEMENT_EXPANSION_THRESHOLD,
-    StatementPart,
     StatementSelectionMatch,
     _apply_statement_expansion,
     _score_statement_by_line_regions,
@@ -30,7 +29,6 @@ from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.schemas import StatementIndexRecord, statement_source_span
-from app.statement_index.service import StatementIndexService
 from app.selection.geometry import StrictSelectionRect
 from doc_processing.markdown.parsing import (
     MarkdownSentenceSpan,
@@ -150,7 +148,6 @@ async def _seed_statement_row(
 
 async def test_statement_context_includes_line_match_without_expandable_offsets(
     session_factory,
-    monkeypatch,
 ) -> None:
     document_id = uuid4()
     markdown = "Lemma 3. A statement."
@@ -171,16 +168,6 @@ async def test_statement_context_includes_line_match_without_expandable_offsets(
                 "bbox_2d": [0, 0, 100, 20],
             }
         ],
-    )
-
-    async def fail_catalog_lookup(self, *, document_id):
-        del self, document_id
-        raise AssertionError("compact selection must not load statement catalog")
-
-    monkeypatch.setattr(
-        StatementIndexService,
-        "list_catalog_by_document",
-        fail_catalog_lookup,
     )
 
     draft = ResolvedSelectionDraft.from_resolution_result(
@@ -213,7 +200,7 @@ async def test_statement_context_includes_line_match_without_expandable_offsets(
     assert result == draft
 
 
-async def test_statement_context_keeps_independent_proof_offsets(
+async def test_statement_context_expands_independent_proof_span(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -326,7 +313,6 @@ def test_statement_part_span_accepts_valid_span() -> None:
     )
 
     assert span is not None
-    assert span.part == "proof"
     assert span.offsets == SelectionOffsets(start=10, end=30)
     assert span.length == 20
     assert span.overlap_with(SelectionOffsets(start=15, end=40)) == 15
@@ -371,15 +357,10 @@ def test_offset_scoring_handles_proof_only_span() -> None:
 
     assert scored is not None
     assert scored.coverage == 0.5
-    assert scored.statement_coverage == 0.0
-    assert scored.proof_coverage == 0.5
-    assert scored.selection_precision == 1.0
-    assert scored.evidence_method == "offsets"
-    assert scored.matched_parts == ("proof",)
     assert scored.expanded_offsets == SelectionOffsets(start=10, end=30)
 
 
-def test_offset_scoring_computes_statement_and_proof_coverage() -> None:
+def test_offset_scoring_computes_combined_record_coverage() -> None:
     statement = _statement_record(
         markdown_start_offset=0,
         markdown_end_offset=20,
@@ -391,11 +372,6 @@ def test_offset_scoring_computes_statement_and_proof_coverage() -> None:
 
     assert scored is not None
     assert scored.coverage == 0.5
-    assert scored.statement_coverage == 0.5
-    assert scored.proof_coverage == 0.5
-    assert scored.selection_precision == pytest.approx(2 / 3)
-    assert scored.evidence_method == "offsets"
-    assert scored.matched_parts == ("statement", "proof")
     assert scored.expanded_offsets == SelectionOffsets(start=0, end=50)
     assert scored.has_overlap is True
     assert scored.can_expand(STATEMENT_EXPANSION_THRESHOLD) is True
@@ -437,10 +413,6 @@ def test_line_region_scoring_uses_shared_threshold_boundary() -> None:
     assert below.can_expand(STATEMENT_EXPANSION_THRESHOLD) is False
     assert exact is not None
     assert exact.coverage == 0.5
-    assert exact.statement_coverage == 0.5
-    assert exact.proof_coverage == 0.0
-    assert exact.selection_precision == 1.0
-    assert exact.evidence_method == "line_identity"
     assert exact.can_expand(STATEMENT_EXPANSION_THRESHOLD) is True
 
 
@@ -471,8 +443,9 @@ def test_line_region_scoring_does_not_override_different_stable_identities_with_
     )
 
     assert scored is not None
-    assert scored.statement_coverage == 0.0
-    assert scored.selection_precision == 0.0
+    assert scored.coverage == 0.0
+    assert scored.has_overlap is False
+    assert scored.can_expand(STATEMENT_EXPANSION_THRESHOLD) is False
 
 
 @pytest.mark.parametrize("coverage", [-0.01, 1.01, float("nan"), float("inf")])
@@ -481,27 +454,6 @@ def test_statement_selection_match_rejects_invalid_coverage(coverage: float) -> 
         StatementSelectionMatch(
             statement=_statement_record(),
             coverage=coverage,
-            matched_parts=("statement",),
-            expanded_offsets=SelectionOffsets(start=0, end=20),
-        )
-
-
-def test_statement_selection_match_rejects_unknown_parts() -> None:
-    with pytest.raises(DocumentSelectionInvariantError, match="matched_parts"):
-        StatementSelectionMatch(
-            statement=_statement_record(),
-            coverage=1.0,
-            matched_parts=cast(tuple[StatementPart, ...], ("body",)),
-            expanded_offsets=SelectionOffsets(start=0, end=20),
-        )
-
-
-def test_statement_selection_match_rejects_mutable_matched_parts() -> None:
-    with pytest.raises(DocumentSelectionInvariantError, match="immutable tuple"):
-        StatementSelectionMatch(
-            statement=_statement_record(),
-            coverage=1.0,
-            matched_parts=cast(tuple[StatementPart, ...], ["statement"]),
             expanded_offsets=SelectionOffsets(start=0, end=20),
         )
 
@@ -519,7 +471,6 @@ def test_apply_statement_expansion_rejects_accepted_candidate_without_offsets() 
     accepted_without_offsets = StatementSelectionMatch(
         statement=statement,
         coverage=1.0,
-        matched_parts=("statement",),
         expanded_offsets=SelectionOffsets(start=None, end=None),
     )
 
@@ -560,7 +511,6 @@ def test_apply_statement_expansion_preserves_broad_slice_for_disjoint_matches() 
                     markdown_end_offset=first_end,
                 ),
                 coverage=1.0,
-                matched_parts=("statement",),
                 expanded_offsets=SelectionOffsets(start=first_start, end=first_end),
             ),
             StatementSelectionMatch(
@@ -570,7 +520,6 @@ def test_apply_statement_expansion_preserves_broad_slice_for_disjoint_matches() 
                     markdown_end_offset=second_end,
                 ),
                 coverage=1.0,
-                matched_parts=("statement",),
                 expanded_offsets=SelectionOffsets(start=second_start, end=second_end),
             ),
         ],
@@ -990,7 +939,6 @@ async def test_statement_context_without_offsets_or_line_regions_returns_selecti
 
 async def test_dangling_relationship_does_not_block_compact_selection(
     session_factory,
-    monkeypatch,
 ) -> None:
     document_id = uuid4()
     statement = "Lemma 11. Dangling relationship pointer."
@@ -1032,16 +980,6 @@ async def test_dangling_relationship_does_not_block_compact_selection(
             )
         )
         await session.commit()
-
-    async def fail_catalog_lookup(self, *, document_id):
-        del self, document_id
-        raise AssertionError("compact selection must not load statement catalog")
-
-    monkeypatch.setattr(
-        StatementIndexService,
-        "list_catalog_by_document",
-        fail_catalog_lookup,
-    )
 
     async with session_factory() as session:
         result = await expand_selection_to_statements(

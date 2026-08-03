@@ -28,6 +28,10 @@ class StrictSelectionRect(BaseModel):
         if not all(isfinite(value) for value in (self.x0, self.y0, self.x1, self.y1)):
             raise ValueError("selection coordinates must be finite")
 
-        if self.x1 <= self.x0 or self.y1 <= self.y0:
+        width = self.x1 - self.x0
+        height = self.y1 - self.y0
+        if not isfinite(width) or not isfinite(height):
+            raise ValueError("selection rectangle dimensions must be finite")
+        if width <= 0 or height <= 0:
             raise ValueError("selection rectangle must have positive non-reversed area")
         return self
