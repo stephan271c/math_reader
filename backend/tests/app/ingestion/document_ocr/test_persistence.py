@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import subprocess
 import sys
 from contextlib import asynccontextmanager
@@ -40,7 +39,6 @@ from doc_processing.layout.artifacts.pdf_line_index import (
     build_pdf_line_index,
 )
 from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
-from doc_processing.selection.source_hashes import build_artifact_source_digest_update
 from tests.alignment_fixtures import alignment_source_fixture
 from tests.app.ingestion.document_ocr.scenarios import (
     _SOURCE_PDF_SELECT_RE,
@@ -217,17 +215,6 @@ async def test_document_ocr_service_persists_results(
         settings=get_settings(),
     )
 
-    from doc_processing.selection import source_hashes
-
-    original_sha256_hex = source_hashes.sha256_hex
-
-    def reject_source_pdf_rehash(data: bytes | str) -> str:
-        if isinstance(data, bytes):
-            raise AssertionError("OCR must reuse the canonical document digest")
-        return original_sha256_hex(data)
-
-    monkeypatch.setattr(source_hashes, "sha256_hex", reject_source_pdf_rehash)
-
     await service.process_document(document_id)
 
     async with session_factory() as session:
@@ -240,16 +227,7 @@ async def test_document_ocr_service_persists_results(
         assert document.status == DocumentStatus.ocr_ready
         assert artifact.ocr_markdown == "# Parsed OCR"
         assert artifact.ocr_blocks_json == canonical_ocr_payload("Parsed OCR", index=1)
-        expected_digests = build_artifact_source_digest_update(
-            markdown_text="# Parsed OCR",
-            ocr_blocks=canonical_ocr_payload("Parsed OCR", index=1),
-            source_pdf=None,
-        )
-        assert artifact.ocr_markdown_sha256 == expected_digests.ocr_markdown_sha256
-        assert artifact.ocr_blocks_sha256 == expected_digests.ocr_blocks_sha256
-        assert (
-            artifact.source_pdf_sha256 == hashlib.sha256(b"%PDF-1.4 fake").hexdigest()
-        )
+        assert artifact.source_pdf == b"%PDF-1.4 fake"
         assert artifact.pdf_line_index_json == (
             _use_readable_pdf_line_index_for_fake_pdf_bytes.to_payload()
         )
@@ -343,7 +321,7 @@ async def test_successful_ocr_alignment_replaces_pages_once(
     )
 
 
-async def test_glm_provider_service_preserves_artifact_hash_and_alignment_fixture(
+async def test_glm_provider_service_preserves_artifacts_and_alignment_fixture(
     session_factory,
     app_factory,
     monkeypatch,
@@ -351,17 +329,6 @@ async def test_glm_provider_service_preserves_artifact_hash_and_alignment_fixtur
     document_id = await app_factory.create_ocr_pending_document()
     expected_markdown = "# Parsed OCR"
     expected_blocks = canonical_ocr_payload("Parsed OCR", index=1)
-    expected_hashes = {
-        "ocr_markdown_sha256": (
-            "b375889e6866fadc5c8304906138bf1772960a03dc60a9d0f83766aabe41b2ea"
-        ),
-        "ocr_blocks_sha256": (
-            "ec8201c445f7730a3d629a411de986aae15930d2cf66da86961fc3cb99c5d574"
-        ),
-        "source_pdf_sha256": (
-            "932d2676c1e461ba50d559bba416fbc6af8da1f74309ae81370c615223d0e349"
-        ),
-    }
     alignment_inputs: dict[str, object] = {}
 
     async def capture_alignment_inputs(self, **kwargs):
@@ -372,7 +339,6 @@ async def test_glm_provider_service_preserves_artifact_hash_and_alignment_fixtur
                 "document_id": source.document_id,
                 "markdown_text": source.source.content.markdown,
                 "ocr_blocks": source.source.content.copy_blocks(),
-                "source_pdf": source.source.source_pdf,
                 "pipeline_generation_id": source.source.pipeline_generation_id,
                 "commit_on_success": kwargs["commit_on_success"],
             }
@@ -415,15 +381,11 @@ async def test_glm_provider_service_preserves_artifact_hash_and_alignment_fixtur
             "source_pdf": artifact.source_pdf,
             "ocr_markdown": artifact.ocr_markdown,
             "ocr_blocks_json": artifact.ocr_blocks_json,
-            "ocr_markdown_sha256": artifact.ocr_markdown_sha256,
-            "ocr_blocks_sha256": artifact.ocr_blocks_sha256,
-            "source_pdf_sha256": artifact.source_pdf_sha256,
             "rag_manifest_json": artifact.rag_manifest_json,
         } == {
             "source_pdf": b"%PDF-1.4 fake",
             "ocr_markdown": expected_markdown,
             "ocr_blocks_json": expected_blocks,
-            **expected_hashes,
             "rag_manifest_json": None,
         }
 
@@ -456,13 +418,12 @@ async def test_glm_provider_service_preserves_artifact_hash_and_alignment_fixtur
         "document_id": document_id,
         "markdown_text": expected_markdown,
         "ocr_blocks": expected_blocks,
-        "source_pdf": b"%PDF-1.4 fake",
         "pipeline_generation_id": rebuild_source.source.pipeline_generation_id,
         "commit_on_success": False,
     }
 
 
-async def test_mineru_provider_service_preserves_canonical_persistence_and_hashes(
+async def test_mineru_provider_service_preserves_canonical_persistence(
     monkeypatch,
     _use_readable_pdf_line_index_for_fake_pdf_bytes: PdfLineIndex,
 ) -> None:
@@ -624,7 +585,6 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
             markdown=expected_markdown,
             blocks=expected_blocks,
         ),
-        source_pdf=source_pdf,
     )
     assert outcome == PipelineTaskOutcome.COMPLETED
     assert provider.ready_calls == 1
@@ -652,13 +612,12 @@ async def test_mineru_provider_service_preserves_canonical_persistence_and_hashe
     assert session.commit_calls == 1
 
 
-async def test_mineru_admitted_values_and_hashes_survive_exact_sql_round_trip(
+async def test_mineru_admitted_values_survive_exact_sql_round_trip(
     session_factory,
     app_factory,
     _use_readable_pdf_line_index_for_fake_pdf_bytes: PdfLineIndex,
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
-    source_pdf = b"%PDF exact MinerU source"
     result = normalize_mineru_output(
         markdown=(
             "Miner\x00U OCR\n\n![](images/temporary.png)\nCaption\x00 retained\n"
@@ -694,7 +653,6 @@ async def test_mineru_admitted_values_and_hashes_survive_exact_sql_round_trip(
         source = AlignmentSourceSnapshot(
             pipeline_generation_id=document.pipeline_generation_id,
             content=result.content,
-            source_pdf=source_pdf,
         )
         stored = await DocumentArtifactRepository(
             session
@@ -716,18 +674,6 @@ async def test_mineru_admitted_values_and_hashes_survive_exact_sql_round_trip(
         assert rebuild_source is not None
         assert artifact.ocr_markdown == result.content.markdown
         assert artifact.ocr_blocks_json == result.content.copy_blocks()
-        expected_digests = build_artifact_source_digest_update(
-            markdown_text=result.content.markdown,
-            ocr_blocks=result.content.borrow_blocks(),
-            source_pdf=None,
-        )
-        assert {
-            "ocr_markdown_sha256": artifact.ocr_markdown_sha256,
-            "ocr_blocks_sha256": artifact.ocr_blocks_sha256,
-        } == {
-            "ocr_markdown_sha256": expected_digests.ocr_markdown_sha256,
-            "ocr_blocks_sha256": expected_digests.ocr_blocks_sha256,
-        }
         assert "\x00" not in artifact.ocr_markdown
         assert "images/temporary.png" not in artifact.ocr_markdown
         assert rebuild_source.source.content.markdown == result.content.markdown
@@ -746,7 +692,6 @@ async def test_canonical_content_mutation_isolation_survives_ocr_persistence(
     _use_readable_pdf_line_index_for_fake_pdf_bytes: PdfLineIndex,
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
-    source_pdf = b"%PDF mutation-isolated source"
     original_blocks: OcrBlocksPayload = [
         canonical_ocr_payload("Stable persisted OCR", index=4)[0],
         [],
@@ -762,15 +707,8 @@ async def test_canonical_content_mutation_isolation_survives_ocr_persistence(
     source = AlignmentSourceSnapshot(
         pipeline_generation_id=generation_id,
         content=content,
-        source_pdf=source_pdf,
     )
     expected_blocks = content.copy_blocks()
-    expected_digests = build_artifact_source_digest_update(
-        markdown_text=content.markdown,
-        ocr_blocks=content.borrow_blocks(),
-        source_pdf=None,
-    )
-
     original_blocks[0][0]["content"] = "mutated constructor input"
     original_blocks.append(canonical_ocr_payload("injected page")[0])
     caller_blocks = content.copy_blocks()
@@ -809,15 +747,6 @@ async def test_canonical_content_mutation_isolation_survives_ocr_persistence(
     assert rebuild_source is not None
     assert artifact.ocr_markdown == "Stable persisted OCR"
     assert artifact.ocr_blocks_json == expected_blocks
-    assert {
-        "ocr_markdown_sha256": artifact.ocr_markdown_sha256,
-        "ocr_blocks_sha256": artifact.ocr_blocks_sha256,
-        "source_pdf_sha256": artifact.source_pdf_sha256,
-    } == {
-        "ocr_markdown_sha256": expected_digests.ocr_markdown_sha256,
-        "ocr_blocks_sha256": expected_digests.ocr_blocks_sha256,
-        "source_pdf_sha256": artifact.source_pdf_sha256,
-    }
     assert rebuild_source.source.content.markdown == "Stable persisted OCR"
     assert rebuild_source.source.content.copy_blocks() == expected_blocks
     assert rebuild_source.source.content.page_count == 2

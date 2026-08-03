@@ -11,10 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.documents.repositories.artifacts import (
-    DocumentArtifactRepository,
-    set_artifact_source_hashes,
-)
+from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.enums import DocumentStatus
 from app.documents.repositories.documents import DocumentsRepository
 from app.ingestion.extraction_config_handoff import ExtractionConfigReference
@@ -111,21 +108,18 @@ class AppTestFactory:
         if annotated_pdf is not _UNSET:
             annotated_pdf_value = cast(bytes | None, annotated_pdf)
             artifact.annotated_pdf = annotated_pdf_value
-            artifact.annotated_pdf_sha256 = (
-                hashlib.sha256(annotated_pdf_value).hexdigest()
-                if annotated_pdf_value is not None
-                else None
-            )
+        ocr_changed = ocr_markdown is not _UNSET or ocr_blocks_json is not _UNSET
         if ocr_markdown is not _UNSET:
             artifact.ocr_markdown = cast(str | None, ocr_markdown)
         if ocr_blocks_json is not _UNSET:
             artifact.ocr_blocks_json = cast(OcrBlocksPayload | None, ocr_blocks_json)
+        if ocr_changed:
+            artifact.ocr_revision += 1
         if rag_manifest_json is not _UNSET:
             artifact.rag_manifest_json = cast(
                 dict[str, Any] | None,
                 rag_manifest_json,
             )
-        set_artifact_source_hashes(artifact)
         if (
             artifact.source_pdf is not None
             and artifact.ocr_markdown is not None
@@ -573,7 +567,7 @@ class AppTestFactory:
                 if ocr_blocks_json is None
                 else ocr_blocks_json
             )
-            set_artifact_source_hashes(artifact)
+            artifact.ocr_revision += 1
             if artifact.source_pdf is not None:
                 artifact.pdf_line_index_json = build_pdf_line_index(
                     artifact.source_pdf
@@ -646,7 +640,7 @@ class AppTestFactory:
                         metadata_json=(metadata_by_index or {}).get(index),
                         turn_context_json=(
                             {
-                                "version": 1,
+                                "version": 2,
                                 "frozen_model_context": "",
                                 "selections": (
                                     ((metadata_by_index or {}).get(index) or {}).get(

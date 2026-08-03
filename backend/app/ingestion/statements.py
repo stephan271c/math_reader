@@ -12,6 +12,7 @@ from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineGenerationStaleError,
     DocumentPipelineStateService,
+    StatementPublicationStateStaleError,
     StatementPublicationSourceStaleError,
     statement_extraction_progress,
 )
@@ -45,21 +46,8 @@ from doc_processing.extraction.statement_pipeline import (
     run_statement_pipeline_async,
 )
 from doc_processing.reconciliation import ReconciliationPolicy
-from doc_processing.selection.source_hashes import ArtifactSourceDigests
-
 
 logger = logging.getLogger(__name__)
-
-
-def _require_downstream_publication_source(
-    source: PdfBackedOcrLayoutSource,
-) -> ArtifactSourceDigests:
-    publication_source = source.downstream_publication_source
-    if publication_source is None:
-        raise RuntimeError(
-            "Statement extraction requires the persisted downstream publication source."
-        )
-    return publication_source
 
 
 class StatementExtractionService:
@@ -76,23 +64,19 @@ class StatementExtractionService:
         self,
         *,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID | None = None,
+        expected_pipeline_generation_id: UUID,
         config: StatementPipelineConfig,
-        force_refresh: bool = False,
         correlation: CorrelationSnapshot | None = None,
     ) -> int:
         """Run extraction from PDF-backed OCR and store app-valid statements."""
 
         async with self.session_factory() as generation_session:
-            generation_state = DocumentPipelineStateService(generation_session)
-            if expected_pipeline_generation_id is None:
-                document = await generation_state._get_document_or_raise(document_id)
-            else:
-                document = await generation_state.require_current_generation(
-                    document_id=document_id,
-                    expected_pipeline_generation_id=(expected_pipeline_generation_id),
-                )
-            expected_pipeline_generation_id = document.pipeline_generation_id
+            await DocumentPipelineStateService(
+                generation_session
+            ).require_current_generation(
+                document_id=document_id,
+                expected_pipeline_generation_id=expected_pipeline_generation_id,
+            )
 
         detail = self.settings.pipeline_diagnostic_detail
         verbose = detail is PipelineDiagnosticDetail.VERBOSE
@@ -244,7 +228,7 @@ class StatementExtractionService:
                 document_id=document_id,
                 expected_pipeline_generation_id=(expected_pipeline_generation_id),
             ),
-            force_refresh=force_refresh,
+            force_refresh=False,
             progress_callback=report_progress,
             observer=pipeline_observer,
             usage_observer=usage_recorder,
@@ -276,11 +260,19 @@ class StatementExtractionService:
                 expected_pipeline_generation_id=expected_pipeline_generation_id,
                 result=result,
                 ocr_markdown=source_ocr.ocr_source.content.markdown,
-                expected_source=_require_downstream_publication_source(source_ocr),
+                expected_ocr_revision=source_ocr.ocr_source.ocr_revision,
             ),
             completed_fields=lambda value: {"statement_count": value},
             failed_message="Statement extraction resolved statement storage failed.",
             exception_statuses=(
+                ObservedStageExceptionStatus(
+                    exception_type=StatementPublicationStateStaleError,
+                    status="skipped",
+                    message=(
+                        "Statement storage skipped because its pending phase closed."
+                    ),
+                    fields={"stale_state": True},
+                ),
                 ObservedStageExceptionStatus(
                     exception_type=StatementPublicationSourceStaleError,
                     status="skipped",
@@ -300,7 +292,7 @@ class StatementExtractionService:
         expected_pipeline_generation_id: UUID,
         result: StatementPipelineResult,
         ocr_markdown: str,
-        expected_source: ArtifactSourceDigests,
+        expected_ocr_revision: int,
     ) -> int:
         async with self.session_factory() as session:
             app_resolved_statements = AppResolvedStatements.from_pipeline_payload(
@@ -311,7 +303,7 @@ class StatementExtractionService:
                 expected_pipeline_generation_id=expected_pipeline_generation_id,
                 app_resolved_statements=app_resolved_statements,
                 ocr_markdown=ocr_markdown,
-                expected_source=expected_source,
+                expected_ocr_revision=expected_ocr_revision,
             )
             await session.commit()
             return len(app_resolved_statements.statement_rows())

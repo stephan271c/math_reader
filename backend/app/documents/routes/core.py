@@ -131,13 +131,19 @@ async def retry_document_rag(
     request_id = get_request_id(request)
     admission = await ingest.mark_rag_pending_for_retry(
         document_id,
-        request_id=request_id,
         lease_policy=RAGLeasePolicy.from_settings(request.app.state.settings),
     )
     document = admission.document
     await session.commit()
     try:
-        dispatch = await rag_dispatcher.dispatch(document_id)
+        dispatch = (
+            await rag_dispatcher.dispatch(
+                admission,
+                parent_request_id=request_id,
+            )
+            if admission.should_dispatch
+            else None
+        )
     except DocumentPipelineDispatchError as exc:
         document = await ingest.record_rag_enqueue_failure(document_id)
         await session.commit()
@@ -149,12 +155,11 @@ async def retry_document_rag(
         document_id=document_id,
         request_id=request_id,
         admission=admission,
-        celery_task_id=(
-            dispatch.celery_task_id
-            if dispatch is not None
-            else admission.document.rag_indexing_celery_task_id
-        ),
+        celery_task_id=dispatch.celery_task_id if dispatch is not None else None,
     )
 
+    # Admission updates server-maintained timestamps. Refresh after the commit
+    # and out-of-session enqueue diagnostics before synchronous serialization.
+    await session.refresh(document)
     project_ids = await DocumentsRepository(session).list_project_ids(document_id)
     return serialize_document(document, project_ids)

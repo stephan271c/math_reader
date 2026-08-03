@@ -124,7 +124,7 @@ async def test_retry_document_rag_joins_existing_admission_without_reenqueue(
     assert [
         (event.status, event.correlation_json.get("request_id")) for event in events
     ] == [
-        ("resumed", "req-rag-resumed"),
+        ("admitted", "req-rag-resumed"),
         ("joined", "req-rag-joined"),
     ]
     assert events[0].payload_json is not None
@@ -191,21 +191,19 @@ async def test_retry_joins_after_admission_commit_before_dispatch_publication(
     )
     original_enqueue = DurableAdmittedRAGPhaseDispatcher.dispatch
     first_dispatch_boundary = asyncio.Event()
-    both_dispatch_boundaries = asyncio.Event()
     release_dispatch = asyncio.Event()
-    arrival_lock = asyncio.Lock()
     dispatch_arrivals = 0
 
-    async def gated_enqueue(self, document_id):
+    async def gated_enqueue(self, admission, *, parent_request_id):
         nonlocal dispatch_arrivals
-        async with arrival_lock:
-            dispatch_arrivals += 1
-            if dispatch_arrivals == 1:
-                first_dispatch_boundary.set()
-            if dispatch_arrivals == 2:
-                both_dispatch_boundaries.set()
+        dispatch_arrivals += 1
+        first_dispatch_boundary.set()
         await release_dispatch.wait()
-        return await original_enqueue(self, document_id)
+        return await original_enqueue(
+            self,
+            admission,
+            parent_request_id=parent_request_id,
+        )
 
     monkeypatch.setattr(
         DurableAdmittedRAGPhaseDispatcher,
@@ -217,18 +215,18 @@ async def test_retry_joins_after_admission_commit_before_dispatch_publication(
         client.post(f"/api/v1/documents/{document_id}/rag/retry")
     )
     await asyncio.wait_for(first_dispatch_boundary.wait(), timeout=10)
-    second_request = asyncio.create_task(
-        client.post(f"/api/v1/documents/{document_id}/rag/retry")
-    )
     try:
-        await asyncio.wait_for(both_dispatch_boundaries.wait(), timeout=10)
+        second = await asyncio.wait_for(
+            client.post(f"/api/v1/documents/{document_id}/rag/retry"),
+            timeout=10,
+        )
     finally:
         release_dispatch.set()
 
-    first, second = await asyncio.gather(first_request, second_request)
+    first = await first_request
 
     assert first.status_code == second.status_code == 200
-    assert dispatch_arrivals == 2
+    assert dispatch_arrivals == 1
     assert captured_document_tasks.rag_payloads() == [str(document_id)]
 
 
@@ -274,7 +272,7 @@ async def test_retry_document_rag_resumes_interrupted_indexing_progress(
         app_factory, session_factory, pdf_bytes
     )
     progress = {
-        "phase": "indexing",
+        "phase": "embedding",
         "completed": 100,
         "total": 2_000,
         "unit": "chunks",
@@ -285,13 +283,8 @@ async def test_retry_document_rag_resumes_interrupted_indexing_progress(
         assert document is not None
         document.status = DocumentStatus.indexing_pending
         document.processing_progress_json = progress
-        artifact = await session.get(DocumentArtifact, document_id)
-        assert artifact is not None
         document.rag_indexing_state = RAGIndexingState.interrupted
         document.rag_indexing_run_token = uuid4()
-        document.rag_indexing_source_ocr_markdown_sha256 = artifact.ocr_markdown_sha256
-        document.rag_indexing_source_ocr_blocks_sha256 = artifact.ocr_blocks_sha256
-        document.rag_indexing_source_pdf_sha256 = artifact.source_pdf_sha256
         await session.commit()
 
     response = await client.post(f"/api/v1/documents/{document_id}/rag/retry")

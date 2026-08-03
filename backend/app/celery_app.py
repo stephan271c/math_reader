@@ -32,6 +32,13 @@ settings = get_settings()
 mineru_process_state = MineruProcessState()
 mineru_executable_resolver = MineruExecutableResolver()
 embedding_runtime = EmbeddingModelCache(settings)
+_late_ack_visibility_timeout_seconds = (
+    max(
+        settings.statement_task_time_limit_seconds,
+        settings.rag_task_time_limit_seconds,
+    )
+    + 300
+)
 
 celery_app = Celery(
     "math_reader",
@@ -48,6 +55,11 @@ celery_app.conf.update(
     task_serializer="json",
     accept_content=["json"],
     broker_connection_retry_on_startup=True,
+    # Redis must not redeliver a healthy late-ack task before Celery's hard
+    # task limit can stop it. Worker-loss rejection still requeues promptly.
+    broker_transport_options={
+        "visibility_timeout": _late_ack_visibility_timeout_seconds,
+    },
 )
 
 

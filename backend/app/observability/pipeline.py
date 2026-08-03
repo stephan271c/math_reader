@@ -32,6 +32,9 @@ _MISSING = object()
 class PipelineTaskOutcome(StrEnum):
     COMPLETED = "completed"
     SKIPPED = "skipped"
+    SKIPPED_STALE_GENERATION = "skipped_stale_generation"
+    REJECTED_MISSING_GENERATION = "rejected_missing_generation"
+    REJECTED_MALFORMED_GENERATION = "rejected_malformed_generation"
 
 
 def _pipeline_task_outcome_status(

@@ -20,7 +20,7 @@ from app.projects.snapshots import (
     ProjectDocumentSnapshotMetadata,
 )
 
-_CONTEXT_BASELINE_V3_KEYS = frozenset(
+_CONTEXT_BASELINE_V4_KEYS = frozenset(
     (
         "schemaVersion",
         "projectDocumentSnapshots",
@@ -34,7 +34,7 @@ class ChatContextBaselineInvalidError(RuntimeError):
 
 
 class PdfChatContextBaselineMetadata(TypedDict):
-    schemaVersion: Literal[3]
+    schemaVersion: Literal[4]
     projectDocumentSnapshots: list[ProjectDocumentSnapshotMetadata]
     initialCurrentPdf: CurrentPdfContextMetadata
 
@@ -43,9 +43,9 @@ class PdfChatContextBaselineMetadata(TypedDict):
 class PdfChatContextBaseline:
     """Persisted baseline used to detect context changes across chat turns."""
 
-    SCHEMA_VERSION: ClassVar[Literal[3]] = 3
+    SCHEMA_VERSION: ClassVar[Literal[4]] = 4
 
-    schema_version: Literal[3]
+    schema_version: Literal[4]
     project_document_snapshots: tuple[ProjectDocumentSnapshot, ...]
     initial_current_pdf: CurrentPdfContext
 
@@ -77,17 +77,17 @@ class PdfChatContextBaseline:
 
         try:
             actual_keys = frozenset(raw_baseline)
-            if actual_keys != _CONTEXT_BASELINE_V3_KEYS:
+            if actual_keys != _CONTEXT_BASELINE_V4_KEYS:
                 details: list[str] = []
-                missing = _CONTEXT_BASELINE_V3_KEYS - actual_keys
+                missing = _CONTEXT_BASELINE_V4_KEYS - actual_keys
                 if missing:
                     details.append(f"missing keys {sorted(missing)!r}")
-                unexpected = actual_keys - _CONTEXT_BASELINE_V3_KEYS
+                unexpected = actual_keys - _CONTEXT_BASELINE_V4_KEYS
                 if unexpected:
                     details.append(
                         f"unexpected keys {sorted((repr(key) for key in unexpected))!r}"
                     )
-                raise ValueError(f"version 3 baseline has {' and '.join(details)}")
+                raise ValueError(f"version 4 baseline has {' and '.join(details)}")
 
             raw_snapshots = raw_baseline["projectDocumentSnapshots"]
             if not isinstance(raw_snapshots, list):
@@ -116,7 +116,7 @@ class PdfChatContextBaseline:
         except (KeyError, TypeError, ValueError, CurrentPdfStateInvariantError) as exc:
             raise ChatContextBaselineInvalidError(
                 "Persisted chat context baseline metadata is invalid: "
-                f"version 3 is mechanically undecodable ({exc})."
+                f"version 4 is mechanically undecodable ({exc})."
             ) from exc
 
 

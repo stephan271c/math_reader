@@ -22,7 +22,7 @@ from app.projects.snapshots import (
 MAX_PROJECT_DOCUMENT_ENTRIES = 500
 MAX_PROJECT_DOCUMENT_CONTEXT_CHARS = 4000
 PROJECT_DOCUMENT_SNAPSHOT_LEDGER_METADATA_KEY = "project_document_snapshot_ledger"
-PROJECT_DOCUMENT_SNAPSHOT_LEDGER_SCHEMA_VERSION = 1
+PROJECT_DOCUMENT_SNAPSHOT_LEDGER_SCHEMA_VERSION = 2
 
 
 class ProjectDocumentSnapshotLedgerInvalidError(RuntimeError):
@@ -180,9 +180,9 @@ def _ordered_documents(
 def _model_status_from_snapshot(
     snapshot: ProjectDocumentSnapshot,
 ) -> ModelDocumentStatus:
-    """Collapse the raw status together with captured OCR artifact availability."""
+    """Collapse the raw status together with captured OCR revision availability."""
 
     return model_document_status(
         snapshot.status,
-        has_ocr_markdown=bool(snapshot.ocr_markdown_sha256),
+        has_ocr_markdown=snapshot.has_ocr,
     )

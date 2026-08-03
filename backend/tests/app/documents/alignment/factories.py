@@ -46,7 +46,6 @@ def valid_alignment_shard_json(
     page_index: int = 0,
     *,
     alignment_version: int = ALIGNMENT_VERSION,
-    pipeline_generation_id: UUID = current_pipeline_generation_id(),
     mapped: bool = True,
 ) -> dict[str, Any]:
     line = valid_alignment_line_json(page_index)
@@ -60,7 +59,6 @@ def valid_alignment_shard_json(
         "alignment_policy_implementation_version": ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
         "normalization_profile_id": ALIGNMENT_NORMALIZATION_PROFILE_ID,
         "pdf_line_index_version": PDF_LINE_INDEX_VERSION,
-        "pipeline_generation_id": str(pipeline_generation_id),
         "page_index": page_index,
         "page": {"page_index": page_index, "width": 360.0, "height": 400.0},
         "lines": [line],
@@ -98,7 +96,6 @@ def current_alignment_page(
             valid_alignment_shard_json(
                 page_index,
                 alignment_version=alignment_version,
-                pipeline_generation_id=pipeline_generation_id,
                 mapped=mapped_line_count > 0,
             )
             if alignment_json is _OMITTED
@@ -106,7 +103,6 @@ def current_alignment_page(
                 alignment_json=alignment_json,
                 page_index=page_index,
                 alignment_version=alignment_version,
-                pipeline_generation_id=pipeline_generation_id,
             )
         ),
     )
@@ -117,7 +113,6 @@ def _alignment_json_with_current_metadata(
     alignment_json: Any,
     page_index: int,
     alignment_version: int,
-    pipeline_generation_id: UUID,
 ) -> Any:
     if not isinstance(alignment_json, dict):
         return alignment_json
@@ -129,7 +124,6 @@ def _alignment_json_with_current_metadata(
         "alignment_policy_implementation_version": ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
         "normalization_profile_id": ALIGNMENT_NORMALIZATION_PROFILE_ID,
         "pdf_line_index_version": PDF_LINE_INDEX_VERSION,
-        "pipeline_generation_id": str(pipeline_generation_id),
         "page_index": page_index,
         "page": {"page_index": page_index, "width": 360.0, "height": 400.0},
         **alignment_json,

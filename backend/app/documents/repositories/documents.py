@@ -188,13 +188,12 @@ class DocumentsRepository:
         self,
         document_id: UUID,
     ) -> AlignmentPageBuildSource | None:
-        """Return complete source material for building alignment page shards."""
+        """Return only the OCR and line-index material consumed by alignment."""
 
         document = await self._get_with_artifact_fields(
             document_id,
             DocumentArtifact.ocr_markdown,
             DocumentArtifact.ocr_blocks_json,
-            DocumentArtifact.source_pdf,
             DocumentArtifact.pdf_line_index_json,
             DocumentArtifact.pdf_line_index_version,
             DocumentArtifact.ocr_revision,

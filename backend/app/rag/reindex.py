@@ -16,7 +16,8 @@ from app.document_pipeline.tasks import process_document_rag
 from app.documents.models import Document, DocumentArtifact
 from app.ingestion.composition import build_admitted_rag_phase_dispatcher
 from app.ingestion.ingest import DocumentIngestService
-from app.rag.ownership import RAGLeasePolicy
+from app.observability.pipeline import PipelineTaskOutcome
+from app.rag.ownership import RAGAdmissionOutcome, RAGLeasePolicy
 from app.rag.embeddings import EmbeddingModelCache, EmbeddingRuntime
 from app.statement_index.models import DocumentStatement
 
@@ -88,6 +89,8 @@ async def run(
     else:
         document_ids = await list_indexable_document_ids(session_factory)
 
+    completed_count = 0
+    skipped_count = 0
     for document_id in document_ids:
         async with session_factory() as session:
             ingest = DocumentIngestService(session)
@@ -98,10 +101,17 @@ async def run(
                 lease_policy=lease_policy,
             )
             await session.commit()
+        if admission.outcome is not RAGAdmissionOutcome.replaced:
+            skipped_count += 1
+            continue
         if args.enqueue:
-            await rag_dispatcher.dispatch(document_id)
+            if admission.should_dispatch:
+                await rag_dispatcher.dispatch(admission, parent_request_id=None)
+                completed_count += 1
+            else:
+                skipped_count += 1
         else:
-            await process_document_rag(
+            outcome = await process_document_rag(
                 document_id,
                 settings=settings,
                 lease_policy=lease_policy,
@@ -110,15 +120,20 @@ async def run(
                 expected_pipeline_generation_id=admission.pipeline_generation_id,
                 run_token=admission.run_token,
             )
-    count = len(document_ids)
+            if outcome is PipelineTaskOutcome.COMPLETED:
+                completed_count += 1
+            else:
+                skipped_count += 1
 
-    message = (
-        f"Queued {count} document(s)."
+    action = (
+        f"Queued {completed_count} document(s)."
         if args.enqueue
-        else f"Reindexed {count} document(s)."
+        else f"Reindexed {completed_count} document(s)."
     )
-    print(message)
-    return 0
+    if skipped_count:
+        action = f"{action[:-1]}; skipped {skipped_count} document(s)."
+    print(action)
+    return 1 if skipped_count else 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:

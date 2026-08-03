@@ -365,9 +365,6 @@ async def test_selection_resolve_returns_ocr_not_ready_when_ocr_markdown_is_inva
                 source_pdf=b"pdf",
                 ocr_markdown=ocr_markdown,
                 ocr_blocks_json=[],
-                ocr_markdown_sha256=None,
-                ocr_blocks_sha256="6" * 64,
-                source_pdf_sha256="7" * 64,
             )
         )
         document_id = document.id

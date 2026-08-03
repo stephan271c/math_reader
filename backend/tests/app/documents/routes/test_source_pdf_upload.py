@@ -116,7 +116,7 @@ async def test_upload_persists_document_and_artifact(
     assert document["original_filename"] == "paper.pdf"
     assert "content_type" not in document
     assert document["file_size"] == len(pdf_bytes)
-    assert document["checksum_sha256"] == hashlib.sha256(pdf_bytes).hexdigest()
+    assert "checksum_sha256" not in document
     assert document["status"] == "ocr_pending"
     assert document["created_at"]
     assert document["updated_at"]
@@ -144,9 +144,7 @@ async def test_upload_persists_document_and_artifact(
         assert stored.checksum_sha256 == hashlib.sha256(pdf_bytes).hexdigest()
         assert artifact is not None
         assert artifact.source_pdf == pdf_bytes
-        assert artifact.source_pdf_sha256 == hashlib.sha256(pdf_bytes).hexdigest()
         assert artifact.annotated_pdf is None
-        assert artifact.annotated_pdf_sha256 is None
         assert artifact.annotation_revision == 0
 
 
@@ -256,22 +254,11 @@ async def test_upload_request_uses_app_owned_settings_and_session_factory(
     assert extraction_config.consumed_at is None
 
 
-async def test_upload_reuses_validated_digest_for_initial_artifact(
+async def test_upload_keeps_validated_digest_as_internal_provenance(
     client,
     session_factory,
     pdf_bytes: bytes,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from doc_processing.selection import source_hashes
-
-    original_sha256_hex = source_hashes.sha256_hex
-
-    def reject_artifact_pdf_rehash(data: bytes | str) -> str:
-        if isinstance(data, bytes):
-            raise AssertionError("initial artifact must reuse the upload digest")
-        return original_sha256_hex(data)
-
-    monkeypatch.setattr(source_hashes, "sha256_hex", reject_artifact_pdf_rehash)
     project = (await client.post("/api/v1/projects", json={"name": "Project B"})).json()
 
     response = await client.post(
@@ -281,7 +268,9 @@ async def test_upload_reuses_validated_digest_for_initial_artifact(
     )
 
     assert response.status_code == 201
-    document_id = UUID(response.json()["id"])
+    payload = response.json()
+    assert "checksum_sha256" not in payload
+    document_id = UUID(payload["id"])
     expected_digest = hashlib.sha256(pdf_bytes).hexdigest()
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -289,7 +278,7 @@ async def test_upload_reuses_validated_digest_for_initial_artifact(
         assert document is not None
         assert artifact is not None
         assert document.checksum_sha256 == expected_digest
-        assert artifact.source_pdf_sha256 == expected_digest
+        assert artifact.source_pdf == pdf_bytes
 
 
 async def test_upload_commits_creation_graph_before_dispatch(
@@ -308,8 +297,10 @@ async def test_upload_commits_creation_graph_before_dispatch(
         document_id: UUID,
         *,
         extraction_config,
+        expected_pipeline_generation_id,
         parent_request_id,
     ) -> None:
+        del expected_pipeline_generation_id
         nonlocal dispatch_observed_committed_graph
         async with session_factory() as session:
             document = await session.get(Document, document_id)

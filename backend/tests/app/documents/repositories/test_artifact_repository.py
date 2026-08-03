@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import pytest
 
+import app.db.models  # noqa: F401
 from app.documents.repositories.artifacts import (
     DocumentArtifactRepository,
     require_ocr_markdown_artifact,

@@ -18,7 +18,7 @@ from app.chat.context.selection_types import ChatSelection
 from app.chat.context.turn_context_snapshot import (
     TurnContextBuildInputs,
     TurnContextMessage,
-    TurnContextSnapshotV1,
+    TurnContextSnapshot,
     build_turn_context_messages,
     snapshot_from_turn_context,
 )
@@ -57,7 +57,7 @@ class RegenerationContextRepository(Protocol):
         thread_id: UUID,
         human_message_id: UUID,
         turn_id: UUID,
-    ) -> TurnContextSnapshotV1: ...
+    ) -> TurnContextSnapshot: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,7 +66,7 @@ class ResolvedTurnContext:
 
     generated_context_drafts: tuple[TurnContextMessage, ...]
     chat_context: PreparedPdfChatContext
-    turn_context: TurnContextSnapshotV1
+    turn_context: TurnContextSnapshot
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,7 +180,7 @@ async def resolve_replay_turn_context(
     project_id: UUID,
     payload: ChatEditCommand,
     human_message_id: UUID,
-    source_turn_context: TurnContextSnapshotV1,
+    source_turn_context: TurnContextSnapshot,
     human_content: str,
     selections: Sequence[ChatSelection],
     document_loader: ProjectDocumentLoader,

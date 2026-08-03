@@ -5,6 +5,7 @@ from __future__ import annotations
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.db.models  # noqa: F401
@@ -19,7 +20,6 @@ from app.documents.alignment.sources import (
 )
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
-from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.documents.repositories.documents import DocumentsRepository
 from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
@@ -85,7 +85,6 @@ def test_read_sources_require_loaded_artifact_and_markdown() -> None:
 
 async def test_repository_read_sources_use_generation_without_hashing_payloads(
     session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fixture = alignment_source_fixture("Mapped markdown.")
     async with session_factory() as session:
@@ -105,22 +104,10 @@ async def test_repository_read_sources_use_generation_without_hashing_payloads(
             ocr_markdown=fixture.markdown_text,
             ocr_blocks_json=fixture.ocr_blocks,
         )
-        set_artifact_source_hashes(artifact)
         session.add(artifact)
         document_id = document.id
         generation_id = document.pipeline_generation_id
         await session.commit()
-
-    monkeypatch.setattr(
-        "doc_processing.selection.source_hashes.sha256_hex",
-        lambda _value: (_ for _ in ()).throw(AssertionError("read rehashed payload")),
-    )
-    monkeypatch.setattr(
-        "doc_processing.selection.source_hashes.canonical_json_sha256",
-        lambda _value: (_ for _ in ()).throw(
-            AssertionError("read serialized OCR blocks")
-        ),
-    )
 
     async with session_factory() as session:
         read_source = await DocumentsRepository(session).get_alignment_read_source(
@@ -178,8 +165,59 @@ async def test_repository_build_source_carries_generation_and_versions(
     assert source.source.pipeline_generation_id == generation_id
     assert source.ocr_revision == 0
     assert source.source.content.markdown == fixture.markdown_text
-    assert source.source.source_pdf == fixture.source_pdf
     assert source.pdf_line_index == line_index
+
+
+async def test_repository_build_source_does_not_select_source_pdf(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    fixture = alignment_source_fixture("Mapped markdown.")
+    line_index = build_pdf_line_index(fixture.source_pdf)
+    async with session_factory() as session:
+        document = Document(
+            pipeline_generation_id=uuid4(),
+            title="Narrow build source",
+            original_filename="narrow-build-source.pdf",
+            file_size=len(fixture.source_pdf),
+            checksum_sha256="9" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        session.add(
+            DocumentArtifact(
+                document_id=document.id,
+                source_pdf=fixture.source_pdf,
+                ocr_markdown=fixture.markdown_text,
+                ocr_blocks_json=fixture.ocr_blocks,
+                pdf_line_index_json=line_index.to_payload(),
+                pdf_line_index_version=PDF_LINE_INDEX_VERSION,
+            )
+        )
+        await session.commit()
+        document_id = document.id
+
+    selected_source_pdf: list[str] = []
+    engine = session_factory.kw["bind"]
+
+    def capture_sql(conn, cursor, statement, parameters, context, executemany):
+        del conn, cursor, parameters, context, executemany
+        normalized = " ".join(statement.lower().split())
+        if normalized.startswith("select") and "source_pdf" in normalized:
+            selected_source_pdf.append(statement)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
+    try:
+        async with session_factory() as session:
+            source = await DocumentsRepository(session).get_alignment_page_build_source(
+                document_id
+            )
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
+
+    assert source is not None
+    assert source.pdf_line_index == line_index
+    assert selected_source_pdf == []
 
 
 async def test_repository_alignment_sources_return_none_for_missing_document(
@@ -224,8 +262,6 @@ async def test_repository_alignment_sources_reject_missing_artifact(
         ("ocr_markdown", "   "),
         ("ocr_blocks_json", None),
         ("ocr_blocks_json", []),
-        ("source_pdf", None),
-        ("source_pdf", b""),
     ],
 )
 async def test_repository_build_source_rejects_incomplete_ocr_bundle(
@@ -236,7 +272,6 @@ async def test_repository_build_source_rejects_incomplete_ocr_bundle(
     fixture = alignment_source_fixture("Mapped markdown.")
     line_index = build_pdf_line_index(fixture.source_pdf)
     artifact_values = {
-        "source_pdf": fixture.source_pdf,
         "ocr_markdown": fixture.markdown_text,
         "ocr_blocks_json": fixture.ocr_blocks,
     }

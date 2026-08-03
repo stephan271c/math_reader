@@ -111,28 +111,14 @@ function isStatementExtractionProgress(
   return progress?.phase === "statement_extraction";
 }
 
-function isIndexingProgress(
+function isEmbeddingProgress(
   progress: DocumentProcessingProgress | null | undefined,
 ): progress is DocumentProcessingProgress {
-  return progress?.phase === "indexing";
+  return progress?.phase === "embedding";
 }
 
 function formatCompletedTotal(progress: DocumentProcessingProgress): string {
   return `${progress.completed}/${progress.total} ${progress.unit}`;
-}
-
-function formatProgressPercentage(
-  progress: DocumentProcessingProgress,
-): string {
-  if (
-    progress.total === null ||
-    progress.total === undefined ||
-    progress.total <= 0
-  ) {
-    return "0%";
-  }
-  const percentage = Math.floor((progress.completed / progress.total) * 100);
-  return `${Math.min(100, percentage)}%`;
 }
 
 export function documentStatusLabelForDocument(
@@ -165,18 +151,18 @@ export function documentStatusLabelForDocument(
   if (document.rag_indexing_state === "interrupted") {
     const progress = document.processing_progress;
     if (
-      isIndexingProgress(progress) &&
+      isEmbeddingProgress(progress) &&
       typeof progress.total === "number" &&
       progress.total > 0
     ) {
-      return `Indexing interrupted at ${formatProgressPercentage(progress)}`;
+      return `Embedding interrupted after ${formatCompletedTotal(progress)}`;
     }
-    return "Indexing interrupted";
+    return "Embedding interrupted";
   }
 
   if (
     document.status === "ocr_ready" &&
-    isIndexingProgress(document.processing_progress)
+    isEmbeddingProgress(document.processing_progress)
   ) {
     return "Ready to index";
   }
@@ -192,15 +178,15 @@ export function documentStatusLabelForDocument(
       return "Indexing status unknown";
     }
     const progress = document.processing_progress;
-    if (isIndexingProgress(progress) && typeof progress.total === "number") {
-      return `Indexing ${formatProgressPercentage(progress)}`;
+    if (isEmbeddingProgress(progress) && typeof progress.total === "number") {
+      return `Embedding ${formatCompletedTotal(progress)}`;
     }
   }
 
   if (document.status === "indexing_failed") {
     const progress = document.processing_progress;
-    if (isIndexingProgress(progress) && typeof progress.total === "number") {
-      return `Indexing failed after ${formatProgressPercentage(progress)}`;
+    if (isEmbeddingProgress(progress) && typeof progress.total === "number") {
+      return `Embedding failed after ${formatCompletedTotal(progress)}`;
     }
   }
 

@@ -53,11 +53,10 @@ async def resume_document_statements(
 ) -> DocumentRead:
     """Start or resume statement extraction with explicit current settings.
 
-    OCR-ready and failed documents atomically enter pending state.
-    Enqueue-capable attempts require current persisted PDF-line-index metadata.
-    Already-pending documents are returned without a second enqueue. When a
-    worker dispatch is needed, pending state is committed before queuing and
-    dispatch failures are translated to a service-unavailable API error.
+    OCR-ready, failed, and explicitly retried pending documents require current
+    persisted PDF-line-index metadata. Pending state is committed before broker
+    publication so workers can load it from another session. If the process dies
+    in that gap, the same endpoint republishes the pending resumable work.
     """
     resolved_extraction_config = require_request_extraction_config(
         resolve_request_extraction_config(
@@ -70,6 +69,7 @@ async def resume_document_statements(
     ingest = DocumentIngestService(session)
     admission = await ingest.mark_statement_extraction_pending_for_resume(
         document_id,
+        force_refresh=force_refresh,
     )
     document = admission.document
     if admission.should_enqueue:
@@ -78,7 +78,6 @@ async def resume_document_statements(
             await handoff_dispatcher.dispatch_statements(
                 document_id,
                 extraction_config=resolved_extraction_config,
-                force_refresh=force_refresh,
                 expected_pipeline_generation_id=document.pipeline_generation_id,
                 parent_request_id=get_request_id(request),
             )

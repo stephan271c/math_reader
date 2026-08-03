@@ -9,7 +9,7 @@ import app.document_pipeline.state as pipeline_state
 from app.document_pipeline.state import (
     DocumentPipelineStateInvariantError,
     DocumentPipelineStateService,
-    indexing_progress,
+    embedding_progress,
     statement_extraction_progress,
 )
 from app.documents.enums import DocumentStatus
@@ -54,11 +54,11 @@ def test_statement_extraction_progress_preserves_valid_counters() -> None:
     }
 
 
-def test_indexing_progress_uses_chunk_counters() -> None:
-    progress = indexing_progress(completed=100, total=2_000)
+def test_embedding_progress_uses_chunk_counters() -> None:
+    progress = embedding_progress(completed=100, total=2_000)
 
     assert progress.model_dump(mode="json") == {
-        "phase": "indexing",
+        "phase": "embedding",
         "completed": 100,
         "total": 2_000,
         "unit": "chunks",
@@ -147,7 +147,7 @@ async def test_indexing_failure_preserves_last_progress(
     document_id: UUID = await app_factory.create_document(
         status=DocumentStatus.indexing_pending
     )
-    progress = indexing_progress(completed=100, total=2_000)
+    progress = embedding_progress(completed=100, total=2_000)
 
     async with session_factory() as session:
         state = DocumentPipelineStateService(session)
@@ -179,7 +179,7 @@ async def test_resumed_indexing_start_preserves_last_progress(
     document_id: UUID = await app_factory.create_document(
         status=DocumentStatus.chunks_pending
     )
-    progress = indexing_progress(completed=100, total=2_000)
+    progress = embedding_progress(completed=100, total=2_000)
 
     async with session_factory() as session:
         state = DocumentPipelineStateService(session)

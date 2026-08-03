@@ -57,7 +57,7 @@ from app.chat.schemas import ActiveSelectionRequest
 from app.chat.context.selection_types import (
     ChatSelection,
 )
-from app.chat.context.turn_context_snapshot import TurnContextSnapshotV1
+from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.chat.runs.document_loader import CachedProjectDocumentLoader
 from app.chat.runs.selection_admission import admit_chat_selections
 from app.chat.runs.turn_context import (
@@ -498,7 +498,7 @@ class ChatRunService:
         selections: Sequence[ChatSelection],
         document_loader: CachedProjectDocumentLoader,
         workspace_state: ThreadWorkspaceState,
-        source_turn_context: TurnContextSnapshotV1,
+        source_turn_context: TurnContextSnapshot,
         missing_checkpoint_detail: str,
         canonical_assistant: ChatMessage | None = None,
     ) -> _ReplayPreparation:

@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -77,7 +77,7 @@ class ProjectsRepository:
             .options(
                 selectinload(Document.project_links),
                 selectinload(Document.artifact).load_only(
-                    DocumentArtifact.ocr_markdown_sha256
+                    DocumentArtifact.ocr_revision
                 ),
             )
             .join(ProjectDocument, ProjectDocument.document_id == Document.id)
@@ -95,10 +95,8 @@ class ProjectsRepository:
                 Document.id,
                 Document.title,
                 Document.status,
-                Document.checksum_sha256,
-                DocumentArtifact.source_pdf_sha256,
-                DocumentArtifact.ocr_markdown_sha256,
-                DocumentArtifact.ocr_blocks_sha256,
+                Document.pipeline_generation_id,
+                func.coalesce(DocumentArtifact.ocr_revision, 0).label("ocr_revision"),
             )
             .join(ProjectDocument, ProjectDocument.document_id == Document.id)
             .outerjoin(DocumentArtifact, DocumentArtifact.document_id == Document.id)
@@ -113,10 +111,8 @@ class ProjectsRepository:
                     id=str(row.id),
                     title=row.title,
                     status=status,
-                    checksum_sha256=row.checksum_sha256,
-                    source_pdf_sha256=row.source_pdf_sha256,
-                    ocr_markdown_sha256=row.ocr_markdown_sha256,
-                    ocr_blocks_sha256=row.ocr_blocks_sha256,
+                    pipeline_generation_id=str(row.pipeline_generation_id),
+                    ocr_revision=row.ocr_revision,
                 )
             )
         return snapshots

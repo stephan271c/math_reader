@@ -1,9 +1,8 @@
-"""Persistence boundary for document source artifacts and derived digests."""
+"""Persistence boundary for document source and derived artifacts."""
 
 from __future__ import annotations
 
-import hashlib
-from typing import Any, cast
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import exists, select, update
@@ -17,23 +16,6 @@ from doc_processing.layout.artifacts.pdf_line_index import (
     PdfLineIndex,
 )
 from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
-from doc_processing.selection.source_hashes import (
-    ArtifactSourceDigests,
-    build_artifact_source_digest_update,
-)
-
-
-def set_artifact_source_hashes(artifact: DocumentArtifact) -> None:
-    """Recompute nullable source digests from the artifact's current payloads."""
-
-    digests = build_artifact_source_digest_update(
-        markdown_text=artifact.ocr_markdown,
-        ocr_blocks=artifact.ocr_blocks_json,
-        source_pdf=artifact.source_pdf,
-    )
-    artifact.ocr_markdown_sha256 = digests.ocr_markdown_sha256
-    artifact.ocr_blocks_sha256 = digests.ocr_blocks_sha256
-    artifact.source_pdf_sha256 = digests.source_pdf_sha256
 
 
 def require_ocr_markdown_artifact(
@@ -157,47 +139,16 @@ class DocumentArtifactRepository:
             )
         )
 
-    async def get_source_digests_if_ocr_revision_current(
-        self,
-        *,
-        document_id: UUID,
-        expected_pipeline_generation_id: UUID,
-        expected_ocr_revision: int,
-    ) -> ArtifactSourceDigests | None:
-        row = (
-            await self.session.execute(
-                select(
-                    DocumentArtifact.ocr_markdown_sha256,
-                    DocumentArtifact.ocr_blocks_sha256,
-                    DocumentArtifact.source_pdf_sha256,
-                ).where(
-                    DocumentArtifact.document_id == document_id,
-                    DocumentArtifact.ocr_revision == expected_ocr_revision,
-                    exists(
-                        select(Document.id).where(
-                            Document.id == document_id,
-                            Document.pipeline_generation_id
-                            == expected_pipeline_generation_id,
-                        )
-                    ),
-                )
-            )
-        ).one_or_none()
-        if row is None:
-            return None
-        return ArtifactSourceDigests(*row)
-
     async def create_artifact(
         self,
         *,
         document_id: UUID,
         source_pdf: bytes | None = None,
-        source_pdf_sha256: str | None = None,
         ocr_markdown: str | None = None,
         ocr_blocks_json: OcrBlocksPayload | None = None,
         rag_manifest_json: dict[str, Any] | None = None,
     ) -> DocumentArtifact:
-        """Create an artifact row with source digests matching the payloads."""
+        """Create the artifact row for a document."""
 
         artifact = DocumentArtifact(
             document_id=document_id,
@@ -206,15 +157,6 @@ class DocumentArtifactRepository:
             ocr_blocks_json=ocr_blocks_json,
             rag_manifest_json=rag_manifest_json,
         )
-        digests = build_artifact_source_digest_update(
-            markdown_text=ocr_markdown,
-            ocr_blocks=ocr_blocks_json,
-            source_pdf=source_pdf,
-            trusted_source_pdf_sha256=source_pdf_sha256,
-        )
-        artifact.ocr_markdown_sha256 = digests.ocr_markdown_sha256
-        artifact.ocr_blocks_sha256 = digests.ocr_blocks_sha256
-        artifact.source_pdf_sha256 = digests.source_pdf_sha256
         self.session.add(artifact)
         await self.session.flush()
         return artifact
@@ -264,11 +206,6 @@ class DocumentArtifactRepository:
 
         if source.pipeline_generation_id != expected_pipeline_generation_id:
             return False
-        digests = build_artifact_source_digest_update(
-            markdown_text=source.content.markdown,
-            ocr_blocks=cast(OcrBlocksPayload, source.content.borrow_blocks()),
-            source_pdf=None,
-        )
         result = await self.session.execute(
             update(DocumentArtifact)
             .where(
@@ -285,8 +222,6 @@ class DocumentArtifactRepository:
             .values(
                 ocr_markdown=source.content.markdown,
                 ocr_blocks_json=source.content.borrow_blocks(),
-                ocr_markdown_sha256=digests.ocr_markdown_sha256,
-                ocr_blocks_sha256=digests.ocr_blocks_sha256,
                 pdf_line_index_json=pdf_line_index.to_payload(),
                 pdf_line_index_version=PDF_LINE_INDEX_VERSION,
                 ocr_revision=DocumentArtifact.ocr_revision + 1,
@@ -308,7 +243,6 @@ class DocumentArtifactRepository:
 
         artifact = await self.get_or_create_artifact(document_id)
         artifact.annotated_pdf = annotated_pdf
-        artifact.annotated_pdf_sha256 = hashlib.sha256(annotated_pdf).hexdigest()
         artifact.annotation_revision += 1
         await self.session.flush()
         await self.session.refresh(artifact)
@@ -319,7 +253,6 @@ class DocumentArtifactRepository:
 
         artifact = await self.get_or_create_artifact(document_id)
         artifact.annotated_pdf = None
-        artifact.annotated_pdf_sha256 = None
         artifact.annotation_revision += 1
         await self.session.flush()
         await self.session.refresh(artifact)

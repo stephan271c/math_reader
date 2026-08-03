@@ -49,15 +49,18 @@ export function documentProcessingRetryIntentsForDocument(
   }
   if (
     document.status === "ocr_ready" &&
-    document.processing_progress?.phase === "indexing"
+    document.processing_progress?.phase === "embedding"
   ) {
     return [{ type: "start-indexing", documentId: document.id }];
   }
   if (
     document.status === "indexing_pending" &&
-    document.processing_progress?.phase === "indexing"
+    document.processing_progress?.phase === "embedding"
   ) {
     return [];
+  }
+  if (document.status === "statements_pending") {
+    return [{ type: "resume-statements", documentId: document.id }];
   }
   if (document.status === "ocr_ready") {
     return [

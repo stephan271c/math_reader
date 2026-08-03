@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import TypeAlias
 from uuid import UUID
 
-from app.chat.context.turn_context_snapshot import TurnContextSnapshotV1
+from app.chat.context.turn_context_snapshot import TurnContextSnapshot
 from app.chat.runs.message_metadata import ResolvedEditSelections
 from app.chat.repository import ChatRepository
 from app.documents.chat_anchors.service import DocumentChatAnchorService
@@ -20,7 +20,7 @@ class ChatMessageUpdatePlan:
 
     content: str
     resolved_selections: ResolvedEditSelections
-    turn_context: TurnContextSnapshotV1
+    turn_context: TurnContextSnapshot
 
 
 @dataclass(frozen=True, slots=True)

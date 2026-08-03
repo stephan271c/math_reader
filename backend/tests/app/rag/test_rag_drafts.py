@@ -11,7 +11,6 @@ from app.rag.drafts import (
     RagEmbeddedChunk,
     RagIndexingResult,
     RagLineRegionDraft,
-    RagSourceSnapshot,
     RagSourceOffsets,
     rag_embedded_chunks_from_embeddings,
     rag_line_regions_to_payload,
@@ -26,11 +25,6 @@ from doc_processing.retrieval.contracts import (
 
 
 _DOCUMENT_ID = UUID("00000000-0000-0000-0000-000000000001")
-_NULL_SOURCE = RagSourceSnapshot(
-    ocr_markdown_sha256=None,
-    ocr_blocks_sha256=None,
-    source_pdf_sha256=None,
-)
 _CHUNKER_CONFIG = RAGChunkingConfig(max_chars=100, min_chunk_chars=0)
 _CHUNKER = RagChunkerSnapshot(version="test", config=_CHUNKER_CONFIG)
 _STATEMENT_SPAN_VALIDATION = RagStatementSpanValidationSnapshot(
@@ -78,7 +72,7 @@ def test_rag_chunker_snapshot_preserves_canonical_config_identity() -> None:
 def _result_from_chunking_payloads(chunks: list[object]) -> RagIndexingResult:
     return RagIndexingResult(
         document_id=_DOCUMENT_ID,
-        source=_NULL_SOURCE,
+        ocr_revision=1,
         chunker=_CHUNKER,
         statement_span_validation=_STATEMENT_SPAN_VALIDATION,
         chunks=tuple(RagChunkDraft.from_chunking_payload(chunk) for chunk in chunks),
@@ -749,7 +743,7 @@ def test_statement_span_validation_derives_totals_for_manifest() -> None:
     }
     result = RagIndexingResult(
         document_id=_DOCUMENT_ID,
-        source=_NULL_SOURCE,
+        ocr_revision=1,
         chunker=_CHUNKER,
         statement_span_validation=diagnostics,
         chunks=(),
@@ -807,7 +801,7 @@ def test_rag_indexing_result_derives_counts_from_chunks(
 ) -> None:
     result = RagIndexingResult(
         document_id=_DOCUMENT_ID,
-        source=_NULL_SOURCE,
+        ocr_revision=1,
         chunker=_CHUNKER,
         statement_span_validation=_STATEMENT_SPAN_VALIDATION,
         chunks=[
@@ -829,7 +823,7 @@ def test_rag_indexing_result_derives_counts_from_chunks(
 def test_rag_indexing_result_does_not_accept_derived_or_manifest_fields() -> None:
     payload = {
         "document_id": _DOCUMENT_ID,
-        "source": _NULL_SOURCE,
+        "ocr_revision": 1,
         "chunker": _CHUNKER,
         "statement_span_validation": _STATEMENT_SPAN_VALIDATION,
         "chunks": [],
@@ -845,7 +839,7 @@ def test_rag_indexing_result_does_not_accept_derived_or_manifest_fields() -> Non
 def test_rag_indexing_result_freezes_nested_values_and_serializes_manifest() -> None:
     result = RagIndexingResult(
         document_id=_DOCUMENT_ID,
-        source=_NULL_SOURCE,
+        ocr_revision=1,
         chunker=_CHUNKER,
         statement_span_validation=_STATEMENT_SPAN_VALIDATION,
         chunks=[
@@ -861,8 +855,6 @@ def test_rag_indexing_result_freezes_nested_values_and_serializes_manifest() -> 
         ],
     )
 
-    with pytest.raises(ValidationError):
-        result.source.ocr_markdown_sha256 = "mutated"
     with pytest.raises(AttributeError):
         result.chunker.config.max_chars = 200
     with pytest.raises(AttributeError):
@@ -887,6 +879,7 @@ def test_rag_indexing_result_freezes_nested_values_and_serializes_manifest() -> 
         chunk.statement_indices.append(3)  # type: ignore[union-attr]
     assert result.to_manifest_metadata() == {
         "document_id": str(_DOCUMENT_ID),
+        "ocr_revision": 1,
         "chunker_version": "test",
         "chunker_config": {"max_chars": 100, "min_chunk_chars": 0},
         "chunk_count": 1,
@@ -903,11 +896,6 @@ def test_rag_indexing_result_freezes_nested_values_and_serializes_manifest() -> 
                 "invalid_offsets": 0,
             },
             "skipped_examples": [],
-        },
-        "source_hashes": {
-            "ocr_markdown_sha256": None,
-            "ocr_blocks_sha256": None,
-            "source_pdf_sha256": None,
         },
     }
     assert chunk.model_dump(mode="json")["page_indices"] == [1]
@@ -926,7 +914,7 @@ def test_rag_manifest_uses_canonical_config_projection() -> None:
     config = ConfigWithExtendedProjection(max_chars=140, min_chunk_chars=10)
     result = RagIndexingResult(
         document_id=_DOCUMENT_ID,
-        source=_NULL_SOURCE,
+        ocr_revision=1,
         chunker=RagChunkerSnapshot(version="test", config=config),
         statement_span_validation=_STATEMENT_SPAN_VALIDATION,
         chunks=(),
@@ -943,7 +931,7 @@ def test_rag_manifest_uses_canonical_config_projection() -> None:
 def test_rag_indexing_result_with_embeddings_preserves_parent_and_order() -> None:
     result = RagIndexingResult(
         document_id=_DOCUMENT_ID,
-        source=_NULL_SOURCE,
+        ocr_revision=1,
         chunker=_CHUNKER,
         statement_span_validation=_STATEMENT_SPAN_VALIDATION,
         chunks=[
@@ -967,7 +955,7 @@ def test_rag_indexing_result_with_embeddings_preserves_parent_and_order() -> Non
     embedded = result.with_embeddings([[0.1, 0.0], [0.0, 0.1]], expected_dimensions=2)
 
     assert embedded.document_id == result.document_id
-    assert embedded.source is result.source
+    assert embedded.ocr_revision == result.ocr_revision
     assert embedded.chunker is result.chunker
     assert embedded.chunker.config is _CHUNKER_CONFIG
     assert embedded.statement_span_validation is result.statement_span_validation

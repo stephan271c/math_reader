@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -9,15 +10,14 @@ from sqlalchemy import select
 
 from app.document_pipeline.state import (
     DocumentPipelineStateService,
+    StatementPublicationStateStaleError,
     StatementPublicationSourceStaleError,
 )
-from app.documents.repositories.artifacts import set_artifact_source_hashes
-from app.documents.enums import DocumentStatus
+from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document, DocumentArtifact
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
 from app.statement_index.sanitization import AppResolvedStatements
-from doc_processing.selection.source_hashes import ArtifactSourceDigests
 
 OCR_MARKDOWN = "Lemma 1. A.\nProof of Lemma 1.\n\nTheorem 2. By Lemma 1, B."
 
@@ -81,21 +81,6 @@ def _pending_document(document_id):
     )
 
 
-def _artifact_source(artifact: DocumentArtifact) -> ArtifactSourceDigests:
-    return ArtifactSourceDigests(
-        ocr_markdown_sha256=artifact.ocr_markdown_sha256,
-        ocr_blocks_sha256=artifact.ocr_blocks_sha256,
-        source_pdf_sha256=artifact.source_pdf_sha256,
-    )
-
-
-NULL_SOURCE = ArtifactSourceDigests(
-    ocr_markdown_sha256=None,
-    ocr_blocks_sha256=None,
-    source_pdf_sha256=None,
-)
-
-
 async def test_statement_state_storage_requires_existing_artifact(
     session_factory,
 ) -> None:
@@ -110,7 +95,7 @@ async def test_statement_state_storage_requires_existing_artifact(
                 document_id=document_id,
                 app_resolved_statements=_app_resolved({"statements": []}),
                 ocr_markdown=OCR_MARKDOWN,
-                expected_source=NULL_SOURCE,
+                expected_ocr_revision=0,
                 expected_pipeline_generation_id=document.pipeline_generation_id,
             )
 
@@ -144,7 +129,7 @@ async def test_statement_state_storage_requires_ocr_artifact_before_writes(
                 document_id=document_id,
                 app_resolved_statements=_app_resolved(_resolved_payload()),
                 ocr_markdown=OCR_MARKDOWN,
-                expected_source=NULL_SOURCE,
+                expected_ocr_revision=0,
                 expected_pipeline_generation_id=document.pipeline_generation_id,
             )
 
@@ -172,7 +157,7 @@ async def test_statement_state_storage_requires_ocr_artifact_before_writes(
     assert [chunk.chunk_id for chunk in chunks] == ["stale_chunk"]
 
 
-async def test_statement_state_storage_rejects_markdown_mismatch_before_writes(
+async def test_statement_state_storage_rejects_stale_ocr_revision_before_writes(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -184,9 +169,9 @@ async def test_statement_state_storage_rejects_markdown_mismatch_before_writes(
             source_pdf=b"%PDF-1.4 source",
             ocr_markdown=OCR_MARKDOWN,
             ocr_blocks_json=[],
+            ocr_revision=2,
             rag_manifest_json={"chunk_count": 1},
         )
-        set_artifact_source_hashes(artifact)
         session.add(artifact)
         session.add(
             DocumentChunk(
@@ -200,17 +185,13 @@ async def test_statement_state_storage_rejects_markdown_mismatch_before_writes(
 
         with pytest.raises(
             StatementPublicationSourceStaleError,
-            match="current OCR source hashes",
+            match="current OCR revision",
         ):
             await DocumentPipelineStateService(session).store_statement_success(
                 document_id=document_id,
                 app_resolved_statements=_app_resolved(_resolved_payload()),
                 ocr_markdown="Different OCR markdown.",
-                expected_source=ArtifactSourceDigests(
-                    ocr_markdown_sha256="d" * 64,
-                    ocr_blocks_sha256=artifact.ocr_blocks_sha256,
-                    source_pdf_sha256=artifact.source_pdf_sha256,
-                ),
+                expected_ocr_revision=1,
                 expected_pipeline_generation_id=document.pipeline_generation_id,
             )
 
@@ -237,7 +218,7 @@ async def test_statement_state_storage_rejects_markdown_mismatch_before_writes(
     assert [chunk.chunk_id for chunk in chunks] == ["stale_chunk"]
 
 
-async def test_statement_state_storage_rejects_source_pdf_mismatch_before_writes(
+async def test_statement_state_storage_rejects_older_revision_with_same_text(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -249,9 +230,9 @@ async def test_statement_state_storage_rejects_source_pdf_mismatch_before_writes
             source_pdf=b"%PDF-1.4 current",
             ocr_markdown=OCR_MARKDOWN,
             ocr_blocks_json=[],
+            ocr_revision=3,
             rag_manifest_json={"chunk_count": 1},
         )
-        set_artifact_source_hashes(artifact)
         session.add(artifact)
         session.add(
             DocumentChunk(
@@ -268,11 +249,7 @@ async def test_statement_state_storage_rejects_source_pdf_mismatch_before_writes
                 document_id=document_id,
                 app_resolved_statements=_app_resolved(_resolved_payload()),
                 ocr_markdown=OCR_MARKDOWN,
-                expected_source=ArtifactSourceDigests(
-                    ocr_markdown_sha256=artifact.ocr_markdown_sha256,
-                    ocr_blocks_sha256=artifact.ocr_blocks_sha256,
-                    source_pdf_sha256="f" * 64,
-                ),
+                expected_ocr_revision=2,
                 expected_pipeline_generation_id=document.pipeline_generation_id,
             )
 
@@ -300,9 +277,9 @@ async def test_statement_state_storage_claims_matching_source_and_replaces_outpu
             source_pdf=b"%PDF-1.4 current",
             ocr_markdown=OCR_MARKDOWN,
             ocr_blocks_json=[],
+            ocr_revision=1,
             rag_manifest_json={"chunk_count": 1},
         )
-        set_artifact_source_hashes(artifact)
         session.add_all(
             [
                 document,
@@ -321,7 +298,7 @@ async def test_statement_state_storage_claims_matching_source_and_replaces_outpu
             document_id=document_id,
             app_resolved_statements=_app_resolved(_resolved_payload()),
             ocr_markdown=OCR_MARKDOWN,
-            expected_source=_artifact_source(artifact),
+            expected_ocr_revision=artifact.ocr_revision,
             expected_pipeline_generation_id=document.pipeline_generation_id,
         )
 
@@ -348,11 +325,122 @@ async def test_statement_state_storage_claims_matching_source_and_replaces_outpu
     assert document.processing_progress_json is None
 
 
+async def test_late_same_generation_statement_delivery_preserves_current_rag_work(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    async with session_factory() as session:
+        document = _pending_document(document_id)
+        artifact = DocumentArtifact(
+            document_id=document_id,
+            source_pdf=b"%PDF-1.4 source",
+            ocr_markdown=OCR_MARKDOWN,
+            ocr_blocks_json=[],
+            ocr_revision=1,
+        )
+        session.add_all([document, artifact])
+        await session.flush()
+        generation_id = document.pipeline_generation_id
+        await session.commit()
+
+    initial_reads = {"a": asyncio.Event(), "b": asyncio.Event()}
+    releases = {"a": asyncio.Event(), "b": asyncio.Event()}
+
+    async def publish(label: str, statements: AppResolvedStatements) -> None:
+        async with session_factory() as session:
+            status = await session.scalar(
+                select(Document.status).where(Document.id == document_id)
+            )
+        assert status == DocumentStatus.statements_pending
+        initial_reads[label].set()
+        await releases[label].wait()
+        async with session_factory() as session:
+            await DocumentPipelineStateService(session).store_statement_success(
+                document_id=document_id,
+                expected_pipeline_generation_id=generation_id,
+                app_resolved_statements=statements,
+                ocr_markdown=OCR_MARKDOWN,
+                expected_ocr_revision=1,
+            )
+            await session.commit()
+
+    delivery_a = asyncio.create_task(publish("a", _app_resolved(_resolved_payload())))
+    delivery_b = asyncio.create_task(publish("b", _app_resolved({"statements": []})))
+    await asyncio.gather(initial_reads["a"].wait(), initial_reads["b"].wait())
+
+    releases["a"].set()
+    await delivery_a
+    run_token = uuid4()
+    progress = {
+        "phase": "embedding",
+        "completed": 1,
+        "total": 2,
+        "unit": "chunks",
+        "message": None,
+    }
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert document is not None
+        assert artifact is not None
+        document.status = DocumentStatus.indexing_pending
+        document.processing_progress_json = progress
+        document.rag_indexing_state = RAGIndexingState.active
+        document.rag_indexing_run_token = run_token
+        document.rag_embedding_plan_key = "p" * 64
+        document.rag_indexing_lease_expires_at = datetime.now(UTC) + timedelta(
+            minutes=5
+        )
+        artifact.rag_manifest_json = {"chunk_count": 1}
+        session.add(
+            DocumentChunk(
+                document_id=document_id,
+                chunk_id="current-checkpoint",
+                text="Current chunk.",
+                search_text="current chunk",
+                embedding=[1.0, 0.0],
+            )
+        )
+        await session.commit()
+
+    releases["b"].set()
+    with pytest.raises(StatementPublicationStateStaleError):
+        await delivery_b
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        statement_indices = list(
+            await session.scalars(
+                select(DocumentStatement.statement_index)
+                .where(DocumentStatement.document_id == document_id)
+                .order_by(DocumentStatement.statement_index)
+            )
+        )
+        chunks = list(
+            await session.scalars(
+                select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+            )
+        )
+
+    assert document is not None
+    assert artifact is not None
+    assert statement_indices == [0, 1]
+    assert [chunk.chunk_id for chunk in chunks] == ["current-checkpoint"]
+    assert chunks[0].embedding is not None
+    assert artifact.rag_manifest_json == {"chunk_count": 1}
+    assert document.status == DocumentStatus.indexing_pending
+    assert document.processing_progress_json == progress
+    assert document.rag_indexing_state == RAGIndexingState.active
+    assert document.rag_indexing_run_token == run_token
+    assert document.rag_embedding_plan_key == "p" * 64
+
+
 async def test_stale_statement_publication_loses_to_same_markdown_new_geometry(
     session_factory,
     monkeypatch,
 ) -> None:
-    """Two sessions deterministically prove the three-hash claim owns writes."""
+    """Two sessions deterministically prove the OCR revision claim owns writes."""
 
     document_id = uuid4()
     async with session_factory() as session:
@@ -362,9 +450,9 @@ async def test_stale_statement_publication_loses_to_same_markdown_new_geometry(
             source_pdf=b"%PDF-1.4 source",
             ocr_markdown=OCR_MARKDOWN,
             ocr_blocks_json=[{"type": "old_geometry"}],
+            ocr_revision=1,
         )
-        set_artifact_source_hashes(artifact)
-        stale_source = _artifact_source(artifact)
+        stale_ocr_revision = artifact.ocr_revision
         session.add_all([document, artifact])
         await session.commit()
 
@@ -372,13 +460,13 @@ async def test_stale_statement_publication_loses_to_same_markdown_new_geometry(
     resume_claim = asyncio.Event()
     original_claim = DocumentPipelineStateService._claim_statement_publication_source
 
-    async def paused_claim(self, *, document_id, expected_source):
+    async def paused_claim(self, *, document_id, expected_ocr_revision):
         claim_reached.set()
         await resume_claim.wait()
         return await original_claim(
             self,
             document_id=document_id,
-            expected_source=expected_source,
+            expected_ocr_revision=expected_ocr_revision,
         )
 
     monkeypatch.setattr(
@@ -394,7 +482,7 @@ async def test_stale_statement_publication_loses_to_same_markdown_new_geometry(
                     document_id=document_id,
                     app_resolved_statements=_app_resolved(_resolved_payload()),
                     ocr_markdown=OCR_MARKDOWN,
-                    expected_source=stale_source,
+                    expected_ocr_revision=stale_ocr_revision,
                     expected_pipeline_generation_id=document.pipeline_generation_id,
                 )
 
@@ -406,8 +494,8 @@ async def test_stale_statement_publication_loses_to_same_markdown_new_geometry(
         assert current_document is not None
         assert current_artifact is not None
         current_artifact.ocr_blocks_json = [{"type": "new_geometry"}]
+        current_artifact.ocr_revision += 1
         current_artifact.rag_manifest_json = {"revision": "new"}
-        set_artifact_source_hashes(current_artifact)
         current_document.status = DocumentStatus.indexed
         replacement_session.add(
             DocumentStatement(
@@ -452,7 +540,7 @@ async def test_stale_statement_publication_loses_to_same_markdown_new_geometry(
     assert current_document is not None
     assert current_artifact is not None
     assert current_artifact.ocr_markdown == OCR_MARKDOWN
-    assert current_artifact.ocr_blocks_sha256 != stale_source.ocr_blocks_sha256
+    assert current_artifact.ocr_revision == stale_ocr_revision + 1
     assert current_artifact.rag_manifest_json == {"revision": "new"}
     assert current_document.status == DocumentStatus.indexed
     assert statement_indices == [99]

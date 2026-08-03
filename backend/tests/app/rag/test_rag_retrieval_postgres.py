@@ -291,6 +291,57 @@ async def test_production_retrieval_query_ranks_and_scopes_real_pgvector_rows(
     )
 
 
+async def test_retrieval_hides_chunks_until_indexed_status_is_published(
+    postgres_session_factory,
+) -> None:
+    project_id = UUID("16000000-0000-0000-0000-000000000001")
+    published_document_id = UUID("26000000-0000-0000-0000-000000000001")
+    pending_document_id = UUID("26000000-0000-0000-0000-000000000002")
+    pending_document = _document(pending_document_id, "l")
+    pending_document.status = DocumentStatus.indexing_pending
+
+    async with postgres_session_factory() as session:
+        session.add(Project(id=project_id, name="RAG publication visibility"))
+        session.add_all(
+            [
+                _document(published_document_id, "k"),
+                pending_document,
+                ProjectDocument(
+                    project_id=project_id,
+                    document_id=published_document_id,
+                ),
+                ProjectDocument(
+                    project_id=project_id,
+                    document_id=pending_document_id,
+                ),
+                _chunk(
+                    "37000000-0000-0000-0000-000000000001",
+                    published_document_id,
+                    "published",
+                    embedding=0.1,
+                    search_text="checkpoint visibility",
+                ),
+                _chunk(
+                    "37000000-0000-0000-0000-000000000002",
+                    pending_document_id,
+                    "pending-checkpoint",
+                    embedding=10.0,
+                    search_text="checkpoint visibility",
+                ),
+            ]
+        )
+        await session.commit()
+
+    results = await _retrieve(
+        postgres_session_factory,
+        query="checkpoint visibility",
+        project_id=project_id,
+        limit=10,
+    )
+
+    assert [result.chunk_id for result in results] == ["published"]
+
+
 async def test_equal_bm25_scores_have_deterministic_uuid_membership_at_cutoff(
     postgres_session_factory,
     monkeypatch: pytest.MonkeyPatch,

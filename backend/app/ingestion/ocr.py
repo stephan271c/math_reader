@@ -72,18 +72,11 @@ class DocumentOcrService:
         self,
         document_id: UUID,
         *,
-        expected_pipeline_generation_id: UUID | None = None,
+        expected_pipeline_generation_id: UUID,
         correlation: CorrelationSnapshot | None = None,
     ) -> PipelineTaskOutcome:
         recorder = self._stage_recorder(document_id, correlation)
         try:
-            if expected_pipeline_generation_id is None:
-                async with self.session_factory() as session:
-                    document = await DocumentPipelineStateService(
-                        session
-                    )._get_document_or_raise(document_id)
-                    expected_pipeline_generation_id = document.pipeline_generation_id
-            assert expected_pipeline_generation_id is not None
             source_pdf = await self._load_source_pdf_preflight(
                 document_id,
                 expected_pipeline_generation_id,
@@ -104,15 +97,11 @@ class DocumentOcrService:
         except DocumentPipelineDocumentMissing:
             return PipelineTaskOutcome.SKIPPED
         except DocumentPipelineGenerationStaleError:
-            return PipelineTaskOutcome.SKIPPED
+            return PipelineTaskOutcome.SKIPPED_STALE_GENERATION
         except OcrPublicationSourceStaleError:
             return PipelineTaskOutcome.SKIPPED
         except Exception:
-            if expected_pipeline_generation_id is not None:
-                await self._mark_failed(
-                    document_id,
-                    expected_pipeline_generation_id,
-                )
+            await self._mark_failed(document_id, expected_pipeline_generation_id)
             raise
         return PipelineTaskOutcome.COMPLETED
 
@@ -266,6 +255,12 @@ class DocumentOcrService:
                     fields={"missing_document": True},
                 ),
                 ObservedStageExceptionStatus(
+                    exception_type=DocumentPipelineGenerationStaleError,
+                    status="skipped",
+                    message="OCR storage skipped because its generation is stale.",
+                    fields={"stale_generation": True},
+                ),
+                ObservedStageExceptionStatus(
                     exception_type=OcrPublicationSourceStaleError,
                     status="skipped",
                     message=("OCR storage skipped because its source PDF is stale."),
@@ -316,7 +311,6 @@ class DocumentOcrService:
             source = AlignmentSourceSnapshot(
                 pipeline_generation_id=expected_pipeline_generation_id,
                 content=content,
-                source_pdf=source_pdf.payload,
             )
             await DocumentPipelineStateService(session).store_ocr_success(
                 document_id=document_id,

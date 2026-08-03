@@ -42,7 +42,6 @@ from doc_processing.layout.artifacts.pdf_line_index import (
     build_pdf_line_index,
 )
 from doc_processing.selection.shards import ALIGNMENT_VERSION, SelectionAlignmentIndex
-from doc_processing.selection.source_hashes import ArtifactSourceDigests
 from tests.app.factories import default_ocr_source_pdf
 from tests.ocr_fixtures import canonical_ocr_block
 
@@ -59,9 +58,6 @@ async def test_load_document_ocr_source_carries_generation_and_canonical_content
         source_pdf=source_pdf,
         markdown="Theorem 1.",
         blocks=blocks,
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256="c" * 64,
     )
 
     async with session_factory() as session:
@@ -143,9 +139,6 @@ async def test_layout_source_loads_one_complete_persisted_alignment_index(
     await _seed_document(
         session_factory,
         document_id=document_id,
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256="c" * 64,
     )
     expected_index = SelectionAlignmentIndex(lines=())
     calls: list[tuple[set[int], UUID]] = []
@@ -205,9 +198,6 @@ async def test_layout_source_uses_all_or_none_dynamic_alignment_fallback(
     await _seed_document(
         session_factory,
         document_id=document_id,
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256="c" * 64,
     )
     dynamic_build_calls = 0
 
@@ -295,9 +285,6 @@ async def test_layout_source_propagates_current_alignment_invariant_errors(
     await _seed_document(
         session_factory,
         document_id=document_id,
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256="c" * 64,
     )
 
     class InvalidAlignmentIndexService:
@@ -327,9 +314,6 @@ async def test_statement_and_rag_style_loads_reuse_one_context_then_invalidate_s
     await _seed_document(
         session_factory,
         document_id=document_id,
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256="c" * 64,
         pipeline_generation_id=generation_id,
     )
 
@@ -380,7 +364,6 @@ async def test_statement_and_rag_style_loads_reuse_one_context_then_invalidate_s
             .where(DocumentArtifact.document_id == document_id)
             .values(
                 ocr_blocks_json=[[canonical_ocr_block("Replacement document text.")]],
-                ocr_blocks_sha256="e" * 64,
                 ocr_revision=DocumentArtifact.ocr_revision + 1,
             )
         )
@@ -411,9 +394,6 @@ async def test_non_verbose_layout_cache_preserves_hits_without_detail_work(
     await _seed_document(
         session_factory,
         document_id=document_id,
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256="c" * 64,
         pipeline_generation_id=generation_id,
     )
     monkeypatch.setattr(
@@ -437,7 +417,7 @@ async def test_non_verbose_layout_cache_preserves_hits_without_detail_work(
     clear_ocr_layout_source_cache()
 
 
-async def test_cached_layout_snapshot_cannot_bypass_statement_source_fence(
+async def test_cached_layout_snapshot_cannot_bypass_statement_revision_fence(
     session_factory,
 ) -> None:
     clear_ocr_layout_source_cache()
@@ -445,9 +425,6 @@ async def test_cached_layout_snapshot_cannot_bypass_statement_source_fence(
     await _seed_document(
         session_factory,
         document_id=document_id,
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256="c" * 64,
     )
     cached = await load_pdf_backed_ocr_layout_source(
         session_factory, document_id=document_id
@@ -455,17 +432,12 @@ async def test_cached_layout_snapshot_cannot_bypass_statement_source_fence(
     async with session_factory() as session:
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
-        stale_source = ArtifactSourceDigests(
-            ocr_markdown_sha256=artifact.ocr_markdown_sha256,
-            ocr_blocks_sha256=artifact.ocr_blocks_sha256,
-            source_pdf_sha256=artifact.source_pdf_sha256,
-        )
         await session.execute(
             update(DocumentArtifact)
             .where(DocumentArtifact.document_id == document_id)
             .values(
                 ocr_blocks_json=[[canonical_ocr_block("Replacement document text.")]],
-                ocr_blocks_sha256="e" * 64,
+                ocr_revision=DocumentArtifact.ocr_revision + 1,
             )
         )
         await session.commit()
@@ -480,7 +452,7 @@ async def test_cached_layout_snapshot_cannot_bypass_statement_source_fence(
                     {"statements": []}
                 ),
                 ocr_markdown=cached.ocr_source.content.markdown,
-                expected_source=stale_source,
+                expected_ocr_revision=cached.ocr_source.ocr_revision,
                 expected_pipeline_generation_id=document.pipeline_generation_id,
             )
 
@@ -497,9 +469,6 @@ async def test_layout_source_cache_coalesces_concurrent_misses(
     await _seed_document(
         session_factory,
         document_id=document_id,
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256="c" * 64,
     )
     original_load = ocr_source_module.load_document_ocr_source
     entered = asyncio.Event()
@@ -540,9 +509,6 @@ async def test_dynamic_layout_cache_misses_when_persisted_alignment_appears(
     await _seed_document(
         session_factory,
         document_id=document_id,
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256="c" * 64,
         pipeline_generation_id=generation_id,
     )
     dynamic = await load_pdf_backed_ocr_layout_source(
@@ -592,9 +558,6 @@ async def test_layout_source_cache_evicts_least_recently_used_entry(
         await _seed_document(
             session_factory,
             document_id=document_id,
-            ocr_markdown_sha256=f"{index + 1:x}" * 64,
-            ocr_blocks_sha256=f"{index + 4:x}" * 64,
-            source_pdf_sha256="c" * 64,
         )
 
     first = await load_pdf_backed_ocr_layout_source(
@@ -638,9 +601,6 @@ async def test_persisted_layout_cache_invalidates_alignment_version_and_generati
     await _seed_document(
         session_factory,
         document_id=document_id,
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256="c" * 64,
         pipeline_generation_id=generation_id,
     )
     async with session_factory() as session:
@@ -735,9 +695,6 @@ async def test_cancelled_waiter_does_not_cancel_shared_layout_build(
     await _seed_document(
         session_factory,
         document_id=document_id,
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256="c" * 64,
     )
     original_load = ocr_source_module.load_document_ocr_source
     entered = asyncio.Event()
@@ -785,9 +742,6 @@ async def test_failed_layout_build_is_not_cached(
     await _seed_document(
         session_factory,
         document_id=document_id,
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256="c" * 64,
     )
     original_build = ocr_source_module.build_document_layout_context
     build_calls = 0
@@ -828,9 +782,6 @@ async def test_cache_clear_during_build_prevents_late_snapshot_promotion(
     await _seed_document(
         session_factory,
         document_id=document_id,
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256="c" * 64,
     )
     original_load = ocr_source_module.load_document_ocr_source
     entered = asyncio.Event()
@@ -970,9 +921,6 @@ async def _seed_document(
     source_pdf: bytes | None = None,
     markdown: str = "Document text.",
     blocks: OcrBlocksPayload | None = None,
-    ocr_markdown_sha256: str | None = None,
-    ocr_blocks_sha256: str | None = None,
-    source_pdf_sha256: str | None = None,
     include_pdf_line_index: bool = True,
     pdf_line_index_version: int | None = None,
     pipeline_generation_id: UUID | None = None,
@@ -980,7 +928,6 @@ async def _seed_document(
     stored_source_pdf = (
         source_pdf if source_pdf is not None else default_ocr_source_pdf()
     )
-    stored_source_pdf_sha256 = source_pdf_sha256 or "d" * 64
     line_index = build_pdf_line_index(stored_source_pdf)
     async with session_factory() as session:
         session.add(
@@ -1001,9 +948,6 @@ async def _seed_document(
             ocr_blocks_json=blocks
             if blocks is not None
             else [[canonical_ocr_block(markdown)]],
-            ocr_markdown_sha256=ocr_markdown_sha256,
-            ocr_blocks_sha256=ocr_blocks_sha256,
-            source_pdf_sha256=stored_source_pdf_sha256,
         )
         if include_pdf_line_index:
             artifact.pdf_line_index_json = line_index.to_payload()

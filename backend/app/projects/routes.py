@@ -27,8 +27,6 @@ from app.chat.runs.retained import get_retained_chat_run_manager
 from app.core.config import PipelineDiagnosticDetail
 from app.core.error_responses import error_response_metadata
 from app.core.request_id import get_request_id
-from app.document_pipeline.state import indexing_progress
-from app.documents.enums import DocumentStatus
 from app.documents.exceptions import DocumentNotFoundError
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.schemas import DocumentRead
@@ -45,7 +43,6 @@ from app.projects.schemas import (
     ProjectRead,
     ProjectUpdate,
 )
-from app.rag.repository import RAGCheckpointProgressReader
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -201,29 +198,7 @@ async def list_project_documents(
     repository = ProjectsRepository(session)
     await _require_project(repository, project_id)
     documents = await repository.list_documents(project_id)
-    checkpoint_progress = await RAGCheckpointProgressReader(
-        session
-    ).progress_by_document_ids([document.id for document in documents])
-    result: list[DocumentRead] = []
-    for document in documents:
-        serialized = serialize_document(document)
-        if document.status in {
-            DocumentStatus.ocr_ready,
-            DocumentStatus.indexing_pending,
-            DocumentStatus.chunks_pending,
-            DocumentStatus.indexing_failed,
-        }:
-            progress = checkpoint_progress[document.id]
-            serialized = serialized.model_copy(
-                update={
-                    "processing_progress": indexing_progress(
-                        completed=progress.completed,
-                        total=progress.total,
-                    )
-                }
-            )
-        result.append(serialized)
-    return result
+    return [serialize_document(document) for document in documents]
 
 
 @router.post(

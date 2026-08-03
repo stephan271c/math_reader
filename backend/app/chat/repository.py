@@ -60,8 +60,8 @@ from app.chat.context.selection_types import (
     chat_selections_to_storage_v1,
 )
 from app.chat.context.turn_context_snapshot import (
+    TurnContextSnapshot,
     TurnContextSnapshotDecodeError,
-    TurnContextSnapshotV1,
 )
 from app.chat.context.project_documents import (
     PROJECT_DOCUMENT_SNAPSHOT_LEDGER_METADATA_KEY,
@@ -919,7 +919,7 @@ class ChatRepository:
         thread_id: UUID,
         human_message_id: UUID,
         turn_id: UUID,
-    ) -> TurnContextSnapshotV1:
+    ) -> TurnContextSnapshot:
         """Hydrate the one canonical snapshot for an exact human turn."""
 
         row = (
@@ -1012,7 +1012,7 @@ class ChatRepository:
         message_id: UUID,
         turn_id: UUID,
         content: str,
-        turn_context: TurnContextSnapshotV1,
+        turn_context: TurnContextSnapshot,
         metadata_json: HumanChatMessageMetadataV2 | None = None,
     ) -> ChatMessage:
         """Stage a current human write with caller-owned message and turn IDs.
@@ -1078,7 +1078,7 @@ class ChatRepository:
         *,
         content: str,
         selections: Sequence[ChatSelection],
-        turn_context: TurnContextSnapshotV1,
+        turn_context: TurnContextSnapshot,
         turn_id: UUID,
     ) -> ChatMessage:
         """Serialize the admitted Edit selection tuple once at its SQL owner."""
@@ -1123,7 +1123,7 @@ class ChatRepository:
         self,
         *,
         thread: ChatThread,
-        turn_context: TurnContextSnapshotV1,
+        turn_context: TurnContextSnapshot,
     ) -> None:
         """Stage bounded document state from the replacement human snapshot."""
 
@@ -1166,13 +1166,13 @@ def _visible_messages_select(thread_id: UUID):
 def _hydrate_human_turn_context_snapshot(
     human_message_id: UUID,
     raw: object,
-) -> TurnContextSnapshotV1:
+) -> TurnContextSnapshot:
     if raw is None:
         raise TurnContextSnapshotDecodeError(
             f"Human message {human_message_id} has no turn context snapshot."
         )
     try:
-        return TurnContextSnapshotV1.from_metadata(raw)
+        return TurnContextSnapshot.from_metadata(raw)
     except TurnContextSnapshotDecodeError as exc:
         raise TurnContextSnapshotDecodeError(
             f"Human message {human_message_id} has an invalid turn context snapshot: "

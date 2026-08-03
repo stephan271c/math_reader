@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import func, select
 
 from app.core.request_id import REQUEST_ID_HEADER
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document, DocumentArtifact
+from app.documents.models import (
+    Document,
+    DocumentArtifact,
+    DocumentStatementExtractionPart,
+)
 from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
 from tests.app.documents.routes.document_enqueue_scenarios import (
     _document_status,
@@ -115,7 +120,7 @@ async def test_resume_document_statements_commits_pending_state_before_dispatch(
     )
     assert dispatched_id == str(document_id)
     assert config_reference is not None
-    assert force_refresh is True
+    assert force_refresh is False
     assert parent_request_id == "req_statement_commit_visibility"
 
 
@@ -141,7 +146,7 @@ async def test_resume_document_statements_starts_from_ocr_ready(
     assert captured_document_tasks.statement_payloads()[0][0] == str(document_id)
 
 
-async def test_resume_document_statements_does_not_republish_pending_work(
+async def test_resume_document_statements_republishes_pending_work_without_clearing_cache(
     client,
     app_factory: AppTestFactory,
     session_factory,
@@ -153,10 +158,16 @@ async def test_resume_document_statements_does_not_republish_pending_work(
         document = await session.get(Document, document_id)
         assert document is not None
         document.status = DocumentStatus.statements_pending
-        artifact = await session.get(DocumentArtifact, document_id)
-        assert artifact is not None
-        artifact.pdf_line_index_json = None
-        artifact.pdf_line_index_version = None
+        session.add(
+            DocumentStatementExtractionPart(
+                document_id=document_id,
+                run_key="p" * 64,
+                chunk_id="chunk-0",
+                source_start=0,
+                source_end=4,
+                payload_json={"statements": []},
+            )
+        )
         await session.commit()
 
     response = await client.post(
@@ -166,7 +177,56 @@ async def test_resume_document_statements_does_not_republish_pending_work(
 
     assert response.status_code == 200
     assert response.json()["status"] == "statements_pending"
+    assert len(captured_document_tasks.statement_calls) == 1
+    assert captured_document_tasks.statement_calls[0].force_refresh is False
+    async with session_factory() as session:
+        remaining = await session.scalar(
+            select(func.count())
+            .select_from(DocumentStatementExtractionPart)
+            .where(DocumentStatementExtractionPart.document_id == document_id)
+        )
+    assert remaining == 1
+
+
+async def test_resume_document_statements_rejects_force_refresh_while_pending(
+    client,
+    app_factory: AppTestFactory,
+    session_factory,
+    pdf_bytes: bytes,
+    captured_document_tasks,
+) -> None:
+    _, document_id = await _statement_failed_document_for_resume(app_factory, pdf_bytes)
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.statements_pending
+        session.add(
+            DocumentStatementExtractionPart(
+                document_id=document_id,
+                run_key="q" * 64,
+                chunk_id="chunk-0",
+                source_start=0,
+                source_end=4,
+                payload_json={"statements": []},
+            )
+        )
+        await session.commit()
+
+    response = await client.post(
+        f"/api/v1/documents/{document_id}/statements/resume?force_refresh=true",
+        json=_request_extraction_config("pending-force-key"),
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "document_statement_extraction_busy"
     assert captured_document_tasks.statement_calls == []
+    async with session_factory() as session:
+        remaining = await session.scalar(
+            select(func.count())
+            .select_from(DocumentStatementExtractionPart)
+            .where(DocumentStatementExtractionPart.document_id == document_id)
+        )
+    assert remaining == 1
 
 
 async def test_resume_document_statements_rejects_stale_line_index_without_enqueue(
@@ -196,13 +256,26 @@ async def test_resume_document_statements_rejects_stale_line_index_without_enque
     )
 
 
-async def test_resume_document_statements_preserves_force_refresh(
+async def test_resume_document_statements_force_refresh_clears_cache_before_enqueue(
     client,
     app_factory: AppTestFactory,
+    session_factory,
     pdf_bytes: bytes,
     captured_document_tasks,
 ) -> None:
     _, document_id = await _statement_failed_document_for_resume(app_factory, pdf_bytes)
+    async with session_factory() as session:
+        session.add(
+            DocumentStatementExtractionPart(
+                document_id=document_id,
+                run_key="r" * 64,
+                chunk_id="chunk-0",
+                source_start=0,
+                source_end=4,
+                payload_json={"statements": []},
+            )
+        )
+        await session.commit()
 
     response = await client.post(
         f"/api/v1/documents/{document_id}/statements/resume?force_refresh=true",
@@ -210,7 +283,14 @@ async def test_resume_document_statements_preserves_force_refresh(
     )
 
     assert response.status_code == 200
-    assert captured_document_tasks.statement_calls[0].force_refresh is True
+    assert captured_document_tasks.statement_calls[0].force_refresh is False
+    async with session_factory() as session:
+        remaining = await session.scalar(
+            select(func.count())
+            .select_from(DocumentStatementExtractionPart)
+            .where(DocumentStatementExtractionPart.document_id == document_id)
+        )
+    assert remaining == 0
 
 
 async def test_resume_document_statements_returns_503_when_enqueue_fails(

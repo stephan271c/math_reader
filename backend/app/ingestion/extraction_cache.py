@@ -12,9 +12,6 @@ from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.models import DocumentStatementExtractionPart
 from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import NormalizedExtractionPayload
-from doc_processing.extraction.extraction_runner import (
-    extraction_source_text_sha256,
-)
 
 
 class DocumentStatementExtractionCacheInvariantError(RuntimeError):
@@ -51,8 +48,8 @@ def _hydrate_normalized_extraction_payload(
 class DocumentStatementExtractionCache:
     """Cache normalized per-chunk LLM extraction outputs for a document.
 
-    Parts are keyed by run key and chunk id, then guarded by source offsets and
-    the source text hash. Matching app-written JSON is mechanically hydrated as
+    Parts are keyed by run key and chunk id, then guarded by source offsets.
+    Matching app-written JSON is mechanically hydrated as
     ``NormalizedExtractionPayload``. It is not guaranteed to satisfy final app
     statement-index validation; that happens after all chunks are collected,
     enriched, and reference-resolved.
@@ -63,7 +60,7 @@ class DocumentStatementExtractionCache:
         session_factory: async_sessionmaker[AsyncSession],
         *,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID | None = None,
+        expected_pipeline_generation_id: UUID,
     ) -> None:
         self.session_factory = session_factory
         self.document_id = document_id
@@ -96,10 +93,6 @@ class DocumentStatementExtractionCache:
             if chunk is None:
                 continue
             if row.source_start != chunk.start or row.source_end != chunk.end:
-                continue
-            if row.source_text_sha256 != extraction_source_text_sha256(
-                chunk.source_text
-            ):
                 continue
             payloads[row.chunk_id] = _hydrate_normalized_extraction_payload(
                 row.payload_json,
@@ -138,11 +131,9 @@ class DocumentStatementExtractionCache:
         chunk: MarkdownChunk,
         payload: NormalizedExtractionPayload,
     ) -> None:
-        source_text_sha256 = extraction_source_text_sha256(chunk.source_text)
         values = {
             "source_start": chunk.start,
             "source_end": chunk.end,
-            "source_text_sha256": source_text_sha256,
             "payload_json": _serialize_normalized_extraction_payload(payload),
         }
         async with self.session_factory() as session:
@@ -178,9 +169,6 @@ class DocumentStatementExtractionCache:
         lock: bool = False,
     ) -> None:
         state = DocumentPipelineStateService(session)
-        if self.expected_pipeline_generation_id is None:
-            await state._get_document_or_raise(self.document_id)
-            return
         await state.require_current_generation(
             document_id=self.document_id,
             expected_pipeline_generation_id=self.expected_pipeline_generation_id,

@@ -44,7 +44,7 @@ OcrDispatch = Callable[
     Awaitable[EnqueuedPipelineTask],
 ]
 StatementDispatch = Callable[
-    [UUID, ExtractionTaskReference, bool, str | None],
+    [UUID, ExtractionTaskReference, str | None],
     Awaitable[EnqueuedPipelineTask],
 ]
 
@@ -64,8 +64,10 @@ class _FakeDispatchGateway:
         document_id,
         extraction_config_reference,
         *,
+        expected_pipeline_generation_id,
         parent_request_id,
     ) -> EnqueuedPipelineTask:
+        assert isinstance(expected_pipeline_generation_id, UUID)
         if self.ocr is None:
             raise AssertionError("Unexpected OCR dispatch.")
         return await self.ocr(
@@ -79,15 +81,15 @@ class _FakeDispatchGateway:
         document_id,
         extraction_config_reference,
         *,
-        force_refresh,
+        expected_pipeline_generation_id,
         parent_request_id,
     ) -> EnqueuedPipelineTask:
+        assert isinstance(expected_pipeline_generation_id, UUID)
         if self.statements is None:
             raise AssertionError("Unexpected statement dispatch.")
         return await self.statements(
             document_id,
             extraction_config_reference,
-            force_refresh,
             parent_request_id,
         )
 
@@ -99,6 +101,15 @@ def _dispatcher_with_publisher(session_factory, gateway):
         settings=settings,
         publisher=gateway,
     )
+
+
+async def _generation(session_factory, document_id: UUID) -> UUID:
+    async with session_factory() as session:
+        generation_id = await session.scalar(
+            select(Document.pipeline_generation_id).where(Document.id == document_id)
+        )
+    assert generation_id is not None
+    return generation_id
 
 
 def _enqueued(document_id: UUID, phase: str) -> EnqueuedPipelineTask:
@@ -279,6 +290,9 @@ async def test_dispatch_failure_preserves_original_exception_when_cleanup_fails(
                     chunk_limit=10000,
                     source="request",
                 ),
+                expected_pipeline_generation_id=await _generation(
+                    session_factory, document_id
+                ),
                 parent_request_id=None,
             )
 
@@ -289,7 +303,7 @@ async def test_dispatch_failure_preserves_original_exception_when_cleanup_fails(
         pytest.param("ocr", id="ocr dispatch cleanup preserves signature"),
         pytest.param(
             "statement",
-            id="statement dispatch cleanup preserves force-refresh signature",
+            id="statement dispatch cleanup preserves signature",
         ),
     ],
 )
@@ -317,12 +331,11 @@ async def test_dispatch_failure_deletes_new_handoff_row_and_reraises(
         raise CeleryOperationalError("Redis is unavailable.")
 
     async def fail_statement_dispatch(
-        document_id, extraction_config_reference, force_refresh, parent_request_id
+        document_id, extraction_config_reference, parent_request_id
     ) -> EnqueuedPipelineTask:
         captured["signature"] = (
             document_id,
             extraction_config_reference,
-            force_refresh,
             parent_request_id,
         )
         raise CeleryOperationalError("Redis is unavailable.")
@@ -342,13 +355,18 @@ async def test_dispatch_failure_deletes_new_handoff_row_and_reraises(
             await dispatcher.dispatch_ocr(
                 document_id,
                 extraction_config=_request_config(),
+                expected_pipeline_generation_id=await _generation(
+                    session_factory, document_id
+                ),
                 parent_request_id=parent_request_id,
             )
         else:
             await dispatcher.dispatch_statements(
                 document_id,
                 extraction_config=_request_config(),
-                force_refresh=False,
+                expected_pipeline_generation_id=await _generation(
+                    session_factory, document_id
+                ),
                 parent_request_id=parent_request_id,
             )
 
@@ -362,11 +380,10 @@ async def test_dispatch_failure_deletes_new_handoff_row_and_reraises(
         assert signature[2] == parent_request_id
     else:
         assert isinstance(signature, tuple)
-        assert len(signature) == 4
+        assert len(signature) == 3
         assert signature[0] == document_id
         assert isinstance(signature[1], DatabaseExtractionConfigReference)
-        assert signature[2] is False
-        assert signature[3] == parent_request_id
+        assert signature[2] == parent_request_id
 
     async with session_factory() as session:
         rows = (
@@ -389,7 +406,7 @@ async def test_environment_override_database_handoff_does_not_store_api_key(
         await session.commit()
 
     async def enqueue_statements(
-        document_id, extraction_config_reference, force_refresh, parent_request_id
+        document_id, extraction_config_reference, parent_request_id
     ) -> EnqueuedPipelineTask:
         queued_references.append(extraction_config_reference)
         return _enqueued(document_id, "statement_extraction")
@@ -411,7 +428,7 @@ async def test_environment_override_database_handoff_does_not_store_api_key(
             source="environment",
             handoff="database",
         ),
-        force_refresh=False,
+        expected_pipeline_generation_id=await _generation(session_factory, document_id),
         parent_request_id=None,
     )
 
@@ -484,6 +501,9 @@ async def test_enqueue_config_handoff_does_not_commit_caller_session(
                 chunk_limit=10000,
                 source="request",
             ),
+            expected_pipeline_generation_id=await _generation(
+                session_factory, document_id
+            ),
             parent_request_id=None,
         )
         await session.rollback()
@@ -549,6 +569,9 @@ async def test_app_handoff_dispatch_is_direct_async_without_per_enqueue_pruning(
         await dispatcher.dispatch_ocr(
             document_id,
             extraction_config=_request_config(),
+            expected_pipeline_generation_id=await _generation(
+                session_factory, document_id
+            ),
             parent_request_id="req-direct-async",
         )
 

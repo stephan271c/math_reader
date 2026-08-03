@@ -186,10 +186,6 @@ class DocumentStatement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     used_by: Mapped[list[int] | None] = mapped_column(
         NulStrippingIntegerList(), nullable=True
     )
-    source_resolved_statements_sha256: Mapped[str | None] = mapped_column(
-        NulStrippingString(64), nullable=True
-    )
-
     document: Mapped["Document"] = relationship(back_populates="statements")
     labels: Mapped[list["DocumentStatementLabel"]] = relationship(
         back_populates="statement",

@@ -196,6 +196,41 @@ async def test_retry_document_ocr_repairs_legacy_settled_document(
     ]
 
 
+async def test_retry_document_ocr_repairs_complete_older_line_index_in_same_generation(
+    client,
+    app_factory: AppTestFactory,
+    session_factory,
+    pdf_bytes: bytes,
+    captured_document_tasks,
+) -> None:
+    _, document_id = await app_factory.create_project_with_ocr_document(
+        source_pdf=pdf_bytes
+    )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert document is not None
+        assert artifact is not None
+        generation_id = document.pipeline_generation_id
+        artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION - 1
+        await session.commit()
+
+    response = await client.post(
+        f"/api/v1/documents/{document_id}/ocr/retry",
+        json=_request_extraction_config("old-line-index-key"),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ocr_pending"
+    assert len(captured_document_tasks.ocr_calls) == 1
+    call = captured_document_tasks.ocr_calls[0]
+    assert call.expected_pipeline_generation_id == str(generation_id)
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+    assert document is not None
+    assert document.pipeline_generation_id == generation_id
+
+
 async def test_retry_document_ocr_rejects_nonretryable_status(
     client,
     app_factory: AppTestFactory,

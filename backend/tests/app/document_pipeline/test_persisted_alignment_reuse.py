@@ -109,26 +109,22 @@ async def test_persisted_alignment_is_reused_by_statements_and_rag(
         repository = RAGWorkRepository(session, lease_policy)
         admission = await repository.admit(
             document_id,
-            request_id=None,
             allow_prepared_handoff=True,
         )
         assert admission is not None
         assert await repository.claim(
             document_id,
             run_token=admission.run_token,
-            owner_task_id="alignment-test-owner",
         )
         await session.commit()
     fence = RAGExecutionFence(
         document_id=document_id,
         pipeline_generation_id=admission.pipeline_generation_id,
         run_token=admission.run_token,
-        owner_task_id="alignment-test-owner",
     )
     rag_result = await RAGIndexingService(
         session_factory,
         settings=settings,
-        lease_policy=lease_policy,
         embedding_runtime=StubEmbeddingRuntime(),
     ).run_rag_chunking(
         config=RAGChunkingConfig(max_chars=500, min_chunk_chars=0),

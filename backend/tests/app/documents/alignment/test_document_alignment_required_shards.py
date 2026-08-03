@@ -604,6 +604,32 @@ def test_mutating_decoded_json_does_not_mutate_hydrated_alignment_lines() -> Non
     assert index.lines[0].text == "Mapped markdown."
 
 
+def test_current_row_ignores_redundant_generation_in_legacy_json() -> None:
+    page = current_alignment_page(document_id=uuid4())
+    decoded_json = {
+        **page.alignment_json,
+        "pipeline_generation_id": str(uuid4()),
+    }
+
+    shard = alignment_shards.AlignmentPageShard.from_stored_fields(
+        page_index=page.page_index,
+        alignment_version=page.alignment_version,
+        pipeline_generation_id=page.pipeline_generation_id,
+        pdf_line_count=page.pdf_line_count,
+        mapped_line_count=page.mapped_line_count,
+        markdown_start_offset=page.markdown_start_offset,
+        markdown_end_offset=page.markdown_end_offset,
+        markdown_start_line=page.markdown_start_line,
+        markdown_end_line=page.markdown_end_line,
+        confidence=page.confidence,
+        alignment_json=decoded_json,
+        markdown_text="Mapped markdown.",
+    )
+
+    assert shard.pipeline_generation_id == page.pipeline_generation_id
+    assert shard.lines[0].text == "Mapped markdown."
+
+
 async def test_require_current_page_shards_raises_for_malformed_current_page_json(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

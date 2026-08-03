@@ -59,7 +59,7 @@ class DocumentPipelineFlow:
         phase: PipelinePhase | str,
         *,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID | None = None,
+        expected_pipeline_generation_id: UUID,
         extraction_config_reference: ExtractionConfigReferencePayload | None = None,
         correlation: CorrelationSnapshot,
     ) -> PipelineTaskOutcome:
@@ -90,7 +90,6 @@ class DocumentPipelineFlow:
             await self.statement_publisher.dispatch_statements(
                 document_id,
                 extraction_config_reference,
-                force_refresh=False,
                 expected_pipeline_generation_id=expected_pipeline_generation_id,
                 parent_request_id=correlation.parent_request_id,
             )
@@ -116,21 +115,16 @@ class DocumentPipelineFlow:
     async def _mark_statement_handoff_failed(
         self,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID | None,
+        expected_pipeline_generation_id: UUID,
     ) -> bool:
         """Mark statement publication failure; False means the document is gone."""
 
         async with self.session_factory() as session:
             try:
-                if expected_pipeline_generation_id is None:
-                    document = await DocumentPipelineStateService(
-                        session
-                    )._get_document_or_raise(document_id)
-                    expected_pipeline_generation_id = document.pipeline_generation_id
                 await DocumentPipelineStateService(session).update_status(
                     document_id,
                     DocumentStatus.statement_failed,
-                    expected_pipeline_generation_id=(expected_pipeline_generation_id),
+                    expected_pipeline_generation_id=expected_pipeline_generation_id,
                 )
             except (
                 DocumentPipelineDocumentMissing,

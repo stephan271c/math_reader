@@ -77,7 +77,6 @@ def test_pdf_page_without_ocr_page_fails_page_count_contract() -> None:
                         markdown=md,
                         blocks=blocks,
                     ),
-                    source_pdf=pdf_bytes,
                 ),
                 pdf_line_index=build_pdf_line_index(pdf_bytes),
             )
@@ -101,7 +100,6 @@ def test_unreadable_source_pdf_bytes_fail_fast() -> None:
                         markdown=md,
                         blocks=blocks,
                     ),
-                    source_pdf=b"not a readable PDF",
                 ),
                 pdf_line_index=build_pdf_line_index(b"not a readable PDF"),
             )
@@ -125,7 +123,6 @@ def test_zero_page_source_pdf_fails_fast() -> None:
                         markdown=md,
                         blocks=blocks,
                     ),
-                    source_pdf=_build_zero_page_pdf_bytes(),
                 ),
                 pdf_line_index=PdfLineIndex(pages=[], lines=[]),
             )
@@ -153,7 +150,6 @@ def test_blank_pdf_page_with_non_empty_ocr_page_fails_contract() -> None:
                         markdown=md,
                         blocks=blocks,
                     ),
-                    source_pdf=pdf_bytes,
                 ),
                 pdf_line_index=build_pdf_line_index(pdf_bytes),
             )
@@ -201,7 +197,6 @@ def test_blank_middle_pdf_page_uses_empty_ocr_page_without_fallback_records() ->
                     markdown=md,
                     blocks=blocks,
                 ),
-                source_pdf=pdf_bytes,
             ),
             pdf_line_index=pdf_line_index,
         )

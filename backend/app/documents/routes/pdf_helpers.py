@@ -50,7 +50,6 @@ def annotation_metadata(document_id: UUID, artifact) -> DocumentAnnotationMetada
     return DocumentAnnotationMetadata(
         document_id=document_id,
         annotation_revision=artifact.annotation_revision,
-        annotated_pdf_sha256=artifact.annotated_pdf_sha256,
         has_annotated_pdf=artifact.annotated_pdf is not None,
     )
 

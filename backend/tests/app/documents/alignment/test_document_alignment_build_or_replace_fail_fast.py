@@ -20,7 +20,6 @@ from app.documents.alignment.sources import (
     AlignmentPageBuildSource,
     AlignmentReadSource,
 )
-from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
@@ -86,7 +85,7 @@ async def _assert_single_current_alignment_page(
     page = pages[0]
     assert page.page_index == 0
     assert page.pipeline_generation_id == pipeline_generation_id
-    assert page.alignment_json["pipeline_generation_id"] == str(pipeline_generation_id)
+    assert "pipeline_generation_id" not in page.alignment_json
     assert page.alignment_json["alignment_policy_id"] == ALIGNMENT_POLICY_ID
     assert page.alignment_json["alignment_policy_implementation_version"] == (
         ALIGNMENT_POLICY_IMPLEMENTATION_VERSION
@@ -132,7 +131,6 @@ async def _create_document_artifact_with_stale_alignment_page(
     markdown_text: str,
     ocr_blocks: OcrBlocksPayload,
     source_pdf: bytes,
-    original_hashes: tuple[str, str, str],
     checksum_sha256: str,
 ) -> Any:
     async with session_factory() as session:
@@ -153,9 +151,6 @@ async def _create_document_artifact_with_stale_alignment_page(
                 source_pdf=source_pdf,
                 ocr_markdown=markdown_text,
                 ocr_blocks_json=ocr_blocks,
-                ocr_markdown_sha256=original_hashes[0],
-                ocr_blocks_sha256=original_hashes[1],
-                source_pdf_sha256=original_hashes[2],
                 pdf_line_index_json=build_pdf_line_index(source_pdf).to_payload(),
                 pdf_line_index_version=PDF_LINE_INDEX_VERSION,
             )
@@ -204,7 +199,6 @@ def _test_alignment_shard(
             "alignment_policy_implementation_version": ALIGNMENT_POLICY_IMPLEMENTATION_VERSION,
             "normalization_profile_id": ALIGNMENT_NORMALIZATION_PROFILE_ID,
             "pdf_line_index_version": PDF_LINE_INDEX_VERSION,
-            "pipeline_generation_id": str(pipeline_generation_id),
             "page_index": 0,
             "page": {"page_index": 0, "width": 360.0, "height": 400.0},
             "lines": lines,
@@ -378,19 +372,6 @@ def _fail_async_session_commit(
     monkeypatch.setattr(AsyncSession, "commit", fail_commit)
 
 
-async def _artifact_hash_tuple(
-    session: AsyncSession,
-    document_id: Any,
-) -> tuple[str | None, str | None, str | None]:
-    artifact = await session.get(DocumentArtifact, document_id)
-    assert artifact is not None
-    return (
-        artifact.ocr_markdown_sha256,
-        artifact.ocr_blocks_sha256,
-        artifact.source_pdf_sha256,
-    )
-
-
 async def _alignment_payloads(
     session: AsyncSession,
     document_id: Any,
@@ -414,7 +395,6 @@ async def test_build_or_replace_all_alignment_pages_from_source_replaces_stale_p
     markdown_text = source_fixture.markdown_text
     ocr_blocks = source_fixture.ocr_blocks
     source_pdf = source_fixture.source_pdf
-    stale_artifact_hashes = ("a" * 64, "b" * 64, "c" * 64)
     async with session_factory() as session:
         document = Document(
             pipeline_generation_id=_GENERATION_ID,
@@ -433,9 +413,6 @@ async def test_build_or_replace_all_alignment_pages_from_source_replaces_stale_p
                 source_pdf=None,
                 ocr_markdown="Stale artifact markdown.",
                 ocr_blocks_json=[[{"text": "stale"}]],
-                ocr_markdown_sha256=stale_artifact_hashes[0],
-                ocr_blocks_sha256=stale_artifact_hashes[1],
-                source_pdf_sha256=stale_artifact_hashes[2],
             )
         )
         session.add(
@@ -462,7 +439,6 @@ async def test_build_or_replace_all_alignment_pages_from_source_replaces_stale_p
                         markdown=markdown_text,
                         blocks=ocr_blocks,
                     ),
-                    source_pdf=source_pdf,
                 ),
                 pdf_line_index=build_pdf_line_index(source_pdf),
             ),
@@ -483,11 +459,9 @@ async def test_build_or_replace_all_alignment_pages_from_source_replaces_stale_p
         )
         assert page.alignment_json["document_id"] == str(document_id)
         assert page.alignment_json.get("stale") is None
-        assert await _artifact_hash_tuple(session, document_id) == stale_artifact_hashes
         await session.commit()
 
     async with session_factory() as session:
-        assert await _artifact_hash_tuple(session, document_id) == stale_artifact_hashes
         await _assert_single_current_alignment_page(
             session=session,
             document_id=document_id,
@@ -507,7 +481,6 @@ async def test_alignment_json_db_boundary_strips_nul_from_generated_line_text(
             markdown=source_fixture.markdown_text,
             blocks=source_fixture.ocr_blocks,
         ),
-        source_pdf=source_fixture.source_pdf,
     )
     async with session_factory() as session:
         document = Document(
@@ -581,9 +554,6 @@ async def test_build_or_replace_all_alignment_pages_for_document_uses_loaded_sou
                 source_pdf=source_pdf,
                 ocr_markdown=markdown_text,
                 ocr_blocks_json=ocr_blocks,
-                ocr_markdown_sha256="a" * 64,
-                ocr_blocks_sha256="b" * 64,
-                source_pdf_sha256="c" * 64,
                 pdf_line_index_json=build_pdf_line_index(
                     source_fixture.source_pdf
                 ).to_payload(),
@@ -617,9 +587,6 @@ async def test_build_or_replace_all_alignment_pages_for_document_uses_loaded_sou
     async with session_factory() as session:
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
-        assert artifact.ocr_markdown_sha256 == "a" * 64
-        assert artifact.ocr_blocks_sha256 == "b" * 64
-        assert artifact.source_pdf_sha256 == "c" * 64
         await _assert_single_current_alignment_page(
             session=session,
             document_id=document_id,
@@ -650,7 +617,6 @@ async def test_build_or_replace_for_document_caller_owned_failure_rolls_back_has
     source_fixture = alignment_source_fixture("Caller owned atomic markdown.")
     markdown_text = source_fixture.markdown_text
     ocr_blocks = source_fixture.ocr_blocks
-    original_hashes = ("a" * 64, "b" * 64, "c" * 64)
     document_id = await _create_document_artifact_with_stale_alignment_page(
         session_factory=session_factory,
         title="Caller Owned Atomic Failure",
@@ -658,7 +624,6 @@ async def test_build_or_replace_for_document_caller_owned_failure_rolls_back_has
         markdown_text=markdown_text,
         ocr_blocks=ocr_blocks,
         source_pdf=source_fixture.source_pdf,
-        original_hashes=original_hashes,
         checksum_sha256="5" * 64,
     )
 
@@ -679,12 +644,10 @@ async def test_build_or_replace_for_document_caller_owned_failure_rolls_back_has
 
         assert events == []
         assert session.in_transaction()
-        assert await _artifact_hash_tuple(session, document_id) == original_hashes
         assert await _alignment_payloads(session, document_id) == [{"stale": True}]
         await session.commit()
 
     async with session_factory() as session:
-        assert await _artifact_hash_tuple(session, document_id) == original_hashes
         assert await _alignment_payloads(session, document_id) == [{"stale": True}]
 
 
@@ -695,7 +658,6 @@ async def test_build_or_replace_for_document_owned_failure_rolls_back_hashes_and
     source_fixture = alignment_source_fixture("Owned atomic markdown.")
     markdown_text = source_fixture.markdown_text
     ocr_blocks = source_fixture.ocr_blocks
-    original_hashes = ("d" * 64, "e" * 64, "f" * 64)
     document_id = await _create_document_artifact_with_stale_alignment_page(
         session_factory=session_factory,
         title="Owned Atomic Failure",
@@ -703,7 +665,6 @@ async def test_build_or_replace_for_document_owned_failure_rolls_back_hashes_and
         markdown_text=markdown_text,
         ocr_blocks=ocr_blocks,
         source_pdf=source_fixture.source_pdf,
-        original_hashes=original_hashes,
         checksum_sha256="6" * 64,
     )
 
@@ -727,7 +688,6 @@ async def test_build_or_replace_for_document_owned_failure_rolls_back_hashes_and
     assert events == ["rollback"]
 
     async with session_factory() as session:
-        assert await _artifact_hash_tuple(session, document_id) == original_hashes
         assert await _alignment_payloads(session, document_id) == [{"stale": True}]
 
 
@@ -745,7 +705,6 @@ async def test_build_or_replace_for_document_zero_pages_rolls_back_hashes_and_pa
     source_fixture = alignment_source_fixture("Empty markdown.")
     markdown_text = source_fixture.markdown_text
     ocr_blocks = source_fixture.ocr_blocks
-    original_hashes = ("1" * 64, "2" * 64, "3" * 64)
     document_id = await _create_document_artifact_with_stale_alignment_page(
         session_factory=session_factory,
         title="Empty Build",
@@ -753,7 +712,6 @@ async def test_build_or_replace_for_document_zero_pages_rolls_back_hashes_and_pa
         markdown_text=markdown_text,
         ocr_blocks=ocr_blocks,
         source_pdf=source_fixture.source_pdf,
-        original_hashes=original_hashes,
         checksum_sha256="7" * 64,
     )
 
@@ -776,7 +734,6 @@ async def test_build_or_replace_for_document_zero_pages_rolls_back_hashes_and_pa
         assert events == expected_rollback_events
         if not commit_on_success:
             assert session.in_transaction()
-            assert await _artifact_hash_tuple(session, document_id) == original_hashes
             assert await _alignment_payloads(session, document_id) == [{"stale": True}]
             await session.commit()
 
@@ -785,7 +742,6 @@ async def test_build_or_replace_for_document_zero_pages_rolls_back_hashes_and_pa
     assert producer_instances[0].joined is True
 
     async with session_factory() as session:
-        assert await _artifact_hash_tuple(session, document_id) == original_hashes
         assert await _alignment_payloads(session, document_id) == [{"stale": True}]
 
 
@@ -829,7 +785,6 @@ async def test_build_or_replace_all_alignment_pages_from_source_propagates_build
                             markdown=source_fixture.markdown_text,
                             blocks=source_fixture.ocr_blocks,
                         ),
-                        source_pdf=source_fixture.source_pdf,
                     ),
                     pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
                 ),
@@ -890,7 +845,6 @@ async def test_build_or_replace_all_alignment_pages_from_source_propagates_inser
                             markdown=source_fixture.markdown_text,
                             blocks=source_fixture.ocr_blocks,
                         ),
-                        source_pdf=source_fixture.source_pdf,
                     ),
                     pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
                 ),
@@ -945,7 +899,6 @@ async def test_build_or_replace_all_alignment_pages_from_source_rolls_back_owned
                             markdown=source_fixture.markdown_text,
                             blocks=source_fixture.ocr_blocks,
                         ),
-                        source_pdf=source_fixture.source_pdf,
                     ),
                     pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
                 ),
@@ -998,7 +951,6 @@ async def test_build_or_replace_from_source_preserves_caller_transaction_on_fail
                             markdown=source_fixture.markdown_text,
                             blocks=source_fixture.ocr_blocks,
                         ),
-                        source_pdf=source_fixture.source_pdf,
                     ),
                     pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
                 ),
@@ -1109,7 +1061,6 @@ async def test_build_or_replace_all_alignment_pages_stops_producer_on_cancellati
             ocr_markdown=source_fixture.markdown_text,
             ocr_blocks_json=source_fixture.ocr_blocks,
         )
-        set_artifact_source_hashes(artifact)
         session.add(artifact)
         await session.commit()
 
@@ -1127,7 +1078,6 @@ async def test_build_or_replace_all_alignment_pages_stops_producer_on_cancellati
                             markdown=source_fixture.markdown_text,
                             blocks=source_fixture.ocr_blocks,
                         ),
-                        source_pdf=source_fixture.source_pdf,
                     ),
                     pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
                 ),

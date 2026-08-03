@@ -199,6 +199,7 @@ async def test_retrieval_pg_query_uses_project_join_inner_product_and_hnsw_setti
     assert "FULL OUTER JOIN" in compiled
     assert "project_documents" in compiled
     assert compiled.count("project_documents.project_id =") == 2
+    assert compiled.count("documents.status =") == 2
     # The semantic scope predicate, BM25 authorization-array predicate, and
     # exact BM25 document scope are all present independently.
     assert compiled.count("document_chunks.document_id =") == 3

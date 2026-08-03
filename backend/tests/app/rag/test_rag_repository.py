@@ -6,17 +6,20 @@ import pytest
 from sqlalchemy import event, select
 
 from app.core.config import get_settings
-from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.rag.drafts import (
     RagChunkDraft,
     RagEmbeddedIndexingResult,
     RagIndexingResult,
-    RagSourceSnapshot,
 )
 from app.rag.models import DocumentChunk
-from app.rag.repository import RAGIndexingSourceStaleError, RAGRepository
+from app.rag.repository import (
+    RAGIndexingCheckpointMismatchError,
+    RAGIndexingSourceStaleError,
+    RAGRepository,
+    _document_chunk_from_draft,
+)
 from app.rag.retrieval_results import retrieval_result_from_persisted_chunk
 from doc_processing.retrieval.contracts import (
     RAGChunkingConfig,
@@ -27,11 +30,6 @@ from doc_processing.retrieval.contracts import (
 
 
 _EMBEDDING_DIMENSIONS = get_settings().pgvector_dimensions
-_NULL_SOURCE = RagSourceSnapshot(
-    ocr_markdown_sha256=None,
-    ocr_blocks_sha256=None,
-    source_pdf_sha256=None,
-)
 _CHUNKER = RagChunkerSnapshot(
     version="test",
     config=RAGChunkingConfig(max_chars=120, min_chunk_chars=0),
@@ -66,8 +64,6 @@ def _document(
 
 def _ocr_artifact(
     document_id: UUID,
-    *,
-    source: RagSourceSnapshot = _NULL_SOURCE,
     **overrides,
 ) -> DocumentArtifact:
     payload = {
@@ -75,9 +71,7 @@ def _ocr_artifact(
         "source_pdf": b"%PDF-1.4 source",
         "ocr_markdown": "OCR markdown",
         "ocr_blocks_json": [],
-        "ocr_markdown_sha256": source.ocr_markdown_sha256,
-        "ocr_blocks_sha256": source.ocr_blocks_sha256,
-        "source_pdf_sha256": source.source_pdf_sha256,
+        "ocr_revision": 1,
         **overrides,
     }
     return DocumentArtifact(**payload)
@@ -102,12 +96,12 @@ def _indexing_result(
     document_id: UUID,
     *,
     chunks: list[RagChunkDraft] | None = None,
-    source: RagSourceSnapshot = _NULL_SOURCE,
+    ocr_revision: int = 1,
 ) -> RagEmbeddedIndexingResult:
     resolved_chunks = [_chunk()] if chunks is None else chunks
     result = RagIndexingResult(
         document_id=document_id,
-        source=source,
+        ocr_revision=ocr_revision,
         chunker=_CHUNKER,
         statement_span_validation=_STATEMENT_SPAN_VALIDATION,
         chunks=resolved_chunks,
@@ -118,6 +112,17 @@ def _indexing_result(
     )
 
 
+def _seed_completed_checkpoints(session, result: RagEmbeddedIndexingResult) -> None:
+    for chunk in result.chunks:
+        session.add(
+            _document_chunk_from_draft(
+                document_id=result.document_id,
+                chunk=chunk,
+                embedding=list(chunk.embedding),
+            )
+        )
+
+
 async def test_store_rag_result_does_not_update_document_lifecycle_status(
     session_factory,
 ) -> None:
@@ -126,8 +131,10 @@ async def test_store_rag_result_does_not_update_document_lifecycle_status(
     async with session_factory() as session:
         session.add(_document(document_id, status=DocumentStatus.indexing_pending))
         session.add(_ocr_artifact(document_id))
+        result = _indexing_result(document_id)
+        _seed_completed_checkpoints(session, result)
         await RAGRepository(session).store_rag_result(
-            result=_indexing_result(document_id),
+            result=result,
         )
         await session.commit()
 
@@ -153,6 +160,8 @@ async def test_store_rag_result_updates_manifest_without_artifact_reload(
     async with session_factory() as session:
         session.add(_document(document_id))
         session.add(_ocr_artifact(document_id))
+        result = _indexing_result(document_id)
+        _seed_completed_checkpoints(session, result)
         await session.commit()
 
         assert session.bind is not None
@@ -161,7 +170,7 @@ async def test_store_rag_result_updates_manifest_without_artifact_reload(
         )
         try:
             stored = await RAGRepository(session).store_rag_result(
-                result=_indexing_result(document_id),
+                result=result,
             )
         finally:
             event.remove(
@@ -189,11 +198,6 @@ async def test_typed_result_round_trips_exact_persisted_and_retrieval_fields(
     session_factory,
 ) -> None:
     document_id = uuid4()
-    source = RagSourceSnapshot(
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256="c" * 64,
-    )
     chunk = _chunk(
         text="The rendered inequality α ≤ beta appears here.",
         search_text="chunker\x00 supplied retrieval text",
@@ -220,13 +224,13 @@ async def test_typed_result_round_trips_exact_persisted_and_retrieval_fields(
     result = _indexing_result(
         document_id,
         chunks=[chunk],
-        source=source,
     )
     assert result.chunks[0].search_text == "chunker supplied retrieval text"
 
     async with session_factory() as session:
         session.add(_document(document_id))
-        session.add(_ocr_artifact(document_id, source=source))
+        session.add(_ocr_artifact(document_id))
+        _seed_completed_checkpoints(session, result)
         await RAGRepository(session).store_rag_result(
             result=result,
         )
@@ -278,17 +282,6 @@ async def test_typed_result_round_trips_exact_persisted_and_retrieval_fields(
     ]
 
 
-async def test_store_rag_result_requires_document_before_writes(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-    async with session_factory() as session:
-        with pytest.raises(DocumentPipelineDocumentMissing, match="was not found"):
-            await RAGRepository(session).store_rag_result(
-                result=_indexing_result(document_id),
-            )
-
-
 @pytest.mark.parametrize(
     "artifact_overrides",
     [
@@ -308,11 +301,13 @@ async def test_store_rag_result_requires_complete_ocr_artifact_before_writes(
         session.add(_document(document_id))
         if artifact_overrides is not None:
             session.add(_ocr_artifact(document_id, **artifact_overrides))
+        result = _indexing_result(document_id)
+        _seed_completed_checkpoints(session, result)
         await session.flush()
 
         with pytest.raises(ValueError):
             await RAGRepository(session).store_rag_result(
-                result=_indexing_result(document_id),
+                result=result,
             )
 
         chunks = (
@@ -321,10 +316,10 @@ async def test_store_rag_result_requires_complete_ocr_artifact_before_writes(
             )
         ).all()
 
-    assert chunks == []
+    assert [chunk.chunk_id for chunk in chunks] == ["chunk_001"]
 
 
-async def test_empty_current_result_updates_manifest_and_removes_old_chunks(
+async def test_store_rag_result_rejects_checkpoint_plan_mismatch(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -345,12 +340,11 @@ async def test_empty_current_result_updates_manifest_and_removes_old_chunks(
                 search_text="old",
             )
         )
-        await RAGRepository(session).store_rag_result(
-            result=_indexing_result(document_id, chunks=[]),
-        )
-        await session.commit()
-
-    async with session_factory() as session:
+        await session.flush()
+        with pytest.raises(RAGIndexingCheckpointMismatchError):
+            await RAGRepository(session).store_rag_result(
+                result=_indexing_result(document_id, chunks=[]),
+            )
         artifact = await session.get(DocumentArtifact, document_id)
         chunks = (
             await session.scalars(
@@ -359,65 +353,42 @@ async def test_empty_current_result_updates_manifest_and_removes_old_chunks(
         ).all()
 
     assert artifact is not None
-    assert (
-        artifact.rag_manifest_json
-        == _indexing_result(document_id, chunks=[]).to_manifest_metadata()
-    )
-    assert chunks == []
+    assert artifact.rag_manifest_json == {"chunk_count": 99}
+    assert [chunk.chunk_id for chunk in chunks] == ["old"]
 
 
 @pytest.mark.parametrize(
-    "field_name",
-    ["ocr_markdown_sha256", "ocr_blocks_sha256", "source_pdf_sha256"],
-)
-@pytest.mark.parametrize(
-    ("expected_value", "current_value"),
+    ("expected_revision", "current_revision"),
     [
-        (None, "a" * 64),
-        ("a" * 64, None),
-        ("a" * 64, "b" * 64),
+        (1, 2),
+        (2, 1),
     ],
 )
 async def test_empty_stale_result_preserves_old_manifest_and_chunks(
     session_factory,
-    field_name: str,
-    expected_value: str | None,
-    current_value: str | None,
+    expected_revision: int,
+    current_revision: int,
 ) -> None:
     document_id = uuid4()
-    expected_payload = {
-        "ocr_markdown_sha256": None,
-        "ocr_blocks_sha256": None,
-        "source_pdf_sha256": None,
-    }
-    current_payload = dict(expected_payload)
-    expected_payload[field_name] = expected_value
-    current_payload[field_name] = current_value
-    expected = RagSourceSnapshot(**expected_payload)
-    current = RagSourceSnapshot(**current_payload)
 
     async with session_factory() as session:
         session.add(_document(document_id))
         session.add(
             _ocr_artifact(
                 document_id,
-                source=current,
+                ocr_revision=current_revision,
                 rag_manifest_json={"chunk_count": 99},
-            )
-        )
-        session.add(
-            DocumentChunk(
-                document_id=document_id,
-                chunk_id="old",
-                text="Old.",
-                search_text="old",
             )
         )
         await session.flush()
 
         with pytest.raises(RAGIndexingSourceStaleError):
             await RAGRepository(session).store_rag_result(
-                result=_indexing_result(document_id, chunks=[], source=expected),
+                result=_indexing_result(
+                    document_id,
+                    chunks=[],
+                    ocr_revision=expected_revision,
+                ),
             )
 
         artifact = await session.get(DocumentArtifact, document_id)
@@ -429,19 +400,13 @@ async def test_empty_stale_result_preserves_old_manifest_and_chunks(
 
     assert artifact is not None
     assert artifact.rag_manifest_json == {"chunk_count": 99}
-    assert [chunk.chunk_id for chunk in chunks] == ["old"]
+    assert chunks == []
 
 
 async def test_nonempty_stale_result_preserves_old_manifest_and_chunks(
     session_factory,
 ) -> None:
     document_id = uuid4()
-    expected = RagSourceSnapshot(
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256=None,
-        source_pdf_sha256=None,
-    )
-
     async with session_factory() as session:
         session.add(_document(document_id))
         session.add(
@@ -450,19 +415,13 @@ async def test_nonempty_stale_result_preserves_old_manifest_and_chunks(
                 rag_manifest_json={"chunk_count": 99},
             )
         )
-        session.add(
-            DocumentChunk(
-                document_id=document_id,
-                chunk_id="old",
-                text="Old.",
-                search_text="old",
-            )
-        )
+        result = _indexing_result(document_id, ocr_revision=2)
+        _seed_completed_checkpoints(session, result)
         await session.flush()
 
         with pytest.raises(RAGIndexingSourceStaleError):
             await RAGRepository(session).store_rag_result(
-                result=_indexing_result(document_id, source=expected),
+                result=result,
             )
 
         artifact = await session.get(DocumentArtifact, document_id)
@@ -474,4 +433,4 @@ async def test_nonempty_stale_result_preserves_old_manifest_and_chunks(
 
     assert artifact is not None
     assert artifact.rag_manifest_json == {"chunk_count": 99}
-    assert [chunk.chunk_id for chunk in chunks] == ["old"]
+    assert [chunk.chunk_id for chunk in chunks] == ["chunk_001"]

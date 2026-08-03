@@ -178,47 +178,47 @@ test("documentStatusLabelForDocument renders missing and failed progress", () =>
   );
 });
 
-test("documentStatusLabelForDocument renders indexing progress as a percentage", () => {
+test("documentStatusLabelForDocument renders embedding progress as completed chunks", () => {
   assert.equal(
     documentStatusLabelForDocument({
       status: "indexing_pending",
       rag_indexing_state: "active",
       processing_progress: {
-        phase: "indexing",
-        completed: 100,
-        total: 2_000,
+        phase: "embedding",
+        completed: 5,
+        total: 20,
         unit: "chunks",
         message: null,
       },
     }),
-    "Indexing 5%",
+    "Embedding 5/20 chunks",
   );
   assert.equal(
     documentStatusLabelForDocument({
       status: "chunks_pending",
       rag_indexing_state: "queued",
       processing_progress: {
-        phase: "indexing",
-        completed: 1_999,
-        total: 2_000,
+        phase: "embedding",
+        completed: 19,
+        total: 20,
         unit: "chunks",
         message: null,
       },
     }),
-    "Indexing 99%",
+    "Embedding 19/20 chunks",
   );
   assert.equal(
     documentStatusLabelForDocument({
       status: "indexing_failed",
       processing_progress: {
-        phase: "indexing",
-        completed: 100,
-        total: 2_000,
+        phase: "embedding",
+        completed: 5,
+        total: 20,
         unit: "chunks",
         message: null,
       },
     }),
-    "Indexing failed after 5%",
+    "Embedding failed after 5/20 chunks",
   );
 });
 
@@ -228,7 +228,7 @@ test("documentStatusLabelForDocument distinguishes ready, interrupted, and unkno
       status: "ocr_ready",
       rag_indexing_state: null,
       processing_progress: {
-        phase: "indexing",
+        phase: "embedding",
         completed: 0,
         total: 0,
         unit: "chunks",
@@ -242,21 +242,21 @@ test("documentStatusLabelForDocument distinguishes ready, interrupted, and unkno
       status: "indexing_pending",
       rag_indexing_state: "interrupted",
       processing_progress: {
-        phase: "indexing",
-        completed: 100,
-        total: 2_000,
+        phase: "embedding",
+        completed: 5,
+        total: 20,
         unit: "chunks",
         message: null,
       },
     }),
-    "Indexing interrupted at 5%",
+    "Embedding interrupted after 5/20 chunks",
   );
   assert.equal(
     documentStatusLabelForDocument({
       status: "indexing_pending",
       rag_indexing_state: null,
       processing_progress: {
-        phase: "indexing",
+        phase: "embedding",
         completed: 0,
         total: 0,
         unit: "chunks",

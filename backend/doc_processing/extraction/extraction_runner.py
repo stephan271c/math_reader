@@ -110,10 +110,6 @@ class ExtractionStageResult:
     parts: tuple[ExtractionPart, ...]
 
 
-def extraction_source_text_sha256(source_text: str) -> str:
-    return sha256_hex(source_text)
-
-
 def _canonical_json_sha256(payload: dict[str, Any]) -> str:
     return canonical_json_sha256(payload, ensure_ascii=False)
 
@@ -130,9 +126,9 @@ def build_extraction_run_key(
     return _canonical_json_sha256(
         {
             "schema_version": EXTRACTION_CACHE_SCHEMA_VERSION,
-            "ocr_markdown_sha256": extraction_source_text_sha256(markdown_text),
+            "ocr_markdown_sha256": sha256_hex(markdown_text),
             "chunk_limit": chunk_limit,
-            "prompt_sha256": extraction_source_text_sha256(system_prompt),
+            "prompt_sha256": sha256_hex(system_prompt),
             "provider": config.provider,
             "custom_llm_provider": config.custom_llm_provider,
             "model": config.model,
@@ -214,7 +210,6 @@ def _llm_post_provider_diagnostic_fields(
     model: str,
     provider: str,
     response_char_count: int | None = None,
-    run_key: str | None = None,
 ) -> dict[str, JsonValue]:
     fields: dict[str, JsonValue] = {
         **_chunk_diagnostic_fields(chunk=chunk, idx=idx, total=total),
@@ -224,8 +219,6 @@ def _llm_post_provider_diagnostic_fields(
     }
     if response_char_count is not None:
         fields["raw_response_chars"] = response_char_count
-    if run_key is not None:
-        fields["run_key_sha256"] = sha256_hex(run_key)
     return fields
 
 
@@ -317,7 +310,6 @@ async def _extract_markdown_chunk(
             response_char_count=(
                 len(response_text) if response_text is not None else None
             ),
-            run_key=run_key if cache_persisted else None,
         ),
         "cache_persisted": cache_persisted,
     }

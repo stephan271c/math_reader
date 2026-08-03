@@ -116,7 +116,7 @@ def resolve_extraction_pipeline_config(
     )
 
     has_env_config = any(
-        value is not None
+        bool(value)
         for value in (
             settings.app_extraction_llm_api_key,
             settings.app_extraction_llm_model,

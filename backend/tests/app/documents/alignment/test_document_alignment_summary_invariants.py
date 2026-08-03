@@ -16,7 +16,6 @@ from app.documents.alignment.sources import (
     PageAlignmentSummaryReadSource,
     page_alignment_summary_read_source_from_document,
 )
-from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from doc_processing.selection.shards import AlignmentPageSummary
@@ -74,7 +73,6 @@ async def test_get_current_page_summary_returns_none_without_alignment_build_or_
         ocr_markdown=source_fixture.markdown_text,
         ocr_blocks_json=source_fixture.ocr_blocks,
     )
-    set_artifact_source_hashes(document.artifact)
     source = page_alignment_summary_read_source_from_document(document)
 
     async with session_factory() as session:

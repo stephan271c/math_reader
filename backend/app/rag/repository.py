@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import math
 from uuid import UUID
 
-from sqlalchemy import JSON, and_, delete, func, select, update
+from sqlalchemy import JSON, and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.results import dml_rowcount
@@ -20,64 +20,15 @@ from app.rag.drafts import (
     rag_source_offsets_to_payload,
 )
 from app.rag.models import DocumentChunk
-from app.rag.ownership import RAGExecutionFence, RAGLeasePolicy, RAGWorkRepository
+from app.rag.ownership import RAGExecutionFence, RAGWorkRepository
 
 
 class RAGIndexingSourceStaleError(ValueError):
-    """Raised when completed indexing output no longer matches current OCR."""
+    """Raised when completed indexing output no longer matches the OCR revision."""
 
 
 class RAGIndexingCheckpointMismatchError(RuntimeError):
     """Raised when stored chunks cannot be resumed as one deterministic plan."""
-
-
-@dataclass(frozen=True, slots=True)
-class RAGCheckpointProgress:
-    """Authoritative embedded/total counts for one persisted chunk plan."""
-
-    completed: int
-    total: int
-
-
-class RAGCheckpointProgressReader:
-    """Read checkpoint progress without acquiring mutation policy."""
-
-    def __init__(self, session: AsyncSession) -> None:
-        self.session = session
-
-    async def progress_by_document_ids(
-        self,
-        document_ids: list[UUID],
-    ) -> dict[UUID, RAGCheckpointProgress]:
-        """Count completed vectors directly from resumable checkpoint rows."""
-
-        if not document_ids:
-            return {}
-        rows = (
-            await self.session.execute(
-                select(
-                    DocumentChunk.document_id,
-                    func.count(DocumentChunk.id),
-                    func.count(DocumentChunk.embedding),
-                )
-                .where(DocumentChunk.document_id.in_(document_ids))
-                .group_by(DocumentChunk.document_id)
-            )
-        ).all()
-        progress = {
-            document_id: RAGCheckpointProgress(completed=0, total=0)
-            for document_id in document_ids
-        }
-        progress.update(
-            {
-                document_id: RAGCheckpointProgress(
-                    completed=int(completed),
-                    total=int(total),
-                )
-                for document_id, total, completed in rows
-            }
-        )
-        return progress
 
 
 class RAGCheckpointRepository:
@@ -86,10 +37,8 @@ class RAGCheckpointRepository:
     def __init__(
         self,
         session: AsyncSession,
-        lease_policy: RAGLeasePolicy,
     ) -> None:
         self.session = session
-        self.lease_policy = lease_policy
 
     async def load_or_create_chunk_embeddings(
         self,
@@ -99,10 +48,6 @@ class RAGCheckpointRepository:
     ) -> dict[str, list[float] | None]:
         """Return resumable embeddings, creating null checkpoint rows if needed."""
 
-        await RAGWorkRepository(
-            self.session,
-            self.lease_policy,
-        ).heartbeat(fence=fence)
         rows = (
             await self.session.execute(
                 select(DocumentChunk.chunk_id, DocumentChunk.embedding).where(
@@ -120,7 +65,16 @@ class RAGCheckpointRepository:
                     )
                 )
             await self.session.flush()
-            return {chunk.chunk_id: None for chunk in result.chunks}
+            embeddings: dict[str, list[float] | None] = {
+                chunk.chunk_id: None for chunk in result.chunks
+            }
+            await _store_progress(
+                self.session,
+                fence=fence,
+                completed=0,
+                total=len(result.chunks),
+            )
+            return embeddings
 
         embeddings = {
             chunk_id: _checkpoint_embedding_to_list(embedding)
@@ -132,6 +86,12 @@ class RAGCheckpointRepository:
                 f"Stored chunk IDs for document {fence.document_id} do not match "
                 "the current indexing plan."
             )
+        await _store_progress(
+            self.session,
+            fence=fence,
+            completed=sum(value is not None for value in embeddings.values()),
+            total=len(result.chunks),
+        )
         return embeddings
 
     async def store_chunk_embeddings(
@@ -139,13 +99,20 @@ class RAGCheckpointRepository:
         *,
         embeddings: dict[str, list[float]],
         fence: RAGExecutionFence,
+        completed: int,
+        total: int,
+        expected_dimensions: int,
     ) -> None:
-        """Commit-ready update of one completed embedding batch."""
+        """Validate and save one vector batch and its X/Y progress together."""
 
-        await RAGWorkRepository(
-            self.session,
-            self.lease_policy,
-        ).heartbeat(fence=fence)
+        _validate_embedding_batch(
+            embeddings,
+            expected_dimensions=expected_dimensions,
+        )
+        if not 0 <= completed <= total:
+            raise ValueError(
+                "RAG checkpoint progress must satisfy 0 <= completed <= total."
+            )
         updated = 0
         for chunk_id, embedding in embeddings.items():
             result = await self.session.execute(
@@ -153,14 +120,80 @@ class RAGCheckpointRepository:
                 .where(
                     DocumentChunk.document_id == fence.document_id,
                     DocumentChunk.chunk_id == chunk_id,
+                    DocumentChunk.embedding.is_(None),
                 )
                 .values(embedding=embedding)
             )
             updated += dml_rowcount(result)
         if updated != len(embeddings):
+            # A broker redelivery may briefly overlap the original execution.
+            # Treat vectors already committed by that same fenced run as a
+            # completed checkpoint instead of failing the shared resumable run.
+            stored_chunk_ids = set(
+                await self.session.scalars(
+                    select(DocumentChunk.chunk_id).where(
+                        DocumentChunk.document_id == fence.document_id,
+                        DocumentChunk.chunk_id.in_(tuple(embeddings)),
+                        DocumentChunk.embedding.is_not(None),
+                    )
+                )
+            )
+            if stored_chunk_ids != set(embeddings):
+                raise RAGIndexingCheckpointMismatchError(
+                    f"Embedding checkpoint rows for document {fence.document_id} "
+                    "changed during indexing."
+                )
+        durable_completed = await self.session.scalar(
+            select(func.count())
+            .select_from(DocumentChunk)
+            .where(
+                DocumentChunk.document_id == fence.document_id,
+                DocumentChunk.embedding.is_not(None),
+            )
+        )
+        if durable_completed is None or not completed <= durable_completed <= total:
             raise RAGIndexingCheckpointMismatchError(
-                f"Embedding checkpoint rows for document {fence.document_id} changed "
-                "during indexing."
+                f"Embedding checkpoint count for document {fence.document_id} "
+                "does not match the current indexing plan."
+            )
+        await _store_progress(
+            self.session,
+            fence=fence,
+            completed=durable_completed,
+            total=total,
+        )
+
+
+async def _store_progress(
+    session: AsyncSession,
+    *,
+    fence: RAGExecutionFence,
+    completed: int,
+    total: int,
+) -> None:
+    await RAGWorkRepository(session).store_progress(
+        fence=fence,
+        completed=completed,
+        total=total,
+    )
+
+
+def _validate_embedding_batch(
+    embeddings: dict[str, list[float]],
+    *,
+    expected_dimensions: int,
+) -> None:
+    if not embeddings:
+        raise ValueError("RAG embedding checkpoint batch must not be empty.")
+    for chunk_id, embedding in embeddings.items():
+        if len(embedding) != expected_dimensions:
+            raise ValueError(
+                f"Embedding for chunk {chunk_id!r} has {len(embedding)} dimensions; "
+                f"expected {expected_dimensions}."
+            )
+        if not all(math.isfinite(value) for value in embedding):
+            raise ValueError(
+                f"Embedding for chunk {chunk_id!r} contains non-finite values."
             )
 
 
@@ -186,27 +219,29 @@ class RAGRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def _replace_document_chunks(
+    async def _validate_document_chunks(
         self,
         *,
         result: RagEmbeddedIndexingResult,
     ) -> None:
-        """Replace stored chunks with the children owned by one embedded result."""
+        """Require final publication to use the checkpoint rows in place."""
 
-        # Reindexing is document-scoped: stale chunks are deleted before the new
-        # manifest-compatible set is inserted in the same session transaction.
-        await self.session.execute(
-            delete(DocumentChunk).where(DocumentChunk.document_id == result.document_id)
-        )
-        for chunk in result.chunks:
-            self.session.add(
-                _document_chunk_from_draft(
-                    document_id=result.document_id,
-                    chunk=chunk,
-                    embedding=list(chunk.embedding),
+        rows = (
+            await self.session.execute(
+                select(DocumentChunk.chunk_id, DocumentChunk.embedding).where(
+                    DocumentChunk.document_id == result.document_id
                 )
             )
-        await self.session.flush()
+        ).all()
+        persisted = {chunk_id: embedding for chunk_id, embedding in rows}
+        expected = {chunk.chunk_id for chunk in result.chunks}
+        if persisted.keys() != expected or any(
+            value is None for value in persisted.values()
+        ):
+            raise RAGIndexingCheckpointMismatchError(
+                f"Completed checkpoint rows for document {result.document_id} do not "
+                "match the final indexing result."
+            )
 
     async def store_rag_result(
         self,
@@ -215,39 +250,23 @@ class RAGRepository:
     ) -> None:
         """Persist a complete embedded RAG result and its artifact manifest."""
 
-        source_claimed = await self._claim_current_source_snapshot(
+        await self._validate_document_chunks(result=result)
+        source_claimed = await self._store_manifest_for_current_ocr_revision(
             result=result,
         )
         if not source_claimed:
             # Preserve the existing missing/incomplete-artifact errors when the
             # source row cannot be claimed. A complete artifact here means the
-            # conditional claim lost ownership because its hashes changed.
+            # conditional write lost ownership because its OCR revision changed.
             await self._raise_source_claim_failure(result.document_id)
-        await self._replace_document_chunks(result=result)
 
-    async def _claim_current_source_snapshot(
+    async def _store_manifest_for_current_ocr_revision(
         self,
         *,
         result: RagEmbeddedIndexingResult,
     ) -> bool:
-        """Atomically store the manifest on the matching OCR source row."""
+        """Atomically store the manifest on the matching OCR revision."""
 
-        expected = result.source
-        markdown_matches = (
-            DocumentArtifact.ocr_markdown_sha256.is_(None)
-            if expected.ocr_markdown_sha256 is None
-            else DocumentArtifact.ocr_markdown_sha256 == expected.ocr_markdown_sha256
-        )
-        blocks_match = (
-            DocumentArtifact.ocr_blocks_sha256.is_(None)
-            if expected.ocr_blocks_sha256 is None
-            else DocumentArtifact.ocr_blocks_sha256 == expected.ocr_blocks_sha256
-        )
-        pdf_matches = (
-            DocumentArtifact.source_pdf_sha256.is_(None)
-            if expected.source_pdf_sha256 is None
-            else DocumentArtifact.source_pdf_sha256 == expected.source_pdf_sha256
-        )
         claim = await self.session.execute(
             update(DocumentArtifact)
             .where(
@@ -256,9 +275,7 @@ class RAGRepository:
                 _non_blank_ocr_markdown(),
                 DocumentArtifact.ocr_blocks_json.is_not(None),
                 DocumentArtifact.ocr_blocks_json != JSON.NULL,
-                markdown_matches,
-                blocks_match,
-                pdf_matches,
+                DocumentArtifact.ocr_revision == result.ocr_revision,
             )
             .values(rag_manifest_json=result.to_manifest_metadata())
         )
@@ -318,7 +335,7 @@ def _non_blank_ocr_markdown():
 def _source_stale_error(document_id: UUID) -> RAGIndexingSourceStaleError:
     return RAGIndexingSourceStaleError(
         f"RAG indexing output for document {document_id} does not match "
-        "the current OCR source hashes."
+        "the current OCR revision."
     )
 
 

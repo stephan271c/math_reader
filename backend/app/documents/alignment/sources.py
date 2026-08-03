@@ -1,8 +1,8 @@
 """Build alignment source DTOs from already-loaded document artifacts.
 
 Read sources carry the document pipeline generation for cache currentness.
-Build sources require OCR markdown, OCR page blocks, and immutable source PDF
-bytes from that same generation.
+Build sources require OCR markdown, OCR page blocks, and the persisted PDF line
+index from that same generation.
 """
 
 from __future__ import annotations
@@ -74,7 +74,7 @@ class PageAlignmentSummaryReadSource:
 
 @dataclass(frozen=True, slots=True)
 class AlignmentPageBuildSource:
-    """Ready artifact snapshot used to build page shards and source hashes."""
+    """Ready artifact snapshot used to build page shards."""
 
     document_id: UUID
     source: AlignmentSourceSnapshot
@@ -133,7 +133,7 @@ def alignment_read_source_from_document(
 def alignment_page_build_source_from_document(
     document: Document,
 ) -> AlignmentPageBuildSource:
-    """Require markdown, OCR blocks, and PDF bytes before shard production."""
+    """Require markdown, OCR blocks, and PDF line geometry for shard production."""
 
     context = "alignment page build source"
     artifact = _loaded_artifact(
@@ -145,7 +145,6 @@ def alignment_page_build_source_from_document(
         (
             "ocr_markdown",
             "ocr_blocks_json",
-            "source_pdf",
             "pdf_line_index_json",
             "pdf_line_index_version",
             "ocr_revision",
@@ -153,12 +152,6 @@ def alignment_page_build_source_from_document(
         context=context,
     )
     document_id = _document_id(document, context=context)
-    if not isinstance(artifact.source_pdf, bytes) or not artifact.source_pdf:
-        raise AlignmentSourceOcrNotReadyError(
-            f"{context} requires source PDF bytes for document {document_id}"
-        )
-
-    assert isinstance(artifact.source_pdf, bytes)
     try:
         content = CanonicalOcrContent.from_persisted(
             markdown=artifact.ocr_markdown,
@@ -171,7 +164,6 @@ def alignment_page_build_source_from_document(
                     document, context=context
                 ),
                 content=content,
-                source_pdf=artifact.source_pdf,
             ),
             pdf_line_index=require_pdf_line_index_artifact(
                 artifact,

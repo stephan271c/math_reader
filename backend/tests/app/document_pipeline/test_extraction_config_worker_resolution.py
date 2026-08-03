@@ -20,7 +20,15 @@ from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import PipelineTaskOutcome
 from app.rag.models import DocumentChunk
 from app.statement_index.sanitization import AppResolvedStatements
-from doc_processing.selection.source_hashes import ArtifactSourceDigests
+
+
+async def _generation(session_factory, document_id: UUID) -> UUID:
+    async with session_factory() as session:
+        generation_id = await session.scalar(
+            select(Document.pipeline_generation_id).where(Document.id == document_id)
+        )
+    assert generation_id is not None
+    return generation_id
 
 
 async def test_run_document_statements_task_uses_task_scoped_session_factory(
@@ -233,6 +241,7 @@ async def test_process_document_statements_task_delegates_config_and_continues_f
     outcome = await process_document_statements(
         document_id,
         app_factory.database_extraction_config_reference(extraction_config_id),
+        expected_pipeline_generation_id=await _generation(session_factory, document_id),
         settings=pipeline_tasks.settings,
         session_factory=session_factory,
     )
@@ -307,6 +316,9 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
         await process_document_statements(
             document_id,
             app_factory.database_extraction_config_reference(extraction_config_id),
+            expected_pipeline_generation_id=await _generation(
+                session_factory, document_id
+            ),
             settings=pipeline_tasks.settings,
             session_factory=session_factory,
         )
@@ -364,6 +376,9 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
         await process_document_statements(
             document_id,
             app_factory.database_extraction_config_reference(extraction_config_id),
+            expected_pipeline_generation_id=await _generation(
+                session_factory, document_id
+            ),
             settings=pipeline_tasks.settings,
             session_factory=session_factory,
         )
@@ -391,6 +406,9 @@ async def test_process_document_statements_task_marks_failed_on_config_resolutio
         await process_document_statements(
             document_id,
             None,
+            expected_pipeline_generation_id=await _generation(
+                session_factory, document_id
+            ),
             settings=pipeline_tasks.settings,
             session_factory=session_factory,
         )
@@ -446,11 +464,7 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
                         payload
                     ),
                     ocr_markdown="# Parsed OCR",
-                    expected_source=ArtifactSourceDigests(
-                        ocr_markdown_sha256=artifact.ocr_markdown_sha256,
-                        ocr_blocks_sha256=artifact.ocr_blocks_sha256,
-                        source_pdf_sha256=artifact.source_pdf_sha256,
-                    ),
+                    expected_ocr_revision=artifact.ocr_revision,
                     expected_pipeline_generation_id=expected_pipeline_generation_id,
                 )
                 await session.commit()
@@ -494,6 +508,9 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
         await process_document_statements(
             document_id,
             app_factory.database_extraction_config_reference(extraction_config_id),
+            expected_pipeline_generation_id=await _generation(
+                session_factory, document_id
+            ),
             settings=pipeline_tasks.settings,
             session_factory=session_factory,
         )

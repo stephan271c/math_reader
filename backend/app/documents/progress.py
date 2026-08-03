@@ -14,7 +14,7 @@ class DocumentProcessingProgress(BaseModel):
     yet.
     """
 
-    phase: Literal["statement_extraction", "indexing", "ocr"]
+    phase: Literal["statement_extraction", "embedding", "ocr"]
     completed: int = Field(ge=0)
     total: int | None = Field(default=None, ge=0)
     unit: Literal["parts", "chunks", "pages"]

@@ -24,6 +24,8 @@ from app.chat.context.read_file_limits import (
     MAX_READ_FILE_LIMIT,
 )
 from app.documents.repositories.documents import DocumentsRepository
+from app.documents.enums import DocumentStatus
+from app.documents.models import Document
 from app.rag.models import DocumentChunk
 from app.rag.retrieval_results import retrieval_result_from_persisted_chunk
 
@@ -149,8 +151,10 @@ async def read_file_with_sources_impl(
             (
                 await session.scalars(
                     select(DocumentChunk)
+                    .join(Document, Document.id == DocumentChunk.document_id)
                     .where(
                         DocumentChunk.document_id == resolved_document_id,
+                        Document.status == DocumentStatus.indexed,
                         DocumentChunk.markdown_start_line <= result["end_line"],
                         DocumentChunk.markdown_end_line >= result["start_line"],
                     )

@@ -25,6 +25,8 @@ from sqlalchemy.exc import UnboundExecutionError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
+from app.documents.enums import DocumentStatus
+from app.documents.models import Document
 from app.projects.models import ProjectDocument
 from app.rag import retrieval_results
 from app.rag.embeddings import EmbeddingRuntime
@@ -67,7 +69,11 @@ def _build_keyword_search(
     keyword_score = DocumentChunk.search_text.op("<@>")(bm25_query)
     authorized_document_ids = (
         select(ProjectDocument.document_id)
-        .where(ProjectDocument.project_id == project_id)
+        .join(Document, Document.id == ProjectDocument.document_id)
+        .where(
+            ProjectDocument.project_id == project_id,
+            Document.status == DocumentStatus.indexed,
+        )
         .scalar_subquery()
     )
     keyword_candidate_base = select(
@@ -183,8 +189,10 @@ class RetrievalService:
                 ProjectDocument,
                 ProjectDocument.document_id == DocumentChunk.document_id,
             )
+            .join(Document, Document.id == DocumentChunk.document_id)
             .where(
                 ProjectDocument.project_id == project_id,
+                Document.status == DocumentStatus.indexed,
                 DocumentChunk.embedding.is_not(None),
             )
         )

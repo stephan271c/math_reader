@@ -20,7 +20,7 @@ test("documentProcessingRetryIntentsForDocument resolves retryable statuses", ()
       status: "ocr_ready",
       rag_indexing_state: null,
       processing_progress: {
-        phase: "indexing",
+        phase: "embedding",
         completed: 0,
         total: 0,
         unit: "chunks",
@@ -38,6 +38,20 @@ test("documentProcessingRetryIntentsForDocument resolves retryable statuses", ()
       { type: "resume-statements", documentId: "doc-statements" },
       { type: "restart-statements", documentId: "doc-statements" },
     ],
+  );
+  assert.deepEqual(
+    documentProcessingRetryIntentsForDocument({
+      id: "doc-statements-pending",
+      status: "statements_pending",
+      processing_progress: {
+        phase: "statement_extraction",
+        completed: 10,
+        total: 20,
+        unit: "parts",
+        message: null,
+      },
+    }),
+    [{ type: "resume-statements", documentId: "doc-statements-pending" }],
   );
   assert.deepEqual(
     documentProcessingRetryIntentsForDocument({
@@ -60,7 +74,7 @@ test("documentProcessingRetryIntentsForDocument resolves retryable statuses", ()
       status: "indexing_pending",
       rag_indexing_state: "interrupted",
       processing_progress: {
-        phase: "indexing",
+        phase: "embedding",
         completed: 100,
         total: 2_000,
         unit: "chunks",

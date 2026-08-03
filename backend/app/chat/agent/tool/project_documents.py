@@ -41,7 +41,7 @@ async def list_project_documents_impl(
             status=model_document_status(
                 document.status.value,
                 has_ocr_markdown=bool(
-                    document.artifact and document.artifact.ocr_markdown_sha256
+                    document.artifact and document.artifact.ocr_revision > 0
                 ),
             ),
         )

@@ -18,7 +18,6 @@ from app.statement_index.models import DocumentStatement
 from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
-from doc_processing.selection.source_hashes import build_artifact_source_digest_update
 from tests.app.factories import (
     AppTestFactory,
     _UNSET,
@@ -67,10 +66,6 @@ async def test_app_factory_add_artifact_preserves_updates_and_clears_fields(
     assert artifact.ocr_markdown == "old"
     assert artifact.ocr_blocks_json == ocr_blocks
     assert artifact.rag_manifest_json == rag_manifest
-    assert artifact.source_pdf_sha256 is not None
-    old_markdown_sha256 = artifact.ocr_markdown_sha256
-    assert old_markdown_sha256 is not None
-    assert artifact.ocr_blocks_sha256 is not None
 
     await app_factory.add_artifact(document_id, ocr_markdown="new")
 
@@ -82,10 +77,6 @@ async def test_app_factory_add_artifact_preserves_updates_and_clears_fields(
     assert artifact.ocr_markdown == "new"
     assert artifact.ocr_blocks_json == ocr_blocks
     assert artifact.rag_manifest_json == rag_manifest
-    assert artifact.source_pdf_sha256 is not None
-    assert artifact.ocr_markdown_sha256 != old_markdown_sha256
-    assert artifact.ocr_markdown_sha256 is not None
-    assert artifact.ocr_blocks_sha256 is not None
 
     await app_factory.add_artifact(document_id, source_pdf=None)
 
@@ -94,11 +85,8 @@ async def test_app_factory_add_artifact_preserves_updates_and_clears_fields(
 
     assert artifact is not None
     assert artifact.source_pdf is None
-    assert artifact.source_pdf_sha256 is None
     assert artifact.ocr_markdown == "new"
-    assert artifact.ocr_markdown_sha256 is not None
     assert artifact.ocr_blocks_json == ocr_blocks
-    assert artifact.ocr_blocks_sha256 is not None
     assert artifact.rag_manifest_json == rag_manifest
 
 
@@ -140,9 +128,6 @@ async def test_app_factory_project_linked_ocr_helpers_create_partial_artifacts(
     assert created_artifact.ocr_markdown == "line 1\nline 2\nline 3\nline 4\n"
     assert created_artifact.source_pdf == partial_non_alignment_ocr_source_pdf()
     assert created_artifact.ocr_blocks_json == partial_non_alignment_ocr_blocks_json()
-    assert created_artifact.source_pdf_sha256 is not None
-    assert created_artifact.ocr_markdown_sha256 is not None
-    assert created_artifact.ocr_blocks_sha256 is not None
 
     assert added_document is not None
     assert added_document.title == "Added"
@@ -152,9 +137,6 @@ async def test_app_factory_project_linked_ocr_helpers_create_partial_artifacts(
     assert added_artifact.ocr_markdown == "OCR text for Added"
     assert added_artifact.source_pdf == partial_non_alignment_ocr_source_pdf()
     assert added_artifact.ocr_blocks_json == partial_non_alignment_ocr_blocks_json()
-    assert added_artifact.source_pdf_sha256 is not None
-    assert added_artifact.ocr_markdown_sha256 is not None
-    assert added_artifact.ocr_blocks_sha256 is not None
 
 
 async def test_app_factory_create_ocr_pending_document_creates_source_artifact(
@@ -174,12 +156,10 @@ async def test_app_factory_create_ocr_pending_document_creates_source_artifact(
     assert document.status == DocumentStatus.ocr_pending
     assert artifact is not None
     assert artifact.source_pdf == b"%PDF-source"
-    assert artifact.source_pdf_sha256 is not None
     assert artifact.annotated_pdf == b"%PDF-annotated"
-    assert artifact.annotated_pdf_sha256 is not None
 
 
-async def test_app_factory_create_ocr_ready_document_creates_hashed_ocr_artifact(
+async def test_app_factory_create_ocr_ready_document_creates_ocr_artifact(
     app_factory: AppTestFactory,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -198,9 +178,6 @@ async def test_app_factory_create_ocr_ready_document_creates_hashed_ocr_artifact
     assert artifact is not None
     assert artifact.ocr_markdown == "OCR text"
     assert artifact.ocr_blocks_json == ocr_blocks
-    assert artifact.source_pdf_sha256 is not None
-    assert artifact.ocr_markdown_sha256 is not None
-    assert artifact.ocr_blocks_sha256 is not None
 
 
 async def test_app_factory_mark_ocr_ready_updates_document_and_source_artifact(
@@ -231,16 +208,6 @@ async def test_app_factory_mark_ocr_ready_updates_document_and_source_artifact(
     assert artifact.source_pdf == preserved_source_pdf
     assert artifact.ocr_markdown == "Preserved source OCR"
     assert artifact.ocr_blocks_json == partial_non_alignment_ocr_blocks_json()
-    expected_digests = build_artifact_source_digest_update(
-        markdown_text=artifact.ocr_markdown,
-        ocr_blocks=artifact.ocr_blocks_json,
-        source_pdf=artifact.source_pdf,
-    )
-    assert _artifact_source_hashes(artifact) == (
-        expected_digests.ocr_markdown_sha256,
-        expected_digests.ocr_blocks_sha256,
-        expected_digests.source_pdf_sha256,
-    )
 
     await app_factory.mark_ocr_ready(
         document_id,
@@ -256,16 +223,6 @@ async def test_app_factory_mark_ocr_ready_updates_document_and_source_artifact(
     assert artifact.source_pdf == replacement_source_pdf
     assert artifact.ocr_markdown == "Replacement OCR"
     assert artifact.ocr_blocks_json == replace_blocks
-    expected_digests = build_artifact_source_digest_update(
-        markdown_text=artifact.ocr_markdown,
-        ocr_blocks=artifact.ocr_blocks_json,
-        source_pdf=artifact.source_pdf,
-    )
-    assert _artifact_source_hashes(artifact) == (
-        expected_digests.ocr_markdown_sha256,
-        expected_digests.ocr_blocks_sha256,
-        expected_digests.source_pdf_sha256,
-    )
 
     await app_factory.mark_ocr_ready(document_id, source_pdf=None)
 
@@ -274,16 +231,6 @@ async def test_app_factory_mark_ocr_ready_updates_document_and_source_artifact(
 
     assert artifact is not None
     assert artifact.source_pdf is None
-    expected_digests = build_artifact_source_digest_update(
-        markdown_text=artifact.ocr_markdown,
-        ocr_blocks=artifact.ocr_blocks_json,
-        source_pdf=artifact.source_pdf,
-    )
-    assert _artifact_source_hashes(artifact) == (
-        expected_digests.ocr_markdown_sha256,
-        expected_digests.ocr_blocks_sha256,
-        expected_digests.source_pdf_sha256,
-    )
 
 
 async def test_app_factory_partial_ocr_defaults_are_not_alignment_ready(
@@ -335,7 +282,6 @@ async def test_app_factory_create_alignment_ready_document_creates_coherent_sour
             markdown=artifact.ocr_markdown,
             blocks=artifact.ocr_blocks_json,
         ),
-        source_pdf=artifact.source_pdf,
     )
     assert source.ocr_revision == artifact.ocr_revision
 
@@ -616,16 +562,6 @@ async def _project_document_link(
             ProjectDocument.project_id == project_id,
             ProjectDocument.document_id == document_id,
         )
-    )
-
-
-def _artifact_source_hashes(
-    artifact: DocumentArtifact,
-) -> tuple[str | None, str | None, str | None]:
-    return (
-        artifact.ocr_markdown_sha256,
-        artifact.ocr_blocks_sha256,
-        artifact.source_pdf_sha256,
     )
 
 

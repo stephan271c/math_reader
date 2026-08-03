@@ -54,7 +54,6 @@ from doc_processing.selection.alignment import (
     iter_alignment_page_shards,
 )
 from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
-from doc_processing.selection.source_hashes import ArtifactSourceDigests
 from tests.alignment_fixtures import alignment_source_fixture
 
 _SYNTHETIC_GENERATION_ID = UUID("00000000-0000-4000-8000-000000000001")
@@ -148,7 +147,6 @@ def test_alignment_source_snapshot_allows_blank_page_with_retained_ocr_elsewhere
     None
 ):
     markdown_text = "Retained OCR line."
-    source_pdf = _build_multi_page_pdf_bytes([[], [markdown_text]])
     ocr_blocks: OcrBlocksPayload = [[], [_ocr_block(index=0, content=markdown_text)]]
 
     snapshot = AlignmentSourceSnapshot(
@@ -157,7 +155,6 @@ def test_alignment_source_snapshot_allows_blank_page_with_retained_ocr_elsewhere
             markdown=markdown_text,
             blocks=ocr_blocks,
         ),
-        source_pdf=source_pdf,
     )
 
     assert snapshot.pipeline_generation_id == _SYNTHETIC_GENERATION_ID
@@ -172,44 +169,10 @@ def test_alignment_snapshot_requires_uuid_generation() -> None:
         AlignmentSourceSnapshot(
             pipeline_generation_id="not-a-uuid",  # type: ignore[arg-type]
             content=content,
-            source_pdf=b"%PDF-1.4 canonical",
         )
 
 
-def test_artifact_source_digests_accept_canonical_sha256() -> None:
-    canonical_digest = "0123456789abcdef" * 4
-
-    digests = ArtifactSourceDigests(
-        ocr_markdown_sha256=canonical_digest,
-        ocr_blocks_sha256=None,
-        source_pdf_sha256=None,
-    )
-
-    assert digests.ocr_markdown_sha256 == canonical_digest
-
-
-@pytest.mark.parametrize(
-    "digest",
-    [
-        "a" * 63,
-        "a" * 65,
-        "+" + "a" * 63,
-        "-" + "a" * 63,
-        "0x" + "a" * 62,
-        "A" * 64,
-        "a" * 63 + "g",
-    ],
-)
-def test_artifact_source_digests_reject_noncanonical_sha256(digest: str) -> None:
-    with pytest.raises(ValueError, match="ArtifactSourceDigests.ocr_markdown_sha256"):
-        ArtifactSourceDigests(
-            ocr_markdown_sha256=digest,
-            ocr_blocks_sha256=None,
-            source_pdf_sha256=None,
-        )
-
-
-def test_hashing_and_alignment_borrow_canonical_blocks_without_copying(
+def test_alignment_borrows_canonical_blocks_without_copying(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     markdown_text = "Borrowed canonical OCR."
@@ -229,7 +192,6 @@ def test_hashing_and_alignment_borrow_canonical_blocks_without_copying(
     source = AlignmentSourceSnapshot(
         pipeline_generation_id=_SYNTHETIC_GENERATION_ID,
         content=content,
-        source_pdf=source_pdf,
     )
     shards = list(
         iter_alignment_page_shards(
@@ -405,7 +367,6 @@ def _page_alignment_json(
                     markdown=markdown_text,
                     blocks=ocr_blocks,
                 ),
-                source_pdf=source_pdf,
             ),
             pdf_line_index=build_pdf_line_index(source_pdf),
         )
@@ -504,7 +465,6 @@ class TestIterAlignmentPageShards:
                         markdown=source_fixture.markdown_text,
                         blocks=source_fixture.ocr_blocks,
                     ),
-                    source_pdf=source_fixture.source_pdf,
                 ),
                 pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
             )
@@ -525,7 +485,7 @@ class TestIterAlignmentPageShards:
         assert payload["pdf_line_index_version"] == PDF_LINE_INDEX_VERSION
         assert payload["document_id"] == "test-doc"
         assert payload["page_index"] == 0
-        assert payload["pipeline_generation_id"] == str(_SYNTHETIC_GENERATION_ID)
+        assert "pipeline_generation_id" not in payload
         assert "source_hashes" not in payload
         assert "lines" in payload
         assert "build_summary" in payload
@@ -552,7 +512,6 @@ class TestIterAlignmentPageShards:
                         markdown=source_fixture.markdown_text,
                         blocks=source_fixture.ocr_blocks,
                     ),
-                    source_pdf=source_fixture.source_pdf,
                 ),
                 pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
             )
@@ -566,7 +525,6 @@ class TestIterAlignmentPageShards:
                         markdown=source_fixture.markdown_text,
                         blocks=source_fixture.ocr_blocks,
                     ),
-                    source_pdf=source_fixture.source_pdf,
                 ),
                 pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
             )
@@ -584,7 +542,6 @@ class TestIterAlignmentPageShards:
                 markdown=md,
                 blocks=blocks,
             ),
-            source_pdf=pdf_bytes,
         )
         expected_generation_id = source.pipeline_generation_id
 
@@ -613,9 +570,7 @@ class TestIterAlignmentPageShards:
 
         assert len(shards) == 1
         assert shards[0].pipeline_generation_id == expected_generation_id
-        assert shards[0].alignment_json["pipeline_generation_id"] == str(
-            expected_generation_id
-        )
+        assert "pipeline_generation_id" not in shards[0].alignment_json
         assert [line["text"] for line in shards[0].alignment_json["lines"]] == [md]
 
     def test_page_shard_contains_line_records(self) -> None:
@@ -656,7 +611,6 @@ class TestIterAlignmentPageShards:
                         markdown=md,
                         blocks=blocks,
                     ),
-                    source_pdf=pdf_bytes,
                 ),
                 pdf_line_index=build_pdf_line_index(pdf_bytes),
             )
@@ -734,7 +688,6 @@ class TestIterAlignmentPageShards:
                         markdown=md,
                         blocks=ocr_blocks,
                     ),
-                    source_pdf=pdf_bytes,
                 ),
                 pdf_line_index=pdf_line_index,
             )
@@ -784,7 +737,6 @@ class TestIterAlignmentPageShards:
                         markdown=md,
                         blocks=blocks,
                     ),
-                    source_pdf=pdf_bytes,
                 ),
                 pdf_line_index=build_pdf_line_index(pdf_bytes),
             )
@@ -842,7 +794,6 @@ class TestIterAlignmentPageShards:
                         markdown=source_fixture.markdown_text,
                         blocks=source_fixture.ocr_blocks,
                     ),
-                    source_pdf=source_fixture.source_pdf,
                 ),
                 pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
             )
@@ -1126,7 +1077,6 @@ class TestIterAlignmentPageShards:
                 source=AlignmentSourceSnapshot(
                     pipeline_generation_id=_SYNTHETIC_GENERATION_ID,
                     content=CanonicalOcrContent(markdown=md, blocks=blocks),
-                    source_pdf=pdf_bytes,
                 ),
                 pdf_line_index=pdf_line_index,
             )

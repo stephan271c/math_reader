@@ -104,7 +104,6 @@ class AlignmentPageShardJson(TypedDict):
     alignment_policy_implementation_version: str
     normalization_profile_id: str
     pdf_line_index_version: int
-    pipeline_generation_id: str
     page_index: int
     page: PdfPageMetaPayload
     lines: list[AlignmentLineJson]
@@ -455,9 +454,10 @@ class AlignmentPageSummary:
 class AlignmentPageShard:
     """Alignment page shard plus its mechanically hydrated immutable lines.
 
-    Row fields and JSON payload must agree on page, pipeline generation, alignment
-    version, and mapped-line counts. Stored shards hydrate each line exactly
-    once, including markdown bounds, before the typed lines are exposed.
+    Row fields and JSON payload must agree on page, alignment version, and
+    mapped-line counts. The row is the sole pipeline-generation owner. Stored
+    shards hydrate each line exactly once, including markdown bounds, before the
+    typed lines are exposed.
     """
 
     page_index: int
@@ -500,7 +500,6 @@ class AlignmentPageShard:
             _hydrate_current_page_shard_lines(
                 self.alignment_json,
                 page_index=self.page_index,
-                pipeline_generation_id=self.pipeline_generation_id,
                 pdf_line_count=self.pdf_line_count,
                 mapped_line_count=self.mapped_line_count,
                 markdown_text=markdown_text,
@@ -585,7 +584,6 @@ def _hydrate_current_page_shard_lines(
     shard: object,
     *,
     page_index: int,
-    pipeline_generation_id: UUID,
     pdf_line_count: int,
     mapped_line_count: int,
     markdown_text: str | None,
@@ -653,12 +651,6 @@ def _hydrate_current_page_shard_lines(
         raise AlignmentShardInvariantError(
             f"current alignment page {page_index} "
             f"alignment_json.pdf_line_index_version must be {PDF_LINE_INDEX_VERSION}"
-        )
-    shard_generation = shard.get("pipeline_generation_id")
-    if shard_generation != str(pipeline_generation_id):
-        raise AlignmentShardInvariantError(
-            f"current alignment page {page_index} "
-            "alignment_json.pipeline_generation_id must match row generation"
         )
     lines = shard.get("lines")
     if not isinstance(lines, list):

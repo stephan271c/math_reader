@@ -1,7 +1,7 @@
 """Project document snapshots stored in chat context metadata.
 
-Snapshots preserve the document status and artifact digests used to detect
-added or changed project documents across chat turns.
+Snapshots preserve pipeline-owned revisions rather than copying artifact
+fingerprints into chat metadata.
 """
 
 from __future__ import annotations
@@ -21,14 +21,8 @@ OCR_READY_STATUSES = {
     "statement_failed",
 }
 
-PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS = (
-    "checksum_sha256",
-    "source_pdf_sha256",
-    "ocr_markdown_sha256",
-    "ocr_blocks_sha256",
-)
 PROJECT_DOCUMENT_SNAPSHOT_KEYS = frozenset(
-    ("id", "title", "status", *PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS)
+    ("id", "title", "status", "pipeline_generation_id", "ocr_revision")
 )
 
 
@@ -38,10 +32,8 @@ class ProjectDocumentSnapshotMetadata(TypedDict):
     id: str
     title: str
     status: str
-    checksum_sha256: str | None
-    source_pdf_sha256: str | None
-    ocr_markdown_sha256: str | None
-    ocr_blocks_sha256: str | None
+    pipeline_generation_id: str
+    ocr_revision: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,15 +43,13 @@ class ProjectDocumentSnapshot:
     id: str
     title: str
     status: str
-    checksum_sha256: str | None
-    source_pdf_sha256: str | None
-    ocr_markdown_sha256: str | None
-    ocr_blocks_sha256: str | None
+    pipeline_generation_id: str
+    ocr_revision: int
 
     @property
     def has_ocr(self) -> bool:
         """Return whether chat context should treat the document as OCR-ready."""
-        return bool(self.ocr_markdown_sha256) or self.status in OCR_READY_STATUSES
+        return self.ocr_revision > 0 or self.status in OCR_READY_STATUSES
 
     @classmethod
     def from_metadata(
@@ -82,23 +72,19 @@ class ProjectDocumentSnapshot:
         ):
             return None
 
-        digests: dict[str, str | None] = {}
-        for key in PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS:
-            if key not in raw_snapshot:
-                return None
-            digest = raw_snapshot.get(key)
-            if digest is not None and not isinstance(digest, str):
-                return None
-            digests[key] = digest
+        pipeline_generation_id = raw_snapshot.get("pipeline_generation_id")
+        ocr_revision = raw_snapshot.get("ocr_revision")
+        if not isinstance(pipeline_generation_id, str) or (
+            type(ocr_revision) is not int or ocr_revision < 0
+        ):
+            return None
 
         return cls(
             id=document_id,
             title=title,
             status=status,
-            checksum_sha256=digests["checksum_sha256"],
-            source_pdf_sha256=digests["source_pdf_sha256"],
-            ocr_markdown_sha256=digests["ocr_markdown_sha256"],
-            ocr_blocks_sha256=digests["ocr_blocks_sha256"],
+            pipeline_generation_id=pipeline_generation_id,
+            ocr_revision=ocr_revision,
         )
 
     def to_metadata(self) -> ProjectDocumentSnapshotMetadata:
@@ -107,10 +93,8 @@ class ProjectDocumentSnapshot:
             "id": self.id,
             "title": self.title,
             "status": self.status,
-            "checksum_sha256": self.checksum_sha256,
-            "source_pdf_sha256": self.source_pdf_sha256,
-            "ocr_markdown_sha256": self.ocr_markdown_sha256,
-            "ocr_blocks_sha256": self.ocr_blocks_sha256,
+            "pipeline_generation_id": self.pipeline_generation_id,
+            "ocr_revision": self.ocr_revision,
         }
 
     def changed_from(self, previous: "ProjectDocumentSnapshot") -> bool:

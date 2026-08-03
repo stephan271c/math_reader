@@ -871,7 +871,6 @@ async def _add_document_with_metadata(session, document_id: UUID, title: str) ->
             chunk_id="chunk",
             source_start=0,
             source_end=8,
-            source_text_sha256="1" * 64,
             payload_json={"statements": []},
         )
     )

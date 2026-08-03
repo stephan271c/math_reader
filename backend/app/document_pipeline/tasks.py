@@ -7,7 +7,8 @@ document-status transitions and failure marking around service boundaries.
 from __future__ import annotations
 
 import asyncio
-from uuid import UUID, uuid4
+from collections.abc import Mapping
+from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -23,6 +24,7 @@ from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineGenerationStaleError,
     DocumentPipelineStateService,
+    StatementPublicationStateStaleError,
     StatementPublicationSourceStaleError,
 )
 from app.document_pipeline.task_names import (
@@ -30,7 +32,7 @@ from app.document_pipeline.task_names import (
     DOCUMENT_RAG_TASK_NAME,
     DOCUMENT_STATEMENTS_TASK_NAME,
 )
-from app.documents.enums import DocumentStatus, RAGIndexingState
+from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.ingestion.extraction_config_handoff import (
     ExtractionConfigReferencePayload,
@@ -53,9 +55,7 @@ from app.rag.ownership import (
     RAGExecutionFence,
     RAGLeasePolicy,
     RAGOwnershipLostError,
-    RAGPlanMismatchError,
     RAGWorkRepository,
-    require_live_rag_authority,
 )
 from app.rag.repository import (
     RAGIndexingCheckpointMismatchError,
@@ -135,19 +135,12 @@ async def _run_document_ocr_task(
     document_id: UUID,
     extraction_config_reference: ExtractionConfigReferencePayload | None = None,
     *,
-    expected_pipeline_generation_id: UUID | None,
+    expected_pipeline_generation_id: UUID,
     correlation: CorrelationSnapshot,
 ) -> PipelineTaskOutcome:
     """Run OCR under task lifecycle and continue only after completed work."""
 
     async with task_session_factory_context() as session_factory:
-        expected_pipeline_generation_id = await _resolve_worker_generation(
-            session_factory,
-            document_id=document_id,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
-        )
-        if expected_pipeline_generation_id is None:
-            return PipelineTaskOutcome.SKIPPED
         task_correlation = _task_correlation(
             correlation,
             document_id=document_id,
@@ -166,8 +159,8 @@ async def _run_document_ocr_task(
             expected_pipeline_generation_id=expected_pipeline_generation_id,
             correlation=task_correlation,
         )
-        if outcome == PipelineTaskOutcome.SKIPPED:
-            return PipelineTaskOutcome.SKIPPED
+        if outcome != PipelineTaskOutcome.COMPLETED:
+            return outcome
         return await _build_document_pipeline_flow(
             session_factory,
             settings,
@@ -193,17 +186,24 @@ def process_document_ocr_task(
     extraction_config_reference: ExtractionConfigReferencePayload | None = None,
 ) -> None:
     expected_pipeline_generation_id = _task_pipeline_generation(self.request)
+    operation = (
+        (lambda _correlation: _return_task_outcome(expected_pipeline_generation_id))
+        if isinstance(expected_pipeline_generation_id, PipelineTaskOutcome)
+        else (
+            lambda correlation: _run_document_ocr_task(
+                document_id,
+                extraction_config_reference,
+                expected_pipeline_generation_id=expected_pipeline_generation_id,
+                correlation=correlation,
+            )
+        )
+    )
     asyncio.run(
         run_pipeline_task_lifecycle(
             document_id=document_id,
             pipeline_phase=PipelinePhase.OCR,
             celery_request=self.request,
-            operation=lambda correlation: _run_document_ocr_task(
-                document_id,
-                extraction_config_reference,
-                expected_pipeline_generation_id=expected_pipeline_generation_id,
-                correlation=correlation,
-            ),
+            operation=operation,
             settings=settings,
         )
     )
@@ -236,11 +236,10 @@ def _build_statement_pipeline_config(
 async def process_document_statements(
     document_id: UUID,
     extraction_config_reference: ExtractionConfigReferencePayload | None = None,
-    force_refresh: bool = False,
     parent_request_id: str | None = None,
     correlation: CorrelationSnapshot | None = None,
     *,
-    expected_pipeline_generation_id: UUID | None = None,
+    expected_pipeline_generation_id: UUID,
     settings: Settings,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> PipelineTaskOutcome:
@@ -258,12 +257,38 @@ async def process_document_statements(
         pipeline_phase=PipelinePhase.STATEMENT_EXTRACTION,
         parent_request_id=parent_request_id,
     )
-    if expected_pipeline_generation_id is None:
-        async with session_factory() as generation_session:
-            document = await generation_session.get(Document, document_id)
-            if document is None:
-                return PipelineTaskOutcome.SKIPPED
-            expected_pipeline_generation_id = document.pipeline_generation_id
+    async with session_factory() as state_session:
+        current = (
+            await state_session.execute(
+                select(Document.pipeline_generation_id, Document.status).where(
+                    Document.id == document_id
+                )
+            )
+        ).one_or_none()
+    if current is None:
+        return PipelineTaskOutcome.SKIPPED
+    if current.pipeline_generation_id != expected_pipeline_generation_id:
+        return PipelineTaskOutcome.SKIPPED_STALE_GENERATION
+    current_status = current.status
+    if current_status == DocumentStatus.chunks_pending:
+        # Statement publication committed before the task was acknowledged.
+        # Continue the cheap downstream handoff without replaying extraction.
+        return await _build_document_pipeline_flow(
+            session_factory,
+            settings,
+        ).continue_after(
+            PipelinePhase.STATEMENT_EXTRACTION,
+            document_id=document_id,
+            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            correlation=task_correlation,
+        )
+    if current_status in {
+        DocumentStatus.indexing_pending,
+        DocumentStatus.indexing_failed,
+        DocumentStatus.indexed,
+    }:
+        # RAG has already claimed or completed the published statement index.
+        return PipelineTaskOutcome.SKIPPED
     try:
         async with session_factory() as session:
             # Pending is committed before config resolution so the UI reflects
@@ -289,12 +314,13 @@ async def process_document_statements(
             document_id=document_id,
             expected_pipeline_generation_id=expected_pipeline_generation_id,
             config=_build_statement_pipeline_config(parsed_config, settings=settings),
-            force_refresh=force_refresh,
             correlation=task_correlation,
         )
     except DocumentPipelineDocumentMissing:
         return PipelineTaskOutcome.SKIPPED
     except DocumentPipelineGenerationStaleError:
+        return PipelineTaskOutcome.SKIPPED_STALE_GENERATION
+    except StatementPublicationStateStaleError:
         return PipelineTaskOutcome.SKIPPED
     except StatementPublicationSourceStaleError:
         return PipelineTaskOutcome.SKIPPED
@@ -322,23 +348,14 @@ async def process_document_statements(
 async def _run_document_statements_task(
     document_id: UUID,
     extraction_config_reference: ExtractionConfigReferencePayload | None = None,
-    force_refresh: bool = False,
     *,
-    expected_pipeline_generation_id: UUID | None,
+    expected_pipeline_generation_id: UUID,
     correlation: CorrelationSnapshot,
 ) -> PipelineTaskOutcome:
     async with task_session_factory_context() as session_factory:
-        expected_pipeline_generation_id = await _resolve_worker_generation(
-            session_factory,
-            document_id=document_id,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
-        )
-        if expected_pipeline_generation_id is None:
-            return PipelineTaskOutcome.SKIPPED
         return await process_document_statements(
             document_id,
             extraction_config_reference,
-            force_refresh=force_refresh,
             expected_pipeline_generation_id=expected_pipeline_generation_id,
             correlation=correlation,
             settings=settings,
@@ -349,6 +366,8 @@ async def _run_document_statements_task(
 @celery_app.task(
     bind=True,
     name=DOCUMENT_STATEMENTS_TASK_NAME,
+    acks_late=True,
+    reject_on_worker_lost=True,
     soft_time_limit=settings.statement_task_soft_time_limit_seconds,
     time_limit=settings.statement_task_time_limit_seconds,
     lazy=False,
@@ -359,19 +378,28 @@ def process_document_statements_task(
     extraction_config_reference: ExtractionConfigReferencePayload | None = None,
     force_refresh: bool = False,
 ) -> None:
+    # Temporary edge compatibility for already-serialized local queue payloads.
+    # Admission owns cache invalidation; workers intentionally discard this bit.
+    del force_refresh
     expected_pipeline_generation_id = _task_pipeline_generation(self.request)
+    operation = (
+        (lambda _correlation: _return_task_outcome(expected_pipeline_generation_id))
+        if isinstance(expected_pipeline_generation_id, PipelineTaskOutcome)
+        else (
+            lambda correlation: _run_document_statements_task(
+                document_id,
+                extraction_config_reference,
+                expected_pipeline_generation_id=expected_pipeline_generation_id,
+                correlation=correlation,
+            )
+        )
+    )
     asyncio.run(
         run_pipeline_task_lifecycle(
             document_id=document_id,
             pipeline_phase=PipelinePhase.STATEMENT_EXTRACTION,
             celery_request=self.request,
-            operation=lambda correlation: _run_document_statements_task(
-                document_id,
-                extraction_config_reference,
-                force_refresh,
-                expected_pipeline_generation_id=expected_pipeline_generation_id,
-                correlation=correlation,
-            ),
+            operation=operation,
             settings=settings,
         )
     )
@@ -384,9 +412,10 @@ async def process_document_rag(
     lease_policy: RAGLeasePolicy,
     session_factory: async_sessionmaker[AsyncSession],
     embedding_runtime: EmbeddingRuntime,
-    expected_pipeline_generation_id: UUID | None = None,
+    expected_pipeline_generation_id: UUID,
     correlation: CorrelationSnapshot | None = None,
     run_token: UUID | None = None,
+    redelivered: bool = False,
 ) -> PipelineTaskOutcome:
     """Run RAG indexing and mark authoritative failures before surfacing them.
 
@@ -400,13 +429,14 @@ async def process_document_rag(
         document_id=document_id,
         pipeline_phase=PipelinePhase.RAG,
     )
-    owner_task_id = task_correlation.celery_task_id or f"direct:{uuid4()}"
-    if expected_pipeline_generation_id is None:
-        async with session_factory() as generation_session:
-            document = await generation_session.get(Document, document_id)
-            if document is None:
-                return PipelineTaskOutcome.SKIPPED
-            expected_pipeline_generation_id = document.pipeline_generation_id
+    async with session_factory() as generation_session:
+        current_generation_id = await generation_session.scalar(
+            select(Document.pipeline_generation_id).where(Document.id == document_id)
+        )
+    if current_generation_id is None:
+        return PipelineTaskOutcome.SKIPPED
+    if current_generation_id != expected_pipeline_generation_id:
+        return PipelineTaskOutcome.SKIPPED_STALE_GENERATION
     resolved_run_token = run_token
     if resolved_run_token is None:
         # Header-less legacy/direct work may create an authority only when none
@@ -415,18 +445,10 @@ async def process_document_rag(
             document = await session.get(Document, document_id)
             if document is None:
                 return PipelineTaskOutcome.SKIPPED
-            if document.pipeline_generation_id != expected_pipeline_generation_id:
-                return PipelineTaskOutcome.SKIPPED
-            if document.rag_indexing_state in {
-                RAGIndexingState.queued,
-                RAGIndexingState.active,
-            }:
-                require_live_rag_authority(document)
             if document.rag_indexing_state is not None:
                 return PipelineTaskOutcome.SKIPPED
             admission = await RAGWorkRepository(session, lease_policy).admit(
                 document_id,
-                request_id=task_correlation.parent_request_id,
                 allow_prepared_handoff=True,
                 require_ready_artifact=(task_correlation.celery_task_id is not None),
                 expected_pipeline_generation_id=(expected_pipeline_generation_id),
@@ -437,27 +459,24 @@ async def process_document_rag(
             await session.commit()
 
     async with session_factory() as session:
-        claimed = await RAGWorkRepository(session, lease_policy).claim(
+        recovery_deadline = await RAGWorkRepository(session, lease_policy).claim(
             document_id,
             run_token=resolved_run_token,
             expected_pipeline_generation_id=expected_pipeline_generation_id,
-            owner_task_id=owner_task_id,
-            celery_task_id=task_correlation.celery_task_id,
+            redelivered=redelivered,
         )
         await session.commit()
-    if not claimed:
+    if recovery_deadline is None:
         return PipelineTaskOutcome.SKIPPED
     fence = RAGExecutionFence(
         document_id=document_id,
         pipeline_generation_id=expected_pipeline_generation_id,
         run_token=resolved_run_token,
-        owner_task_id=owner_task_id,
     )
     try:
         rag_service = RAGIndexingService(
             session_factory,
             settings=settings,
-            lease_policy=lease_policy,
             embedding_runtime=embedding_runtime,
         )
         await rag_service.run_rag_chunking(
@@ -482,7 +501,7 @@ async def process_document_rag(
                     fence=fence,
                     discard_checkpoint=isinstance(
                         exc,
-                        (RAGPlanMismatchError, RAGIndexingCheckpointMismatchError),
+                        RAGIndexingCheckpointMismatchError,
                     ),
                 )
             except DocumentPipelineDocumentMissing:
@@ -499,21 +518,16 @@ async def _run_document_rag_task(
     document_id: UUID,
     *,
     correlation: CorrelationSnapshot,
-    expected_pipeline_generation_id: UUID | None,
+    expected_pipeline_generation_id: UUID,
     run_token: UUID | None = None,
+    redelivered: bool = False,
 ) -> PipelineTaskOutcome:
     async with task_session_factory_context() as session_factory:
-        expected_pipeline_generation_id = await _resolve_worker_generation(
-            session_factory,
-            document_id=document_id,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
-        )
-        if expected_pipeline_generation_id is None:
-            return PipelineTaskOutcome.SKIPPED
         return await process_document_rag(
             document_id,
             correlation=correlation,
             run_token=run_token,
+            redelivered=redelivered,
             expected_pipeline_generation_id=expected_pipeline_generation_id,
             settings=settings,
             lease_policy=rag_lease_policy,
@@ -525,32 +539,28 @@ async def _run_document_rag_task(
 @celery_app.task(
     bind=True,
     name=DOCUMENT_RAG_TASK_NAME,
+    acks_late=True,
+    reject_on_worker_lost=True,
     soft_time_limit=settings.rag_task_soft_time_limit_seconds,
     time_limit=settings.rag_task_time_limit_seconds,
     lazy=False,
 )
 def process_document_rag_task(self, document_id: UUID) -> None:
-    headers = getattr(self.request, "headers", None) or {}
-    run_token: UUID | None = headers.get(RAG_RUN_TOKEN_HEADER)
+    run_token = _task_uuid_header(self.request, RAG_RUN_TOKEN_HEADER)
     expected_pipeline_generation_id = _task_pipeline_generation(self.request)
-    operation = (
-        (
-            lambda correlation: _run_document_rag_task(
-                document_id,
-                correlation=correlation,
-                expected_pipeline_generation_id=expected_pipeline_generation_id,
-            )
+    redelivered = _task_was_redelivered(self.request)
+
+    async def operation(correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
+        if isinstance(expected_pipeline_generation_id, PipelineTaskOutcome):
+            return expected_pipeline_generation_id
+        return await _run_document_rag_task(
+            document_id,
+            correlation=correlation,
+            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            run_token=run_token,
+            redelivered=redelivered,
         )
-        if run_token is None
-        else (
-            lambda correlation: _run_document_rag_task(
-                document_id,
-                correlation=correlation,
-                expected_pipeline_generation_id=expected_pipeline_generation_id,
-                run_token=run_token,
-            )
-        )
-    )
+
     asyncio.run(
         run_pipeline_task_lifecycle(
             document_id=document_id,
@@ -562,9 +572,28 @@ def process_document_rag_task(self, document_id: UUID) -> None:
     )
 
 
-def _task_pipeline_generation(celery_request: object) -> UUID | None:
+def _task_pipeline_generation(
+    celery_request: object,
+) -> UUID | PipelineTaskOutcome:
+    headers = getattr(celery_request, "headers", None)
+    if headers is None or (
+        isinstance(headers, Mapping) and PIPELINE_GENERATION_ID_HEADER not in headers
+    ):
+        return PipelineTaskOutcome.REJECTED_MISSING_GENERATION
+    if not isinstance(headers, Mapping):
+        return PipelineTaskOutcome.REJECTED_MALFORMED_GENERATION
+    value = headers[PIPELINE_GENERATION_ID_HEADER]
+    if isinstance(value, UUID):
+        return value
+    try:
+        return UUID(str(value))
+    except (TypeError, ValueError):
+        return PipelineTaskOutcome.REJECTED_MALFORMED_GENERATION
+
+
+def _task_uuid_header(celery_request: object, header_name: str) -> UUID | None:
     headers = getattr(celery_request, "headers", None) or {}
-    value = headers.get(PIPELINE_GENERATION_ID_HEADER)
+    value = headers.get(header_name)
     if value is None:
         return None
     if isinstance(value, UUID):
@@ -575,28 +604,17 @@ def _task_pipeline_generation(celery_request: object) -> UUID | None:
         return None
 
 
-async def _resolve_worker_generation(
-    session_factory: async_sessionmaker[AsyncSession],
-    *,
-    document_id: UUID,
-    expected_pipeline_generation_id: UUID | None,
-) -> UUID | None:
-    """Associate pre-cutover headerless work only with its backfilled generation."""
+def _task_was_redelivered(celery_request: object) -> bool:
+    """Return the broker's narrow redelivery signal for a bound Celery task."""
 
-    if expected_pipeline_generation_id is not None:
-        return expected_pipeline_generation_id
-    async with session_factory() as session:
-        row = (
-            await session.execute(
-                select(
-                    Document.pipeline_generation_id,
-                    Document.accepts_legacy_pipeline_tasks,
-                ).where(Document.id == document_id)
-            )
-        ).one_or_none()
-    if row is None or not row.accepts_legacy_pipeline_tasks:
-        return None
-    return row.pipeline_generation_id
+    delivery_info = getattr(celery_request, "delivery_info", None)
+    return bool(
+        isinstance(delivery_info, Mapping) and delivery_info.get("redelivered") is True
+    )
+
+
+async def _return_task_outcome(outcome: PipelineTaskOutcome) -> PipelineTaskOutcome:
+    return outcome
 
 
 def _task_correlation(

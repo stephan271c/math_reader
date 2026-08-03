@@ -43,7 +43,6 @@ from doc_processing.extraction.statement_pipeline import StatementPipelineResult
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
-from doc_processing.selection.source_hashes import ArtifactSourceDigests
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
 from tests.app.factories import default_ocr_source_pdf
 from tests.app.statement_pipeline_fakes import build_statement_pipeline_result
@@ -119,16 +118,12 @@ async def test_document_pipeline_service_stores_statement_outputs(
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
         assert artifact.source_pdf is not None
-        expected_publication_source = ArtifactSourceDigests(
-            ocr_markdown_sha256=artifact.ocr_markdown_sha256,
-            ocr_blocks_sha256=artifact.ocr_blocks_sha256,
-            source_pdf_sha256=artifact.source_pdf_sha256,
-        )
+        expected_ocr_revision = artifact.ocr_revision
 
     stored_statement_markdown: list[str] = []
     indexed_statement_markdown: list[str] = []
     stored_projections: list[AppResolvedStatements] = []
-    stored_sources: list[ArtifactSourceDigests] = []
+    stored_ocr_revisions: list[int] = []
     indexed_projections: list[AppResolvedStatements] = []
     row_builder_projections: list[AppResolvedStatements] = []
     sanitized_projections: list[AppResolvedStatements] = []
@@ -148,7 +143,7 @@ async def test_document_pipeline_service_stores_statement_outputs(
         assert isinstance(app_resolved_statements, AppResolvedStatements)
         stored_statement_markdown.append(kwargs["ocr_markdown"])
         stored_projections.append(app_resolved_statements)
-        stored_sources.append(kwargs["expected_source"])
+        stored_ocr_revisions.append(kwargs["expected_ocr_revision"])
         return await original_store_statement_success(self, *args, **kwargs)
 
     async def spy_replace_for_document(self, *args, **kwargs):
@@ -265,7 +260,7 @@ async def test_document_pipeline_service_stores_statement_outputs(
     }
     assert result == 1
     assert stored_statement_markdown == [source_markdown]
-    assert stored_sources == [expected_publication_source]
+    assert stored_ocr_revisions == [expected_ocr_revision]
     assert indexed_statement_markdown == [source_markdown]
     assert len(sanitized_projections) == 1
     projection = sanitized_projections[0]
@@ -551,11 +546,10 @@ async def test_statement_extraction_cache_persists_and_loads_matching_parts(
     assert cached == {"chunk_001": updated_payload}
 
 
-async def test_statement_extraction_cache_ignores_stale_chunk_source(
+async def test_statement_extraction_cache_uses_run_key_as_source_identity(
     session_factory,
     app_factory,
 ) -> None:
-    """Source hashing catches stale cached parts with unchanged chunk IDs/offsets."""
     document_id = await app_factory.create_ocr_ready_document(
         ocr_markdown="# Doc\n\nStatement text.",
         ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
@@ -576,15 +570,24 @@ async def test_statement_extraction_cache_ignores_stale_chunk_source(
         metadata={},
     )
 
+    payload = _normalized_extraction_payload("Statement text.")
     await cache.store_part(
         run_key="b" * 64,
         chunk=original_chunk,
-        payload=_normalized_extraction_payload("Statement text."),
+        payload=payload,
     )
 
-    cached = await cache.load_parts(run_key="b" * 64, chunks=[changed_chunk])
+    matching_run = await cache.load_parts(
+        run_key="b" * 64,
+        chunks=[changed_chunk],
+    )
+    changed_run = await cache.load_parts(
+        run_key="c" * 64,
+        chunks=[changed_chunk],
+    )
 
-    assert cached == {}
+    assert matching_run == {"chunk_001": payload}
+    assert changed_run == {}
 
 
 async def test_statement_extraction_cache_ignores_offset_mismatch_before_hydration(
@@ -699,6 +702,7 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
         artifact = await session.get(DocumentArtifact, document_id)
         assert current_document is not None
         assert artifact is not None
+        old_ocr_revision = artifact.ocr_revision
         artifact.rag_manifest_json = {"chunk_count": 1, "source": "old"}
         session.add(
             DocumentChunk(
@@ -723,18 +727,18 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
     async with session_factory() as session:
         current_document = await session.get(Document, document_id)
         assert current_document is not None
+        source_pdf = default_ocr_source_pdf()
         source = AlignmentSourceSnapshot(
             pipeline_generation_id=current_document.pipeline_generation_id,
             content=CanonicalOcrContent(
                 markdown="new markdown",
                 blocks=canonical_ocr_payload("new", index=1),
             ),
-            source_pdf=default_ocr_source_pdf(),
         )
         document = await DocumentPipelineStateService(session).store_ocr_success(
             document_id=document_id,
             source=source,
-            pdf_line_index=build_pdf_line_index(source.source_pdf),
+            pdf_line_index=build_pdf_line_index(source_pdf),
             expected_pipeline_generation_id=(current_document.pipeline_generation_id),
         )
         await session.commit()
@@ -777,9 +781,8 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
         assert document.processing_progress_json is None
         assert artifact.ocr_markdown == "new markdown"
         assert artifact.rag_manifest_json is None
-        assert artifact.ocr_markdown_sha256 is not None
-        assert artifact.ocr_blocks_sha256 is not None
-        assert artifact.source_pdf == source.source_pdf
+        assert artifact.ocr_revision == old_ocr_revision + 1
+        assert artifact.source_pdf == source_pdf
         assert statements == []
         assert chunks == []
         # OCR republication invalidates every alignment row before rebuilding.
@@ -798,7 +801,6 @@ async def test_pipeline_state_store_ocr_success_rejects_missing_immutable_pdf_ar
             markdown="inserted markdown",
             blocks=canonical_ocr_payload("inserted", index=1),
         ),
-        source_pdf=source_pdf,
     )
     async with session_factory() as session:
         session.add(

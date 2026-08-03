@@ -28,8 +28,7 @@ class _StatementPublisher:
         document_id,
         extraction_config_reference,
         *,
-        force_refresh,
-        expected_pipeline_generation_id=None,
+        expected_pipeline_generation_id,
         parent_request_id,
     ) -> EnqueuedPipelineTask:
         if self.fail:
@@ -38,7 +37,7 @@ class _StatementPublisher:
             {
                 "document_id": document_id,
                 "extraction_config_reference": extraction_config_reference,
-                "force_refresh": force_refresh,
+                "pipeline_generation_id": expected_pipeline_generation_id,
                 "parent_request_id": parent_request_id,
             }
         )
@@ -59,7 +58,7 @@ class _PreparedRAGDispatcher:
         self,
         document_id,
         *,
-        expected_pipeline_generation_id=None,
+        expected_pipeline_generation_id,
         parent_request_id,
     ) -> EnqueuedPipelineTask:
         if self.fail:
@@ -79,6 +78,7 @@ async def test_continue_after_ocr_with_config_enqueues_statement_phase(
     statement_publisher = _StatementPublisher()
     rag_dispatcher = _PreparedRAGDispatcher()
     document_id = uuid4()
+    generation_id = uuid4()
     reference = ExtractionConfigReference.environment().to_task_arg()
 
     outcome = await DocumentPipelineFlow(
@@ -88,6 +88,7 @@ async def test_continue_after_ocr_with_config_enqueues_statement_phase(
     ).continue_after(
         PipelinePhase.OCR,
         document_id=document_id,
+        expected_pipeline_generation_id=generation_id,
         extraction_config_reference=reference,
         correlation=CorrelationSnapshot(parent_request_id="req_parent"),
     )
@@ -97,7 +98,7 @@ async def test_continue_after_ocr_with_config_enqueues_statement_phase(
         {
             "document_id": document_id,
             "extraction_config_reference": reference,
-            "force_refresh": False,
+            "pipeline_generation_id": generation_id,
             "parent_request_id": "req_parent",
         }
     ]
@@ -124,6 +125,7 @@ async def test_continue_after_terminal_or_ineligible_phase_completes_without_enq
     ).continue_after(
         phase,
         document_id=uuid4(),
+        expected_pipeline_generation_id=uuid4(),
         extraction_config_reference=extraction_config_reference,
         correlation=CorrelationSnapshot(parent_request_id="req_parent"),
     )
@@ -139,12 +141,14 @@ async def test_continue_after_statement_success_uses_prepared_rag_dispatcher(
     statement_publisher = _StatementPublisher()
     rag_dispatcher = _PreparedRAGDispatcher()
     document_id = uuid4()
+    generation_id = uuid4()
 
     outcome = await DocumentPipelineFlow(
         session_factory, statement_publisher, rag_dispatcher
     ).continue_after(
         PipelinePhase.STATEMENT_EXTRACTION,
         document_id=document_id,
+        expected_pipeline_generation_id=generation_id,
         correlation=CorrelationSnapshot(parent_request_id="req_parent"),
     )
 
@@ -158,6 +162,7 @@ async def test_rag_handoff_failure_does_not_infer_failure_by_document_id(
     app_factory,
 ) -> None:
     document_id = await app_factory.create_statement_ready_document()
+    generation_id = await _document_generation(session_factory, document_id)
 
     with pytest.raises(ConnectionError, match="Redis is unavailable."):
         await DocumentPipelineFlow(
@@ -167,6 +172,7 @@ async def test_rag_handoff_failure_does_not_infer_failure_by_document_id(
         ).continue_after(
             PipelinePhase.STATEMENT_EXTRACTION,
             document_id=document_id,
+            expected_pipeline_generation_id=generation_id,
             correlation=CorrelationSnapshot(),
         )
 
@@ -186,6 +192,7 @@ async def test_continue_after_rejects_unsupported_phase(session_factory) -> None
         ).continue_after(
             "unsupported",
             document_id=uuid4(),
+            expected_pipeline_generation_id=uuid4(),
             correlation=CorrelationSnapshot(),
         )
 
@@ -195,6 +202,7 @@ async def test_continue_after_ocr_enqueue_failure_marks_statement_failed(
     app_factory,
 ) -> None:
     document_id = await app_factory.create_ocr_ready_document()
+    generation_id = await _document_generation(session_factory, document_id)
     reference = ExtractionConfigReference.environment().to_task_arg()
 
     with pytest.raises(ConnectionError, match="Redis is unavailable."):
@@ -205,6 +213,7 @@ async def test_continue_after_ocr_enqueue_failure_marks_statement_failed(
         ).continue_after(
             PipelinePhase.OCR,
             document_id=document_id,
+            expected_pipeline_generation_id=generation_id,
             extraction_config_reference=reference,
             correlation=CorrelationSnapshot(),
         )
@@ -226,6 +235,7 @@ async def test_continue_after_enqueue_failure_skips_when_document_was_deleted(
     ).continue_after(
         PipelinePhase.OCR,
         document_id=uuid4(),
+        expected_pipeline_generation_id=uuid4(),
         extraction_config_reference=(
             ExtractionConfigReference.environment().to_task_arg()
         ),
@@ -249,6 +259,7 @@ async def test_failure_status_error_preserves_original_dispatch_exception(
         ).continue_after(
             PipelinePhase.OCR,
             document_id=document_id,
+            expected_pipeline_generation_id=uuid4(),
             extraction_config_reference=(
                 ExtractionConfigReference.environment().to_task_arg()
             ),
@@ -272,3 +283,10 @@ async def _assert_document_status(
         document = await session.get(Document, document_id)
         assert document is not None
         assert document.status == status
+
+
+async def _document_generation(session_factory, document_id: UUID) -> UUID:
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+    assert document is not None
+    return document.pipeline_generation_id

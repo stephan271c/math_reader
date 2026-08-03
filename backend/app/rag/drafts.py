@@ -38,16 +38,6 @@ from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
 from doc_processing.retrieval import contracts as rag_contracts
 
 
-class RagSourceSnapshot(BaseModel):
-    """Source revision used to build a complete RAG indexing result."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    ocr_markdown_sha256: str | None
-    ocr_blocks_sha256: str | None
-    source_pdf_sha256: str | None
-
-
 class RagSourceOffsets(BaseModel):
     """Zero-based half-open source offsets attached to a chunk."""
 
@@ -292,10 +282,15 @@ class RagIndexingResult(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     document_id: UUID
-    source: RagSourceSnapshot
+    ocr_revision: int = Field(ge=0)
     chunker: rag_contracts.RagChunkerSnapshot
     statement_span_validation: rag_contracts.RagStatementSpanValidationSnapshot
     chunks: tuple[RagChunkDraft, ...]
+
+    @field_validator("ocr_revision", mode="before")
+    @classmethod
+    def _validate_strict_ocr_revision(cls, value: object) -> object:
+        return _strict_nonnegative_int(value)
 
     @property
     def chunk_count(self) -> int:
@@ -310,6 +305,7 @@ class RagIndexingResult(BaseModel):
 
         return {
             "document_id": str(self.document_id),
+            "ocr_revision": self.ocr_revision,
             "chunker_version": self.chunker.version,
             "chunker_config": self.chunker.config.to_manifest_config(),
             "chunk_count": self.chunk_count,
@@ -317,7 +313,6 @@ class RagIndexingResult(BaseModel):
             "statement_span_validation": (
                 self.statement_span_validation.to_manifest_metadata()
             ),
-            "source_hashes": self.source.model_dump(mode="json"),
         }
 
     def with_embeddings(
@@ -333,7 +328,7 @@ class RagIndexingResult(BaseModel):
         )
         return RagEmbeddedIndexingResult.model_construct(
             document_id=self.document_id,
-            source=self.source,
+            ocr_revision=self.ocr_revision,
             chunker=self.chunker,
             statement_span_validation=self.statement_span_validation,
             chunks=embedded_chunks,

@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import asyncio
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
 import logging
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -45,15 +43,11 @@ import app.observability.pipeline as pipeline
 from app.rag.dispatch import DurableAdmittedRAGPhaseDispatcher
 from app.rag.models import DocumentChunk
 from app.rag.ownership import (
-    RAGAuthorityInvariantError,
     RAGLeasePolicy,
-    RAGOwnershipLostError,
-    RAGTaskIdentityConflictError,
     RAGWorkRepository,
 )
 from app.rag.repository import RAGIndexingSourceStaleError
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
-from tests.app.observability.persistence_fakes import BrokenSessionFactory
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
@@ -78,7 +72,7 @@ class _SuccessfulRAGPublisher:
         document_id: UUID,
         *,
         run_token: UUID,
-        expected_pipeline_generation_id: UUID | None = None,
+        expected_pipeline_generation_id: UUID,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask:
         self.published_run_token = run_token
@@ -107,6 +101,10 @@ async def _continue_statement_to_rag(
     document_id: UUID,
     publisher: _SuccessfulRAGPublisher,
 ) -> pipeline.PipelineTaskOutcome:
+    async with session_factory() as session:
+        generation_id = await session.scalar(
+            select(Document.pipeline_generation_id).where(Document.id == document_id)
+        )
     dispatcher = DurableAdmittedRAGPhaseDispatcher(
         session_factory,
         lease_policy=RAGLeasePolicy.from_settings(pipeline_tasks.settings),
@@ -119,6 +117,7 @@ async def _continue_statement_to_rag(
     ).continue_after(
         PipelinePhase.STATEMENT_EXTRACTION,
         document_id=document_id,
+        expected_pipeline_generation_id=generation_id or uuid4(),
         correlation=CorrelationSnapshot(parent_request_id="automatic-handoff"),
     )
 
@@ -144,6 +143,15 @@ async def _seed_document(
         session.add(document)
         session.add(artifact)
         await session.commit()
+
+
+async def _generation_for_document(session_factory, document_id: UUID) -> UUID:
+    async with session_factory() as session:
+        generation_id = await session.scalar(
+            select(Document.pipeline_generation_id).where(Document.id == document_id)
+        )
+    assert generation_id is not None
+    return generation_id
 
 
 async def test_celery_publisher_preserves_phase_payloads_when_observation_fails(
@@ -205,7 +213,6 @@ async def test_celery_publisher_preserves_phase_payloads_when_observation_fails(
     statement_dispatch = await publisher.dispatch_statements(
         document_id,
         extraction_config_reference,
-        force_refresh=True,
         expected_pipeline_generation_id=pipeline_generation_id,
         parent_request_id="req_parent",
     )
@@ -224,7 +231,7 @@ async def test_celery_publisher_preserves_phase_payloads_when_observation_fails(
             "parent_request_id": "req_parent",
             PIPELINE_GENERATION_ID_HEADER: pipeline_generation_id,
         },
-        "statement_args": [document_id, extraction_config_reference, True],
+        "statement_args": [document_id, extraction_config_reference],
         "statement_queue": "math_reader.ocr",
         "statement_headers": {
             "parent_request_id": "req_parent",
@@ -246,409 +253,6 @@ async def test_celery_publisher_preserves_phase_payloads_when_observation_fails(
         PIPELINE_GENERATION_ID_HEADER: pipeline_generation_id,
         RAG_RUN_TOKEN_HEADER: run_token,
     }
-
-
-async def test_rag_observability_session_failure_preserves_attached_task_id(
-    session_factory,
-    app_factory,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    document_id = await app_factory.create_statement_ready_document()
-    captured_task_id: str | None = None
-
-    def capture_rag_task(*, args, queue, headers, task_id):
-        nonlocal captured_task_id
-        del args, queue, headers
-        captured_task_id = task_id
-        return SimpleNamespace(id=None)
-
-    monkeypatch.setattr(process_document_rag_task, "apply_async", capture_rag_task)
-    publisher = build_celery_document_pipeline_publisher(
-        BrokenSessionFactory(),  # type: ignore[arg-type]
-        pipeline_tasks.settings,
-    )
-    dispatcher = DurableAdmittedRAGPhaseDispatcher(
-        session_factory,
-        lease_policy=RAGLeasePolicy.from_settings(pipeline_tasks.settings),
-        publisher=publisher,
-    )
-
-    dispatch = await dispatcher.admit_prepared_handoff_and_dispatch(
-        document_id,
-        parent_request_id=None,
-    )
-
-    assert dispatch is not None
-    assert captured_task_id is not None
-    assert dispatch.celery_task_id == captured_task_id
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-        assert document is not None
-        assert document.rag_indexing_celery_task_id == captured_task_id
-        assert document.rag_indexing_run_token is not None
-        assert document.rag_indexing_lease_expires_at is not None
-
-
-async def test_rag_attachment_precedes_blocked_enqueue_observation(
-    session_factory,
-    app_factory,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    document_id = await app_factory.create_statement_ready_document()
-    observation_started = asyncio.Event()
-    release_observation = asyncio.Event()
-    published_task_id: str | None = None
-
-    def capture_rag_task(*, args, queue, headers, task_id):
-        nonlocal published_task_id
-        del args, queue, headers
-        published_task_id = task_id
-        return SimpleNamespace(id=None)
-
-    async def block_enqueue_observation(**_kwargs) -> None:
-        observation_started.set()
-        await release_observation.wait()
-
-    monkeypatch.setattr(process_document_rag_task, "apply_async", capture_rag_task)
-    monkeypatch.setattr(
-        pipeline,
-        "async_record_pipeline_enqueue_event",
-        block_enqueue_observation,
-    )
-
-    dispatch_task = asyncio.create_task(
-        _rag_phase_dispatcher(session_factory).admit_prepared_handoff_and_dispatch(
-            document_id,
-            parent_request_id="req_parent",
-        )
-    )
-    await asyncio.wait_for(observation_started.wait(), timeout=2)
-
-    assert published_task_id is not None
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-        assert document is not None
-        assert document.rag_indexing_celery_task_id == published_task_id
-        assert document.rag_indexing_run_token is not None
-        assert await RAGWorkRepository(
-            session,
-            RAGLeasePolicy.from_settings(pipeline_tasks.settings),
-        ).claim(
-            document_id,
-            run_token=document.rag_indexing_run_token,
-            owner_task_id=published_task_id,
-            celery_task_id=published_task_id,
-        )
-        await session.commit()
-
-    release_observation.set()
-    dispatch = await dispatch_task
-    assert dispatch is not None
-    assert dispatch.celery_task_id == published_task_id
-
-
-async def test_rag_observation_cancellation_preserves_attached_task_identity(
-    session_factory,
-    app_factory,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    document_id = await app_factory.create_statement_ready_document()
-    observation_started = asyncio.Event()
-    published_task_id: str | None = None
-
-    def capture_rag_task(*, args, queue, headers, task_id):
-        nonlocal published_task_id
-        del args, queue, headers
-        published_task_id = task_id
-        return SimpleNamespace(id=None)
-
-    async def block_enqueue_observation(**_kwargs) -> None:
-        observation_started.set()
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(process_document_rag_task, "apply_async", capture_rag_task)
-    monkeypatch.setattr(
-        pipeline,
-        "async_record_pipeline_enqueue_event",
-        block_enqueue_observation,
-    )
-
-    dispatch_task = asyncio.create_task(
-        _rag_phase_dispatcher(session_factory).admit_prepared_handoff_and_dispatch(
-            document_id,
-            parent_request_id=None,
-        )
-    )
-    await asyncio.wait_for(observation_started.wait(), timeout=2)
-    dispatch_task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await dispatch_task
-
-    assert published_task_id is not None
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-        assert document is not None
-        assert document.rag_indexing_celery_task_id == published_task_id
-        assert document.rag_indexing_run_token is not None
-        assert await RAGWorkRepository(
-            session,
-            RAGLeasePolicy.from_settings(pipeline_tasks.settings),
-        ).claim(
-            document_id,
-            run_token=document.rag_indexing_run_token,
-            owner_task_id=published_task_id,
-            celery_task_id=published_task_id,
-        )
-
-
-async def test_rag_attachment_settles_before_dispatch_cancellation_propagates(
-    session_factory,
-    app_factory,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    document_id = await app_factory.create_statement_ready_document()
-    attachment_started = asyncio.Event()
-    release_attachment = asyncio.Event()
-    published_task_id: str | None = None
-    original_attach = RAGWorkRepository.attach_dispatched_task
-
-    def capture_rag_task(*, args, queue, headers, task_id):
-        nonlocal published_task_id
-        del args, queue, headers
-        published_task_id = task_id
-        return SimpleNamespace(id=None)
-
-    async def pause_attachment(self, *, reservation, celery_task_id) -> None:
-        await original_attach(
-            self,
-            reservation=reservation,
-            celery_task_id=celery_task_id,
-        )
-        attachment_started.set()
-        await release_attachment.wait()
-
-    monkeypatch.setattr(process_document_rag_task, "apply_async", capture_rag_task)
-    monkeypatch.setattr(
-        RAGWorkRepository,
-        "attach_dispatched_task",
-        pause_attachment,
-    )
-
-    dispatch_task = asyncio.create_task(
-        _rag_phase_dispatcher(session_factory).admit_prepared_handoff_and_dispatch(
-            document_id,
-            parent_request_id=None,
-        )
-    )
-    await asyncio.wait_for(attachment_started.wait(), timeout=2)
-    dispatch_task.cancel()
-    await asyncio.sleep(0)
-    assert not dispatch_task.done()
-    dispatch_task.cancel()
-    await asyncio.sleep(0)
-    assert not dispatch_task.done()
-
-    release_attachment.set()
-    with pytest.raises(asyncio.CancelledError):
-        await dispatch_task
-
-    assert published_task_id is not None
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-    assert document is not None
-    assert document.rag_indexing_celery_task_id == published_task_id
-
-
-async def test_automatic_handoff_late_ownership_loss_preserves_newer_generation(
-    session_factory,
-    app_factory,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    document_id = await app_factory.create_statement_ready_document()
-    publisher = _SuccessfulRAGPublisher()
-    original_attach = RAGWorkRepository.attach_dispatched_task
-    newer_authority: dict[str, object] = {}
-
-    async def supersede_before_attachment(
-        self,
-        *,
-        reservation,
-        celery_task_id,
-    ) -> None:
-        async with session_factory() as session:
-            document = await session.get(Document, document_id)
-            assert document is not None
-            document.rag_indexing_lease_expires_at = datetime.now(UTC) - timedelta(
-                seconds=1
-            )
-            await session.commit()
-        async with session_factory() as session:
-            repository = RAGWorkRepository(session, pipeline_tasks.rag_lease_policy)
-            admission = await repository.admit(
-                document_id,
-                request_id="newer-request",
-                allow_prepared_handoff=True,
-            )
-            assert admission is not None
-            newer_reservation = await repository.reserve_dispatch(document_id)
-            assert newer_reservation is not None
-            await original_attach(
-                repository,
-                reservation=newer_reservation,
-                celery_task_id="newer-rag-task",
-            )
-            await session.commit()
-            current = await session.get(Document, document_id)
-            assert current is not None
-            await session.refresh(current)
-            newer_authority.update(
-                status=current.status,
-                state=current.rag_indexing_state,
-                run_token=current.rag_indexing_run_token,
-                task_id=current.rag_indexing_celery_task_id,
-                dispatch_token=current.rag_indexing_dispatch_token,
-                lease=current.rag_indexing_lease_expires_at,
-            )
-        await original_attach(
-            self,
-            reservation=reservation,
-            celery_task_id=celery_task_id,
-        )
-
-    monkeypatch.setattr(
-        RAGWorkRepository,
-        "attach_dispatched_task",
-        supersede_before_attachment,
-    )
-
-    with pytest.raises(RAGOwnershipLostError):
-        await _continue_statement_to_rag(
-            session_factory,
-            document_id=document_id,
-            publisher=publisher,
-        )
-
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-    assert publisher.published_run_token is not None
-    assert publisher.published_run_token != newer_authority["run_token"]
-    assert publisher.observed is False
-    assert document is not None
-    assert document.status == newer_authority["status"] == DocumentStatus.chunks_pending
-    assert document.rag_indexing_state == newer_authority["state"]
-    assert document.rag_indexing_run_token == newer_authority["run_token"]
-    assert document.rag_indexing_celery_task_id == newer_authority["task_id"]
-    assert document.rag_indexing_dispatch_token == newer_authority["dispatch_token"]
-    assert document.rag_indexing_lease_expires_at == newer_authority["lease"]
-
-
-async def test_automatic_handoff_task_identity_conflict_preserves_both_identities(
-    session_factory,
-    app_factory,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    document_id = await app_factory.create_statement_ready_document()
-    publisher = _SuccessfulRAGPublisher(celery_task_id="published-rag-task")
-    original_attach = RAGWorkRepository.attach_dispatched_task
-    durable_authority: dict[str, object] = {}
-
-    async def install_conflicting_identity(
-        self,
-        *,
-        reservation,
-        celery_task_id,
-    ) -> None:
-        async with session_factory() as session:
-            repository = RAGWorkRepository(session, pipeline_tasks.rag_lease_policy)
-            await original_attach(
-                repository,
-                reservation=reservation,
-                celery_task_id="current-rag-task",
-            )
-            await session.commit()
-            current = await session.get(Document, document_id)
-            assert current is not None
-            await session.refresh(current)
-            durable_authority.update(
-                status=current.status,
-                state=current.rag_indexing_state,
-                run_token=current.rag_indexing_run_token,
-                task_id=current.rag_indexing_celery_task_id,
-                dispatch_token=current.rag_indexing_dispatch_token,
-                lease=current.rag_indexing_lease_expires_at,
-            )
-        await original_attach(
-            self,
-            reservation=reservation,
-            celery_task_id=celery_task_id,
-        )
-
-    monkeypatch.setattr(
-        RAGWorkRepository,
-        "attach_dispatched_task",
-        install_conflicting_identity,
-    )
-
-    with pytest.raises(
-        RAGTaskIdentityConflictError,
-        match="current-rag-task.*published-rag-task",
-    ):
-        await _continue_statement_to_rag(
-            session_factory,
-            document_id=document_id,
-            publisher=publisher,
-        )
-
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-    assert publisher.celery_task_id == "published-rag-task"
-    assert publisher.observed is False
-    assert document is not None
-    assert document.status == durable_authority["status"]
-    assert document.rag_indexing_state == durable_authority["state"]
-    assert document.rag_indexing_run_token == durable_authority["run_token"]
-    assert document.rag_indexing_celery_task_id == durable_authority["task_id"]
-    assert document.rag_indexing_celery_task_id == "current-rag-task"
-    assert document.rag_indexing_dispatch_token == durable_authority["dispatch_token"]
-    assert document.rag_indexing_lease_expires_at == durable_authority["lease"]
-
-
-async def test_automatic_handoff_attachment_database_failure_preserves_authority(
-    session_factory,
-    app_factory,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    document_id = await app_factory.create_statement_ready_document()
-    publisher = _SuccessfulRAGPublisher()
-
-    async def fail_attachment(self, *, reservation, celery_task_id) -> None:
-        del self, reservation, celery_task_id
-        raise RuntimeError("attachment database unavailable")
-
-    monkeypatch.setattr(
-        RAGWorkRepository,
-        "attach_dispatched_task",
-        fail_attachment,
-    )
-
-    with pytest.raises(RuntimeError, match="attachment database unavailable"):
-        await _continue_statement_to_rag(
-            session_factory,
-            document_id=document_id,
-            publisher=publisher,
-        )
-
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-    assert publisher.published_run_token is not None
-    assert publisher.observed is False
-    assert document is not None
-    assert document.status == DocumentStatus.chunks_pending
-    assert document.rag_indexing_state == RAGIndexingState.queued
-    assert document.rag_indexing_run_token == publisher.published_run_token
-    assert document.rag_indexing_celery_task_id is None
-    assert document.rag_indexing_dispatch_token is not None
-    assert document.rag_indexing_lease_expires_at is not None
 
 
 async def test_automatic_handoff_skips_when_document_was_deleted(
@@ -688,6 +292,9 @@ async def test_rag_publication_failure_compensates_and_revokes_claimability(
             session_factory
         ).admit_prepared_handoff_and_dispatch(
             document_id,
+            expected_pipeline_generation_id=await _generation_for_document(
+                session_factory, document_id
+            ),
             parent_request_id=None,
         )
 
@@ -698,7 +305,6 @@ async def test_rag_publication_failure_compensates_and_revokes_claimability(
         assert run_token is not None
         assert document.status == DocumentStatus.indexing_failed
         assert document.rag_indexing_state == RAGIndexingState.interrupted
-        assert document.rag_indexing_dispatch_token is None
         assert document.rag_indexing_lease_expires_at is None
         assert not await RAGWorkRepository(
             session,
@@ -706,7 +312,6 @@ async def test_rag_publication_failure_compensates_and_revokes_claimability(
         ).claim(
             document_id,
             run_token=run_token,
-            owner_task_id="unpublished-task",
         )
 
 
@@ -735,13 +340,13 @@ async def test_rag_compensation_failure_preserves_publication_exception(
         async def observe_enqueue_best_effort(self, dispatch) -> None:
             raise AssertionError(f"Failed publication cannot be observed: {dispatch}")
 
-    async def fail_compensation(self, *, reservation):
+    async def fail_compensation(self, *, fence):
         nonlocal compensation_attempts
-        del self, reservation
+        del self, fence
         compensation_attempts += 1
         raise RuntimeError("compensation database unavailable")
 
-    monkeypatch.setattr(RAGWorkRepository, "dispatch_failed", fail_compensation)
+    monkeypatch.setattr(RAGWorkRepository, "interrupt_if_current", fail_compensation)
     caplog.set_level(logging.WARNING, logger="app.rag.dispatch")
     dispatcher = DurableAdmittedRAGPhaseDispatcher(
         session_factory,
@@ -752,6 +357,9 @@ async def test_rag_compensation_failure_preserves_publication_exception(
     with pytest.raises(ConnectionError) as exc_info:
         await dispatcher.admit_prepared_handoff_and_dispatch(
             document_id,
+            expected_pipeline_generation_id=await _generation_for_document(
+                session_factory, document_id
+            ),
             parent_request_id=None,
         )
 
@@ -798,6 +406,9 @@ async def test_generic_rag_phase_admits_and_dispatches_the_durable_run_token(
         session_factory
     ).admit_prepared_handoff_and_dispatch(
         document_id,
+        expected_pipeline_generation_id=await _generation_for_document(
+            session_factory, document_id
+        ),
         parent_request_id="req_parent",
     )
 
@@ -818,7 +429,6 @@ async def test_generic_rag_phase_admits_and_dispatches_the_durable_run_token(
     assert document.rag_indexing_state == RAGIndexingState.queued
     assert document.rag_indexing_run_token == headers[RAG_RUN_TOKEN_HEADER]
     assert document.pipeline_generation_id == headers[PIPELINE_GENERATION_ID_HEADER]
-    assert document.rag_indexing_celery_task_id == captured["task_id"]
     assert captured["observed_task"] is dispatch
     assert captured["settings"] is pipeline_tasks.settings
     assert captured["session_factory"] is session_factory
@@ -853,12 +463,18 @@ async def test_generic_rag_phase_joins_inflight_work_without_duplicate_dispatch(
         session_factory
     ).admit_prepared_handoff_and_dispatch(
         document_id,
+        expected_pipeline_generation_id=await _generation_for_document(
+            session_factory, document_id
+        ),
         parent_request_id=None,
     )
     second = await _rag_phase_dispatcher(
         session_factory
     ).admit_prepared_handoff_and_dispatch(
         document_id,
+        expected_pipeline_generation_id=await _generation_for_document(
+            session_factory, document_id
+        ),
         parent_request_id=None,
     )
 
@@ -879,7 +495,7 @@ async def test_celery_publisher_requires_statement_config(
         ).dispatch_statements(
             uuid4(),
             None,  # type: ignore[arg-type]
-            force_refresh=False,
+            expected_pipeline_generation_id=uuid4(),
             parent_request_id=None,
         )
 
@@ -892,6 +508,14 @@ def test_document_pipeline_task_names_are_registered_without_legacy_names() -> N
     for task_name in DOCUMENT_PIPELINE_TASK_NAMES:
         assert task_name in celery_app.tasks
         assert celery_app.conf.task_routes[task_name] == {"queue": "math_reader.ocr"}
+
+    assert celery_app.conf.broker_transport_options["visibility_timeout"] == (
+        max(
+            pipeline_tasks.settings.statement_task_time_limit_seconds,
+            pipeline_tasks.settings.rag_task_time_limit_seconds,
+        )
+        + 300
+    )
 
     assert "app.ingestion.tasks.process_document_ocr_task" not in celery_app.tasks
     assert (
@@ -929,6 +553,74 @@ def test_pipeline_tasks_use_dedicated_time_limits() -> None:
         == settings.rag_task_soft_time_limit_seconds
     )
     assert process_document_rag_task.time_limit == settings.rag_task_time_limit_seconds
+    assert process_document_statements_task.acks_late is True
+    assert process_document_statements_task.reject_on_worker_lost is True
+    assert process_document_rag_task.acks_late is True
+    assert process_document_rag_task.reject_on_worker_lost is True
+
+
+@pytest.mark.parametrize(
+    ("delivery_info", "expected"),
+    [
+        ({"redelivered": True}, True),
+        ({"redelivered": False}, False),
+        ({}, False),
+        (None, False),
+        ("malformed", False),
+    ],
+)
+def test_task_redelivery_requires_explicit_broker_signal(
+    delivery_info: object,
+    expected: bool,
+) -> None:
+    request = SimpleNamespace(delivery_info=delivery_info)
+
+    assert pipeline_tasks._task_was_redelivered(request) is expected
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        (None, pipeline.PipelineTaskOutcome.REJECTED_MISSING_GENERATION),
+        ({}, pipeline.PipelineTaskOutcome.REJECTED_MISSING_GENERATION),
+        (
+            {PIPELINE_GENERATION_ID_HEADER: "not-a-uuid"},
+            pipeline.PipelineTaskOutcome.REJECTED_MALFORMED_GENERATION,
+        ),
+        (
+            "not-a-mapping",
+            pipeline.PipelineTaskOutcome.REJECTED_MALFORMED_GENERATION,
+        ),
+    ],
+)
+def test_pipeline_generation_header_rejection_outcomes_are_distinct(
+    headers: object,
+    expected: pipeline.PipelineTaskOutcome,
+) -> None:
+    request = SimpleNamespace(headers=headers)
+
+    assert pipeline_tasks._task_pipeline_generation(request) is expected
+
+
+async def test_stale_statement_generation_has_distinct_task_outcome(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id,
+        status=DocumentStatus.statements_pending,
+    )
+
+    outcome = await process_document_statements(
+        document_id,
+        ExtractionConfigReference.environment().to_task_arg(),
+        expected_pipeline_generation_id=uuid4(),
+        settings=pipeline_tasks.settings,
+        session_factory=session_factory,
+    )
+
+    assert outcome is pipeline.PipelineTaskOutcome.SKIPPED_STALE_GENERATION
 
 
 @pytest.mark.parametrize(
@@ -946,7 +638,7 @@ def test_pipeline_tasks_use_dedicated_time_limits() -> None:
             "_run_document_statements_task",
             "statement_extraction",
             ("reference", True),
-            id="statement wrapper preserves lifecycle correlation and force refresh",
+            id="statement wrapper discards legacy force at the celery edge",
         ),
         pytest.param(
             process_document_rag_task,
@@ -974,10 +666,12 @@ def test_process_document_task_wrappers_delegate_lifecycle_correlation_to_runner
         *args,
         expected_pipeline_generation_id: UUID | None,
         correlation: CorrelationSnapshot,
+        **kwargs,
     ):
         captured["args"] = args
         captured["pipeline_generation_id"] = expected_pipeline_generation_id
         captured["correlation"] = correlation
+        captured["kwargs"] = kwargs
         return pipeline.PipelineTaskOutcome.COMPLETED
 
     monkeypatch.setattr(
@@ -1010,7 +704,12 @@ def test_process_document_task_wrappers_delegate_lifecycle_correlation_to_runner
     finally:
         task.pop_request()
 
-    assert captured["args"] == (document_id, *resolved_extra_args)
+    runner_extra_args = (
+        resolved_extra_args[:-1]
+        if phase == "statement_extraction"
+        else resolved_extra_args
+    )
+    assert captured["args"] == (document_id, *runner_extra_args)
     assert captured["pipeline_generation_id"] == pipeline_generation_id
     assert captured["correlation"] == CorrelationSnapshot(
         document_id=document_id,
@@ -1018,6 +717,7 @@ def test_process_document_task_wrappers_delegate_lifecycle_correlation_to_runner
         celery_task_id=celery_task_id,
         parent_request_id="req_parent",
     )
+    assert captured["kwargs"] == ({"redelivered": False} if phase == "rag" else {})
 
 
 async def test_run_document_rag_task_uses_task_scoped_session_factory(
@@ -1039,10 +739,8 @@ async def test_run_document_rag_task_uses_task_scoped_session_factory(
             captured["exits"] += 1
 
     class _FakeService:
-        def __init__(
-            self, session_factory_arg, *, settings, lease_policy, embedding_runtime
-        ) -> None:
-            del settings, lease_policy, embedding_runtime
+        def __init__(self, session_factory_arg, *, settings, embedding_runtime) -> None:
+            del settings, embedding_runtime
             captured["service_factory"] = session_factory_arg
             self.session_factory = session_factory_arg
 
@@ -1155,6 +853,7 @@ async def test_process_document_statements_task_noops_when_document_was_deleted(
     await process_document_statements(
         uuid4(),
         ExtractionConfigReference.database(uuid4()).to_task_arg(),
+        expected_pipeline_generation_id=uuid4(),
         settings=pipeline_tasks.settings,
         session_factory=session_factory,
     )
@@ -1220,6 +919,9 @@ async def test_stale_statement_completion_is_skipped_without_overwriting_newer_s
     outcome = await process_document_statements(
         document_id,
         ExtractionConfigReference.environment().to_task_arg(),
+        expected_pipeline_generation_id=await _generation_for_document(
+            session_factory, document_id
+        ),
         settings=pipeline_tasks.settings,
         session_factory=session_factory,
     )
@@ -1229,6 +931,86 @@ async def test_stale_statement_completion_is_skipped_without_overwriting_newer_s
         document = await session.get(Document, document_id)
     assert document is not None
     assert document.status == DocumentStatus.ocr_ready
+
+
+async def test_redelivered_statement_task_continues_after_published_index(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id,
+        status=DocumentStatus.chunks_pending,
+    )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        generation_id = document.pipeline_generation_id
+    continued: list[UUID] = []
+
+    class _Flow:
+        async def continue_after(self, phase, *, document_id, **kwargs):
+            del phase, kwargs
+            continued.append(document_id)
+            return pipeline.PipelineTaskOutcome.COMPLETED
+
+    def reject_extraction(*args, **kwargs):
+        raise AssertionError(
+            f"published statements must not be extracted: {args!r} {kwargs!r}"
+        )
+
+    monkeypatch.setattr(
+        pipeline_tasks, "_build_document_pipeline_flow", lambda *args: _Flow()
+    )
+    monkeypatch.setattr(pipeline_tasks, "StatementExtractionService", reject_extraction)
+
+    outcome = await process_document_statements(
+        document_id,
+        ExtractionConfigReference.environment().to_task_arg(),
+        expected_pipeline_generation_id=generation_id,
+        settings=pipeline_tasks.settings,
+        session_factory=session_factory,
+    )
+
+    assert outcome == pipeline.PipelineTaskOutcome.COMPLETED
+    assert continued == [document_id]
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        DocumentStatus.indexing_pending,
+        DocumentStatus.indexing_failed,
+        DocumentStatus.indexed,
+    ],
+)
+async def test_redelivered_statement_task_skips_after_rag_claim(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+    status: DocumentStatus,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id, status=status)
+
+    def reject_extraction(*args, **kwargs):
+        raise AssertionError(
+            f"published statements must not be extracted: {args!r} {kwargs!r}"
+        )
+
+    monkeypatch.setattr(pipeline_tasks, "StatementExtractionService", reject_extraction)
+
+    outcome = await process_document_statements(
+        document_id,
+        ExtractionConfigReference.environment().to_task_arg(),
+        expected_pipeline_generation_id=await _generation_for_document(
+            session_factory, document_id
+        ),
+        settings=pipeline_tasks.settings,
+        session_factory=session_factory,
+    )
+
+    assert outcome == pipeline.PipelineTaskOutcome.SKIPPED
 
 
 async def test_process_document_rag_task_marks_indexing_pending_before_delegating(
@@ -1255,10 +1037,8 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
         await session.commit()
 
     class _FakeService:
-        def __init__(
-            self, session_factory_arg, *, settings, lease_policy, embedding_runtime
-        ) -> None:
-            del settings, lease_policy, embedding_runtime
+        def __init__(self, session_factory_arg, *, settings, embedding_runtime) -> None:
+            del settings, embedding_runtime
             self.session_factory = session_factory_arg
 
         async def run_rag_chunking(self, *, config, fence, correlation):
@@ -1282,6 +1062,9 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
         lease_policy=pipeline_tasks.rag_lease_policy,
         session_factory=session_factory,
         embedding_runtime=StubEmbeddingRuntime(),
+        expected_pipeline_generation_id=await _generation_for_document(
+            session_factory, document_id
+        ),
     )
 
     assert captured == {
@@ -1300,43 +1083,54 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
         assert document is not None
         assert artifact is not None
         assert document.status == DocumentStatus.indexing_pending
-        assert document.rag_indexing_owner_task_id is not None
-        assert document.rag_indexing_owner_task_id.startswith("direct:")
-        assert document.rag_indexing_celery_task_id is None
+        assert document.rag_indexing_state == RAGIndexingState.active
+        assert document.rag_indexing_run_token is not None
         assert artifact.rag_manifest_json == {"chunk_count": 1, "source": "old"}
-        assert chunk is not None
-        assert chunk.text == "Old chunk text."
+        assert chunk is None
 
 
-async def test_celery_rag_worker_claim_persists_lifecycle_task_identity(
+@pytest.mark.parametrize(
+    ("redelivered", "expected_outcome", "expected_calls"),
+    [
+        (False, pipeline.PipelineTaskOutcome.SKIPPED, 0),
+        (True, pipeline.PipelineTaskOutcome.COMPLETED, 1),
+    ],
+)
+async def test_active_rag_run_resumes_only_for_broker_redelivery(
     session_factory,
     app_factory,
     monkeypatch: pytest.MonkeyPatch,
+    redelivered: bool,
+    expected_outcome: pipeline.PipelineTaskOutcome,
+    expected_calls: int,
 ) -> None:
     document_id = await app_factory.create_statement_ready_document()
     async with session_factory() as session:
         repository = RAGWorkRepository(session, pipeline_tasks.rag_lease_policy)
         admission = await repository.admit(
             document_id,
-            request_id=None,
             allow_prepared_handoff=True,
         )
         assert admission is not None
-        assert await repository.reserve_dispatch(document_id) is not None
+        assert await repository.claim(
+            document_id,
+            run_token=admission.run_token,
+            expected_pipeline_generation_id=admission.pipeline_generation_id,
+        )
         await session.commit()
 
+    calls = 0
+
     class _FakeService:
-        def __init__(
-            self, session_factory_arg, *, settings, lease_policy, embedding_runtime
-        ) -> None:
-            del session_factory_arg, settings, lease_policy, embedding_runtime
+        def __init__(self, *args, **kwargs) -> None:
+            del args, kwargs
 
         async def run_rag_chunking(self, *, config, fence, correlation):
-            del config
-            assert fence.owner_task_id == "celery-task-a"
-            assert correlation.celery_task_id == "celery-task-a"
+            nonlocal calls
+            del config, fence, correlation
+            calls += 1
 
-    monkeypatch.setattr("app.document_pipeline.tasks.RAGIndexingService", _FakeService)
+    monkeypatch.setattr(pipeline_tasks, "RAGIndexingService", _FakeService)
 
     outcome = await process_document_rag(
         document_id,
@@ -1344,58 +1138,13 @@ async def test_celery_rag_worker_claim_persists_lifecycle_task_identity(
         lease_policy=pipeline_tasks.rag_lease_policy,
         session_factory=session_factory,
         embedding_runtime=StubEmbeddingRuntime(),
-        correlation=CorrelationSnapshot(celery_task_id="celery-task-a"),
+        expected_pipeline_generation_id=admission.pipeline_generation_id,
         run_token=admission.run_token,
+        redelivered=redelivered,
     )
 
-    assert outcome == pipeline.PipelineTaskOutcome.COMPLETED
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-    assert document is not None
-    assert document.rag_indexing_state == RAGIndexingState.active
-    assert document.rag_indexing_owner_task_id == "celery-task-a"
-    assert document.rag_indexing_celery_task_id == "celery-task-a"
-
-
-@pytest.mark.parametrize("state", [RAGIndexingState.queued, RAGIndexingState.active])
-@pytest.mark.parametrize(
-    "missing_field",
-    ["rag_indexing_run_token", "rag_indexing_lease_expires_at"],
-)
-async def test_headerless_rag_task_rejects_malformed_live_authority(
-    session_factory,
-    state: RAGIndexingState,
-    missing_field: str,
-) -> None:
-    document_id = uuid4()
-    await _seed_document(
-        session_factory,
-        document_id,
-        status=DocumentStatus.indexing_pending,
-    )
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-        assert document is not None
-        document.rag_indexing_state = state
-        document.rag_indexing_run_token = uuid4()
-        document.rag_indexing_lease_expires_at = datetime.now(UTC) + timedelta(
-            minutes=1
-        )
-        setattr(document, missing_field, None)
-        await session.commit()
-
-    with pytest.raises(
-        RAGAuthorityInvariantError,
-        match=rf"{document_id}.*{missing_field}",
-    ):
-        await process_document_rag(
-            document_id,
-            settings=pipeline_tasks.settings,
-            lease_policy=pipeline_tasks.rag_lease_policy,
-            session_factory=session_factory,
-            embedding_runtime=StubEmbeddingRuntime(),
-            run_token=None,
-        )
+    assert outcome == expected_outcome
+    assert calls == expected_calls
 
 
 async def test_process_document_rag_task_marks_failed_on_exception(
@@ -1407,10 +1156,8 @@ async def test_process_document_rag_task_marks_failed_on_exception(
     )
 
     class _FailingService:
-        def __init__(
-            self, session_factory_arg, *, settings, lease_policy, embedding_runtime
-        ) -> None:
-            del session_factory_arg, settings, lease_policy, embedding_runtime
+        def __init__(self, session_factory_arg, *, settings, embedding_runtime) -> None:
+            del session_factory_arg, settings, embedding_runtime
 
         async def run_rag_chunking(self, *, config, fence, correlation):
             raise RuntimeError("index failed")
@@ -1426,6 +1173,9 @@ async def test_process_document_rag_task_marks_failed_on_exception(
             lease_policy=pipeline_tasks.rag_lease_policy,
             session_factory=session_factory,
             embedding_runtime=StubEmbeddingRuntime(),
+            expected_pipeline_generation_id=await _generation_for_document(
+                session_factory, document_id
+            ),
         )
     except RuntimeError as exc:
         assert str(exc) == "index failed"
@@ -1459,10 +1209,8 @@ async def test_stale_rag_completion_does_not_overwrite_newer_document_status(
     )
 
     class _StaleService:
-        def __init__(
-            self, session_factory_arg, *, settings, lease_policy, embedding_runtime
-        ) -> None:
-            del settings, lease_policy, embedding_runtime
+        def __init__(self, session_factory_arg, *, settings, embedding_runtime) -> None:
+            del settings, embedding_runtime
             self.session_factory = session_factory_arg
 
         async def run_rag_chunking(self, *, config, fence, correlation):
@@ -1482,6 +1230,9 @@ async def test_stale_rag_completion_does_not_overwrite_newer_document_status(
         lease_policy=pipeline_tasks.rag_lease_policy,
         session_factory=session_factory,
         embedding_runtime=StubEmbeddingRuntime(),
+        expected_pipeline_generation_id=await _generation_for_document(
+            session_factory, document_id
+        ),
     )
 
     assert outcome == pipeline.PipelineTaskOutcome.SKIPPED
@@ -1499,10 +1250,8 @@ async def test_process_document_rag_task_noops_when_document_was_deleted(
     captured: dict[str, object] = {}
 
     class _UnexpectedService:
-        def __init__(
-            self, session_factory_arg, *, settings, lease_policy, embedding_runtime
-        ) -> None:
-            del session_factory_arg, settings, lease_policy, embedding_runtime
+        def __init__(self, session_factory_arg, *, settings, embedding_runtime) -> None:
+            del session_factory_arg, settings, embedding_runtime
 
         async def run_rag_chunking(self, *, config, fence, correlation):
             captured["document_id"] = fence.document_id
@@ -1517,6 +1266,7 @@ async def test_process_document_rag_task_noops_when_document_was_deleted(
         lease_policy=pipeline_tasks.rag_lease_policy,
         session_factory=session_factory,
         embedding_runtime=StubEmbeddingRuntime(),
+        expected_pipeline_generation_id=uuid4(),
     )
 
     assert captured == {}

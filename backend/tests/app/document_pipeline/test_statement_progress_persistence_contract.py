@@ -11,7 +11,6 @@ from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
 )
-from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import (
     Document,
@@ -58,7 +57,6 @@ async def _seed_ocr_ready_document(session_factory, document_id) -> None:
             ocr_markdown="# Doc\n\nStatement text.",
             ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
         )
-        set_artifact_source_hashes(artifact)
         pdf_line_index = build_pdf_line_index(source_pdf)
         artifact.pdf_line_index_json = pdf_line_index.to_payload()
         artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION

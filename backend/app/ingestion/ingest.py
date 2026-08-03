@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 from fastapi import UploadFile
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import PipelineDiagnosticDetail, Settings
@@ -17,8 +18,9 @@ from app.documents.exceptions import (
     DocumentPdfNotFoundError,
     DocumentRagRetryNotAllowedError,
     DocumentStatementExtractionNotResumableError,
+    DocumentStatementExtractionBusyError,
 )
-from app.documents.models import Document
+from app.documents.models import Document, DocumentStatementExtractionPart
 from app.documents.pdf_uploads import ValidatedSourcePdf, ValidatedSourcePdfUpload
 from app.documents.repositories.artifacts import (
     DocumentArtifactRepository,
@@ -103,7 +105,6 @@ class DocumentIngestService:
         await self.artifacts.create_artifact(
             document_id=document_id,
             source_pdf=payload,
-            source_pdf_sha256=source_pdf.sha256,
         )
         await self.projects.add_new_document(project_id, document_id)
         return document
@@ -153,6 +154,8 @@ class DocumentIngestService:
     async def mark_statement_extraction_pending_for_resume(
         self,
         document_id: UUID,
+        *,
+        force_refresh: bool = False,
     ) -> DocumentWorkAdmission:
         """Admit statement work only from current OCR and line-index artifacts."""
 
@@ -167,14 +170,10 @@ class DocumentIngestService:
         except ValueError as exc:
             raise DocumentOcrNotReadyError() from exc
 
-        if document.status == DocumentStatus.statements_pending:
-            return DocumentWorkAdmission(
-                document=document,
-                should_enqueue=False,
-            )
         if document.status not in (
             DocumentStatus.ocr_ready,
             DocumentStatus.statement_failed,
+            DocumentStatus.statements_pending,
         ):
             raise DocumentStatementExtractionNotResumableError(
                 details={
@@ -190,6 +189,18 @@ class DocumentIngestService:
             )
         except ValueError as exc:
             raise DocumentOcrNotReadyError() from exc
+
+        if document.status == DocumentStatus.statements_pending:
+            if force_refresh:
+                raise DocumentStatementExtractionBusyError(
+                    details={
+                        "document_id": str(document_id),
+                        "status": str(document.status),
+                    }
+                )
+            # An explicit resume also repairs historical commit-before-publish
+            # gaps. Completed parts remain the idempotent paid-work boundary.
+            return DocumentWorkAdmission(document=document, should_enqueue=True)
 
         document = (
             await self.document_state.mark_statement_extraction_pending_if_resumable(
@@ -214,6 +225,15 @@ class DocumentIngestService:
                     "status": str(document.status) if document is not None else None,
                 }
             )
+        if force_refresh:
+            # Force refresh is an admission action, not a worker action. Clearing
+            # here means a broker redelivery can safely reuse parts completed by
+            # the original delivery instead of deleting them a second time.
+            await self.session.execute(
+                delete(DocumentStatementExtractionPart).where(
+                    DocumentStatementExtractionPart.document_id == document_id
+                )
+            )
         return DocumentWorkAdmission(
             document=document,
             should_enqueue=True,
@@ -223,7 +243,6 @@ class DocumentIngestService:
         self,
         document_id: UUID,
         *,
-        request_id: str | None = None,
         allow_prepared_handoff: bool = False,
         force_reindex: bool = False,
         lease_policy: RAGLeasePolicy,
@@ -235,7 +254,6 @@ class DocumentIngestService:
             lease_policy,
         ).admit(
             document_id,
-            request_id=request_id,
             allow_prepared_handoff=allow_prepared_handoff,
             force_reindex=force_reindex,
         )

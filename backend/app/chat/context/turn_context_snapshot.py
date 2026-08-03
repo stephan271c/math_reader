@@ -12,6 +12,7 @@ from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
     ProjectDocumentContextEventMetadata,
 )
+from app.chat.context.model_document_status import is_model_document_status
 from app.chat.context.selection_types import (
     ChatSelection,
     ChatSelectionMetadataV1,
@@ -30,7 +31,7 @@ from app.statement_index.types import (
 )
 
 
-TURN_CONTEXT_SNAPSHOT_VERSION: Final = 1
+TURN_CONTEXT_SNAPSHOT_VERSION: Final = 2
 
 
 class MentionedStatementsFactsMetadata(TypedDict):
@@ -39,7 +40,7 @@ class MentionedStatementsFactsMetadata(TypedDict):
     mentioned_statements: list[MentionedStatementSnapshotMetadata]
 
 
-class TurnContextSnapshotV1Metadata(TypedDict):
+class TurnContextSnapshotV2Metadata(TypedDict):
     version: int
     frozen_model_context: str
     selections: list[ChatSelectionMetadataV1]
@@ -72,7 +73,7 @@ class TurnContextBuildInputs:
 
 
 @dataclass(frozen=True, slots=True)
-class TurnContextSnapshotV1:
+class TurnContextSnapshot:
     """All model-context facts captured for one human turn."""
 
     frozen_model_context: str
@@ -83,7 +84,7 @@ class TurnContextSnapshotV1:
     emitted_reading_position: CurrentPdfContext | None
     last_announced_reading_position: CurrentPdfContext | None
 
-    def to_metadata(self) -> TurnContextSnapshotV1Metadata:
+    def to_metadata(self) -> TurnContextSnapshotV2Metadata:
         mentioned = self.mentioned_statements
         return {
             "version": TURN_CONTEXT_SNAPSHOT_VERSION,
@@ -120,7 +121,7 @@ class TurnContextSnapshotV1:
         }
 
     @classmethod
-    def from_metadata(cls, value: object) -> "TurnContextSnapshotV1":
+    def from_metadata(cls, value: object) -> "TurnContextSnapshot":
         """Strictly validate every field for backfill and shadow verification."""
 
         mapping = _snapshot_mapping(value)
@@ -136,7 +137,7 @@ class TurnContextSnapshotV1:
         }
         if set(mapping) != expected_keys:
             raise TurnContextSnapshotDecodeError(
-                "turn context snapshot must have the exact V1 fields"
+                "turn context snapshot must have the exact V2 fields"
             )
         return cls(
             frozen_model_context=_frozen_model_context_from_metadata(mapping),
@@ -155,6 +156,26 @@ class TurnContextSnapshotV1:
                 mapping, "last_announced_reading_position"
             ),
         )
+
+
+class TurnContextSnapshotV1:
+    """Decode-only compatibility contract for historical migration 0050.
+
+    Current application reads and writes use :class:`TurnContextSnapshot` V2.
+    Migration 0050 imported this runtime symbol before migrations became
+    self-contained, so full database upgrades still need its old shape validator.
+    """
+
+    @classmethod
+    def from_metadata(cls, value: object) -> None:
+        mapping = _legacy_v1_snapshot_mapping(value)
+        _frozen_model_context_from_metadata(mapping)
+        _selections_from_metadata(mapping)
+        _legacy_v1_project_documents_from_metadata(mapping, "project_documents_added")
+        _legacy_v1_project_documents_from_metadata(mapping, "project_documents_changed")
+        _mentioned_statements_from_metadata(mapping)
+        _reading_position_from_metadata(mapping, "emitted_reading_position")
+        _reading_position_from_metadata(mapping, "last_announced_reading_position")
 
 
 def build_turn_context_messages(
@@ -188,11 +209,11 @@ def snapshot_from_turn_context(
     inputs: TurnContextBuildInputs,
     messages: Sequence[TurnContextMessage],
     prior_last_announced_reading_position: CurrentPdfContext | None,
-) -> TurnContextSnapshotV1:
+) -> TurnContextSnapshot:
     """Build the durable aggregate from the same inputs used for rendering."""
 
     emitted = inputs.current_pdf if inputs.include_reading_position else None
-    return TurnContextSnapshotV1(
+    return TurnContextSnapshot(
         frozen_model_context="\n\n".join(message.content for message in messages),
         selections=tuple(inputs.selections),
         project_documents_added=tuple(inputs.project_documents_added),
@@ -289,6 +310,78 @@ def _snapshot_mapping(value: object) -> Mapping[object, object]:
             "turn context snapshot has an unsupported version"
         )
     return value
+
+
+def _legacy_v1_snapshot_mapping(value: object) -> Mapping[object, object]:
+    if not isinstance(value, Mapping) or value.get("version") != 1:
+        raise TurnContextSnapshotDecodeError(
+            "legacy V1 turn context snapshot has an unsupported shape"
+        )
+    expected_keys = {
+        "version",
+        "frozen_model_context",
+        "selections",
+        "project_documents_added",
+        "project_documents_changed",
+        "mentioned_statements",
+        "emitted_reading_position",
+        "last_announced_reading_position",
+    }
+    if set(value) != expected_keys:
+        raise TurnContextSnapshotDecodeError(
+            "legacy V1 turn context snapshot must have the exact fields"
+        )
+    return value
+
+
+def _legacy_v1_project_documents_from_metadata(
+    mapping: Mapping[object, object], field: str
+) -> None:
+    raw_events = mapping.get(field)
+    if not isinstance(raw_events, list):
+        raise TurnContextSnapshotDecodeError(
+            f"legacy V1 turn context {field} must be an array"
+        )
+    snapshot_keys = {
+        "id",
+        "title",
+        "status",
+        "checksum_sha256",
+        "source_pdf_sha256",
+        "ocr_markdown_sha256",
+        "ocr_blocks_sha256",
+    }
+    digest_keys = snapshot_keys - {"id", "title", "status"}
+    for raw_event in raw_events:
+        if not isinstance(raw_event, Mapping) or set(raw_event) != {
+            "snapshot",
+            "model_status",
+        }:
+            raise TurnContextSnapshotDecodeError(
+                f"legacy V1 turn context {field} contains an invalid event"
+            )
+        if not is_model_document_status(raw_event.get("model_status")):
+            raise TurnContextSnapshotDecodeError(
+                f"legacy V1 turn context {field} contains an invalid model status"
+            )
+        snapshot = raw_event.get("snapshot")
+        if not isinstance(snapshot, Mapping) or set(snapshot) != snapshot_keys:
+            raise TurnContextSnapshotDecodeError(
+                f"legacy V1 turn context {field} contains an invalid snapshot"
+            )
+        if any(
+            not isinstance(snapshot.get(key), str) for key in ("id", "title", "status")
+        ):
+            raise TurnContextSnapshotDecodeError(
+                f"legacy V1 turn context {field} contains invalid snapshot identity"
+            )
+        if any(
+            snapshot.get(key) is not None and not isinstance(snapshot.get(key), str)
+            for key in digest_keys
+        ):
+            raise TurnContextSnapshotDecodeError(
+                f"legacy V1 turn context {field} contains an invalid digest"
+            )
 
 
 def _project_documents_from_metadata(

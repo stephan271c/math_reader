@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import MetaData, Table, inspect, select
 from sqlalchemy.engine import Engine
 
+from app.projects.snapshots import ProjectDocumentSnapshot
 from tests.app.db.migration_test_support import migration_database
 from tests.app.db.migration_test_support import load_migration_module
 
@@ -44,6 +45,34 @@ def test_legacy_alignment_currentness_rejects_noncanonical_digests(
 
     currentness_check = getattr(module, "_legacy_alignment_page_is_current")
     assert not currentness_check(row, stale_line_index_documents=())
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("source_pdf", b""),
+        ("ocr_markdown", "  "),
+        ("ocr_blocks_json", None),
+        ("pdf_line_index_json", None),
+        ("pdf_line_index_version", 1),
+    ],
+)
+def test_legacy_ocr_completeness_requires_the_atomic_ocr_bundle(
+    field_name: str,
+    value: object,
+) -> None:
+    module = load_migration_module("0062_generation_owned_ocr_alignment.py")
+    row = {
+        "source_pdf": b"%PDF",
+        "ocr_markdown": "OCR markdown.",
+        "ocr_blocks_json": [],
+        "pdf_line_index_json": {"version": 2, "pages": []},
+        "pdf_line_index_version": 2,
+    }
+    row[field_name] = value
+
+    completeness_check = getattr(module, "_legacy_ocr_bundle_is_complete")
+    assert not completeness_check(row)
 
 
 def test_generation_owned_ocr_alignment_migration_backfills_and_rewrites_shards(
@@ -91,7 +120,7 @@ def test_generation_owned_ocr_alignment_migration_backfills_and_rewrites_shards(
                         "original_filename": "legacy.pdf",
                         "file_size": 4,
                         "checksum_sha256": source_pdf_sha256,
-                        "status": "ocr_ready",
+                        "status": "failed",
                     },
                     {
                         "id": stale_document_id.hex,
@@ -200,7 +229,14 @@ def test_generation_owned_ocr_alignment_migration_backfills_and_rewrites_shards(
                 )
             ).one_or_none()
 
-        assert artifact_row.ocr_revision == 0
+        assert artifact_row.ocr_revision == 1
+        assert ProjectDocumentSnapshot(
+            id=str(document_id),
+            title="Legacy aligned document",
+            status="failed",
+            pipeline_generation_id=str(generation_id),
+            ocr_revision=artifact_row.ocr_revision,
+        ).has_ocr
         assert artifact_row.ocr_markdown == "Mapped markdown."
         assert artifact_row.pdf_line_index_json == line_index
         assert UUID(str(page_row.pipeline_generation_id)) == generation_id
@@ -250,6 +286,90 @@ def test_generation_owned_ocr_alignment_migration_backfills_and_rewrites_shards(
             )
         assert restored_line_source == source_pdf_sha256
         assert remaining_pages is None
+
+
+def test_generation_owned_ocr_alignment_migration_leaves_incomplete_ocr_unavailable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with migration_database(
+        tmp_path,
+        monkeypatch,
+        "migration-generation-owned-incomplete-ocr.sqlite3",
+    ) as (_, config, engine):
+        command.upgrade(config, "0061_document_pipeline_generation")
+
+        missing_document_id = uuid4()
+        partial_document_id = uuid4()
+        partial_generation_id = uuid4()
+        metadata = MetaData()
+        documents = Table("documents", metadata, autoload_with=engine)
+        artifacts = Table("document_artifacts", metadata, autoload_with=engine)
+        with engine.begin() as connection:
+            connection.execute(
+                documents.insert(),
+                [
+                    {
+                        "id": missing_document_id.hex,
+                        "pipeline_generation_id": uuid4().hex,
+                        "title": "Missing OCR",
+                        "original_filename": "missing.pdf",
+                        "file_size": 4,
+                        "checksum_sha256": "a" * 64,
+                        "status": "failed",
+                    },
+                    {
+                        "id": partial_document_id.hex,
+                        "pipeline_generation_id": partial_generation_id.hex,
+                        "title": "Partial OCR",
+                        "original_filename": "partial.pdf",
+                        "file_size": 4,
+                        "checksum_sha256": "b" * 64,
+                        "status": "failed",
+                    },
+                ],
+            )
+            connection.execute(
+                artifacts.insert().values(
+                    document_id=partial_document_id.hex,
+                    source_pdf=b"%PDF",
+                    source_pdf_sha256="b" * 64,
+                    ocr_markdown="Partial markdown.",
+                    ocr_markdown_sha256="c" * 64,
+                    ocr_blocks_json=[],
+                    ocr_blocks_sha256="d" * 64,
+                    pdf_line_index_json=None,
+                    pdf_line_index_version=None,
+                    pdf_line_index_source_pdf_sha256=None,
+                )
+            )
+
+        command.upgrade(config, "0062_generation_owned_ocr_alignment")
+
+        upgraded_artifacts = Table(
+            "document_artifacts", MetaData(), autoload_with=engine
+        )
+        with engine.connect() as connection:
+            partial_revision = connection.scalar(
+                select(upgraded_artifacts.c.ocr_revision).where(
+                    upgraded_artifacts.c.document_id == partial_document_id.hex
+                )
+            )
+            missing_artifact = connection.scalar(
+                select(upgraded_artifacts.c.document_id).where(
+                    upgraded_artifacts.c.document_id == missing_document_id.hex
+                )
+            )
+
+        assert partial_revision == 0
+        assert missing_artifact is None
+        assert not ProjectDocumentSnapshot(
+            id=str(partial_document_id),
+            title="Partial OCR",
+            status="failed",
+            pipeline_generation_id=str(partial_generation_id),
+            ocr_revision=partial_revision,
+        ).has_ocr
 
 
 def _column_names(engine: Engine, table_name: str) -> set[str]:

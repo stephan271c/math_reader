@@ -971,7 +971,7 @@ def iter_alignment_page_shards(
     """Yield canonical page-sharded alignment JSON payloads.
 
     Build-time flow:
-    1. retain the owning pipeline generation for currentness validation;
+    1. retain the owning row pipeline generation for currentness validation;
     2. derive page-local views from the canonical PDF line index;
     3. build a page-local OCR geometry index;
     4. align OCR markdown fragments to candidate PDF lines;
@@ -1080,7 +1080,6 @@ def build_alignment_page_shard_from_fragments(
         "document_id": document_id,
         "page_index": page_index,
         "page": page_meta.to_dict(),
-        "pipeline_generation_id": str(pipeline_generation_id),
         "lines": lines,
         "build_summary": {
             "line_count": len(lines),

@@ -73,7 +73,7 @@ class _SuccessfulAlignmentIndexService:
         assert source.source.content.copy_blocks() == canonical_ocr_payload(
             "Parsed OCR", index=1
         )
-        assert source.source.source_pdf == b"%PDF-1.4 fake"
+        assert not hasattr(source.source, "source_pdf")
         assert kwargs["commit_on_success"] is False
         return AlignmentBuildOrReplaceResult(cache_replaced=True, page_count=1)
 

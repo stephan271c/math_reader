@@ -26,7 +26,6 @@ type ProjectDocumentListProps = ComponentProps<typeof ProjectDocumentList>;
 
 function documentFixture(id: string): DocumentRead {
   return {
-    checksum_sha256: `${id}-checksum`,
     created_at: "2026-01-01T00:00:00.000Z",
     file_size: 1,
     id,
@@ -424,9 +423,9 @@ test("buildProjectDocumentListItems exposes interrupted indexing resume action",
     status: "indexing_pending",
     rag_indexing_state: "interrupted",
     processing_progress: {
-      phase: "indexing",
-      completed: 100,
-      total: 2_000,
+      phase: "embedding",
+      completed: 5,
+      total: 20,
       unit: "chunks",
       message: null,
     },
@@ -460,7 +459,7 @@ test("buildProjectDocumentListItems exposes interrupted indexing resume action",
     })),
     [{ disabled: false, label: "Resume indexing", loading: false }],
   );
-  assert.equal(item.statusLabel, "Indexing interrupted at 5%");
+  assert.equal(item.statusLabel, "Embedding interrupted after 5/20 chunks");
 
   item.retryActions[0]?.onClick?.();
 
@@ -474,7 +473,7 @@ test("buildProjectDocumentListItems exposes OCR-complete checkpoint progress", (
     ...documentFixture("doc-1"),
     status: "ocr_ready",
     processing_progress: {
-      phase: "indexing",
+      phase: "embedding",
       completed: 1,
       total: 4,
       unit: "chunks",
@@ -521,7 +520,7 @@ test("buildProjectDocumentListItems exposes zero-progress documents as ready to 
     status: "ocr_ready",
     rag_indexing_state: null,
     processing_progress: {
-      phase: "indexing",
+      phase: "embedding",
       completed: 0,
       total: 0,
       unit: "chunks",

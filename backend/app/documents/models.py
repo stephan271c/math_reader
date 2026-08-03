@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
-    Boolean,
     CheckConstraint,
     Enum,
     ForeignKey,
@@ -52,38 +51,25 @@ if TYPE_CHECKING:
 class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """Document identity and pipeline state.
 
-    Large artifact bytes, OCR output, and source hashes live in the one-to-one
+    Large artifact bytes and OCR output live in the one-to-one
     ``DocumentArtifact`` row.
     """
 
     __tablename__ = "documents"
-    __table_args__ = (
-        Index("ix_documents_status", "status"),
-        Index("ix_documents_checksum_sha256", "checksum_sha256"),
-    )
+    __table_args__ = (Index("ix_documents_status", "status"),)
 
     title: Mapped[str] = mapped_column(NulStrippingString(255), nullable=False)
     original_filename: Mapped[str] = mapped_column(
         NulStrippingString(255), nullable=False
     )
     file_size: Mapped[int] = mapped_column(Integer, nullable=False)
-    # SHA-256 of the immutable original upload. Display/annotation copies must
-    # not update this value because OCR/RAG provenance and duplicate detection
-    # are tied to the original bytes only.
+    # SHA-256 provenance for the immutable original upload. Display/annotation
+    # copies must not update this value.
     checksum_sha256: Mapped[str] = mapped_column(NulStrippingString(64), nullable=False)
     # Durable identity for one all-or-nothing processing lineage. Worker attempt
     # IDs and stage-specific ownership tokens are subordinate to this boundary.
     pipeline_generation_id: Mapped[UUID] = mapped_column(
         Uuid, default=uuid4, nullable=False
-    )
-    # Deployments upgrading from pre-generation workers may still receive tasks
-    # that lack the generation header. Only the migration-backfilled generation
-    # accepts those deliveries; a fresh generation permanently closes the seam.
-    accepts_legacy_pipeline_tasks: Mapped[bool] = mapped_column(
-        Boolean,
-        default=False,
-        server_default=text("false"),
-        nullable=False,
     )
     status: Mapped[DocumentStatus] = mapped_column(
         Enum(DocumentStatus, native_enum=False),
@@ -94,35 +80,14 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         NulStrippingJSON(),
         nullable=True,
     )
-    # RAG execution is fenced independently from the overloaded public status.
-    # The token identifies one admission for one OCR source generation; only its
-    # active owner may checkpoint or publish a terminal result.
+    # A run token plus pipeline generation fences resumable embedding writes.
+    # The fixed deadline is only inspected when a later request lazily recovers
+    # work left active by a stopped process.
     rag_indexing_state: Mapped[RAGIndexingState | None] = mapped_column(
         Enum(RAGIndexingState, native_enum=False), nullable=True
     )
     rag_indexing_run_token: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
-    rag_indexing_owner_task_id: Mapped[str | None] = mapped_column(
-        NulStrippingString(255), nullable=True
-    )
-    rag_indexing_celery_task_id: Mapped[str | None] = mapped_column(
-        NulStrippingString(255), nullable=True
-    )
-    rag_indexing_dispatch_token: Mapped[UUID | None] = mapped_column(
-        Uuid, nullable=True
-    )
-    rag_indexing_request_id: Mapped[str | None] = mapped_column(
-        NulStrippingString(255), nullable=True
-    )
-    rag_indexing_source_ocr_markdown_sha256: Mapped[str | None] = mapped_column(
-        NulStrippingString(64), nullable=True
-    )
-    rag_indexing_source_ocr_blocks_sha256: Mapped[str | None] = mapped_column(
-        NulStrippingString(64), nullable=True
-    )
-    rag_indexing_source_pdf_sha256: Mapped[str | None] = mapped_column(
-        NulStrippingString(64), nullable=True
-    )
-    rag_indexing_plan_sha256: Mapped[str | None] = mapped_column(
+    rag_embedding_plan_key: Mapped[str | None] = mapped_column(
         NulStrippingString(64), nullable=True
     )
     rag_indexing_lease_expires_at: Mapped[datetime | None] = mapped_column(
@@ -166,7 +131,7 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 
 class DocumentArtifact(TimestampMixin, Base):
-    """One-to-one artifact row for PDFs, OCR outputs, source hashes, and RAG data."""
+    """One-to-one artifact row for PDFs, OCR outputs, and RAG data."""
 
     __tablename__ = "document_artifacts"
 
@@ -176,24 +141,10 @@ class DocumentArtifact(TimestampMixin, Base):
     )
     source_pdf: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     annotated_pdf: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    annotated_pdf_sha256: Mapped[str | None] = mapped_column(
-        NulStrippingString(64), nullable=True
-    )
-    # Provider adapters admit these values before hashing. These two columns must
-    # not apply another bind-time transformation that would invalidate the hashes.
     ocr_markdown: Mapped[str | None] = mapped_column(Text(), nullable=True)
-    ocr_markdown_sha256: Mapped[str | None] = mapped_column(
-        NulStrippingString(64), nullable=True
-    )
     ocr_blocks_json: Mapped[OcrBlocksPayload | None] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql"),
         nullable=True,
-    )
-    ocr_blocks_sha256: Mapped[str | None] = mapped_column(
-        NulStrippingString(64), nullable=True
-    )
-    source_pdf_sha256: Mapped[str | None] = mapped_column(
-        NulStrippingString(64), nullable=True
     )
     pdf_line_index_json: Mapped[PdfLineIndexPayload | None] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql"),
@@ -245,10 +196,6 @@ class DocumentStatementExtractionPart(TimestampMixin, Base):
     )
     source_start: Mapped[int] = mapped_column(Integer, nullable=False)
     source_end: Mapped[int] = mapped_column(Integer, nullable=False)
-    source_text_sha256: Mapped[str] = mapped_column(
-        NulStrippingString(64),
-        nullable=False,
-    )
     payload_json: Mapped[NormalizedExtractionPayload] = mapped_column(
         NulStrippingJSON(),
         nullable=False,

@@ -4,7 +4,6 @@ from uuid import UUID
 
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
-from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from tests.app.factories import default_ocr_source_pdf
@@ -39,7 +38,6 @@ async def seed_ocr_ready_document(
             ocr_markdown=markdown,
             ocr_blocks_json=blocks,
         )
-        set_artifact_source_hashes(artifact)
         artifact.pdf_line_index_json = build_pdf_line_index(source_pdf).to_payload()
         artifact.pdf_line_index_version = PDF_LINE_INDEX_VERSION
         session.add(document)

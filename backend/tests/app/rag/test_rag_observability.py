@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 from typing import cast
 from uuid import UUID, uuid4
 
@@ -16,7 +15,6 @@ from app.observability.models import ObservabilityEvent
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.diagnostics import DiagnosticRecorder
 from app.observability.stage_recorder import PipelineStageRecorder
-from app.rag.drafts import RagSourceSnapshot
 from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
 from app.rag.ownership import (
@@ -63,7 +61,6 @@ def _rag_service(
     return RAGIndexingService(
         session_factory,
         settings=settings,
-        lease_policy=RAGLeasePolicy.from_settings(settings),
         embedding_runtime=StubEmbeddingRuntime(embed_texts=embed_texts),
     )
 
@@ -84,9 +81,6 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
     fence = await _seed_document(
         session_factory,
         document_id=document_id,
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256="c" * 64,
     )
     config = RAGChunkingConfig(max_chars=120)
     captured_chunker_kwargs: dict[str, object] = {}
@@ -139,11 +133,7 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
     )
     assert captured_chunker_kwargs["config"] is config
     assert result.chunker.config is config
-    assert result.source == RagSourceSnapshot(
-        ocr_markdown_sha256="a" * 64,
-        ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256="c" * 64,
-    )
+    assert result.ocr_revision == 1
     layout_context = captured_chunker_kwargs["layout_context"]
     assert getattr(layout_context, "bbox_index", None) is not None
 
@@ -316,22 +306,12 @@ async def test_off_rag_observability_preserves_progress_cache_and_publication(
         embed_texts=fake_embed_texts,
         diagnostic_detail=PipelineDiagnosticDetail.OFF,
     )
-    original_report_progress = service._report_indexing_progress
-    progress_updates: list[tuple[int, int]] = []
-
-    async def track_progress(*, completed, total, fence):
-        progress_updates.append((completed, total))
-        await original_report_progress(completed=completed, total=total, fence=fence)
-
-    monkeypatch.setattr(service, "_report_indexing_progress", track_progress)
-
     await service.run_rag_chunking(
         config=RAGChunkingConfig(max_chars=120),
         fence=fence,
     )
 
     assert diagnostic_flags == [False]
-    assert progress_updates == [(0, 2), (2, 2)]
     assert await _events_for_document(session_factory, document_id) == []
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -683,9 +663,6 @@ async def _seed_document(
     blocks: object = _DEFAULT_BLOCKS,
     index_statements: bool = True,
     source_pdf: bytes | None = None,
-    ocr_markdown_sha256: str | None = None,
-    ocr_blocks_sha256: str | None = None,
-    source_pdf_sha256: str | None = None,
     include_pdf_line_index: bool = True,
 ) -> RAGExecutionFence:
     if blocks is _DEFAULT_BLOCKS:
@@ -702,17 +679,12 @@ async def _seed_document(
                 status=DocumentStatus.statements_ready,
             )
         )
-        stored_source_pdf_sha256 = (
-            source_pdf_sha256 or hashlib.sha256(source_pdf).hexdigest()
-        )
         artifact = DocumentArtifact(
             document_id=document_id,
             source_pdf=source_pdf,
             ocr_markdown=markdown,
-            ocr_markdown_sha256=ocr_markdown_sha256,
             ocr_blocks_json=blocks,
-            ocr_blocks_sha256=ocr_blocks_sha256,
-            source_pdf_sha256=stored_source_pdf_sha256,
+            ocr_revision=1,
         )
         if include_pdf_line_index:
             artifact.pdf_line_index_json = build_pdf_line_index(source_pdf).to_payload()
@@ -744,7 +716,6 @@ async def _seed_document(
         repository = _work_repository(session)
         admission = await repository.admit(
             document_id,
-            request_id=None,
             allow_prepared_handoff=True,
             require_ready_artifact=False,
         )
@@ -752,14 +723,12 @@ async def _seed_document(
         assert await repository.claim(
             document_id,
             run_token=admission.run_token,
-            owner_task_id="observability-test-owner",
         )
         await session.commit()
     return RAGExecutionFence(
         document_id=document_id,
         pipeline_generation_id=admission.pipeline_generation_id,
         run_token=admission.run_token,
-        owner_task_id="observability-test-owner",
     )
 
 

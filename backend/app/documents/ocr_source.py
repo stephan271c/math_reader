@@ -26,7 +26,6 @@ from app.documents.repositories.alignment import (
     DocumentAlignmentRepository,
 )
 from app.documents.repositories.artifacts import (
-    DocumentArtifactRepository,
     DocumentPdfLineIndexInvariantError,
     DocumentPdfLineIndexStaleError,
     DocumentPdfLineIndexUnavailableError,
@@ -43,7 +42,6 @@ from doc_processing.layout.artifacts.pdf_line_index import (
 )
 from doc_processing.selection.shards import ALIGNMENT_VERSION
 from doc_processing.selection.shards import SelectionAlignmentIndex
-from doc_processing.selection.source_hashes import ArtifactSourceDigests
 
 AlignmentMode = Literal["persisted", "dynamic"]
 AlignmentFallbackReason = Literal["alignment_unavailable"]
@@ -187,10 +185,6 @@ class PdfBackedOcrLayoutSource:
     layout_context: PdfBackedDocumentLayoutContext
     alignment_mode: AlignmentMode
     alignment_fallback_reason: AlignmentFallbackReason | None
-    # TODO 1607 removes this downstream publication bridge together with the
-    # statement/RAG hash fences. It is deliberately outside DocumentOcrSource:
-    # OCR/layout identity and cache currentness are generation/version-owned.
-    downstream_publication_source: ArtifactSourceDigests | None = None
     load_metrics: OcrLayoutSourceLoadMetrics = OcrLayoutSourceLoadMetrics()
 
 
@@ -232,7 +226,6 @@ def build_pdf_backed_ocr_layout_source(
     *,
     alignment_index: SelectionAlignmentIndex | None = None,
     alignment_fallback_reason: AlignmentFallbackReason | None = None,
-    downstream_publication_source: ArtifactSourceDigests | None = None,
 ) -> PdfBackedOcrLayoutSource:
     """Attach PDF line geometry to a stored OCR source snapshot."""
 
@@ -247,7 +240,6 @@ def build_pdf_backed_ocr_layout_source(
         ),
         alignment_mode="persisted" if alignment_index is not None else "dynamic",
         alignment_fallback_reason=alignment_fallback_reason,
-        downstream_publication_source=downstream_publication_source,
     )
 
 
@@ -445,18 +437,6 @@ async def _build_and_remember_layout_source(
                 session,
                 document_id=document_id,
             )
-            downstream_publication_source = await DocumentArtifactRepository(
-                session
-            ).get_source_digests_if_ocr_revision_current(
-                document_id=document_id,
-                expected_pipeline_generation_id=(ocr_source.pipeline_generation_id),
-                expected_ocr_revision=ocr_source.ocr_revision,
-            )
-            if downstream_publication_source is None:
-                raise ValueError(
-                    f"Document {document_id} OCR source changed while it was being "
-                    "hydrated."
-                )
             database_hydration_ms = probe.database_hydration_ms + _optional_duration_ms(
                 database_started_at
             )
@@ -472,7 +452,6 @@ async def _build_and_remember_layout_source(
             ocr_source,
             alignment_index=alignment_index,
             alignment_fallback_reason=fallback_reason,
-            downstream_publication_source=downstream_publication_source,
         )
         layout_context_construction_ms = _optional_duration_ms(layout_started_at)
         metrics = OcrLayoutSourceLoadMetrics(

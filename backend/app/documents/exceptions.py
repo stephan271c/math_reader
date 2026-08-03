@@ -37,6 +37,11 @@ class DocumentStatementExtractionNotResumableError(ConflictError):
     message = "Document statement extraction cannot be resumed from its current status."
 
 
+class DocumentStatementExtractionBusyError(ConflictError):
+    code = "document_statement_extraction_busy"
+    message = "Force refresh is unavailable while statement extraction is pending."
+
+
 class DocumentRagRetryNotAllowedError(ConflictError):
     code = "document_rag_retry_not_allowed"
     message = "Document indexing cannot be retried from its current state."

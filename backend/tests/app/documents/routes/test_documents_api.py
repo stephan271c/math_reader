@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
-from sqlalchemy import inspect
+from sqlalchemy import event, inspect
 
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
@@ -63,7 +63,6 @@ async def test_project_document_listing_does_not_load_large_artifact_fields(
     artifact = documents[0].artifact
     assert artifact is not None
     unloaded = inspect(artifact).unloaded
-    assert "ocr_markdown_sha256" not in unloaded
     assert {
         "source_pdf",
         "annotated_pdf",
@@ -471,7 +470,7 @@ async def test_project_document_listing_includes_processing_progress(
     }
 
 
-async def test_project_document_listing_derives_ocr_ready_indexing_progress_from_chunks(
+async def test_project_document_listing_uses_persisted_embedding_progress_without_recount(
     client,
     session_factory,
 ) -> None:
@@ -489,7 +488,14 @@ async def test_project_document_listing_derives_ocr_ready_indexing_progress_from
             original_filename="partial.pdf",
             file_size=8,
             checksum_sha256="3" * 64,
-            status=DocumentStatus.ocr_ready,
+            status=DocumentStatus.indexing_failed,
+            processing_progress_json={
+                "phase": "embedding",
+                "completed": 1,
+                "total": 2,
+                "unit": "chunks",
+                "message": None,
+            },
         )
         session.add_all([project, empty_document, partial_document])
         await session.flush()
@@ -515,7 +521,7 @@ async def test_project_document_listing_derives_ocr_ready_indexing_progress_from
                     chunk_id="chunk-2",
                     text="Pending chunk",
                     search_text="pending chunk",
-                    embedding=None,
+                    embedding=[0.2],
                 ),
             ]
         )
@@ -524,24 +530,30 @@ async def test_project_document_listing_derives_ocr_ready_indexing_progress_from
         empty_document_id = empty_document.id
         partial_document_id = partial_document.id
 
-    response = await client.get(f"/api/v1/projects/{project_id}/documents")
+    statements: list[str] = []
+    engine = session_factory.kw["bind"]
+
+    def capture_sql(conn, cursor, statement, parameters, context, executemany):
+        del conn, cursor, parameters, context, executemany
+        statements.append(" ".join(statement.lower().split()))
+
+    event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
+    try:
+        response = await client.get(f"/api/v1/projects/{project_id}/documents")
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
 
     assert response.status_code == 200
     payload_by_id = {item["id"]: item for item in response.json()}
-    assert payload_by_id[str(empty_document_id)]["processing_progress"] == {
-        "phase": "indexing",
-        "completed": 0,
-        "total": 0,
-        "unit": "chunks",
-        "message": None,
-    }
+    assert payload_by_id[str(empty_document_id)]["processing_progress"] is None
     assert payload_by_id[str(partial_document_id)]["processing_progress"] == {
-        "phase": "indexing",
+        "phase": "embedding",
         "completed": 1,
         "total": 2,
         "unit": "chunks",
         "message": None,
     }
+    assert not any("from document_chunks" in statement for statement in statements)
 
 
 async def test_remove_project_document_unlinks_only_from_target_project(

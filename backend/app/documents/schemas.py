@@ -197,7 +197,6 @@ class DocumentRead(ORMModel):
     title: str
     original_filename: str
     file_size: int
-    checksum_sha256: str
     status: DocumentStatus
     processing_progress: DocumentProcessingProgress | None = None
     rag_indexing_state: RAGIndexingState | None = None
@@ -211,7 +210,6 @@ class DocumentAnnotationMetadata(BaseModel):
 
     document_id: UUID
     annotation_revision: int
-    annotated_pdf_sha256: str | None = None
     has_annotated_pdf: bool
 
 

@@ -1,8 +1,7 @@
-"""Durable publication of already-admitted RAG work."""
+"""Publication of generation-fenced, already-admitted RAG work."""
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Protocol
 from uuid import UUID
@@ -15,8 +14,9 @@ from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.document_pipeline.state import DocumentPipelineGenerationStaleError
 from app.documents.models import Document
 from app.rag.ownership import (
-    RAGDispatchReservation,
+    RAGExecutionFence,
     RAGLeasePolicy,
+    RAGWorkAdmission,
     RAGWorkRepository,
 )
 
@@ -27,7 +27,12 @@ logger = logging.getLogger(__name__)
 class AdmittedRAGPhasePublisher(Protocol):
     """Publish RAG work whose document-level admission is already durable."""
 
-    async def dispatch(self, document_id: UUID) -> EnqueuedPipelineTask | None: ...
+    async def dispatch(
+        self,
+        admission: RAGWorkAdmission,
+        *,
+        parent_request_id: str | None,
+    ) -> EnqueuedPipelineTask: ...
 
 
 class PreparedRAGPhaseDispatcher(Protocol):
@@ -37,13 +42,13 @@ class PreparedRAGPhaseDispatcher(Protocol):
         self,
         document_id: UUID,
         *,
-        expected_pipeline_generation_id: UUID | None = None,
+        expected_pipeline_generation_id: UUID,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask | None: ...
 
 
 class DurableAdmittedRAGPhaseDispatcher:
-    """Reserve, publish, and attach one durably admitted RAG delivery."""
+    """Publish one directly generation-fenced RAG delivery."""
 
     def __init__(
         self,
@@ -60,7 +65,7 @@ class DurableAdmittedRAGPhaseDispatcher:
         self,
         document_id: UUID,
         *,
-        expected_pipeline_generation_id: UUID | None = None,
+        expected_pipeline_generation_id: UUID,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask | None:
         """Durably admit an automatic statement-to-RAG handoff, then publish it."""
@@ -71,9 +76,8 @@ class DurableAdmittedRAGPhaseDispatcher:
                 self.lease_policy,
             ).admit(
                 document_id,
-                request_id=parent_request_id,
                 allow_prepared_handoff=True,
-                expected_pipeline_generation_id=(expected_pipeline_generation_id),
+                expected_pipeline_generation_id=expected_pipeline_generation_id,
             )
             if admission is None:
                 current = await session.get(Document, document_id)
@@ -81,11 +85,7 @@ class DurableAdmittedRAGPhaseDispatcher:
                     raise DocumentPipelineDocumentMissing(
                         f"Document {document_id} was not found."
                     )
-                if (
-                    expected_pipeline_generation_id is not None
-                    and current.pipeline_generation_id
-                    != expected_pipeline_generation_id
-                ):
+                if current.pipeline_generation_id != expected_pipeline_generation_id:
                     raise DocumentPipelineGenerationStaleError(
                         f"Pipeline generation {expected_pipeline_generation_id} "
                         f"for document {document_id} is stale."
@@ -94,23 +94,31 @@ class DurableAdmittedRAGPhaseDispatcher:
                     f"Document {document_id} could not admit prepared RAG work."
                 )
             await session.commit()
-        return await self.dispatch(document_id)
-
-    async def dispatch(self, document_id: UUID) -> EnqueuedPipelineTask | None:
-        async with self.session_factory() as session:
-            reservation = await RAGWorkRepository(
-                session,
-                self.lease_policy,
-            ).reserve_dispatch(document_id)
-            await session.commit()
-        if reservation is None:
+        if not admission.should_dispatch:
             return None
+        return await self.dispatch(
+            admission,
+            parent_request_id=parent_request_id,
+        )
+
+    async def dispatch(
+        self,
+        admission: RAGWorkAdmission,
+        *,
+        parent_request_id: str | None,
+    ) -> EnqueuedPipelineTask:
+        document_id = admission.document.id
+        fence = RAGExecutionFence(
+            document_id=document_id,
+            pipeline_generation_id=admission.pipeline_generation_id,
+            run_token=admission.run_token,
+        )
         try:
             dispatch = await self.publisher.dispatch_rag(
                 document_id,
-                parent_request_id=reservation.admitted_request_id,
-                run_token=reservation.run_token,
-                expected_pipeline_generation_id=(reservation.pipeline_generation_id),
+                parent_request_id=parent_request_id,
+                run_token=admission.run_token,
+                expected_pipeline_generation_id=admission.pipeline_generation_id,
             )
         except Exception:
             try:
@@ -118,7 +126,7 @@ class DurableAdmittedRAGPhaseDispatcher:
                     await RAGWorkRepository(
                         session,
                         self.lease_policy,
-                    ).dispatch_failed(reservation=reservation)
+                    ).interrupt_if_current(fence=fence)
                     await session.commit()
             except Exception:
                 logger.warning(
@@ -127,32 +135,5 @@ class DurableAdmittedRAGPhaseDispatcher:
                     exc_info=True,
                 )
             raise
-        attachment = asyncio.create_task(
-            self._attach_dispatched_task(reservation, dispatch.celery_task_id)
-        )
-        cancellation_requested = False
-        while not attachment.done():
-            try:
-                await asyncio.shield(attachment)
-            except asyncio.CancelledError:
-                cancellation_requested = True
-        await attachment
-        if cancellation_requested:
-            raise asyncio.CancelledError
         await self.publisher.observe_enqueue_best_effort(dispatch)
         return dispatch
-
-    async def _attach_dispatched_task(
-        self,
-        reservation: RAGDispatchReservation,
-        celery_task_id: str,
-    ) -> None:
-        async with self.session_factory() as session:
-            await RAGWorkRepository(
-                session,
-                self.lease_policy,
-            ).attach_dispatched_task(
-                reservation=reservation,
-                celery_task_id=celery_task_id,
-            )
-            await session.commit()

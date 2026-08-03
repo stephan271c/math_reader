@@ -18,6 +18,8 @@ down_revision = "0061_document_pipeline_generation"
 branch_labels = None
 depends_on = None
 
+_PDF_LINE_INDEX_VERSION = 2
+
 
 def upgrade() -> None:
     with op.batch_alter_table("document_artifacts") as batch_op:
@@ -62,6 +64,24 @@ def upgrade() -> None:
             .where(artifacts.c.document_id.in_(stale_line_index_documents))
             .values(pdf_line_index_json=None, pdf_line_index_version=None)
         )
+
+    legacy_ocr_rows = bind.execute(
+        sa.select(
+            artifacts.c.document_id,
+            artifacts.c.source_pdf,
+            artifacts.c.ocr_markdown,
+            artifacts.c.ocr_blocks_json,
+            artifacts.c.pdf_line_index_json,
+            artifacts.c.pdf_line_index_version,
+        )
+    ).mappings()
+    for row in legacy_ocr_rows:
+        if _legacy_ocr_bundle_is_complete(row):
+            bind.execute(
+                artifacts.update()
+                .where(artifacts.c.document_id == row["document_id"])
+                .values(ocr_revision=1)
+            )
 
     rows = bind.execute(
         sa.select(
@@ -121,6 +141,20 @@ def upgrade() -> None:
 
     with op.batch_alter_table("document_artifacts") as batch_op:
         batch_op.drop_column("pdf_line_index_source_pdf_sha256")
+
+
+def _legacy_ocr_bundle_is_complete(row: Mapping[str, object]) -> bool:
+    source_pdf = row["source_pdf"]
+    markdown = row["ocr_markdown"]
+    return bool(
+        isinstance(source_pdf, (bytes, bytearray, memoryview))
+        and source_pdf
+        and isinstance(markdown, str)
+        and markdown.strip()
+        and row["ocr_blocks_json"] is not None
+        and row["pdf_line_index_json"] is not None
+        and row["pdf_line_index_version"] == _PDF_LINE_INDEX_VERSION
+    )
 
 
 def _legacy_alignment_page_is_current(

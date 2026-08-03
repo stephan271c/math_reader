@@ -26,9 +26,11 @@ from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
-from doc_processing.layout.artifacts.pdf_line_index import PdfLineIndex
+from doc_processing.layout.artifacts.pdf_line_index import (
+    PDF_LINE_INDEX_VERSION,
+    PdfLineIndex,
+)
 from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
-from doc_processing.selection.source_hashes import ArtifactSourceDigests
 
 
 class DocumentPipelineDocumentMissing(ValueError):
@@ -45,6 +47,10 @@ class DocumentPipelineStateInvariantError(RuntimeError):
 
 class StatementPublicationSourceStaleError(ValueError):
     """Raised when completed statement output no longer matches current OCR."""
+
+
+class StatementPublicationStateStaleError(ValueError):
+    """Raised when statement output arrives after its pending phase closed."""
 
 
 class OcrPublicationSourceStaleError(ValueError):
@@ -94,7 +100,7 @@ def statement_extraction_progress(
     )
 
 
-def indexing_progress(
+def embedding_progress(
     *,
     completed: int,
     total: int,
@@ -103,7 +109,7 @@ def indexing_progress(
     """Build persisted progress for RAG chunk embedding."""
 
     return DocumentProcessingProgress(
-        phase="indexing",
+        phase="embedding",
         completed=completed,
         total=total,
         unit="chunks",
@@ -177,10 +183,10 @@ class DocumentPipelineStateService:
             lock=True,
         )
         document.status = status
-        preserves_active_indexing_progress = (
+        preserves_active_embedding_progress = (
             status == DocumentStatus.indexing_pending
             and isinstance(document.processing_progress_json, dict)
-            and document.processing_progress_json.get("phase") == "indexing"
+            and document.processing_progress_json.get("phase") == "embedding"
         )
         if (
             status
@@ -188,7 +194,7 @@ class DocumentPipelineStateService:
                 DocumentStatus.statement_failed,
                 DocumentStatus.indexing_failed,
             }
-            and not preserves_active_indexing_progress
+            and not preserves_active_embedding_progress
         ):
             document.processing_progress_json = None
         await self.session.flush()
@@ -242,6 +248,12 @@ class DocumentPipelineStateService:
             DocumentArtifact.pdf_line_index_json.is_(None),
             DocumentArtifact.pdf_line_index_version.is_(None),
         )
+        complete_older_pdf_line_index = exists().where(
+            DocumentArtifact.document_id == document_id,
+            DocumentArtifact.pdf_line_index_json.is_not(None),
+            DocumentArtifact.pdf_line_index_version.is_not(None),
+            DocumentArtifact.pdf_line_index_version < PDF_LINE_INDEX_VERSION,
+        )
         result = await self.session.execute(
             update(Document)
             .where(
@@ -251,7 +263,10 @@ class DocumentPipelineStateService:
                     Document.status == DocumentStatus.failed,
                     and_(
                         Document.status.in_(_PRE_PDF_LINE_INDEX_OCR_REPAIR_STATUSES),
-                        legacy_pdf_line_index_is_fully_absent,
+                        or_(
+                            legacy_pdf_line_index_is_fully_absent,
+                            complete_older_pdf_line_index,
+                        ),
                     ),
                 ),
             )
@@ -314,7 +329,7 @@ class DocumentPipelineStateService:
         """Store OCR success and invalidate outputs derived from older OCR.
 
         Replacing OCR invalidates statements, chunks, and alignment pages because
-        their offsets, geometry, and source hashes refer to the previous artifact.
+        their offsets and geometry refer to the previous artifact revision.
         """
 
         document = await self.require_current_generation(
@@ -362,7 +377,7 @@ class DocumentPipelineStateService:
         expected_pipeline_generation_id: UUID,
         app_resolved_statements: AppResolvedStatements,
         ocr_markdown: str,
-        expected_source: ArtifactSourceDigests,
+        expected_ocr_revision: int,
         status: DocumentStatus = DocumentStatus.chunks_pending,
     ) -> Document:
         """Store statements only if they match the current OCR artifact.
@@ -377,9 +392,14 @@ class DocumentPipelineStateService:
             expected_pipeline_generation_id=expected_pipeline_generation_id,
             lock=True,
         )
+        if document.status != DocumentStatus.statements_pending:
+            raise StatementPublicationStateStaleError(
+                f"Statement output for document {document_id} cannot publish from "
+                f"status {document.status}."
+            )
         if not await self._claim_statement_publication_source(
             document_id=document_id,
-            expected_source=expected_source,
+            expected_ocr_revision=expected_ocr_revision,
         ):
             await self._raise_statement_source_claim_failure(document_id)
         await StatementIndexRepository(self.session).replace_for_document(
@@ -419,9 +439,7 @@ class DocumentPipelineStateService:
         artifact = await self.session.get(DocumentArtifact, document_id)
         if artifact is not None:
             artifact.ocr_markdown = None
-            artifact.ocr_markdown_sha256 = None
             artifact.ocr_blocks_json = None
-            artifact.ocr_blocks_sha256 = None
             artifact.pdf_line_index_json = None
             artifact.pdf_line_index_version = None
             artifact.ocr_revision = 0
@@ -458,7 +476,6 @@ class DocumentPipelineStateService:
 
         new_generation_id = uuid4()
         document.pipeline_generation_id = new_generation_id
-        document.accepts_legacy_pipeline_tasks = False
         document.status = DocumentStatus.uploaded
         document.processing_progress_json = None
         _clear_rag_generation(document)
@@ -469,37 +486,19 @@ class DocumentPipelineStateService:
         self,
         *,
         document_id: UUID,
-        expected_source: ArtifactSourceDigests,
+        expected_ocr_revision: int,
     ) -> bool:
-        """Claim the exact OCR source row and invalidate its RAG manifest."""
+        """Claim the exact OCR revision and invalidate its RAG manifest."""
 
-        markdown_matches = (
-            DocumentArtifact.ocr_markdown_sha256.is_(None)
-            if expected_source.ocr_markdown_sha256 is None
-            else DocumentArtifact.ocr_markdown_sha256
-            == expected_source.ocr_markdown_sha256
-        )
-        blocks_match = (
-            DocumentArtifact.ocr_blocks_sha256.is_(None)
-            if expected_source.ocr_blocks_sha256 is None
-            else DocumentArtifact.ocr_blocks_sha256 == expected_source.ocr_blocks_sha256
-        )
-        pdf_matches = (
-            DocumentArtifact.source_pdf_sha256.is_(None)
-            if expected_source.source_pdf_sha256 is None
-            else DocumentArtifact.source_pdf_sha256 == expected_source.source_pdf_sha256
-        )
         claim = await self.session.execute(
             update(DocumentArtifact)
             .where(
                 DocumentArtifact.document_id == document_id,
+                DocumentArtifact.ocr_revision == expected_ocr_revision,
                 func.length(DocumentArtifact.source_pdf) > 0,
                 _non_blank_ocr_markdown(),
                 DocumentArtifact.ocr_blocks_json.is_not(None),
                 DocumentArtifact.ocr_blocks_json != JSON.NULL,
-                markdown_matches,
-                blocks_match,
-                pdf_matches,
             )
             .values(rag_manifest_json=None)
         )
@@ -549,7 +548,7 @@ class DocumentPipelineStateService:
             )
         raise StatementPublicationSourceStaleError(
             f"Statement output for document {document_id} does not match the "
-            "current OCR source hashes."
+            "current OCR revision."
         )
 
 
@@ -558,14 +557,7 @@ def _clear_rag_generation(document: Document) -> None:
 
     document.rag_indexing_state = None
     document.rag_indexing_run_token = None
-    document.rag_indexing_owner_task_id = None
-    document.rag_indexing_celery_task_id = None
-    document.rag_indexing_dispatch_token = None
-    document.rag_indexing_request_id = None
-    document.rag_indexing_source_ocr_markdown_sha256 = None
-    document.rag_indexing_source_ocr_blocks_sha256 = None
-    document.rag_indexing_source_pdf_sha256 = None
-    document.rag_indexing_plan_sha256 = None
+    document.rag_embedding_plan_key = None
     document.rag_indexing_lease_expires_at = None
 
 
