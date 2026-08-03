@@ -259,7 +259,7 @@ def _pick_best_prompt2_candidate(
     return best_candidate
 
 
-def merge_statement_references_glm_validate_internal(
+def merge_validated_internal_refs(
     statement: dict[str, Any],
     audited_references: list[dict[str, Any]] | None,
     *,
@@ -589,13 +589,11 @@ def merge_part_file(
                     "citation_extras": citation_extras,
                 }
         elif merge_policy == "glm_validate_internal":
-            merged_refs, merge_metadata = (
-                merge_statement_references_glm_validate_internal(
-                    statement_copy,
-                    audited_refs if isinstance(audited_refs, list) else None,
-                    audit_model=audit_model,
-                    audit_status=audit_status,
-                )
+            merged_refs, merge_metadata = merge_validated_internal_refs(
+                statement_copy,
+                audited_refs if isinstance(audited_refs, list) else None,
+                audit_model=audit_model,
+                audit_status=audit_status,
             )
         else:
             raise ValueError(f"Unsupported merge policy: {merge_policy}")

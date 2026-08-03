@@ -93,7 +93,7 @@ test("assistant citation projection exposes render-ready citation and highlight 
 
   assert.equal("citationIndex" in projection, false);
   assert.equal("messageStatementDocumentId" in projection, false);
-  assert.equal("statementSearchSourcesByToolCallId" in projection, false);
+  assert.equal("searchSourcesByToolCallId" in projection, false);
   assert.deepEqual(
     projection.citationTargets.map((target) => target.id),
     ["doc-1:chunk:chunk_001", "doc-1:statement:4"],
@@ -110,13 +110,13 @@ test("assistant citation projection exposes render-ready citation and highlight 
   );
   assert.equal(projection.sourceRow, null);
   assert.deepEqual(
-    projection.statementSearchHighlightTargetsByToolCallId[
-      "call-statement"
-    ]?.map((target) => ({
-      documentId: target.documentId,
-      label: target.label,
-      pageIndices: target.pageIndices,
-    })),
+    projection.searchHighlightsByToolCallId["call-statement"]?.map(
+      (target) => ({
+        documentId: target.documentId,
+        label: target.label,
+        pageIndices: target.pageIndices,
+      }),
+    ),
     [
       {
         documentId: "doc-1",
@@ -149,7 +149,7 @@ test("assistant citation projection consumes typed source parts without decoding
 
   const projection = buildAssistantCitationProjection(message);
 
-  assert.deepEqual(projection.statementSearchHighlightTargetsByToolCallId, {
+  assert.deepEqual(projection.searchHighlightsByToolCallId, {
     " call-with-significant-spacing ": [],
   });
 });

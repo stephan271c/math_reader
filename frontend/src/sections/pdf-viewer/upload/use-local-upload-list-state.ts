@@ -78,7 +78,7 @@ function latestLocalUploadMutationDisplayInputs(
   return { pendingUploadTempIds, uploadErrorTempIds };
 }
 
-export function localUploadMutationDisplayInputsFromMutationStates(
+export function deriveUploadDisplayInputs(
   states: readonly UploadMutationStateSnapshot[],
 ): LocalUploadMutationDisplayInputs {
   return latestLocalUploadMutationDisplayInputs(
@@ -147,10 +147,7 @@ export function useLocalUploadMutationDisplayInputs(
     }),
   });
 
-  return useMemo(
-    () => localUploadMutationDisplayInputsFromMutationStates(states),
-    [states],
-  );
+  return useMemo(() => deriveUploadDisplayInputs(states), [states]);
 }
 
 export function useLocalUploadListState(options: {

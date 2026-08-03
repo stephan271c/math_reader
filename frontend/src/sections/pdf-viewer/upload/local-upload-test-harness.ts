@@ -19,7 +19,7 @@ import { LocalUploadOpenOperationOwner } from "@/sections/pdf-viewer/upload/loca
 import { useLocalUploadActions } from "@/sections/pdf-viewer/upload/use-local-upload-actions";
 import {
   deriveLocalUploadListStateByTempId,
-  localUploadMutationDisplayInputsFromMutationStates,
+  deriveUploadDisplayInputs,
 } from "@/sections/pdf-viewer/upload/use-local-upload-list-state";
 // Import after upload modules so use-upload-document keeps the short Node gcTime.
 import "@/test/dom-test-setup";
@@ -130,7 +130,7 @@ const uploadMutationDisplayInputs = (
   queryClient: QueryClient,
   apiUrl: string,
 ) =>
-  localUploadMutationDisplayInputsFromMutationStates(
+  deriveUploadDisplayInputs(
     queryClient
       .getMutationCache()
       .findAll({ mutationKey: mutationKeys.uploadDocument(apiUrl) })

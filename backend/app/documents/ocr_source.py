@@ -369,7 +369,7 @@ async def _probe_layout_source_identity(
                 session
             ).list_alignment_page_identities(
                 document_id=document_id,
-                expected_pipeline_generation_id=row.pipeline_generation_id,
+                expected_generation_id=row.pipeline_generation_id,
                 expected_ocr_revision=row.ocr_revision,
             )
         )

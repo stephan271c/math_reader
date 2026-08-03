@@ -158,15 +158,13 @@ async def test_document_ocr_service_skips_when_document_disappears_during_storag
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
 
-    async def missing_store_ocr_success_and_build_or_replace_alignment_pages(
-        self, *args, **kwargs
-    ):
+    async def raise_missing_document(self, *args, **kwargs):
         raise DocumentPipelineDocumentMissing(f"Document {document_id} was not found.")
 
     monkeypatch.setattr(
         DocumentOcrService,
-        "_store_ocr_success_and_build_or_replace_alignment_pages",
-        missing_store_ocr_success_and_build_or_replace_alignment_pages,
+        "_publish_ocr_with_alignment",
+        raise_missing_document,
     )
     service = DocumentOcrService(
         session_factory,
@@ -214,7 +212,7 @@ async def test_document_ocr_service_fails_on_unexpected_alignment_error(
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
 
-    async def fail_build_or_replace_alignment_pages_from_source(self, **kwargs):
+    async def fail_alignment_rebuild(self, **kwargs):
         del self, kwargs
         if failure == "runtime":
             raise RuntimeError("alignment failed")
@@ -225,7 +223,7 @@ async def test_document_ocr_service_fails_on_unexpected_alignment_error(
     service = _ocr_service_with(
         monkeypatch,
         session_factory,
-        alignment_build_or_replace=fail_build_or_replace_alignment_pages_from_source,
+        alignment_rebuild=fail_alignment_rebuild,
     )
 
     with pytest.raises(expected_exception):

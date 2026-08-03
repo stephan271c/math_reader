@@ -297,10 +297,10 @@ async def test_upload_commits_creation_graph_before_dispatch(
         document_id: UUID,
         *,
         extraction_config,
-        expected_pipeline_generation_id,
+        expected_generation_id,
         parent_request_id,
     ) -> None:
-        del expected_pipeline_generation_id
+        del expected_generation_id
         nonlocal dispatch_observed_committed_graph
         async with session_factory() as session:
             document = await session.get(Document, document_id)

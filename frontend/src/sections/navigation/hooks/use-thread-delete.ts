@@ -11,7 +11,7 @@ import {
   type DeleteThreadRequest,
 } from "@/sections/navigation/delete-thread";
 import { logApiError } from "@/lib/frontend-logger";
-import { useSessionChatRuntimeDestructiveActions } from "@/sections/chat/runtime/session-chat-runtime";
+import { useSessionCleanup } from "@/sections/chat/runtime/session-chat-runtime";
 
 type ThreadDeleteRouteScope = {
   apiUrl: string;
@@ -46,7 +46,7 @@ export function useThreadDelete({
   threadId,
 }: UseThreadDeleteOptions) {
   const queryClient = useQueryClient();
-  const { detachThreadReader } = useSessionChatRuntimeDestructiveActions();
+  const { detachThreadReader } = useSessionCleanup();
   const latestRouteScopeRef = useLatestRef<ThreadDeleteRouteScope>({
     apiUrl,
     projectId,

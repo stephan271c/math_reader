@@ -18,7 +18,7 @@ from .comparable_entries import (
     RelationComparableReferenceEntryPayload,
     StructuredReferenceValidationPayload,
     build_mismatch_record,
-    relation_comparable_entries_from_structured_validations,
+    relation_entries_from_validations,
     structured_comparable_entries_from_validations,
     to_relation_programmatic_comparable_entries,
     to_programmatic_comparable_entries,
@@ -38,7 +38,7 @@ from .locator_matching import (
 )
 from .semantic_extraction import (
     extract_programmatic_references,
-    extract_programmatic_references_for_relation_audit,
+    extract_relation_audit_refs,
 )
 
 
@@ -248,10 +248,8 @@ def audit_references_for_statement_v2(
         structured_refs,
         context="structured_refs",
     )
-    structured_entries = relation_comparable_entries_from_structured_validations(
-        validations
-    )
-    programmatic_refs = extract_programmatic_references_for_relation_audit(statement)
+    structured_entries = relation_entries_from_validations(validations)
+    programmatic_refs = extract_relation_audit_refs(statement)
     source_texts = {
         field_name: value
         for field_name in ("statement", "proof")

@@ -235,19 +235,19 @@ async def test_prepare_new_run_returns_unavailable_when_alignment_summary_missin
     app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fail_alignment_build_or_replace(*args: Any, **kwargs: Any) -> bool:
+    async def fail_alignment_rebuild(*args: Any, **kwargs: Any) -> bool:
         del args, kwargs
         raise AssertionError("page summary reads should not build or replace alignment")
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "build_or_replace_all_alignment_pages_from_source",
-        fail_alignment_build_or_replace,
+        "rebuild_alignment_from_source",
+        fail_alignment_rebuild,
     )
     monkeypatch.setattr(
         AlignmentIndexService,
-        "build_or_replace_all_alignment_pages_for_document",
-        fail_alignment_build_or_replace,
+        "rebuild_document_alignment",
+        fail_alignment_rebuild,
     )
     (
         project_id,
@@ -283,24 +283,24 @@ async def test_prepare_new_run_returns_unavailable_when_alignment_summary_missin
     assert alignment_page is None
 
 
-async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_build_or_replace(
+async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_rebuild(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fail_alignment_build_or_replace(*args: Any, **kwargs: Any) -> bool:
+    async def fail_alignment_rebuild(*args: Any, **kwargs: Any) -> bool:
         del args, kwargs
         raise AssertionError("page summary should avoid alignment build-or-replace")
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "build_or_replace_all_alignment_pages_from_source",
-        fail_alignment_build_or_replace,
+        "rebuild_alignment_from_source",
+        fail_alignment_rebuild,
     )
     monkeypatch.setattr(
         AlignmentIndexService,
-        "build_or_replace_all_alignment_pages_for_document",
-        fail_alignment_build_or_replace,
+        "rebuild_document_alignment",
+        fail_alignment_rebuild,
     )
     markdown_text = "line 1\nline 2\nline 3\nline 4\n"
     (
@@ -391,19 +391,19 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
     app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fail_alignment_build_or_replace(*args: Any, **kwargs: Any) -> bool:
+    async def fail_alignment_rebuild(*args: Any, **kwargs: Any) -> bool:
         del args, kwargs
         raise AssertionError("page summary reads should not build or replace alignment")
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "build_or_replace_all_alignment_pages_from_source",
-        fail_alignment_build_or_replace,
+        "rebuild_alignment_from_source",
+        fail_alignment_rebuild,
     )
     monkeypatch.setattr(
         AlignmentIndexService,
-        "build_or_replace_all_alignment_pages_for_document",
-        fail_alignment_build_or_replace,
+        "rebuild_document_alignment",
+        fail_alignment_rebuild,
     )
     (
         project_id,

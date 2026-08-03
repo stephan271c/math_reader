@@ -214,7 +214,7 @@ async def test_startup_maintenance_logs_and_swallows_step_failures(
     )
     monkeypatch.setattr(
         main_module,
-        "best_effort_prune_extraction_pipeline_configs_once_per_day",
+        "run_daily_extraction_config_prune",
         succeed_extraction_cleanup,
     )
 
@@ -364,7 +364,7 @@ async def test_startup_maintenance_calls_both_prune_steps_with_app_dependencies(
     )
     monkeypatch.setattr(
         main_module,
-        "best_effort_prune_extraction_pipeline_configs_once_per_day",
+        "run_daily_extraction_config_prune",
         prune_extraction_pipeline_configs_once_per_day,
     )
 

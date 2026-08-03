@@ -59,7 +59,7 @@ class DocumentPipelineFlow:
         phase: PipelinePhase | str,
         *,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         extraction_config_reference: ExtractionConfigReferencePayload | None = None,
         correlation: CorrelationSnapshot,
     ) -> PipelineTaskOutcome:
@@ -74,7 +74,7 @@ class DocumentPipelineFlow:
             try:
                 await self.prepared_rag_dispatcher.admit_prepared_handoff_and_dispatch(
                     document_id,
-                    expected_pipeline_generation_id=(expected_pipeline_generation_id),
+                    expected_generation_id=(expected_generation_id),
                     parent_request_id=correlation.parent_request_id,
                 )
             except (
@@ -90,14 +90,14 @@ class DocumentPipelineFlow:
             await self.statement_publisher.dispatch_statements(
                 document_id,
                 extraction_config_reference,
-                expected_pipeline_generation_id=expected_pipeline_generation_id,
+                expected_generation_id=expected_generation_id,
                 parent_request_id=correlation.parent_request_id,
             )
         except Exception:
             try:
                 marked_failed = await self._mark_statement_handoff_failed(
                     document_id,
-                    expected_pipeline_generation_id,
+                    expected_generation_id,
                 )
             except Exception:
                 logger.warning(
@@ -115,7 +115,7 @@ class DocumentPipelineFlow:
     async def _mark_statement_handoff_failed(
         self,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
     ) -> bool:
         """Mark statement publication failure; False means the document is gone."""
 
@@ -124,7 +124,7 @@ class DocumentPipelineFlow:
                 await DocumentPipelineStateService(session).update_status(
                     document_id,
                     DocumentStatus.statement_failed,
-                    expected_pipeline_generation_id=expected_pipeline_generation_id,
+                    expected_generation_id=expected_generation_id,
                 )
             except (
                 DocumentPipelineDocumentMissing,

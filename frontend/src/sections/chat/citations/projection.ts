@@ -13,7 +13,7 @@ import {
 } from "@/sections/chat/citations/markdown-internal";
 import { statementMentionAnnotationsDataSchema } from "@/sections/chat/citations/contracts";
 import {
-  citationHighlightTargetsFromStatementSearchSource,
+  highlightsFromSearchSource,
   citationTargetFromStatementMention,
   citationTargetsFromMessageParts,
   type CitationHighlightTarget,
@@ -30,10 +30,7 @@ export type AssistantCitationProjection = {
   annotations: (AnnotatedCitationMarkdown | null)[];
   citationTargets: CitationTarget[];
   sourceRow: RenderSourceRow | null;
-  statementSearchHighlightTargetsByToolCallId: Record<
-    string,
-    CitationHighlightTarget[]
-  >;
+  searchHighlightsByToolCallId: Record<string, CitationHighlightTarget[]>;
 };
 
 export function buildAssistantCitationProjection(
@@ -97,17 +94,13 @@ export function buildAssistantCitationProjection(
   const sourceRow = fallbackSourceRow(citationIndex.targets, {
     explicitChunkTargetIds,
   });
-  const statementSearchSourcesByToolCallId =
-    statementSearchSourcePartsByToolCallId(message.parts);
+  const searchSources = searchSourcesByToolCallId(message.parts);
 
   return {
     annotations,
     citationTargets: citationIndex.targets,
     sourceRow: sourceRow ? renderSourceRow(sourceRow, citationIndex) : null,
-    statementSearchHighlightTargetsByToolCallId:
-      statementSearchHighlightTargetsByToolCallId(
-        statementSearchSourcesByToolCallId,
-      ),
+    searchHighlightsByToolCallId: searchHighlightsByToolCallId(searchSources),
   };
 }
 
@@ -181,21 +174,17 @@ export function buildStreamingAssistantCitationProjection(
   const sourceRow = fallbackSourceRow(citationIndex.targets, {
     explicitChunkTargetIds: [],
   });
-  const statementSearchSourcesByToolCallId =
-    statementSearchSourcePartsByToolCallId(message.parts);
+  const searchSources = searchSourcesByToolCallId(message.parts);
 
   return {
     annotations: [],
     citationTargets: citationIndex.targets,
     sourceRow: sourceRow ? renderSourceRow(sourceRow, citationIndex) : null,
-    statementSearchHighlightTargetsByToolCallId:
-      statementSearchHighlightTargetsByToolCallId(
-        statementSearchSourcesByToolCallId,
-      ),
+    searchHighlightsByToolCallId: searchHighlightsByToolCallId(searchSources),
   };
 }
 
-function statementSearchSourcePartsByToolCallId(
+function searchSourcesByToolCallId(
   parts: AssistantChatMessage["parts"],
 ): Record<string, StatementSearchSourceData> {
   const output: Record<string, StatementSearchSourceData> = {};
@@ -207,13 +196,12 @@ function statementSearchSourcePartsByToolCallId(
   return output;
 }
 
-function statementSearchHighlightTargetsByToolCallId(
+function searchHighlightsByToolCallId(
   sourcesByToolCallId: Record<string, StatementSearchSourceData>,
 ): Record<string, CitationHighlightTarget[]> {
   const output: Record<string, CitationHighlightTarget[]> = {};
   for (const [toolCallId, source] of Object.entries(sourcesByToolCallId)) {
-    output[toolCallId] =
-      citationHighlightTargetsFromStatementSearchSource(source);
+    output[toolCallId] = highlightsFromSearchSource(source);
   }
   return output;
 }

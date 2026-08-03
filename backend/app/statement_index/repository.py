@@ -41,7 +41,7 @@ from app.statement_index.names import require_statement_display_name_from_parts
 from app.statement_index.sanitization import (
     AppResolvedStatements,
     StatementTextOrigin,
-    hydrate_statement_body_repair_from_canonical_payload,
+    body_repair_from_payload,
     validate_statement_location_payload,
 )
 from app.statement_index.schemas import (
@@ -697,9 +697,7 @@ def serialize_statement_index_record(
             StatementTextOrigin,
             statement.statement_text_origin,
         )
-        body_repair = hydrate_statement_body_repair_from_canonical_payload(
-            statement.body_repair_json
-        )
+        body_repair = body_repair_from_payload(statement.body_repair_json)
         statement_location = validate_statement_location_payload(
             statement.statement_location_json,
             statement_index=statement.statement_index,

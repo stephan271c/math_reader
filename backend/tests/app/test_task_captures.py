@@ -52,7 +52,7 @@ def test_captured_tasks_report_database_config_ids_for_all_reference_variants(
     captures.record_ocr(
         "ocr-document",
         reference,
-        expected_pipeline_generation_id=_GENERATION_ID,
+        expected_generation_id=_GENERATION_ID,
         parent_request_id="ocr-parent",
         thread_id=11,
     )
@@ -60,19 +60,17 @@ def test_captured_tasks_report_database_config_ids_for_all_reference_variants(
         "statement-document",
         reference,
         force_refresh=True,
-        expected_pipeline_generation_id=_GENERATION_ID,
+        expected_generation_id=_GENERATION_ID,
         parent_request_id="statement-parent",
         thread_id=12,
     )
 
     assert captures.ocr_calls[0].extraction_config_id == expected_config_id
-    assert captures.ocr_calls[0].expected_pipeline_generation_id == str(_GENERATION_ID)
+    assert captures.ocr_calls[0].expected_generation_id == str(_GENERATION_ID)
     assert captures.ocr_calls[0].parent_request_id == "ocr-parent"
     assert captures.ocr_calls[0].thread_id == 11
     assert captures.statement_calls[0].extraction_config_id == expected_config_id
-    assert captures.statement_calls[0].expected_pipeline_generation_id == str(
-        _GENERATION_ID
-    )
+    assert captures.statement_calls[0].expected_generation_id == str(_GENERATION_ID)
     assert captures.statement_calls[0].force_refresh is True
     assert captures.statement_calls[0].parent_request_id == "statement-parent"
     assert captures.statement_calls[0].thread_id == 12

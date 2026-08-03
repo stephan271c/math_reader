@@ -198,13 +198,13 @@ class DocumentArtifactRepository:
         self,
         *,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         source: AlignmentSourceSnapshot,
         pdf_line_index: PdfLineIndex,
     ) -> bool:
         """Publish one atomic OCR bundle under generation and PDF-presence fences."""
 
-        if source.pipeline_generation_id != expected_pipeline_generation_id:
+        if source.pipeline_generation_id != expected_generation_id:
             return False
         result = await self.session.execute(
             update(DocumentArtifact)
@@ -214,8 +214,7 @@ class DocumentArtifactRepository:
                 exists(
                     select(Document.id).where(
                         Document.id == document_id,
-                        Document.pipeline_generation_id
-                        == expected_pipeline_generation_id,
+                        Document.pipeline_generation_id == expected_generation_id,
                     )
                 ),
             )

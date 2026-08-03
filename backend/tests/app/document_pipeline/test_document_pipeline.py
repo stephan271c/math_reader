@@ -739,7 +739,7 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
             document_id=document_id,
             source=source,
             pdf_line_index=build_pdf_line_index(source_pdf),
-            expected_pipeline_generation_id=(current_document.pipeline_generation_id),
+            expected_generation_id=(current_document.pipeline_generation_id),
         )
         await session.commit()
         assert document.status == DocumentStatus.ocr_ready
@@ -824,9 +824,7 @@ async def test_pipeline_state_store_ocr_success_rejects_missing_immutable_pdf_ar
                 document_id=document_id,
                 source=source,
                 pdf_line_index=build_pdf_line_index(source_pdf),
-                expected_pipeline_generation_id=(
-                    current_document.pipeline_generation_id
-                ),
+                expected_generation_id=(current_document.pipeline_generation_id),
             )
         await session.rollback()
 

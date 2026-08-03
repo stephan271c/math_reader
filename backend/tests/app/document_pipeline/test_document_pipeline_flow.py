@@ -28,7 +28,7 @@ class _StatementPublisher:
         document_id,
         extraction_config_reference,
         *,
-        expected_pipeline_generation_id,
+        expected_generation_id,
         parent_request_id,
     ) -> EnqueuedPipelineTask:
         if self.fail:
@@ -37,7 +37,7 @@ class _StatementPublisher:
             {
                 "document_id": document_id,
                 "extraction_config_reference": extraction_config_reference,
-                "pipeline_generation_id": expected_pipeline_generation_id,
+                "pipeline_generation_id": expected_generation_id,
                 "parent_request_id": parent_request_id,
             }
         )
@@ -58,7 +58,7 @@ class _PreparedRAGDispatcher:
         self,
         document_id,
         *,
-        expected_pipeline_generation_id,
+        expected_generation_id,
         parent_request_id,
     ) -> EnqueuedPipelineTask:
         if self.fail:
@@ -88,7 +88,7 @@ async def test_continue_after_ocr_with_config_enqueues_statement_phase(
     ).continue_after(
         PipelinePhase.OCR,
         document_id=document_id,
-        expected_pipeline_generation_id=generation_id,
+        expected_generation_id=generation_id,
         extraction_config_reference=reference,
         correlation=CorrelationSnapshot(parent_request_id="req_parent"),
     )
@@ -125,7 +125,7 @@ async def test_continue_after_terminal_or_ineligible_phase_completes_without_enq
     ).continue_after(
         phase,
         document_id=uuid4(),
-        expected_pipeline_generation_id=uuid4(),
+        expected_generation_id=uuid4(),
         extraction_config_reference=extraction_config_reference,
         correlation=CorrelationSnapshot(parent_request_id="req_parent"),
     )
@@ -148,7 +148,7 @@ async def test_continue_after_statement_success_uses_prepared_rag_dispatcher(
     ).continue_after(
         PipelinePhase.STATEMENT_EXTRACTION,
         document_id=document_id,
-        expected_pipeline_generation_id=generation_id,
+        expected_generation_id=generation_id,
         correlation=CorrelationSnapshot(parent_request_id="req_parent"),
     )
 
@@ -172,7 +172,7 @@ async def test_rag_handoff_failure_does_not_infer_failure_by_document_id(
         ).continue_after(
             PipelinePhase.STATEMENT_EXTRACTION,
             document_id=document_id,
-            expected_pipeline_generation_id=generation_id,
+            expected_generation_id=generation_id,
             correlation=CorrelationSnapshot(),
         )
 
@@ -192,7 +192,7 @@ async def test_continue_after_rejects_unsupported_phase(session_factory) -> None
         ).continue_after(
             "unsupported",
             document_id=uuid4(),
-            expected_pipeline_generation_id=uuid4(),
+            expected_generation_id=uuid4(),
             correlation=CorrelationSnapshot(),
         )
 
@@ -213,7 +213,7 @@ async def test_continue_after_ocr_enqueue_failure_marks_statement_failed(
         ).continue_after(
             PipelinePhase.OCR,
             document_id=document_id,
-            expected_pipeline_generation_id=generation_id,
+            expected_generation_id=generation_id,
             extraction_config_reference=reference,
             correlation=CorrelationSnapshot(),
         )
@@ -235,7 +235,7 @@ async def test_continue_after_enqueue_failure_skips_when_document_was_deleted(
     ).continue_after(
         PipelinePhase.OCR,
         document_id=uuid4(),
-        expected_pipeline_generation_id=uuid4(),
+        expected_generation_id=uuid4(),
         extraction_config_reference=(
             ExtractionConfigReference.environment().to_task_arg()
         ),
@@ -259,7 +259,7 @@ async def test_failure_status_error_preserves_original_dispatch_exception(
         ).continue_after(
             PipelinePhase.OCR,
             document_id=document_id,
-            expected_pipeline_generation_id=uuid4(),
+            expected_generation_id=uuid4(),
             extraction_config_reference=(
                 ExtractionConfigReference.environment().to_task_arg()
             ),

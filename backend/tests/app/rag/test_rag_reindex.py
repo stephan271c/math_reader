@@ -45,7 +45,7 @@ async def test_reindex_document_id_runs_inline_under_generation_fence(
         session_factory,
         embedding_runtime,
         run_token,
-        expected_pipeline_generation_id,
+        expected_generation_id,
     ):
         assert settings is not None
         assert lease_policy is not None
@@ -55,7 +55,7 @@ async def test_reindex_document_id_runs_inline_under_generation_fence(
                 document_id,
                 session_factory,
                 run_token,
-                expected_pipeline_generation_id,
+                expected_generation_id,
             )
         )
         return PipelineTaskOutcome.COMPLETED

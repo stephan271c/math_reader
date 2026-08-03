@@ -36,8 +36,8 @@ import {
   type ProjectActions,
 } from "./use-project-actions";
 import {
-  SessionChatRuntimeDestructiveActionsProvider,
-  type SessionChatRuntimeDestructiveActions,
+  SessionCleanupProvider,
+  type SessionCleanupActions,
 } from "@/sections/chat/runtime/session-chat-runtime";
 
 type NuqsAdapterProps = Omit<
@@ -56,7 +56,7 @@ export interface ProjectActionHarnessProps {
   activeProjectId: string;
   apiUrl: string;
   projectId?: string;
-  runtimeActions?: SessionChatRuntimeDestructiveActions;
+  runtimeActions?: SessionCleanupActions;
 }
 
 export function projectFixture(id: string, name = id): ProjectRead {
@@ -173,7 +173,7 @@ function searchParamsForProps({
   return searchParams;
 }
 
-const defaultRuntimeActions: SessionChatRuntimeDestructiveActions = {
+const defaultRuntimeActions: SessionCleanupActions = {
   detachProjectReaders: () => undefined,
   detachThreadReader: () => undefined,
 };
@@ -253,7 +253,7 @@ export function renderProjectActionsHarness(
               WorkspaceNavigationProvider,
               null,
               createElement(
-                SessionChatRuntimeDestructiveActionsProvider,
+                SessionCleanupProvider,
                 { actions: props.runtimeActions ?? defaultRuntimeActions },
                 createElement(
                   ProjectActionsProvider,

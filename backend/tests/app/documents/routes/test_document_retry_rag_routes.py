@@ -75,9 +75,9 @@ async def test_retry_document_rag_requeues_failed_indexing_once(
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
-        assert captured_document_tasks.rag_calls[
-            0
-        ].expected_pipeline_generation_id == str(document.pipeline_generation_id)
+        assert captured_document_tasks.rag_calls[0].expected_generation_id == str(
+            document.pipeline_generation_id
+        )
 
 
 async def test_retry_document_rag_joins_existing_admission_without_reenqueue(

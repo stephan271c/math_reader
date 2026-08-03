@@ -1107,7 +1107,7 @@ def exact_target_counts_for_replay(
     truths = {
         key: ExactTargetTruth(
             label.expected_llm_stable_id,
-            candidate_existence_exhaustive=True,
+            candidate_search_exhaustive=True,
         )
         for key, label in labels.items()
         if label.review_status == "complete"

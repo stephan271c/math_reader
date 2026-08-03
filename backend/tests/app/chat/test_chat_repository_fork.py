@@ -114,7 +114,7 @@ async def test_fork_copies_visible_prefix_snapshot_ledger_and_sparse_state(
         source_thread = await repository.get_thread_basic(source_thread_id)
         assert source_thread is not None
         repository.set_thread_context_baseline(source_thread, baseline=baseline)
-        repository.set_thread_project_document_snapshot_ledger(
+        repository.set_project_document_ledger(
             source_thread,
             snapshots=(baseline_document, added_document),
         )

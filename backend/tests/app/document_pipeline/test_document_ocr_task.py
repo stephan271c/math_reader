@@ -125,7 +125,7 @@ def test_process_document_ocr_task_invokes_service_and_continues_flow(
             captured["provider"] = provider
 
         async def process_document(
-            self, document_id: UUID, *, expected_pipeline_generation_id, correlation
+            self, document_id: UUID, *, expected_generation_id, correlation
         ) -> None:
             captured["document_id"] = document_id
 
@@ -144,7 +144,7 @@ def test_process_document_ocr_task_invokes_service_and_continues_flow(
             phase,
             *,
             document_id,
-            expected_pipeline_generation_id,
+            expected_generation_id,
             extraction_config_reference,
             correlation,
         ) -> PipelineTaskOutcome:
@@ -202,7 +202,7 @@ def test_existing_task_payload_uses_the_provider_selected_after_restart(
             selected_providers.append(provider.identity.name)
 
         async def process_document(
-            self, document_id: UUID, *, expected_pipeline_generation_id, correlation
+            self, document_id: UUID, *, expected_generation_id, correlation
         ) -> None:
             return None
 
@@ -221,7 +221,7 @@ def test_existing_task_payload_uses_the_provider_selected_after_restart(
             phase,
             *,
             document_id,
-            expected_pipeline_generation_id,
+            expected_generation_id,
             extraction_config_reference,
             correlation,
         ) -> PipelineTaskOutcome:
@@ -294,7 +294,7 @@ def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(
             pass
 
         async def process_document(
-            self, document_id: UUID, *, expected_pipeline_generation_id, correlation
+            self, document_id: UUID, *, expected_generation_id, correlation
         ) -> None:
             raise RuntimeError("ocr failed")
 
@@ -477,7 +477,7 @@ def test_ready_mineru_task_reaches_provider_boundary_and_continues(
             phase,
             *,
             document_id,
-            expected_pipeline_generation_id,
+            expected_generation_id,
             extraction_config_reference,
             correlation,
         ) -> PipelineTaskOutcome:
@@ -501,8 +501,7 @@ def test_ready_mineru_task_reaches_provider_boundary_and_continues(
     _patch_task_session_factory_context(monkeypatch, session_factory)
     monkeypatch.setattr(MineruProvider, "parse_pdf", parse)
     monkeypatch.setattr(
-        "app.ingestion.ocr.AlignmentIndexService."
-        "build_or_replace_all_alignment_pages_from_source",
+        "app.ingestion.ocr.AlignmentIndexService.rebuild_alignment_from_source",
         no_op_alignment,
     )
     monkeypatch.setattr(document_pipeline_tasks, "DocumentPipelineFlow", _Flow)
@@ -542,13 +541,13 @@ def test_process_document_ocr_task_marks_statement_failed_when_flow_enqueue_fail
             self.session_factory = session_factory_arg
 
         async def process_document(
-            self, document_id: UUID, *, expected_pipeline_generation_id, correlation
+            self, document_id: UUID, *, expected_generation_id, correlation
         ) -> None:
             async with self.session_factory() as session:
                 await DocumentPipelineStateService(session).update_status(
                     document_id,
                     DocumentStatus.ocr_ready,
-                    expected_pipeline_generation_id=(expected_pipeline_generation_id),
+                    expected_generation_id=(expected_generation_id),
                 )
                 await session.commit()
 
@@ -560,7 +559,7 @@ def test_process_document_ocr_task_marks_statement_failed_when_flow_enqueue_fail
         extraction_config_reference,
         *,
         force_refresh,
-        expected_pipeline_generation_id,
+        expected_generation_id,
         parent_request_id,
     ) -> None:
         captured["flow_phase"] = PipelinePhase.STATEMENT_EXTRACTION

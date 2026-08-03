@@ -49,7 +49,7 @@ def _dispatch_result(
             queue="document-pipeline",
         ),
         document_id=document_id or uuid4(),
-        expected_pipeline_generation_id=pipeline_generation_id or uuid4(),
+        expected_generation_id=pipeline_generation_id or uuid4(),
         task_args=task_args or (),
         parent_request_id=parent_request_id,  # type: ignore[arg-type]
         task_headers=task_headers,
@@ -196,7 +196,7 @@ def test_dispatch_translates_apply_async_transport_errors() -> None:
                 dispatch_error_message="custom dispatch failure",
             ),
             document_id=uuid4(),
-            expected_pipeline_generation_id=uuid4(),
+            expected_generation_id=uuid4(),
             task_args=["phase-argument"],
             parent_request_id=None,
         )
@@ -217,7 +217,7 @@ def test_dispatch_does_not_translate_non_transport_apply_async_errors() -> None:
                 queue="document-pipeline",
             ),
             document_id=uuid4(),
-            expected_pipeline_generation_id=uuid4(),
+            expected_generation_id=uuid4(),
             task_args=["phase-argument"],
             parent_request_id=None,
         )
@@ -260,7 +260,7 @@ async def test_enqueue_records_after_success_with_parent_request_header(
     result = await _publisher(session_factory).dispatch_ocr(
         document_id,
         extraction_config_reference,
-        expected_pipeline_generation_id=(generation_id := uuid4()),
+        expected_generation_id=(generation_id := uuid4()),
         parent_request_id="req_current",
     )
 
@@ -305,7 +305,7 @@ async def test_enqueue_failure_does_not_record_enqueued_event(
         await _publisher(session_factory).dispatch_ocr(
             uuid4(),
             None,
-            expected_pipeline_generation_id=uuid4(),
+            expected_generation_id=uuid4(),
             parent_request_id=None,
         )
 
@@ -347,7 +347,7 @@ async def test_rag_publication_returns_before_enqueue_observation(
     result = await _publisher(session_factory).dispatch_rag(
         document_id,
         run_token=run_token,
-        expected_pipeline_generation_id=(generation_id := uuid4()),
+        expected_generation_id=(generation_id := uuid4()),
         parent_request_id="req_current",
     )
 

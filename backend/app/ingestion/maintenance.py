@@ -68,7 +68,7 @@ async def best_effort_prune_expired_extraction_configs(
     return result
 
 
-async def best_effort_prune_extraction_pipeline_configs_once_per_day(
+async def run_daily_extraction_config_prune(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     gate: DailyRunGate,

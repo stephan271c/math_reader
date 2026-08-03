@@ -17,7 +17,7 @@ import {
   claimThreadOwnership,
   type ThreadOwnershipLifecycle,
 } from "./thread-ownership";
-import { SessionChatRuntimeCleanupIndex } from "./session-chat-runtime";
+import { SessionCleanupRegistry } from "./session-chat-runtime";
 
 declare const queryClient: QueryClient;
 
@@ -56,7 +56,7 @@ if (false) {
     { generation: 1, visibleThreadId: null },
     "Title",
   );
-  const cancellation = new SessionChatRuntimeCleanupIndex();
+  const cancellation = new SessionCleanupRegistry();
 
   void getChatThreadForApi(owner.apiUrl, admittedThreadId);
   void queryKeys.chatThread(owner.apiUrl, admittedThreadId);

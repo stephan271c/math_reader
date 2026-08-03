@@ -66,7 +66,7 @@ function expectedSettlementInvalidations(
   ];
 }
 
-function assertCanonicalHistoryEventuallyRefreshed(
+function assertExpectedInvalidations(
   actual: unknown[][],
   expected: unknown[][],
 ): void {
@@ -296,7 +296,7 @@ test(
       harness.events.indexOf(`stop:${threadA}`) <
         harness.events.indexOf(`abort:${threadA}`),
     );
-    assertCanonicalHistoryEventuallyRefreshed(
+    assertExpectedInvalidations(
       harness.invalidatedQueryKeys.slice(invalidationsBeforeStop),
       expectedSettlementInvalidations(apiUrl, projectA, threadA, []),
     );

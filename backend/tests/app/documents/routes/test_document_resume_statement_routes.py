@@ -53,9 +53,9 @@ async def test_resume_document_statements_enqueues_without_ocr(
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
-        assert captured_document_tasks.statement_calls[
-            0
-        ].expected_pipeline_generation_id == str(document.pipeline_generation_id)
+        assert captured_document_tasks.statement_calls[0].expected_generation_id == str(
+            document.pipeline_generation_id
+        )
     assert captured_document_tasks.statement_payloads() == [
         (str(document_id), config_id, False)
     ]
@@ -79,7 +79,7 @@ async def test_resume_document_statements_commits_pending_state_before_dispatch(
         extraction_config_reference=None,
         force_refresh=False,
         *,
-        expected_pipeline_generation_id,
+        expected_generation_id,
         parent_request_id,
     ) -> None:
         async with publisher.session_factory() as independent_session:
@@ -89,9 +89,7 @@ async def test_resume_document_statements_commits_pending_state_before_dispatch(
             )
         assert dispatched_document is not None
         assert dispatched_document.status == DocumentStatus.statements_pending
-        assert expected_pipeline_generation_id == (
-            dispatched_document.pipeline_generation_id
-        )
+        assert expected_generation_id == (dispatched_document.pipeline_generation_id)
         observed_dispatches.append(
             (
                 str(dispatched_document_id),

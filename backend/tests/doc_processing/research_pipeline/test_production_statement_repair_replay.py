@@ -126,7 +126,7 @@ def test_replay_adapter_matches_canonical_raw_exact_target_counts() -> None:
         {
             key: ExactTargetTruth(
                 label.expected_llm_stable_id,
-                candidate_existence_exhaustive=True,
+                candidate_search_exhaustive=True,
             )
             for key, label in labels.items()
             if label.review_status == "complete"

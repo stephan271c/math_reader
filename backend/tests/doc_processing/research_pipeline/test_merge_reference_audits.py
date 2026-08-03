@@ -11,7 +11,7 @@ from doc_processing.research_pipeline.llm_artifacts.model_paths import (
 from doc_processing.research_pipeline.s05_postprocess.merge_reference_audits import (
     merge_part_file,
     merge_statement_references,
-    merge_statement_references_glm_validate_internal,
+    merge_validated_internal_refs,
 )
 
 
@@ -264,7 +264,7 @@ class MergeReferenceAuditsTests(unittest.TestCase):
             ],
         }
 
-        refs, metadata = merge_statement_references_glm_validate_internal(
+        refs, metadata = merge_validated_internal_refs(
             statement,
             [],
             audit_model="reference-audit-GLM-5-prompt2",
@@ -306,7 +306,7 @@ class MergeReferenceAuditsTests(unittest.TestCase):
             },
         ]
 
-        refs, metadata = merge_statement_references_glm_validate_internal(
+        refs, metadata = merge_validated_internal_refs(
             statement,
             audited,
             audit_model="reference-audit-GLM-5-prompt2",
@@ -352,7 +352,7 @@ class MergeReferenceAuditsTests(unittest.TestCase):
             },
         ]
 
-        refs, _metadata = merge_statement_references_glm_validate_internal(
+        refs, _metadata = merge_validated_internal_refs(
             statement,
             audited,
             audit_model="reference-audit-GLM-5-prompt2",
@@ -403,7 +403,7 @@ class MergeReferenceAuditsTests(unittest.TestCase):
             },
         ]
 
-        refs, metadata = merge_statement_references_glm_validate_internal(
+        refs, metadata = merge_validated_internal_refs(
             statement,
             audited,
             audit_model="reference-audit-GLM-5-prompt2",
@@ -430,7 +430,7 @@ class MergeReferenceAuditsTests(unittest.TestCase):
             ],
         }
 
-        refs, metadata = merge_statement_references_glm_validate_internal(
+        refs, metadata = merge_validated_internal_refs(
             statement,
             None,
             audit_model="reference-audit-GLM-5-prompt2",
@@ -459,7 +459,7 @@ class MergeReferenceAuditsTests(unittest.TestCase):
             ],
         }
 
-        refs, metadata = merge_statement_references_glm_validate_internal(
+        refs, metadata = merge_validated_internal_refs(
             statement,
             [],
             audit_model="reference-audit-GLM-5-prompt2",
@@ -491,7 +491,7 @@ class MergeReferenceAuditsTests(unittest.TestCase):
             }
         ]
 
-        refs, metadata = merge_statement_references_glm_validate_internal(
+        refs, metadata = merge_validated_internal_refs(
             statement,
             audited,
             audit_model="reference-audit-GLM-5-prompt2",

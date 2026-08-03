@@ -495,7 +495,7 @@ async def test_record_ocr_enqueue_failure_marks_document_failed(
         assert stored is not None
         document = await _ingest(session, session_factory).record_ocr_enqueue_failure(
             document_id,
-            expected_pipeline_generation_id=stored.pipeline_generation_id,
+            expected_generation_id=stored.pipeline_generation_id,
         )
         await session.commit()
 
@@ -688,7 +688,7 @@ async def test_record_statement_extraction_enqueue_failure_marks_statement_faile
             session, session_factory
         ).record_statement_extraction_enqueue_failure(
             document_id,
-            expected_pipeline_generation_id=stored.pipeline_generation_id,
+            expected_generation_id=stored.pipeline_generation_id,
         )
         await session.commit()
 

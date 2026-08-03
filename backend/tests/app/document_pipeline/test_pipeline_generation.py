@@ -78,12 +78,12 @@ async def test_stale_generation_cannot_write_status_or_progress(
             await state.update_status(
                 document_id,
                 DocumentStatus.failed,
-                expected_pipeline_generation_id=stale_generation_id,
+                expected_generation_id=stale_generation_id,
             )
         with pytest.raises(DocumentPipelineGenerationStaleError):
             await state.update_processing_progress(
                 document_id=document_id,
-                expected_pipeline_generation_id=stale_generation_id,
+                expected_generation_id=stale_generation_id,
                 progress=embedding_progress(completed=1, total=2),
             )
         await session.rollback()
@@ -119,7 +119,7 @@ async def test_generation_fence_refreshes_a_preloaded_identity_map(
             await DocumentPipelineStateService(stale_session).update_status(
                 document_id,
                 DocumentStatus.failed,
-                expected_pipeline_generation_id=stale_generation_id,
+                expected_generation_id=stale_generation_id,
             )
         await stale_session.rollback()
 

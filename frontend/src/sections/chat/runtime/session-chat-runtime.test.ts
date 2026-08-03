@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
-import { SessionChatRuntimeCleanupIndex } from "./session-chat-runtime";
+import { SessionCleanupRegistry } from "./session-chat-runtime";
 
 const apiUrl = "http://api.test";
 const projectId = "project-a";
@@ -11,7 +11,7 @@ const threadB = canonicalThreadId("22222222-2222-4222-8222-222222222222");
 const threadC = canonicalThreadId("33333333-3333-4333-8333-333333333333");
 
 test("exact-thread cleanup looks up one key and preserves other registrations", () => {
-  const cleanup = new SessionChatRuntimeCleanupIndex();
+  const cleanup = new SessionCleanupRegistry();
   const detached: string[] = [];
   let targetReads = 0;
   const target = {
@@ -47,7 +47,7 @@ test("exact-thread cleanup looks up one key and preserves other registrations", 
 });
 
 test("replacement registration remains current under the same key", () => {
-  const cleanup = new SessionChatRuntimeCleanupIndex();
+  const cleanup = new SessionCleanupRegistry();
   const detached: string[] = [];
   const target = { apiUrl, projectId, threadId: threadA };
   const unregisterStale = cleanup.register(target, () => {
@@ -69,7 +69,7 @@ test("exact-thread cleanup logs a detach failure and removes the registration", 
   const reportedErrors: unknown[][] = [];
   console.error = (...args: unknown[]) => reportedErrors.push(args);
   try {
-    const cleanup = new SessionChatRuntimeCleanupIndex();
+    const cleanup = new SessionCleanupRegistry();
     let detachCount = 0;
     const target = { apiUrl, projectId, threadId: threadA };
     cleanup.register(target, () => {
@@ -96,7 +96,7 @@ test("project cleanup continues after a failure and removes every registration",
   const reportedErrors: unknown[][] = [];
   console.error = (...args: unknown[]) => reportedErrors.push(args);
   try {
-    const cleanup = new SessionChatRuntimeCleanupIndex();
+    const cleanup = new SessionCleanupRegistry();
     const detached: string[] = [];
     cleanup.register({ apiUrl, projectId, threadId: threadA }, () => {
       detached.push(threadA);

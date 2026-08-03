@@ -62,7 +62,7 @@ function expectedSettlementInvalidations(
   ];
 }
 
-function assertCanonicalHistoryEventuallyRefreshed(
+function assertExpectedInvalidations(
   actual: unknown[][],
   expected: unknown[][],
 ): void {
@@ -891,7 +891,7 @@ test(
       harness.events.indexOf(`stop:${threadA}`) <
         harness.events.indexOf(`abort:${threadA}`),
     );
-    assertCanonicalHistoryEventuallyRefreshed(
+    assertExpectedInvalidations(
       harness.invalidatedQueryKeys.slice(invalidationsBeforeStop),
       expectedSettlementInvalidations(apiUrl, projectA, threadA),
     );
@@ -939,7 +939,7 @@ test(
         harness.getCachedMessages(threadA)?.map(({ id }) => id),
         ["human-1", "assistant-1", submittedMessageId, "assistant-2"],
       );
-      assertCanonicalHistoryEventuallyRefreshed(
+      assertExpectedInvalidations(
         harness.invalidatedQueryKeys.slice(invalidationsBeforeFinish),
         expectedSettlementInvalidations(apiUrl, projectA, threadA),
       );

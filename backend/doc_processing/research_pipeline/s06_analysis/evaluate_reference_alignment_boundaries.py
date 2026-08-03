@@ -211,7 +211,7 @@ def _add_optimistic_retained(
                     continue
                 mentions, fixed_links = _predicted_reference_payload(
                     ref,
-                    resolved.resolved_index_to_candidate_global,
+                    resolved.global_index_by_resolved,
                     {
                         candidate: min(targets)
                         for candidate, targets in candidate_to_gold_targets.items()
@@ -226,7 +226,7 @@ def _add_optimistic_retained(
                     )
                     continue
                 for resolved_index in _extract_statement_indices(ref):
-                    target_candidate = resolved.resolved_index_to_candidate_global.get(
+                    target_candidate = resolved.global_index_by_resolved.get(
                         resolved_index
                     )
                     targets = candidate_to_gold_targets.get(target_candidate, set())

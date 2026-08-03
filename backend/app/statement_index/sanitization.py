@@ -437,7 +437,7 @@ def admit_statement_body_repair_payload(
     return provenance
 
 
-def hydrate_statement_body_repair_from_canonical_payload(
+def body_repair_from_payload(
     value: object,
 ) -> StatementBodyRepairProvenance | None:
     """Mechanically hydrate application-written version-1 repair JSON."""

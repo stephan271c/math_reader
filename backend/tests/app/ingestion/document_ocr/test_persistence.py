@@ -351,7 +351,7 @@ async def test_glm_provider_service_preserves_artifacts_and_alignment_fixture(
     )
     monkeypatch.setattr(
         AlignmentIndexService,
-        "build_or_replace_all_alignment_pages_from_source",
+        "rebuild_alignment_from_source",
         capture_alignment_inputs,
     )
     runtime_manager = _FakeGlmRuntimeManager()
@@ -543,7 +543,7 @@ async def test_mineru_provider_service_preserves_canonical_persistence(
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "build_or_replace_all_alignment_pages_from_source",
+        "rebuild_alignment_from_source",
         stub_alignment_build,
     )
     monkeypatch.setattr(
@@ -551,7 +551,7 @@ async def test_mineru_provider_service_preserves_canonical_persistence(
         _StateService,
     )
     provider = _MineruFixtureProvider()
-    expected_pipeline_generation_id = uuid4()
+    expected_generation_id = uuid4()
     service = DocumentOcrService(
         session_factory,
         settings=Settings(_env_file=None),
@@ -563,7 +563,7 @@ async def test_mineru_provider_service_preserves_canonical_persistence(
         received_pipeline_generation_id: UUID,
     ) -> OcrSourcePdf:
         assert loaded_document_id == document_id
-        assert received_pipeline_generation_id == expected_pipeline_generation_id
+        assert received_pipeline_generation_id == expected_generation_id
         return OcrSourcePdf(payload=source_pdf)
 
     def stage_recorder(recorded_document_id: UUID, correlation: object) -> _Recorder:
@@ -576,11 +576,11 @@ async def test_mineru_provider_service_preserves_canonical_persistence(
 
     outcome = await service.process_document(
         document_id,
-        expected_pipeline_generation_id=expected_pipeline_generation_id,
+        expected_generation_id=expected_generation_id,
     )
 
     expected_source = AlignmentSourceSnapshot(
-        pipeline_generation_id=expected_pipeline_generation_id,
+        pipeline_generation_id=expected_generation_id,
         content=CanonicalOcrContent(
             markdown=expected_markdown,
             blocks=expected_blocks,
@@ -593,7 +593,7 @@ async def test_mineru_provider_service_preserves_canonical_persistence(
         "document_id": document_id,
         "source": expected_source,
         "pdf_line_index": _use_readable_pdf_line_index_for_fake_pdf_bytes,
-        "expected_pipeline_generation_id": expected_pipeline_generation_id,
+        "expected_generation_id": expected_generation_id,
     }
     assert alignment_inputs == {
         "source": AlignmentPageBuildSource(
@@ -606,9 +606,7 @@ async def test_mineru_provider_service_preserves_canonical_persistence(
     }
     assert stored_inputs["source"].content is normalized_result.content
     assert alignment_inputs["source"].source.content is normalized_result.content
-    assert stored_inputs["source"].pipeline_generation_id == (
-        expected_pipeline_generation_id
-    )
+    assert stored_inputs["source"].pipeline_generation_id == (expected_generation_id)
     assert session.commit_calls == 1
 
 
@@ -658,7 +656,7 @@ async def test_mineru_admitted_values_survive_exact_sql_round_trip(
             session
         ).store_ocr_success_artifact_if_generation_current(
             document_id=document_id,
-            expected_pipeline_generation_id=document.pipeline_generation_id,
+            expected_generation_id=document.pipeline_generation_id,
             source=source,
             pdf_line_index=_use_readable_pdf_line_index_for_fake_pdf_bytes,
         )
@@ -731,7 +729,7 @@ async def test_canonical_content_mutation_isolation_survives_ocr_persistence(
                 document_id=document_id,
                 source=source,
                 pdf_line_index=_use_readable_pdf_line_index_for_fake_pdf_bytes,
-                expected_pipeline_generation_id=document.pipeline_generation_id,
+                expected_generation_id=document.pipeline_generation_id,
             )
             await session.commit()
 

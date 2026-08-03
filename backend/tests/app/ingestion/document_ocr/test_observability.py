@@ -56,9 +56,7 @@ async def test_document_ocr_service_records_success_stage_events(
     with capture_app_logger(caplog, logging.INFO, "app.observability.diagnostics"):
         await service.process_document(
             document_id,
-            expected_pipeline_generation_id=await _generation(
-                session_factory, document_id
-            ),
+            expected_generation_id=await _generation(session_factory, document_id),
         )
 
     events = await _events_for_document(session_factory, document_id)
@@ -155,9 +153,7 @@ async def test_document_ocr_service_standard_retains_terminal_stage_events(
     with capture_app_logger(caplog, logging.INFO, "app.observability.diagnostics"):
         await service.process_document(
             document_id,
-            expected_pipeline_generation_id=await _generation(
-                session_factory, document_id
-            ),
+            expected_generation_id=await _generation(session_factory, document_id),
         )
 
     events = await _events_for_document(session_factory, document_id)
@@ -217,7 +213,7 @@ async def test_document_ocr_service_standard_retains_failed_alignment_event(
         raise RuntimeError("alignment failed")
 
     monkeypatch.setattr(
-        "app.ingestion.ocr.AlignmentIndexService.build_or_replace_all_alignment_pages_from_source",
+        "app.ingestion.ocr.AlignmentIndexService.rebuild_alignment_from_source",
         fail_alignment,
     )
     service = DocumentOcrService(
@@ -233,9 +229,7 @@ async def test_document_ocr_service_standard_retains_failed_alignment_event(
     with pytest.raises(RuntimeError, match="alignment failed"):
         await service.process_document(
             document_id,
-            expected_pipeline_generation_id=await _generation(
-                session_factory, document_id
-            ),
+            expected_generation_id=await _generation(session_factory, document_id),
         )
 
     events = await _events_for_document(session_factory, document_id)
@@ -264,12 +258,10 @@ async def test_document_ocr_service_off_skips_optional_observability_work(
             raise AssertionError("off OCR built a runtime payload")
 
     class _OffAlignmentIndexService(_SuccessfulAlignmentIndexService):
-        async def build_or_replace_all_alignment_pages_from_source(self, **kwargs):
+        async def rebuild_alignment_from_source(self, **kwargs):
             nonlocal alignment_calls
             alignment_calls += 1
-            return await super().build_or_replace_all_alignment_pages_from_source(
-                **kwargs
-            )
+            return await super().rebuild_alignment_from_source(**kwargs)
 
     def forbidden_optional_work(*args, **kwargs):
         del args, kwargs
@@ -307,9 +299,7 @@ async def test_document_ocr_service_off_skips_optional_observability_work(
     with capture_app_logger(caplog, logging.INFO, "app.ingestion.ocr"):
         await service.process_document(
             document_id,
-            expected_pipeline_generation_id=await _generation(
-                session_factory, document_id
-            ),
+            expected_generation_id=await _generation(session_factory, document_id),
         )
 
     assert provider.ready_calls == 1
@@ -341,10 +331,10 @@ async def test_document_ocr_service_records_load_failure_for_unexpected_source_p
     async def fail_load_source_pdf(
         self,
         loaded_document_id: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
     ) -> bytes:
         assert loaded_document_id == document_id
-        assert isinstance(expected_pipeline_generation_id, UUID)
+        assert isinstance(expected_generation_id, UUID)
         raise RuntimeError("load failed")
 
     monkeypatch.setattr(
@@ -362,9 +352,7 @@ async def test_document_ocr_service_records_load_failure_for_unexpected_source_p
     with pytest.raises(RuntimeError, match="load failed"):
         await service.process_document(
             document_id,
-            expected_pipeline_generation_id=await _generation(
-                session_factory, document_id
-            ),
+            expected_generation_id=await _generation(session_factory, document_id),
         )
 
     assert provider.ready_calls == 0
@@ -410,9 +398,7 @@ async def test_document_ocr_service_records_runtime_ensure_failure(
         with pytest.raises(RuntimeError, match="runtime failed"):
             await service.process_document(
                 document_id,
-                expected_pipeline_generation_id=await _generation(
-                    session_factory, document_id
-                ),
+                expected_generation_id=await _generation(session_factory, document_id),
             )
 
     async with session_factory() as session:
@@ -447,15 +433,13 @@ async def test_document_ocr_service_records_storage_failure(
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
 
-    async def fail_store_ocr_success_and_build_or_replace_alignment_pages(
-        self, *args, **kwargs
-    ):
+    async def raise_storage_error(self, *args, **kwargs):
         raise RuntimeError("storage failed")
 
     monkeypatch.setattr(
         DocumentOcrService,
-        "_store_ocr_success_and_build_or_replace_alignment_pages",
-        fail_store_ocr_success_and_build_or_replace_alignment_pages,
+        "_publish_ocr_with_alignment",
+        raise_storage_error,
     )
     service = DocumentOcrService(
         session_factory,
@@ -470,9 +454,7 @@ async def test_document_ocr_service_records_storage_failure(
     with pytest.raises(RuntimeError, match="storage failed"):
         await service.process_document(
             document_id,
-            expected_pipeline_generation_id=await _generation(
-                session_factory, document_id
-            ),
+            expected_generation_id=await _generation(session_factory, document_id),
         )
 
     async with session_factory() as session:
@@ -510,7 +492,7 @@ async def test_document_ocr_service_records_expected_unsupported_alignment_warni
     service = _ocr_service_with(
         monkeypatch,
         session_factory,
-        alignment_build_or_replace=reject_unsupported_source,
+        alignment_rebuild=reject_unsupported_source,
     )
     service.settings.pipeline_diagnostic_detail = diagnostic_detail
     service.settings.diagnostic_event_persistence_enabled = True
@@ -518,9 +500,7 @@ async def test_document_ocr_service_records_expected_unsupported_alignment_warni
     with capture_app_logger(caplog, logging.WARNING, "app"):
         await service.process_document(
             document_id,
-            expected_pipeline_generation_id=await _generation(
-                session_factory, document_id
-            ),
+            expected_generation_id=await _generation(session_factory, document_id),
         )
 
     await _assert_document_status(
@@ -566,7 +546,7 @@ async def test_document_ocr_service_off_retains_unsupported_alignment_warning(
         raise AssertionError("off warning constructed provider fields")
 
     monkeypatch.setattr(
-        "app.ingestion.ocr.AlignmentIndexService.build_or_replace_all_alignment_pages_from_source",
+        "app.ingestion.ocr.AlignmentIndexService.rebuild_alignment_from_source",
         reject_unsupported_source,
     )
     monkeypatch.setattr(
@@ -586,9 +566,7 @@ async def test_document_ocr_service_off_retains_unsupported_alignment_warning(
     with capture_app_logger(caplog, logging.WARNING, "app"):
         await service.process_document(
             document_id,
-            expected_pipeline_generation_id=await _generation(
-                session_factory, document_id
-            ),
+            expected_generation_id=await _generation(session_factory, document_id),
         )
 
     await _assert_document_status(

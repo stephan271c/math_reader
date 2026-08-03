@@ -64,7 +64,7 @@ class StatementExtractionService:
         self,
         *,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         config: StatementPipelineConfig,
         correlation: CorrelationSnapshot | None = None,
     ) -> int:
@@ -75,7 +75,7 @@ class StatementExtractionService:
                 generation_session
             ).require_current_generation(
                 document_id=document_id,
-                expected_pipeline_generation_id=expected_pipeline_generation_id,
+                expected_generation_id=expected_generation_id,
             )
 
         detail = self.settings.pipeline_diagnostic_detail
@@ -187,9 +187,7 @@ class StatementExtractionService:
                         progress_session
                     ).update_processing_progress(
                         document_id=document_id,
-                        expected_pipeline_generation_id=(
-                            expected_pipeline_generation_id
-                        ),
+                        expected_generation_id=(expected_generation_id),
                         progress=progress,
                     )
                     await progress_session.commit()
@@ -226,7 +224,7 @@ class StatementExtractionService:
             extraction_cache=DocumentStatementExtractionCache(
                 self.session_factory,
                 document_id=document_id,
-                expected_pipeline_generation_id=(expected_pipeline_generation_id),
+                expected_generation_id=(expected_generation_id),
             ),
             force_refresh=False,
             progress_callback=report_progress,
@@ -257,7 +255,7 @@ class StatementExtractionService:
             completed_message="Statement extraction resolved statements stored.",
             operation=lambda: self._store_resolved_statements(
                 document_id=document_id,
-                expected_pipeline_generation_id=expected_pipeline_generation_id,
+                expected_generation_id=expected_generation_id,
                 result=result,
                 ocr_markdown=source_ocr.ocr_source.content.markdown,
                 expected_ocr_revision=source_ocr.ocr_source.ocr_revision,
@@ -289,7 +287,7 @@ class StatementExtractionService:
         self,
         *,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         result: StatementPipelineResult,
         ocr_markdown: str,
         expected_ocr_revision: int,
@@ -300,7 +298,7 @@ class StatementExtractionService:
             )
             await DocumentPipelineStateService(session).store_statement_success(
                 document_id=document_id,
-                expected_pipeline_generation_id=expected_pipeline_generation_id,
+                expected_generation_id=expected_generation_id,
                 app_resolved_statements=app_resolved_statements,
                 ocr_markdown=ocr_markdown,
                 expected_ocr_revision=expected_ocr_revision,

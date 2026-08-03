@@ -1,6 +1,6 @@
 "use client";
 
-/* eslint-disable react-refresh/only-export-components -- the destructive-action port and its provider form one boundary. */
+/* eslint-disable react-refresh/only-export-components -- the cleanup port and its provider form one boundary. */
 
 import { createContext, use, type ReactNode } from "react";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
@@ -17,7 +17,7 @@ export type SessionChatProjectTarget = Readonly<{
   projectId: string;
 }>;
 
-export interface SessionChatRuntimeDestructiveActions {
+export interface SessionCleanupActions {
   detachProjectReaders(target: SessionChatProjectTarget): void;
   detachThreadReader(target: SessionChatRuntimeTarget): void;
 }
@@ -31,7 +31,7 @@ function runtimeKey(target: SessionChatRuntimeTarget): string {
   return JSON.stringify([target.apiUrl, target.projectId, target.threadId]);
 }
 
-export class SessionChatRuntimeCleanupIndex implements SessionChatRuntimeDestructiveActions {
+export class SessionCleanupRegistry implements SessionCleanupActions {
   readonly #runtimes = new Map<string, RegisteredRuntime>();
 
   register(target: SessionChatRuntimeTarget, detach: () => void): () => void {
@@ -78,30 +78,28 @@ export class SessionChatRuntimeCleanupIndex implements SessionChatRuntimeDestruc
   };
 }
 
-const SessionChatRuntimeDestructiveActionsContext = createContext<
-  SessionChatRuntimeDestructiveActions | undefined
->(undefined);
+const SessionCleanupContext = createContext<SessionCleanupActions | undefined>(
+  undefined,
+);
 
-export function SessionChatRuntimeDestructiveActionsProvider({
+export function SessionCleanupProvider({
   actions,
   children,
 }: {
-  actions: SessionChatRuntimeDestructiveActions;
+  actions: SessionCleanupActions;
   children?: ReactNode;
 }) {
   return (
-    <SessionChatRuntimeDestructiveActionsContext.Provider value={actions}>
+    <SessionCleanupContext.Provider value={actions}>
       {children}
-    </SessionChatRuntimeDestructiveActionsContext.Provider>
+    </SessionCleanupContext.Provider>
   );
 }
 
-export function useSessionChatRuntimeDestructiveActions(): SessionChatRuntimeDestructiveActions {
-  const actions = use(SessionChatRuntimeDestructiveActionsContext);
+export function useSessionCleanup(): SessionCleanupActions {
+  const actions = use(SessionCleanupContext);
   if (!actions) {
-    throw new Error(
-      "Session chat runtime actions require ChatRuntimeProvider.",
-    );
+    throw new Error("Session cleanup requires ChatRuntimeProvider.");
   }
   return actions;
 }

@@ -345,7 +345,7 @@ def build_resolved_reference_data(
     }
 
     candidate_global_to_statement: dict[int, dict[str, Any]] = {}
-    resolved_index_to_candidate_global: dict[int, int] = {}
+    global_index_by_resolved: dict[int, int] = {}
     part_position_to_statement: dict[CandidatePosition, dict[str, Any]] = {}
 
     for statement in statements:
@@ -371,11 +371,11 @@ def build_resolved_reference_data(
 
         resolved_index = statement.get("index")
         if isinstance(resolved_index, int) and candidate_global is not None:
-            resolved_index_to_candidate_global[resolved_index] = candidate_global
+            global_index_by_resolved[resolved_index] = candidate_global
 
     return ResolvedReferenceData(
         report_path=report_path,
         candidate_global_to_statement=candidate_global_to_statement,
-        resolved_index_to_candidate_global=resolved_index_to_candidate_global,
+        global_index_by_resolved=global_index_by_resolved,
         part_position_to_statement=part_position_to_statement,
     )

@@ -208,7 +208,7 @@ def snapshot_from_turn_context(
     *,
     inputs: TurnContextBuildInputs,
     messages: Sequence[TurnContextMessage],
-    prior_last_announced_reading_position: CurrentPdfContext | None,
+    prior_announced_position: CurrentPdfContext | None,
 ) -> TurnContextSnapshot:
     """Build the durable aggregate from the same inputs used for rendering."""
 
@@ -221,7 +221,7 @@ def snapshot_from_turn_context(
         mentioned_statements=inputs.mentioned_statements,
         emitted_reading_position=emitted,
         last_announced_reading_position=(
-            emitted if emitted is not None else prior_last_announced_reading_position
+            emitted if emitted is not None else prior_announced_position
         ),
     )
 

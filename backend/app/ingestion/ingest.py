@@ -137,14 +137,14 @@ class DocumentIngestService:
         self,
         document_id: UUID,
         *,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
     ) -> Document:
         # Domain failure recording: update document state and write a normal log.
         # This does not create a diagnostic database row.
         document = await self.document_state.update_status(
             document_id,
             DocumentStatus.failed,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
         )
         logger.exception(
             "Document %s was saved, but OCR could not be queued.", document_id
@@ -284,14 +284,14 @@ class DocumentIngestService:
         self,
         document_id: UUID,
         *,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
     ) -> Document:
         # Domain failure recording: update document state and write a normal log.
         # This does not create a diagnostic database row.
         document = await self.document_state.update_status(
             document_id,
             DocumentStatus.statement_failed,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
         )
         logger.exception(
             "Statement extraction for document %s could not be queued.",

@@ -156,10 +156,10 @@ def test_complete_replay_labels_become_exhaustive_exact_target_truth() -> None:
     positive = by_key[("paper-development", "tex-a")]
     negative = by_key[("paper-development", "tex-negative")]
     assert positive.exact_candidate_id == "part-dev.json#0"
-    assert positive.candidate_existence_exhaustive is True
+    assert positive.candidate_search_exhaustive is True
     assert positive.strata == ("development",)
     assert negative.exact_candidate_id is None
-    assert negative.candidate_existence_exhaustive is True
+    assert negative.candidate_search_exhaustive is True
 
 
 def test_production_replay_calls_the_canonical_matcher_once(
@@ -301,14 +301,14 @@ def test_blank_truth_labels_are_unreviewed_not_negative() -> None:
                 "tex_id": "tex-1",
                 "exact_candidate_id": "candidate",
                 "label": "",
-                "candidate_existence_exhaustive": True,
+                "candidate_search_exhaustive": True,
             },
             {
                 "paper_id": "paper",
                 "tex_id": "tex-2",
                 "exact_candidate_id": "candidate-2",
                 "label": "correct_match",
-                "candidate_existence_exhaustive": False,
+                "candidate_search_exhaustive": False,
             },
         ]
     )
@@ -360,7 +360,7 @@ def test_canonical_exact_target_scorer_owns_every_assignment_outcome() -> None:
         "correct": ExactTargetTruth("a"),
         "none": ExactTargetTruth("b"),
         "wrong": ExactTargetTruth("c"),
-        "negative": ExactTargetTruth(None, candidate_existence_exhaustive=True),
+        "negative": ExactTargetTruth(None, candidate_search_exhaustive=True),
         "missing": ExactTargetTruth("e"),
     }
 
@@ -393,7 +393,7 @@ def test_canonical_exact_target_scorer_owns_every_assignment_outcome() -> None:
 
 def test_spurious_link_against_exhaustive_no_target_truth_is_a_wrong_link() -> None:
     counts = score_exact_targets(
-        {"statement": ExactTargetTruth(None, candidate_existence_exhaustive=True)},
+        {"statement": ExactTargetTruth(None, candidate_search_exhaustive=True)},
         {"statement": "spurious"},
     )
 
@@ -422,7 +422,7 @@ def test_missing_assignment_records_preserve_positive_and_negative_truth() -> No
         available_keys=(),
     )
     negative = score_exact_targets(
-        {"statement": ExactTargetTruth(None, candidate_existence_exhaustive=True)},
+        {"statement": ExactTargetTruth(None, candidate_search_exhaustive=True)},
         {},
         available_keys=(),
     )
@@ -464,7 +464,7 @@ def test_evidence_and_assignment_lookup_are_materialized_once() -> None:
     assert run.assignment_by_tex is run.assignment_by_tex
 
 
-def test_end_to_end_recall_requires_exhaustive_candidate_existence_truth() -> None:
+def test_end_to_end_recall_requires_exhaustive_candidate_search_truth() -> None:
     paper = _paper()
     manifest = build_evidence_manifest(paper)
     run = run_production_replay(paper, manifest)
@@ -473,7 +473,7 @@ def test_end_to_end_recall_requires_exhaustive_candidate_existence_truth() -> No
         StatementTruth("paper", "tex-2", "part-2.json#0", False),
     )
     exhaustive = tuple(
-        replace(row, candidate_existence_exhaustive=True) for row in partial
+        replace(row, candidate_search_exhaustive=True) for row in partial
     )
 
     assert (

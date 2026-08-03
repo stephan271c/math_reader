@@ -86,9 +86,9 @@ async def test_statement_progress_persistence_failure_is_best_effort(
     await _seed_ocr_ready_document(session_factory, document_id)
 
     async def fail_update_processing_progress(
-        self, *, document_id, progress, expected_pipeline_generation_id
+        self, *, document_id, progress, expected_generation_id
     ):
-        del expected_pipeline_generation_id
+        del expected_generation_id
         raise RuntimeError("progress persistence failed")
 
     async def fake_acompletion(**kwargs):

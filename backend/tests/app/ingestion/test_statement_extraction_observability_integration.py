@@ -168,7 +168,7 @@ async def test_statement_extraction_trusts_application_written_persisted_ocr_blo
         settings=_persistent_settings(),
     ).run_statement_extraction(
         document_id=document_id,
-        expected_pipeline_generation_id=await _generation(session_factory, document_id),
+        expected_generation_id=await _generation(session_factory, document_id),
         config=StatementPipelineConfig(extraction=deterministic_extraction_config()),
     )
 
@@ -219,9 +219,7 @@ async def test_stale_statement_storage_is_observed_as_skipped(
             settings=_persistent_settings(),
         ).run_statement_extraction(
             document_id=document_id,
-            expected_pipeline_generation_id=await _generation(
-                session_factory, document_id
-            ),
+            expected_generation_id=await _generation(session_factory, document_id),
             config=StatementPipelineConfig(
                 extraction=deterministic_extraction_config()
             ),
@@ -267,7 +265,7 @@ async def test_statement_extraction_service_persists_joinable_observability(
         ),
     ).run_statement_extraction(
         document_id=document_id,
-        expected_pipeline_generation_id=await _generation(session_factory, document_id),
+        expected_generation_id=await _generation(session_factory, document_id),
         config=StatementPipelineConfig(
             extraction_chunk_limit=1000,
             extraction=ExtractionConfig(
@@ -405,7 +403,7 @@ async def test_statement_extraction_off_keeps_llm_usage_without_stage_events(
         ),
     ).run_statement_extraction(
         document_id=document_id,
-        expected_pipeline_generation_id=await _generation(session_factory, document_id),
+        expected_generation_id=await _generation(session_factory, document_id),
         config=StatementPipelineConfig(extraction=deterministic_extraction_config()),
     )
 
@@ -438,7 +436,7 @@ async def test_statement_extraction_standard_keeps_coarse_events_without_chunks(
         ),
     ).run_statement_extraction(
         document_id=document_id,
-        expected_pipeline_generation_id=await _generation(session_factory, document_id),
+        expected_generation_id=await _generation(session_factory, document_id),
         config=StatementPipelineConfig(extraction=deterministic_extraction_config()),
     )
 
@@ -479,9 +477,7 @@ async def test_statement_extraction_requires_ocr_retry_for_preindex_artifact(
             settings=_persistent_settings(),
         ).run_statement_extraction(
             document_id=document_id,
-            expected_pipeline_generation_id=await _generation(
-                session_factory, document_id
-            ),
+            expected_generation_id=await _generation(session_factory, document_id),
             config=StatementPipelineConfig(),
         )
 

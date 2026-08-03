@@ -341,7 +341,7 @@ def extract_programmatic_references(
     )
 
 
-def extract_programmatic_references_for_relation_audit(
+def extract_relation_audit_refs(
     statement: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """Extract V2 inputs with field-local source positions and duplicate mentions."""
@@ -353,5 +353,5 @@ def extract_programmatic_references_for_relation_audit(
 
 __all__ = [
     "extract_programmatic_references",
-    "extract_programmatic_references_for_relation_audit",
+    "extract_relation_audit_refs",
 ]

@@ -139,7 +139,7 @@ class DocumentPipelineStateService:
         self,
         *,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         lock: bool = False,
     ) -> Document:
         """Load the document and distinguish missing from stale generation work."""
@@ -156,9 +156,9 @@ class DocumentPipelineStateService:
             raise DocumentPipelineDocumentMissing(
                 f"Document {document_id} was not found."
             )
-        if document.pipeline_generation_id != expected_pipeline_generation_id:
+        if document.pipeline_generation_id != expected_generation_id:
             raise DocumentPipelineGenerationStaleError(
-                f"Pipeline generation {expected_pipeline_generation_id} for document "
+                f"Pipeline generation {expected_generation_id} for document "
                 f"{document_id} is stale; current generation is "
                 f"{document.pipeline_generation_id}."
             )
@@ -169,7 +169,7 @@ class DocumentPipelineStateService:
         document_id: UUID,
         status: DocumentStatus,
         *,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
     ) -> Document:
         """Set visible document status and clear stale progress except on failure.
 
@@ -179,7 +179,7 @@ class DocumentPipelineStateService:
 
         document = await self.require_current_generation(
             document_id=document_id,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
             lock=True,
         )
         document.status = status
@@ -290,7 +290,7 @@ class DocumentPipelineStateService:
         self,
         *,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         progress: DocumentProcessingProgress | None,
     ) -> None:
         """Update pipeline progress without hydrating an unused document."""
@@ -299,7 +299,7 @@ class DocumentPipelineStateService:
             update(Document)
             .where(
                 Document.id == document_id,
-                Document.pipeline_generation_id == expected_pipeline_generation_id,
+                Document.pipeline_generation_id == expected_generation_id,
             )
             .values(
                 processing_progress_json=(
@@ -310,7 +310,7 @@ class DocumentPipelineStateService:
         if dml_rowcount(result) == 0:
             await self.require_current_generation(
                 document_id=document_id,
-                expected_pipeline_generation_id=expected_pipeline_generation_id,
+                expected_generation_id=expected_generation_id,
             )
             raise DocumentPipelineStateInvariantError(
                 f"Document {document_id} generation-fenced progress update reported "
@@ -321,7 +321,7 @@ class DocumentPipelineStateService:
         self,
         *,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         source: AlignmentSourceSnapshot,
         pdf_line_index: PdfLineIndex,
         status: DocumentStatus = DocumentStatus.ocr_ready,
@@ -334,7 +334,7 @@ class DocumentPipelineStateService:
 
         document = await self.require_current_generation(
             document_id=document_id,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
             lock=True,
         )
 
@@ -342,7 +342,7 @@ class DocumentPipelineStateService:
             self.session
         ).store_ocr_success_artifact_if_generation_current(
             document_id=document_id,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
             source=source,
             pdf_line_index=pdf_line_index,
         ):
@@ -374,7 +374,7 @@ class DocumentPipelineStateService:
         self,
         *,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         app_resolved_statements: AppResolvedStatements,
         ocr_markdown: str,
         expected_ocr_revision: int,
@@ -389,7 +389,7 @@ class DocumentPipelineStateService:
 
         document = await self.require_current_generation(
             document_id=document_id,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
             lock=True,
         )
         if document.status != DocumentStatus.statements_pending:

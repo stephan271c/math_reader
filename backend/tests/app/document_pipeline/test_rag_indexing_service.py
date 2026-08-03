@@ -1073,13 +1073,13 @@ async def test_source_replacement_rejects_stale_fence_before_rag_write(
         assert document is not None
         await DocumentPipelineStateService(replacement_session).store_ocr_success(
             document_id=document_id,
-            expected_pipeline_generation_id=document.pipeline_generation_id,
+            expected_generation_id=document.pipeline_generation_id,
             source=replacement_source,
             pdf_line_index=build_pdf_line_index(replacement_pdf),
         )
 
         stale_persistence = asyncio.create_task(
-            service._persist_chunks_mark_indexed_and_commit(
+            service._publish_index(
                 result=stale_result,
                 fence=fence,
             )

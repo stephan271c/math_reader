@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  citationHighlightTargetsFromStatementSearchSource,
+  highlightsFromSearchSource,
   citationTargetFromStatementMention,
   citationTargetFromStatementDetail,
   citationTargetsFromMessageParts,
@@ -347,7 +347,7 @@ test("citationTargetsFromMessageParts ignores statement search sources without s
 });
 
 test("statement search highlight targets share decoded region/page helpers", () => {
-  const targets = citationHighlightTargetsFromStatementSearchSource({
+  const targets = highlightsFromSearchSource({
     toolCallId: "call-statement",
     document_id: "doc-1",
     document_title: "Alpha Notes",

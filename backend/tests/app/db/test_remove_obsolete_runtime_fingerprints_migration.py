@@ -10,7 +10,7 @@ from sqlalchemy import MetaData, Table, inspect, select, text
 
 from app.chat.context.project_documents import (
     project_document_context_diff,
-    project_document_snapshot_ledger_from_metadata,
+    document_ledger_from_metadata,
 )
 from app.projects.snapshots import ProjectDocumentSnapshot
 from tests.app.db.migration_test_support import migration_database
@@ -640,7 +640,7 @@ def test_runtime_fingerprint_migration_preserves_snapshot_change_identity(
                 )
             )
 
-        migrated_snapshots = project_document_snapshot_ledger_from_metadata(
+        migrated_snapshots = document_ledger_from_metadata(
             thread_metadata["project_document_snapshot_ledger"]
         )
         by_id = {snapshot.id: snapshot for snapshot in migrated_snapshots}

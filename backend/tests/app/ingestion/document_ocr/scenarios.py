@@ -65,7 +65,7 @@ class _FailingGlmParser(_SuccessfulGlmParser):
 
 
 class _SuccessfulAlignmentIndexService:
-    async def build_or_replace_all_alignment_pages_from_source(
+    async def rebuild_alignment_from_source(
         self, **kwargs
     ) -> AlignmentBuildOrReplaceResult:
         source = kwargs["source"]
@@ -79,7 +79,7 @@ class _SuccessfulAlignmentIndexService:
 
 
 class _SourceContractFailingAlignmentIndexService:
-    async def build_or_replace_all_alignment_pages_from_source(
+    async def rebuild_alignment_from_source(
         self, **kwargs
     ) -> AlignmentBuildOrReplaceResult:
         del kwargs
@@ -212,14 +212,14 @@ def _ocr_service_with(
     monkeypatch,
     session_factory,
     *,
-    alignment_build_or_replace=None,
+    alignment_rebuild=None,
     provider=None,
 ) -> DocumentOcrService:
-    if alignment_build_or_replace is not None:
+    if alignment_rebuild is not None:
         monkeypatch.setattr(
             AlignmentIndexService,
-            "build_or_replace_all_alignment_pages_from_source",
-            alignment_build_or_replace,
+            "rebuild_alignment_from_source",
+            alignment_rebuild,
         )
     return DocumentOcrService(
         session_factory,

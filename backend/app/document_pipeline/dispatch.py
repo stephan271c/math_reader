@@ -76,13 +76,13 @@ class CeleryDocumentPipelinePublisher:
             | None
         ),
         *,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask:
         dispatch = dispatch_pipeline_task(
             spec=self.ocr_dispatch,
             document_id=document_id,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
             task_args=[_extraction_config_reference_arg(extraction_config_reference)],
             parent_request_id=parent_request_id,
         )
@@ -98,7 +98,7 @@ class CeleryDocumentPipelinePublisher:
             | EnvironmentExtractionConfigReference
         ),
         *,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask:
         task_arg = _extraction_config_reference_arg(extraction_config_reference)
@@ -109,7 +109,7 @@ class CeleryDocumentPipelinePublisher:
         dispatch = dispatch_pipeline_task(
             spec=self.statement_dispatch,
             document_id=document_id,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
             task_args=[task_arg],
             parent_request_id=parent_request_id,
         )
@@ -121,13 +121,13 @@ class CeleryDocumentPipelinePublisher:
         document_id: UUID,
         *,
         run_token: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask:
         return dispatch_pipeline_task(
             spec=self.rag_dispatch,
             document_id=document_id,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
             parent_request_id=parent_request_id,
             task_headers={RAG_RUN_TOKEN_HEADER: run_token},
         )

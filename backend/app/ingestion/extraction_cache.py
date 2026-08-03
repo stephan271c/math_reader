@@ -60,11 +60,11 @@ class DocumentStatementExtractionCache:
         session_factory: async_sessionmaker[AsyncSession],
         *,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
     ) -> None:
         self.session_factory = session_factory
         self.document_id = document_id
-        self.expected_pipeline_generation_id = expected_pipeline_generation_id
+        self.expected_generation_id = expected_generation_id
 
     async def load_parts(
         self,
@@ -171,6 +171,6 @@ class DocumentStatementExtractionCache:
         state = DocumentPipelineStateService(session)
         await state.require_current_generation(
             document_id=self.document_id,
-            expected_pipeline_generation_id=self.expected_pipeline_generation_id,
+            expected_generation_id=self.expected_generation_id,
             lock=lock,
         )

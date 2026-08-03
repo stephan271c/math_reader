@@ -102,7 +102,7 @@ def test_turn_context_full_and_empty_round_trip_preserves_every_field() -> None:
             current_pdf=inputs.current_pdf,
         ),
         messages=(),
-        prior_last_announced_reading_position=full.last_announced_reading_position,
+        prior_announced_position=full.last_announced_reading_position,
     )
 
     metadata = full.to_metadata()

@@ -72,7 +72,7 @@ class _SuccessfulRAGPublisher:
         document_id: UUID,
         *,
         run_token: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask:
         self.published_run_token = run_token
@@ -117,7 +117,7 @@ async def _continue_statement_to_rag(
     ).continue_after(
         PipelinePhase.STATEMENT_EXTRACTION,
         document_id=document_id,
-        expected_pipeline_generation_id=generation_id or uuid4(),
+        expected_generation_id=generation_id or uuid4(),
         correlation=CorrelationSnapshot(parent_request_id="automatic-handoff"),
     )
 
@@ -207,20 +207,20 @@ async def test_celery_publisher_preserves_phase_payloads_when_observation_fails(
     ocr_dispatch = await publisher.dispatch_ocr(
         document_id,
         extraction_config_reference,
-        expected_pipeline_generation_id=pipeline_generation_id,
+        expected_generation_id=pipeline_generation_id,
         parent_request_id="req_parent",
     )
     statement_dispatch = await publisher.dispatch_statements(
         document_id,
         extraction_config_reference,
-        expected_pipeline_generation_id=pipeline_generation_id,
+        expected_generation_id=pipeline_generation_id,
         parent_request_id="req_parent",
     )
     monkeypatch.setattr(process_document_rag_task, "apply_async", capture_rag_task)
     rag_dispatch = await publisher.dispatch_rag(
         document_id,
         run_token=run_token,
-        expected_pipeline_generation_id=pipeline_generation_id,
+        expected_generation_id=pipeline_generation_id,
         parent_request_id="req_parent",
     )
 
@@ -292,7 +292,7 @@ async def test_rag_publication_failure_compensates_and_revokes_claimability(
             session_factory
         ).admit_prepared_handoff_and_dispatch(
             document_id,
-            expected_pipeline_generation_id=await _generation_for_document(
+            expected_generation_id=await _generation_for_document(
                 session_factory, document_id
             ),
             parent_request_id=None,
@@ -331,7 +331,7 @@ async def test_rag_compensation_failure_preserves_publication_exception(
             document_id,
             *,
             run_token,
-            expected_pipeline_generation_id=None,
+            expected_generation_id=None,
             parent_request_id,
         ):
             del document_id, run_token, parent_request_id
@@ -357,7 +357,7 @@ async def test_rag_compensation_failure_preserves_publication_exception(
     with pytest.raises(ConnectionError) as exc_info:
         await dispatcher.admit_prepared_handoff_and_dispatch(
             document_id,
-            expected_pipeline_generation_id=await _generation_for_document(
+            expected_generation_id=await _generation_for_document(
                 session_factory, document_id
             ),
             parent_request_id=None,
@@ -406,7 +406,7 @@ async def test_generic_rag_phase_admits_and_dispatches_the_durable_run_token(
         session_factory
     ).admit_prepared_handoff_and_dispatch(
         document_id,
-        expected_pipeline_generation_id=await _generation_for_document(
+        expected_generation_id=await _generation_for_document(
             session_factory, document_id
         ),
         parent_request_id="req_parent",
@@ -463,7 +463,7 @@ async def test_generic_rag_phase_joins_inflight_work_without_duplicate_dispatch(
         session_factory
     ).admit_prepared_handoff_and_dispatch(
         document_id,
-        expected_pipeline_generation_id=await _generation_for_document(
+        expected_generation_id=await _generation_for_document(
             session_factory, document_id
         ),
         parent_request_id=None,
@@ -472,7 +472,7 @@ async def test_generic_rag_phase_joins_inflight_work_without_duplicate_dispatch(
         session_factory
     ).admit_prepared_handoff_and_dispatch(
         document_id,
-        expected_pipeline_generation_id=await _generation_for_document(
+        expected_generation_id=await _generation_for_document(
             session_factory, document_id
         ),
         parent_request_id=None,
@@ -495,7 +495,7 @@ async def test_celery_publisher_requires_statement_config(
         ).dispatch_statements(
             uuid4(),
             None,  # type: ignore[arg-type]
-            expected_pipeline_generation_id=uuid4(),
+            expected_generation_id=uuid4(),
             parent_request_id=None,
         )
 
@@ -615,7 +615,7 @@ async def test_stale_statement_generation_has_distinct_task_outcome(
     outcome = await process_document_statements(
         document_id,
         ExtractionConfigReference.environment().to_task_arg(),
-        expected_pipeline_generation_id=uuid4(),
+        expected_generation_id=uuid4(),
         settings=pipeline_tasks.settings,
         session_factory=session_factory,
     )
@@ -664,12 +664,12 @@ def test_process_document_task_wrappers_delegate_lifecycle_correlation_to_runner
 
     async def fake_runner(
         *args,
-        expected_pipeline_generation_id: UUID | None,
+        expected_generation_id: UUID | None,
         correlation: CorrelationSnapshot,
         **kwargs,
     ):
         captured["args"] = args
-        captured["pipeline_generation_id"] = expected_pipeline_generation_id
+        captured["pipeline_generation_id"] = expected_generation_id
         captured["correlation"] = correlation
         captured["kwargs"] = kwargs
         return pipeline.PipelineTaskOutcome.COMPLETED
@@ -767,7 +767,7 @@ async def test_run_document_rag_task_uses_task_scoped_session_factory(
         pipeline_generation_id = document.pipeline_generation_id
     await pipeline_tasks._run_document_rag_task(
         document_id,
-        expected_pipeline_generation_id=pipeline_generation_id,
+        expected_generation_id=pipeline_generation_id,
         correlation=CorrelationSnapshot(document_id=document_id, pipeline_phase="rag"),
     )
 
@@ -801,7 +801,7 @@ async def test_run_document_ocr_task_skips_flow_when_document_was_deleted(
             captured["session_factory"] = session_factory_arg
 
         async def process_document(
-            self, document_id: UUID, *, expected_pipeline_generation_id, correlation
+            self, document_id: UUID, *, expected_generation_id, correlation
         ):
             captured["document_id"] = document_id
             captured["correlation"] = correlation
@@ -827,7 +827,7 @@ async def test_run_document_ocr_task_skips_flow_when_document_was_deleted(
     outcome = await pipeline_tasks._run_document_ocr_task(
         document_id,
         ExtractionConfigReference.environment().to_task_arg(),
-        expected_pipeline_generation_id=uuid4(),
+        expected_generation_id=uuid4(),
         correlation=correlation,
     )
 
@@ -855,7 +855,7 @@ async def test_process_document_statements_task_noops_when_document_was_deleted(
     await process_document_statements(
         uuid4(),
         ExtractionConfigReference.database(uuid4()).to_task_arg(),
-        expected_pipeline_generation_id=uuid4(),
+        expected_generation_id=uuid4(),
         settings=pipeline_tasks.settings,
         session_factory=session_factory,
     )
@@ -921,7 +921,7 @@ async def test_stale_statement_completion_is_skipped_without_overwriting_newer_s
     outcome = await process_document_statements(
         document_id,
         ExtractionConfigReference.environment().to_task_arg(),
-        expected_pipeline_generation_id=await _generation_for_document(
+        expected_generation_id=await _generation_for_document(
             session_factory, document_id
         ),
         settings=pipeline_tasks.settings,
@@ -970,7 +970,7 @@ async def test_redelivered_statement_task_continues_after_published_index(
     outcome = await process_document_statements(
         document_id,
         ExtractionConfigReference.environment().to_task_arg(),
-        expected_pipeline_generation_id=generation_id,
+        expected_generation_id=generation_id,
         settings=pipeline_tasks.settings,
         session_factory=session_factory,
     )
@@ -1005,7 +1005,7 @@ async def test_redelivered_statement_task_skips_after_rag_claim(
     outcome = await process_document_statements(
         document_id,
         ExtractionConfigReference.environment().to_task_arg(),
-        expected_pipeline_generation_id=await _generation_for_document(
+        expected_generation_id=await _generation_for_document(
             session_factory, document_id
         ),
         settings=pipeline_tasks.settings,
@@ -1064,7 +1064,7 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
         lease_policy=pipeline_tasks.rag_lease_policy,
         session_factory=session_factory,
         embedding_runtime=StubEmbeddingRuntime(),
-        expected_pipeline_generation_id=await _generation_for_document(
+        expected_generation_id=await _generation_for_document(
             session_factory, document_id
         ),
     )
@@ -1117,7 +1117,7 @@ async def test_active_rag_run_resumes_only_for_broker_redelivery(
         assert await repository.claim(
             document_id,
             run_token=admission.run_token,
-            expected_pipeline_generation_id=admission.pipeline_generation_id,
+            expected_generation_id=admission.pipeline_generation_id,
         )
         await session.commit()
 
@@ -1140,7 +1140,7 @@ async def test_active_rag_run_resumes_only_for_broker_redelivery(
         lease_policy=pipeline_tasks.rag_lease_policy,
         session_factory=session_factory,
         embedding_runtime=StubEmbeddingRuntime(),
-        expected_pipeline_generation_id=admission.pipeline_generation_id,
+        expected_generation_id=admission.pipeline_generation_id,
         run_token=admission.run_token,
         redelivered=redelivered,
     )
@@ -1175,7 +1175,7 @@ async def test_process_document_rag_task_marks_failed_on_exception(
             lease_policy=pipeline_tasks.rag_lease_policy,
             session_factory=session_factory,
             embedding_runtime=StubEmbeddingRuntime(),
-            expected_pipeline_generation_id=await _generation_for_document(
+            expected_generation_id=await _generation_for_document(
                 session_factory, document_id
             ),
         )
@@ -1232,7 +1232,7 @@ async def test_stale_rag_completion_does_not_overwrite_newer_document_status(
         lease_policy=pipeline_tasks.rag_lease_policy,
         session_factory=session_factory,
         embedding_runtime=StubEmbeddingRuntime(),
-        expected_pipeline_generation_id=await _generation_for_document(
+        expected_generation_id=await _generation_for_document(
             session_factory, document_id
         ),
     )
@@ -1268,7 +1268,7 @@ async def test_process_document_rag_task_noops_when_document_was_deleted(
         lease_policy=pipeline_tasks.rag_lease_policy,
         session_factory=session_factory,
         embedding_runtime=StubEmbeddingRuntime(),
-        expected_pipeline_generation_id=uuid4(),
+        expected_generation_id=uuid4(),
     )
 
     assert captured == {}

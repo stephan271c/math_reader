@@ -25,7 +25,7 @@ PROJECT_DOCUMENT_SNAPSHOT_LEDGER_METADATA_KEY = "project_document_snapshot_ledge
 PROJECT_DOCUMENT_SNAPSHOT_LEDGER_SCHEMA_VERSION = 2
 
 
-class ProjectDocumentSnapshotLedgerInvalidError(RuntimeError):
+class InvalidDocumentLedgerError(RuntimeError):
     """Raised when the current bounded document ledger cannot be hydrated."""
 
 
@@ -35,7 +35,7 @@ class ProjectDocumentContextDiff:
     changed: tuple[ProjectDocumentContextEvent, ...] = ()
 
 
-def project_document_snapshot_ledger_from_metadata(
+def document_ledger_from_metadata(
     raw_ledger: object,
 ) -> tuple[ProjectDocumentSnapshot, ...]:
     """Hydrate the exact current bounded ledger stored with the thread."""
@@ -44,16 +44,16 @@ def project_document_snapshot_ledger_from_metadata(
         "schema_version",
         "snapshots",
     }:
-        raise ProjectDocumentSnapshotLedgerInvalidError(
+        raise InvalidDocumentLedgerError(
             "Persisted project document snapshot ledger has an invalid shape."
         )
     if raw_ledger["schema_version"] != PROJECT_DOCUMENT_SNAPSHOT_LEDGER_SCHEMA_VERSION:
-        raise ProjectDocumentSnapshotLedgerInvalidError(
+        raise InvalidDocumentLedgerError(
             "Persisted project document snapshot ledger has an unsupported version."
         )
     raw_snapshots = raw_ledger["snapshots"]
     if not isinstance(raw_snapshots, list):
-        raise ProjectDocumentSnapshotLedgerInvalidError(
+        raise InvalidDocumentLedgerError(
             "Persisted project document snapshot ledger must contain an array."
         )
     snapshots: list[ProjectDocumentSnapshot] = []
@@ -61,7 +61,7 @@ def project_document_snapshot_ledger_from_metadata(
     for raw_snapshot in raw_snapshots:
         snapshot = ProjectDocumentSnapshot.from_metadata(raw_snapshot)
         if snapshot is None or snapshot.id in seen_ids:
-            raise ProjectDocumentSnapshotLedgerInvalidError(
+            raise InvalidDocumentLedgerError(
                 "Persisted project document snapshot ledger contains an invalid entry."
             )
         snapshots.append(snapshot)
@@ -69,7 +69,7 @@ def project_document_snapshot_ledger_from_metadata(
     return tuple(snapshots)
 
 
-def project_document_snapshot_ledger_to_metadata(
+def document_ledger_to_metadata(
     snapshots: Sequence[ProjectDocumentSnapshot],
 ) -> dict[str, object]:
     """Serialize one latest-per-document ledger whose size is bounded by P."""

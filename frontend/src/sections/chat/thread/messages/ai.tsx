@@ -72,7 +72,7 @@ export function AssistantMessageContent({
     annotations,
     citationTargets,
     sourceRow,
-    statementSearchHighlightTargetsByToolCallId,
+    searchHighlightsByToolCallId,
   } = useAssistantCitations(message, isLoading);
 
   const handleCitationClick = useCallback(
@@ -138,7 +138,7 @@ export function AssistantMessageContent({
             key={`${message.id}-${part.toolCallId}`}
             part={part}
             statementSearchHighlightTargets={
-              statementSearchHighlightTargetsByToolCallId[part.toolCallId]
+              searchHighlightsByToolCallId[part.toolCallId]
             }
           />
         ) : null;

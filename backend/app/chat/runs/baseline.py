@@ -37,7 +37,7 @@ async def ensure_context_baseline(
         thread,
         baseline=baseline,
     )
-    repository.set_thread_project_document_snapshot_ledger(
+    repository.set_project_document_ledger(
         thread,
         snapshots=documents,
     )

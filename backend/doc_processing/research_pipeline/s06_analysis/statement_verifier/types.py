@@ -189,7 +189,7 @@ class ResolvedReferenceData:
 
     report_path: Path | str
     candidate_global_to_statement: dict[int, dict[str, Any]]
-    resolved_index_to_candidate_global: dict[int, int]
+    global_index_by_resolved: dict[int, int]
     part_position_to_statement: dict[CandidatePosition, dict[str, Any]]
 
 

@@ -79,7 +79,7 @@ async def test_document_ocr_service_clears_stale_statement_index(
 
     await service.process_document(
         document_id,
-        expected_pipeline_generation_id=generation_id,
+        expected_generation_id=generation_id,
     )
 
     async with session_factory() as session:
@@ -120,7 +120,7 @@ async def test_document_ocr_service_suppresses_stale_source_publication(
             ),
         ).process_document(
             document_id,
-            expected_pipeline_generation_id=generation_id,
+            expected_generation_id=generation_id,
         )
     )
     await provider.parse_started.wait()
@@ -135,7 +135,7 @@ async def test_document_ocr_service_suppresses_stale_source_publication(
         await state.update_status(
             document_id,
             DocumentStatus.ocr_pending,
-            expected_pipeline_generation_id=replacement_generation_id,
+            expected_generation_id=replacement_generation_id,
         )
         await session.commit()
     await app_factory.add_artifact(
@@ -178,7 +178,7 @@ async def test_document_ocr_service_skips_missing_document_without_events(
         settings=get_settings(),
     ).process_document(
         document_id,
-        expected_pipeline_generation_id=uuid4(),
+        expected_generation_id=uuid4(),
     )
 
     assert outcome == PipelineTaskOutcome.SKIPPED

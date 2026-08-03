@@ -42,7 +42,7 @@ class PreparedRAGPhaseDispatcher(Protocol):
         self,
         document_id: UUID,
         *,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask | None: ...
 
@@ -65,7 +65,7 @@ class DurableAdmittedRAGPhaseDispatcher:
         self,
         document_id: UUID,
         *,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask | None:
         """Durably admit an automatic statement-to-RAG handoff, then publish it."""
@@ -77,7 +77,7 @@ class DurableAdmittedRAGPhaseDispatcher:
             ).admit(
                 document_id,
                 allow_prepared_handoff=True,
-                expected_pipeline_generation_id=expected_pipeline_generation_id,
+                expected_generation_id=expected_generation_id,
             )
             if admission is None:
                 current = await session.get(Document, document_id)
@@ -85,9 +85,9 @@ class DurableAdmittedRAGPhaseDispatcher:
                     raise DocumentPipelineDocumentMissing(
                         f"Document {document_id} was not found."
                     )
-                if current.pipeline_generation_id != expected_pipeline_generation_id:
+                if current.pipeline_generation_id != expected_generation_id:
                     raise DocumentPipelineGenerationStaleError(
-                        f"Pipeline generation {expected_pipeline_generation_id} "
+                        f"Pipeline generation {expected_generation_id} "
                         f"for document {document_id} is stale."
                     )
                 raise RuntimeError(
@@ -118,7 +118,7 @@ class DurableAdmittedRAGPhaseDispatcher:
                 document_id,
                 parent_request_id=parent_request_id,
                 run_token=admission.run_token,
-                expected_pipeline_generation_id=admission.pipeline_generation_id,
+                expected_generation_id=admission.pipeline_generation_id,
             )
         except Exception:
             try:

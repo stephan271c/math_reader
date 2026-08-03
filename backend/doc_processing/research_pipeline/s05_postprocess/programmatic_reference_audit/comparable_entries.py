@@ -736,7 +736,7 @@ def _relation_entry(
     return relation_entry
 
 
-def relation_comparable_entries_from_structured_validations(
+def relation_entries_from_validations(
     validations: list[StructuredReferenceValidationPayload],
 ) -> list[RelationComparableReferenceEntryPayload]:
     """Preserve structured list/group order for the relation-policy audit."""
@@ -776,7 +776,7 @@ def to_relation_structured_comparable_entries(
         refs,
         context="structured reference",
     )
-    return relation_comparable_entries_from_structured_validations(validations)
+    return relation_entries_from_validations(validations)
 
 
 def _programmatic_mention_position(
@@ -939,7 +939,7 @@ __all__ = [
     "build_mismatch_record",
     "expand_comparable_entries",
     "structured_comparable_entries_from_validations",
-    "relation_comparable_entries_from_structured_validations",
+    "relation_entries_from_validations",
     "to_identity_comparable_entries",
     "to_programmatic_comparable_entries",
     "to_programmatic_reference_identities",

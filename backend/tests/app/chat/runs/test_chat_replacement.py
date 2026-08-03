@@ -85,7 +85,7 @@ def _turn_context(
     return snapshot_from_turn_context(
         inputs=inputs,
         messages=messages,
-        prior_last_announced_reading_position=None,
+        prior_announced_position=None,
     )
 
 

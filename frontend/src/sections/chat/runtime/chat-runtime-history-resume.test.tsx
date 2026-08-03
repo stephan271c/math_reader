@@ -100,7 +100,7 @@ function expectedSettlementInvalidations(
   ];
 }
 
-function assertCanonicalHistoryEventuallyRefreshed(
+function assertExpectedInvalidations(
   actual: unknown[][],
   expected: unknown[][],
 ): void {
@@ -778,7 +778,7 @@ test(
           [threadA, "assistant"],
         ],
       );
-      assertCanonicalHistoryEventuallyRefreshed(
+      assertExpectedInvalidations(
         harness.invalidatedQueryKeys.slice(invalidationsBeforeEditFinish),
         expectedSettlementInvalidations(apiUrl, projectA, threadA),
       );
@@ -827,7 +827,7 @@ test(
         new Set(runtimeMessages.map((message) => message.id)).size,
         2,
       );
-      assertCanonicalHistoryEventuallyRefreshed(
+      assertExpectedInvalidations(
         harness.invalidatedQueryKeys.slice(
           invalidationsBeforeRegenerationFinish,
         ),
@@ -1166,7 +1166,7 @@ test(
     });
     await waitForStopped(draft.controller, [canonicalThreadId]);
     await waitFor(() => {
-      assertCanonicalHistoryEventuallyRefreshed(
+      assertExpectedInvalidations(
         harness.invalidatedQueryKeys.slice(invalidationsBeforeFinish),
         expectedSettlementInvalidations(apiUrl, projectB, canonicalThreadId),
       );

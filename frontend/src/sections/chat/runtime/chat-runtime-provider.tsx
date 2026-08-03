@@ -43,8 +43,8 @@ import {
   type ThreadRouteOwner,
 } from "./thread-ownership";
 import {
-  SessionChatRuntimeDestructiveActionsProvider,
-  SessionChatRuntimeCleanupIndex,
+  SessionCleanupProvider,
+  SessionCleanupRegistry,
 } from "./session-chat-runtime";
 import type { ChatStopOutcome } from "./resumable-chat-session";
 import {
@@ -213,9 +213,7 @@ function ChatRuntimeProviderImplementation<TController>({
   const pendingThreadNavigationRef = useRef<PendingThreadNavigation | null>(
     null,
   );
-  const [sessionRuntimeCleanupIndex] = useState(
-    () => new SessionChatRuntimeCleanupIndex(),
-  );
+  const [sessionCleanupRegistry] = useState(() => new SessionCleanupRegistry());
   const [presentationStore] = useState(() => new ChatThreadPresentationStore());
   const stopHandlersRef = useRef(
     new Map<string, () => Promise<ChatStopOutcome>>(),
@@ -362,7 +360,7 @@ function ChatRuntimeProviderImplementation<TController>({
       captureWorkspace,
       claimOwnership,
       createCreationToken: uuidv4,
-      destructiveActions: sessionRuntimeCleanupIndex,
+      cleanupActions: sessionCleanupRegistry,
       directory: projectThreadDirectory,
       ownerships: threadOwnerships,
       queryClient,
@@ -377,7 +375,7 @@ function ChatRuntimeProviderImplementation<TController>({
     projectId,
     queryClient,
     readNavigationIntent,
-    sessionRuntimeCleanupIndex,
+    sessionCleanupRegistry,
     threadOwnerships,
   ]);
 
@@ -406,7 +404,7 @@ function ChatRuntimeProviderImplementation<TController>({
         ownershipForCanonical,
         projectId,
         registerStopHandler,
-        sessionRuntimeCleanupIndex,
+        sessionCleanupRegistry,
         settingsRef: agentSettingsRef,
         presentationStore,
         threadOwnerships,
@@ -544,13 +542,11 @@ function ChatRuntimeProviderImplementation<TController>({
         submitToLocalThread,
       }}
     >
-      <SessionChatRuntimeDestructiveActionsProvider
-        actions={sessionRuntimeCleanupIndex}
-      >
+      <SessionCleanupProvider actions={sessionCleanupRegistry}>
         <AssistantRuntimeProvider runtime={runtime}>
           {children}
         </AssistantRuntimeProvider>
-      </SessionChatRuntimeDestructiveActionsProvider>
+      </SessionCleanupProvider>
     </ChatRuntimeContext.Provider>
   );
 }

@@ -61,12 +61,12 @@ type ThreadMessagesOptions = ServerQueryOptions<CanonicalChatHistory> &
     requiredCanonicalRevision?: () => number;
   }>;
 
-class CanonicalHistoryBelowRequiredRevisionError extends Error {
+class StaleCanonicalHistoryError extends Error {
   constructor(actual: number, required: number) {
     super(
       `Canonical chat history revision ${actual} is below required revision ${required}.`,
     );
-    this.name = "CanonicalHistoryBelowRequiredRevisionError";
+    this.name = "StaleCanonicalHistoryError";
   }
 }
 
@@ -80,7 +80,7 @@ export function newestCanonicalHistory(
       ? current
       : incoming;
   if (newest.canonicalRevision < requiredCanonicalRevision) {
-    throw new CanonicalHistoryBelowRequiredRevisionError(
+    throw new StaleCanonicalHistoryError(
       newest.canonicalRevision,
       requiredCanonicalRevision,
     );

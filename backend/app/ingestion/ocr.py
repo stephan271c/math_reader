@@ -72,14 +72,14 @@ class DocumentOcrService:
         self,
         document_id: UUID,
         *,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         correlation: CorrelationSnapshot | None = None,
     ) -> PipelineTaskOutcome:
         recorder = self._stage_recorder(document_id, correlation)
         try:
             source_pdf = await self._load_source_pdf_preflight(
                 document_id,
-                expected_pipeline_generation_id,
+                expected_generation_id,
                 recorder,
             )
             await self._ensure_runtime_observed(recorder)
@@ -89,7 +89,7 @@ class DocumentOcrService:
             )
             await self._store_ocr_success_observed(
                 document_id=document_id,
-                expected_pipeline_generation_id=expected_pipeline_generation_id,
+                expected_generation_id=expected_generation_id,
                 parse_result=parse_result,
                 source_pdf=source_pdf,
                 recorder=recorder,
@@ -101,23 +101,21 @@ class DocumentOcrService:
         except OcrPublicationSourceStaleError:
             return PipelineTaskOutcome.SKIPPED
         except Exception:
-            await self._mark_failed(document_id, expected_pipeline_generation_id)
+            await self._mark_failed(document_id, expected_generation_id)
             raise
         return PipelineTaskOutcome.COMPLETED
 
     async def _load_source_pdf_preflight(
         self,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         recorder: PipelineStageRecorder,
     ) -> OcrSourcePdf:
         # Loading the source PDF is a pipeline precondition, not an OCR stage.
         # Only failures are recorded here; successful loads should not appear in
         # the user-visible stage timeline.
         try:
-            return await self._load_source_pdf(
-                document_id, expected_pipeline_generation_id
-            )
+            return await self._load_source_pdf(document_id, expected_generation_id)
         except (
             DocumentPipelineDocumentMissing,
             DocumentPipelineGenerationStaleError,
@@ -214,15 +212,15 @@ class DocumentOcrService:
         self,
         *,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         parse_result: OcrParseResult,
         source_pdf: OcrSourcePdf,
         recorder: PipelineStageRecorder,
     ) -> None:
         if recorder.detail is PipelineDiagnosticDetail.OFF:
-            await self._store_ocr_success_and_build_or_replace_alignment_pages(
+            await self._publish_ocr_with_alignment(
                 document_id,
-                expected_pipeline_generation_id,
+                expected_generation_id,
                 parse_result.content,
                 source_pdf,
                 recorder,
@@ -234,14 +232,12 @@ class DocumentOcrService:
             stage=stage,
             started_message="OCR storage started.",
             completed_message="OCR storage completed.",
-            operation=lambda: (
-                self._store_ocr_success_and_build_or_replace_alignment_pages(
-                    document_id,
-                    expected_pipeline_generation_id,
-                    parse_result.content,
-                    source_pdf,
-                    recorder,
-                )
+            operation=lambda: self._publish_ocr_with_alignment(
+                document_id,
+                expected_generation_id,
+                parse_result.content,
+                source_pdf,
+                recorder,
             ),
             completed_fields=lambda alignment_pages_available: {
                 "alignment_pages_built_or_replaced": alignment_pages_available,
@@ -272,12 +268,12 @@ class DocumentOcrService:
     async def _load_source_pdf(
         self,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
     ) -> OcrSourcePdf:
         async with self.session_factory() as session:
             await DocumentPipelineStateService(session).require_current_generation(
                 document_id=document_id,
-                expected_pipeline_generation_id=expected_pipeline_generation_id,
+                expected_generation_id=expected_generation_id,
             )
             repository = DocumentsRepository(session)
             document = await repository.get_for_ocr_pdf_read(document_id)
@@ -293,10 +289,10 @@ class DocumentOcrService:
                 payload=document.artifact.source_pdf,
             )
 
-    async def _store_ocr_success_and_build_or_replace_alignment_pages(
+    async def _publish_ocr_with_alignment(
         self,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         content: CanonicalOcrContent,
         source_pdf: OcrSourcePdf,
         recorder: PipelineStageRecorder,
@@ -309,12 +305,12 @@ class DocumentOcrService:
         alignment_start = 0.0
         async with self.session_factory() as session:
             source = AlignmentSourceSnapshot(
-                pipeline_generation_id=expected_pipeline_generation_id,
+                pipeline_generation_id=expected_generation_id,
                 content=content,
             )
             await DocumentPipelineStateService(session).store_ocr_success(
                 document_id=document_id,
-                expected_pipeline_generation_id=expected_pipeline_generation_id,
+                expected_generation_id=expected_generation_id,
                 source=source,
                 pdf_line_index=pdf_line_index,
             )
@@ -336,7 +332,7 @@ class DocumentOcrService:
                     session=session,
                 )
             try:
-                await AlignmentIndexService().build_or_replace_all_alignment_pages_from_source(
+                await AlignmentIndexService().rebuild_alignment_from_source(
                     source=AlignmentPageBuildSource(
                         document_id=document_id,
                         source=source,
@@ -400,14 +396,14 @@ class DocumentOcrService:
     async def _mark_failed(
         self,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
     ) -> None:
         async with self.session_factory() as session:
             try:
                 await DocumentPipelineStateService(session).update_status(
                     document_id,
                     DocumentStatus.failed,
-                    expected_pipeline_generation_id=(expected_pipeline_generation_id),
+                    expected_generation_id=(expected_generation_id),
                 )
             except (
                 DocumentPipelineDocumentMissing,

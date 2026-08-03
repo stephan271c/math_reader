@@ -238,7 +238,7 @@ def _resolved_statement_maps(
         llm_candidate_to_gold_target[candidate_global] = gold_index - 1
 
     candidate_global_to_statement: dict[int, dict[str, Any]] = {}
-    resolved_index_to_candidate_global: dict[int, int] = {}
+    global_index_by_resolved: dict[int, int] = {}
     for statement in statements:
         if not isinstance(statement, dict):
             continue
@@ -251,11 +251,11 @@ def _resolved_statement_maps(
             candidate_global_to_statement[candidate_global] = statement
         resolved_index = statement.get("index")
         if isinstance(resolved_index, int) and candidate_global is not None:
-            resolved_index_to_candidate_global[resolved_index] = candidate_global
+            global_index_by_resolved[resolved_index] = candidate_global
 
     return (
         candidate_global_to_statement,
-        resolved_index_to_candidate_global,
+        global_index_by_resolved,
         llm_candidate_to_gold_target,
     )
 
@@ -301,7 +301,7 @@ def _gold_reference_details(gold_paper: Any, gold_statement: Any) -> dict[str, A
 def _predicted_reference_details(
     resolved_statement: dict[str, Any] | None,
     *,
-    resolved_index_to_candidate_global: dict[int, int],
+    global_index_by_resolved: dict[int, int],
     llm_candidate_to_gold_target: dict[int, int],
 ) -> dict[str, Any]:
     mention_raw: dict[str, list[tuple[str, str]]] = {}
@@ -318,7 +318,7 @@ def _predicted_reference_details(
             continue
         mention_signatures, link_entries = _predicted_reference_payload(
             ref,
-            resolved_index_to_candidate_global,
+            global_index_by_resolved,
             llm_candidate_to_gold_target,
         )
         raw = clip_text(ref.get("raw"), size=220)
@@ -476,7 +476,7 @@ def build_queue_rows(
         try:
             (
                 candidate_global_to_statement,
-                resolved_index_to_candidate_global,
+                global_index_by_resolved,
                 llm_candidate_to_gold_target,
             ) = (
                 _resolved_statement_maps(resolved_path, matches)
@@ -493,7 +493,7 @@ def build_queue_rows(
             # The resolved artifact is optional enrichment. A stale or malformed
             # copy must not discard disagreements persisted by the verifier.
             candidate_global_to_statement = {}
-            resolved_index_to_candidate_global = {}
+            global_index_by_resolved = {}
             llm_candidate_to_gold_target = {}
 
         for match in matches:
@@ -547,7 +547,7 @@ def build_queue_rows(
             gold_details = _gold_reference_details(gold_paper, gold_statement)
             predicted_details = _predicted_reference_details(
                 resolved_statement,
-                resolved_index_to_candidate_global=resolved_index_to_candidate_global,
+                global_index_by_resolved=global_index_by_resolved,
                 llm_candidate_to_gold_target=llm_candidate_to_gold_target,
             )
 

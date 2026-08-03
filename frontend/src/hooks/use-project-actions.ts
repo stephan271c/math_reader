@@ -12,7 +12,7 @@ import {
 import type { ProjectRead } from "@/lib/api/backend";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import { useProjectMutations } from "@/hooks/use-project-mutations";
-import { useSessionChatRuntimeDestructiveActions } from "@/sections/chat/runtime/session-chat-runtime";
+import { useSessionCleanup } from "@/sections/chat/runtime/session-chat-runtime";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 
@@ -52,7 +52,7 @@ const ProjectActionsContext = createContext<ProjectActions | undefined>(
 export function ProjectActionsProvider({ children }: { children: ReactNode }) {
   const { apiUrl } = useWorkspaceScope();
   const navigation = useWorkspaceNavigation();
-  const { detachProjectReaders } = useSessionChatRuntimeDestructiveActions();
+  const { detachProjectReaders } = useSessionCleanup();
   const removeProjectWorkspace = useWorkspaceStateStore(
     (state) => state.removeProjectWorkspace,
   );

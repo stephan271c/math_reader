@@ -214,7 +214,7 @@ def _test_alignment_shard(
     )
 
 
-def _failing_page_shard_producer_factory(
+def _failing_shard_factory(
     *,
     message: str,
 ) -> tuple[Any, list[Any]]:
@@ -242,7 +242,7 @@ def _failing_page_shard_producer_factory(
     return Producer, instances
 
 
-def _single_shard_page_shard_producer_factory(
+def _single_shard_factory(
     *,
     generated_text: str | None = None,
 ) -> Any:
@@ -388,7 +388,7 @@ async def _alignment_payloads(
     return [page.alignment_json for page in pages]
 
 
-async def test_build_or_replace_all_alignment_pages_from_source_replaces_stale_pages(
+async def test_rebuild_alignment_from_source_replaces_stale_pages(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     source_fixture = alignment_source_fixture("Mapped markdown.")
@@ -429,7 +429,7 @@ async def test_build_or_replace_all_alignment_pages_from_source_replaces_stale_p
         await session.commit()
 
     async with session_factory() as session:
-        result = await AlignmentIndexService().build_or_replace_all_alignment_pages_from_source(
+        result = await AlignmentIndexService().rebuild_alignment_from_source(
             source=AlignmentPageBuildSource(
                 document_id=document_id,
                 ocr_revision=0,
@@ -506,10 +506,10 @@ async def test_alignment_json_db_boundary_strips_nul_from_generated_line_text(
 
     _patch_page_shard_producer(
         monkeypatch,
-        _single_shard_page_shard_producer_factory(generated_text="Generated\x00 text"),
+        _single_shard_factory(generated_text="Generated\x00 text"),
     )
     async with session_factory() as session:
-        await AlignmentIndexService().build_or_replace_all_alignment_pages_from_source(
+        await AlignmentIndexService().rebuild_alignment_from_source(
             source=AlignmentPageBuildSource(
                 document_id=document_id,
                 ocr_revision=0,
@@ -529,7 +529,7 @@ async def test_alignment_json_db_boundary_strips_nul_from_generated_line_text(
     assert page.alignment_json["lines"][0]["text"] == "Generated text"
 
 
-async def test_build_or_replace_all_alignment_pages_for_document_uses_loaded_source(
+async def test_rebuild_document_alignment_uses_loaded_source(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     source_fixture = alignment_source_fixture("Wrapper markdown.")
@@ -574,7 +574,7 @@ async def test_build_or_replace_all_alignment_pages_for_document_uses_loaded_sou
         await session.commit()
 
     async with session_factory() as session:
-        result = await AlignmentIndexService().build_or_replace_all_alignment_pages_for_document(
+        result = await AlignmentIndexService().rebuild_document_alignment(
             document_id=document_id,
             session=session,
         )
@@ -595,11 +595,11 @@ async def test_build_or_replace_all_alignment_pages_for_document_uses_loaded_sou
         )
 
 
-async def test_build_or_replace_all_alignment_pages_for_document_returns_noop_result_for_missing_document(
+async def test_rebuild_document_alignment_returns_noop_result_for_missing_document(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
-        result = await AlignmentIndexService().build_or_replace_all_alignment_pages_for_document(
+        result = await AlignmentIndexService().rebuild_document_alignment(
             document_id=uuid4(),
             session=session,
         )
@@ -610,7 +610,7 @@ async def test_build_or_replace_all_alignment_pages_for_document_returns_noop_re
     assert bool(result) is False
 
 
-async def test_build_or_replace_for_document_caller_owned_failure_rolls_back_hashes_and_pages(
+async def test_rebuild_document_alignment_caller_owned_failure_rolls_back_hashes_and_pages(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -628,7 +628,7 @@ async def test_build_or_replace_for_document_caller_owned_failure_rolls_back_has
     )
 
     events: list[str] = []
-    producer_factory, _ = _failing_page_shard_producer_factory(
+    producer_factory, _ = _failing_shard_factory(
         message="builder broke after hash update",
     )
     _patch_page_shard_producer(monkeypatch, producer_factory)
@@ -636,7 +636,7 @@ async def test_build_or_replace_for_document_caller_owned_failure_rolls_back_has
 
     async with session_factory() as session:
         with pytest.raises(RuntimeError, match="builder broke after hash update"):
-            await AlignmentIndexService().build_or_replace_all_alignment_pages_for_document(
+            await AlignmentIndexService().rebuild_document_alignment(
                 document_id=document_id,
                 session=session,
                 commit_on_success=False,
@@ -651,7 +651,7 @@ async def test_build_or_replace_for_document_caller_owned_failure_rolls_back_has
         assert await _alignment_payloads(session, document_id) == [{"stale": True}]
 
 
-async def test_build_or_replace_for_document_owned_failure_rolls_back_hashes_and_pages(
+async def test_rebuild_document_alignment_owned_failure_rolls_back_hashes_and_pages(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -669,7 +669,7 @@ async def test_build_or_replace_for_document_owned_failure_rolls_back_hashes_and
     )
 
     events: list[str] = []
-    producer_factory, _ = _failing_page_shard_producer_factory(
+    producer_factory, _ = _failing_shard_factory(
         message="owned builder broke after hash update",
     )
     _patch_page_shard_producer(monkeypatch, producer_factory)
@@ -680,7 +680,7 @@ async def test_build_or_replace_for_document_owned_failure_rolls_back_hashes_and
             RuntimeError,
             match="owned builder broke after hash update",
         ):
-            await AlignmentIndexService().build_or_replace_all_alignment_pages_for_document(
+            await AlignmentIndexService().rebuild_document_alignment(
                 document_id=document_id,
                 session=session,
             )
@@ -696,7 +696,7 @@ async def test_build_or_replace_for_document_owned_failure_rolls_back_hashes_and
     [(False, []), (True, ["rollback"])],
     ids=["caller-owned", "owned"],
 )
-async def test_build_or_replace_for_document_zero_pages_rolls_back_hashes_and_pages(
+async def test_rebuild_document_alignment_zero_pages_rolls_back_hashes_and_pages(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
     commit_on_success: bool,
@@ -725,7 +725,7 @@ async def test_build_or_replace_for_document_zero_pages_rolls_back_hashes_and_pa
             AlignmentInvariantError,
             match=f"Alignment build for document {document_id} produced no page shards.",
         ):
-            await AlignmentIndexService().build_or_replace_all_alignment_pages_for_document(
+            await AlignmentIndexService().rebuild_document_alignment(
                 document_id=document_id,
                 session=session,
                 commit_on_success=commit_on_success,
@@ -745,12 +745,12 @@ async def test_build_or_replace_for_document_zero_pages_rolls_back_hashes_and_pa
         assert await _alignment_payloads(session, document_id) == [{"stale": True}]
 
 
-async def test_build_or_replace_all_alignment_pages_from_source_propagates_builder_failure(
+async def test_rebuild_alignment_from_source_propagates_builder_failure(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source_fixture = alignment_source_fixture("Mapped markdown.")
-    producer_factory, producer_instances = _failing_page_shard_producer_factory(
+    producer_factory, producer_instances = _failing_shard_factory(
         message="builder broke",
     )
     _patch_page_shard_producer(monkeypatch, producer_factory)
@@ -775,7 +775,7 @@ async def test_build_or_replace_all_alignment_pages_from_source_propagates_build
             )
         )
         with pytest.raises(RuntimeError, match="builder broke"):
-            await AlignmentIndexService().build_or_replace_all_alignment_pages_from_source(
+            await AlignmentIndexService().rebuild_alignment_from_source(
                 source=AlignmentPageBuildSource(
                     document_id=document.id,
                     ocr_revision=0,
@@ -797,7 +797,7 @@ async def test_build_or_replace_all_alignment_pages_from_source_propagates_build
     assert producer_instances[0].joined is True
 
 
-async def test_build_or_replace_all_alignment_pages_from_source_propagates_insert_failure(
+async def test_rebuild_alignment_from_source_propagates_insert_failure(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -807,7 +807,7 @@ async def test_build_or_replace_all_alignment_pages_from_source_propagates_inser
         del self, kwargs
         raise RuntimeError("insert broke")
 
-    producer_factory = _single_shard_page_shard_producer_factory()
+    producer_factory = _single_shard_factory()
     _patch_page_shard_producer(monkeypatch, producer_factory)
     monkeypatch.setattr(
         document_alignment_module.DocumentAlignmentRepository,
@@ -835,7 +835,7 @@ async def test_build_or_replace_all_alignment_pages_from_source_propagates_inser
             )
         )
         with pytest.raises(RuntimeError, match="insert broke"):
-            await AlignmentIndexService().build_or_replace_all_alignment_pages_from_source(
+            await AlignmentIndexService().rebuild_alignment_from_source(
                 source=AlignmentPageBuildSource(
                     document_id=document.id,
                     ocr_revision=0,
@@ -853,7 +853,7 @@ async def test_build_or_replace_all_alignment_pages_from_source_propagates_inser
             )
 
 
-async def test_build_or_replace_all_alignment_pages_from_source_rolls_back_owned_commit_failure(
+async def test_rebuild_alignment_from_source_rolls_back_owned_commit_failure(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -882,14 +882,14 @@ async def test_build_or_replace_all_alignment_pages_from_source_rolls_back_owned
         await session.commit()
 
     events: list[str] = []
-    producer_factory = _single_shard_page_shard_producer_factory()
+    producer_factory = _single_shard_factory()
     _patch_page_shard_producer(monkeypatch, producer_factory)
     _fail_async_session_commit(monkeypatch, events, message="commit broke")
     _record_async_session_rollback(monkeypatch, events)
 
     async with session_factory() as session:
         with pytest.raises(RuntimeError, match="commit broke"):
-            await AlignmentIndexService().build_or_replace_all_alignment_pages_from_source(
+            await AlignmentIndexService().rebuild_alignment_from_source(
                 source=AlignmentPageBuildSource(
                     document_id=document_id,
                     ocr_revision=0,
@@ -908,13 +908,13 @@ async def test_build_or_replace_all_alignment_pages_from_source_rolls_back_owned
     assert events == ["commit", "rollback"]
 
 
-async def test_build_or_replace_from_source_preserves_caller_transaction_on_failure(
+async def test_rebuild_alignment_from_source_preserves_caller_transaction_on_failure(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source_fixture = alignment_source_fixture("Mapped markdown.")
     events: list[str] = []
-    producer_factory, _ = _failing_page_shard_producer_factory(
+    producer_factory, _ = _failing_shard_factory(
         message="builder broke",
     )
     _patch_page_shard_producer(monkeypatch, producer_factory)
@@ -941,7 +941,7 @@ async def test_build_or_replace_from_source_preserves_caller_transaction_on_fail
             )
         )
         with pytest.raises(RuntimeError, match="builder broke"):
-            await AlignmentIndexService().build_or_replace_all_alignment_pages_from_source(
+            await AlignmentIndexService().rebuild_alignment_from_source(
                 source=AlignmentPageBuildSource(
                     document_id=document.id,
                     ocr_revision=0,
@@ -1020,7 +1020,7 @@ async def test_repair_rejects_source_loaded_before_same_generation_ocr_republica
     _patch_page_shard_producer(monkeypatch, fail_if_producer_is_constructed)
     async with session_factory() as session:
         with pytest.raises(AlignmentBuildSourceStaleError, match="revision 0"):
-            await AlignmentIndexService().build_or_replace_all_alignment_pages_from_source(
+            await AlignmentIndexService().rebuild_alignment_from_source(
                 source=stale_source,
                 session=session,
             )
@@ -1038,7 +1038,7 @@ async def test_repair_rejects_source_loaded_before_same_generation_ocr_republica
         assert [page.alignment_json for page in pages] == [{"original": True}]
 
 
-async def test_build_or_replace_all_alignment_pages_stops_producer_on_cancellation(
+async def test_rebuild_alignment_stops_producer_on_cancellation(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1068,7 +1068,7 @@ async def test_build_or_replace_all_alignment_pages_stops_producer_on_cancellati
         _patch_page_shard_producer(monkeypatch, producer_factory)
 
         task = asyncio.create_task(
-            AlignmentIndexService().build_or_replace_all_alignment_pages_from_source(
+            AlignmentIndexService().rebuild_alignment_from_source(
                 source=AlignmentPageBuildSource(
                     document_id=document.id,
                     ocr_revision=0,

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.selection_types import chat_selection_to_storage_v1
 from app.chat.context.project_documents import (
-    ProjectDocumentSnapshotLedgerInvalidError,
+    InvalidDocumentLedgerError,
 )
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.enums import ChatMessageRole
@@ -103,7 +103,7 @@ async def test_prepare_edit_replays_historical_project_document_event_facts(
         repository = ChatRepository(session)
         thread = await repository.get_thread_basic(thread_id)
         assert thread is not None
-        repository.set_thread_project_document_snapshot_ledger(
+        repository.set_project_document_ledger(
             thread,
             snapshots=(historical_snapshot,),
         )
@@ -256,7 +256,7 @@ async def test_prepare_edit_rejects_present_baseline_without_snapshot_ledger(
 
     async with session_factory() as session:
         with pytest.raises(
-            ProjectDocumentSnapshotLedgerInvalidError,
+            InvalidDocumentLedgerError,
             match=r"snapshot ledger is missing\.$",
         ):
             await _prepare_replay(
@@ -593,7 +593,7 @@ async def _seed_thread_with_replay_reading_position(
                 initial_current_pdf=CurrentPdfContext(),
             ),
         )
-        repository.set_thread_project_document_snapshot_ledger(
+        repository.set_project_document_ledger(
             thread,
             snapshots=(),
         )

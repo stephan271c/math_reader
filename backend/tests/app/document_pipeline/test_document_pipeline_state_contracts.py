@@ -155,13 +155,13 @@ async def test_indexing_failure_preserves_last_progress(
         assert document is not None
         await state.update_processing_progress(
             document_id=document_id,
-            expected_pipeline_generation_id=document.pipeline_generation_id,
+            expected_generation_id=document.pipeline_generation_id,
             progress=progress,
         )
         await state.update_status(
             document_id,
             DocumentStatus.indexing_failed,
-            expected_pipeline_generation_id=document.pipeline_generation_id,
+            expected_generation_id=document.pipeline_generation_id,
         )
         await session.commit()
 
@@ -187,13 +187,13 @@ async def test_resumed_indexing_start_preserves_last_progress(
         assert document is not None
         await state.update_processing_progress(
             document_id=document_id,
-            expected_pipeline_generation_id=document.pipeline_generation_id,
+            expected_generation_id=document.pipeline_generation_id,
             progress=progress,
         )
         await state.update_status(
             document_id,
             DocumentStatus.indexing_pending,
-            expected_pipeline_generation_id=document.pipeline_generation_id,
+            expected_generation_id=document.pipeline_generation_id,
         )
         await session.commit()
 

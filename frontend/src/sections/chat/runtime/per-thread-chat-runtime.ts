@@ -39,7 +39,7 @@ import {
 } from "./resumable-chat-session";
 import { ChatThreadObservationState } from "./chat-thread-observation";
 import type { ChatThreadPresentationStore } from "./chat-thread-presentation";
-import type { SessionChatRuntimeCleanupIndex } from "./session-chat-runtime";
+import type { SessionCleanupRegistry } from "./session-chat-runtime";
 import type {
   ThreadOwnership,
   ThreadOwnershipDirectory,
@@ -67,7 +67,7 @@ export type PerThreadChatRuntimePorts = Readonly<{
   ) => ThreadOwnership | null;
   projectId: string;
   registerStopHandler: RegisterStopHandler;
-  sessionRuntimeCleanupIndex: SessionChatRuntimeCleanupIndex;
+  sessionCleanupRegistry: SessionCleanupRegistry;
   settingsRef: RefObject<AgentSettingsInput>;
   presentationStore: ChatThreadPresentationStore;
   threadOwnerships: ThreadOwnershipDirectory;
@@ -85,7 +85,7 @@ export function usePerThreadChatRuntime({
   ownershipForCanonical,
   projectId,
   registerStopHandler,
-  sessionRuntimeCleanupIndex,
+  sessionCleanupRegistry,
   settingsRef,
   presentationStore,
   threadOwnerships,
@@ -290,7 +290,7 @@ export function usePerThreadChatRuntime({
 
   useEffect(() => {
     if (!remoteCanonicalId || !ownedProjectId) return;
-    return sessionRuntimeCleanupIndex.register(
+    return sessionCleanupRegistry.register(
       {
         apiUrl: ownedApiUrl,
         projectId: ownedProjectId,
@@ -305,7 +305,7 @@ export function usePerThreadChatRuntime({
     remoteCanonicalId,
     resumableSession,
     runtime,
-    sessionRuntimeCleanupIndex,
+    sessionCleanupRegistry,
   ]);
 
   useEffect(() => {

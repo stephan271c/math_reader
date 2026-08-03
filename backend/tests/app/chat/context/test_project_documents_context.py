@@ -5,10 +5,10 @@ import pytest
 from app.chat.context import project_documents as project_documents_module
 from app.chat.context import rendering as rendering_module
 from app.chat.context.project_documents import (
-    ProjectDocumentSnapshotLedgerInvalidError,
+    InvalidDocumentLedgerError,
     project_document_context_diff,
-    project_document_snapshot_ledger_from_metadata,
-    project_document_snapshot_ledger_to_metadata,
+    document_ledger_from_metadata,
+    document_ledger_to_metadata,
     project_documents_context_from_snapshots,
 )
 from app.chat.context.rendering import render_project_documents_context
@@ -218,14 +218,14 @@ def test_project_document_context_diff_uses_only_bounded_known_snapshots() -> No
 
 def test_project_document_snapshot_ledger_uses_revision_schema_v2() -> None:
     document = _snapshot("doc-1", title="Paper.pdf", ocr_revision=2)
-    metadata = project_document_snapshot_ledger_to_metadata((document,))
+    metadata = document_ledger_to_metadata((document,))
 
     assert metadata["schema_version"] == 2
-    assert project_document_snapshot_ledger_from_metadata(metadata) == (document,)
+    assert document_ledger_from_metadata(metadata) == (document,)
 
     metadata["schema_version"] = 1
     with pytest.raises(
-        ProjectDocumentSnapshotLedgerInvalidError,
+        InvalidDocumentLedgerError,
         match="unsupported version",
     ):
-        project_document_snapshot_ledger_from_metadata(metadata)
+        document_ledger_from_metadata(metadata)

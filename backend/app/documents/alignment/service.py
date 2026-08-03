@@ -174,7 +174,7 @@ class AlignmentIndexService:
     callers. Malformed current rows raise instead of being repaired silently.
     """
 
-    async def build_or_replace_all_alignment_pages_from_source(
+    async def rebuild_alignment_from_source(
         self,
         *,
         source: AlignmentPageBuildSource,
@@ -201,7 +201,7 @@ class AlignmentIndexService:
         try:
             await DocumentPipelineStateService(session).require_current_generation(
                 document_id=source.document_id,
-                expected_pipeline_generation_id=source.source.pipeline_generation_id,
+                expected_generation_id=source.source.pipeline_generation_id,
                 lock=True,
             )
             current_ocr_revision = await DocumentArtifactRepository(
@@ -266,7 +266,7 @@ class AlignmentIndexService:
                 await session.rollback()
             raise
 
-    async def build_or_replace_all_alignment_pages_for_document(
+    async def rebuild_document_alignment(
         self,
         *,
         document_id: UUID,
@@ -396,7 +396,7 @@ class AlignmentIndexService:
             await alignment_pages.list_alignment_pages(
                 document_id=source.document_id,
                 page_indices=requested_page_indices,
-                expected_pipeline_generation_id=source.pipeline_generation_id,
+                expected_generation_id=source.pipeline_generation_id,
                 expected_ocr_revision=source.ocr_revision,
             ),
         )
@@ -437,7 +437,7 @@ class AlignmentIndexService:
         summary_row = await DocumentAlignmentRepository(session).get_page_summary_row(
             document_id=source.document_id,
             page_index=page_index,
-            expected_pipeline_generation_id=source.pipeline_generation_id,
+            expected_generation_id=source.pipeline_generation_id,
             expected_ocr_revision=source.ocr_revision,
         )
         if summary_row is None:

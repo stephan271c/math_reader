@@ -58,10 +58,10 @@ from doc_processing.tex_source.rendered_text import (
 )
 
 
-SCHEMA_VERSION = "comparable-statement-evaluation-v1"
+SCHEMA_VERSION = "comparable-statement-evaluation-v2"
 PREPARED_PAPER_VERSION = "prepared-statement-paper-v1"
 EVIDENCE_MANIFEST_VERSION = "statement-evidence-manifest-v1"
-TRUTH_VERSION = "statement-exact-target-truth-v1"
+TRUTH_VERSION = "statement-exact-target-truth-v2"
 SELECTED_ASSIGNMENT_MANIFEST_VERSION = "selected-statement-assignment-manifest-v1"
 
 ComparisonLane = Literal["matcher_only", "regenerated_gold"]
@@ -457,7 +457,7 @@ def truth_records_from_replay(
                     paper_id=label.paper_id,
                     tex_id=label.tex_id,
                     exact_candidate_id=label.expected_llm_stable_id,
-                    candidate_existence_exhaustive=True,
+                    candidate_search_exhaustive=True,
                     strata=(split_by_paper[label.paper_id],),
                 )
                 for label in labels
@@ -702,7 +702,7 @@ class StatementTruth:
     paper_id: str
     tex_id: str
     exact_candidate_id: str | None
-    candidate_existence_exhaustive: bool
+    candidate_search_exhaustive: bool
     strata: tuple[str, ...] = ()
     version: str = TRUTH_VERSION
 
@@ -711,8 +711,8 @@ class StatementTruth:
             raise ValueError("unsupported statement truth version")
         if not self.paper_id or not self.tex_id:
             raise ValueError("statement truth requires stable paper and TeX identities")
-        if not isinstance(self.candidate_existence_exhaustive, bool):
-            raise TypeError("candidate-existence review flag must be boolean")
+        if not isinstance(self.candidate_search_exhaustive, bool):
+            raise TypeError("candidate-search review flag must be boolean")
         if self.exact_candidate_id is not None and not self.exact_candidate_id:
             raise ValueError("exact candidate identity cannot be blank")
         if tuple(sorted(set(self.strata))) != self.strata:
@@ -728,7 +728,7 @@ class StatementTruth:
             "paper_id": self.paper_id,
             "tex_id": self.tex_id,
             "exact_candidate_id": self.exact_candidate_id,
-            "candidate_existence_exhaustive": self.candidate_existence_exhaustive,
+            "candidate_search_exhaustive": self.candidate_search_exhaustive,
             "strata": list(self.strata),
         }
 
@@ -758,9 +758,9 @@ def truth_records_from_rows(
             raise ValueError("correct_match truth requires exact_candidate_id")
         if label == "no_exact_candidate":
             candidate = None
-        exhaustive = row.get("candidate_existence_exhaustive", False)
+        exhaustive = row.get("candidate_search_exhaustive", False)
         if not isinstance(exhaustive, bool):
-            raise ValueError("candidate_existence_exhaustive must be boolean")
+            raise ValueError("candidate_search_exhaustive must be boolean")
         raw_stratum = row.get("stratum")
         strata = (raw_stratum,) if isinstance(raw_stratum, str) and raw_stratum else ()
         records.append(
@@ -768,7 +768,7 @@ def truth_records_from_rows(
                 paper_id=paper_id,
                 tex_id=tex_id,
                 exact_candidate_id=candidate if isinstance(candidate, str) else None,
-                candidate_existence_exhaustive=exhaustive,
+                candidate_search_exhaustive=exhaustive,
                 strata=strata,
             )
         )
@@ -792,17 +792,17 @@ def collapse_truth_records(
             )
         target = next(iter(targets), None)
         if target is not None and any(
-            row.exact_candidate_id is None and row.candidate_existence_exhaustive
+            row.exact_candidate_id is None and row.candidate_search_exhaustive
             for row in rows
         ):
-            raise ValueError(f"conflicting candidate-existence truth for {key}")
+            raise ValueError(f"conflicting candidate-search truth for {key}")
         collapsed.append(
             StatementTruth(
                 paper_id=key[0],
                 tex_id=key[1],
                 exact_candidate_id=target,
-                candidate_existence_exhaustive=any(
-                    row.candidate_existence_exhaustive for row in rows
+                candidate_search_exhaustive=any(
+                    row.candidate_search_exhaustive for row in rows
                 ),
                 strata=tuple(sorted({item for row in rows for item in row.strata})),
             )
@@ -832,7 +832,7 @@ def exact_target_counts_for_run(
         raise ValueError(f"truth records name unknown TeX identities: {unknown_truth}")
     canonical_truth = {
         tex_id: ExactTargetTruth(
-            truth.exact_candidate_id, truth.candidate_existence_exhaustive
+            truth.exact_candidate_id, truth.candidate_search_exhaustive
         )
         for tex_id, truth in truth_by_tex.items()
     }
@@ -864,7 +864,7 @@ def score_policy_run(
     surplus_count = len(available_candidate_ids - assigned_candidate_ids)
     selected_count = len(assigned_candidate_ids)
     all_tex_reviewed_exhaustively = len(truth_by_tex) == len(paper.tex_rows) and all(
-        truth.candidate_existence_exhaustive for truth in truth_by_tex.values()
+        truth.candidate_search_exhaustive for truth in truth_by_tex.values()
     )
     quality = raw.render()
     return {
@@ -876,7 +876,7 @@ def score_policy_run(
             "reviewed_tex_rate": rate(raw.reviewed, len(paper.tex_rows)),
             "exact_target_truth_count": raw.exact_target_truth,
             "exhaustive_no_target_truth_count": raw.exhaustive_no_target_truth,
-            "candidate_existence_exhaustive": all_tex_reviewed_exhaustively,
+            "candidate_search_exhaustive": all_tex_reviewed_exhaustively,
         },
         "exact_target_link_quality": quality,
         "end_to_end_tex_recall": {
@@ -888,7 +888,7 @@ def score_policy_run(
             else None,
             "unavailable_reason": None
             if all_tex_reviewed_exhaustively
-            else "candidate_existence_truth_not_exhaustive_for_every_tex_statement",
+            else "candidate_search_truth_not_exhaustive_for_every_tex_statement",
         },
         "operating_coverage": {
             "selected_assignment_count": selected_count,
@@ -1175,7 +1175,7 @@ def build_comparison_report(
         "interpretation_limits": [
             "corpus operating coverage is not human-reviewed precision or recall",
             "unassigned LLM surplus is reported separately and is not a false positive",
-            "end-to-end TeX recall is unavailable without exhaustive candidate-existence review",
+            "end-to-end TeX recall is unavailable without exhaustive candidate-search review",
             "historical checkpoints are comparison-only and cannot seed live assignment",
         ],
     }

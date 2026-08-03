@@ -65,8 +65,8 @@ from app.chat.context.turn_context_snapshot import (
 )
 from app.chat.context.project_documents import (
     PROJECT_DOCUMENT_SNAPSHOT_LEDGER_METADATA_KEY,
-    project_document_snapshot_ledger_from_metadata,
-    project_document_snapshot_ledger_to_metadata,
+    document_ledger_from_metadata,
+    document_ledger_to_metadata,
 )
 from app.chat.thread_workspace_state import (
     THREAD_WORKSPACE_STATE_METADATA_KEY,
@@ -337,7 +337,7 @@ class ChatRepository:
         metadata = {
             "context_baseline": baseline.to_metadata(),
             PROJECT_DOCUMENT_SNAPSHOT_LEDGER_METADATA_KEY: (
-                project_document_snapshot_ledger_to_metadata(fork_document_snapshots)
+                document_ledger_to_metadata(fork_document_snapshots)
             ),
             FORK_BASE_TITLE_METADATA_KEY: fork_base_title,
             FORK_INDEX_METADATA_KEY: fork_index,
@@ -685,7 +685,7 @@ class ChatRepository:
                 f"Chat thread {thread.id} has invalid context baseline metadata: {exc}"
             ) from exc
 
-    def get_thread_project_document_snapshot_ledger(
+    def get_project_document_ledger(
         self,
         thread: ChatThread,
     ) -> tuple[ProjectDocumentSnapshot, ...] | None:
@@ -694,11 +694,11 @@ class ChatRepository:
         metadata = thread_metadata_mapping(thread.metadata_json)
         if PROJECT_DOCUMENT_SNAPSHOT_LEDGER_METADATA_KEY not in metadata:
             return None
-        return project_document_snapshot_ledger_from_metadata(
+        return document_ledger_from_metadata(
             metadata[PROJECT_DOCUMENT_SNAPSHOT_LEDGER_METADATA_KEY]
         )
 
-    def set_thread_project_document_snapshot_ledger(
+    def set_project_document_ledger(
         self,
         thread: ChatThread,
         *,
@@ -706,7 +706,7 @@ class ChatRepository:
     ) -> None:
         """Stage the bounded document projection in the caller transaction."""
 
-        ledger_metadata = project_document_snapshot_ledger_to_metadata(snapshots)
+        ledger_metadata = document_ledger_to_metadata(snapshots)
         stored_metadata = thread_metadata_mapping(thread.metadata_json)
         if (
             stored_metadata.get(PROJECT_DOCUMENT_SNAPSHOT_LEDGER_METADATA_KEY)
@@ -1127,7 +1127,7 @@ class ChatRepository:
     ) -> None:
         """Stage bounded document state from the replacement human snapshot."""
 
-        ledger = self.get_thread_project_document_snapshot_ledger(thread)
+        ledger = self.get_project_document_ledger(thread)
         if ledger is not None:
             snapshots_by_id = {snapshot.id: snapshot for snapshot in ledger}
             ordered_ids = [snapshot.id for snapshot in ledger]
@@ -1139,7 +1139,7 @@ class ChatRepository:
                 if document_id not in snapshots_by_id:
                     ordered_ids.append(document_id)
                 snapshots_by_id[document_id] = event.snapshot
-            self.set_thread_project_document_snapshot_ledger(
+            self.set_project_document_ledger(
                 thread,
                 snapshots=tuple(
                     snapshots_by_id[document_id] for document_id in ordered_ids

@@ -31,20 +31,20 @@ from app.statement_index.resolution import (
 from app.statement_index.schemas import DocumentStatementIndexRecord
 
 
-def build_statement_mention_annotations_part(
+def build_mention_annotations(
     *,
     ui_parts: Sequence[AssistantUiPartV2],
     records: Sequence[DocumentStatementIndexRecord],
 ) -> AssistantStatementMentionAnnotationsPart:
     """Resolve actual ordered assistant text parts into one immutable data part."""
 
-    return build_statement_mention_annotations_part_from_registry(
+    return build_mention_annotations_from_registry(
         ui_parts=ui_parts,
         registry=statement_name_registry_from_document_records(records),
     )
 
 
-def build_statement_mention_annotations_part_from_registry(
+def build_mention_annotations_from_registry(
     *,
     ui_parts: Sequence[AssistantUiPartV2],
     registry: tuple[
@@ -92,7 +92,7 @@ async def append_statement_mention_annotations(
     records = await StatementIndexRepository(session).list_document_statement_records(
         document_id=document_id
     )
-    annotation_part = build_statement_mention_annotations_part(
+    annotation_part = build_mention_annotations(
         ui_parts=ui_parts,
         records=records,
     )

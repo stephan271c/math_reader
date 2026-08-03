@@ -453,7 +453,7 @@ async def test_cached_layout_snapshot_cannot_bypass_statement_revision_fence(
                 ),
                 ocr_markdown=cached.ocr_source.content.markdown,
                 expected_ocr_revision=cached.ocr_source.ocr_revision,
-                expected_pipeline_generation_id=document.pipeline_generation_id,
+                expected_generation_id=document.pipeline_generation_id,
             )
 
     assert cached.ocr_source.content.markdown == "Document text."

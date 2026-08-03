@@ -110,7 +110,7 @@ class DocumentAlignmentRepository:
         *,
         document_id: UUID,
         page_indices: Sequence[int],
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         expected_ocr_revision: int,
     ) -> list[DocumentAlignmentPage]:
         if not page_indices:
@@ -128,8 +128,7 @@ class DocumentAlignmentRepository:
                 exists(
                     select(Document.id).where(
                         Document.id == document_id,
-                        Document.pipeline_generation_id
-                        == expected_pipeline_generation_id,
+                        Document.pipeline_generation_id == expected_generation_id,
                     )
                 )
             )
@@ -144,7 +143,7 @@ class DocumentAlignmentRepository:
         self,
         *,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         expected_ocr_revision: int,
     ) -> tuple[AlignmentPageIdentityRow, ...]:
         """Read deterministic page/source identities without shard hydration."""
@@ -165,8 +164,7 @@ class DocumentAlignmentRepository:
                 exists(
                     select(Document.id).where(
                         Document.id == document_id,
-                        Document.pipeline_generation_id
-                        == expected_pipeline_generation_id,
+                        Document.pipeline_generation_id == expected_generation_id,
                     )
                 )
             )
@@ -190,7 +188,7 @@ class DocumentAlignmentRepository:
         *,
         document_id: UUID,
         page_index: int,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         expected_ocr_revision: int,
     ) -> PageSummaryRow | None:
         """Read provenance and coverage columns without loading shard JSON."""
@@ -218,8 +216,7 @@ class DocumentAlignmentRepository:
                 exists(
                     select(Document.id).where(
                         Document.id == document_id,
-                        Document.pipeline_generation_id
-                        == expected_pipeline_generation_id,
+                        Document.pipeline_generation_id == expected_generation_id,
                     )
                 ),
             )

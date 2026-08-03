@@ -107,8 +107,8 @@ import {
   type ChatRuntimeTestController,
 } from "./chat-runtime-test-controller";
 import {
-  useSessionChatRuntimeDestructiveActions,
-  type SessionChatRuntimeDestructiveActions,
+  useSessionCleanup,
+  type SessionCleanupActions,
 } from "./session-chat-runtime";
 
 ensureCssModuleHooks();
@@ -147,7 +147,7 @@ export function selectedMessageText(
 }
 
 export type RuntimeSnapshot = Readonly<{
-  actions: SessionChatRuntimeDestructiveActions;
+  actions: SessionCleanupActions;
   controller: ChatRuntimeTestController;
   deleteThread: ReturnType<typeof useThreadDelete>["deleteThread"];
   localThreadId: string;
@@ -157,7 +157,7 @@ export type RuntimeSnapshot = Readonly<{
 type ProbeSnapshot = Omit<RuntimeSnapshot, "controller">;
 
 function Probe({ onSnapshot }: { onSnapshot: (value: ProbeSnapshot) => void }) {
-  const actions = useSessionChatRuntimeDestructiveActions();
+  const actions = useSessionCleanup();
   const localThreadId = useAuiState((state) => state.threadListItem.id);
   const {
     activeProjectId,

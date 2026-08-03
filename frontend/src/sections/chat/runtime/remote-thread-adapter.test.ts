@@ -87,7 +87,7 @@ function fixture(
     },
     createCreationToken: () =>
       `stable-creation-token-${++creationTokenSequence}`,
-    destructiveActions: {
+    cleanupActions: {
       detachProjectReaders() {},
       detachThreadReader(target) {
         events.push(`detach:${target.projectId}:${target.threadId}`);

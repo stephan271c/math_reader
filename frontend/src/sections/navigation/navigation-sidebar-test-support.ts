@@ -23,8 +23,8 @@ import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ChatThread } from "@/lib/chat/types";
 import { SelectionProvider } from "@/providers/selection";
 import {
-  SessionChatRuntimeDestructiveActionsProvider,
-  type SessionChatRuntimeDestructiveActions,
+  SessionCleanupProvider,
+  type SessionCleanupActions,
 } from "@/sections/chat/runtime/session-chat-runtime";
 import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
 import { PdfViewerProvider } from "@/sections/pdf-viewer/PdfViewerRuntime";
@@ -44,7 +44,7 @@ type NuqsAdapterProps = Omit<
 };
 const OptionalChildrenNuqsTestingAdapter =
   NuqsTestingAdapter as ComponentType<NuqsAdapterProps>;
-const inertRuntimeActions: SessionChatRuntimeDestructiveActions = {
+const inertRuntimeActions: SessionCleanupActions = {
   detachProjectReaders: () => undefined,
   detachThreadReader: () => undefined,
 };
@@ -140,7 +140,7 @@ function SidebarHarness({
   initialData: NavigationInitialData;
   initialSearchParams: string;
   onUrlUpdate: (event: UrlUpdateEvent) => void;
-  runtimeActions?: SessionChatRuntimeDestructiveActions;
+  runtimeActions?: SessionCleanupActions;
   withOverlayPortalContainer?: boolean;
 }) {
   const [queryClient] = useState(() => {
@@ -188,7 +188,7 @@ function SidebarHarness({
         WorkspaceNavigationProvider,
         null,
         createElement(
-          SessionChatRuntimeDestructiveActionsProvider,
+          SessionCleanupProvider,
           { actions: runtimeActions },
           createElement(
             ProjectActionsProvider,

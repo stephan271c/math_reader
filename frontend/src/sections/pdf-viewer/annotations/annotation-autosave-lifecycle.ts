@@ -39,48 +39,48 @@ export type AnnotationAutosaveDocumentState =
   | RetryableDirtyAnnotationAutosaveState
   | FailedAnnotationAutosaveState;
 
-export function cleanAnnotationAutosaveDocumentState(): AnnotationAutosaveDocumentState {
+export function cleanAutosaveState(): AnnotationAutosaveDocumentState {
   return { phase: "clean" };
 }
 
-export function annotationAutosaveDocumentIsTracked(
+export function isAutosaveStateTracked(
   state: AnnotationAutosaveDocumentState,
 ): boolean {
   return state.phase !== "clean";
 }
 
-export function annotationAutosaveDebounceTimer(
+export function autosaveDebounceTimer(
   state: AnnotationAutosaveDocumentState,
 ): number | null {
   return state.phase === "debouncing" ? state.timer : null;
 }
 
-export function annotationAutosaveAttempt(
+export function autosaveAttempt(
   state: AnnotationAutosaveDocumentState,
 ): AnnotationAutosaveAttempt | null {
   return state.phase === "saving" ? state.attempt : null;
 }
 
-export function annotationAutosaveAttemptIsCurrent(
+export function isCurrentAutosaveAttempt(
   state: AnnotationAutosaveDocumentState,
   attempt: AnnotationAutosaveAttempt,
 ): state is SavingAnnotationAutosaveState {
   return state.phase === "saving" && state.attempt === attempt;
 }
 
-export function annotationAutosaveIsSaving(
+export function isAutosaveSaving(
   state: AnnotationAutosaveDocumentState,
 ): boolean {
   return state.phase === "saving";
 }
 
-export function annotationAutosaveShouldSchedule(
+export function shouldScheduleAutosave(
   state: AnnotationAutosaveDocumentState,
 ): boolean {
   return state.phase === "dirty" || state.phase === "retryable-dirty";
 }
 
-export function markAnnotationAutosaveDirty(
+export function markAutosaveDirty(
   state: AnnotationAutosaveDocumentState,
 ): AnnotationAutosaveDocumentState {
   if (state.phase === "saving") {
@@ -92,11 +92,11 @@ export function markAnnotationAutosaveDirty(
   return { phase: "dirty" };
 }
 
-export function markAnnotationAutosaveDebouncing(
+export function markAutosaveDebouncing(
   state: AnnotationAutosaveDocumentState,
   timer: number,
 ): AnnotationAutosaveDocumentState {
-  if (!annotationAutosaveShouldSchedule(state)) {
+  if (!shouldScheduleAutosave(state)) {
     return state;
   }
   return {
@@ -105,7 +105,7 @@ export function markAnnotationAutosaveDebouncing(
   };
 }
 
-export function clearAnnotationAutosaveDebounce(
+export function clearAutosaveDebounce(
   state: AnnotationAutosaveDocumentState,
 ): AnnotationAutosaveDocumentState {
   if (state.phase !== "debouncing") {
@@ -114,11 +114,11 @@ export function clearAnnotationAutosaveDebounce(
   return { phase: "dirty" };
 }
 
-export function startAnnotationAutosaveAttempt(
+export function startAutosaveAttempt(
   state: AnnotationAutosaveDocumentState,
   attempt: AnnotationAutosaveAttempt,
 ): AnnotationAutosaveDocumentState {
-  if (!annotationAutosaveShouldSchedule(state)) {
+  if (!shouldScheduleAutosave(state)) {
     return state;
   }
   return {
@@ -128,7 +128,7 @@ export function startAnnotationAutosaveAttempt(
   };
 }
 
-export function completeAnnotationAutosaveAttempt(
+export function completeAutosaveAttempt(
   state: AnnotationAutosaveDocumentState,
   attempt: AnnotationAutosaveAttempt,
   {
@@ -139,7 +139,7 @@ export function completeAnnotationAutosaveAttempt(
     savedCurrentAttempt: boolean;
   },
 ): AnnotationAutosaveDocumentState {
-  if (!annotationAutosaveAttemptIsCurrent(state, attempt)) {
+  if (!isCurrentAutosaveAttempt(state, attempt)) {
     return state;
   }
 
@@ -152,14 +152,14 @@ export function completeAnnotationAutosaveAttempt(
   if (!savedCurrentAttempt) {
     return { phase: "failed" };
   }
-  return cleanAnnotationAutosaveDocumentState();
+  return cleanAutosaveState();
 }
 
-export function retireAnnotationAutosaveAttempt(
+export function retireAutosaveAttempt(
   state: AnnotationAutosaveDocumentState,
   attempt: AnnotationAutosaveAttempt,
 ): AnnotationAutosaveDocumentState {
-  if (!annotationAutosaveAttemptIsCurrent(state, attempt)) {
+  if (!isCurrentAutosaveAttempt(state, attempt)) {
     return state;
   }
   return { phase: "retryable-dirty" };

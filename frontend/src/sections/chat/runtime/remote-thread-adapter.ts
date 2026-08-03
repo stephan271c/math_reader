@@ -22,7 +22,7 @@ import {
   setChatThreadDetailCache,
 } from "@/hooks/use-server-state";
 import type { ChatNavigationIntent } from "./chat-runtime-coordinator";
-import type { SessionChatRuntimeDestructiveActions } from "./session-chat-runtime";
+import type { SessionCleanupActions } from "./session-chat-runtime";
 import {
   beginThreadInitialization,
   captureThreadInitializationWorkspace,
@@ -46,7 +46,7 @@ export type RemoteThreadAdapterPorts = Readonly<{
     canonicalId: ReturnType<typeof canonicalThreadId> | null,
   ) => ThreadOwnership;
   createCreationToken: () => string;
-  destructiveActions: SessionChatRuntimeDestructiveActions;
+  cleanupActions: SessionCleanupActions;
   directory: Pick<ProjectThreadDirectory, "list">;
   operations?: RemoteThreadOperations;
   ownerships: ThreadOwnershipDirectory;
@@ -69,7 +69,7 @@ export function createRemoteThreadAdapter({
   captureWorkspace,
   claimOwnership,
   createCreationToken,
-  destructiveActions,
+  cleanupActions,
   directory,
   operations = DEFAULT_OPERATIONS,
   ownerships,
@@ -262,7 +262,7 @@ export function createRemoteThreadAdapter({
         );
       }
       await operations.delete(owner.apiUrl, owner.projectId, targetThreadId);
-      destructiveActions.detachThreadReader({
+      cleanupActions.detachThreadReader({
         apiUrl: owner.apiUrl,
         projectId: owner.projectId,
         threadId: targetThreadId,

@@ -42,7 +42,7 @@ def dispatch_pipeline_task(
     *,
     spec: PipelineTaskDispatchSpec,
     document_id: UUID,
-    expected_pipeline_generation_id: UUID,
+    expected_generation_id: UUID,
     task_args: Sequence[Any] = (),
     parent_request_id: str | None,
     task_headers: Mapping[str, PipelineTaskHeaderValue] | None = None,
@@ -51,15 +51,15 @@ def dispatch_pipeline_task(
 
     if not isinstance(document_id, UUID):
         raise TypeError("document_id must be a UUID.")
-    if not isinstance(expected_pipeline_generation_id, UUID):
-        raise TypeError("expected_pipeline_generation_id must be a UUID.")
+    if not isinstance(expected_generation_id, UUID):
+        raise TypeError("expected_generation_id must be a UUID.")
     validated_parent_request_id = validate_optional_parent_request_id(parent_request_id)
     headers: dict[str, PipelineTaskHeaderValue] = (
         {}
         if validated_parent_request_id is None
         else {PARENT_REQUEST_ID_HEADER: validated_parent_request_id}
     )
-    headers[PIPELINE_GENERATION_ID_HEADER] = expected_pipeline_generation_id
+    headers[PIPELINE_GENERATION_ID_HEADER] = expected_generation_id
     if task_headers is not None:
         if (
             PARENT_REQUEST_ID_HEADER in task_headers

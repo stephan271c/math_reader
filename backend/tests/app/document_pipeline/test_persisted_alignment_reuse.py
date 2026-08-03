@@ -55,7 +55,7 @@ async def test_persisted_alignment_is_reused_by_statements_and_rag(
     )
 
     async with session_factory() as session:
-        build_result = await AlignmentIndexService().build_or_replace_all_alignment_pages_for_document(
+        build_result = await AlignmentIndexService().rebuild_document_alignment(
             document_id=document_id,
             session=session,
         )

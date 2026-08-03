@@ -44,17 +44,15 @@ class ExactTargetTruth:
     """Representation-independent reviewed truth for one statement identity."""
 
     exact_candidate_id: Hashable | None
-    candidate_existence_exhaustive: bool = False
+    candidate_search_exhaustive: bool = False
 
     def __post_init__(self) -> None:
-        if not isinstance(self.candidate_existence_exhaustive, bool):
-            raise TypeError("candidate-existence review flag must be boolean")
+        if not isinstance(self.candidate_search_exhaustive, bool):
+            raise TypeError("candidate-search review flag must be boolean")
 
     @property
     def eligible(self) -> bool:
-        return (
-            self.exact_candidate_id is not None or self.candidate_existence_exhaustive
-        )
+        return self.exact_candidate_id is not None or self.candidate_search_exhaustive
 
 
 @dataclass(frozen=True, slots=True)

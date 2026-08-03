@@ -6,18 +6,18 @@ import type {
 import type { WithTransientHighlightsSuspended } from "@/sections/pdf-viewer/highlights/transient-highlight-controller";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import {
-  annotationAutosaveAttempt,
-  annotationAutosaveAttemptIsCurrent,
-  annotationAutosaveDebounceTimer,
-  annotationAutosaveDocumentIsTracked,
-  annotationAutosaveShouldSchedule,
-  cleanAnnotationAutosaveDocumentState,
-  clearAnnotationAutosaveDebounce,
-  completeAnnotationAutosaveAttempt,
-  markAnnotationAutosaveDebouncing,
-  markAnnotationAutosaveDirty,
-  retireAnnotationAutosaveAttempt,
-  startAnnotationAutosaveAttempt,
+  autosaveAttempt,
+  isCurrentAutosaveAttempt,
+  autosaveDebounceTimer,
+  isAutosaveStateTracked,
+  shouldScheduleAutosave,
+  cleanAutosaveState,
+  clearAutosaveDebounce,
+  completeAutosaveAttempt,
+  markAutosaveDebouncing,
+  markAutosaveDirty,
+  retireAutosaveAttempt,
+  startAutosaveAttempt,
   type AnnotationAutosaveAttempt,
   type AnnotationAutosaveDocumentState,
 } from "./annotation-autosave-lifecycle";
@@ -117,13 +117,11 @@ export class AnnotationAutosaveCoordinator {
     }
 
     const state = this.documentState(viewerDocumentId);
-    const timer = annotationAutosaveDebounceTimer(state);
+    const timer = autosaveDebounceTimer(state);
     if (timer !== null) {
       this.clock.cancel(timer);
     }
-    const dirtyState = markAnnotationAutosaveDirty(
-      clearAnnotationAutosaveDebounce(state),
-    );
+    const dirtyState = markAutosaveDirty(clearAutosaveDebounce(state));
     this.commitDocumentState(viewerDocumentId, dirtyState);
     this.scheduleIfEligible(viewerDocumentId);
   };
@@ -133,7 +131,7 @@ export class AnnotationAutosaveCoordinator {
     this.context = context;
 
     for (const [viewerDocumentId, state] of [...this.documentStates]) {
-      const attempt = annotationAutosaveAttempt(state);
+      const attempt = autosaveAttempt(state);
       const backendDocumentId =
         context.viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
 
@@ -144,7 +142,7 @@ export class AnnotationAutosaveCoordinator {
       ) {
         this.commitDocumentState(
           viewerDocumentId,
-          retireAnnotationAutosaveAttempt(state, attempt),
+          retireAutosaveAttempt(state, attempt),
         );
         attempt.controller.abort();
       } else if (!backendDocumentId) {
@@ -161,9 +159,9 @@ export class AnnotationAutosaveCoordinator {
     for (const [viewerDocumentId, state] of [...this.documentStates]) {
       if (nextOpenDocumentIds.has(viewerDocumentId)) continue;
       this.documentStates.delete(viewerDocumentId);
-      const timer = annotationAutosaveDebounceTimer(state);
+      const timer = autosaveDebounceTimer(state);
       if (timer !== null) this.clock.cancel(timer);
-      annotationAutosaveAttempt(state)?.controller.abort();
+      autosaveAttempt(state)?.controller.abort();
     }
     this.openDocumentIds.clear();
     for (const viewerDocumentId of nextOpenDocumentIds) {
@@ -178,26 +176,23 @@ export class AnnotationAutosaveCoordinator {
     this.documentStates.clear();
     this.openDocumentIds.clear();
     for (const state of ownedStates) {
-      const timer = annotationAutosaveDebounceTimer(state);
+      const timer = autosaveDebounceTimer(state);
       if (timer !== null) this.clock.cancel(timer);
-      annotationAutosaveAttempt(state)?.controller.abort();
+      autosaveAttempt(state)?.controller.abort();
     }
   }
 
   private documentState(
     viewerDocumentId: string,
   ): AnnotationAutosaveDocumentState {
-    return (
-      this.documentStates.get(viewerDocumentId) ??
-      cleanAnnotationAutosaveDocumentState()
-    );
+    return this.documentStates.get(viewerDocumentId) ?? cleanAutosaveState();
   }
 
   private commitDocumentState(
     viewerDocumentId: string,
     state: AnnotationAutosaveDocumentState,
   ): void {
-    if (annotationAutosaveDocumentIsTracked(state)) {
+    if (isAutosaveStateTracked(state)) {
       this.documentStates.set(viewerDocumentId, state);
     } else {
       this.documentStates.delete(viewerDocumentId);
@@ -206,19 +201,16 @@ export class AnnotationAutosaveCoordinator {
 
   private clearDebounce(viewerDocumentId: string): void {
     const state = this.documentState(viewerDocumentId);
-    const timer = annotationAutosaveDebounceTimer(state);
+    const timer = autosaveDebounceTimer(state);
     if (timer === null) return;
     this.clock.cancel(timer);
-    this.commitDocumentState(
-      viewerDocumentId,
-      clearAnnotationAutosaveDebounce(state),
-    );
+    this.commitDocumentState(viewerDocumentId, clearAutosaveDebounce(state));
   }
 
   private scheduleIfEligible(viewerDocumentId: string): void {
     if (this.disposed || !this.openDocumentIds.has(viewerDocumentId)) return;
     const state = this.documentState(viewerDocumentId);
-    if (!annotationAutosaveShouldSchedule(state)) return;
+    if (!shouldScheduleAutosave(state)) return;
     if (!this.context.annotationAutosavePort.getAutosaveHandle()) return;
     if (
       !this.context.viewerIdentity.backendDocumentIdForViewerId(
@@ -230,16 +222,16 @@ export class AnnotationAutosaveCoordinator {
 
     const timer = this.clock.schedule(() => {
       const currentState = this.documentState(viewerDocumentId);
-      if (annotationAutosaveDebounceTimer(currentState) !== timer) return;
+      if (autosaveDebounceTimer(currentState) !== timer) return;
       this.commitDocumentState(
         viewerDocumentId,
-        clearAnnotationAutosaveDebounce(currentState),
+        clearAutosaveDebounce(currentState),
       );
       void this.runAutosave(viewerDocumentId);
     }, ANNOTATION_AUTOSAVE_DELAY_MS);
     this.commitDocumentState(
       viewerDocumentId,
-      markAnnotationAutosaveDebouncing(state, timer),
+      markAutosaveDebouncing(state, timer),
     );
   }
 
@@ -250,10 +242,7 @@ export class AnnotationAutosaveCoordinator {
     return (
       !this.disposed &&
       this.openDocumentIds.has(viewerDocumentId) &&
-      annotationAutosaveAttemptIsCurrent(
-        this.documentState(viewerDocumentId),
-        attempt,
-      ) &&
+      isCurrentAutosaveAttempt(this.documentState(viewerDocumentId), attempt) &&
       this.context.apiUrl === attempt.apiUrl &&
       this.context.viewerIdentity.viewerDocumentMatchesBackendDocumentId(
         viewerDocumentId,
@@ -264,7 +253,7 @@ export class AnnotationAutosaveCoordinator {
 
   private async runAutosave(viewerDocumentId: string): Promise<void> {
     const state = this.documentState(viewerDocumentId);
-    if (!annotationAutosaveShouldSchedule(state)) return;
+    if (!shouldScheduleAutosave(state)) return;
     const autosaveHandle =
       this.context.annotationAutosavePort.getAutosaveHandle();
     const backendDocumentId =
@@ -278,8 +267,8 @@ export class AnnotationAutosaveCoordinator {
       backendDocumentId,
       controller: new AbortController(),
     };
-    const savingState = startAnnotationAutosaveAttempt(state, attempt);
-    if (!annotationAutosaveAttemptIsCurrent(savingState, attempt)) return;
+    const savingState = startAutosaveAttempt(state, attempt);
+    if (!isCurrentAutosaveAttempt(savingState, attempt)) return;
     this.commitDocumentState(viewerDocumentId, savingState);
 
     const suspension = this.context.withTransientHighlightsSuspended;
@@ -325,12 +314,11 @@ export class AnnotationAutosaveCoordinator {
       }
     } finally {
       const currentState = this.documentState(viewerDocumentId);
-      if (!annotationAutosaveAttemptIsCurrent(currentState, attempt)) return;
-      const nextState = completeAnnotationAutosaveAttempt(
-        currentState,
-        attempt,
-        { canceledOrStale, savedCurrentAttempt },
-      );
+      if (!isCurrentAutosaveAttempt(currentState, attempt)) return;
+      const nextState = completeAutosaveAttempt(currentState, attempt, {
+        canceledOrStale,
+        savedCurrentAttempt,
+      });
       this.commitDocumentState(viewerDocumentId, nextState);
       this.scheduleIfEligible(viewerDocumentId);
     }

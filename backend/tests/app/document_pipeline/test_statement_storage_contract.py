@@ -96,7 +96,7 @@ async def test_statement_state_storage_requires_existing_artifact(
                 app_resolved_statements=_app_resolved({"statements": []}),
                 ocr_markdown=OCR_MARKDOWN,
                 expected_ocr_revision=0,
-                expected_pipeline_generation_id=document.pipeline_generation_id,
+                expected_generation_id=document.pipeline_generation_id,
             )
 
         artifact = await session.get(DocumentArtifact, document_id)
@@ -130,7 +130,7 @@ async def test_statement_state_storage_requires_ocr_artifact_before_writes(
                 app_resolved_statements=_app_resolved(_resolved_payload()),
                 ocr_markdown=OCR_MARKDOWN,
                 expected_ocr_revision=0,
-                expected_pipeline_generation_id=document.pipeline_generation_id,
+                expected_generation_id=document.pipeline_generation_id,
             )
 
         document = await session.get(Document, document_id)
@@ -192,7 +192,7 @@ async def test_statement_state_storage_rejects_stale_ocr_revision_before_writes(
                 app_resolved_statements=_app_resolved(_resolved_payload()),
                 ocr_markdown="Different OCR markdown.",
                 expected_ocr_revision=1,
-                expected_pipeline_generation_id=document.pipeline_generation_id,
+                expected_generation_id=document.pipeline_generation_id,
             )
 
         document = await session.get(Document, document_id)
@@ -250,7 +250,7 @@ async def test_statement_state_storage_rejects_older_revision_with_same_text(
                 app_resolved_statements=_app_resolved(_resolved_payload()),
                 ocr_markdown=OCR_MARKDOWN,
                 expected_ocr_revision=2,
-                expected_pipeline_generation_id=document.pipeline_generation_id,
+                expected_generation_id=document.pipeline_generation_id,
             )
 
         chunk_ids = list(
@@ -299,7 +299,7 @@ async def test_statement_state_storage_claims_matching_source_and_replaces_outpu
             app_resolved_statements=_app_resolved(_resolved_payload()),
             ocr_markdown=OCR_MARKDOWN,
             expected_ocr_revision=artifact.ocr_revision,
-            expected_pipeline_generation_id=document.pipeline_generation_id,
+            expected_generation_id=document.pipeline_generation_id,
         )
 
         statements = list(
@@ -357,7 +357,7 @@ async def test_late_same_generation_statement_delivery_preserves_current_rag_wor
         async with session_factory() as session:
             await DocumentPipelineStateService(session).store_statement_success(
                 document_id=document_id,
-                expected_pipeline_generation_id=generation_id,
+                expected_generation_id=generation_id,
                 app_resolved_statements=statements,
                 ocr_markdown=OCR_MARKDOWN,
                 expected_ocr_revision=1,
@@ -483,7 +483,7 @@ async def test_stale_statement_publication_loses_to_same_markdown_new_geometry(
                     app_resolved_statements=_app_resolved(_resolved_payload()),
                     ocr_markdown=OCR_MARKDOWN,
                     expected_ocr_revision=stale_ocr_revision,
-                    expected_pipeline_generation_id=document.pipeline_generation_id,
+                    expected_generation_id=document.pipeline_generation_id,
                 )
 
     stale_publication = asyncio.create_task(publish_stale_result())

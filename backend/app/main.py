@@ -33,7 +33,7 @@ from app.core.exception_handlers import register_exception_handlers
 from app.core.request_id import request_id_middleware
 from app.db.session import get_session_factory
 from app.ingestion.maintenance import (
-    best_effort_prune_extraction_pipeline_configs_once_per_day,
+    run_daily_extraction_config_prune,
 )
 from app.observability.logging import configure_logging
 from app.observability.maintenance import (
@@ -66,7 +66,7 @@ async def _run_startup_maintenance(app: FastAPI, *, run_at: datetime) -> None:
     )
     await _run_startup_maintenance_step(
         "extraction pipeline config cleanup",
-        best_effort_prune_extraction_pipeline_configs_once_per_day(
+        run_daily_extraction_config_prune(
             session_factory,
             gate=app.state.extraction_config_prune_gate,
             run_at=run_at,

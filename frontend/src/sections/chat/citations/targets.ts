@@ -237,7 +237,7 @@ function statementCitationSourceFromDetail(
   };
 }
 
-function statementCitationSourceFromStatementSearchSource(
+function citationSourceFromSearchSource(
   source: StatementSearchSourceData,
 ): StatementCitationSource | null {
   const statementTarget = source.targets.find(
@@ -278,9 +278,7 @@ export function citationTargetsFromMessageParts(
     }
 
     if (part.type === "data-statement-search-source") {
-      const source = statementCitationSourceFromStatementSearchSource(
-        part.data,
-      );
+      const source = citationSourceFromSearchSource(part.data);
       if (source) targets.push(statementCitationTarget(source));
     }
   }
@@ -311,7 +309,7 @@ export function pageIndicesForCitationTarget(
     : uniquePageIndicesFromRegions(target.regions);
 }
 
-export function citationHighlightTargetsFromStatementSearchSource(
+export function highlightsFromSearchSource(
   source: StatementSearchSourceData,
 ): CitationHighlightTarget[] {
   return source.targets.flatMap((target, index) => {

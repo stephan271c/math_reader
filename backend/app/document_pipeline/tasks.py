@@ -108,7 +108,7 @@ def build_celery_document_pipeline_publisher(
 async def _mark_current_statement_phase_failed(
     session_factory: async_sessionmaker[AsyncSession],
     document_id: UUID,
-    expected_pipeline_generation_id: UUID,
+    expected_generation_id: UUID,
 ) -> bool:
     """Mark statement failure after an exception; False means the document is gone."""
 
@@ -117,7 +117,7 @@ async def _mark_current_statement_phase_failed(
             await DocumentPipelineStateService(session).update_status(
                 document_id,
                 DocumentStatus.statement_failed,
-                expected_pipeline_generation_id=expected_pipeline_generation_id,
+                expected_generation_id=expected_generation_id,
             )
         except (
             DocumentPipelineDocumentMissing,
@@ -135,7 +135,7 @@ async def _run_document_ocr_task(
     document_id: UUID,
     extraction_config_reference: ExtractionConfigReferencePayload | None = None,
     *,
-    expected_pipeline_generation_id: UUID,
+    expected_generation_id: UUID,
     correlation: CorrelationSnapshot,
 ) -> PipelineTaskOutcome:
     """Run OCR under task lifecycle and continue only after completed work."""
@@ -156,7 +156,7 @@ async def _run_document_ocr_task(
         )
         outcome = await service.process_document(
             document_id,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
             correlation=task_correlation,
         )
         if outcome != PipelineTaskOutcome.COMPLETED:
@@ -167,7 +167,7 @@ async def _run_document_ocr_task(
         ).continue_after(
             PipelinePhase.OCR,
             document_id=document_id,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
             extraction_config_reference=extraction_config_reference,
             correlation=task_correlation,
         )
@@ -185,15 +185,15 @@ def process_document_ocr_task(
     document_id: UUID,
     extraction_config_reference: ExtractionConfigReferencePayload | None = None,
 ) -> None:
-    expected_pipeline_generation_id = _task_pipeline_generation(self.request)
+    expected_generation_id = _task_pipeline_generation(self.request)
     operation = (
-        (lambda _correlation: _return_task_outcome(expected_pipeline_generation_id))
-        if isinstance(expected_pipeline_generation_id, PipelineTaskOutcome)
+        (lambda _correlation: _return_task_outcome(expected_generation_id))
+        if isinstance(expected_generation_id, PipelineTaskOutcome)
         else (
             lambda correlation: _run_document_ocr_task(
                 document_id,
                 extraction_config_reference,
-                expected_pipeline_generation_id=expected_pipeline_generation_id,
+                expected_generation_id=expected_generation_id,
                 correlation=correlation,
             )
         )
@@ -239,7 +239,7 @@ async def process_document_statements(
     parent_request_id: str | None = None,
     correlation: CorrelationSnapshot | None = None,
     *,
-    expected_pipeline_generation_id: UUID,
+    expected_generation_id: UUID,
     settings: Settings,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> PipelineTaskOutcome:
@@ -267,7 +267,7 @@ async def process_document_statements(
         ).one_or_none()
     if current is None:
         return PipelineTaskOutcome.SKIPPED
-    if current.pipeline_generation_id != expected_pipeline_generation_id:
+    if current.pipeline_generation_id != expected_generation_id:
         return PipelineTaskOutcome.SKIPPED_STALE_GENERATION
     current_status = current.status
     if current_status == DocumentStatus.chunks_pending:
@@ -279,7 +279,7 @@ async def process_document_statements(
         ).continue_after(
             PipelinePhase.STATEMENT_EXTRACTION,
             document_id=document_id,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
             correlation=task_correlation,
         )
     if current_status in {
@@ -296,7 +296,7 @@ async def process_document_statements(
             await DocumentPipelineStateService(session).update_status(
                 document_id,
                 DocumentStatus.statements_pending,
-                expected_pipeline_generation_id=expected_pipeline_generation_id,
+                expected_generation_id=expected_generation_id,
             )
             await session.commit()
         parsed_config = await ExtractionConfigResolver(
@@ -312,7 +312,7 @@ async def process_document_statements(
         )
         await statement_service.run_statement_extraction(
             document_id=document_id,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
             config=_build_statement_pipeline_config(parsed_config, settings=settings),
             correlation=task_correlation,
         )
@@ -330,7 +330,7 @@ async def process_document_statements(
         if not await _mark_current_statement_phase_failed(
             session_factory,
             document_id,
-            expected_pipeline_generation_id,
+            expected_generation_id,
         ):
             return PipelineTaskOutcome.SKIPPED
         raise
@@ -340,7 +340,7 @@ async def process_document_statements(
     ).continue_after(
         PipelinePhase.STATEMENT_EXTRACTION,
         document_id=document_id,
-        expected_pipeline_generation_id=expected_pipeline_generation_id,
+        expected_generation_id=expected_generation_id,
         correlation=task_correlation,
     )
 
@@ -349,14 +349,14 @@ async def _run_document_statements_task(
     document_id: UUID,
     extraction_config_reference: ExtractionConfigReferencePayload | None = None,
     *,
-    expected_pipeline_generation_id: UUID,
+    expected_generation_id: UUID,
     correlation: CorrelationSnapshot,
 ) -> PipelineTaskOutcome:
     async with task_session_factory_context() as session_factory:
         return await process_document_statements(
             document_id,
             extraction_config_reference,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
             correlation=correlation,
             settings=settings,
             session_factory=session_factory,
@@ -381,15 +381,15 @@ def process_document_statements_task(
     # Temporary edge compatibility for already-serialized local queue payloads.
     # Admission owns cache invalidation; workers intentionally discard this bit.
     del force_refresh
-    expected_pipeline_generation_id = _task_pipeline_generation(self.request)
+    expected_generation_id = _task_pipeline_generation(self.request)
     operation = (
-        (lambda _correlation: _return_task_outcome(expected_pipeline_generation_id))
-        if isinstance(expected_pipeline_generation_id, PipelineTaskOutcome)
+        (lambda _correlation: _return_task_outcome(expected_generation_id))
+        if isinstance(expected_generation_id, PipelineTaskOutcome)
         else (
             lambda correlation: _run_document_statements_task(
                 document_id,
                 extraction_config_reference,
-                expected_pipeline_generation_id=expected_pipeline_generation_id,
+                expected_generation_id=expected_generation_id,
                 correlation=correlation,
             )
         )
@@ -412,7 +412,7 @@ async def process_document_rag(
     lease_policy: RAGLeasePolicy,
     session_factory: async_sessionmaker[AsyncSession],
     embedding_runtime: EmbeddingRuntime,
-    expected_pipeline_generation_id: UUID,
+    expected_generation_id: UUID,
     correlation: CorrelationSnapshot | None = None,
     run_token: UUID | None = None,
     redelivered: bool = False,
@@ -435,7 +435,7 @@ async def process_document_rag(
         )
     if current_generation_id is None:
         return PipelineTaskOutcome.SKIPPED
-    if current_generation_id != expected_pipeline_generation_id:
+    if current_generation_id != expected_generation_id:
         return PipelineTaskOutcome.SKIPPED_STALE_GENERATION
     resolved_run_token = run_token
     if resolved_run_token is None:
@@ -451,7 +451,7 @@ async def process_document_rag(
                 document_id,
                 allow_prepared_handoff=True,
                 require_ready_artifact=(task_correlation.celery_task_id is not None),
-                expected_pipeline_generation_id=(expected_pipeline_generation_id),
+                expected_generation_id=(expected_generation_id),
             )
             if admission is None:
                 return PipelineTaskOutcome.SKIPPED
@@ -462,7 +462,7 @@ async def process_document_rag(
         recovery_deadline = await RAGWorkRepository(session, lease_policy).claim(
             document_id,
             run_token=resolved_run_token,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
             redelivered=redelivered,
         )
         await session.commit()
@@ -470,7 +470,7 @@ async def process_document_rag(
         return PipelineTaskOutcome.SKIPPED
     fence = RAGExecutionFence(
         document_id=document_id,
-        pipeline_generation_id=expected_pipeline_generation_id,
+        pipeline_generation_id=expected_generation_id,
         run_token=resolved_run_token,
     )
     try:
@@ -518,7 +518,7 @@ async def _run_document_rag_task(
     document_id: UUID,
     *,
     correlation: CorrelationSnapshot,
-    expected_pipeline_generation_id: UUID,
+    expected_generation_id: UUID,
     run_token: UUID | None = None,
     redelivered: bool = False,
 ) -> PipelineTaskOutcome:
@@ -528,7 +528,7 @@ async def _run_document_rag_task(
             correlation=correlation,
             run_token=run_token,
             redelivered=redelivered,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
             settings=settings,
             lease_policy=rag_lease_policy,
             session_factory=session_factory,
@@ -547,16 +547,16 @@ async def _run_document_rag_task(
 )
 def process_document_rag_task(self, document_id: UUID) -> None:
     run_token = _task_uuid_header(self.request, RAG_RUN_TOKEN_HEADER)
-    expected_pipeline_generation_id = _task_pipeline_generation(self.request)
+    expected_generation_id = _task_pipeline_generation(self.request)
     redelivered = _task_was_redelivered(self.request)
 
     async def operation(correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
-        if isinstance(expected_pipeline_generation_id, PipelineTaskOutcome):
-            return expected_pipeline_generation_id
+        if isinstance(expected_generation_id, PipelineTaskOutcome):
+            return expected_generation_id
         return await _run_document_rag_task(
             document_id,
             correlation=correlation,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
             run_token=run_token,
             redelivered=redelivered,
         )

@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.project_documents import (
-    ProjectDocumentSnapshotLedgerInvalidError,
+    InvalidDocumentLedgerError,
     project_document_context_diff,
 )
 from app.chat.context.selection_types import ChatSelection
@@ -127,11 +127,9 @@ async def resolve_new_turn_context(
         current_pdf=resolved_current_pdf.context,
         document_loader=document_loader,
     )
-    known_document_snapshots = repository.get_thread_project_document_snapshot_ledger(
-        thread
-    )
+    known_document_snapshots = repository.get_project_document_ledger(thread)
     if known_document_snapshots is None:
-        raise ProjectDocumentSnapshotLedgerInvalidError(
+        raise InvalidDocumentLedgerError(
             "Persisted project document snapshot ledger is missing."
         )
     current_document_snapshots = tuple(await document_loader.list())
@@ -139,7 +137,7 @@ async def resolve_new_turn_context(
         known_snapshots=known_document_snapshots,
         documents=current_document_snapshots,
     )
-    repository.set_thread_project_document_snapshot_ledger(
+    repository.set_project_document_ledger(
         thread,
         snapshots=current_document_snapshots,
     )
@@ -167,7 +165,7 @@ async def resolve_new_turn_context(
         turn_context=snapshot_from_turn_context(
             inputs=build_inputs,
             messages=generated_context_drafts,
-            prior_last_announced_reading_position=latest_reading_position,
+            prior_announced_position=latest_reading_position,
         ),
     )
 
@@ -199,8 +197,8 @@ async def resolve_replay_turn_context(
         current_pdf=resolved_current_pdf.context,
         document_loader=document_loader,
     )
-    if repository.get_thread_project_document_snapshot_ledger(thread) is None:
-        raise ProjectDocumentSnapshotLedgerInvalidError(
+    if repository.get_project_document_ledger(thread) is None:
+        raise InvalidDocumentLedgerError(
             "Persisted project document snapshot ledger is missing."
         )
     # Edits change user text, so statement mentions must be recomputed.
@@ -238,7 +236,7 @@ async def resolve_replay_turn_context(
         turn_context=snapshot_from_turn_context(
             inputs=build_inputs,
             messages=generated_context_drafts,
-            prior_last_announced_reading_position=prior_reading_position,
+            prior_announced_position=prior_reading_position,
         ),
     )
 

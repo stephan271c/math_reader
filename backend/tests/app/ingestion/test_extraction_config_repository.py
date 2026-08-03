@@ -64,10 +64,10 @@ class _FakeDispatchGateway:
         document_id,
         extraction_config_reference,
         *,
-        expected_pipeline_generation_id,
+        expected_generation_id,
         parent_request_id,
     ) -> EnqueuedPipelineTask:
-        assert isinstance(expected_pipeline_generation_id, UUID)
+        assert isinstance(expected_generation_id, UUID)
         if self.ocr is None:
             raise AssertionError("Unexpected OCR dispatch.")
         return await self.ocr(
@@ -81,10 +81,10 @@ class _FakeDispatchGateway:
         document_id,
         extraction_config_reference,
         *,
-        expected_pipeline_generation_id,
+        expected_generation_id,
         parent_request_id,
     ) -> EnqueuedPipelineTask:
-        assert isinstance(expected_pipeline_generation_id, UUID)
+        assert isinstance(expected_generation_id, UUID)
         if self.statements is None:
             raise AssertionError("Unexpected statement dispatch.")
         return await self.statements(
@@ -290,9 +290,7 @@ async def test_dispatch_failure_preserves_original_exception_when_cleanup_fails(
                     chunk_limit=10000,
                     source="request",
                 ),
-                expected_pipeline_generation_id=await _generation(
-                    session_factory, document_id
-                ),
+                expected_generation_id=await _generation(session_factory, document_id),
                 parent_request_id=None,
             )
 
@@ -355,18 +353,14 @@ async def test_dispatch_failure_deletes_new_handoff_row_and_reraises(
             await dispatcher.dispatch_ocr(
                 document_id,
                 extraction_config=_request_config(),
-                expected_pipeline_generation_id=await _generation(
-                    session_factory, document_id
-                ),
+                expected_generation_id=await _generation(session_factory, document_id),
                 parent_request_id=parent_request_id,
             )
         else:
             await dispatcher.dispatch_statements(
                 document_id,
                 extraction_config=_request_config(),
-                expected_pipeline_generation_id=await _generation(
-                    session_factory, document_id
-                ),
+                expected_generation_id=await _generation(session_factory, document_id),
                 parent_request_id=parent_request_id,
             )
 
@@ -428,7 +422,7 @@ async def test_environment_override_database_handoff_does_not_store_api_key(
             source="environment",
             handoff="database",
         ),
-        expected_pipeline_generation_id=await _generation(session_factory, document_id),
+        expected_generation_id=await _generation(session_factory, document_id),
         parent_request_id=None,
     )
 
@@ -501,9 +495,7 @@ async def test_enqueue_config_handoff_does_not_commit_caller_session(
                 chunk_limit=10000,
                 source="request",
             ),
-            expected_pipeline_generation_id=await _generation(
-                session_factory, document_id
-            ),
+            expected_generation_id=await _generation(session_factory, document_id),
             parent_request_id=None,
         )
         await session.rollback()
@@ -569,9 +561,7 @@ async def test_app_handoff_dispatch_is_direct_async_without_per_enqueue_pruning(
         await dispatcher.dispatch_ocr(
             document_id,
             extraction_config=_request_config(),
-            expected_pipeline_generation_id=await _generation(
-                session_factory, document_id
-            ),
+            expected_generation_id=await _generation(session_factory, document_id),
             parent_request_id="req-direct-async",
         )
 
@@ -600,17 +590,17 @@ async def test_failed_startup_prune_does_not_advance_daily_guard(
         fail_once,
     )
 
-    first = await extraction_config_maintenance.best_effort_prune_extraction_pipeline_configs_once_per_day(
+    first = await extraction_config_maintenance.run_daily_extraction_config_prune(
         session_factory,
         gate=gate,
         run_at=now,
     )
-    second = await extraction_config_maintenance.best_effort_prune_extraction_pipeline_configs_once_per_day(
+    second = await extraction_config_maintenance.run_daily_extraction_config_prune(
         session_factory,
         gate=gate,
         run_at=now,
     )
-    third = await extraction_config_maintenance.best_effort_prune_extraction_pipeline_configs_once_per_day(
+    third = await extraction_config_maintenance.run_daily_extraction_config_prune(
         session_factory,
         gate=gate,
         run_at=now,

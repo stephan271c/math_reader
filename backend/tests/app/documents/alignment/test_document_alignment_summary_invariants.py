@@ -39,23 +39,23 @@ def _summary_source(
     )
 
 
-async def test_get_current_page_summary_returns_none_without_alignment_build_or_replace(
+async def test_get_current_page_summary_returns_none_without_alignment_rebuild(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fail_alignment_build_or_replace(*args: Any, **kwargs: Any) -> None:
+    async def fail_alignment_rebuild(*args: Any, **kwargs: Any) -> None:
         del args, kwargs
         raise AssertionError("page summary reads should not build or replace alignment")
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "build_or_replace_all_alignment_pages_from_source",
-        fail_alignment_build_or_replace,
+        "rebuild_alignment_from_source",
+        fail_alignment_rebuild,
     )
     monkeypatch.setattr(
         AlignmentIndexService,
-        "build_or_replace_all_alignment_pages_for_document",
-        fail_alignment_build_or_replace,
+        "rebuild_document_alignment",
+        fail_alignment_rebuild,
     )
     source_fixture = alignment_source_fixture("Mapped markdown.")
     document = Document(

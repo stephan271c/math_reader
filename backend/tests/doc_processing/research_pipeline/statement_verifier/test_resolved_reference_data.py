@@ -72,8 +72,8 @@ class ResolvedReferenceDataTests(unittest.TestCase):
                 resolved_data.candidate_global_to_statement[4],
                 first_statement,
             )
-            self.assertEqual(resolved_data.resolved_index_to_candidate_global[10], 4)
-            self.assertEqual(resolved_data.resolved_index_to_candidate_global[11], 4)
+            self.assertEqual(resolved_data.global_index_by_resolved[10], 4)
+            self.assertEqual(resolved_data.global_index_by_resolved[11], 4)
             self.assertEqual(
                 resolved_data.part_position_to_statement[
                     CandidatePosition(part_file=part_file, index_in_part=0)

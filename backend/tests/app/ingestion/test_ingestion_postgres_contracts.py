@@ -527,9 +527,7 @@ async def test_postgres_ocr_alignment_failure_rolls_back_old_graph(
                 )
             )
 
-    original_build = (
-        AlignmentIndexService.build_or_replace_all_alignment_pages_from_source
-    )
+    original_build = AlignmentIndexService.rebuild_alignment_from_source
 
     async def build_then_fail(self, **kwargs):
         await original_build(self, **kwargs)
@@ -537,7 +535,7 @@ async def test_postgres_ocr_alignment_failure_rolls_back_old_graph(
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "build_or_replace_all_alignment_pages_from_source",
+        "rebuild_alignment_from_source",
         build_then_fail,
     )
     with pytest.raises(RuntimeError, match="real alignment replacement"):

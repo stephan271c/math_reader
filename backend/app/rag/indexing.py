@@ -110,7 +110,7 @@ class RAGIndexingService:
             recorder=recorder,
             fence=fence,
         )
-        await self._persist_chunks_mark_indexed_and_commit_observed(
+        await self._publish_index_observed(
             result=embedded_result,
             recorder=recorder,
             fence=fence,
@@ -264,7 +264,7 @@ class RAGIndexingService:
             failed_fields=terminal_fields,
         )
 
-    async def _persist_chunks_mark_indexed_and_commit_observed(
+    async def _publish_index_observed(
         self,
         *,
         result: RagEmbeddedIndexingResult,
@@ -289,7 +289,7 @@ class RAGIndexingService:
             stage=stage,
             started_message="RAG vector write started.",
             completed_message="RAG vector write completed.",
-            operation=lambda: self._persist_chunks_mark_indexed_and_commit(
+            operation=lambda: self._publish_index(
                 result=result,
                 fence=fence,
             ),
@@ -400,7 +400,7 @@ class RAGIndexingService:
             expected_dimensions=self.settings.pgvector_dimensions,
         )
 
-    async def _persist_chunks_mark_indexed_and_commit(
+    async def _publish_index(
         self,
         *,
         result: RagEmbeddedIndexingResult,

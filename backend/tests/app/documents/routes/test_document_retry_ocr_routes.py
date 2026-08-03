@@ -50,9 +50,9 @@ async def test_retry_document_ocr_requeues_failed_document(
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
-        assert captured_document_tasks.ocr_calls[
-            0
-        ].expected_pipeline_generation_id == str(document.pipeline_generation_id)
+        assert captured_document_tasks.ocr_calls[0].expected_generation_id == str(
+            document.pipeline_generation_id
+        )
     assert captured_document_tasks.ocr_payloads() == [(str(document_id), config_id)]
 
 
@@ -70,7 +70,7 @@ async def test_retry_document_ocr_commits_pending_state_before_dispatch(
         dispatched_document_id,
         extraction_config_reference=None,
         *,
-        expected_pipeline_generation_id,
+        expected_generation_id,
         parent_request_id,
     ) -> None:
         async with publisher.session_factory() as independent_session:
@@ -80,9 +80,7 @@ async def test_retry_document_ocr_commits_pending_state_before_dispatch(
             )
         assert dispatched_document is not None
         assert dispatched_document.status == DocumentStatus.ocr_pending
-        assert expected_pipeline_generation_id == (
-            dispatched_document.pipeline_generation_id
-        )
+        assert expected_generation_id == (dispatched_document.pipeline_generation_id)
         observed_dispatches.append(
             (
                 str(dispatched_document_id),
@@ -224,7 +222,7 @@ async def test_retry_document_ocr_repairs_complete_older_line_index_in_same_gene
     assert response.json()["status"] == "ocr_pending"
     assert len(captured_document_tasks.ocr_calls) == 1
     call = captured_document_tasks.ocr_calls[0]
-    assert call.expected_pipeline_generation_id == str(generation_id)
+    assert call.expected_generation_id == str(generation_id)
     async with session_factory() as session:
         document = await session.get(Document, document_id)
     assert document is not None

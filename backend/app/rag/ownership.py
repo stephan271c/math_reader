@@ -129,7 +129,7 @@ class RAGWorkRepository:
         allow_prepared_handoff: bool = False,
         require_ready_artifact: bool = True,
         force_reindex: bool = False,
-        expected_pipeline_generation_id: UUID | None = None,
+        expected_generation_id: UUID | None = None,
     ) -> RAGWorkAdmission | None:
         """Admit new work, join live work, or lazily recover expired work."""
 
@@ -142,8 +142,8 @@ class RAGWorkRepository:
         if document is None:
             return None
         if (
-            expected_pipeline_generation_id is not None
-            and document.pipeline_generation_id != expected_pipeline_generation_id
+            expected_generation_id is not None
+            and document.pipeline_generation_id != expected_generation_id
         ):
             return None
 
@@ -268,13 +268,13 @@ class RAGWorkRepository:
         document_id: UUID,
         *,
         run_token: UUID,
-        expected_pipeline_generation_id: UUID | None = None,
+        expected_generation_id: UUID | None = None,
         redelivered: bool = False,
     ) -> datetime | None:
         generation_predicates = (
             ()
-            if expected_pipeline_generation_id is None
-            else (Document.pipeline_generation_id == expected_pipeline_generation_id,)
+            if expected_generation_id is None
+            else (Document.pipeline_generation_id == expected_generation_id,)
         )
         recovery_predicates = (
             (

@@ -19,8 +19,8 @@ import {
 } from "@/test/fetch";
 import { apiRoutes, buildApiPath } from "../../../../tests/fixtures/api-routes";
 import {
-  SessionChatRuntimeDestructiveActionsProvider,
-  type SessionChatRuntimeDestructiveActions,
+  SessionCleanupProvider,
+  type SessionCleanupActions,
 } from "@/sections/chat/runtime/session-chat-runtime";
 import { useThreadDelete } from "./use-thread-delete";
 
@@ -83,7 +83,7 @@ function renderThreadDeleteHarness(
     clearActiveThreadId?: () => Promise<unknown> | unknown;
     projectId?: string;
     queryClient?: QueryClient;
-    runtimeActions?: SessionChatRuntimeDestructiveActions;
+    runtimeActions?: SessionCleanupActions;
     threadId?: string | null;
   } = {},
 ) {
@@ -118,7 +118,7 @@ function renderThreadDeleteHarness(
       QueryClientProvider,
       { client: queryClient },
       createElement(
-        SessionChatRuntimeDestructiveActionsProvider,
+        SessionCleanupProvider,
         { actions: runtimeActions },
         createElement(Harness, props),
       ),

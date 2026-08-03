@@ -229,7 +229,7 @@ def _extract_statement_indices(ref: dict[str, Any]) -> list[int]:
 
 def _predicted_reference_payload(
     ref: dict[str, Any],
-    resolved_index_to_candidate_global: dict[int, int],
+    global_index_by_resolved: dict[int, int],
     llm_candidate_to_gold_target: dict[int, int],
 ) -> tuple[list[ReferenceSignature], list[tuple[str, str]]]:
     """Translate one resolved predicted reference into comparable signatures."""
@@ -271,7 +271,7 @@ def _predicted_reference_payload(
     if statement_signature is not None:
         link_entries: list[tuple[str, str]] = []
         for resolved_index in _extract_statement_indices(ref):
-            candidate_global = resolved_index_to_candidate_global.get(resolved_index)
+            candidate_global = global_index_by_resolved.get(resolved_index)
             if candidate_global is None:
                 continue
             gold_target = llm_candidate_to_gold_target.get(candidate_global)
@@ -455,9 +455,7 @@ def analyze_references(
         return report, {}
 
     candidate_global_to_statement = resolved_data.candidate_global_to_statement
-    resolved_index_to_candidate_global = (
-        resolved_data.resolved_index_to_candidate_global
-    )
+    global_index_by_resolved = resolved_data.global_index_by_resolved
 
     gold_to_llm_candidate: dict[int, int] = {}
     llm_candidate_to_gold_target: dict[int, int] = {}
@@ -523,7 +521,7 @@ def analyze_references(
                             continue
                         mention_signatures, link_entries = _predicted_reference_payload(
                             ref,
-                            resolved_index_to_candidate_global,
+                            global_index_by_resolved,
                             llm_candidate_to_gold_target,
                         )
                         predicted_mention_signatures.extend(mention_signatures)

@@ -58,13 +58,13 @@ class ExtractionConfigHandoffDispatcher:
         document_id: UUID,
         *,
         extraction_config: ResolvedExtractionPipelineConfig | None,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask:
         reference = await self.prepare_reference(
             document_id,
             extraction_config=extraction_config,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
         )
         try:
             # The handoff row commit and Celery dispatch are intentionally
@@ -73,7 +73,7 @@ class ExtractionConfigHandoffDispatcher:
             return await self.publisher.dispatch_ocr(
                 document_id,
                 reference.task_arg,
-                expected_pipeline_generation_id=expected_pipeline_generation_id,
+                expected_generation_id=expected_generation_id,
                 parent_request_id=parent_request_id,
             )
         except Exception:
@@ -85,13 +85,13 @@ class ExtractionConfigHandoffDispatcher:
         document_id: UUID,
         *,
         extraction_config: ResolvedExtractionPipelineConfig,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask:
         reference = await self.prepare_reference(
             document_id,
             extraction_config=extraction_config,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
         )
         if reference.task_arg is None:
             raise ValueError("Statement extraction requires extraction settings.")
@@ -102,7 +102,7 @@ class ExtractionConfigHandoffDispatcher:
             return await self.publisher.dispatch_statements(
                 document_id,
                 reference.task_arg,
-                expected_pipeline_generation_id=expected_pipeline_generation_id,
+                expected_generation_id=expected_generation_id,
                 parent_request_id=parent_request_id,
             )
         except Exception:
@@ -114,7 +114,7 @@ class ExtractionConfigHandoffDispatcher:
         document_id: UUID,
         *,
         extraction_config: ResolvedExtractionPipelineConfig | None,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
     ) -> PreparedExtractionConfigReference:
         if extraction_config is None:
             return PreparedExtractionConfigReference(task_arg=None)
@@ -129,7 +129,7 @@ class ExtractionConfigHandoffDispatcher:
         )
         record_id = await self._create_extraction_config_handoff(
             document_id=document_id,
-            expected_pipeline_generation_id=expected_pipeline_generation_id,
+            expected_generation_id=expected_generation_id,
             plan=plan,
             expires_at=expires_at,
         )
@@ -163,7 +163,7 @@ class ExtractionConfigHandoffDispatcher:
         self,
         *,
         document_id: UUID,
-        expected_pipeline_generation_id: UUID,
+        expected_generation_id: UUID,
         plan: ExtractionConfigHandoffPlan,
         expires_at: datetime,
     ) -> UUID:
@@ -171,7 +171,7 @@ class ExtractionConfigHandoffDispatcher:
             async with session.begin():
                 await DocumentPipelineStateService(session).require_current_generation(
                     document_id=document_id,
-                    expected_pipeline_generation_id=expected_pipeline_generation_id,
+                    expected_generation_id=expected_generation_id,
                     lock=True,
                 )
                 record = await ExtractionPipelineConfigRepository(session).create(
