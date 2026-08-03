@@ -6,6 +6,7 @@ import { createElement, createRef, StrictMode } from "react";
 import { act, render } from "@testing-library/react";
 
 import type { PdfSelectionEvent } from "@/sections/pdf-viewer/adapter/types";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
 import type { ActiveThreadSelectionHandoff } from "./pdf-viewer-selection-context";
 import type {
@@ -16,6 +17,7 @@ import type {
 import {
   acknowledgeActiveThreadSelectionHandoffRegions,
   PdfViewerSelectionControllerRuntime,
+  selectionHandoffMatchesVisibleScope,
   settleActiveThreadSelectionHandoff,
 } from "./pdf-viewer-selection-runtime";
 
@@ -97,6 +99,44 @@ test("known rejection retires only its exact submission handoff", () => {
     handoff,
   );
   assert.equal(settleActiveThreadSelectionHandoff(handoff, rejection), null);
+});
+
+test("threadless handoff matching requires the initiating local draft", () => {
+  const handoffScope = {
+    apiUrl: "http://api.test",
+    localThreadId: "local-a",
+    projectId: "project-1",
+    threadId: canonicalThreadId("thread-a"),
+  } as const;
+
+  assert.equal(
+    selectionHandoffMatchesVisibleScope(
+      { ...handoffScope, threadId: null },
+      handoffScope,
+    ),
+    true,
+  );
+  assert.equal(
+    selectionHandoffMatchesVisibleScope(
+      { ...handoffScope, localThreadId: "local-b", threadId: null },
+      handoffScope,
+    ),
+    false,
+  );
+  assert.equal(
+    selectionHandoffMatchesVisibleScope(
+      { ...handoffScope, localThreadId: "local-b" },
+      handoffScope,
+    ),
+    true,
+  );
+  assert.equal(
+    selectionHandoffMatchesVisibleScope(
+      { ...handoffScope, threadId: canonicalThreadId("thread-b") },
+      handoffScope,
+    ),
+    false,
+  );
 });
 
 test("StrictMode replay leaves one live handler and selection end publishes only a draft", async () => {

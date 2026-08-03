@@ -129,8 +129,19 @@ export function ChatPanel() {
       void (async () => {
         const result = await submitToLocalThread({
           localThreadId,
-          onPreparedSubmission: ({ entries, scope, submissionId }) =>
-            handoffPendingEntries({ ...scope, submissionId }, entries),
+          onPreparedSubmission: ({
+            entries,
+            scope,
+            submissionId,
+          }) =>
+            handoffPendingEntries(
+              {
+                ...scope,
+                localThreadId,
+                submissionId,
+              },
+              entries,
+            ),
           readPendingSelections: () => pendingSelectionsRef.current,
         });
         if (result.type === "submitted") {

@@ -90,6 +90,7 @@ test("only the idle snapshot already delivered before submission is stale", asyn
   state.markSubmissionStarted(threadId);
   assert.equal(state.getSnapshot().observation, null);
   assert.equal(state.getSnapshot().sequence, priorSequence);
+  assert.equal(state.newestCanonicalRevision(threadId), 4);
 
   controller.enqueue(event(4, "idle"));
   await until(() => {

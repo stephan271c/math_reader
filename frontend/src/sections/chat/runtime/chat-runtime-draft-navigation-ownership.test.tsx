@@ -148,6 +148,7 @@ test(
       delayStreamResponse: true,
       initialProjectId: projectA,
       observeSelectedProjectThreads: true,
+      pendingSelectionText: "First-turn selection",
       onStreamRequest: () => {
         textareaValueAtTransport = (
           within(harness.container).getByPlaceholderText(
@@ -194,6 +195,10 @@ test(
       assertSingleRespondingStatus(harness.container);
       assert.deepEqual(harness.stopRequests, []);
       assert.equal(harness.aborted.has(canonicalId), false);
+      const handoff = harness.activeThreadSelectionHandoff();
+      assert.ok(handoff);
+      assert.equal(handoff.localThreadId, draftLocalId);
+      assert.equal(handoff.threadId, canonicalId);
     }, boundedWait);
 
     await act(async () => harness.releaseStreamResponse());
@@ -1130,12 +1135,65 @@ test(
 );
 
 test(
-  "selecting another same-project thread before initialization settles preserves the newer route",
+  "draft A cannot hand its selection to a same-project replacement draft",
   { timeout: 5_000 },
   async (t) => {
     const harness = renderRuntimeHarness(t, {
       delayInitialization: true,
       initialProjectId: projectA,
+      pendingSelectionText: "Draft A selection",
+      renderChatPanel: true,
+    });
+    await waitFor(() => {
+      assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
+    }, boundedWait);
+    const initial = harness.snapshot();
+    const localThreadA = initial.localThreadId;
+
+    await submitComposer(harness, "Initialize A before requesting B");
+    await waitFor(
+      () => assert.equal(harness.createRequests.length, 1),
+      boundedWait,
+    );
+    const canonicalThreadA = harness.createRequests[0]!.threadId;
+    fireEvent.click(
+      within(harness.container).getByRole("button", { name: "New chat" }),
+    );
+
+    await act(async () => {
+      harness.releaseInitialization();
+    });
+    await waitFor(() => {
+      const selected = initial.controller.observation.getSelectedThread();
+      assert.notEqual(selected.localThreadId, localThreadA);
+      assert.equal(selected.remoteThreadId, undefined);
+      assert.equal(harness.snapshot().projectId, projectA);
+      assert.equal(harness.routeUpdates.at(-1)?.get("threadId") ?? null, null);
+    }, boundedWait);
+    await waitForStream(harness, canonicalThreadA);
+    assert.equal(harness.activeThreadSelectionHandoff(), null);
+
+    await act(async () => {
+      harness.selectRoute(projectA, canonicalThreadA);
+    });
+    await waitForRemoteThread(harness, canonicalThreadA);
+    assert.equal(harness.activeThreadSelectionHandoff(), null);
+
+    await act(async () => {
+      harness.stream(canonicalThreadA).finish();
+    });
+    await waitForStopped(initial.controller, [canonicalThreadA]);
+  },
+);
+
+test(
+  "draft A initialization cannot hand its selection to thread B after navigation",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      delayInitialization: true,
+      initialProjectId: projectA,
+      pendingSelectionText: "Draft A selection",
       renderChatPanel: true,
       renderProjectNavigation: true,
     });
@@ -1204,6 +1262,7 @@ test(
       true,
     );
     assert.equal(harness.aborted.has(canonicalThreadId), false);
+    assert.equal(harness.activeThreadSelectionHandoff(), null);
 
     await act(async () => {
       harness.stream(canonicalThreadId).finish();

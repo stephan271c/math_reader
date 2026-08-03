@@ -12,6 +12,7 @@ import type { ViewerSelectionDraft } from "./selection-resolution-controller";
 export type ActiveThreadSelectionHandoff = Readonly<{
   apiUrl: string;
   entries: readonly PendingSelectionEntry[];
+  localThreadId: string;
   projectId: string;
   revision: number;
   submissionId: string;
@@ -36,6 +37,7 @@ export interface PdfViewerSelectionContextValue {
   handoffPendingEntries: (
     scope: Readonly<{
       apiUrl: string;
+      localThreadId: string;
       projectId: string;
       submissionId: string;
       threadId: CanonicalThreadId;

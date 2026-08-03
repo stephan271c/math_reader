@@ -571,12 +571,13 @@ test(
 );
 
 test(
-  "a POST failure before admission accepts unchanged idle and permits a second Send",
+  "a pre-admission response loss retires its selection handoff on unchanged idle",
   { timeout: 5_000 },
   async (t) => {
     const harness = renderRuntimeHarness(t, {
       initialProjectId: projectA,
       initialThreadId: threadA,
+      pendingSelectionText: "Selection from the retired attempt",
       renderChatPanel: true,
       streamResponseLossByRequest: ["before-admission", null],
     });
@@ -596,6 +597,11 @@ test(
       () => assert.deepEqual(harness.postThreadIds, [threadA]),
       boundedWait,
     );
+    await waitFor(() => {
+      const handoff = harness.activeThreadSelectionHandoff();
+      assert.ok(handoff);
+      assert.equal(handoff.threadId, threadA);
+    }, boundedWait);
     await act(async () => {
       harness.setThreadObservation(threadA, {
         activity: "idle",
@@ -606,6 +612,11 @@ test(
     await waitFor(() => {
       assert.equal(runtime.observation.getThread(threadA).isRunning, false);
       assert.doesNotMatch(selectedMessageText(runtime), /First attempt/);
+      const retirement = harness.events.find((event) =>
+        event.startsWith("selection-settlement:retired:"),
+      );
+      assert.ok(retirement);
+      assert.equal(harness.activeThreadSelectionHandoff(), null);
     }, boundedWait);
 
     await submitComposer(harness, "Second attempt");

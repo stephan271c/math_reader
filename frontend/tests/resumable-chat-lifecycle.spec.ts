@@ -199,6 +199,40 @@ test("hard refresh resumes the exact active stream and publishes one canonical c
   }
 });
 
+test("completed tool disclosure opens and closes with native keyboard activation", async ({
+  page,
+}) => {
+  const fixture = await setupResumableChatLifecycleMocks(page);
+  try {
+    await page.goto(workspaceUrl(fixture, THREAD_FIRST_ID));
+    await submitControlledQuestion(
+      page,
+      fixture,
+      THREAD_FIRST_ID,
+      "Keyboard disclosure",
+    );
+    fixture.complete(THREAD_FIRST_ID);
+
+    const details = page.getByRole("status", {
+      name: "Lifecycle documents: Completed",
+    });
+    const summary = details.locator("summary");
+    await expect(summary).toHaveCount(1);
+    await expect(summary).toHaveJSProperty("tabIndex", 0);
+    await expect(details).toHaveJSProperty("open", false);
+
+    await summary.focus();
+    await expect(summary).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(details).toHaveJSProperty("open", true);
+    await page.keyboard.press("Enter");
+    await expect(details).toHaveJSProperty("open", false);
+    await expect(summary).toBeFocused();
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("completion in the refresh gap returns 204 and canonical history wins once", async ({
   page,
 }) => {

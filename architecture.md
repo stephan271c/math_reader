@@ -325,7 +325,7 @@ The approved chat authority contract is:
 | live output | exact encoded AI SDK UI Message Stream bytes through disposable readers |
 | mid-run reconnect | exact active stream ID continues from the last complete-event byte cursor; terminal/unknown returns 204 and canonical history |
 | canonical history | bounded `(canonical_index, id)` keyset pages whose bodies carry `canonical_revision`, `has_more`, and an opaque older cursor |
-| Stop | DELETE the exact thread/stream producer and await settlement |
+| Stop | send the thread-addressed `DELETE /api/v1/chat/threads/{thread_id}/active-stream` for the exact canonical thread; the backend selects and awaits the lifecycle active when it handles the command |
 | delete/Fork/project delete while active | one process-local destructive-admission gate excludes new reservations; Delete settles matching runs and Fork returns 409 for an active source |
 | membership mutation | the coarse admission gate where required, then one short non-nested local mutation authority |
 | existing-thread metadata writes | one local write authority |

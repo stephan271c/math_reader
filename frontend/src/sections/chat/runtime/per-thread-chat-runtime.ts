@@ -310,12 +310,13 @@ export function usePerThreadChatRuntime({
       selectionGeometryFreshnessInvalidatedRef.current = false;
       const handoff = handoffSubmissionRef.current;
       if (handoff) {
-        const observation = observationState.getSnapshot().observation;
+        const startCanonicalRevision =
+          observationState.newestCanonicalRevision(scope.threadId);
         handoffSubmissionRef.current = {
           ...handoff,
           state: "started",
-          ...(observation?.threadId === scope.threadId
-            ? { startCanonicalRevision: observation.canonicalRevision }
+          ...(startCanonicalRevision >= 0
+            ? { startCanonicalRevision }
             : {}),
         };
       }

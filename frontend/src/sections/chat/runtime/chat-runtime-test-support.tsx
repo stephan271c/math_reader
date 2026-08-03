@@ -57,7 +57,11 @@ import {
   type WorkspaceCaptureReadiness,
 } from "@/sections/chat/run/chat-surface-context";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
-import { PdfViewerSelectionContext } from "@/sections/pdf-viewer/selection/pdf-viewer-selection-context";
+import {
+  PdfViewerSelectionContext,
+  type ActiveThreadSelectionHandoff,
+} from "@/sections/pdf-viewer/selection/pdf-viewer-selection-context";
+import { useActiveThreadSelectionHandoffRuntime } from "@/sections/pdf-viewer/selection/pdf-viewer-selection-runtime";
 import { useThreadDelete } from "@/sections/navigation/hooks/use-thread-delete";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
 import {
@@ -256,10 +260,14 @@ const emptyPdfViewerHighlights = {
 
 function ChatPanelSelectionFixture({
   events,
+  onActiveThreadSelectionHandoff,
   onControls,
   pendingSelectionText,
 }: {
   events: string[];
+  onActiveThreadSelectionHandoff: (
+    handoff: ActiveThreadSelectionHandoff | null,
+  ) => void;
   onControls: (controls: SelectionFixtureControls | null) => void;
   pendingSelectionText?: string;
 }) {
@@ -269,6 +277,11 @@ function ChatPanelSelectionFixture({
     reservePendingSelection,
   } = useSelection();
   const { registerSubmissionSettlementHandler } = useMathReaderChatRuntime();
+  const {
+    acknowledgeActiveThreadSelectionHandoff,
+    activeThreadSelectionHandoff,
+    handoffPendingEntries,
+  } = useActiveThreadSelectionHandoffRuntime();
 
   useLayoutEffect(
     () =>
@@ -279,6 +292,10 @@ function ChatPanelSelectionFixture({
       }),
     [events, registerSubmissionSettlementHandler],
   );
+
+  useLayoutEffect(() => {
+    onActiveThreadSelectionHandoff(activeThreadSelectionHandoff);
+  }, [activeThreadSelectionHandoff, onActiveThreadSelectionHandoff]);
 
   const addPendingSelection = useCallback(
     (text: string, ready = true) => {
@@ -336,14 +353,10 @@ function ChatPanelSelectionFixture({
   return (
     <PdfViewerSelectionContext.Provider
       value={{
-        acknowledgeActiveThreadSelectionHandoff: () => undefined,
-        activeThreadSelectionHandoff: null,
+        acknowledgeActiveThreadSelectionHandoff,
+        activeThreadSelectionHandoff,
         addDraftToContext: () => null,
-        handoffPendingEntries: (_scope, entries) => {
-          events.push(
-            `selection-handoff:${entries.map(({ id }) => id).join(",")}`,
-          );
-        },
+        handoffPendingEntries,
         removePendingEntries: (entries) => {
           events.push(
             `selection-remove:${entries.map(({ id }) => id).join(",")}`,
@@ -360,6 +373,7 @@ function ChatPanelSelectionFixture({
 
 function ProjectKeyedChatPanel({
   events,
+  onActiveThreadSelectionHandoff,
   onCapture,
   onSelectionControls,
   pendingSelectionText,
@@ -367,6 +381,9 @@ function ProjectKeyedChatPanel({
   workspaceCaptureScope,
 }: {
   events: string[];
+  onActiveThreadSelectionHandoff: (
+    handoff: ActiveThreadSelectionHandoff | null,
+  ) => void;
   onCapture: (projectId: string) => MathReaderRunContext["workspaceState"];
   onSelectionControls: (controls: SelectionFixtureControls | null) => void;
   pendingSelectionText?: string;
@@ -388,6 +405,7 @@ function ProjectKeyedChatPanel({
         />
         <ChatPanelSelectionFixture
           events={events}
+          onActiveThreadSelectionHandoff={onActiveThreadSelectionHandoff}
           onControls={onSelectionControls}
           pendingSelectionText={pendingSelectionText}
         />
@@ -410,6 +428,7 @@ function ProjectNavigation() {
 }
 
 export type RuntimeHarness = Readonly<{
+  activeThreadSelectionHandoff: () => ActiveThreadSelectionHandoff | null;
   addPendingSelection: (text: string, ready?: boolean) => string;
   aborted: Set<string>;
   completePendingSelection: (id: string) => void;
@@ -737,6 +756,7 @@ export function renderRuntimeHarness(
   let updateWorkspaceCaptureReadiness:
     ((readiness: WorkspaceCaptureReadiness) => void) | undefined;
   let selectionControls: SelectionFixtureControls | null = null;
+  let activeThreadSelectionHandoff: ActiveThreadSelectionHandoff | null = null;
   let cleanupStarted = false;
   let rejectPendingNavigation: (() => void) | undefined;
   let resolvePendingNavigation: (() => void) | undefined;
@@ -847,6 +867,11 @@ export function renderRuntimeHarness(
     controls: SelectionFixtureControls | null,
   ) => {
     selectionControls = controls;
+  };
+  const handleActiveThreadSelectionHandoff = (
+    handoff: ActiveThreadSelectionHandoff | null,
+  ) => {
+    activeThreadSelectionHandoff = handoff;
   };
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
@@ -1417,6 +1442,8 @@ export function renderRuntimeHarness(
                   options.renderChatPanel
                     ? createElement(ProjectKeyedChatPanel, {
                         events,
+                        onActiveThreadSelectionHandoff:
+                          handleActiveThreadSelectionHandoff,
                         onCapture: handleWorkspaceCapture,
                         onSelectionControls: handleSelectionControls,
                         pendingSelectionText: options.pendingSelectionText,
@@ -1517,6 +1544,7 @@ export function renderRuntimeHarness(
   const view = render(createElement(TestTree));
 
   return {
+    activeThreadSelectionHandoff: () => activeThreadSelectionHandoff,
     addPendingSelection: (text, ready) => {
       assert.ok(selectionControls);
       return selectionControls.addPendingSelection(text, ready);

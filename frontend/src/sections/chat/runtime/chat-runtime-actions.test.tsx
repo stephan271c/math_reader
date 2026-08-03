@@ -591,16 +591,15 @@ test(
     if (request.command !== "submit") assert.fail("Expected submit");
     assert.equal(request.selections?.length, 1);
     assert.equal(request.selections?.[0]?.text, "Transferred selection");
-    const handoffIndex = harness.events.findIndex((event) =>
-      event.startsWith("selection-handoff:"),
-    );
     const removeIndex = harness.events.findIndex((event) =>
       event.startsWith("selection-remove:"),
     );
-    assert.ok(handoffIndex >= 0);
-    assert.ok(removeIndex > handoffIndex);
+    assert.ok(removeIndex >= 0);
+    const handoff = harness.activeThreadSelectionHandoff();
+    assert.ok(handoff);
+    assert.equal(handoff.threadId, threadA);
     assert.equal(
-      harness.events[handoffIndex]?.replace("selection-handoff:", ""),
+      handoff.entries.map(({ id }) => id).join(","),
       harness.events[removeIndex]?.replace("selection-remove:", ""),
     );
     assert.equal(

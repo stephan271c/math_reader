@@ -279,6 +279,8 @@ test("completed retrieval cards keep the query and navigate tool-local sources",
   summary.focus();
   assert.equal(document.activeElement, summary);
   assert.equal(summary.tabIndex, 0);
+  // JSDOM does not implement the browser's native summary key activation.
+  // Chromium keyboard coverage lives in resumable-chat-lifecycle.spec.ts.
   await user.click(summary);
   assert.match(
     status.textContent ?? "",
