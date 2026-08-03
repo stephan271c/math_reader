@@ -49,10 +49,10 @@ async def resume_document_statements(
 ) -> Response:
     """Start or resume statement extraction with explicit current settings.
 
-    OCR-ready, failed, and explicitly retried pending documents require current
-    persisted PDF-line-index metadata. Pending state is committed before broker
-    publication so workers can load it from another session. If the process dies
-    in that gap, the same endpoint republishes the pending resumable work.
+    OCR-ready and failed documents require current persisted PDF-line-index
+    metadata. Pending state is committed before broker publication so workers can
+    load it from another session. Concurrent callers that observe pending work
+    join it without publishing another task.
     """
     resolved_extraction_config = require_request_extraction_config(
         resolve_request_extraction_config(

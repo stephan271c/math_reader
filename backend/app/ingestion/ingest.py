@@ -188,9 +188,7 @@ class DocumentIngestService:
             raise DocumentOcrNotReadyError() from exc
 
         if document.status == DocumentStatus.statements_pending:
-            # An explicit resume also repairs historical commit-before-publish
-            # gaps. Completed parts remain the idempotent paid-work boundary.
-            return DocumentWorkAdmission(document=document, should_enqueue=True)
+            return DocumentWorkAdmission(document=document, should_enqueue=False)
 
         document = (
             await self.document_state.mark_statement_extraction_pending_if_resumable(
@@ -207,7 +205,7 @@ class DocumentIngestService:
             ):
                 return DocumentWorkAdmission(
                     document=document,
-                    should_enqueue=True,
+                    should_enqueue=False,
                 )
             raise DocumentStatementExtractionNotResumableError(
                 details={

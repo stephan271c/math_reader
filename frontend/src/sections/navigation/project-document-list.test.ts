@@ -408,6 +408,43 @@ test("buildProjectDocumentListItems exposes statement extraction retry actions",
   ]);
 });
 
+test("buildProjectDocumentListItems does not offer resume while extracting statements", () => {
+  const document: ProjectDocumentSummaryRead = {
+    ...documentFixture("doc-1"),
+    status: "statements_pending",
+    processing_progress: {
+      phase: "statement_extraction",
+      completed: 1,
+      total: 17,
+      unit: "parts",
+    },
+  };
+
+  const [item] = buildProjectDocumentListItems({
+    activateDocument: () => {},
+    closeDocument: () => {},
+    onRetryProcessing: () => {
+      throw new Error("active statement extraction must not be retryable");
+    },
+    openDocument: () => {},
+    projectDocuments: [document],
+    retryingDocumentIds: new Set(),
+    viewerIdentity: navigationViewerIdentity({
+      activeDocumentId: null,
+      documents: {},
+      openDocumentIds: [],
+    }),
+    viewerState: {
+      activeDocumentId: null,
+      documents: {},
+      openDocumentIds: [],
+    },
+  });
+
+  assert.equal(item.statusLabel, "Extracting statements 1/17 parts");
+  assert.deepEqual(item.retryActions, []);
+});
+
 test("buildProjectDocumentListItems exposes OCR retry action", () => {
   const document: ProjectDocumentSummaryRead = {
     ...documentFixture("doc-1"),

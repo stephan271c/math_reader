@@ -133,7 +133,30 @@ async def test_resume_document_statements_starts_from_ocr_ready(
     assert captured_document_tasks.statement_payloads()[0][0] == str(document_id)
 
 
-async def test_resume_document_statements_republishes_pending_work_without_clearing_cache(
+async def test_repeated_resume_document_statements_publishes_once(
+    client,
+    app_factory: AppTestFactory,
+    pdf_bytes: bytes,
+    captured_document_tasks,
+) -> None:
+    _, document_id = await _statement_failed_document_for_resume(app_factory, pdf_bytes)
+    url = f"/api/v1/documents/{document_id}/statements/resume"
+
+    first_response = await client.post(
+        url,
+        json=_request_extraction_config("resume-key"),
+    )
+    second_response = await client.post(
+        url,
+        json=_request_extraction_config("resume-key"),
+    )
+
+    assert first_response.status_code == 202
+    assert second_response.status_code == 202
+    assert len(captured_document_tasks.statement_calls) == 1
+
+
+async def test_resume_document_statements_joins_pending_work_without_clearing_cache(
     client,
     app_factory: AppTestFactory,
     session_factory,
@@ -164,7 +187,7 @@ async def test_resume_document_statements_republishes_pending_work_without_clear
 
     assert response.status_code == 202
     assert response.content == b""
-    assert len(captured_document_tasks.statement_calls) == 1
+    assert captured_document_tasks.statement_calls == []
     async with session_factory() as session:
         remaining = await session.scalar(
             select(func.count())

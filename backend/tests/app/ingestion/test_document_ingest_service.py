@@ -568,7 +568,7 @@ async def test_mark_statement_extraction_pending_for_resume_rejects_stale_line_i
     assert stored.status == DocumentStatus.statement_failed
 
 
-async def test_mark_statement_extraction_pending_for_resume_republishes_when_pending(
+async def test_mark_statement_extraction_pending_for_resume_joins_when_pending(
     session_factory,
     app_factory,
     pdf_bytes: bytes,
@@ -588,7 +588,7 @@ async def test_mark_statement_extraction_pending_for_resume_republishes_when_pen
             session, session_factory
         ).mark_statement_extraction_pending_for_resume(document_id)
 
-    assert preparation.should_enqueue is True
+    assert preparation.should_enqueue is False
     assert preparation.document.status == DocumentStatus.statements_pending
 
 

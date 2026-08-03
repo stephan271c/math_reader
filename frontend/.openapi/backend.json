@@ -5281,7 +5281,7 @@
     },
     "/api/v1/documents/{document_id}/statements/resume": {
       "post": {
-        "description": "Start or resume statement extraction with explicit current settings.\n\nOCR-ready, failed, and explicitly retried pending documents require current\npersisted PDF-line-index metadata. Pending state is committed before broker\npublication so workers can load it from another session. If the process dies\nin that gap, the same endpoint republishes the pending resumable work.",
+        "description": "Start or resume statement extraction with explicit current settings.\n\nOCR-ready and failed documents require current persisted PDF-line-index\nmetadata. Pending state is committed before broker publication so workers can\nload it from another session. Concurrent callers that observe pending work\njoin it without publishing another task.",
         "operationId": "resumeDocumentStatements",
         "parameters": [
           {
