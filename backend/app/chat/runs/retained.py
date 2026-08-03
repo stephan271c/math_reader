@@ -661,11 +661,9 @@ class RetainedChatRunManager:
             await run.admission_returned.wait()
             await self._produce_stream(run, prepared, stream_factory)
         except (asyncio.CancelledError, GeneratorExit) as exc:
-            if run.execution.delivery_terminal is None:
-                run.execution.select_delivery_cancellation(type(exc).__name__)
+            _ = run.execution.select_delivery_cancellation(type(exc).__name__)
         except Exception as exc:
-            if run.execution.delivery_terminal is None:
-                run.execution.select_delivery_failure(type(exc).__name__)
+            _ = run.execution.select_delivery_failure(type(exc).__name__)
             logger.exception(
                 "Retained chat lifecycle failed. thread_id=%s project_id=%s "
                 "stream_id=%s producer_request_id=%s error_type=%s",
@@ -676,14 +674,10 @@ class RetainedChatRunManager:
                 type(exc).__name__,
             )
         except BaseException as exc:
-            if run.execution.delivery_terminal is None:
-                run.execution.select_delivery_failure(type(exc).__name__)
+            _ = run.execution.select_delivery_failure(type(exc).__name__)
             fatal_failure = exc
 
-        terminal = (
-            run.execution.delivery_terminal
-            or run.execution.select_delivery_failure("RuntimeError")
-        )
+        terminal = run.execution.select_delivery_failure("RuntimeError")
         if terminal.outcome is RetainedChatRunOutcome.COMPLETED:
             terminal_bytes = _DONE_BYTES
             settlement_reason = RetainedChatRunSettlementReason.COMPLETED
@@ -782,14 +776,14 @@ class RetainedChatRunManager:
                 )
         except (asyncio.CancelledError, GeneratorExit) as exc:
             primary_failure = exc
-            run.execution.select_delivery_cancellation(type(exc).__name__)
+            _ = run.execution.select_delivery_cancellation(type(exc).__name__)
             raise
         except BaseException as exc:
             primary_failure = exc
-            run.execution.select_delivery_failure(type(exc).__name__)
+            _ = run.execution.select_delivery_failure(type(exc).__name__)
             raise
         else:
-            run.execution.select_delivery_completion()
+            _ = run.execution.select_delivery_completion()
         finally:
             if stream is not None:
                 try:

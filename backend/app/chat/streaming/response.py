@@ -307,12 +307,9 @@ async def stream_chat_run(
         if annotation_part is not None:
             yield DataStatementMentionAnnotationsChunk(data=annotation_part.data)
         yield FinishChunk(finishReason="stop")
-        execution.select_delivery_completion()
+        _ = execution.select_delivery_completion()
     except (asyncio.CancelledError, GeneratorExit) as exc:
-        terminal = (
-            execution.delivery_terminal
-            or execution.select_delivery_cancellation(type(exc).__name__)
-        )
+        terminal = execution.select_delivery_cancellation(type(exc).__name__)
         if terminal.outcome is RetainedChatRunOutcome.FAILED:
             return
         if terminal.outcome is RetainedChatRunOutcome.COMPLETED:
@@ -320,7 +317,7 @@ async def stream_chat_run(
         raise
     except Exception as exc:
         primary_failure_pending = True
-        execution.select_delivery_failure(type(exc).__name__)
+        _ = execution.select_delivery_failure(type(exc).__name__)
         raise
     finally:
         try:
@@ -331,10 +328,7 @@ async def stream_chat_run(
                 # Timing is a separate run-owned boundary from best-effort provider
                 # cleanup and must still be attempted if close propagates cancellation.
                 if correlation is not None:
-                    terminal = (
-                        execution.delivery_terminal
-                        or execution.select_delivery_failure("RuntimeError")
-                    )
+                    terminal = execution.select_delivery_failure("RuntimeError")
                     await _record_timing_bounded(
                         record_chat_stream_timing(
                             service=diagnostic_recorder,

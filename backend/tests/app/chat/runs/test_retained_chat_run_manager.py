@@ -70,8 +70,9 @@ def test_execution_delivery_terminal_is_first_wins() -> None:
     failure = execution.select_delivery_failure("BufferFailure")
     execution.record_durable_commit_success()
 
-    assert execution.select_delivery_completion() is failure
     assert execution.select_delivery_cancellation("CancelledError") is failure
+    assert execution.select_delivery_failure("LaterFailure") is failure
+    assert execution.select_delivery_completion() is failure
     assert failure.outcome is RetainedChatRunOutcome.FAILED
     assert failure.error_type == "BufferFailure"
 
