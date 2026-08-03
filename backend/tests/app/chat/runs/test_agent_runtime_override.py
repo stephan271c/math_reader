@@ -6,7 +6,8 @@ from typing import Literal
 from uuid import uuid4
 
 import pytest
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
+from pydantic.experimental.missing_sentinel import MISSING
 
 from app.chat.routes import (
     _project_edit_stream_command,
@@ -19,6 +20,7 @@ from app.chat.runs.commands import (
     ChatSubmitCommand,
 )
 from app.chat.schemas import (
+    ChatStreamEditRequest,
     ChatStreamRegenerateRequest,
     ChatStreamRequest,
     ChatStreamSubmitRequest,
@@ -28,6 +30,7 @@ from app.chat.schemas import (
 RequestVariant = Literal["submit", "edit", "regenerate"]
 Command = ChatSubmitCommand | ChatEditCommand | ChatRegenerateCommand
 _REQUEST_VARIANTS: tuple[RequestVariant, ...] = ("submit", "edit", "regenerate")
+_CHAT_STREAM_REQUEST_ADAPTER = TypeAdapter(ChatStreamRequest)
 
 
 def _workspace_payload() -> dict[str, object]:
@@ -42,32 +45,23 @@ def _request_body(
     variant: RequestVariant,
     runtime_fields: Mapping[str, object],
 ) -> dict[str, object]:
-    thread_id = str(uuid4())
     if variant == "regenerate":
         return {
-            "id": thread_id,
-            "trigger": "regenerate-message",
-            "messageId": str(uuid4()),
+            "command": "regenerate",
+            "targetMessageId": str(uuid4()),
             **runtime_fields,
         }
 
     body: dict[str, object] = {
-        "id": thread_id,
-        "trigger": "submit-message",
-        "message": {
-            "id": str(uuid4()),
-            "role": "user",
-            "parts": [{"type": "text", "text": "Explain this"}],
-        },
-        "selections": [],
+        "command": variant,
+        "text": "Explain this",
         "workspaceState": _workspace_payload(),
         **runtime_fields,
     }
-    if variant == "edit":
-        body["action"] = {
-            "type": "edit",
-            "targetMessageId": str(uuid4()),
-        }
+    if variant == "submit":
+        body["selections"] = []
+    else:
+        body["targetMessageId"] = str(uuid4())
     return body
 
 
@@ -75,35 +69,69 @@ def _command(
     variant: RequestVariant,
     runtime_fields: Mapping[str, object],
 ) -> Command:
-    request = ChatStreamRequest.model_validate(
+    request = _CHAT_STREAM_REQUEST_ADAPTER.validate_python(
         _request_body(variant, runtime_fields)
     ).root
     if isinstance(request, ChatStreamRegenerateRequest):
         return ChatRegenerateCommand(
             agent_runtime_override=request.agent_runtime_override
         )
-    assert isinstance(request, ChatStreamSubmitRequest)
-    if variant == "edit":
+    if isinstance(request, ChatStreamEditRequest):
         return _project_edit_stream_command(request)
+    assert isinstance(request, ChatStreamSubmitRequest)
     return _project_submit_stream_command(request)
 
 
 @pytest.mark.parametrize("variant", _REQUEST_VARIANTS)
-def test_agent_runtime_override_normalizes_all_blank_fields_to_absence(
+@pytest.mark.parametrize(
+    ("blank_field", "blank_value"),
+    [
+        ("agentModel", " "),
+        ("agentApiKey", "\t"),
+        ("agentProvider", "\n"),
+        ("agentBaseUrl", "  "),
+        ("agentReasoningEffort", ""),
+    ],
+)
+def test_agent_runtime_override_rejects_every_blank_field(
     variant: RequestVariant,
+    blank_field: str,
+    blank_value: str,
 ) -> None:
-    command = _command(
-        variant,
-        {
-            "agentModel": " ",
-            "agentApiKey": "\t",
-            "agentProvider": "\n",
-            "agentBaseUrl": "  ",
-            "agentReasoningEffort": "",
-        },
-    )
+    runtime_fields = {
+        "agentModel": "model",
+        "agentApiKey": "key",
+        "agentProvider": "provider",
+        "agentBaseUrl": "https://api.example.test/v1",
+        "agentReasoningEffort": "high",
+    }
+    runtime_fields[blank_field] = blank_value
 
-    assert command.agent_runtime_override == AgentRuntimeOverride()
+    with pytest.raises(ValidationError):
+        _CHAT_STREAM_REQUEST_ADAPTER.validate_python(
+            _request_body(variant, runtime_fields)
+        )
+
+
+@pytest.mark.parametrize("variant", _REQUEST_VARIANTS)
+@pytest.mark.parametrize(
+    "null_field",
+    [
+        "agentModel",
+        "agentApiKey",
+        "agentProvider",
+        "agentBaseUrl",
+        "agentReasoningEffort",
+    ],
+)
+def test_agent_runtime_override_rejects_explicit_null_fields(
+    variant: RequestVariant,
+    null_field: str,
+) -> None:
+    with pytest.raises(ValidationError):
+        _CHAT_STREAM_REQUEST_ADAPTER.validate_python(
+            _request_body(variant, {null_field: None})
+        )
 
 
 _PARTIAL_ROUTE_FIELDS = [
@@ -126,7 +154,9 @@ def test_http_boundary_rejects_every_partial_agent_route(
     runtime_fields: dict[str, str],
 ) -> None:
     with pytest.raises(ValidationError, match="must be provided together"):
-        ChatStreamRequest.model_validate(_request_body(variant, runtime_fields))
+        _CHAT_STREAM_REQUEST_ADAPTER.validate_python(
+            _request_body(variant, runtime_fields)
+        )
 
 
 @pytest.mark.parametrize("variant", _REQUEST_VARIANTS)
@@ -136,7 +166,7 @@ def test_partial_agent_route_validation_does_not_disclose_api_key(
     secret = "sk-agent-route-validation-sentinel"
 
     with pytest.raises(ValidationError) as exc_info:
-        ChatStreamRequest.model_validate(
+        _CHAT_STREAM_REQUEST_ADAPTER.validate_python(
             _request_body(
                 variant,
                 {"agentModel": "partial-model", "agentApiKey": secret},
@@ -146,7 +176,7 @@ def test_partial_agent_route_validation_does_not_disclose_api_key(
     errors = exc_info.value.errors()
     assert len(errors) == 1
     assert errors[0]["loc"][-1] == "agentBaseUrl"
-    assert errors[0]["input"] is None
+    assert errors[0]["input"] is MISSING
     assert "must be provided together" in errors[0]["msg"]
     assert secret not in str(exc_info.value)
     assert secret not in exc_info.value.json()

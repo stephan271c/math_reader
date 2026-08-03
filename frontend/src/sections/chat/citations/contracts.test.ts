@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { lineRegionSchema } from "@/sections/chat/citations/contracts";
+import {
+  citationPreferredTargetSchema,
+  lineRegionSchema,
+  statementMentionAnnotationsDataSchema,
+} from "@/sections/chat/citations/contracts";
 
 test("lineRegionSchema reports paired line-index issues at the missing field", () => {
   const missingLineIndex = lineRegionSchema.safeParse({
@@ -50,4 +54,68 @@ test("lineRegionSchema reports a missing locator with the existing issue", () =>
       path: [],
     },
   ]);
+});
+
+test("preferred citation targets admit exactly one bounded geometry channel", () => {
+  assert.equal(
+    citationPreferredTargetSchema.safeParse({
+      kind: "lines",
+      regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+    }).success,
+    true,
+  );
+  assert.equal(
+    citationPreferredTargetSchema.safeParse({
+      kind: "pdf",
+      pageIndices: [2],
+      regions: [],
+    }).success,
+    true,
+  );
+  assert.equal(
+    citationPreferredTargetSchema.safeParse({
+      kind: "lines",
+      regions: [],
+    }).success,
+    false,
+  );
+  assert.equal(
+    citationPreferredTargetSchema.safeParse({
+      kind: "pdf",
+      pageIndices: [],
+      regions: [],
+    }).success,
+    false,
+  );
+  assert.equal(
+    citationPreferredTargetSchema.safeParse({
+      kind: "lines",
+      regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+      pageIndices: [0],
+    }).success,
+    false,
+  );
+});
+
+test("statement mention annotations reject public resolution diagnostics", () => {
+  const occurrence = {
+    text_part_index: 0,
+    start_utf16: 0,
+    end_utf16: 5,
+    overlap_group: null,
+    statement_index: 2,
+    statement_name: "Lemma 2",
+  };
+  assert.equal(
+    statementMentionAnnotationsDataSchema.safeParse({
+      occurrences: [occurrence],
+    }).success,
+    true,
+  );
+  assert.equal(
+    statementMentionAnnotationsDataSchema.safeParse({
+      occurrences: [{ ...occurrence, resolution: { method: "exact" } }],
+    }).success,
+    false,
+  );
 });

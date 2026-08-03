@@ -7,6 +7,7 @@ fields and region payloads used to highlight citations in document viewers.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from uuid import UUID
 
 from app.chat.agent.tool.types import (
@@ -16,7 +17,7 @@ from app.chat.agent.tool.types import (
     RetrievalSourceArtifact,
 )
 from app.rag.retrieval_results import RetrievalResult
-from app.documents.regions import line_regions_to_payload, pdf_regions_to_payload
+from app.documents.regions import preferred_citation_target
 from app.statement_index.types import StatementRetrievalMetadataResult
 
 RETRIEVAL_SNIPPET_MAX_CHARS = 320
@@ -108,21 +109,27 @@ def retrieval_source_artifact(
     *,
     document_titles: dict[UUID, str],
     citation_refs: dict[tuple[UUID, str], RetrievalCitationRef],
-    tool_call_id: str | None,
+    max_sources: int | None = None,
+    max_serialized_bytes: int | None = None,
 ) -> RetrievalSourceArtifact:
     """Build the non-prose source payload consumed by chat clients."""
 
-    return {
-        "toolCallId": tool_call_id,
-        "sources": [
-            retrieval_artifact_source(
-                item,
-                document_title=document_titles.get(item.document_id, "Untitled"),
-                citation_ref=citation_refs[(item.document_id, item.chunk_id)],
-            )
-            for item in results
-        ],
-    }
+    sources = [
+        retrieval_artifact_source(
+            item,
+            document_title=document_titles.get(item.document_id, "Untitled"),
+            citation_ref=citation_refs[(item.document_id, item.chunk_id)],
+        )
+        for item in results
+    ]
+    if max_sources is not None:
+        sources = sources[:max_sources]
+    if max_serialized_bytes is not None:
+        sources = _sources_within_serialized_budget(
+            sources,
+            max_serialized_bytes=max_serialized_bytes,
+        )
+    return {"sources": sources}
 
 
 def retrieval_artifact_source(
@@ -134,23 +141,47 @@ def retrieval_artifact_source(
     """Convert one retrieval hit into a client highlight source."""
 
     document_id = str(item.document_id)
-    citation_id = _citation_id(document_id, item.chunk_id)
     return {
-        "sourceId": citation_id,
+        "citationId": _citation_id(document_id, item.chunk_id),
         "sourceRef": citation_ref.source_ref,
         "documentId": document_id,
-        "documentRef": citation_ref.document_ref,
-        "documentTitle": document_title,
-        "chunkId": item.chunk_id,
-        "citationId": citation_id,
         "title": document_title,
-        "pageIndices": item.page_indices,
-        "markdownStartLine": item.markdown_start_line,
-        "markdownEndLine": item.markdown_end_line,
-        "line_regions": line_regions_to_payload(item.line_regions),
-        "pdf_regions": pdf_regions_to_payload(item.pdf_regions),
+        "chunkId": item.chunk_id,
+        "target": preferred_citation_target(
+            page_indices=item.page_indices,
+            line_regions=item.line_regions,
+            pdf_regions=item.pdf_regions,
+        ),
         "snippet": _retrieval_snippet(item.text),
     }
+
+
+def _sources_within_serialized_budget(
+    sources: list[RetrievalArtifactSource],
+    *,
+    max_serialized_bytes: int,
+) -> list[RetrievalArtifactSource]:
+    """Retain ordered sources while conservatively bounding artifact JSON bytes."""
+
+    if max_serialized_bytes < _serialized_artifact_size([]):
+        raise ValueError("Artifact byte budget cannot encode an empty source list.")
+
+    retained: list[RetrievalArtifactSource] = []
+    for source in sources:
+        candidate = [*retained, source]
+        if _serialized_artifact_size(candidate) <= max_serialized_bytes:
+            retained.append(source)
+    return retained
+
+
+def _serialized_artifact_size(sources: list[RetrievalArtifactSource]) -> int:
+    return len(
+        json.dumps(
+            {"sources": sources},
+            ensure_ascii=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    )
 
 
 def _retrieval_snippet(text: str) -> str | None:

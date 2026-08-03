@@ -95,7 +95,6 @@ function SyncHarness({
     activeDocumentId: "backend-doc",
     openDocumentIds: ["backend-doc"],
     pageByDocumentId: { "backend-doc": 2 },
-    schemaVersion: 1,
   },
   threadWorkspaceLoaded = true,
   viewerStateOverride,
@@ -223,7 +222,6 @@ function workspaceState(page: number): ChatThreadWorkspaceStateForApi {
     activeDocumentId: "backend-doc",
     openDocumentIds: ["backend-doc"],
     pageByDocumentId: { "backend-doc": page },
-    schemaVersion: 1,
   };
 }
 

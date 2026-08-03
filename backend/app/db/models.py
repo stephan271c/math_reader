@@ -5,7 +5,12 @@ reading ``Base.metadata``; keep model imports explicit so missing tables fail
 at import review time instead of during migration generation.
 """
 
-from app.chat.models import ChatMessage, ChatThread, ChatThreadCreationRequest
+from app.chat.models import (
+    ChatHistoryRevision,
+    ChatMessage,
+    ChatThread,
+    ChatThreadCreationRequest,
+)
 from app.arxiv.models import ArxivDocumentSource
 from app.documents.models import (
     Document,
@@ -22,6 +27,7 @@ from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 
 __all__ = [
     "ChatMessage",
+    "ChatHistoryRevision",
     "ChatThread",
     "ChatThreadCreationRequest",
     "ArxivDocumentSource",

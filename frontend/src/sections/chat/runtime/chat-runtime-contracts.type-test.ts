@@ -1,4 +1,3 @@
-import type { PdfChatSubmittedMessageRequest } from "@/lib/api-client/types.gen";
 import {
   canonicalThreadId,
   type CanonicalThreadId,
@@ -21,11 +20,7 @@ import { SessionCleanupRegistry } from "./session-chat-runtime";
 
 declare const queryClient: QueryClient;
 
-const message: PdfChatSubmittedMessageRequest = {
-  id: "message-id",
-  parts: [{ text: "Question", type: "text" }],
-  role: "user",
-};
+const text = "Question";
 const settings: AgentSettingsInput = {};
 const workspaceState = {
   activeDocumentId: null,
@@ -68,7 +63,7 @@ if (false) {
   prepareMathReaderStreamRequest({
     action: {
       kind: "submit",
-      message,
+      text,
       selections: [],
       settings,
       workspaceState,
@@ -105,14 +100,14 @@ if (false) {
   // @ts-expect-error Submit requires a captured workspace context.
   const submitWithoutWorkspace: MathReaderStreamAction = {
     kind: "submit",
-    message,
+    text,
     selections: [],
     settings,
   };
   // @ts-expect-error Edit requires a captured workspace context.
   const editWithoutWorkspace: MathReaderStreamAction = {
     kind: "edit",
-    message,
+    text,
     settings,
     targetMessageId: "source-user-id",
   };
@@ -134,7 +129,7 @@ if (false) {
   prepareMathReaderStreamRequest({
     action: {
       kind: "submit",
-      message,
+      text,
       selections: [],
       settings,
       workspaceState,

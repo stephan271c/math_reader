@@ -157,13 +157,10 @@ test("a failed first response hydrates its canonical human tail and Retry regene
   await page.getByRole("button", { name: /^Retry(?: response)?$/ }).click();
 
   await expect.poll(() => log.regenerateBodies.length).toBe(1);
-  const failedMessageId = (log.startBodies[0] as { message: { id: string } })
-    .message.id;
-  expect(log.regenerateBodies[0]).toMatchObject({
+  expect(log.regenerateBodies[0]).toEqual({
     agentModel: "model-selected-before-retry",
-    id: createdThreadId,
-    trigger: "regenerate-message",
-    messageId: failedMessageId,
+    command: "regenerate",
+    targetMessageId: expect.any(String),
   });
   await expect(
     page.getByText("Regenerated answer", { exact: true }),
@@ -197,10 +194,9 @@ test("only the canonical latest assistant exposes Reload in a multi-turn transcr
   await page.getByRole("button", { name: "Regenerate response" }).click();
 
   await expect.poll(() => log.regenerateBodies.length).toBe(1);
-  expect(log.regenerateBodies[0]).toMatchObject({
-    id: THREAD_FIRST_ID,
-    trigger: "regenerate-message",
-    messageId: expect.any(String),
+  expect(log.regenerateBodies[0]).toEqual({
+    command: "regenerate",
+    targetMessageId: expect.any(String),
   });
   await expect(
     page.getByText("Regenerated answer", { exact: true }),

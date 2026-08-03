@@ -27,6 +27,7 @@ import {
   findCachedProjectThreadSummary,
   ProjectThreadDirectory,
   publishProjectThread,
+  publishProjectThreadRename,
   projectThreadDirectoryForQuery,
   projectThreadsFromCachedQueryData,
   removeProjectThread,
@@ -41,7 +42,6 @@ function threadFixture(
   projectId = scope.projectId,
 ): ChatThreadSummary {
   return {
-    created_at: now,
     id: canonicalThreadId(id),
     project_id: projectId,
     title: id,
@@ -59,7 +59,6 @@ function fullThreadFixture(
       activeDocumentId: null,
       openDocumentIds: [],
       pageByDocumentId: {},
-      schemaVersion: 1,
     },
   };
 }
@@ -113,6 +112,84 @@ test("projectThreadsFromCachedQueryData reads list and infinite thread caches", 
   assert.deepEqual(projectThreadsFromCachedQueryData(threads), threads);
   assert.deepEqual(projectThreadsFromCachedQueryData(infiniteData), threads);
   assert.deepEqual(projectThreadsFromCachedQueryData({}), []);
+});
+
+test("publishProjectThreadRename patches list and detail caches without replacing workspace state", async () => {
+  const queryClient = new QueryClient();
+  const detail = fullThreadFixture("thread-1");
+  const listKey = queryKeys.projectThreads(scope.apiUrl, scope.projectId);
+  queryClient.setQueryData(listKey, [threadFixture("thread-1")]);
+  queryClient.setQueryData(
+    queryKeys.chatThread(scope.apiUrl, detail.id),
+    detail,
+  );
+
+  await publishProjectThreadRename(queryClient, scope, {
+    id: detail.id,
+    title: "Renamed",
+    updated_at: "2026-06-23T12:00:00.000Z",
+  });
+
+  assert.deepEqual(queryClient.getQueryData<ChatThreadSummary[]>(listKey), [
+    {
+      ...threadFixture("thread-1"),
+      title: "Renamed",
+      updated_at: "2026-06-23T12:00:00.000Z",
+    },
+  ]);
+  assert.deepEqual(
+    queryClient.getQueryData<ChatThread>(
+      queryKeys.chatThread(scope.apiUrl, detail.id),
+    ),
+    {
+      ...detail,
+      title: "Renamed",
+      updated_at: "2026-06-23T12:00:00.000Z",
+      workspaceState: detail.workspaceState,
+    },
+  );
+});
+
+test("publishProjectThreadRename fences a stale detail read before applying the receipt", async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 0 } },
+  });
+  const detail = fullThreadFixture("thread-1");
+  const detailKey = queryKeys.chatThread(scope.apiUrl, detail.id);
+  queryClient.setQueryData(detailKey, detail);
+
+  let staleSignal: AbortSignal | undefined;
+  let resolveStale!: (thread: ChatThread) => void;
+  const staleResponse = new Promise<ChatThread>((resolve) => {
+    resolveStale = resolve;
+  });
+  const staleFetch = queryClient.fetchQuery({
+    queryFn: ({ signal }) => {
+      staleSignal = signal;
+      return staleResponse;
+    },
+    queryKey: detailKey,
+  });
+  const staleOutcome = staleFetch.then(
+    () => "resolved",
+    (error) => (error instanceof CancelledError ? "cancelled" : "failed"),
+  );
+  assert.equal(queryClient.getQueryState(detailKey)?.fetchStatus, "fetching");
+
+  await publishProjectThreadRename(queryClient, scope, {
+    id: detail.id,
+    title: "Receipt title",
+    updated_at: "2026-06-23T12:00:00.000Z",
+  });
+  assert.equal(staleSignal?.aborted, true);
+  resolveStale({ ...detail, title: "Stale title" });
+  assert.ok(["cancelled", "resolved"].includes(await staleOutcome));
+  assert.deepEqual(queryClient.getQueryData<ChatThread>(detailKey), {
+    ...detail,
+    title: "Receipt title",
+    updated_at: "2026-06-23T12:00:00.000Z",
+    workspaceState: detail.workspaceState,
+  });
 });
 
 test("list summaries never masquerade as full cached thread detail", () => {

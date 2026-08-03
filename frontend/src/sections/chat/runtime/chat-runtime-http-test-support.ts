@@ -1,5 +1,5 @@
 import type {
-  ChatMessageRead,
+  ChatAssistantHistoryMessageRead,
   PublicChatSelection,
 } from "@/lib/api-client/types.gen";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
@@ -63,10 +63,10 @@ const historicalSelection = {
 export function historyMessage(
   threadId: string,
   id: string,
-  role: ChatMessageRead["role"],
+  role: ChatHistoryFixtureMessage["role"],
   content: string,
   selections = false,
-): ChatMessageRead {
+): ChatHistoryFixtureMessage {
   return {
     content,
     created_at: now,
@@ -84,11 +84,23 @@ export function historyMessage(
   };
 }
 
+export type ChatHistoryFixtureMessage = Readonly<{
+  content: string;
+  created_at: string;
+  id: string;
+  metadata_json: Readonly<{
+    citation_context?: ChatAssistantHistoryMessageRead["citation_context"];
+    selections?: PublicChatSelection[];
+    ui_parts?: ChatAssistantHistoryMessageRead["parts"];
+  }> | null;
+  role: "ai" | "human";
+  thread_id: string;
+  updated_at: string;
+}>;
+
 export function threadFixture(id: string, projectId: string): ChatThread {
   return {
-    created_at: now,
     id: canonicalThreadId(id),
-    preview: id,
     project_id: projectId,
     title: id,
     updated_at: now,
@@ -96,14 +108,12 @@ export function threadFixture(id: string, projectId: string): ChatThread {
       activeDocumentId: null,
       openDocumentIds: [],
       pageByDocumentId: {},
-      schemaVersion: 1,
     },
   };
 }
 
 export function threadSummaryFixture(thread: ChatThread): ChatThreadSummary {
   return {
-    created_at: thread.created_at,
     id: thread.id,
     project_id: thread.project_id,
     title: thread.title,

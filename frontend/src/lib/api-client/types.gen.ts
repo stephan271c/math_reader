@@ -175,6 +175,30 @@ export type BodyUploadProjectDocument = {
 };
 
 /**
+ * ChatAssistantHistoryMessageRead
+ *
+ * Consumer-shaped assistant history row with ordered UI parts only.
+ */
+export type ChatAssistantHistoryMessageRead = {
+    /**
+     * Citation Context
+     */
+    citation_context?: PublicCitationContext;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Parts
+     */
+    parts: Array<PublicStepStartPart | PublicTextPart | PublicReasoningPart | PublicListProjectDocumentsPart | PublicRetrieveProjectContextPart | PublicReadFilePart | PublicStatementSearchPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicStatementMentionAnnotationsPart>;
+    /**
+     * Role
+     */
+    role: 'ai';
+};
+
+/**
  * ChatForkRequest
  *
  * Current reader snapshot installed on a conversation fork.
@@ -184,56 +208,108 @@ export type ChatForkRequest = {
 };
 
 /**
- * ChatMessageRead
- *
- * Public visible message shape with projected rendering metadata.
+ * ChatHistoryPageRead
  */
-export type ChatMessageRead = {
+export type ChatHistoryPageRead = {
     /**
-     * Content
+     * Canonical Revision
      */
-    content: string;
+    canonical_revision: number;
     /**
-     * Created At
+     * Has More
      */
-    created_at: string;
+    has_more: boolean;
+    /**
+     * Messages
+     */
+    messages: Array<ChatHumanHistoryMessageRead | ChatAssistantHistoryMessageRead>;
+    /**
+     * Next Cursor
+     */
+    next_cursor: string | null;
+};
+
+/**
+ * ChatHistorySyncRead
+ */
+export type ChatHistorySyncRead = {
+    /**
+     * Canonical Revision
+     */
+    canonical_revision: number;
+    /**
+     * Messages
+     */
+    messages: Array<ChatHumanHistoryMessageRead | ChatAssistantHistoryMessageRead>;
+    /**
+     * Prefix Last Message Id
+     */
+    prefix_last_message_id: string | null;
+};
+
+/**
+ * ChatHumanHistoryMessageRead
+ *
+ * Consumer-shaped human history row with one prose representation.
+ */
+export type ChatHumanHistoryMessageRead = {
     /**
      * Id
      */
     id: string;
-    metadata_json: PublicChatMessageMetadata | null;
-    role: ChatMessageRole;
     /**
-     * Thread Id
+     * Role
      */
-    thread_id: string;
+    role: 'human';
     /**
-     * Updated At
+     * Selections
      */
-    updated_at: string;
+    selections?: Array<PublicChatSelection>;
+    /**
+     * Text
+     */
+    text: string;
 };
 
 /**
- * ChatMessageRole
+ * ChatStreamEditRequest
  *
- * Visible conversation message roles.
+ * Minimal command for replacing the latest canonical human turn.
  */
-export type ChatMessageRole = 'human' | 'ai';
-
-/**
- * ChatStreamEditActionRequest
- *
- * Small extension needed because assistant-ui Edit has no native target.
- */
-export type ChatStreamEditActionRequest = {
+export type ChatStreamEditRequest = {
+    /**
+     * Agentapikey
+     */
+    agentApiKey?: string;
+    /**
+     * Agentbaseurl
+     */
+    agentBaseUrl?: string;
+    /**
+     * Agentmodel
+     */
+    agentModel?: string;
+    /**
+     * Agentprovider
+     */
+    agentProvider?: string;
+    /**
+     * Agentreasoningeffort
+     */
+    agentReasoningEffort?: string;
+    /**
+     * Command
+     */
+    command: 'edit';
     /**
      * Targetmessageid
      */
     targetMessageId: string;
     /**
-     * Type
+     * Text
      */
-    type: 'edit';
+    text: string;
+    workspaceState: ChatThreadWorkspaceStateUpdate;
 };
 
 /**
@@ -245,88 +321,84 @@ export type ChatStreamRegenerateRequest = {
     /**
      * Agentapikey
      */
-    agentApiKey?: string | null;
+    agentApiKey?: string;
     /**
      * Agentbaseurl
      */
-    agentBaseUrl?: string | null;
+    agentBaseUrl?: string;
     /**
      * Agentmodel
      */
-    agentModel?: string | null;
+    agentModel?: string;
     /**
      * Agentprovider
      */
-    agentProvider?: string | null;
+    agentProvider?: string;
     /**
      * Agentreasoningeffort
      */
-    agentReasoningEffort?: string | null;
+    agentReasoningEffort?: string;
     /**
-     * Id
+     * Command
      */
-    id: string;
+    command: 'regenerate';
     /**
-     * Messageid
+     * Targetmessageid
      */
-    messageId: string;
-    /**
-     * Trigger
-     */
-    trigger: 'regenerate-message';
+    targetMessageId: string;
 };
 
 /**
  * ChatStreamRequest
  *
- * Trigger-discriminated request body for one process-owned chat stream.
+ * Closed command union for one process-owned chat stream.
  */
 export type ChatStreamRequest = ({
-    trigger: 'submit-message';
+    command: 'submit';
 } & ChatStreamSubmitRequest) | ({
-    trigger: 'regenerate-message';
+    command: 'edit';
+} & ChatStreamEditRequest) | ({
+    command: 'regenerate';
 } & ChatStreamRegenerateRequest);
 
 /**
  * ChatStreamSubmitRequest
  *
- * Submit or Edit request for one process-owned chat stream.
+ * Minimal command for one new human turn.
  */
 export type ChatStreamSubmitRequest = {
-    action?: ChatStreamEditActionRequest | null;
     /**
      * Agentapikey
      */
-    agentApiKey?: string | null;
+    agentApiKey?: string;
     /**
      * Agentbaseurl
      */
-    agentBaseUrl?: string | null;
+    agentBaseUrl?: string;
     /**
      * Agentmodel
      */
-    agentModel?: string | null;
+    agentModel?: string;
     /**
      * Agentprovider
      */
-    agentProvider?: string | null;
+    agentProvider?: string;
     /**
      * Agentreasoningeffort
      */
-    agentReasoningEffort?: string | null;
+    agentReasoningEffort?: string;
     /**
-     * Id
+     * Command
      */
-    id: string;
-    message: PdfChatSubmittedMessageRequest;
+    command: 'submit';
     /**
      * Selections
      */
     selections?: Array<ActiveSelectionRequest>;
     /**
-     * Trigger
+     * Text
      */
-    trigger: 'submit-message';
+    text: string;
     workspaceState: ChatThreadWorkspaceStateUpdate;
 };
 
@@ -344,41 +416,13 @@ export type ChatThreadCreate = {
 };
 
 /**
- * ChatThreadObservation
- *
- * Complete current canonical and process-local state for one thread.
+ * ChatThreadDetailRead
  */
-export type ChatThreadObservation = {
-    /**
-     * Activity
-     */
-    activity: 'idle' | 'running';
-    /**
-     * Canonical Revision
-     */
-    canonical_revision: number;
-    /**
-     * Thread Id
-     */
-    thread_id: string;
-};
-
-/**
- * ChatThreadRead
- */
-export type ChatThreadRead = {
-    /**
-     * Created At
-     */
-    created_at: string;
+export type ChatThreadDetailRead = {
     /**
      * Id
      */
     id: string;
-    /**
-     * Preview
-     */
-    preview?: string | null;
     /**
      * Project Id
      */
@@ -395,13 +439,43 @@ export type ChatThreadRead = {
 };
 
 /**
+ * ChatThreadObservation
+ *
+ * Complete current canonical and process-local state for one thread.
+ */
+export type ChatThreadObservation = {
+    /**
+     * Activity
+     */
+    activity: 'idle' | 'running';
+    /**
+     * Canonical Revision
+     */
+    canonical_revision: number;
+};
+
+/**
+ * ChatThreadRenameRead
+ */
+export type ChatThreadRenameRead = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
  * ChatThreadSummaryRead
  */
 export type ChatThreadSummaryRead = {
-    /**
-     * Created At
-     */
-    created_at: string;
     /**
      * Id
      */
@@ -448,10 +522,6 @@ export type ChatThreadWorkspaceStateRead = {
     pageByDocumentId: {
         [key: string]: number;
     };
-    /**
-     * Schemaversion
-     */
-    schemaVersion: 1;
 };
 
 /**
@@ -659,29 +729,15 @@ export type DocumentRead = {
 };
 
 /**
- * DocumentStatementCatalogItem
+ * DocumentStatementCitationTargetRead
+ *
+ * Minimal identity and navigation data for a statement citation.
  */
-export type DocumentStatementCatalogItem = {
-    /**
-     * Aliases
-     */
-    aliases?: Array<string>;
-    /**
-     * Author Label
-     */
-    author_label?: string | null;
+export type DocumentStatementCitationTargetRead = {
     /**
      * Document Id
      */
     document_id: string;
-    /**
-     * Document Title
-     */
-    document_title: string;
-    /**
-     * Identifiers
-     */
-    identifiers?: Array<DocumentStatementNameIdentifier>;
     /**
      * Name
      */
@@ -691,147 +747,49 @@ export type DocumentStatementCatalogItem = {
      */
     statement_index: number;
     /**
-     * Statement Type
+     * Target
      */
-    statement_type: string;
-    /**
-     * System Number
-     */
-    system_number: string;
+    target: ({
+        kind: 'lines';
+    } & DocumentStatementLinesCitationTarget) | ({
+        kind: 'pdf';
+    } & DocumentStatementPdfCitationTarget) | null;
 };
 
 /**
- * DocumentStatementDetailRead
+ * DocumentStatementLinesCitationTarget
  *
- * Full statement payload including statement/proof provenance geometry.
+ * Preferred statement target resolved through document line identity.
  */
-export type DocumentStatementDetailRead = {
-    /**
-     * Aliases
-     */
-    aliases?: Array<string>;
-    /**
-     * Author Label
-     */
-    author_label?: string | null;
-    /**
-     * Body Repair
-     */
-    body_repair?: {
-        [key: string]: unknown;
-    } | null;
-    /**
-     * Document Id
-     */
-    document_id: string;
-    /**
-     * Document Title
-     */
-    document_title: string;
-    /**
-     * Identifiers
-     */
-    identifiers?: Array<DocumentStatementNameIdentifier>;
-    /**
-     * Line Regions
-     */
-    line_regions?: Array<LineRegion>;
-    /**
-     * Markdown End Line
-     */
-    markdown_end_line?: number | null;
-    /**
-     * Markdown Start Line
-     */
-    markdown_start_line?: number | null;
-    /**
-     * Name
-     */
-    name: string;
-    /**
-     * Page Indices
-     */
-    page_indices?: Array<number>;
-    /**
-     * Pdf Regions
-     */
-    pdf_regions?: Array<PdfRegion>;
-    /**
-     * Proof Line Regions
-     */
-    proof_line_regions?: Array<LineRegion>;
-    /**
-     * Proof Markdown End Line
-     */
-    proof_markdown_end_line?: number | null;
-    /**
-     * Proof Markdown Start Line
-     */
-    proof_markdown_start_line?: number | null;
-    /**
-     * Proof Page Indices
-     */
-    proof_page_indices?: Array<number>;
-    /**
-     * Proof Pdf Regions
-     */
-    proof_pdf_regions?: Array<PdfRegion>;
-    /**
-     * Proof Text
-     */
-    proof_text?: string | null;
-    /**
-     * References
-     */
-    references?: Array<number>;
-    /**
-     * Statement Index
-     */
-    statement_index: number;
-    /**
-     * Statement Text
-     */
-    statement_text: string;
-    /**
-     * Statement Text Origin
-     */
-    statement_text_origin?: 'llm' | 'ocr' | 'tex';
-    /**
-     * Statement Type
-     */
-    statement_type: string;
-    /**
-     * System Number
-     */
-    system_number: string;
-    /**
-     * Used By
-     */
-    used_by?: Array<number>;
-};
-
-/**
- * DocumentStatementNameIdentifier
- *
- * API projection retaining display fields outside the resolver model.
- */
-export type DocumentStatementNameIdentifier = {
-    /**
-     * Display Value
-     */
-    display_value: string;
+export type DocumentStatementLinesCitationTarget = {
     /**
      * Kind
      */
-    kind: 'author_label' | 'system_number' | 'declared_alias';
+    kind: 'lines';
     /**
-     * Normalized Label
+     * Regions
      */
-    normalized_label: string;
+    regions: Array<LineRegion>;
+};
+
+/**
+ * DocumentStatementPdfCitationTarget
+ *
+ * Fallback statement target in PDF coordinate space.
+ */
+export type DocumentStatementPdfCitationTarget = {
     /**
-     * Normalized Type
+     * Kind
      */
-    normalized_type?: string | null;
+    kind: 'pdf';
+    /**
+     * Pageindices
+     */
+    pageIndices: Array<number>;
+    /**
+     * Regions
+     */
+    regions: Array<PdfRegion>;
 };
 
 /**
@@ -1011,42 +969,6 @@ export type OcrSettingsStatus = {
 };
 
 /**
- * PdfChatSubmittedMessageRequest
- *
- * The one user UIMessage whose content is being submitted or edited.
- */
-export type PdfChatSubmittedMessageRequest = {
-    /**
-     * Id
-     */
-    id: string;
-    /**
-     * Parts
-     */
-    parts: Array<PdfChatTextPartRequest>;
-    /**
-     * Role
-     */
-    role: 'user';
-};
-
-/**
- * PdfChatTextPartRequest
- *
- * Text input from the configured AI SDK UIMessage transport.
- */
-export type PdfChatTextPartRequest = {
-    /**
-     * Text
-     */
-    text: string;
-    /**
-     * Type
-     */
-    type: 'text';
-};
-
-/**
  * PdfRegion
  *
  * API region payload in PDF coordinate space for a zero-based page.
@@ -1099,26 +1021,6 @@ export type ProjectUpdate = {
      * Name
      */
     name?: string | null;
-};
-
-/**
- * PublicChatMessageMetadata
- *
- * Consumer-shaped metadata emitted by the public history endpoint.
- */
-export type PublicChatMessageMetadata = {
-    /**
-     * Citation Context
-     */
-    citation_context?: PublicCitationContext;
-    /**
-     * Selections
-     */
-    selections?: Array<PublicChatSelection>;
-    /**
-     * Ui Parts
-     */
-    ui_parts?: Array<PublicStepStartPart | PublicTextPart | PublicReasoningPart | PublicListProjectDocumentsPart | PublicRetrieveProjectContextPart | PublicReadFilePart | PublicStatementSearchPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicStatementMentionAnnotationsPart>;
 };
 
 /**
@@ -1192,61 +1094,35 @@ export type PublicCitationContext = {
 };
 
 /**
- * PublicDocumentMarkdownRead
+ * PublicCitationLineTarget
  */
-export type PublicDocumentMarkdownRead = {
+export type PublicCitationLineTarget = {
     /**
-     * Content Type
+     * Kind
      */
-    content_type: 'ocr_markdown';
+    kind: 'lines';
     /**
-     * Document Id
+     * Regions
      */
-    document_id: string;
+    regions: Array<AppLineRegionPayload>;
+};
+
+/**
+ * PublicCitationPdfTarget
+ */
+export type PublicCitationPdfTarget = {
     /**
-     * End Line
+     * Kind
      */
-    end_line: number;
+    kind: 'pdf';
     /**
-     * Has More
+     * Pageindices
      */
-    has_more: boolean;
+    pageIndices: Array<number>;
     /**
-     * Limit
+     * Regions
      */
-    limit: number;
-    /**
-     * Line Numbering
-     */
-    line_numbering: '1-indexed';
-    /**
-     * Next Offset
-     */
-    next_offset: number | null;
-    /**
-     * Offset
-     */
-    offset: number;
-    /**
-     * Start Line
-     */
-    start_line: number;
-    /**
-     * Text
-     */
-    text: string;
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Total Lines
-     */
-    total_lines: number;
-    /**
-     * Truncated By
-     */
-    truncated_by: 'total_chars' | 'line_limit' | null;
+    regions: Array<AppPdfRegionPayload>;
 };
 
 /**
@@ -1257,7 +1133,6 @@ export type PublicListProjectDocumentsErrorPart = {
      * Errortext
      */
     errorText: string;
-    input: PublicNoToolInput;
     /**
      * State
      */
@@ -1280,7 +1155,7 @@ export type PublicListProjectDocumentsErrorPart = {
  * PublicListProjectDocumentsInputPart
  */
 export type PublicListProjectDocumentsInputPart = {
-    input: PublicNoToolInput;
+    input: PublicToolInputSummary;
     /**
      * State
      */
@@ -1303,11 +1178,6 @@ export type PublicListProjectDocumentsInputPart = {
  * PublicListProjectDocumentsOutputPart
  */
 export type PublicListProjectDocumentsOutputPart = {
-    input: PublicNoToolInput;
-    /**
-     * Output
-     */
-    output: Array<PublicProjectDocumentSummary>;
     /**
      * State
      */
@@ -1335,31 +1205,6 @@ export type PublicListProjectDocumentsPart = ({
 } & PublicListProjectDocumentsErrorPart);
 
 /**
- * PublicNoToolInput
- */
-export type PublicNoToolInput = {
-    [key: string]: never;
-};
-
-/**
- * PublicProjectDocumentSummary
- */
-export type PublicProjectDocumentSummary = {
-    /**
-     * Id
-     */
-    id: string;
-    /**
-     * Status
-     */
-    status: 'no_ocr_markdown' | 'ocr_markdown_no_rag_chunks' | 'fully_indexed';
-    /**
-     * Title
-     */
-    title: string;
-};
-
-/**
  * PublicRagCitationSource
  */
 export type PublicRagCitationSource = {
@@ -1376,45 +1221,21 @@ export type PublicRagCitationSource = {
      */
     documentId: string;
     /**
-     * Documentref
-     */
-    documentRef: string;
-    /**
-     * Documenttitle
-     */
-    documentTitle: string;
-    /**
-     * Line Regions
-     */
-    line_regions: Array<AppLineRegionPayload>;
-    /**
-     * Markdownendline
-     */
-    markdownEndLine: number | null;
-    /**
-     * Markdownstartline
-     */
-    markdownStartLine: number | null;
-    /**
-     * Pageindices
-     */
-    pageIndices: Array<number>;
-    /**
-     * Pdf Regions
-     */
-    pdf_regions: Array<AppPdfRegionPayload>;
-    /**
      * Snippet
      */
     snippet: string | null;
     /**
-     * Sourceid
-     */
-    sourceId: string;
-    /**
      * Sourceref
      */
     sourceRef: string;
+    /**
+     * Target
+     */
+    target: ({
+        kind: 'lines';
+    } & PublicCitationLineTarget) | ({
+        kind: 'pdf';
+    } & PublicCitationPdfTarget) | null;
     /**
      * Title
      */
@@ -1429,10 +1250,6 @@ export type PublicRagSourcesData = {
      * Sources
      */
     sources: Array<PublicRagCitationSource>;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
 };
 
 /**
@@ -1443,7 +1260,7 @@ export type PublicRagSourcesPart = {
     /**
      * Id
      */
-    id?: string;
+    id: string;
     /**
      * Type
      */
@@ -1458,7 +1275,6 @@ export type PublicReadFileErrorPart = {
      * Errortext
      */
     errorText: string;
-    input: PublicReadFileInput;
     /**
      * State
      */
@@ -1478,28 +1294,10 @@ export type PublicReadFileErrorPart = {
 };
 
 /**
- * PublicReadFileInput
- */
-export type PublicReadFileInput = {
-    /**
-     * Document Id
-     */
-    document_id?: string | null;
-    /**
-     * Limit
-     */
-    limit?: number;
-    /**
-     * Offset
-     */
-    offset?: number;
-};
-
-/**
  * PublicReadFileInputPart
  */
 export type PublicReadFileInputPart = {
-    input: PublicReadFileInput;
+    input: PublicToolInputSummary;
     /**
      * State
      */
@@ -1522,8 +1320,6 @@ export type PublicReadFileInputPart = {
  * PublicReadFileOutputPart
  */
 export type PublicReadFileOutputPart = {
-    input: PublicReadFileInput;
-    output: PublicDocumentMarkdownRead;
     /**
      * State
      */
@@ -1569,67 +1365,6 @@ export type PublicReasoningPart = {
 };
 
 /**
- * PublicRetrievalResult
- */
-export type PublicRetrievalResult = {
-    /**
-     * Chunk Id
-     */
-    chunk_id: string;
-    /**
-     * Citation Id
-     */
-    citation_id: string;
-    /**
-     * Document Id
-     */
-    document_id: string;
-    /**
-     * Document Ref
-     */
-    document_ref: string;
-    /**
-     * Document Title
-     */
-    document_title: string;
-    markdown_location: PublicStatementMarkdownLocation;
-    /**
-     * Score
-     */
-    score: number;
-    /**
-     * Source Ref
-     */
-    source_ref: string;
-    /**
-     * Statements
-     */
-    statements: Array<PublicRetrievalStatementResult>;
-    /**
-     * Text
-     */
-    text: string;
-};
-
-/**
- * PublicRetrievalStatementResult
- */
-export type PublicRetrievalStatementResult = {
-    /**
-     * Name
-     */
-    name: string;
-    /**
-     * References
-     */
-    references: Array<string>;
-    /**
-     * Used By
-     */
-    used_by: Array<string>;
-};
-
-/**
  * PublicRetrieveProjectContextErrorPart
  */
 export type PublicRetrieveProjectContextErrorPart = {
@@ -1637,7 +1372,6 @@ export type PublicRetrieveProjectContextErrorPart = {
      * Errortext
      */
     errorText: string;
-    input: PublicRetrieveProjectContextInput;
     /**
      * State
      */
@@ -1657,32 +1391,10 @@ export type PublicRetrieveProjectContextErrorPart = {
 };
 
 /**
- * PublicRetrieveProjectContextInput
- */
-export type PublicRetrieveProjectContextInput = {
-    /**
-     * Document Id
-     */
-    document_id?: string | null;
-    /**
-     * Limit
-     */
-    limit?: number;
-    /**
-     * Query
-     */
-    query: string;
-    /**
-     * Scope
-     */
-    scope?: 'project' | 'current_pdf' | 'document' | null;
-};
-
-/**
  * PublicRetrieveProjectContextInputPart
  */
 export type PublicRetrieveProjectContextInputPart = {
-    input: PublicRetrieveProjectContextInput;
+    input: PublicToolInputSummary;
     /**
      * State
      */
@@ -1705,11 +1417,6 @@ export type PublicRetrieveProjectContextInputPart = {
  * PublicRetrieveProjectContextOutputPart
  */
 export type PublicRetrieveProjectContextOutputPart = {
-    input: PublicRetrieveProjectContextInput;
-    /**
-     * Output
-     */
-    output: Array<PublicRetrievalResult>;
     /**
      * State
      */
@@ -1735,28 +1442,6 @@ export type PublicRetrieveProjectContextPart = ({
 } & PublicRetrieveProjectContextOutputPart) | ({
     state: 'output-error';
 } & PublicRetrieveProjectContextErrorPart);
-
-/**
- * PublicStatementMarkdownLocation
- */
-export type PublicStatementMarkdownLocation = {
-    /**
-     * End Line
-     */
-    end_line: number | null;
-    /**
-     * End Offset
-     */
-    end_offset: number | null;
-    /**
-     * Start Line
-     */
-    start_line: number | null;
-    /**
-     * Start Offset
-     */
-    start_offset: number | null;
-};
 
 /**
  * PublicStatementMentionAnnotationsData
@@ -1791,7 +1476,6 @@ export type PublicStatementMentionOccurrence = {
      * Overlap Group
      */
     overlap_group: string | null;
-    resolution: PublicStatementMentionResolution;
     /**
      * Start Utf16
      */
@@ -1811,60 +1495,6 @@ export type PublicStatementMentionOccurrence = {
 };
 
 /**
- * PublicStatementMentionResolution
- */
-export type PublicStatementMentionResolution = {
-    /**
-     * Alternatives
-     */
-    alternatives: Array<number>;
-    /**
-     * Ambiguous
-     */
-    ambiguous: boolean;
-    /**
-     * Candidate Count
-     */
-    candidate_count: number;
-    /**
-     * Canonical Type
-     */
-    canonical_type: string | null;
-    /**
-     * Label Normalization Tier
-     */
-    label_normalization_tier: 'exact' | 'terminal_punctuation' | 'parent_subitem';
-    /**
-     * Matched Alias
-     */
-    matched_alias: string | null;
-    /**
-     * Matched Label Kind
-     */
-    matched_label_kind: 'author_label' | 'system_number' | 'declared_alias' | 'name';
-    /**
-     * Method
-     */
-    method: 'exact' | 'exact_alias' | 'exact_plural' | 'type_typo' | 'unique_label_fallback' | 'parent_label_fallback' | 'duplicate_fallback' | 'exact_untyped_name';
-    /**
-     * Tie Breaker
-     */
-    tie_breaker: 'none' | 'statement_index';
-    /**
-     * Tied Candidate Count
-     */
-    tied_candidate_count: number;
-    /**
-     * Type Edit Distance
-     */
-    type_edit_distance: number | null;
-    /**
-     * Type Match Method
-     */
-    type_match_method: 'exact' | 'exact_alias' | 'exact_plural' | 'type_typo' | null;
-};
-
-/**
  * PublicStatementSearchErrorPart
  */
 export type PublicStatementSearchErrorPart = {
@@ -1872,7 +1502,6 @@ export type PublicStatementSearchErrorPart = {
      * Errortext
      */
     errorText: string;
-    input: PublicStatementSearchInput;
     /**
      * State
      */
@@ -1892,24 +1521,10 @@ export type PublicStatementSearchErrorPart = {
 };
 
 /**
- * PublicStatementSearchInput
- */
-export type PublicStatementSearchInput = {
-    /**
-     * Document Id
-     */
-    document_id?: string | null;
-    /**
-     * Query
-     */
-    query: string;
-};
-
-/**
  * PublicStatementSearchInputPart
  */
 export type PublicStatementSearchInputPart = {
-    input: PublicStatementSearchInput;
+    input: PublicToolInputSummary;
     /**
      * State
      */
@@ -1932,8 +1547,6 @@ export type PublicStatementSearchInputPart = {
  * PublicStatementSearchOutputPart
  */
 export type PublicStatementSearchOutputPart = {
-    input: PublicStatementSearchInput;
-    output: PublicStatementSearchResult | null;
     /**
      * State
      */
@@ -1961,115 +1574,37 @@ export type PublicStatementSearchPart = ({
 } & PublicStatementSearchErrorPart);
 
 /**
- * PublicStatementSearchResult
- */
-export type PublicStatementSearchResult = {
-    /**
-     * Document Id
-     */
-    document_id: string;
-    /**
-     * Document Title
-     */
-    document_title: string;
-    /**
-     * Equations
-     */
-    equations: Array<string>;
-    markdown_location: PublicStatementMarkdownLocation;
-    /**
-     * Name
-     */
-    name: string;
-    /**
-     * Proof
-     */
-    proof: string | null;
-    proof_markdown_location: PublicStatementMarkdownLocation;
-    /**
-     * References
-     */
-    references: Array<string>;
-    /**
-     * Statement
-     */
-    statement: string;
-    /**
-     * Used By
-     */
-    used_by: Array<string>;
-};
-
-/**
  * PublicStatementSearchSourceData
  */
 export type PublicStatementSearchSourceData = {
     /**
-     * Aliases
+     * Citationid
      */
-    aliases?: Array<string>;
+    citationId: string;
     /**
-     * Author Label
+     * Documentid
      */
-    author_label?: string | null;
-    /**
-     * Document Id
-     */
-    document_id: string;
-    /**
-     * Document Title
-     */
-    document_title: string;
-    /**
-     * Identifiers
-     */
-    identifiers?: Array<PublicStatementSearchSourceIdentifier>;
+    documentId: string;
     /**
      * Name
      */
     name: string;
     /**
-     * Statement Index
+     * Statementindex
      */
-    statement_index: number;
+    statementIndex: number;
     /**
-     * Statement Type
+     * Target
      */
-    statement_type?: string | null;
+    target: ({
+        kind: 'lines';
+    } & PublicCitationLineTarget) | ({
+        kind: 'pdf';
+    } & PublicCitationPdfTarget) | null;
     /**
-     * System Number
+     * Title
      */
-    system_number?: string | null;
-    /**
-     * Targets
-     */
-    targets: Array<PublicStatementSearchSourceTarget>;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-};
-
-/**
- * PublicStatementSearchSourceIdentifier
- */
-export type PublicStatementSearchSourceIdentifier = {
-    /**
-     * Display Value
-     */
-    display_value: string;
-    /**
-     * Kind
-     */
-    kind: 'author_label' | 'system_number' | 'declared_alias';
-    /**
-     * Normalized Label
-     */
-    normalized_label: string;
-    /**
-     * Normalized Type
-     */
-    normalized_type?: string | null;
+    title: string;
 };
 
 /**
@@ -2080,37 +1615,11 @@ export type PublicStatementSearchSourcePart = {
     /**
      * Id
      */
-    id?: string;
+    id: string;
     /**
      * Type
      */
     type: 'data-statement-search-source';
-};
-
-/**
- * PublicStatementSearchSourceTarget
- */
-export type PublicStatementSearchSourceTarget = {
-    /**
-     * Kind
-     */
-    kind: 'statement' | 'proof';
-    /**
-     * Label
-     */
-    label: string;
-    /**
-     * Line Regions
-     */
-    line_regions: Array<AppLineRegionPayload>;
-    /**
-     * Page Indices
-     */
-    page_indices: Array<number>;
-    /**
-     * Pdf Regions
-     */
-    pdf_regions: Array<AppPdfRegionPayload>;
 };
 
 /**
@@ -2139,6 +1648,16 @@ export type PublicTextPart = {
      * Type
      */
     type: 'text';
+};
+
+/**
+ * PublicToolInputSummary
+ */
+export type PublicToolInputSummary = {
+    /**
+     * Summary
+     */
+    summary: string;
 };
 
 /**
@@ -2328,7 +1847,7 @@ export type GetChatThreadResponses = {
     /**
      * Successful Response
      */
-    200: ChatThreadRead;
+    200: ChatThreadDetailRead;
 };
 
 export type GetChatThreadResponse = GetChatThreadResponses[keyof GetChatThreadResponses];
@@ -2382,7 +1901,7 @@ export type UpdateChatThreadResponses = {
     /**
      * Successful Response
      */
-    200: ChatThreadRead;
+    200: ChatThreadRenameRead;
 };
 
 export type UpdateChatThreadResponse = UpdateChatThreadResponses[keyof UpdateChatThreadResponses];
@@ -2451,9 +1970,13 @@ export type ListChatThreadMessagesData = {
     };
     query?: {
         /**
-         * From Message Id
+         * Before
          */
-        from_message_id?: string | null;
+        before?: string | null;
+        /**
+         * Limit
+         */
+        limit?: number;
     };
     url: '/api/v1/chat/threads/{thread_id}/messages';
 };
@@ -2493,14 +2016,71 @@ export type ListChatThreadMessagesError = ListChatThreadMessagesErrors[keyof Lis
 
 export type ListChatThreadMessagesResponses = {
     /**
-     * Response Listchatthreadmessages
-     *
-     * Canonical visible chat history.
+     * Successful Response
      */
-    200: Array<ChatMessageRead>;
+    200: ChatHistoryPageRead;
 };
 
 export type ListChatThreadMessagesResponse = ListChatThreadMessagesResponses[keyof ListChatThreadMessagesResponses];
+
+export type SyncChatThreadMessagesData = {
+    body?: never;
+    path: {
+        /**
+         * Thread Id
+         */
+        thread_id: string;
+    };
+    query: {
+        /**
+         * After Revision
+         */
+        after_revision: number;
+    };
+    url: '/api/v1/chat/threads/{thread_id}/messages/sync';
+};
+
+export type SyncChatThreadMessagesErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type SyncChatThreadMessagesError = SyncChatThreadMessagesErrors[keyof SyncChatThreadMessagesErrors];
+
+export type SyncChatThreadMessagesResponses = {
+    /**
+     * Successful Response
+     */
+    200: ChatHistorySyncRead;
+};
+
+export type SyncChatThreadMessagesResponse = SyncChatThreadMessagesResponses[keyof SyncChatThreadMessagesResponses];
 
 export type ForkChatThreadAtMessageData = {
     body: ChatForkRequest;
@@ -2555,7 +2135,7 @@ export type ForkChatThreadAtMessageResponses = {
     /**
      * Successful Response
      */
-    201: ChatThreadRead;
+    201: ChatThreadDetailRead;
 };
 
 export type ForkChatThreadAtMessageResponse = ForkChatThreadAtMessageResponses[keyof ForkChatThreadAtMessageResponses];
@@ -2678,7 +2258,14 @@ export type ResumeChatResponseStreamData = {
          */
         stream_id: string;
     };
-    query?: never;
+    query: {
+        /**
+         * Cursor
+         *
+         * Confirmed byte offset at a complete retained SSE event boundary.
+         */
+        cursor: number;
+    };
     url: '/api/v1/chat/threads/{thread_id}/streams/{stream_id}';
 };
 
@@ -2717,11 +2304,11 @@ export type ResumeChatResponseStreamError = ResumeChatResponseStreamErrors[keyof
 
 export type ResumeChatResponseStreamResponses = {
     /**
-     * Replayed active AI SDK UI Message Stream.
+     * Unconsumed suffix of an active AI SDK UI Message Stream.
      */
     200: unknown;
     /**
-     * The addressed stream is not active.
+     * The addressed stream is expired, belongs to another thread, or was replaced by a newer run.
      */
     204: void;
 };
@@ -3382,62 +2969,6 @@ export type ResolveDocumentSelectionResponses = {
 
 export type ResolveDocumentSelectionResponse = ResolveDocumentSelectionResponses[keyof ResolveDocumentSelectionResponses];
 
-export type ListDocumentStatementCatalogData = {
-    body?: never;
-    path: {
-        /**
-         * Document Id
-         */
-        document_id: string;
-    };
-    query?: never;
-    url: '/api/v1/documents/{document_id}/statement-catalog';
-};
-
-export type ListDocumentStatementCatalogErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type ListDocumentStatementCatalogError = ListDocumentStatementCatalogErrors[keyof ListDocumentStatementCatalogErrors];
-
-export type ListDocumentStatementCatalogResponses = {
-    /**
-     * Response Listdocumentstatementcatalog
-     *
-     * Successful Response
-     */
-    200: Array<DocumentStatementCatalogItem>;
-};
-
-export type ListDocumentStatementCatalogResponse = ListDocumentStatementCatalogResponses[keyof ListDocumentStatementCatalogResponses];
-
 export type ResumeDocumentStatementsData = {
     /**
      * Extraction Config
@@ -3495,7 +3026,7 @@ export type ResumeDocumentStatementsResponses = {
 
 export type ResumeDocumentStatementsResponse = ResumeDocumentStatementsResponses[keyof ResumeDocumentStatementsResponses];
 
-export type GetDocumentStatementDetailData = {
+export type GetDocumentStatementCitationTargetData = {
     body?: never;
     path: {
         /**
@@ -3508,10 +3039,10 @@ export type GetDocumentStatementDetailData = {
         statement_index: number;
     };
     query?: never;
-    url: '/api/v1/documents/{document_id}/statements/{statement_index}';
+    url: '/api/v1/documents/{document_id}/statements/{statement_index}/citation-target';
 };
 
-export type GetDocumentStatementDetailErrors = {
+export type GetDocumentStatementCitationTargetErrors = {
     /**
      * Bad Request
      */
@@ -3542,16 +3073,16 @@ export type GetDocumentStatementDetailErrors = {
     503: ErrorResponse;
 };
 
-export type GetDocumentStatementDetailError = GetDocumentStatementDetailErrors[keyof GetDocumentStatementDetailErrors];
+export type GetDocumentStatementCitationTargetError = GetDocumentStatementCitationTargetErrors[keyof GetDocumentStatementCitationTargetErrors];
 
-export type GetDocumentStatementDetailResponses = {
+export type GetDocumentStatementCitationTargetResponses = {
     /**
      * Successful Response
      */
-    200: DocumentStatementDetailRead;
+    200: DocumentStatementCitationTargetRead;
 };
 
-export type GetDocumentStatementDetailResponse = GetDocumentStatementDetailResponses[keyof GetDocumentStatementDetailResponses];
+export type GetDocumentStatementCitationTargetResponse = GetDocumentStatementCitationTargetResponses[keyof GetDocumentStatementCitationTargetResponses];
 
 export type ListProjectsData = {
     body?: never;
@@ -3940,7 +3471,7 @@ export type CreateProjectChatThreadResponses = {
     /**
      * Successful Response
      */
-    200: ChatThreadRead;
+    200: ChatThreadDetailRead;
 };
 
 export type CreateProjectChatThreadResponse = CreateProjectChatThreadResponses[keyof CreateProjectChatThreadResponses];

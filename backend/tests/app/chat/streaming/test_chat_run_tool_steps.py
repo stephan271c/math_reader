@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from typing import Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
@@ -135,17 +135,11 @@ async def test_retained_run_persists_completed_tool_state(
     ).json()
     thread = await _create_chat_thread(client, project["id"])
 
-    message_id = uuid4()
     streamed = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
         json={
-            "id": thread["id"],
-            "trigger": "submit-message",
-            "message": {
-                "id": str(message_id),
-                "role": "user",
-                "parts": [{"type": "text", "text": "Use the PDF tool"}],
-            },
+            "command": "submit",
+            "text": "Use the PDF tool",
             "selections": [],
             "workspaceState": {
                 "openDocumentIds": [],
@@ -158,11 +152,13 @@ async def test_retained_run_persists_completed_tool_state(
     assert streamed.status_code == 200
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
-    ).json()
-    assert [message["content"] for message in messages] == [
-        "Use the PDF tool",
-        "Done.",
-    ]
+    ).json()["messages"]
+    assert messages[0]["text"] == "Use the PDF tool"
+    assert messages[1]["parts"][-1] == {
+        "type": "text",
+        "text": "Done.",
+        "state": "done",
+    }
     expected_ui_parts = [
         {"type": "step-start"},
         {
@@ -177,9 +173,8 @@ async def test_retained_run_persists_completed_tool_state(
         expected_ui_parts.append(
             {
                 "type": "data-rag-sources",
-                "id": "call-read",
                 "data": {"toolCallId": "call-read", "sources": []},
             }
         )
     expected_ui_parts.append({"type": "text", "text": "Done.", "state": "done"})
-    assert messages[-1]["metadata_json"]["ui_parts"] == expected_ui_parts
+    assert messages[-1]["parts"] == expected_ui_parts

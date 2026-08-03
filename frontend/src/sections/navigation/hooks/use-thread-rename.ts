@@ -6,11 +6,10 @@ import { toast } from "sonner";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { updateChatThreadTitleForApi } from "@/lib/api/chat";
-import type { ChatThread } from "@/lib/chat/types";
+import type { ChatThread, ChatThreadRenameReceipt } from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { logApiError } from "@/lib/frontend-logger";
-import { queryKeys } from "@/lib/query-keys";
-import { publishProjectThread } from "@/lib/chat/threads/list-cache";
+import { publishProjectThreadRename } from "@/lib/chat/threads/list-cache";
 
 type ThreadRenameTarget = Pick<ChatThread, "id" | "title">;
 
@@ -46,22 +45,22 @@ export function useThreadRename({
   );
   const visibleDraft = renameDraft?.scopeKey === scopeKey ? renameDraft : null;
 
-  const renameMutation = useMutation<ChatThread, Error, ThreadRenameRequest>({
+  const renameMutation = useMutation<
+    ChatThreadRenameReceipt,
+    Error,
+    ThreadRenameRequest
+  >({
     mutationFn: (request) =>
       updateChatThreadTitleForApi(
         request.apiUrl,
         request.threadId,
         request.title,
       ),
-    onSuccess: async (thread, request) => {
-      await publishProjectThread(
+    onSuccess: async (receipt, request) => {
+      await publishProjectThreadRename(
         queryClient,
         { apiUrl: request.apiUrl, projectId: request.projectId },
-        thread,
-      );
-      queryClient.setQueryData<ChatThread>(
-        queryKeys.chatThread(request.apiUrl, thread.id),
-        thread,
+        receipt,
       );
       const requestScopeKey = `${request.apiUrl}\u0000${request.projectId}`;
       setRenameDraft((current) =>

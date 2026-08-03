@@ -15,6 +15,7 @@ import { createPdfChatMessage } from "./per-thread-chat-runtime";
 import { resumableChatStorageKey } from "./resumable-chat";
 import {
   buildMathReaderStreamAction,
+  CHAT_HUMAN_MESSAGE_INPUT_MAX_LENGTH,
   prepareMathReaderStreamRequest,
   type MathReaderRunContext,
 } from "./stream-request";
@@ -54,12 +55,9 @@ function resumableKey(threadId: CanonicalThreadId): string {
 function expectedSettlementInvalidations(
   targetApiUrl: string,
   projectId: string,
-  threadId: CanonicalThreadId,
+  _threadId: CanonicalThreadId,
 ): unknown[][] {
-  return [
-    [...queryKeys.threadMessages(targetApiUrl, threadId)],
-    [...queryKeys.projectThreadsRoot(targetApiUrl, projectId)],
-  ];
+  return [[...queryKeys.projectThreadsRoot(targetApiUrl, projectId)]];
 }
 
 function assertExpectedInvalidations(
@@ -94,6 +92,7 @@ async function submitComposer(
       "Ask about the open PDFs...",
     ) as HTMLTextAreaElement;
     assert.equal(composer.disabled, false);
+    assert.equal(composer.maxLength, CHAT_HUMAN_MESSAGE_INPUT_MAX_LENGTH);
   }, boundedWait);
   const user = userEvent.setup();
   await user.type(composer, text);
@@ -139,7 +138,6 @@ test("message creation binds edit identity only to a canonical source", () => {
 
   assert.deepEqual(created.parts, [{ type: "text", text: "Edited question" }]);
   assert.deepEqual(created.metadata, {
-    backend_message_id: "canonical-user",
     edit_target_message_id: "canonical-user",
   });
 });
@@ -219,32 +217,21 @@ test("request projection distinguishes submit, edit, and regenerate targets", ()
   );
   assert.deepEqual(submitted.body, {
     agentModel: "test-model",
-    id: canonicalRequestThreadId,
-    message: {
-      id: "latest-user",
-      parts: [{ text: "Latest", type: "text" }],
-      role: "user",
-    },
+    command: "submit",
     selections: [],
-    trigger: "submit-message",
+    text: "Latest",
     workspaceState: requestRunContext.workspaceState,
   });
   assert.deepEqual(edited.body, {
-    action: { targetMessageId: "canonical-user", type: "edit" },
     agentModel: "test-model",
-    id: canonicalRequestThreadId,
-    message: {
-      id: "canonical-user",
-      parts: [{ text: "Edited", type: "text" }],
-      role: "user",
-    },
-    trigger: "submit-message",
+    command: "edit",
+    targetMessageId: "canonical-user",
+    text: "Edited",
     workspaceState: requestRunContext.workspaceState,
   });
   assert.deepEqual(regenerated.body, {
-    id: canonicalRequestThreadId,
-    messageId: "canonical-assistant",
-    trigger: "regenerate-message",
+    command: "regenerate",
+    targetMessageId: "canonical-assistant",
   });
 });
 
@@ -455,8 +442,60 @@ test(
     assert.equal(afterReconnects, importedMessages);
     assert.equal(afterReconnects[0], importedMessage);
     assert.deepEqual(harness.messageRequests, [
-      { fromMessageId: null, threadId: threadA },
+      { before: null, threadId: threadA },
     ]);
+  },
+);
+
+test(
+  "new-message composer gates submission by Unicode code points",
+  { timeout: 5_000 },
+  async (t) => {
+    const harness = renderRuntimeHarness(t, {
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      renderChatPanel: true,
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+    const localThreadId = harness.snapshot().localThreadId;
+    const composer = within(harness.container).getByPlaceholderText(
+      "Ask about the open PDFs...",
+    ) as HTMLTextAreaElement;
+    const atLimit = `${"😀".repeat(
+      CHAT_HUMAN_MESSAGE_INPUT_MAX_LENGTH / 2 - 1,
+    )}a`;
+    const panel = within(harness.container);
+
+    await act(async () => {
+      runtime.actions.setComposerText(localThreadId, atLimit);
+    });
+    await waitFor(
+      () =>
+        assert.equal(
+          (panel.getByRole("button", { name: "Send" }) as HTMLButtonElement)
+            .disabled,
+          false,
+        ),
+      boundedWait,
+    );
+    assert.equal(composer.getAttribute("aria-invalid"), "false");
+
+    await act(async () => {
+      runtime.actions.setComposerText(localThreadId, `${atLimit}b`);
+    });
+
+    await waitFor(
+      () =>
+        assert.equal(
+          (panel.getByRole("button", { name: "Send" }) as HTMLButtonElement)
+            .disabled,
+          true,
+        ),
+      boundedWait,
+    );
+    assert.equal(composer.getAttribute("aria-invalid"), "true");
+    assert.ok(panel.getByText("Message must be 20,000 characters or fewer."));
+    assert.equal(composer.maxLength, CHAT_HUMAN_MESSAGE_INPUT_MAX_LENGTH);
   },
 );
 
@@ -714,8 +753,10 @@ test(
     await submitComposer(harness, "Retry this unanswered message");
     await waitForStream(harness, threadA);
     const submitted = harness.streamBodies[0];
-    assert.ok(submitted && submitted.trigger === "submit-message");
-    const humanId = submitted.message.id;
+    assert.ok(submitted && submitted.command === "submit");
+    const humanId = runtime.observation
+      .getThread(threadA)
+      .messages.findLast((message) => message.role === "user")!.id;
     await act(async () => {
       harness.stream(threadA).pushText("discarded partial");
       harness.setThreadObservation(threadA, {
@@ -899,7 +940,7 @@ test(
 );
 
 test(
-  "idle at a newer revision replaces history from one canonical snapshot",
+  "idle at a newer revision synchronizes only the changed canonical suffix",
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
@@ -915,14 +956,14 @@ test(
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     await waitFor(() => {
       assert.deepEqual(harness.messageRequests, [
-        { fromMessageId: null, threadId: threadA },
+        { before: null, threadId: threadA },
       ]);
     }, boundedWait);
     await appendRun(runtime, "Follow-up");
     await waitForStream(harness, threadA);
     const request = harness.streamBodies.at(-1);
-    assert.ok(request && request.trigger === "submit-message");
-    const submittedMessageId = request.message.id;
+    assert.ok(request && request.command === "submit");
+    const submittedMessageId = "server-human-1";
     const invalidationsBeforeFinish = harness.invalidatedQueryKeys.length;
 
     await act(async () => {
@@ -932,8 +973,10 @@ test(
     await waitForStopped(runtime, [threadA]);
     await waitFor(() => {
       assert.deepEqual(harness.messageRequests, [
-        { fromMessageId: null, threadId: threadA },
-        { fromMessageId: null, threadId: threadA },
+        { before: null, threadId: threadA },
+      ]);
+      assert.deepEqual(harness.syncRequests, [
+        { afterRevision: 2, threadId: threadA },
       ]);
       assert.deepEqual(
         harness.getCachedMessages(threadA)?.map(({ id }) => id),
@@ -1000,7 +1043,7 @@ test(
 );
 
 test(
-  "Query retries stale history until the observed revision becomes available",
+  "an observed revision synchronizes the canonical suffix without cold refetch",
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
@@ -1010,36 +1053,16 @@ test(
       ...initialMessages,
       historyMessage(threadA, "assistant-final", "ai", "Final answer"),
     ];
-    const staleMessages = [
-      ...initialMessages,
-      historyMessage(threadA, "assistant-stale", "ai", "Stale answer"),
-    ];
     const harness = renderRuntimeHarness(t, {
       initialMessages,
       initialProjectId: projectA,
       initialThreadId: threadA,
-      messagesResponseForRequest: ({ requestNumber }) =>
-        requestNumber >= 2 && requestNumber <= 4
-          ? {
-              body: JSON.stringify(staleMessages),
-              headers: {
-                "content-type": "application/json",
-                "x-chat-canonical-revision": "2",
-              },
-              status: 200,
-            }
-          : undefined,
     });
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     await waitFor(() => {
       assert.equal(harness.messageRequests.length, 1);
       assert.equal(harness.pendingQueryCount(), 0);
     }, boundedWait);
-    const messageInvalidationsBeforeObservation =
-      harness.invalidatedQueryKeys.filter((queryKey) =>
-        isDeepStrictEqual(queryKey, queryKeys.threadMessages(apiUrl, threadA)),
-      ).length;
-
     await act(async () => {
       harness.setThreadObservation(threadA, {
         activity: "idle",
@@ -1048,28 +1071,21 @@ test(
       });
     });
     await waitFor(() => {
-      assert.equal(harness.messageRequests.length, 5);
+      assert.equal(harness.messageRequests.length, 1);
+      assert.deepEqual(harness.syncRequests, [
+        { afterRevision: 1, threadId: threadA },
+      ]);
       assert.match(selectedMessageText(runtime), /Final answer/);
-      assert.doesNotMatch(selectedMessageText(runtime), /Stale answer/);
       assert.deepEqual(
         harness.getCachedMessages(threadA)?.map(({ id }) => id),
         ["human-1", "assistant-final"],
-      );
-      assert.equal(
-        harness.invalidatedQueryKeys.filter((queryKey) =>
-          isDeepStrictEqual(
-            queryKey,
-            queryKeys.threadMessages(apiUrl, threadA),
-          ),
-        ).length,
-        messageInvalidationsBeforeObservation + 1,
       );
     }, boundedWait);
   },
 );
 
 test(
-  "bounded Query exhaustion survives reconnect and explicit invalidation recovers",
+  "an applied synchronization survives reconnect and bounded cold invalidation",
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
@@ -1083,16 +1099,6 @@ test(
       initialMessages,
       initialProjectId: projectA,
       initialThreadId: threadA,
-      messagesResponseForRequest: ({ requestNumber }) =>
-        requestNumber >= 2 && requestNumber <= 5
-          ? {
-              body: JSON.stringify({
-                error: { message: "Synthetic first history failure." },
-              }),
-              headers: { "content-type": "application/json" },
-              status: 503,
-            }
-          : undefined,
     });
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     await waitFor(
@@ -1108,9 +1114,12 @@ test(
       });
     });
     await waitFor(() => {
-      assert.equal(harness.messageRequests.length, 5);
+      assert.equal(harness.messageRequests.length, 1);
+      assert.deepEqual(harness.syncRequests, [
+        { afterRevision: 1, threadId: threadA },
+      ]);
       assert.equal(harness.pendingQueryCount(), 0);
-      assert.doesNotMatch(selectedMessageText(runtime), /Recovered answer/);
+      assert.match(selectedMessageText(runtime), /Recovered answer/);
     }, boundedWait);
     await act(async () => {
       harness.setThreadObservation(threadA, {
@@ -1119,7 +1128,7 @@ test(
       });
       await new Promise<void>((resolve) => setImmediate(resolve));
     });
-    assert.equal(harness.messageRequests.length, 5);
+    assert.equal(harness.messageRequests.length, 1);
     await act(async () => {
       harness.setThreadObservation(threadA, {
         activity: "idle",
@@ -1132,13 +1141,14 @@ test(
       () => assert.equal(harness.observationRequestCount(threadA), 2),
       boundedWait,
     );
-    assert.equal(harness.messageRequests.length, 5);
+    assert.equal(harness.messageRequests.length, 1);
+    assert.equal(harness.syncRequests.length, 1);
 
     await act(async () => {
       await harness.invalidateThreadMessages(threadA);
     });
     await waitFor(() => {
-      assert.equal(harness.messageRequests.length, 6);
+      assert.equal(harness.messageRequests.length, 2);
       assert.match(selectedMessageText(runtime), /Recovered answer/);
       assert.deepEqual(
         harness.getCachedMessages(threadA)?.map(({ id }) => id),
@@ -1149,7 +1159,7 @@ test(
 );
 
 test(
-  "a newer observed revision gets a fresh bounded Query retry budget",
+  "each newer observed revision synchronizes from the last applied revision",
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
@@ -1167,16 +1177,6 @@ test(
       initialMessages,
       initialProjectId: projectA,
       initialThreadId: threadA,
-      messagesResponseForRequest: ({ requestNumber }) =>
-        requestNumber >= 2 && requestNumber <= 8
-          ? {
-              body: JSON.stringify({
-                error: { message: "Synthetic exhausted target failure." },
-              }),
-              headers: { "content-type": "application/json" },
-              status: 503,
-            }
-          : undefined,
     });
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     await waitFor(
@@ -1192,8 +1192,11 @@ test(
       });
     });
     await waitFor(() => {
-      assert.equal(harness.messageRequests.length, 5);
-      assert.doesNotMatch(selectedMessageText(runtime), /Revision two/);
+      assert.equal(harness.messageRequests.length, 1);
+      assert.deepEqual(harness.syncRequests, [
+        { afterRevision: 1, threadId: threadA },
+      ]);
+      assert.match(selectedMessageText(runtime), /Revision two/);
     }, boundedWait);
 
     await act(async () => {
@@ -1204,7 +1207,11 @@ test(
       });
     });
     await waitFor(() => {
-      assert.equal(harness.messageRequests.length, 9);
+      assert.equal(harness.messageRequests.length, 1);
+      assert.deepEqual(harness.syncRequests, [
+        { afterRevision: 1, threadId: threadA },
+        { afterRevision: 2, threadId: threadA },
+      ]);
       assert.match(selectedMessageText(runtime), /Revision two/);
       assert.match(selectedMessageText(runtime), /Follow-up/);
       assert.deepEqual(
@@ -1216,7 +1223,7 @@ test(
 );
 
 test(
-  "a newer target arriving during an active budget starts after it settles",
+  "a newer target synchronizes after the prior target is applied",
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
@@ -1230,23 +1237,10 @@ test(
       ...revisionTwo,
       historyMessage(threadA, "human-3", "human", "Newer target"),
     ];
-    const heldResponse = Promise.withResolvers<void>();
     const harness = renderRuntimeHarness(t, {
       initialMessages,
       initialProjectId: projectA,
       initialThreadId: threadA,
-      messagesResponseForRequest: async ({ requestNumber }) => {
-        if (requestNumber === 2) await heldResponse.promise;
-        if (requestNumber < 2 || requestNumber > 5) return undefined;
-        return {
-          body: JSON.stringify(revisionTwo),
-          headers: {
-            "content-type": "application/json",
-            "x-chat-canonical-revision": "2",
-          },
-          status: 200,
-        };
-      },
     });
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     await waitFor(
@@ -1262,7 +1256,7 @@ test(
       });
     });
     await waitFor(
-      () => assert.equal(harness.messageRequests.length, 2),
+      () => assert.equal(harness.syncRequests.length, 1),
       boundedWait,
     );
     await act(async () => {
@@ -1273,10 +1267,12 @@ test(
       });
       await new Promise<void>((resolve) => setImmediate(resolve));
     });
-    heldResponse.resolve();
-
     await waitFor(() => {
-      assert.equal(harness.messageRequests.length, 6);
+      assert.equal(harness.messageRequests.length, 1);
+      assert.deepEqual(harness.syncRequests, [
+        { afterRevision: 1, threadId: threadA },
+        { afterRevision: 2, threadId: threadA },
+      ]);
       assert.match(selectedMessageText(runtime), /Newer target/);
       assert.deepEqual(
         harness.getCachedMessages(threadA)?.map(({ id }) => id),
@@ -1287,7 +1283,7 @@ test(
 );
 
 test(
-  "an exhausted target cannot suppress a newer target in another thread",
+  "canonical synchronization remains scoped to each thread",
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
@@ -1304,37 +1300,12 @@ test(
       ...threadBHistory,
       historyMessage(threadB, "assistant-b", "ai", "Thread B answer"),
     ];
-    let threadBRequestCount = 0;
     const harness = renderRuntimeHarness(t, {
       initialMessages,
       initialProjectId: projectA,
       initialThreadId: threadA,
-      messagesResponseForRequest: ({ requestNumber, threadId }) => {
-        if (threadId === threadA && requestNumber >= 2 && requestNumber <= 5) {
-          return {
-            body: JSON.stringify({
-              error: { message: "Synthetic scoped exhaustion." },
-            }),
-            headers: new Headers({ "content-type": "application/json" }),
-            status: 503,
-          };
-        }
-        if (threadId === threadB) {
-          threadBRequestCount += 1;
-          const isInitialRequest = threadBRequestCount === 1;
-          return {
-            body: JSON.stringify(
-              isInitialRequest ? threadBHistory : threadBFinal,
-            ),
-            headers: new Headers({
-              "content-type": "application/json",
-              "x-chat-canonical-revision": isInitialRequest ? "1" : "2",
-            }),
-            status: 200,
-          };
-        }
-        return undefined;
-      },
+      messagesForRequest: ({ threadId }) =>
+        threadId === threadB ? threadBHistory : initialMessages,
     });
     await waitForRemoteThread(harness, threadA);
     await waitFor(
@@ -1349,10 +1320,9 @@ test(
       });
     });
     await waitFor(() => {
-      assert.equal(
-        harness.messageRequests.filter(({ threadId }) => threadId === threadA)
-          .length,
-        5,
+      assert.deepEqual(
+        harness.syncRequests.filter(({ threadId }) => threadId === threadA),
+        [{ afterRevision: 1, threadId: threadA }],
       );
     }, boundedWait);
 
@@ -1368,7 +1338,7 @@ test(
       assert.equal(
         harness.messageRequests.filter(({ threadId }) => threadId === threadA)
           .length,
-        5,
+        1,
       );
     }, boundedWait);
     await act(async () => {
@@ -1384,14 +1354,14 @@ test(
         /Thread B answer/,
       );
       assert.equal(
-        harness.messageRequests.filter(({ threadId }) => threadId === threadB)
+        harness.syncRequests.filter(({ threadId }) => threadId === threadB)
           .length,
-        2,
+        1,
       );
       assert.equal(
-        harness.messageRequests.filter(({ threadId }) => threadId === threadA)
+        harness.syncRequests.filter(({ threadId }) => threadId === threadA)
           .length,
-        5,
+        1,
       );
     }, boundedWait);
   },

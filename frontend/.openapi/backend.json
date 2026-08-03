@@ -316,6 +316,86 @@
         "title": "Body_uploadProjectDocument",
         "type": "object"
       },
+      "ChatAssistantHistoryMessageRead": {
+        "additionalProperties": false,
+        "description": "Consumer-shaped assistant history row with ordered UI parts only.",
+        "properties": {
+          "citation_context": {
+            "$ref": "#/components/schemas/PublicCitationContext",
+            "title": "Citation Context"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "parts": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "data-rag-sources": "#/components/schemas/PublicRagSourcesPart",
+                  "data-statement-mention-annotations": "#/components/schemas/PublicStatementMentionAnnotationsPart",
+                  "data-statement-search-source": "#/components/schemas/PublicStatementSearchSourcePart",
+                  "reasoning": "#/components/schemas/PublicReasoningPart",
+                  "step-start": "#/components/schemas/PublicStepStartPart",
+                  "text": "#/components/schemas/PublicTextPart",
+                  "tool-list_project_documents": "#/components/schemas/PublicListProjectDocumentsPart",
+                  "tool-read_file": "#/components/schemas/PublicReadFilePart",
+                  "tool-retrieve_project_context": "#/components/schemas/PublicRetrieveProjectContextPart",
+                  "tool-statement_search": "#/components/schemas/PublicStatementSearchPart"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/PublicStepStartPart"
+                },
+                {
+                  "$ref": "#/components/schemas/PublicTextPart"
+                },
+                {
+                  "$ref": "#/components/schemas/PublicReasoningPart"
+                },
+                {
+                  "$ref": "#/components/schemas/PublicListProjectDocumentsPart"
+                },
+                {
+                  "$ref": "#/components/schemas/PublicRetrieveProjectContextPart"
+                },
+                {
+                  "$ref": "#/components/schemas/PublicReadFilePart"
+                },
+                {
+                  "$ref": "#/components/schemas/PublicStatementSearchPart"
+                },
+                {
+                  "$ref": "#/components/schemas/PublicStatementSearchSourcePart"
+                },
+                {
+                  "$ref": "#/components/schemas/PublicRagSourcesPart"
+                },
+                {
+                  "$ref": "#/components/schemas/PublicStatementMentionAnnotationsPart"
+                }
+              ]
+            },
+            "title": "Parts",
+            "type": "array"
+          },
+          "role": {
+            "const": "ai",
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "role",
+          "parts"
+        ],
+        "title": "ChatAssistantHistoryMessageRead",
+        "type": "object"
+      },
       "ChatForkRequest": {
         "additionalProperties": false,
         "description": "Current reader snapshot installed on a conversation fork.",
@@ -330,88 +410,200 @@
         "title": "ChatForkRequest",
         "type": "object"
       },
-      "ChatMessageRead": {
-        "description": "Public visible message shape with projected rendering metadata.",
+      "ChatHistoryPageRead": {
+        "additionalProperties": false,
         "properties": {
-          "content": {
-            "title": "Content",
-            "type": "string"
+          "canonical_revision": {
+            "minimum": 0.0,
+            "title": "Canonical Revision",
+            "type": "integer"
           },
-          "created_at": {
-            "format": "date-time",
-            "title": "Created At",
-            "type": "string"
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
           },
+          "messages": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "ai": "#/components/schemas/ChatAssistantHistoryMessageRead",
+                  "human": "#/components/schemas/ChatHumanHistoryMessageRead"
+                },
+                "propertyName": "role"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/ChatHumanHistoryMessageRead"
+                },
+                {
+                  "$ref": "#/components/schemas/ChatAssistantHistoryMessageRead"
+                }
+              ]
+            },
+            "title": "Messages",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "canonical_revision",
+          "messages",
+          "has_more",
+          "next_cursor"
+        ],
+        "title": "ChatHistoryPageRead",
+        "type": "object"
+      },
+      "ChatHistorySyncRead": {
+        "additionalProperties": false,
+        "properties": {
+          "canonical_revision": {
+            "minimum": 0.0,
+            "title": "Canonical Revision",
+            "type": "integer"
+          },
+          "messages": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "ai": "#/components/schemas/ChatAssistantHistoryMessageRead",
+                  "human": "#/components/schemas/ChatHumanHistoryMessageRead"
+                },
+                "propertyName": "role"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/ChatHumanHistoryMessageRead"
+                },
+                {
+                  "$ref": "#/components/schemas/ChatAssistantHistoryMessageRead"
+                }
+              ]
+            },
+            "title": "Messages",
+            "type": "array"
+          },
+          "prefix_last_message_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prefix Last Message Id"
+          }
+        },
+        "required": [
+          "canonical_revision",
+          "prefix_last_message_id",
+          "messages"
+        ],
+        "title": "ChatHistorySyncRead",
+        "type": "object"
+      },
+      "ChatHumanHistoryMessageRead": {
+        "additionalProperties": false,
+        "description": "Consumer-shaped human history row with one prose representation.",
+        "properties": {
           "id": {
             "format": "uuid",
             "title": "Id",
             "type": "string"
           },
-          "metadata_json": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/PublicChatMessageMetadata"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "role": {
-            "$ref": "#/components/schemas/ChatMessageRole"
-          },
-          "thread_id": {
-            "format": "uuid",
-            "title": "Thread Id",
+            "const": "human",
+            "title": "Role",
             "type": "string"
           },
-          "updated_at": {
-            "format": "date-time",
-            "title": "Updated At",
+          "selections": {
+            "items": {
+              "$ref": "#/components/schemas/PublicChatSelection"
+            },
+            "title": "Selections",
+            "type": "array"
+          },
+          "text": {
+            "title": "Text",
             "type": "string"
           }
         },
         "required": [
           "id",
-          "thread_id",
           "role",
-          "content",
-          "metadata_json",
-          "created_at",
-          "updated_at"
+          "text"
         ],
-        "title": "ChatMessageRead",
+        "title": "ChatHumanHistoryMessageRead",
         "type": "object"
       },
-      "ChatMessageRole": {
-        "description": "Visible conversation message roles.",
-        "enum": [
-          "human",
-          "ai"
-        ],
-        "title": "ChatMessageRole",
-        "type": "string"
-      },
-      "ChatStreamEditActionRequest": {
+      "ChatStreamEditRequest": {
         "additionalProperties": false,
-        "description": "Small extension needed because assistant-ui Edit has no native target.",
+        "description": "Minimal command for replacing the latest canonical human turn.",
         "properties": {
+          "agentApiKey": {
+            "minLength": 1,
+            "title": "Agentapikey",
+            "type": "string"
+          },
+          "agentBaseUrl": {
+            "minLength": 1,
+            "title": "Agentbaseurl",
+            "type": "string"
+          },
+          "agentModel": {
+            "minLength": 1,
+            "title": "Agentmodel",
+            "type": "string"
+          },
+          "agentProvider": {
+            "minLength": 1,
+            "title": "Agentprovider",
+            "type": "string"
+          },
+          "agentReasoningEffort": {
+            "minLength": 1,
+            "title": "Agentreasoningeffort",
+            "type": "string"
+          },
+          "command": {
+            "const": "edit",
+            "title": "Command",
+            "type": "string"
+          },
           "targetMessageId": {
             "format": "uuid",
             "title": "Targetmessageid",
             "type": "string"
           },
-          "type": {
-            "const": "edit",
-            "title": "Type",
+          "text": {
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Text",
             "type": "string"
+          },
+          "workspaceState": {
+            "$ref": "#/components/schemas/ChatThreadWorkspaceStateUpdate"
           }
         },
         "required": [
-          "type",
-          "targetMessageId"
+          "command",
+          "targetMessageId",
+          "text",
+          "workspaceState"
         ],
-        "title": "ChatStreamEditActionRequest",
+        "title": "ChatStreamEditRequest",
         "type": "object"
       },
       "ChatStreamRegenerateRequest": {
@@ -419,96 +611,64 @@
         "description": "Reload or Retry request targeting one stable application message.",
         "properties": {
           "agentApiKey": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentapikey"
+            "minLength": 1,
+            "title": "Agentapikey",
+            "type": "string"
           },
           "agentBaseUrl": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentbaseurl"
+            "minLength": 1,
+            "title": "Agentbaseurl",
+            "type": "string"
           },
           "agentModel": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentmodel"
+            "minLength": 1,
+            "title": "Agentmodel",
+            "type": "string"
           },
           "agentProvider": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentprovider"
+            "minLength": 1,
+            "title": "Agentprovider",
+            "type": "string"
           },
           "agentReasoningEffort": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentreasoningeffort"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
+            "minLength": 1,
+            "title": "Agentreasoningeffort",
             "type": "string"
           },
-          "messageId": {
-            "format": "uuid",
-            "title": "Messageid",
+          "command": {
+            "const": "regenerate",
+            "title": "Command",
             "type": "string"
           },
-          "trigger": {
-            "const": "regenerate-message",
-            "title": "Trigger",
+          "targetMessageId": {
+            "format": "uuid",
+            "title": "Targetmessageid",
             "type": "string"
           }
         },
         "required": [
-          "id",
-          "trigger",
-          "messageId"
+          "command",
+          "targetMessageId"
         ],
         "title": "ChatStreamRegenerateRequest",
         "type": "object"
       },
       "ChatStreamRequest": {
-        "description": "Trigger-discriminated request body for one process-owned chat stream.",
+        "description": "Closed command union for one process-owned chat stream.",
         "discriminator": {
           "mapping": {
-            "regenerate-message": "#/components/schemas/ChatStreamRegenerateRequest",
-            "submit-message": "#/components/schemas/ChatStreamSubmitRequest"
+            "edit": "#/components/schemas/ChatStreamEditRequest",
+            "regenerate": "#/components/schemas/ChatStreamRegenerateRequest",
+            "submit": "#/components/schemas/ChatStreamSubmitRequest"
           },
-          "propertyName": "trigger"
+          "propertyName": "command"
         },
         "oneOf": [
           {
             "$ref": "#/components/schemas/ChatStreamSubmitRequest"
+          },
+          {
+            "$ref": "#/components/schemas/ChatStreamEditRequest"
           },
           {
             "$ref": "#/components/schemas/ChatStreamRegenerateRequest"
@@ -518,80 +678,37 @@
       },
       "ChatStreamSubmitRequest": {
         "additionalProperties": false,
-        "description": "Submit or Edit request for one process-owned chat stream.",
+        "description": "Minimal command for one new human turn.",
         "properties": {
-          "action": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ChatStreamEditActionRequest"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "agentApiKey": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentapikey"
-          },
-          "agentBaseUrl": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentbaseurl"
-          },
-          "agentModel": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentmodel"
-          },
-          "agentProvider": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentprovider"
-          },
-          "agentReasoningEffort": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agentreasoningeffort"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
+            "minLength": 1,
+            "title": "Agentapikey",
             "type": "string"
           },
-          "message": {
-            "$ref": "#/components/schemas/PdfChatSubmittedMessageRequest"
+          "agentBaseUrl": {
+            "minLength": 1,
+            "title": "Agentbaseurl",
+            "type": "string"
+          },
+          "agentModel": {
+            "minLength": 1,
+            "title": "Agentmodel",
+            "type": "string"
+          },
+          "agentProvider": {
+            "minLength": 1,
+            "title": "Agentprovider",
+            "type": "string"
+          },
+          "agentReasoningEffort": {
+            "minLength": 1,
+            "title": "Agentreasoningeffort",
+            "type": "string"
+          },
+          "command": {
+            "const": "submit",
+            "title": "Command",
+            "type": "string"
           },
           "selections": {
             "items": {
@@ -600,9 +717,10 @@
             "title": "Selections",
             "type": "array"
           },
-          "trigger": {
-            "const": "submit-message",
-            "title": "Trigger",
+          "text": {
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Text",
             "type": "string"
           },
           "workspaceState": {
@@ -610,9 +728,8 @@
           }
         },
         "required": [
-          "id",
-          "trigger",
-          "message",
+          "command",
+          "text",
           "workspaceState"
         ],
         "title": "ChatStreamSubmitRequest",
@@ -645,59 +762,12 @@
         "title": "ChatThreadCreate",
         "type": "object"
       },
-      "ChatThreadObservation": {
-        "additionalProperties": false,
-        "description": "Complete current canonical and process-local state for one thread.",
+      "ChatThreadDetailRead": {
         "properties": {
-          "activity": {
-            "enum": [
-              "idle",
-              "running"
-            ],
-            "title": "Activity",
-            "type": "string"
-          },
-          "canonical_revision": {
-            "minimum": 0.0,
-            "title": "Canonical Revision",
-            "type": "integer"
-          },
-          "thread_id": {
-            "format": "uuid",
-            "title": "Thread Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "thread_id",
-          "canonical_revision",
-          "activity"
-        ],
-        "title": "ChatThreadObservation",
-        "type": "object"
-      },
-      "ChatThreadRead": {
-        "properties": {
-          "created_at": {
-            "format": "date-time",
-            "title": "Created At",
-            "type": "string"
-          },
           "id": {
             "format": "uuid",
             "title": "Id",
             "type": "string"
-          },
-          "preview": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Preview"
           },
           "project_id": {
             "format": "uuid",
@@ -722,19 +792,63 @@
           "project_id",
           "title",
           "workspaceState",
-          "created_at",
           "updated_at"
         ],
-        "title": "ChatThreadRead",
+        "title": "ChatThreadDetailRead",
+        "type": "object"
+      },
+      "ChatThreadObservation": {
+        "additionalProperties": false,
+        "description": "Complete current canonical and process-local state for one thread.",
+        "properties": {
+          "activity": {
+            "enum": [
+              "idle",
+              "running"
+            ],
+            "title": "Activity",
+            "type": "string"
+          },
+          "canonical_revision": {
+            "minimum": 0.0,
+            "title": "Canonical Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "canonical_revision",
+          "activity"
+        ],
+        "title": "ChatThreadObservation",
+        "type": "object"
+      },
+      "ChatThreadRenameRead": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "updated_at"
+        ],
+        "title": "ChatThreadRenameRead",
         "type": "object"
       },
       "ChatThreadSummaryRead": {
         "properties": {
-          "created_at": {
-            "format": "date-time",
-            "title": "Created At",
-            "type": "string"
-          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -759,7 +873,6 @@
           "id",
           "project_id",
           "title",
-          "created_at",
           "updated_at"
         ],
         "title": "ChatThreadSummaryRead",
@@ -813,18 +926,12 @@
             },
             "title": "Pagebydocumentid",
             "type": "object"
-          },
-          "schemaVersion": {
-            "const": 1,
-            "title": "Schemaversion",
-            "type": "integer"
           }
         },
         "required": [
           "openDocumentIds",
           "activeDocumentId",
-          "pageByDocumentId",
-          "schemaVersion"
+          "pageByDocumentId"
         ],
         "title": "ChatThreadWorkspaceStateRead",
         "type": "object"
@@ -1235,41 +1342,13 @@
         "title": "DocumentRead",
         "type": "object"
       },
-      "DocumentStatementCatalogItem": {
+      "DocumentStatementCitationTargetRead": {
+        "description": "Minimal identity and navigation data for a statement citation.",
         "properties": {
-          "aliases": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Aliases",
-            "type": "array"
-          },
-          "author_label": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Author Label"
-          },
           "document_id": {
             "format": "uuid",
             "title": "Document Id",
             "type": "string"
-          },
-          "document_title": {
-            "title": "Document Title",
-            "type": "string"
-          },
-          "identifiers": {
-            "items": {
-              "$ref": "#/components/schemas/DocumentStatementNameIdentifier"
-            },
-            "title": "Identifiers",
-            "type": "array"
           },
           "name": {
             "title": "Name",
@@ -1279,267 +1358,94 @@
             "title": "Statement Index",
             "type": "integer"
           },
-          "statement_type": {
-            "title": "Statement Type",
-            "type": "string"
-          },
-          "system_number": {
-            "title": "System Number",
-            "type": "string"
+          "target": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "lines": "#/components/schemas/DocumentStatementLinesCitationTarget",
+                    "pdf": "#/components/schemas/DocumentStatementPdfCitationTarget"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/DocumentStatementLinesCitationTarget"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DocumentStatementPdfCitationTarget"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
           }
         },
         "required": [
           "document_id",
-          "document_title",
           "statement_index",
           "name",
-          "statement_type",
-          "system_number"
+          "target"
         ],
-        "title": "DocumentStatementCatalogItem",
+        "title": "DocumentStatementCitationTargetRead",
         "type": "object"
       },
-      "DocumentStatementDetailRead": {
-        "description": "Full statement payload including statement/proof provenance geometry.",
+      "DocumentStatementLinesCitationTarget": {
+        "description": "Preferred statement target resolved through document line identity.",
         "properties": {
-          "aliases": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Aliases",
-            "type": "array"
-          },
-          "author_label": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Author Label"
-          },
-          "body_repair": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Body Repair"
-          },
-          "document_id": {
-            "format": "uuid",
-            "title": "Document Id",
-            "type": "string"
-          },
-          "document_title": {
-            "title": "Document Title",
-            "type": "string"
-          },
-          "identifiers": {
-            "items": {
-              "$ref": "#/components/schemas/DocumentStatementNameIdentifier"
-            },
-            "title": "Identifiers",
-            "type": "array"
-          },
-          "line_regions": {
-            "items": {
-              "$ref": "#/components/schemas/LineRegion"
-            },
-            "title": "Line Regions",
-            "type": "array"
-          },
-          "markdown_end_line": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Markdown End Line"
-          },
-          "markdown_start_line": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Markdown Start Line"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "page_indices": {
-            "items": {
-              "type": "integer"
-            },
-            "title": "Page Indices",
-            "type": "array"
-          },
-          "pdf_regions": {
-            "items": {
-              "$ref": "#/components/schemas/PdfRegion"
-            },
-            "title": "Pdf Regions",
-            "type": "array"
-          },
-          "proof_line_regions": {
-            "items": {
-              "$ref": "#/components/schemas/LineRegion"
-            },
-            "title": "Proof Line Regions",
-            "type": "array"
-          },
-          "proof_markdown_end_line": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Proof Markdown End Line"
-          },
-          "proof_markdown_start_line": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Proof Markdown Start Line"
-          },
-          "proof_page_indices": {
-            "items": {
-              "type": "integer"
-            },
-            "title": "Proof Page Indices",
-            "type": "array"
-          },
-          "proof_pdf_regions": {
-            "items": {
-              "$ref": "#/components/schemas/PdfRegion"
-            },
-            "title": "Proof Pdf Regions",
-            "type": "array"
-          },
-          "proof_text": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Proof Text"
-          },
-          "references": {
-            "items": {
-              "type": "integer"
-            },
-            "title": "References",
-            "type": "array"
-          },
-          "statement_index": {
-            "title": "Statement Index",
-            "type": "integer"
-          },
-          "statement_text": {
-            "title": "Statement Text",
-            "type": "string"
-          },
-          "statement_text_origin": {
-            "default": "llm",
-            "enum": [
-              "llm",
-              "ocr",
-              "tex"
-            ],
-            "title": "Statement Text Origin",
-            "type": "string"
-          },
-          "statement_type": {
-            "title": "Statement Type",
-            "type": "string"
-          },
-          "system_number": {
-            "title": "System Number",
-            "type": "string"
-          },
-          "used_by": {
-            "items": {
-              "type": "integer"
-            },
-            "title": "Used By",
-            "type": "array"
-          }
-        },
-        "required": [
-          "document_id",
-          "document_title",
-          "statement_index",
-          "name",
-          "statement_type",
-          "system_number",
-          "statement_text"
-        ],
-        "title": "DocumentStatementDetailRead",
-        "type": "object"
-      },
-      "DocumentStatementNameIdentifier": {
-        "description": "API projection retaining display fields outside the resolver model.",
-        "properties": {
-          "display_value": {
-            "title": "Display Value",
-            "type": "string"
-          },
           "kind": {
-            "enum": [
-              "author_label",
-              "system_number",
-              "declared_alias"
-            ],
+            "const": "lines",
             "title": "Kind",
             "type": "string"
           },
-          "normalized_label": {
-            "title": "Normalized Label",
-            "type": "string"
-          },
-          "normalized_type": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Normalized Type"
+          "regions": {
+            "items": {
+              "$ref": "#/components/schemas/LineRegion"
+            },
+            "minItems": 1,
+            "title": "Regions",
+            "type": "array"
           }
         },
         "required": [
           "kind",
-          "normalized_label",
-          "display_value"
+          "regions"
         ],
-        "title": "DocumentStatementNameIdentifier",
+        "title": "DocumentStatementLinesCitationTarget",
+        "type": "object"
+      },
+      "DocumentStatementPdfCitationTarget": {
+        "description": "Fallback statement target in PDF coordinate space.",
+        "properties": {
+          "kind": {
+            "const": "pdf",
+            "title": "Kind",
+            "type": "string"
+          },
+          "pageIndices": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Pageindices",
+            "type": "array"
+          },
+          "regions": {
+            "items": {
+              "$ref": "#/components/schemas/PdfRegion"
+            },
+            "title": "Regions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "pageIndices",
+          "regions"
+        ],
+        "title": "DocumentStatementPdfCitationTarget",
         "type": "object"
       },
       "DocumentStatus": {
@@ -1861,58 +1767,6 @@
         "title": "OcrSettingsStatus",
         "type": "object"
       },
-      "PdfChatSubmittedMessageRequest": {
-        "additionalProperties": false,
-        "description": "The one user UIMessage whose content is being submitted or edited.",
-        "properties": {
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "parts": {
-            "items": {
-              "$ref": "#/components/schemas/PdfChatTextPartRequest"
-            },
-            "minItems": 1,
-            "title": "Parts",
-            "type": "array"
-          },
-          "role": {
-            "const": "user",
-            "title": "Role",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "role",
-          "parts"
-        ],
-        "title": "PdfChatSubmittedMessageRequest",
-        "type": "object"
-      },
-      "PdfChatTextPartRequest": {
-        "additionalProperties": false,
-        "description": "Text input from the configured AI SDK UIMessage transport.",
-        "properties": {
-          "text": {
-            "title": "Text",
-            "type": "string"
-          },
-          "type": {
-            "const": "text",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "type",
-          "text"
-        ],
-        "title": "PdfChatTextPartRequest",
-        "type": "object"
-      },
       "PdfRegion": {
         "description": "API region payload in PDF coordinate space for a zero-based page.",
         "properties": {
@@ -1991,78 +1845,6 @@
           }
         },
         "title": "ProjectUpdate",
-        "type": "object"
-      },
-      "PublicChatMessageMetadata": {
-        "additionalProperties": false,
-        "description": "Consumer-shaped metadata emitted by the public history endpoint.",
-        "properties": {
-          "citation_context": {
-            "$ref": "#/components/schemas/PublicCitationContext",
-            "title": "Citation Context"
-          },
-          "selections": {
-            "items": {
-              "$ref": "#/components/schemas/PublicChatSelection"
-            },
-            "title": "Selections",
-            "type": "array"
-          },
-          "ui_parts": {
-            "items": {
-              "discriminator": {
-                "mapping": {
-                  "data-rag-sources": "#/components/schemas/PublicRagSourcesPart",
-                  "data-statement-mention-annotations": "#/components/schemas/PublicStatementMentionAnnotationsPart",
-                  "data-statement-search-source": "#/components/schemas/PublicStatementSearchSourcePart",
-                  "reasoning": "#/components/schemas/PublicReasoningPart",
-                  "step-start": "#/components/schemas/PublicStepStartPart",
-                  "text": "#/components/schemas/PublicTextPart",
-                  "tool-list_project_documents": "#/components/schemas/PublicListProjectDocumentsPart",
-                  "tool-read_file": "#/components/schemas/PublicReadFilePart",
-                  "tool-retrieve_project_context": "#/components/schemas/PublicRetrieveProjectContextPart",
-                  "tool-statement_search": "#/components/schemas/PublicStatementSearchPart"
-                },
-                "propertyName": "type"
-              },
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/PublicStepStartPart"
-                },
-                {
-                  "$ref": "#/components/schemas/PublicTextPart"
-                },
-                {
-                  "$ref": "#/components/schemas/PublicReasoningPart"
-                },
-                {
-                  "$ref": "#/components/schemas/PublicListProjectDocumentsPart"
-                },
-                {
-                  "$ref": "#/components/schemas/PublicRetrieveProjectContextPart"
-                },
-                {
-                  "$ref": "#/components/schemas/PublicReadFilePart"
-                },
-                {
-                  "$ref": "#/components/schemas/PublicStatementSearchPart"
-                },
-                {
-                  "$ref": "#/components/schemas/PublicStatementSearchSourcePart"
-                },
-                {
-                  "$ref": "#/components/schemas/PublicRagSourcesPart"
-                },
-                {
-                  "$ref": "#/components/schemas/PublicStatementMentionAnnotationsPart"
-                }
-              ]
-            },
-            "title": "Ui Parts",
-            "type": "array"
-          }
-        },
-        "title": "PublicChatMessageMetadata",
         "type": "object"
       },
       "PublicChatSelection": {
@@ -2181,115 +1963,69 @@
         "title": "PublicCitationContext",
         "type": "object"
       },
-      "PublicDocumentMarkdownRead": {
+      "PublicCitationLineTarget": {
         "additionalProperties": false,
         "properties": {
-          "content_type": {
-            "const": "ocr_markdown",
-            "title": "Content Type",
+          "kind": {
+            "const": "lines",
+            "title": "Kind",
             "type": "string"
           },
-          "document_id": {
-            "title": "Document Id",
-            "type": "string"
-          },
-          "end_line": {
-            "minimum": 1.0,
-            "title": "End Line",
-            "type": "integer"
-          },
-          "has_more": {
-            "title": "Has More",
-            "type": "boolean"
-          },
-          "limit": {
-            "minimum": 1.0,
-            "title": "Limit",
-            "type": "integer"
-          },
-          "line_numbering": {
-            "const": "1-indexed",
-            "title": "Line Numbering",
-            "type": "string"
-          },
-          "next_offset": {
-            "anyOf": [
-              {
-                "minimum": 1.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Next Offset"
-          },
-          "offset": {
-            "minimum": 1.0,
-            "title": "Offset",
-            "type": "integer"
-          },
-          "start_line": {
-            "minimum": 1.0,
-            "title": "Start Line",
-            "type": "integer"
-          },
-          "text": {
-            "title": "Text",
-            "type": "string"
-          },
-          "title": {
-            "title": "Title",
-            "type": "string"
-          },
-          "total_lines": {
-            "minimum": 1.0,
-            "title": "Total Lines",
-            "type": "integer"
-          },
-          "truncated_by": {
-            "anyOf": [
-              {
-                "enum": [
-                  "total_chars",
-                  "line_limit"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Truncated By"
+          "regions": {
+            "items": {
+              "$ref": "#/components/schemas/AppLineRegionPayload"
+            },
+            "title": "Regions",
+            "type": "array"
           }
         },
         "required": [
-          "document_id",
-          "title",
-          "content_type",
-          "line_numbering",
-          "offset",
-          "limit",
-          "total_lines",
-          "start_line",
-          "end_line",
-          "has_more",
-          "next_offset",
-          "truncated_by",
-          "text"
+          "kind",
+          "regions"
         ],
-        "title": "PublicDocumentMarkdownRead",
+        "title": "PublicCitationLineTarget",
+        "type": "object"
+      },
+      "PublicCitationPdfTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "pdf",
+            "title": "Kind",
+            "type": "string"
+          },
+          "pageIndices": {
+            "items": {
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "title": "Pageindices",
+            "type": "array"
+          },
+          "regions": {
+            "items": {
+              "$ref": "#/components/schemas/AppPdfRegionPayload"
+            },
+            "title": "Regions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "pageIndices",
+          "regions"
+        ],
+        "title": "PublicCitationPdfTarget",
         "type": "object"
       },
       "PublicListProjectDocumentsErrorPart": {
         "additionalProperties": false,
         "properties": {
           "errorText": {
+            "maxLength": 200,
+            "minLength": 1,
             "title": "Errortext",
             "type": "string"
-          },
-          "input": {
-            "$ref": "#/components/schemas/PublicNoToolInput"
           },
           "state": {
             "const": "output-error",
@@ -2316,7 +2052,6 @@
           "title",
           "type",
           "state",
-          "input",
           "errorText"
         ],
         "title": "PublicListProjectDocumentsErrorPart",
@@ -2326,7 +2061,7 @@
         "additionalProperties": false,
         "properties": {
           "input": {
-            "$ref": "#/components/schemas/PublicNoToolInput"
+            "$ref": "#/components/schemas/PublicToolInputSummary"
           },
           "state": {
             "const": "input-available",
@@ -2361,16 +2096,6 @@
       "PublicListProjectDocumentsOutputPart": {
         "additionalProperties": false,
         "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicNoToolInput"
-          },
-          "output": {
-            "items": {
-              "$ref": "#/components/schemas/PublicProjectDocumentSummary"
-            },
-            "title": "Output",
-            "type": "array"
-          },
           "state": {
             "const": "output-available",
             "title": "State",
@@ -2395,9 +2120,7 @@
           "toolCallId",
           "title",
           "type",
-          "state",
-          "input",
-          "output"
+          "state"
         ],
         "title": "PublicListProjectDocumentsOutputPart",
         "type": "object"
@@ -2423,41 +2146,6 @@
           }
         ]
       },
-      "PublicNoToolInput": {
-        "additionalProperties": false,
-        "properties": {},
-        "title": "PublicNoToolInput",
-        "type": "object"
-      },
-      "PublicProjectDocumentSummary": {
-        "additionalProperties": false,
-        "properties": {
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "status": {
-            "enum": [
-              "no_ocr_markdown",
-              "ocr_markdown_no_rag_chunks",
-              "fully_indexed"
-            ],
-            "title": "Status",
-            "type": "string"
-          },
-          "title": {
-            "title": "Title",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "title",
-          "status"
-        ],
-        "title": "PublicProjectDocumentSummary",
-        "type": "object"
-      },
       "PublicRagCitationSource": {
         "additionalProperties": false,
         "properties": {
@@ -2476,61 +2164,6 @@
             "title": "Documentid",
             "type": "string"
           },
-          "documentRef": {
-            "minLength": 1,
-            "title": "Documentref",
-            "type": "string"
-          },
-          "documentTitle": {
-            "title": "Documenttitle",
-            "type": "string"
-          },
-          "line_regions": {
-            "items": {
-              "$ref": "#/components/schemas/AppLineRegionPayload"
-            },
-            "title": "Line Regions",
-            "type": "array"
-          },
-          "markdownEndLine": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Markdownendline"
-          },
-          "markdownStartLine": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Markdownstartline"
-          },
-          "pageIndices": {
-            "items": {
-              "minimum": 0.0,
-              "type": "integer"
-            },
-            "title": "Pageindices",
-            "type": "array"
-          },
-          "pdf_regions": {
-            "items": {
-              "$ref": "#/components/schemas/AppPdfRegionPayload"
-            },
-            "title": "Pdf Regions",
-            "type": "array"
-          },
           "snippet": {
             "anyOf": [
               {
@@ -2542,15 +2175,35 @@
             ],
             "title": "Snippet"
           },
-          "sourceId": {
-            "minLength": 1,
-            "title": "Sourceid",
-            "type": "string"
-          },
           "sourceRef": {
             "minLength": 1,
             "title": "Sourceref",
             "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "lines": "#/components/schemas/PublicCitationLineTarget",
+                    "pdf": "#/components/schemas/PublicCitationPdfTarget"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PublicCitationLineTarget"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PublicCitationPdfTarget"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
           },
           "title": {
             "title": "Title",
@@ -2558,19 +2211,12 @@
           }
         },
         "required": [
-          "sourceId",
+          "citationId",
           "sourceRef",
           "documentId",
-          "documentRef",
           "chunkId",
-          "citationId",
-          "pageIndices",
-          "markdownStartLine",
-          "markdownEndLine",
-          "documentTitle",
           "title",
-          "line_regions",
-          "pdf_regions",
+          "target",
           "snippet"
         ],
         "title": "PublicRagCitationSource",
@@ -2585,15 +2231,9 @@
             },
             "title": "Sources",
             "type": "array"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
           }
         },
         "required": [
-          "toolCallId",
           "sources"
         ],
         "title": "PublicRagSourcesData",
@@ -2618,6 +2258,7 @@
         },
         "required": [
           "type",
+          "id",
           "data"
         ],
         "title": "PublicRagSourcesPart",
@@ -2627,11 +2268,10 @@
         "additionalProperties": false,
         "properties": {
           "errorText": {
+            "maxLength": 200,
+            "minLength": 1,
             "title": "Errortext",
             "type": "string"
-          },
-          "input": {
-            "$ref": "#/components/schemas/PublicReadFileInput"
           },
           "state": {
             "const": "output-error",
@@ -2658,45 +2298,16 @@
           "title",
           "type",
           "state",
-          "input",
           "errorText"
         ],
         "title": "PublicReadFileErrorPart",
-        "type": "object"
-      },
-      "PublicReadFileInput": {
-        "additionalProperties": false,
-        "properties": {
-          "document_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Document Id"
-          },
-          "limit": {
-            "minimum": 1.0,
-            "title": "Limit",
-            "type": "integer"
-          },
-          "offset": {
-            "minimum": 1.0,
-            "title": "Offset",
-            "type": "integer"
-          }
-        },
-        "title": "PublicReadFileInput",
         "type": "object"
       },
       "PublicReadFileInputPart": {
         "additionalProperties": false,
         "properties": {
           "input": {
-            "$ref": "#/components/schemas/PublicReadFileInput"
+            "$ref": "#/components/schemas/PublicToolInputSummary"
           },
           "state": {
             "const": "input-available",
@@ -2731,12 +2342,6 @@
       "PublicReadFileOutputPart": {
         "additionalProperties": false,
         "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicReadFileInput"
-          },
-          "output": {
-            "$ref": "#/components/schemas/PublicDocumentMarkdownRead"
-          },
           "state": {
             "const": "output-available",
             "title": "State",
@@ -2761,9 +2366,7 @@
           "toolCallId",
           "title",
           "type",
-          "state",
-          "input",
-          "output"
+          "state"
         ],
         "title": "PublicReadFileOutputPart",
         "type": "object"
@@ -2816,106 +2419,14 @@
         "title": "PublicReasoningPart",
         "type": "object"
       },
-      "PublicRetrievalResult": {
-        "additionalProperties": false,
-        "properties": {
-          "chunk_id": {
-            "title": "Chunk Id",
-            "type": "string"
-          },
-          "citation_id": {
-            "title": "Citation Id",
-            "type": "string"
-          },
-          "document_id": {
-            "title": "Document Id",
-            "type": "string"
-          },
-          "document_ref": {
-            "title": "Document Ref",
-            "type": "string"
-          },
-          "document_title": {
-            "title": "Document Title",
-            "type": "string"
-          },
-          "markdown_location": {
-            "$ref": "#/components/schemas/PublicStatementMarkdownLocation"
-          },
-          "score": {
-            "title": "Score",
-            "type": "number"
-          },
-          "source_ref": {
-            "title": "Source Ref",
-            "type": "string"
-          },
-          "statements": {
-            "items": {
-              "$ref": "#/components/schemas/PublicRetrievalStatementResult"
-            },
-            "title": "Statements",
-            "type": "array"
-          },
-          "text": {
-            "title": "Text",
-            "type": "string"
-          }
-        },
-        "required": [
-          "document_id",
-          "document_title",
-          "document_ref",
-          "chunk_id",
-          "source_ref",
-          "citation_id",
-          "score",
-          "text",
-          "markdown_location",
-          "statements"
-        ],
-        "title": "PublicRetrievalResult",
-        "type": "object"
-      },
-      "PublicRetrievalStatementResult": {
-        "additionalProperties": false,
-        "properties": {
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "references": {
-            "items": {
-              "type": "string"
-            },
-            "title": "References",
-            "type": "array"
-          },
-          "used_by": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Used By",
-            "type": "array"
-          }
-        },
-        "required": [
-          "name",
-          "references",
-          "used_by"
-        ],
-        "title": "PublicRetrievalStatementResult",
-        "type": "object"
-      },
       "PublicRetrieveProjectContextErrorPart": {
         "additionalProperties": false,
         "properties": {
           "errorText": {
+            "maxLength": 200,
+            "minLength": 1,
             "title": "Errortext",
             "type": "string"
-          },
-          "input": {
-            "$ref": "#/components/schemas/PublicRetrieveProjectContextInput"
           },
           "state": {
             "const": "output-error",
@@ -2942,63 +2453,16 @@
           "title",
           "type",
           "state",
-          "input",
           "errorText"
         ],
         "title": "PublicRetrieveProjectContextErrorPart",
-        "type": "object"
-      },
-      "PublicRetrieveProjectContextInput": {
-        "additionalProperties": false,
-        "properties": {
-          "document_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Document Id"
-          },
-          "limit": {
-            "minimum": 0.0,
-            "title": "Limit",
-            "type": "integer"
-          },
-          "query": {
-            "title": "Query",
-            "type": "string"
-          },
-          "scope": {
-            "anyOf": [
-              {
-                "enum": [
-                  "project",
-                  "current_pdf",
-                  "document"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Scope"
-          }
-        },
-        "required": [
-          "query"
-        ],
-        "title": "PublicRetrieveProjectContextInput",
         "type": "object"
       },
       "PublicRetrieveProjectContextInputPart": {
         "additionalProperties": false,
         "properties": {
           "input": {
-            "$ref": "#/components/schemas/PublicRetrieveProjectContextInput"
+            "$ref": "#/components/schemas/PublicToolInputSummary"
           },
           "state": {
             "const": "input-available",
@@ -3033,16 +2497,6 @@
       "PublicRetrieveProjectContextOutputPart": {
         "additionalProperties": false,
         "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicRetrieveProjectContextInput"
-          },
-          "output": {
-            "items": {
-              "$ref": "#/components/schemas/PublicRetrievalResult"
-            },
-            "title": "Output",
-            "type": "array"
-          },
           "state": {
             "const": "output-available",
             "title": "State",
@@ -3067,9 +2521,7 @@
           "toolCallId",
           "title",
           "type",
-          "state",
-          "input",
-          "output"
+          "state"
         ],
         "title": "PublicRetrieveProjectContextOutputPart",
         "type": "object"
@@ -3094,67 +2546,6 @@
             "$ref": "#/components/schemas/PublicRetrieveProjectContextErrorPart"
           }
         ]
-      },
-      "PublicStatementMarkdownLocation": {
-        "additionalProperties": false,
-        "properties": {
-          "end_line": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "End Line"
-          },
-          "end_offset": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "End Offset"
-          },
-          "start_line": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Start Line"
-          },
-          "start_offset": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Start Offset"
-          }
-        },
-        "required": [
-          "start_line",
-          "end_line",
-          "start_offset",
-          "end_offset"
-        ],
-        "title": "PublicStatementMarkdownLocation",
-        "type": "object"
       },
       "PublicStatementMentionAnnotationsData": {
         "additionalProperties": false,
@@ -3211,9 +2602,6 @@
             ],
             "title": "Overlap Group"
           },
-          "resolution": {
-            "$ref": "#/components/schemas/PublicStatementMentionResolution"
-          },
           "start_utf16": {
             "minimum": 0.0,
             "title": "Start Utf16",
@@ -3241,163 +2629,19 @@
           "end_utf16",
           "overlap_group",
           "statement_index",
-          "statement_name",
-          "resolution"
+          "statement_name"
         ],
         "title": "PublicStatementMentionOccurrence",
-        "type": "object"
-      },
-      "PublicStatementMentionResolution": {
-        "additionalProperties": false,
-        "properties": {
-          "alternatives": {
-            "items": {
-              "minimum": 0.0,
-              "type": "integer"
-            },
-            "title": "Alternatives",
-            "type": "array"
-          },
-          "ambiguous": {
-            "title": "Ambiguous",
-            "type": "boolean"
-          },
-          "candidate_count": {
-            "minimum": 1.0,
-            "title": "Candidate Count",
-            "type": "integer"
-          },
-          "canonical_type": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Canonical Type"
-          },
-          "label_normalization_tier": {
-            "enum": [
-              "exact",
-              "terminal_punctuation",
-              "parent_subitem"
-            ],
-            "title": "Label Normalization Tier",
-            "type": "string"
-          },
-          "matched_alias": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Matched Alias"
-          },
-          "matched_label_kind": {
-            "anyOf": [
-              {
-                "enum": [
-                  "author_label",
-                  "system_number",
-                  "declared_alias"
-                ],
-                "type": "string"
-              },
-              {
-                "const": "name",
-                "type": "string"
-              }
-            ],
-            "title": "Matched Label Kind"
-          },
-          "method": {
-            "enum": [
-              "exact",
-              "exact_alias",
-              "exact_plural",
-              "type_typo",
-              "unique_label_fallback",
-              "parent_label_fallback",
-              "duplicate_fallback",
-              "exact_untyped_name"
-            ],
-            "title": "Method",
-            "type": "string"
-          },
-          "tie_breaker": {
-            "enum": [
-              "none",
-              "statement_index"
-            ],
-            "title": "Tie Breaker",
-            "type": "string"
-          },
-          "tied_candidate_count": {
-            "minimum": 1.0,
-            "title": "Tied Candidate Count",
-            "type": "integer"
-          },
-          "type_edit_distance": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Type Edit Distance"
-          },
-          "type_match_method": {
-            "anyOf": [
-              {
-                "enum": [
-                  "exact",
-                  "exact_alias",
-                  "exact_plural",
-                  "type_typo"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Type Match Method"
-          }
-        },
-        "required": [
-          "method",
-          "matched_label_kind",
-          "label_normalization_tier",
-          "canonical_type",
-          "matched_alias",
-          "type_edit_distance",
-          "type_match_method",
-          "candidate_count",
-          "tied_candidate_count",
-          "ambiguous",
-          "tie_breaker",
-          "alternatives"
-        ],
-        "title": "PublicStatementMentionResolution",
         "type": "object"
       },
       "PublicStatementSearchErrorPart": {
         "additionalProperties": false,
         "properties": {
           "errorText": {
+            "maxLength": 200,
+            "minLength": 1,
             "title": "Errortext",
             "type": "string"
-          },
-          "input": {
-            "$ref": "#/components/schemas/PublicStatementSearchInput"
           },
           "state": {
             "const": "output-error",
@@ -3424,42 +2668,16 @@
           "title",
           "type",
           "state",
-          "input",
           "errorText"
         ],
         "title": "PublicStatementSearchErrorPart",
-        "type": "object"
-      },
-      "PublicStatementSearchInput": {
-        "additionalProperties": false,
-        "properties": {
-          "document_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Document Id"
-          },
-          "query": {
-            "title": "Query",
-            "type": "string"
-          }
-        },
-        "required": [
-          "query"
-        ],
-        "title": "PublicStatementSearchInput",
         "type": "object"
       },
       "PublicStatementSearchInputPart": {
         "additionalProperties": false,
         "properties": {
           "input": {
-            "$ref": "#/components/schemas/PublicStatementSearchInput"
+            "$ref": "#/components/schemas/PublicToolInputSummary"
           },
           "state": {
             "const": "input-available",
@@ -3494,19 +2712,6 @@
       "PublicStatementSearchOutputPart": {
         "additionalProperties": false,
         "properties": {
-          "input": {
-            "$ref": "#/components/schemas/PublicStatementSearchInput"
-          },
-          "output": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/PublicStatementSearchResult"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "state": {
             "const": "output-available",
             "title": "State",
@@ -3531,9 +2736,7 @@
           "toolCallId",
           "title",
           "type",
-          "state",
-          "input",
-          "output"
+          "state"
         ],
         "title": "PublicStatementSearchOutputPart",
         "type": "object"
@@ -3559,209 +2762,67 @@
           }
         ]
       },
-      "PublicStatementSearchResult": {
-        "additionalProperties": false,
-        "properties": {
-          "document_id": {
-            "title": "Document Id",
-            "type": "string"
-          },
-          "document_title": {
-            "title": "Document Title",
-            "type": "string"
-          },
-          "equations": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Equations",
-            "type": "array"
-          },
-          "markdown_location": {
-            "$ref": "#/components/schemas/PublicStatementMarkdownLocation"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "proof": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Proof"
-          },
-          "proof_markdown_location": {
-            "$ref": "#/components/schemas/PublicStatementMarkdownLocation"
-          },
-          "references": {
-            "items": {
-              "type": "string"
-            },
-            "title": "References",
-            "type": "array"
-          },
-          "statement": {
-            "title": "Statement",
-            "type": "string"
-          },
-          "used_by": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Used By",
-            "type": "array"
-          }
-        },
-        "required": [
-          "document_id",
-          "document_title",
-          "name",
-          "statement",
-          "proof",
-          "markdown_location",
-          "proof_markdown_location",
-          "equations",
-          "references",
-          "used_by"
-        ],
-        "title": "PublicStatementSearchResult",
-        "type": "object"
-      },
       "PublicStatementSearchSourceData": {
         "additionalProperties": false,
         "properties": {
-          "aliases": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Aliases",
-            "type": "array"
-          },
-          "author_label": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Author Label"
-          },
-          "document_id": {
+          "citationId": {
             "minLength": 1,
-            "title": "Document Id",
+            "title": "Citationid",
             "type": "string"
           },
-          "document_title": {
-            "title": "Document Title",
+          "documentId": {
+            "minLength": 1,
+            "title": "Documentid",
             "type": "string"
-          },
-          "identifiers": {
-            "items": {
-              "$ref": "#/components/schemas/PublicStatementSearchSourceIdentifier"
-            },
-            "title": "Identifiers",
-            "type": "array"
           },
           "name": {
             "title": "Name",
             "type": "string"
           },
-          "statement_index": {
+          "statementIndex": {
             "minimum": 0.0,
-            "title": "Statement Index",
+            "title": "Statementindex",
             "type": "integer"
           },
-          "statement_type": {
+          "target": {
             "anyOf": [
               {
-                "type": "string"
+                "discriminator": {
+                  "mapping": {
+                    "lines": "#/components/schemas/PublicCitationLineTarget",
+                    "pdf": "#/components/schemas/PublicCitationPdfTarget"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PublicCitationLineTarget"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PublicCitationPdfTarget"
+                  }
+                ]
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Statement Type"
+            "title": "Target"
           },
-          "system_number": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "System Number"
-          },
-          "targets": {
-            "items": {
-              "$ref": "#/components/schemas/PublicStatementSearchSourceTarget"
-            },
-            "title": "Targets",
-            "type": "array"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
+          "title": {
+            "title": "Title",
             "type": "string"
           }
         },
         "required": [
-          "toolCallId",
-          "document_id",
-          "document_title",
-          "statement_index",
+          "citationId",
+          "documentId",
+          "title",
+          "statementIndex",
           "name",
-          "targets"
+          "target"
         ],
         "title": "PublicStatementSearchSourceData",
-        "type": "object"
-      },
-      "PublicStatementSearchSourceIdentifier": {
-        "additionalProperties": false,
-        "properties": {
-          "display_value": {
-            "title": "Display Value",
-            "type": "string"
-          },
-          "kind": {
-            "enum": [
-              "author_label",
-              "system_number",
-              "declared_alias"
-            ],
-            "title": "Kind",
-            "type": "string"
-          },
-          "normalized_label": {
-            "title": "Normalized Label",
-            "type": "string"
-          },
-          "normalized_type": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Normalized Type"
-          }
-        },
-        "required": [
-          "kind",
-          "normalized_label",
-          "display_value"
-        ],
-        "title": "PublicStatementSearchSourceIdentifier",
         "type": "object"
       },
       "PublicStatementSearchSourcePart": {
@@ -3783,58 +2844,10 @@
         },
         "required": [
           "type",
+          "id",
           "data"
         ],
         "title": "PublicStatementSearchSourcePart",
-        "type": "object"
-      },
-      "PublicStatementSearchSourceTarget": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "enum": [
-              "statement",
-              "proof"
-            ],
-            "title": "Kind",
-            "type": "string"
-          },
-          "label": {
-            "minLength": 1,
-            "title": "Label",
-            "type": "string"
-          },
-          "line_regions": {
-            "items": {
-              "$ref": "#/components/schemas/AppLineRegionPayload"
-            },
-            "title": "Line Regions",
-            "type": "array"
-          },
-          "page_indices": {
-            "items": {
-              "minimum": 0.0,
-              "type": "integer"
-            },
-            "title": "Page Indices",
-            "type": "array"
-          },
-          "pdf_regions": {
-            "items": {
-              "$ref": "#/components/schemas/AppPdfRegionPayload"
-            },
-            "title": "Pdf Regions",
-            "type": "array"
-          }
-        },
-        "required": [
-          "kind",
-          "label",
-          "page_indices",
-          "line_regions",
-          "pdf_regions"
-        ],
-        "title": "PublicStatementSearchSourceTarget",
         "type": "object"
       },
       "PublicStepStartPart": {
@@ -3877,6 +2890,22 @@
           "state"
         ],
         "title": "PublicTextPart",
+        "type": "object"
+      },
+      "PublicToolInputSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "summary": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "summary"
+        ],
+        "title": "PublicToolInputSummary",
         "type": "object"
       },
       "RAGIndexingState": {
@@ -4117,7 +3146,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ChatThreadRead"
+                  "$ref": "#/components/schemas/ChatThreadDetailRead"
                 }
               }
             },
@@ -4228,7 +3257,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ChatThreadRead"
+                  "$ref": "#/components/schemas/ChatThreadRenameRead"
                 }
               }
             },
@@ -4424,19 +3453,32 @@
           },
           {
             "in": "query",
-            "name": "from_message_id",
+            "name": "before",
             "required": false,
             "schema": {
               "anyOf": [
                 {
-                  "format": "uuid",
+                  "maxLength": 512,
+                  "minLength": 1,
                   "type": "string"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "title": "From Message Id"
+              "title": "Before"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
             }
           }
         ],
@@ -4445,24 +3487,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/ChatMessageRead"
-                  },
-                  "title": "Response Listchatthreadmessages",
-                  "type": "array"
+                  "$ref": "#/components/schemas/ChatHistoryPageRead"
                 }
               }
             },
-            "description": "Canonical visible chat history.",
-            "headers": {
-              "x-chat-canonical-revision": {
-                "description": "Monotonic revision of the returned canonical history.",
-                "schema": {
-                  "minimum": 0,
-                  "type": "integer"
-                }
-              }
-            }
+            "description": "Successful Response"
           },
           "400": {
             "content": {
@@ -4541,6 +3570,119 @@
         ]
       }
     },
+    "/api/v1/chat/threads/{thread_id}/messages/sync": {
+      "get": {
+        "operationId": "syncChatThreadMessages",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after_revision",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "After Revision",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatHistorySyncRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Sync Chat Thread Messages",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
     "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/fork": {
       "post": {
         "operationId": "forkChatThreadAtMessage",
@@ -4581,7 +3723,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ChatThreadRead"
+                  "$ref": "#/components/schemas/ChatThreadDetailRead"
                 }
               }
             },
@@ -4889,7 +4031,7 @@
     },
     "/api/v1/chat/threads/{thread_id}/streams/{stream_id}": {
       "get": {
-        "description": "Replay and follow the exact active stream, or fall back to history.",
+        "description": "Follow the exact active stream after one confirmed event boundary.",
         "operationId": "resumeChatResponseStream",
         "parameters": [
           {
@@ -4911,6 +4053,17 @@
               "title": "Stream Id",
               "type": "string"
             }
+          },
+          {
+            "description": "Confirmed byte offset at a complete retained SSE event boundary.",
+            "in": "query",
+            "name": "cursor",
+            "required": true,
+            "schema": {
+              "description": "Confirmed byte offset at a complete retained SSE event boundary.",
+              "title": "Cursor",
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -4918,10 +4071,10 @@
             "content": {
               "text/event-stream": {}
             },
-            "description": "Replayed active AI SDK UI Message Stream."
+            "description": "Unconsumed suffix of an active AI SDK UI Message Stream."
           },
           "204": {
-            "description": "The addressed stream is not active."
+            "description": "The addressed stream is expired, belongs to another thread, or was replaced by a newer run."
           },
           "400": {
             "content": {
@@ -6287,114 +5440,6 @@
         ]
       }
     },
-    "/api/v1/documents/{document_id}/statement-catalog": {
-      "get": {
-        "description": "Return lightweight statement index entries for document navigation.",
-        "operationId": "listDocumentStatementCatalog",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "document_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Document Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/DocumentStatementCatalogItem"
-                  },
-                  "title": "Response Listdocumentstatementcatalog",
-                  "type": "array"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "List Document Statement Catalog",
-        "tags": [
-          "documents"
-        ]
-      }
-    },
     "/api/v1/documents/{document_id}/statements/resume": {
       "post": {
         "description": "Start or resume statement extraction with explicit current settings.\n\nOCR-ready, failed, and explicitly retried pending documents require current\npersisted PDF-line-index metadata. Pending state is committed before broker\npublication so workers can load it from another session. If the process dies\nin that gap, the same endpoint republishes the pending resumable work.",
@@ -6516,10 +5561,10 @@
         ]
       }
     },
-    "/api/v1/documents/{document_id}/statements/{statement_index}": {
+    "/api/v1/documents/{document_id}/statements/{statement_index}/citation-target": {
       "get": {
-        "description": "Return one statement with statement/proof text and source locations.",
-        "operationId": "getDocumentStatementDetail",
+        "description": "Return only the identity and preferred navigation target for a statement.",
+        "operationId": "getDocumentStatementCitationTarget",
         "parameters": [
           {
             "in": "path",
@@ -6546,7 +5591,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DocumentStatementDetailRead"
+                  "$ref": "#/components/schemas/DocumentStatementCitationTargetRead"
                 }
               }
             },
@@ -6623,7 +5668,7 @@
             "description": "Service Unavailable"
           }
         },
-        "summary": "Get Document Statement Detail",
+        "summary": "Get Document Statement Citation Target",
         "tags": [
           "documents"
         ]
@@ -7332,7 +6377,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ChatThreadRead"
+                  "$ref": "#/components/schemas/ChatThreadDetailRead"
                 }
               }
             },

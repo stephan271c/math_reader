@@ -157,20 +157,20 @@ export function threadHandlers(
           const baseThread = threadFixture(
             serverThreadId,
             normalizedBody.title,
-            normalizedBody.title,
             projectId,
           );
           thread = {
             ...baseThread,
             workspaceState: {
               ...normalizedBody.workspaceState,
-              schemaVersion: 1 as const,
             },
           };
           createdThreadByKey.set(operationKey, thread);
           createPayloadByKey.set(operationKey, payloadFingerprint);
           projectThreads.unshift(thread);
           state.messagesByThread[thread.id] = [];
+          state.canonicalRevisionsByThread[thread.id] = 0;
+          state.canonicalChangesByThread[thread.id] = [];
         }
         state.log.threadCreateBodies.push({
           body,

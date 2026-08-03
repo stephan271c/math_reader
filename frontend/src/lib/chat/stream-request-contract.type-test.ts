@@ -1,62 +1,87 @@
 import type {
+  ChatStreamEditRequest,
+  ChatStreamRegenerateRequest,
   ChatStreamRequest,
+  ChatStreamSubmitRequest,
   ChatThreadWorkspaceStateUpdate,
-  PdfChatSubmittedMessageRequest,
 } from "@/lib/api-client/types.gen";
 
 function assertDiscriminatedContract(request: ChatStreamRequest) {
-  if (request.trigger === "regenerate-message") {
-    const stableTarget: string = request.messageId;
-    // @ts-expect-error regenerate requests exclude submitted messages.
-    void request.message;
-    // @ts-expect-error regenerate requests exclude Edit actions.
-    void request.action;
-    // @ts-expect-error regenerate requests exclude workspace replacement.
+  if (request.command === "regenerate") {
+    request satisfies ChatStreamRegenerateRequest;
+    const stableTarget: string = request.targetMessageId;
+    // @ts-expect-error Regenerate excludes human text.
+    void request.text;
+    // @ts-expect-error Regenerate excludes workspace replacement.
     void request.workspaceState;
-    // @ts-expect-error regenerate requests exclude selection replacement.
+    // @ts-expect-error Regenerate excludes selection replacement.
     void request.selections;
     void stableTarget;
     return;
   }
 
-  const submittedMessage: PdfChatSubmittedMessageRequest = request.message;
+  const humanText: string = request.text;
   const workspaceState: ChatThreadWorkspaceStateUpdate = request.workspaceState;
-  // @ts-expect-error submit and Edit requests exclude native regeneration targets.
-  void request.messageId;
-  void submittedMessage;
+  if (request.command === "edit") {
+    request satisfies ChatStreamEditRequest;
+    const stableTarget: string = request.targetMessageId;
+    // @ts-expect-error Edit excludes Submit selections.
+    void request.selections;
+    void stableTarget;
+  } else {
+    request satisfies ChatStreamSubmitRequest;
+    // @ts-expect-error Submit excludes a mutation target.
+    void request.targetMessageId;
+  }
+  void humanText;
   void workspaceState;
 }
 
-if (false) {
-  // @ts-expect-error regenerate requests require a stable message target.
-  const missingTarget: ChatStreamRequest = {
-    id: "00000000-0000-0000-0000-000000000001",
-    trigger: "regenerate-message",
-  };
-  assertDiscriminatedContract(missingTarget);
+const workspaceState: ChatThreadWorkspaceStateUpdate = {
+  activeDocumentId: null,
+  openDocumentIds: [],
+  pageByDocumentId: {},
+};
 
-  // @ts-expect-error submit requests require a submitted message.
-  const missingMessage: ChatStreamRequest = {
-    id: "00000000-0000-0000-0000-000000000001",
-    trigger: "submit-message",
-    workspaceState: {
-      activeDocumentId: null,
-      openDocumentIds: [],
-      pageByDocumentId: {},
-    },
+if (false) {
+  // @ts-expect-error Regenerate requires one stable target.
+  const missingTarget: ChatStreamRequest = {
+    command: "regenerate",
   };
-  // @ts-expect-error submit requests require workspace state.
+  // @ts-expect-error Submit requires bounded human text.
+  const missingText: ChatStreamRequest = {
+    command: "submit",
+    selections: [],
+    workspaceState,
+  };
+  // @ts-expect-error Edit requires a workspace replacement.
   const missingWorkspace: ChatStreamRequest = {
-    id: "00000000-0000-0000-0000-000000000001",
-    trigger: "submit-message",
-    message: {
-      id: "00000000-0000-0000-0000-000000000002",
-      parts: [{ text: "Question", type: "text" }],
-      role: "user",
-    },
+    command: "edit",
+    targetMessageId: "human-id",
+    text: "Edited question",
   };
-  assertDiscriminatedContract(missingMessage);
+  const legacyWrapper: ChatStreamRequest = {
+    command: "submit",
+    text: "Question",
+    selections: [],
+    workspaceState,
+    // @ts-expect-error Route identity cannot be duplicated in the body.
+    id: "thread-id",
+  };
+  const legacyMessage: ChatStreamRequest = {
+    command: "submit",
+    text: "Question",
+    selections: [],
+    workspaceState,
+    // @ts-expect-error A submitted UIMessage wrapper is not part of the command.
+    message: { id: "human-id", parts: [], role: "user" },
+  };
+
+  assertDiscriminatedContract(missingTarget);
+  assertDiscriminatedContract(missingText);
   assertDiscriminatedContract(missingWorkspace);
+  assertDiscriminatedContract(legacyWrapper);
+  assertDiscriminatedContract(legacyMessage);
 }
 
 export {};

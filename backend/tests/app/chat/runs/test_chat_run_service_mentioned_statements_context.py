@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from uuid import uuid4
-
 from langchain_core.messages import SystemMessage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -27,7 +25,6 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_ocr_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
-    human_message_id = uuid4()
 
     async with session_factory() as session:
         await StatementIndexRepository(session).replace_for_document(
@@ -69,7 +66,6 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
             thread_id=thread_id,
             payload=chat_submit_command(
                 message="How does Lemma 4.5 depend on Theorem 4.1?",
-                message_id=human_message_id,
                 **workspace_command_fields(
                     open_document_ids=(document_id,),
                     active_document_id=document_id,
@@ -78,6 +74,7 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
         )
         await session.commit()
 
+    human_message_id = prepared.human_message_id
     assert len(prepared.agent_input["messages"]) == 2
     context_message = prepared.agent_input["messages"][0]
     assert isinstance(context_message, SystemMessage)

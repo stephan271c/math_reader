@@ -94,13 +94,10 @@ function threadFixture(
     activeDocumentId: null,
     openDocumentIds: [],
     pageByDocumentId: {},
-    schemaVersion: 1,
   },
 ): ChatThread {
   return {
-    created_at: now,
     id: canonicalThreadId(id),
-    preview: id,
     project_id: projectId,
     title: id,
     updated_at: now,

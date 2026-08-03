@@ -8,7 +8,6 @@ from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.runs.commands import (
     ChatEditCommand,
     ChatSubmitCommand,
-    OmittedEditSelections,
 )
 
 
@@ -23,7 +22,6 @@ def test_chat_command_workspace_collections_are_detached_and_immutable(
     if command_kind == "submit":
         command = ChatSubmitCommand(
             message="question",
-            message_id=uuid4(),
             selections=(),
             workspace_open_document_ids=open_document_ids,  # type: ignore[arg-type]
             workspace_active_document_id=document_id,
@@ -33,7 +31,6 @@ def test_chat_command_workspace_collections_are_detached_and_immutable(
     else:
         command = ChatEditCommand(
             message="edited question",
-            selection_intent=OmittedEditSelections(),
             workspace_open_document_ids=open_document_ids,  # type: ignore[arg-type]
             workspace_active_document_id=document_id,
             workspace_page_by_document_id=page_by_document_id,

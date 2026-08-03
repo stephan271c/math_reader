@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import type { PublicStatementMentionOccurrence } from "@/lib/api-client/types.gen";
+import type { StatementMentionOccurrence } from "@/lib/chat/types";
 import {
   annotateMarkdownWithCitations,
   citationUrlTransform,
@@ -29,7 +29,7 @@ function mention(options: {
   statementName: string;
   from?: number;
   overlapGroup?: string | null;
-}): PublicStatementMentionOccurrence {
+}): StatementMentionOccurrence {
   const start = options.text.indexOf(options.surface, options.from ?? 0);
   assert.notEqual(start, -1);
   return {
@@ -39,26 +39,12 @@ function mention(options: {
     overlap_group: options.overlapGroup ?? null,
     statement_index: options.statementIndex,
     statement_name: options.statementName,
-    resolution: {
-      method: "exact",
-      matched_label_kind: "author_label",
-      label_normalization_tier: "exact",
-      canonical_type: "Theorem",
-      matched_alias: "Theorem",
-      type_edit_distance: 0,
-      type_match_method: "exact",
-      candidate_count: 1,
-      tied_candidate_count: 1,
-      ambiguous: false,
-      tie_breaker: "none",
-      alternatives: [],
-    },
   };
 }
 
 function annotate(
   text: string,
-  occurrences: readonly PublicStatementMentionOccurrence[],
+  occurrences: readonly StatementMentionOccurrence[],
   targets = [statementTarget(4, "Theorem 4.5")],
 ) {
   return annotateMarkdownWithCitations(text, targets, {
@@ -101,7 +87,7 @@ test("backend UTF-16 offsets annotate a mention after astral Unicode", () => {
 test("code, math, and links stay protected without consuming a later mention", () => {
   const text =
     "`Theorem 4.5`, $Theorem 4.5$, [Theorem 4.5](https://example.test), then Theorem 4.5.";
-  const surfaces: PublicStatementMentionOccurrence[] = [];
+  const surfaces: StatementMentionOccurrence[] = [];
   let from = 0;
   for (let index = 0; index < 4; index += 1) {
     const occurrence = mention({
@@ -166,7 +152,7 @@ test("unrelated overlapping occurrences are rejected in source order", () => {
     statementIndex: 4,
     statementName: "Theorem 4.5",
   });
-  const overlapping: PublicStatementMentionOccurrence = {
+  const overlapping: StatementMentionOccurrence = {
     ...mention({
       text,
       surface: "4.5",

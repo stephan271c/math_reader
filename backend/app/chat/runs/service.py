@@ -29,15 +29,11 @@ from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.context.types import PreparedPdfChatContext
 from app.chat.runs.message_metadata import (
     message_metadata_from_selections as _message_metadata_from_selections,
-    resolve_edit_selections as _resolve_edit_selections,
 )
 from app.chat.runs.commands import (
     ChatEditCommand,
     ChatRegenerateCommand,
     ChatSubmitCommand,
-    EditSelectionIntent,
-    ExplicitEditSelections,
-    OmittedEditSelections,
 )
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.runs.replacement import (
@@ -52,7 +48,6 @@ from app.chat.runs.regeneration import (
     resolve_regeneration_eligibility,
 )
 from app.chat.repository import ChatRepository
-from app.chat.schemas import ActiveSelectionRequest
 from app.chat.context.selection_types import (
     ChatSelection,
 )
@@ -211,6 +206,7 @@ class _ReplayPreparation:
     canonical_base: CanonicalRunBase
     is_initial_turn: bool
     resolved_context: ResolvedTurnContext
+    prefix_last_message_id: UUID | None
 
 
 class ChatRunService:
@@ -261,7 +257,7 @@ class ChatRunService:
                     "Cannot start a new turn because canonical checkpoint ancestry is unavailable."
                 ),
             )
-            human_message_id = payload.message_id
+            human_message_id = uuid4()
             turn_id = uuid4()
             selections = await admit_chat_selections(
                 requests=payload.selections,
@@ -293,7 +289,12 @@ class ChatRunService:
             human_message=human_message,
             selections=selections,
         )
-        await self.repository.advance_canonical_revision(thread_id)
+        await self.repository.advance_canonical_revision(
+            thread_id,
+            prefix_last_message_id=(
+                None if latest_visible is None else latest_visible.id
+            ),
+        )
         return PreparedChatRun(
             thread_id=thread_id,
             human_message_id=human_message_id,
@@ -368,25 +369,16 @@ class ChatRunService:
         human_message_id: UUID,
         payload: ChatEditCommand,
     ) -> PreparedChatRun:
-        """Prepare a latest-human edit and defer tail replacement until success."""
+        """Prepare a canonical human edit and defer suffix replacement until success."""
 
         thread = await require_thread(self.repository, thread_id)
-        latest_human_message = await self.repository.get_latest_human_message(thread_id)
-        if (
-            latest_human_message is not None
-            and latest_human_message.id == human_message_id
-        ):
-            human_message = latest_human_message
-        else:
-            human_message = _require_latest_human_message(
-                await self.repository.get_message_by_role(
-                    thread_id=thread_id,
-                    message_id=human_message_id,
-                    role=ChatMessageRole.human,
-                ),
-                latest_human_message,
-                human_message_id,
+        human_message = _require_human_message(
+            await self.repository.get_message_by_role(
+                thread_id=thread_id,
+                message_id=human_message_id,
+                role=ChatMessageRole.human,
             )
+        )
         document_loader = CachedProjectDocumentLoader(
             session=self.session,
             project_id=thread.project_id,
@@ -400,10 +392,6 @@ class ChatRunService:
             valid_document_ids=valid_document_ids,
         )
         with self.session.no_autoflush:
-            selection_intent = await _admit_edit_selection_intent(
-                payload.selection_intent,
-                document_loader=document_loader,
-            )
             turn_id = human_message.turn_id
             if turn_id is None:
                 raise ChatTurnReplayUnavailableError()
@@ -412,15 +400,7 @@ class ChatRunService:
                 human_message_id=human_message_id,
                 turn_id=turn_id,
             )
-            stored_selections = (
-                source_turn_context.selections
-                if isinstance(selection_intent, OmittedEditSelections)
-                else ()
-            )
-            resolved_selections = _resolve_edit_selections(
-                selection_intent=selection_intent,
-                stored_selections=stored_selections,
-            )
+            selections = source_turn_context.selections
             following_messages = await self.repository.list_visible_messages_after(
                 thread_id=thread_id,
                 message=human_message,
@@ -430,7 +410,7 @@ class ChatRunService:
                 thread_id=thread_id,
                 human_message=human_message,
                 payload=payload,
-                selections=resolved_selections.selections,
+                selections=selections,
                 document_loader=document_loader,
                 workspace_state=workspace_state,
                 source_turn_context=source_turn_context,
@@ -466,9 +446,10 @@ class ChatRunService:
                 delete_message_ids=following_message_ids,
                 human_message_update=ChatMessageUpdatePlan(
                     content=payload.message,
-                    resolved_selections=resolved_selections,
+                    selections=selections,
                     turn_context=replay.resolved_context.turn_context,
                 ),
+                prefix_last_message_id=replay.prefix_last_message_id,
             ),
         )
         return prepared
@@ -544,6 +525,9 @@ class ChatRunService:
             canonical_base=canonical_base,
             is_initial_turn=is_initial_turn,
             resolved_context=resolved_context,
+            prefix_last_message_id=(
+                None if preceding_message is None else preceding_message.id
+            ),
         )
 
     async def _regeneration_base(
@@ -623,30 +607,7 @@ def _regeneration_replacement_plan(
     )
 
 
-def _require_latest_human_message(
-    target: ChatMessage | None,
-    latest_human: ChatMessage | None,
-    message_id: UUID,
-) -> ChatMessage:
+def _require_human_message(target: ChatMessage | None) -> ChatMessage:
     if target is None or target.role != ChatMessageRole.human:
         raise InvalidChatEditError("The target message is not a user message.")
-    if latest_human is None or latest_human.id != message_id:
-        raise InvalidChatEditError("Only the latest user message can be edited.")
     return target
-
-
-async def _admit_edit_selection_intent(
-    selection_intent: EditSelectionIntent[ActiveSelectionRequest],
-    *,
-    document_loader: CachedProjectDocumentLoader,
-) -> EditSelectionIntent[ChatSelection]:
-    """Admit explicit selections while preserving omission as domain state."""
-
-    if isinstance(selection_intent, OmittedEditSelections):
-        return selection_intent
-    return ExplicitEditSelections(
-        await admit_chat_selections(
-            requests=selection_intent.selections,
-            document_loader=document_loader,
-        )
-    )

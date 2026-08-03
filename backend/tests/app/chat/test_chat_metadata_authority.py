@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 from sqlalchemy import event
@@ -66,7 +66,6 @@ async def test_prepare_stream_commits_service_prepared_run_without_identity_read
 ) -> None:
     authority = ChatMutationAuthority(session_factory)
     _, thread_id = await app_factory.create_thread()
-    message_id = uuid4()
     select_statements: list[str] = []
     select_count_after_preparation: int | None = None
     engine = session_factory.kw["bind"]
@@ -89,10 +88,7 @@ async def test_prepare_stream_commits_service_prepared_run_without_identity_read
             checkpoint_history_dependency(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_submit_command(
-                message="Committed without an identity reread",
-                message_id=message_id,
-            ),
+            payload=chat_submit_command(message="Committed without an identity reread"),
         )
         select_count_after_preparation = len(select_statements)
         return prepared
@@ -109,10 +105,13 @@ async def test_prepare_stream_commits_service_prepared_run_without_identity_read
 
     assert select_count_after_preparation is not None
     assert len(select_statements) == select_count_after_preparation
-    assert prepared.human_message_id == message_id
     async with session_factory() as session:
         assert (
-            await ChatRepository(session).get_message(thread_id, message_id) is not None
+            await ChatRepository(session).get_message(
+                thread_id,
+                prepared.human_message_id,
+            )
+            is not None
         )
 
 
@@ -122,19 +121,18 @@ async def test_prepare_stream_exception_rolls_back_and_releases_mutex(
 ) -> None:
     authority = ChatMutationAuthority(session_factory)
     _, thread_id = await app_factory.create_thread()
-    message_id = uuid4()
+    prepared_message_id: UUID | None = None
 
     async def fail_after_preparation(session: AsyncSession):
-        await ChatRunService(
+        nonlocal prepared_message_id
+        prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=chat_submit_command(
-                message="Must roll back",
-                message_id=message_id,
-            ),
+            payload=chat_submit_command(message="Must roll back"),
         )
+        prepared_message_id = prepared.human_message_id
         raise RuntimeError("preparation failed")
 
     with pytest.raises(RuntimeError, match="preparation failed"):
@@ -148,8 +146,12 @@ async def test_prepare_stream_exception_rolls_back_and_releases_mutex(
             pass
     await authority.shutdown()
 
+    assert prepared_message_id is not None
     async with session_factory() as session:
-        assert await ChatRepository(session).get_message(thread_id, message_id) is None
+        assert (
+            await ChatRepository(session).get_message(thread_id, prepared_message_id)
+            is None
+        )
 
 
 async def test_prepare_stream_rejects_service_result_for_different_thread_before_commit(
@@ -159,19 +161,19 @@ async def test_prepare_stream_rejects_service_result_for_different_thread_before
     authority = ChatMutationAuthority(session_factory)
     _, requested_thread_id = await app_factory.create_thread()
     _, prepared_thread_id = await app_factory.create_thread()
-    message_id = uuid4()
+    prepared_message_id: UUID | None = None
 
     async def prepare_other_thread(session: AsyncSession):
-        return await ChatRunService(
+        nonlocal prepared_message_id
+        prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(),
         ).prepare_new_run_for_streaming(
             thread_id=prepared_thread_id,
-            payload=chat_submit_command(
-                message="Wrong requested thread",
-                message_id=message_id,
-            ),
+            payload=chat_submit_command(message="Wrong requested thread"),
         )
+        prepared_message_id = prepared.human_message_id
+        return prepared
 
     with pytest.raises(RuntimeError, match="changed thread identity"):
         await authority.prepare_stream(
@@ -180,8 +182,12 @@ async def test_prepare_stream_rejects_service_result_for_different_thread_before
         )
     await authority.shutdown()
 
+    assert prepared_message_id is not None
     async with session_factory() as session:
         assert (
-            await ChatRepository(session).get_message(prepared_thread_id, message_id)
+            await ChatRepository(session).get_message(
+                prepared_thread_id,
+                prepared_message_id,
+            )
             is None
         )

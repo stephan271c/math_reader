@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {
+  DefaultChatTransport,
+  readUIMessageStream,
+  type UIMessageChunk,
+} from "ai";
 
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import type { PdfChatMessage } from "@/lib/chat/types";
 import type {
   ChatThreadObservation,
   ChatThreadObservationStateSnapshot,
@@ -66,28 +72,215 @@ async function readText(stream: ReadableStream<Uint8Array>): Promise<string> {
   }
 }
 
+async function reconstructUiOutput(responseBody: ReadableStream<Uint8Array>) {
+  const transport = new DefaultChatTransport<PdfChatMessage>({
+    api: "/unused",
+    fetch: async () =>
+      new Response(responseBody, {
+        headers: {
+          "content-type": "text/event-stream",
+          "x-vercel-ai-ui-message-stream": "v1",
+        },
+      }),
+  });
+  const parsedStream = await transport.sendMessages({
+    chatId: "thread-1",
+    trigger: "submit-message",
+    messageId: undefined,
+    messages: [
+      {
+        id: "human-1",
+        role: "user",
+        parts: [{ type: "text", text: "Question" }],
+      },
+    ],
+    abortSignal: new AbortController().signal,
+  });
+  const chunks: UIMessageChunk[] = [];
+  let reconstructed: PdfChatMessage | undefined;
+  for await (const message of readUIMessageStream<PdfChatMessage>({
+    stream: parsedStream.pipeThrough(
+      new TransformStream<UIMessageChunk, UIMessageChunk>({
+        transform(chunk, controller) {
+          chunks.push(structuredClone(chunk));
+          controller.enqueue(chunk);
+        },
+      }),
+    ),
+    terminateOnError: true,
+  })) {
+    reconstructed = message;
+  }
+  assert.ok(reconstructed, "the stream must reconstruct an assistant message");
+  return { chunks, message: reconstructed };
+}
+
 for (const ending of ["error", "close"] as const) {
-  test(`${ending} after partial output reconnects below one logical reader`, async () => {
-    let replayRequests = 0;
+  test(`${ending} after partial output continues from the confirmed cursor`, async () => {
+    const first = 'data: {"type":"text-delta","delta":"abc"}\n\n';
+    const partialSecond = 'data: {"type":"text-delta"';
+    const second = 'data: {"type":"text-delta","delta":"def"}\n\n';
+    const done = "data: [DONE]\n\n";
+    const continuationCursors: string[] = [];
     const connections: string[] = [];
-    const logical = continueRetainedStream(body(["abc"], ending), {
-      fetch: async () => {
-        replayRequests += 1;
-        // The replay's HTTP boundaries deliberately differ from the initial
-        // reader and split inside the already-delivered prefix.
-        return new Response(body(["a", "bcde", "fdata: [DONE]\n\n"]), {
-          status: 200,
-        });
+    const logical = continueRetainedStream(
+      body([first + partialSecond], ending),
+      {
+        fetch: async (input) => {
+          continuationCursors.push(
+            new URL(String(input)).searchParams.get("cursor")!,
+          );
+          return new Response(
+            body([second.slice(0, 9), second.slice(9), done]),
+            {
+              status: 200,
+            },
+          );
+        },
+        identity,
+        observation: observationAuthority("running"),
+        onCapabilityRetired: () => assert.fail("capability was retired"),
+        onConnectionChange: (connection) => connections.push(connection),
+      },
+    );
+
+    assert.equal(await readText(logical), first + second + done);
+    assert.deepEqual(continuationCursors, [String(bytes(first).byteLength)]);
+    assert.deepEqual(connections, ["reconnecting", "connected"]);
+  });
+}
+
+test("continuation starts at cursor zero when the initial reader confirms nothing", async () => {
+  let continuationUrl = "";
+  const answer = "data: answer\n\n";
+  const done = "data: [DONE]\n\n";
+  const logical = continueRetainedStream(body(["data: part"], "error"), {
+    fetch: async (input) => {
+      continuationUrl = String(input);
+      return new Response(body([answer, done]), { status: 200 });
+    },
+    identity,
+    observation: observationAuthority("running"),
+    onCapabilityRetired: () => assert.fail("capability was retired"),
+  });
+
+  assert.equal(await readText(logical), answer + done);
+  assert.equal(new URL(continuationUrl).searchParams.get("cursor"), "0");
+});
+
+test("reconnect during a tool event consumes the suffix exactly once", async () => {
+  const toolStart =
+    'data: {"type":"tool-input-start","toolCallId":"tool-1","toolName":"search"}\n\n';
+  const toolFinish =
+    'data: {"type":"tool-output-available","toolCallId":"tool-1","output":{"title":"Result"}}\n\n';
+  const done = "data: [DONE]\n\n";
+  let cursor = "";
+  const logical = continueRetainedStream(body([toolStart], "error"), {
+    fetch: async (input) => {
+      cursor = new URL(String(input)).searchParams.get("cursor") ?? "";
+      return new Response(body([toolFinish, done]), { status: 200 });
+    },
+    identity,
+    observation: observationAuthority("running"),
+    onCapabilityRetired: () => assert.fail("capability was retired"),
+  });
+
+  assert.equal(await readText(logical), toolStart + toolFinish + done);
+  assert.equal(cursor, String(bytes(toolStart).byteLength));
+});
+
+test("reconnect during finalization requests only the terminal suffix", async () => {
+  const finalization = 'data: {"type":"finish","finishReason":"stop"}\n\n';
+  const done = "data: [DONE]\n\n";
+  let cursor = "";
+  const logical = continueRetainedStream(body([finalization], "close"), {
+    fetch: async (input) => {
+      cursor = new URL(String(input)).searchParams.get("cursor") ?? "";
+      return new Response(body([done]), { status: 200 });
+    },
+    identity,
+    observation: observationAuthority("running"),
+    onCapabilityRetired: () => assert.fail("capability was retired"),
+  });
+
+  assert.equal(await readText(logical), finalization + done);
+  assert.equal(cursor, String(bytes(finalization).byteLength));
+});
+
+const resumableUiRecords = {
+  start: 'data: {"type":"start","messageId":"assistant-1"}\n\n',
+  stepStart: 'data: {"type":"start-step"}\n\n',
+  toolInput:
+    'data: {"type":"tool-input-available","toolCallId":"tool-1","toolName":"statement_search","input":{"query":"lemma"},"title":"Search statements"}\n\n',
+  toolOutput:
+    'data: {"type":"tool-output-available","toolCallId":"tool-1","output":{"name":"Lemma 1"}}\n\n',
+  stepFinish: 'data: {"type":"finish-step"}\n\n',
+  textStart: 'data: {"type":"text-start","id":"text-1"}\n\n',
+  textDelta: 'data: {"type":"text-delta","id":"text-1","delta":"Answer"}\n\n',
+  textEnd: 'data: {"type":"text-end","id":"text-1"}\n\n',
+  finish: 'data: {"type":"finish","finishReason":"stop"}\n\n',
+  done: "data: [DONE]\n\n",
+} as const;
+
+for (const scenario of [
+  {
+    name: "tool event",
+    beforeInterruptedRecord:
+      resumableUiRecords.start +
+      resumableUiRecords.stepStart +
+      resumableUiRecords.toolInput,
+    interruptedRecord: resumableUiRecords.toolOutput,
+    afterInterruptedRecord:
+      resumableUiRecords.stepFinish +
+      resumableUiRecords.textStart +
+      resumableUiRecords.textDelta +
+      resumableUiRecords.textEnd +
+      resumableUiRecords.finish +
+      resumableUiRecords.done,
+  },
+  {
+    name: "finalization",
+    beforeInterruptedRecord:
+      resumableUiRecords.start +
+      resumableUiRecords.stepStart +
+      resumableUiRecords.toolInput +
+      resumableUiRecords.toolOutput +
+      resumableUiRecords.stepFinish +
+      resumableUiRecords.textStart +
+      resumableUiRecords.textDelta +
+      resumableUiRecords.textEnd,
+    interruptedRecord: resumableUiRecords.finish,
+    afterInterruptedRecord: resumableUiRecords.done,
+  },
+] as const) {
+  test(`reconnect during a partial ${scenario.name} reconstructs the uninterrupted UI output`, async () => {
+    const completeStream =
+      scenario.beforeInterruptedRecord +
+      scenario.interruptedRecord +
+      scenario.afterInterruptedRecord;
+    const expected = await reconstructUiOutput(body([completeStream]));
+    const split = Math.floor(scenario.interruptedRecord.length / 2);
+    const initial =
+      scenario.beforeInterruptedRecord +
+      scenario.interruptedRecord.slice(0, split);
+    const cursors: string[] = [];
+    const resumed = continueRetainedStream(body([initial], "error"), {
+      fetch: async (input) => {
+        cursors.push(new URL(String(input)).searchParams.get("cursor") ?? "");
+        return new Response(
+          body([scenario.interruptedRecord, scenario.afterInterruptedRecord]),
+          { status: 200 },
+        );
       },
       identity,
       observation: observationAuthority("running"),
       onCapabilityRetired: () => assert.fail("capability was retired"),
-      onConnectionChange: (connection) => connections.push(connection),
     });
 
-    assert.equal(await readText(logical), "abcdefdata: [DONE]\n\n");
-    assert.equal(replayRequests, 1);
-    assert.deepEqual(connections, ["reconnecting", "connected"]);
+    assert.deepEqual(await reconstructUiOutput(resumed), expected);
+    assert.deepEqual(cursors, [
+      String(bytes(scenario.beforeInterruptedRecord).byteLength),
+    ]);
   });
 }
 
@@ -113,7 +306,8 @@ test("a delivered terminal record closes without retiring the capability", async
 
 test("resume 204 while running retires only the stale capability", async () => {
   let retirements = 0;
-  const logical = continueRetainedStream(body(["partial"], "error"), {
+  const partial = "data: partial\n\n";
+  const logical = continueRetainedStream(body([partial], "error"), {
     fetch: async () => new Response(null, { status: 204 }),
     identity,
     observation: observationAuthority("running"),
@@ -122,51 +316,39 @@ test("resume 204 while running retires only the stale capability", async () => {
     },
   });
 
-  assert.equal(await readText(logical), "partial");
+  assert.equal(await readText(logical), partial);
   assert.equal(retirements, 1);
 });
 
-test("a replay reader rejected during prefix suppression is released", async () => {
-  let cancellations = 0;
-  let releases = 0;
-  const replayReader = {
-    cancel: async () => {
-      cancellations += 1;
+test("a rejected cursor is surfaced without retrying or falling back", async () => {
+  let requests = 0;
+  let waits = 0;
+  const logical = continueRetainedStream(body(["data: partial\n\n"], "error"), {
+    fetch: async () => {
+      requests += 1;
+      return new Response(null, { status: 422 });
     },
-    read: async () => {
-      throw new TypeError("replay reader lost");
-    },
-    releaseLock: () => {
-      releases += 1;
-    },
-  } as unknown as ReadableStreamDefaultReader<Uint8Array>;
-  const logical = continueRetainedStream(body(["partial"], "error"), {
-    fetch: async () =>
-      ({
-        body: { getReader: () => replayReader },
-        ok: true,
-        status: 200,
-      }) as unknown as Response,
     identity,
     observation: observationAuthority("running"),
     onCapabilityRetired: () => assert.fail("capability was retired"),
     scheduler: {
       wait: async () => {
-        throw new Error("stop retrying");
+        waits += 1;
       },
     },
   });
 
-  assert.equal(await readText(logical), "partial");
-  assert.equal(cancellations, 1);
-  assert.equal(releases, 1);
+  await assert.rejects(readText(logical), /continuation was rejected/);
+  assert.equal(requests, 1);
+  assert.equal(waits, 0);
 });
 
 test("consumer disposal cancels reconnect delay without a lifecycle command", async () => {
   const reconnectStarted = Promise.withResolvers<void>();
   const retryCancelled = Promise.withResolvers<void>();
   let requests = 0;
-  const logical = continueRetainedStream(body(["partial"], "error"), {
+  const partial = "data: partial\n\n";
+  const logical = continueRetainedStream(body([partial], "error"), {
     fetch: async () => {
       requests += 1;
       throw new TypeError("offline");
@@ -191,7 +373,7 @@ test("consumer disposal cancels reconnect delay without a lifecycle command", as
     },
   });
   const reader = logical.getReader();
-  assert.equal(decoder.decode((await reader.read()).value), "partial");
+  assert.equal(decoder.decode((await reader.read()).value), partial);
   const pendingRead = reader.read();
   await reconnectStarted.promise;
   await reader.cancel();

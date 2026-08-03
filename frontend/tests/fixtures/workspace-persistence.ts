@@ -3,12 +3,15 @@ import { expect, type Page } from "@playwright/test";
 import type { DocumentRead, ProjectRead } from "../../src/lib/api/backend";
 import type {
   ChatForkRequest,
-  ChatMessageRead,
+  ChatAssistantHistoryMessageRead,
+  ChatHistoryPageRead,
+  ChatHumanHistoryMessageRead,
+  ChatStreamEditRequest,
   ChatStreamRegenerateRequest,
   ChatStreamRequest,
   ChatStreamSubmitRequest,
   ChatThreadCreate,
-  ChatThreadRead,
+  ChatThreadDetailRead,
   ChatThreadWorkspaceStateUpdate,
 } from "../../src/lib/api-client/types.gen";
 import {
@@ -70,6 +73,7 @@ export type WorkspacePersistenceRequestLog = {
     sourceThreadId: string;
   }>;
   regenerateBodies: ChatStreamRegenerateRequest[];
+  editBodies: ChatStreamEditRequest[];
   startBodies: ChatStreamSubmitRequest[];
   threadCreateBodies: Array<{
     body: ChatThreadCreate;
@@ -113,13 +117,23 @@ const projects: ProjectRead[] = [
 ];
 
 type WorkspacePersistenceState = {
+  canonicalChangesByThread: Partial<
+    Record<
+      string,
+      Array<{ prefixLastMessageId: string | null; revision: number }>
+    >
+  >;
+  canonicalRevisionsByThread: Partial<Record<string, number>>;
   documents: Partial<Record<string, DocumentRead[]>>;
   log: WorkspacePersistenceRequestLog;
-  messagesByThread: Partial<Record<string, ChatMessageRead[]>>;
+  messagesByThread: Partial<Record<string, HistoryMessage[]>>;
   pdfBuffer: Buffer;
-  threads: Partial<Record<string, ChatThreadRead[]>>;
+  threads: Partial<Record<string, ChatThreadDetailRead[]>>;
   validDocumentIds: Set<string>;
 };
+
+type HistoryMessage =
+  ChatHumanHistoryMessageRead | ChatAssistantHistoryMessageRead;
 
 function documentFixture(
   id: string,
@@ -177,13 +191,11 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
   const alphaSavedThread = threadFixture(
     THREAD_ALPHA_SAVED_ID,
     "Saved Alpha Workspace",
-    "Saved Alpha Workspace",
     PROJECT_ALPHA_ID,
     now,
   );
   const alphaStaleThread = threadFixture(
     THREAD_ALPHA_STALE_ID,
-    "Stale Alpha Workspace",
     "Stale Alpha Workspace",
     PROJECT_ALPHA_ID,
     now,
@@ -191,11 +203,10 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
   const alphaEmptyThread = threadFixture(
     THREAD_ALPHA_EMPTY_ID,
     "Empty Alpha Workspace",
-    "Empty Alpha Workspace",
     PROJECT_ALPHA_ID,
     now,
   );
-  const threads: Partial<Record<string, ChatThreadRead[]>> = {
+  const threads: Partial<Record<string, ChatThreadDetailRead[]>> = {
     [PROJECT_ALPHA_ID]: [
       {
         ...alphaSavedThread,
@@ -203,7 +214,6 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
           activeDocumentId: DOC_ALPHA_THIRD_ID,
           openDocumentIds: [DOC_ALPHA_SECOND_ID, DOC_ALPHA_THIRD_ID],
           pageByDocumentId: { [DOC_ALPHA_THIRD_ID]: 2 },
-          schemaVersion: 1,
         },
       },
       {
@@ -215,7 +225,6 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
             [DOC_ALPHA_FIRST_ID]: 2,
             [DOC_MISSING_ID]: 9,
           },
-          schemaVersion: 1,
         },
       },
       alphaEmptyThread,
@@ -223,51 +232,42 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
     [PROJECT_BETA_ID]: [],
   };
 
-  const savedThreadMessages: ChatMessageRead[] = [
+  const savedThreadMessages: HistoryMessage[] = [
     {
-      content: EARLY_HUMAN_MESSAGE,
-      created_at: now,
       id: EARLY_HUMAN_MESSAGE_ID,
-      metadata_json: null,
       role: "human",
-      thread_id: THREAD_ALPHA_SAVED_ID,
-      updated_at: now,
+      text: EARLY_HUMAN_MESSAGE,
     },
     {
-      content: EARLY_ASSISTANT_MESSAGE,
-      created_at: now,
       id: EARLY_ASSISTANT_MESSAGE_ID,
-      metadata_json: null,
+      parts: [{ type: "text", text: EARLY_ASSISTANT_MESSAGE, state: "done" }],
       role: "ai",
-      thread_id: THREAD_ALPHA_SAVED_ID,
-      updated_at: now,
     },
     {
-      content: LATE_HUMAN_MESSAGE,
-      created_at: now,
       id: LATE_HUMAN_MESSAGE_ID,
-      metadata_json: null,
       role: "human",
-      thread_id: THREAD_ALPHA_SAVED_ID,
-      updated_at: now,
+      text: LATE_HUMAN_MESSAGE,
     },
     {
-      content: LATE_ASSISTANT_MESSAGE,
-      created_at: now,
       id: LATE_ASSISTANT_MESSAGE_ID,
-      metadata_json: null,
+      parts: [{ type: "text", text: LATE_ASSISTANT_MESSAGE, state: "done" }],
       role: "ai",
-      thread_id: THREAD_ALPHA_SAVED_ID,
-      updated_at: now,
     },
   ];
 
   return {
+    canonicalChangesByThread: {
+      [THREAD_ALPHA_SAVED_ID]: [],
+    },
+    canonicalRevisionsByThread: {
+      [THREAD_ALPHA_SAVED_ID]: 4,
+    },
     documents,
     log: {
       documentPdfRequests: [],
       forkBodies: [],
       regenerateBodies: [],
+      editBodies: [],
       startBodies: [],
       threadCreateBodies: [],
       threadListRequests: [],
@@ -286,25 +286,98 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
   };
 }
 
-function allThreads(state: WorkspacePersistenceState): ChatThreadRead[] {
+function allThreads(state: WorkspacePersistenceState): ChatThreadDetailRead[] {
   return Object.values(state.threads).flatMap((threads) => threads ?? []);
 }
 
 function findThread(
   state: WorkspacePersistenceState,
   threadId: string,
-): ChatThreadRead | undefined {
+): ChatThreadDetailRead | undefined {
   return allThreads(state).find((thread) => thread.id === threadId);
+}
+
+function canonicalMessages(
+  state: WorkspacePersistenceState,
+  threadId: string,
+): HistoryMessage[] {
+  const messages = state.messagesByThread[threadId] ?? [];
+  state.messagesByThread[threadId] = messages;
+  state.canonicalRevisionsByThread[threadId] ??= 0;
+  state.canonicalChangesByThread[threadId] ??= [];
+  return messages;
+}
+
+function canonicalRevision(
+  state: WorkspacePersistenceState,
+  threadId: string,
+): number {
+  canonicalMessages(state, threadId);
+  return state.canonicalRevisionsByThread[threadId] ?? 0;
+}
+
+function recordCanonicalReplacement(
+  state: WorkspacePersistenceState,
+  threadId: string,
+  prefixLastMessageId: string | null,
+): void {
+  const revision = canonicalRevision(state, threadId) + 1;
+  state.canonicalRevisionsByThread[threadId] = revision;
+  state.canonicalChangesByThread[threadId] = [
+    ...(state.canonicalChangesByThread[threadId] ?? []),
+    { prefixLastMessageId, revision },
+  ];
+}
+
+function canonicalSynchronization(
+  state: WorkspacePersistenceState,
+  threadId: string,
+  afterRevision: number,
+) {
+  const messages = canonicalMessages(state, threadId);
+  const revision = canonicalRevision(state, threadId);
+  const changes = (state.canonicalChangesByThread[threadId] ?? []).filter(
+    (change) => change.revision > afterRevision && change.revision <= revision,
+  );
+  if (afterRevision === revision) {
+    return {
+      canonical_revision: revision,
+      messages: [],
+      prefix_last_message_id: messages.at(-1)?.id ?? null,
+    };
+  }
+  if (afterRevision > revision || changes.length !== revision - afterRevision) {
+    return null;
+  }
+  const hasReplaceAllMarker = changes.some(
+    ({ prefixLastMessageId }) => prefixLastMessageId === null,
+  );
+  const survivingPrefixIndices = changes.flatMap(({ prefixLastMessageId }) => {
+    if (prefixLastMessageId === null) return [];
+    const index = messages.findIndex(
+      (message) => message.id === prefixLastMessageId,
+    );
+    return index < 0 ? [] : [index];
+  });
+  const prefixIndex =
+    hasReplaceAllMarker || survivingPrefixIndices.length === 0
+      ? -1
+      : Math.min(...survivingPrefixIndices);
+  return {
+    canonical_revision: revision,
+    messages: messages.slice(prefixIndex + 1),
+    prefix_last_message_id:
+      prefixIndex < 0 ? null : (messages[prefixIndex]?.id ?? null),
+  };
 }
 
 function workspaceStateRead(
   workspaceState: ChatThreadWorkspaceStateUpdate,
-): ChatThreadRead["workspaceState"] {
+): ChatThreadDetailRead["workspaceState"] {
   return {
     activeDocumentId: workspaceState.activeDocumentId,
     openDocumentIds: [...workspaceState.openDocumentIds],
     pageByDocumentId: { ...workspaceState.pageByDocumentId },
-    schemaVersion: 1,
   };
 }
 
@@ -387,7 +460,7 @@ function documentHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
 
 function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
   let createdThreadSequence = 800;
-  const createdThreadByKey = new Map<string, ChatThreadRead>();
+  const createdThreadByKey = new Map<string, ChatThreadDetailRead>();
   const createPayloadByKey = new Map<string, string>();
   return [
     async (context) => {
@@ -489,7 +562,6 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         const baseThread = threadFixture(
           serverThreadId,
           title,
-          title,
           createThreadMatch.projectId,
           now,
         );
@@ -497,13 +569,14 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
           ...baseThread,
           workspaceState: {
             ...normalizedBody.workspaceState,
-            schemaVersion: 1 as const,
           },
         };
         createdThreadByKey.set(operationKey, thread);
         createPayloadByKey.set(operationKey, payloadFingerprint);
         projectThreads.unshift(thread);
         state.messagesByThread[thread.id] = [];
+        state.canonicalRevisionsByThread[thread.id] = 0;
+        state.canonicalChangesByThread[thread.id] = [];
       }
       state.log.threadCreateBodies.push({
         body,
@@ -534,6 +607,33 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
     },
     async (context) => {
       const { route } = context;
+      const syncMatch = matchApiRoute(
+        context,
+        apiRoutes.syncChatThreadMessages,
+      );
+      if (syncMatch) {
+        const afterRevision = Number(
+          context.url.searchParams.get("after_revision") ?? "0",
+        );
+        const synchronization = canonicalSynchronization(
+          state,
+          syncMatch.threadId,
+          afterRevision,
+        );
+        if (!synchronization) {
+          await fulfillJson(
+            route,
+            errorResponse(
+              "chat_history_revision_gap",
+              "Chat history revision requires bounded cold hydration.",
+            ),
+            409,
+          );
+          return true;
+        }
+        await fulfillJson(route, synchronization);
+        return true;
+      }
       const messagesMatch = matchApiRoute(
         context,
         apiRoutes.listChatThreadMessages,
@@ -550,10 +650,13 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         );
         return true;
       }
-      await fulfillJson(
-        route,
-        state.messagesByThread[messagesMatch.threadId] ?? [],
-      );
+      const messages = canonicalMessages(state, messagesMatch.threadId);
+      await fulfillJson(route, {
+        canonical_revision: canonicalRevision(state, messagesMatch.threadId),
+        has_more: false,
+        messages,
+        next_cursor: null,
+      } satisfies ChatHistoryPageRead);
       return true;
     },
     async (context) => {
@@ -570,33 +673,42 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         return true;
       }
       const body = request.postDataJSON() as ChatStreamRequest;
-      const messages = state.messagesByThread[streamMatch.threadId] ?? [];
+      const messages = canonicalMessages(state, streamMatch.threadId);
       let canonicalBase = messages;
       let responseText = "Regenerated workspace answer";
-      if (body.trigger === "submit-message") {
-        const submittedMessage = body.message.parts
-          .map((part) => part.text)
-          .join("");
-        const targetId = body.action?.targetMessageId;
+      if (body.command !== "regenerate") {
+        const submittedMessage = body.text;
+        const targetId =
+          body.command === "edit" ? body.targetMessageId : undefined;
         const targetIndex = targetId
           ? messages.findIndex((message) => message.id === targetId)
           : -1;
+        const submittedHumanId = `workspace-human-message-${
+          state.log.startBodies.length + state.log.editBodies.length + 1
+        }`;
         const human = {
-          content: submittedMessage,
-          created_at: now,
-          id: targetId ?? body.message.id,
-          metadata_json: null,
+          id: targetId ?? submittedHumanId,
           role: "human" as const,
-          thread_id: streamMatch.threadId,
-          updated_at: now,
+          text: submittedMessage,
         };
         canonicalBase =
           targetIndex >= 0
             ? [...messages.slice(0, targetIndex), human]
             : [...messages, human];
-        state.log.startBodies.push(body);
+        state.messagesByThread[streamMatch.threadId] = canonicalBase;
+        recordCanonicalReplacement(
+          state,
+          streamMatch.threadId,
+          targetIndex >= 0
+            ? (messages[targetIndex - 1]?.id ?? null)
+            : (messages.at(-1)?.id ?? null),
+        );
+        if (body.command === "edit") {
+          state.log.editBodies.push(body);
+        } else {
+          state.log.startBodies.push(body);
+        }
         thread.workspaceState = workspaceStateRead(body.workspaceState);
-        thread.preview = submittedMessage;
         thread.updated_at = now;
         responseText = `Persisted answer for ${submittedMessage}`;
       } else {
@@ -606,19 +718,26 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         );
         canonicalBase = messages.slice(0, humanIndex + 1);
       }
-      const assistantId = `workspace-assistant-message-${state.log.startBodies.length + state.log.regenerateBodies.length}`;
+      const assistantId = `workspace-assistant-message-${state.log.startBodies.length + state.log.editBodies.length + state.log.regenerateBodies.length}`;
       state.messagesByThread[streamMatch.threadId] = [
         ...canonicalBase,
         {
-          content: responseText,
-          created_at: now,
           id: assistantId,
-          metadata_json: null,
+          parts: [
+            {
+              type: "text" as const,
+              text: responseText,
+              state: "done" as const,
+            },
+          ],
           role: "ai",
-          thread_id: streamMatch.threadId,
-          updated_at: now,
         },
       ];
+      recordCanonicalReplacement(
+        state,
+        streamMatch.threadId,
+        canonicalBase.at(-1)?.id ?? null,
+      );
       await route.fulfill({
         body: uiMessageStream(assistantId, responseText),
         headers: {
@@ -660,7 +779,6 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         ...threadFixture(
           THREAD_ALPHA_FORK_ID,
           `Fork of ${sourceThread.title}`,
-          sourceMessages[assistantIndex]?.content ?? sourceThread.preview,
           sourceThread.project_id,
           now,
         ),
@@ -672,9 +790,9 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         .map((message, index) => ({
           ...message,
           id: `${THREAD_ALPHA_FORK_ID}-message-${index + 1}`,
-          metadata_json: null,
-          thread_id: THREAD_ALPHA_FORK_ID,
         }));
+      state.canonicalRevisionsByThread[THREAD_ALPHA_FORK_ID] = 1;
+      state.canonicalChangesByThread[THREAD_ALPHA_FORK_ID] = [];
       state.log.forkBodies.push({
         assistantMessageId: forkMatch.assistantMessageId,
         body,
@@ -743,7 +861,7 @@ export async function setupWorkspacePersistenceMocks(
 export async function readCanonicalThread(
   page: Page,
   threadId: string,
-): Promise<ChatThreadRead> {
+): Promise<ChatThreadDetailRead> {
   return page.evaluate(
     async ({ apiOrigin, requestedThreadId }) => {
       const response = await fetch(
@@ -752,7 +870,7 @@ export async function readCanonicalThread(
       if (!response.ok) {
         throw new Error(`Thread request failed with ${response.status}.`);
       }
-      return (await response.json()) as ChatThreadRead;
+      return (await response.json()) as ChatThreadDetailRead;
     },
     { apiOrigin: API_ORIGIN, requestedThreadId: threadId },
   );
@@ -761,7 +879,7 @@ export async function readCanonicalThread(
 export async function readCanonicalThreadMessages(
   page: Page,
   threadId: string,
-): Promise<ChatMessageRead[]> {
+): Promise<HistoryMessage[]> {
   return page.evaluate(
     async ({ apiOrigin, requestedThreadId }) => {
       const response = await fetch(
@@ -770,7 +888,7 @@ export async function readCanonicalThreadMessages(
       if (!response.ok) {
         throw new Error(`Messages request failed with ${response.status}.`);
       }
-      return (await response.json()) as ChatMessageRead[];
+      return ((await response.json()) as ChatHistoryPageRead).messages;
     },
     { apiOrigin: API_ORIGIN, requestedThreadId: threadId },
   );

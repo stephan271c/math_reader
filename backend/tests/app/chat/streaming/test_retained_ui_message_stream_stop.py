@@ -4,7 +4,7 @@ import asyncio
 from collections import defaultdict
 from collections.abc import AsyncIterator
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -43,6 +43,7 @@ from tests.app.chat_streaming_helpers import (
     _messages,
     _new_thread,
     _never_receive,
+    _regenerate_body,
     _submit_body,
     _ui_chunks,
 )
@@ -99,7 +100,8 @@ async def test_producer_completes_and_persists_without_an_attached_consumer(
     _install_test_pdf_chat_agent(app, model=model)
     response = await _direct_stream_response(
         app,
-        _submit_body(thread["id"], "Finish detached"),
+        UUID(thread["id"]),
+        _submit_body("Finish detached"),
     )
     stream_id = UUID(response.headers[RESUMABLE_STREAM_ID_HEADER])
     await asyncio.wait_for(model.started[("Finish detached", 1)].wait(), timeout=1)
@@ -115,12 +117,13 @@ async def test_producer_completes_and_persists_without_an_attached_consumer(
 
     await asyncio.wait_for(wait_for_settlement(), timeout=1)
     messages = await _messages(client, thread["id"])
-    assert [(message["role"], message["content"]) for message in messages] == [
-        (ChatMessageRole.human, "Finish detached"),
-        (ChatMessageRole.ai, "partial"),
+    assert messages[0]["text"] == "Finish detached"
+    assert messages[1]["parts"] == [
+        {"type": "text", "text": "partial", "state": "done"}
     ]
     missed = await client.get(
-        f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}"
+        f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}",
+        params={"cursor": 0},
     )
     assert missed.status_code == 204
     assert missed.content == b""
@@ -131,12 +134,14 @@ async def test_stop_route_is_idempotent_and_targets_active_run_at_handling_time(
     app,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
+    app.state.settings.diagnostic_event_persistence_enabled = True
     thread = await _new_thread(client, "Thread-owned Stop")
     agent = _ControlledGateAgent()
     app.state.pdf_chat_agent = agent
     original = await _direct_stream_response(
         app,
-        _submit_body(thread["id"], "Stop me"),
+        UUID(thread["id"]),
+        _submit_body("Stop me"),
     )
     old_stream_id = UUID(original.headers[RESUMABLE_STREAM_ID_HEADER])
     await asyncio.wait_for(agent.call_started[(thread["id"], 1)].wait(), timeout=1)
@@ -145,6 +150,7 @@ async def test_stop_route_is_idempotent_and_targets_active_run_at_handling_time(
         thread_id=UUID(thread["id"]),
         stream_id=old_stream_id,
         request=_direct_request(app, request_id="req-resume-before-stop"),
+        cursor=0,
     )
     assert isinstance(resumed, ReaderStreamingResponse)
     assert await anext(resumed.body_iterator)
@@ -163,13 +169,12 @@ async def test_stop_route_is_idempotent_and_targets_active_run_at_handling_time(
     )
     assert len(timing_events) == 1
     timing = timing_events[0]
-    assert timing.request_id == f"req-{thread['id']}"
-    assert timing.request_id not in {
+    assert timing.correlation_json["request_id"] == f"req-{thread['id']}"
+    assert timing.correlation_json["request_id"] not in {
         "req-resume-before-stop",
         "req-stop",
         "req-stop-repeat",
     }
-    assert timing.parent_request_id is None
     assert timing.status == "cancelled"
     assert timing.error_type == "CancelledError"
     assert timing.error_message is None
@@ -180,21 +185,26 @@ async def test_stop_route_is_idempotent_and_targets_active_run_at_handling_time(
         thread_id=UUID(thread["id"]),
         stream_id=old_stream_id,
         request=_direct_request(app),
+        cursor=0,
     )
     assert missed.status_code == 204
 
     unanswered = await _messages(client, thread["id"])
     retry = await _direct_stream_response(
         app,
-        {
-            "id": thread["id"],
-            "trigger": "regenerate-message",
-            "messageId": unanswered[-1]["id"],
-        },
+        UUID(thread["id"]),
+        _regenerate_body(unanswered[-1]["id"]),
     )
     new_stream_id = UUID(retry.headers[RESUMABLE_STREAM_ID_HEADER])
     await asyncio.wait_for(agent.call_started[(thread["id"], 2)].wait(), timeout=1)
     await retry.body_iterator.aclose()
+    replaced = await resume_chat_response_stream(
+        thread_id=UUID(thread["id"]),
+        stream_id=old_stream_id,
+        request=_direct_request(app, request_id="req-replaced-stream"),
+        cursor=0,
+    )
+    assert replaced.status_code == 204
 
     await client.delete(
         stop_url,
@@ -205,7 +215,8 @@ async def test_stop_route_is_idempotent_and_targets_active_run_at_handling_time(
     )
     assert agent.call_closed[(thread["id"], 2)].is_set()
     missed_retry = await client.get(
-        f"/api/v1/chat/threads/{thread['id']}/streams/{new_stream_id}"
+        f"/api/v1/chat/threads/{thread['id']}/streams/{new_stream_id}",
+        params={"cursor": 0},
     )
     assert missed_retry.status_code == 204
 
@@ -238,7 +249,7 @@ async def test_stop_cancels_blocked_preparation_before_headers_and_rolls_back(
     submission = asyncio.create_task(
         client.post(
             f"/api/v1/chat/threads/{thread['id']}/stream",
-            json=_submit_body(thread["id"], "Cancel before admission"),
+            json=_submit_body("Cancel before admission"),
         )
     )
     await asyncio.wait_for(preparation_entered.wait(), timeout=1)
@@ -262,7 +273,7 @@ async def test_stop_cancels_blocked_preparation_before_headers_and_rolls_back(
     _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
     retried = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
-        json=_submit_body(thread["id"], "Retry after preparation Stop"),
+        json=_submit_body("Retry after preparation Stop"),
     )
     assert retried.status_code == 200
     assert _chunk_types(retried.text)[-2:] == ["finish", "[DONE]"]
@@ -278,6 +289,7 @@ async def test_stop_during_canonical_persistence_commits_one_complete_assistant(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch,
 ) -> None:
+    app.state.settings.diagnostic_event_persistence_enabled = True
     thread = await _new_thread(client, "Stop persistence race")
     _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
     persistence_started = asyncio.Event()
@@ -300,7 +312,8 @@ async def test_stop_during_canonical_persistence_commits_one_complete_assistant(
     monkeypatch.setattr(retained_module, "_log_retained_lifecycle", observed_log)
     response = await _direct_stream_response(
         app,
-        _submit_body(thread["id"], "Commit despite Stop"),
+        UUID(thread["id"]),
+        _submit_body("Commit despite Stop"),
     )
     stream_id = UUID(response.headers[RESUMABLE_STREAM_ID_HEADER])
     response_task = _serve_direct_response(response)
@@ -325,18 +338,23 @@ async def test_stop_during_canonical_persistence_commits_one_complete_assistant(
     )
     assert len(timing_events) == 1
     timing = timing_events[0]
-    assert timing.request_id == f"req-{thread['id']}"
-    assert timing.request_id != "req-stop-during-persist"
+    assert timing.correlation_json["request_id"] == f"req-{thread['id']}"
+    assert timing.correlation_json["request_id"] != "req-stop-during-persist"
     assert timing.status == "completed"
     assert timing.error_type is None
     assert timing.error_message is None
     messages = await _messages(client, thread["id"])
-    assert [(message["role"], message["content"]) for message in messages] == [
-        (ChatMessageRole.human, "Commit despite Stop"),
-        (ChatMessageRole.ai, "Answer 1: Commit despite Stop"),
+    assert messages[0]["text"] == "Commit despite Stop"
+    assert messages[1]["parts"] == [
+        {
+            "type": "text",
+            "text": "Answer 1: Commit despite Stop",
+            "state": "done",
+        }
     ]
     terminal = await client.get(
-        f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}"
+        f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}",
+        params={"cursor": 0},
     )
     assert terminal.status_code == 204
 
@@ -357,7 +375,6 @@ async def test_stop_after_canonical_commit_waits_for_terminal_append(
     )
     manager = app.state.retained_chat_run_manager
     thread_id = UUID(thread["id"])
-    human_id = uuid4()
     prompt = "Block terminal append after commit"
     commit_observed = asyncio.Event()
     append_blocked = asyncio.Event()
@@ -389,7 +406,8 @@ async def test_stop_after_canonical_commit_waits_for_terminal_append(
     monkeypatch.setattr(retained_module, "_log_retained_lifecycle", observed_log)
     response = await _direct_stream_response(
         app,
-        _submit_body(thread["id"], prompt, message_id=human_id),
+        thread_id,
+        _submit_body(prompt),
     )
     stream_id = UUID(response.headers[RESUMABLE_STREAM_ID_HEADER])
     stop_task: asyncio.Task[Any] | None = None
@@ -414,7 +432,6 @@ async def test_stop_after_canonical_commit_waits_for_terminal_append(
         assert buffered_chunks[0] == {
             "type": "start",
             "messageId": assistant_id,
-            "messageMetadata": {"backend_message_id": assistant_id},
         }
         assert isinstance(buffered_chunks[1], dict)
         text_id = buffered_chunks[1]["id"]
@@ -430,11 +447,8 @@ async def test_stop_after_canonical_commit_waits_for_terminal_append(
             "delta": final_delta,
         }
         assert buffered_chunks[4] == {"type": "text-end", "id": text_id}
-        expected_metadata = {
-            "type": "message-metadata",
-            "messageMetadata": {"backend_message_id": assistant_id},
-        }
-        assert _ui_chunks(blocked_chunk.decode()) == [expected_metadata]
+        expected_finish = {"type": "finish", "finishReason": "stop"}
+        assert _ui_chunks(blocked_chunk.decode()) == [expected_finish]
 
         stop_url = f"/api/v1/chat/threads/{thread['id']}/active-stream"
         stop_task = asyncio.create_task(
@@ -449,15 +463,14 @@ async def test_stop_after_canonical_commit_waits_for_terminal_append(
         assert run.lifecycle_task.cancelling() == 0
 
         before_settlement = await _messages(client, thread["id"])
-        expected_messages = [
-            (str(human_id), ChatMessageRole.human, prompt),
-            (assistant_id, ChatMessageRole.ai, expected_answer),
-        ]
-        assert [
-            (message["id"], message["role"], message["content"])
-            for message in before_settlement
-        ] == expected_messages
-        assert before_settlement[1]["content"] != first_delta
+        assert before_settlement[0]["role"] == ChatMessageRole.human
+        assert before_settlement[0]["text"] == prompt
+        assert before_settlement[1] == {
+            "id": assistant_id,
+            "role": ChatMessageRole.ai,
+            "parts": [{"type": "text", "text": expected_answer, "state": "done"}],
+        }
+        assert before_settlement[1]["parts"][0]["text"] != first_delta
 
         release_append.set()
         stopped = await asyncio.wait_for(stop_task, timeout=1)
@@ -474,29 +487,25 @@ async def test_stop_after_canonical_commit_waits_for_terminal_append(
             "text-delta",
             "text-delta",
             "text-end",
-            "message-metadata",
             "finish",
             "[DONE]",
         ]
         assert retained_chunks[:5] == buffered_chunks
-        assert retained_chunks[-3:] == [
-            expected_metadata,
-            {"type": "finish", "finishReason": "stop"},
+        assert retained_chunks[-2:] == [
+            expected_finish,
             "[DONE]",
         ]
 
         after_settlement = await _messages(client, thread["id"])
-        assert [
-            (message["id"], message["role"], message["content"])
-            for message in after_settlement
-        ] == expected_messages
+        assert after_settlement == before_settlement
         repeated = await client.delete(
             stop_url,
             headers={"X-Request-ID": "req-stop-after-commit-repeat"},
         )
         assert repeated.status_code == 204
         terminal = await client.get(
-            f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}"
+            f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}",
+            params={"cursor": 0},
         )
         assert terminal.status_code == 204
         assert terminal.content == b""
@@ -520,7 +529,8 @@ async def test_asgi_24_send_disconnect_detaches_reader_and_producer_completes(
     _install_test_pdf_chat_agent(app, model=model)
     response = await _direct_stream_response(
         app,
-        _submit_body(thread["id"], "Disconnect me"),
+        UUID(thread["id"]),
+        _submit_body("Disconnect me"),
     )
     body_chunks = 0
 
@@ -546,6 +556,7 @@ async def test_asgi_24_send_disconnect_detaches_reader_and_producer_completes(
     replay = await app.state.retained_chat_run_manager.resume(
         thread_id=UUID(thread["id"]),
         stream_id=stream_id,
+        cursor=0,
     )
     assert replay is not None
     model.release["Disconnect me"].set()
@@ -566,7 +577,8 @@ async def test_asgi_23_receive_disconnect_detaches_reader_and_resume_completes(
     _install_test_pdf_chat_agent(app, model=model)
     response = await _direct_stream_response(
         app,
-        _submit_body(thread["id"], "Disconnect me"),
+        UUID(thread["id"]),
+        _submit_body("Disconnect me"),
     )
 
     async def disconnect_after_provider_starts():
@@ -584,6 +596,7 @@ async def test_asgi_23_receive_disconnect_detaches_reader_and_resume_completes(
     replay = await app.state.retained_chat_run_manager.resume(
         thread_id=UUID(thread["id"]),
         stream_id=stream_id,
+        cursor=0,
     )
     assert replay is not None
     model.release["Disconnect me"].set()
@@ -606,11 +619,13 @@ async def test_response_abort_does_not_stop_either_concurrent_thread(
     app.state.pdf_chat_agent = agent
     first_response = await _direct_stream_response(
         app,
-        _submit_body(first["id"], "A"),
+        UUID(first["id"]),
+        _submit_body("A"),
     )
     second_response = await _direct_stream_response(
         app,
-        _submit_body(second["id"], "B"),
+        UUID(second["id"]),
+        _submit_body("B"),
     )
 
     first_task = _serve_direct_response(first_response)
@@ -660,7 +675,8 @@ async def test_response_cancellation_keeps_same_thread_reserved_until_stop(
     app.state.pdf_chat_agent = agent
     first_response = await _direct_stream_response(
         app,
-        _submit_body(thread["id"], "Cancel me"),
+        UUID(thread["id"]),
+        _submit_body("Cancel me"),
     )
     first_task = _serve_direct_response(first_response)
     await asyncio.wait_for(agent.started[thread["id"]].wait(), timeout=1)
@@ -671,18 +687,18 @@ async def test_response_cancellation_keeps_same_thread_reserved_until_stop(
 
     unanswered = await _messages(client, thread["id"])
 
-    retry_payload = {
-        "id": thread["id"],
-        "trigger": "regenerate-message",
-        "messageId": unanswered[-1]["id"],
-    }
+    retry_payload = _regenerate_body(unanswered[-1]["id"])
     with pytest.raises(ChatRunActiveError):
-        await _direct_stream_response(app, retry_payload)
+        await _direct_stream_response(app, UUID(thread["id"]), retry_payload)
 
     await app.state.retained_chat_run_manager.cancel_active(
         thread_id=UUID(thread["id"]),
     )
-    retry_response = await _direct_stream_response(app, retry_payload)
+    retry_response = await _direct_stream_response(
+        app,
+        UUID(thread["id"]),
+        retry_payload,
+    )
     retry_task = _serve_direct_response(retry_response)
     try:
         await asyncio.wait_for(

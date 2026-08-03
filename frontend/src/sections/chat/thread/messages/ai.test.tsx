@@ -147,7 +147,7 @@ function assistantMessagesElement(
   );
 }
 
-test("narrowed persisted tool parts remain renderable", async () => {
+test("compact tool parts expose state without raw input or output", () => {
   const message: AssistantChatMessage = {
     id: "assistant-tool",
     role: "assistant",
@@ -156,15 +156,24 @@ test("narrowed persisted tool parts remain renderable", async () => {
         type: "tool-list_project_documents",
         toolCallId: "list-1",
         state: "output-available",
-        input: {},
-        output: [
-          {
-            id: "document-1",
-            title: "Topology Notes",
-            status: "fully_indexed",
-          },
-        ],
+        input: { summary: "Listed project documents" },
+        output: null,
         title: "Listing documents",
+      },
+      {
+        type: "tool-retrieve_project_context",
+        toolCallId: "retrieve-1",
+        state: "input-available",
+        input: { summary: "Searching the project" },
+        title: "Retrieving context",
+      },
+      {
+        type: "tool-statement_search",
+        toolCallId: "statement-1",
+        state: "output-error",
+        input: undefined,
+        errorText: "Statement search failed.",
+        title: "Searching statements",
       },
     ],
   };
@@ -177,10 +186,20 @@ test("narrowed persisted tool parts remain renderable", async () => {
     [{ isLoading: true, message }],
   );
 
-  await userEvent.setup().click(await view.findByText("Listing documents"));
-
-  assert.match(view.container.textContent ?? "", /Topology Notes/);
-  assert.match(view.container.textContent ?? "", /fully_indexed/);
+  assert.match(view.container.textContent ?? "", /Listing documents/);
+  assert.ok(
+    view.getByRole("status", { name: "Listing documents: Completed" }),
+  );
+  assert.ok(
+    view.getByRole("status", { name: "Retrieving context: In progress" }),
+  );
+  assert.ok(
+    view.getByRole("status", { name: "Searching statements: Failed" }),
+  );
+  assert.match(view.container.textContent ?? "", /Searching the project/);
+  assert.match(view.container.textContent ?? "", /Statement search failed\./);
+  assert.doesNotMatch(view.container.textContent ?? "", /Topology Notes/);
+  assert.equal(view.container.querySelector("button"), null);
 });
 
 test("valid-JSON malformed source parts survive the wire parser and render safe text", async () => {
@@ -265,20 +284,6 @@ test("running prefixes keep explicit sources live and defer full citation annota
                       overlap_group: null,
                       statement_index: 4,
                       statement_name: "Theorem 4.5",
-                      resolution: {
-                        method: "exact",
-                        matched_label_kind: "author_label",
-                        label_normalization_tier: "exact",
-                        canonical_type: "Theorem",
-                        matched_alias: "Theorem",
-                        type_edit_distance: 0,
-                        type_match_method: "exact",
-                        candidate_count: 1,
-                        tied_candidate_count: 1,
-                        ambiguous: false,
-                        tie_breaker: "none",
-                        alternatives: [],
-                      },
                     },
                   ],
                 },

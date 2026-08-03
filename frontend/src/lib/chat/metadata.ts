@@ -1,44 +1,55 @@
-import type {
-  AppLineRegionPayload,
-  AppPdfRegionPayload,
-  ChatMessageRead,
-} from "@/lib/api-client/types.gen";
-import type {
-  ChatMessageSelection,
-  PdfChatMetadata,
-  PdfChatMessage,
-} from "@/lib/chat/types";
-import type {
-  DrawableHighlightRegion,
-  HighlightBBox,
-  SourceHighlightRegion,
-} from "@/lib/pdf/highlights";
+import type { ChatAssistantHistoryMessageRead } from "@/lib/api-client/types.gen";
+import type { PdfChatMessage } from "@/lib/chat/types";
+import {
+  decodeRagSourcesData,
+  decodeStatementSearchSourceData,
+  statementMentionAnnotationsDataSchema,
+} from "@/sections/chat/citations/contracts";
 
-type PublicUiPart = NonNullable<
-  NonNullable<ChatMessageRead["metadata_json"]>["ui_parts"]
+export type PublicUiPart = NonNullable<
+  ChatAssistantHistoryMessageRead["parts"]
 >[number];
 type PdfChatPart = PdfChatMessage["parts"][number];
+type PublicToolPart = Extract<PublicUiPart, { toolCallId: string }>;
 
 function impossiblePublicUiPart(part: never): never {
   throw new Error(`Unhandled public chat UI part: ${JSON.stringify(part)}`);
 }
 
-function toSourceHighlightRegion(
-  region: AppLineRegionPayload,
-): SourceHighlightRegion {
-  return {
-    ...region,
-    bbox_2d: region.bbox_2d as HighlightBBox | null,
+function compactToolPart(part: PublicToolPart): PdfChatPart {
+  const base = {
+    type: part.type,
+    toolCallId: part.toolCallId,
+    ...(part.title ? { title: part.title } : {}),
   };
-}
-
-function toDrawableHighlightRegion(
-  region: AppPdfRegionPayload,
-): DrawableHighlightRegion {
-  return {
-    ...region,
-    bbox_2d: region.bbox_2d as HighlightBBox,
-  };
+  switch (part.state) {
+    case "input-available": {
+      if (typeof part.input.summary !== "string") {
+        throw new Error("Public pending tool part is missing its summary");
+      }
+      return {
+        ...base,
+        state: "input-available",
+        input: part.input,
+      };
+    }
+    case "output-available":
+      return {
+        ...base,
+        state: "output-available",
+        input: { summary: part.title ?? "Completed tool call" },
+        output: null,
+      };
+    case "output-error":
+      return {
+        ...base,
+        state: "output-error",
+        input: undefined,
+        errorText: part.errorText,
+      };
+    default:
+      return impossiblePublicUiPart(part);
+  }
 }
 
 function toPdfChatPart(part: PublicUiPart): PdfChatPart {
@@ -53,69 +64,41 @@ function toPdfChatPart(part: PublicUiPart): PdfChatPart {
         default:
           return impossiblePublicUiPart(part);
       }
-    case "data-statement-search-source":
+    case "data-statement-search-source": {
+      const data = decodeStatementSearchSourceData(part.data);
+      if (!data || !part.id) {
+        throw new Error("Invalid public statement-search citation part");
+      }
+      return { type: part.type, id: part.id, data };
+    }
+    case "data-rag-sources": {
+      const data = decodeRagSourcesData(part.data);
+      if (!data || !part.id) {
+        throw new Error("Invalid public RAG citation part");
+      }
       return {
-        ...part,
-        data: {
-          ...part.data,
-          targets: part.data.targets.map((target) => ({
-            ...target,
-            line_regions: target.line_regions.map(toSourceHighlightRegion),
-            pdf_regions: target.pdf_regions.map(toDrawableHighlightRegion),
-          })),
-        },
+        type: part.type,
+        id: part.id,
+        data,
       };
-    case "data-rag-sources":
-      return {
-        ...part,
-        data: {
-          ...part.data,
-          sources: part.data.sources.map((source) => ({
-            ...source,
-            line_regions: source.line_regions.map(toSourceHighlightRegion),
-            pdf_regions: source.pdf_regions.map(toDrawableHighlightRegion),
-          })),
-        },
-      };
+    }
     case "data-statement-mention-annotations":
-      return part;
+      return {
+        type: part.type,
+        data: statementMentionAnnotationsDataSchema.parse(part.data),
+      };
     case "tool-list_project_documents":
     case "tool-retrieve_project_context":
     case "tool-read_file":
     case "tool-statement_search":
-      switch (part.state) {
-        case "input-available":
-        case "output-available":
-        case "output-error":
-          return part;
-        default:
-          return impossiblePublicUiPart(part);
-      }
+      return compactToolPart(part);
     default:
       return impossiblePublicUiPart(part);
   }
 }
 
-export function messageSelections(
-  message: ChatMessageRead,
-): ChatMessageSelection[] | undefined {
-  return message.role === "human"
-    ? message.metadata_json?.selections
-    : undefined;
-}
-
-export function persistedUiParts(
-  message: ChatMessageRead,
+export function publicUiPartsToPdfChatParts(
+  parts: readonly PublicUiPart[],
 ): PdfChatMessage["parts"] {
-  return (message.metadata_json?.ui_parts ?? []).map(toPdfChatPart);
-}
-
-export function citationContext(
-  message: ChatMessageRead,
-): PdfChatMetadata["citation_context"] | undefined {
-  const documentId =
-    message.metadata_json?.citation_context?.current_pdf_document_id;
-  return documentId
-    ? { current_pdf_document_id: documentId.trim() }
-    : undefined;
+  return parts.map(toPdfChatPart);
 }

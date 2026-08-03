@@ -6,7 +6,6 @@ from tests.app.openapi_contract_support import (
     assert_non_negative_sentence_indices,
     assert_selection_offset_range,
     get_operation,
-    schema_candidates,
     schema_properties,
 )
 
@@ -93,31 +92,50 @@ def test_openapi_selection_contracts_expose_only_compact_resolved_fields(
     }
 
 
-@pytest.mark.parametrize(
-    "schema_name",
-    [
+def test_openapi_statement_citation_target_is_compact_and_discriminated(
+    openapi_schema: dict,
+) -> None:
+    components = openapi_schema["components"]["schemas"]
+    statement = components["DocumentStatementCitationTargetRead"]
+
+    assert set(statement["properties"]) == {
+        "document_id",
+        "statement_index",
+        "name",
+        "target",
+    }
+    assert set(statement["required"]) == set(statement["properties"])
+    assert {
         "DocumentStatementCatalogItem",
         "DocumentStatementDetailRead",
-    ],
-)
-def test_openapi_statement_outputs_require_non_nullable_system_identity(
-    openapi_schema: dict,
-    schema_name: str,
-) -> None:
-    statement = openapi_schema["components"]["schemas"][schema_name]
+        "DocumentStatementNameIdentifier",
+    }.isdisjoint(components)
 
-    for field_name in ("statement_type", "system_number"):
-        assert field_name in statement["required"]
-        assert not any(
-            candidate.get("type") == "null"
-            for candidate in schema_candidates(statement["properties"][field_name])
-        )
-
-    assert "author_label" not in statement["required"]
-    assert any(
-        candidate.get("type") == "null"
-        for candidate in schema_candidates(statement["properties"]["author_label"])
+    target_union = next(
+        candidate
+        for candidate in statement["properties"]["target"]["anyOf"]
+        if "oneOf" in candidate
     )
+    assert target_union["discriminator"] == {
+        "propertyName": "kind",
+        "mapping": {
+            "lines": "#/components/schemas/DocumentStatementLinesCitationTarget",
+            "pdf": "#/components/schemas/DocumentStatementPdfCitationTarget",
+        },
+    }
+    assert target_union["oneOf"] == [
+        {"$ref": "#/components/schemas/DocumentStatementLinesCitationTarget"},
+        {"$ref": "#/components/schemas/DocumentStatementPdfCitationTarget"},
+    ]
+
+    lines = components["DocumentStatementLinesCitationTarget"]
+    pdf = components["DocumentStatementPdfCitationTarget"]
+    assert set(lines["properties"]) == {"kind", "regions"}
+    assert lines["properties"]["regions"]["minItems"] == 1
+    assert lines["properties"]["regions"]["maxItems"] == 64
+    assert set(pdf["properties"]) == {"kind", "pageIndices", "regions"}
+    assert pdf["properties"]["pageIndices"]["maxItems"] == 64
+    assert pdf["properties"]["regions"]["maxItems"] == 64
 
 
 @pytest.mark.parametrize(

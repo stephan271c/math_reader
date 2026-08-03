@@ -70,12 +70,8 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ): "resumeDocumentStatements",
         (
             "get",
-            "/api/v1/documents/{document_id}/statement-catalog",
-        ): "listDocumentStatementCatalog",
-        (
-            "get",
-            "/api/v1/documents/{document_id}/statements/{statement_index}",
-        ): "getDocumentStatementDetail",
+            "/api/v1/documents/{document_id}/statements/{statement_index}/citation-target",
+        ): "getDocumentStatementCitationTarget",
         ("post", "/api/v1/documents/{document_id}/rag/retry"): "retryDocumentRag",
         ("get", "/api/v1/projects/{project_id}/chat/threads"): "listProjectChatThreads",
         (
@@ -89,6 +85,10 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ("get", "/api/v1/chat/threads/{thread_id}"): "getChatThread",
         ("patch", "/api/v1/chat/threads/{thread_id}"): "updateChatThread",
         ("get", "/api/v1/chat/threads/{thread_id}/messages"): "listChatThreadMessages",
+        (
+            "get",
+            "/api/v1/chat/threads/{thread_id}/messages/sync",
+        ): "syncChatThreadMessages",
         ("post", "/api/v1/chat/threads/{thread_id}/stream"): "streamChatResponse",
         (
             "get",

@@ -43,6 +43,7 @@ from doc_processing.retrieval.search_normalization import normalize_bm25_query
 RRF_K = 60
 RRF_CANDIDATE_MULTIPLIER = 10
 RRF_MIN_CANDIDATES = 50
+MAX_RETRIEVAL_LIMIT = 20
 
 
 def _build_keyword_search(
@@ -149,8 +150,15 @@ class RetrievalService:
     ) -> list[retrieval_results.RetrievalResult]:
         """Return ranked chunk read models for a project-scoped user query."""
 
-        if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
-            raise ValueError("Retrieval limit must be a positive integer.")
+        if (
+            not isinstance(limit, int)
+            or isinstance(limit, bool)
+            or limit <= 0
+            or limit > MAX_RETRIEVAL_LIMIT
+        ):
+            raise ValueError(
+                f"Retrieval limit must be an integer from 1 to {MAX_RETRIEVAL_LIMIT}."
+            )
 
         if not self._is_pg:
             raise RetrievalDatabaseBoundaryError(

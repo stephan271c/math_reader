@@ -15,20 +15,24 @@ from app.chat.context.message_metadata_types import (
     CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION,
 )
 from app.chat.enums import ChatMessageRole
+from app.chat.exceptions import ChatStreamCursorInvalidError
 from app.chat.routes import (
     RESUMABLE_STREAM_ID_HEADER,
     _project_edit_stream_command,
     _project_submit_stream_command,
     resume_chat_response_stream,
 )
-from app.chat.runs.commands import ExplicitEditSelections, OmittedEditSelections
 from app.chat.runs.retained import (
     RetainedChatRunReader,
     RetainedChatRunLimits,
     RetainedChatRunManager,
     RetainedChatRunOutcome,
 )
-from app.chat.schemas import ChatStreamRequest, ChatStreamSubmitRequest
+from app.chat.schemas import (
+    ChatStreamEditRequest,
+    ChatStreamRequest,
+    ChatStreamSubmitRequest,
+)
 from app.chat.streaming.protocol import (
     ErrorChunk,
     encode_ui_done,
@@ -49,10 +53,12 @@ from tests.app.chat_streaming_helpers import (
     _direct_request,
     _direct_stream_response,
     _discard_send,
+    _edit_body,
     _install_test_pdf_chat_agent,
     _messages,
     _new_thread,
     _never_receive,
+    _regenerate_body,
     _submit_body,
     _ui_chunks,
 )
@@ -68,11 +74,9 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
 ) -> None:
     _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
     thread = await _new_thread(client, "Request stream")
-    human_id = uuid4()
-
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
-        json=_submit_body(thread["id"], "Direct", message_id=human_id),
+        json=_submit_body("Direct"),
         headers={"Origin": "http://localhost:3000"},
     )
 
@@ -89,22 +93,20 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
         "text-start",
         "text-delta",
         "text-end",
-        "message-metadata",
         "finish",
         "[DONE]",
     ]
     chunks = _ui_chunks(response.text)
     assert chunks[-2] == {"type": "finish", "finishReason": "stop"}
     messages = await _messages(client, thread["id"])
-    assert [(message["role"], message["content"]) for message in messages] == [
+    assert [(message["role"], message.get("text")) for message in messages] == [
         (ChatMessageRole.human, "Direct"),
-        (ChatMessageRole.ai, "Answer 1: Direct"),
+        (ChatMessageRole.ai, None),
     ]
-    assert [message["metadata_json"] for message in messages] == [
-        None,
-        {"ui_parts": [{"type": "text", "text": "Answer 1: Direct", "state": "done"}]},
+    assert messages[1]["parts"] == [
+        {"type": "text", "text": "Answer 1: Direct", "state": "done"}
     ]
-    assert messages[0]["id"] == str(human_id)
+    human_id = UUID(messages[0]["id"])
 
     thread_id = UUID(thread["id"])
     async with session_factory() as session:
@@ -198,61 +200,57 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
         str(human_id),
         messages[1]["id"],
     ]
-    assert public_messages[0]["metadata_json"] == {
-        "selections": [
-            {
-                "document_id": selection["document_id"],
-                "document_title": "Historical notes",
-                "pages": selection["pages"],
-                "text": "Persisted selection",
-            }
-        ]
-    }
-    assert public_messages[1]["metadata_json"] == {
-        "ui_parts": [
-            {"type": "step-start"},
-            {
-                "type": "tool-list_project_documents",
-                "toolCallId": "list-private",
-                "state": "output-available",
-                "input": {},
-                "output": [
+    assert public_messages[0]["selections"] == [
+        {
+            "document_id": selection["document_id"],
+            "document_title": "Historical notes",
+            "pages": selection["pages"],
+            "text": "Persisted selection",
+        }
+    ]
+    assert public_messages[1]["parts"] == [
+        {"type": "step-start"},
+        {
+            "type": "tool-list_project_documents",
+            "toolCallId": "list-private",
+            "state": "output-available",
+            "input": {},
+            "output": [
+                {
+                    "id": "private-document",
+                    "title": "Private document",
+                    "status": "fully_indexed",
+                }
+            ],
+            "title": "Listing documents",
+        },
+        {
+            "type": "data-rag-sources",
+            "id": "retrieve-private",
+            "data": {
+                "toolCallId": "retrieve-private",
+                "sources": [
                     {
-                        "id": "private-document",
+                        "sourceId": "private-document:chunk:private-chunk",
+                        "sourceRef": "private-chunk",
+                        "documentId": "private-document",
+                        "documentRef": "D1",
+                        "documentTitle": "Private document",
+                        "chunkId": "private-chunk",
+                        "citationId": "private-document:chunk:private-chunk",
                         "title": "Private document",
-                        "status": "fully_indexed",
+                        "pageIndices": [0],
+                        "markdownStartLine": None,
+                        "markdownEndLine": None,
+                        "line_regions": [],
+                        "pdf_regions": [],
+                        "snippet": None,
                     }
                 ],
-                "title": "Listing documents",
             },
-            {
-                "type": "data-rag-sources",
-                "id": "retrieve-private",
-                "data": {
-                    "toolCallId": "retrieve-private",
-                    "sources": [
-                        {
-                            "sourceId": "private-document:chunk:private-chunk",
-                            "sourceRef": "private-chunk",
-                            "documentId": "private-document",
-                            "documentRef": "D1",
-                            "documentTitle": "Private document",
-                            "chunkId": "private-chunk",
-                            "citationId": "private-document:chunk:private-chunk",
-                            "title": "Private document",
-                            "pageIndices": [0],
-                            "markdownStartLine": None,
-                            "markdownEndLine": None,
-                            "line_regions": [],
-                            "pdf_regions": [],
-                            "snippet": None,
-                        }
-                    ],
-                },
-            },
-        ],
-        "citation_context": {"current_pdf_document_id": None},
-    }
+        },
+    ]
+    assert public_messages[1]["citation_context"] == {"current_pdf_document_id": None}
     public_payload = repr(public_messages)
     for internal_field in (
         "canonical_checkpoint",
@@ -285,7 +283,7 @@ async def test_retained_reasoning_lifecycle_matches_canonical_history(
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
-        json=_submit_body(thread["id"], "Trace this"),
+        json=_submit_body("Trace this"),
         headers={"Origin": "http://localhost:3000"},
     )
 
@@ -298,7 +296,6 @@ async def test_retained_reasoning_lifecycle_matches_canonical_history(
         "text-delta",
         "reasoning-end",
         "text-end",
-        "message-metadata",
         "finish",
         "[DONE]",
     ]
@@ -309,13 +306,10 @@ async def test_retained_reasoning_lifecycle_matches_canonical_history(
     )
 
     messages = await _messages(client, thread["id"])
-    assert messages[-1]["content"] == "Answer with trace"
-    assert messages[-1]["metadata_json"] == {
-        "ui_parts": [
-            {"type": "reasoning", "text": "Plan exactly.", "state": "done"},
-            {"type": "text", "text": "Answer with trace", "state": "done"},
-        ]
-    }
+    assert messages[-1]["parts"] == [
+        {"type": "reasoning", "text": "Plan exactly.", "state": "done"},
+        {"type": "text", "text": "Answer with trace", "state": "done"},
+    ]
 
 
 async def test_edit_uses_original_target_and_reload_sends_stable_assistant_id(
@@ -324,44 +318,33 @@ async def test_edit_uses_original_target_and_reload_sends_stable_assistant_id(
 ) -> None:
     _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
     thread = await _new_thread(client, "Direct actions")
-    human_id = uuid4()
     initial = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
-        json=_submit_body(thread["id"], "Original", message_id=human_id),
+        json=_submit_body("Original"),
     )
     assert initial.status_code == 200
     initial_messages = await _messages(client, thread["id"])
+    human_id = initial_messages[0]["id"]
     initial_assistant_id = initial_messages[-1]["id"]
 
-    transient_edit_id = uuid4()
     edited = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
-        json=_submit_body(
-            thread["id"],
-            "Edited",
-            message_id=transient_edit_id,
-            action={"type": "edit", "targetMessageId": str(human_id)},
-        ),
+        json=_edit_body(human_id, "Edited"),
     )
     assert edited.status_code == 200, edited.text
     edited_messages = await _messages(client, thread["id"])
-    assert edited_messages[0]["id"] == str(human_id)
-    assert edited_messages[0]["id"] != str(transient_edit_id)
-    assert edited_messages[0]["content"] == "Edited"
+    assert edited_messages[0]["id"] == human_id
+    assert edited_messages[0]["text"] == "Edited"
     assert initial_assistant_id not in {message["id"] for message in edited_messages}
     edited_assistant_id = edited_messages[-1]["id"]
 
     reloaded = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
-        json={
-            "id": thread["id"],
-            "trigger": "regenerate-message",
-            "messageId": edited_assistant_id,
-        },
+        json=_regenerate_body(edited_assistant_id),
     )
     assert reloaded.status_code == 200, reloaded.text
     reloaded_messages = await _messages(client, thread["id"])
-    assert [message["id"] for message in reloaded_messages[:-1]] == [str(human_id)]
+    assert [message["id"] for message in reloaded_messages[:-1]] == [human_id]
     assert reloaded_messages[-1]["id"] != edited_assistant_id
 
 
@@ -371,24 +354,20 @@ async def test_failed_edit_generation_preserves_the_original_transcript(
 ) -> None:
     _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
     thread = await _new_thread(client, "Failed edit")
-    human_id = uuid4()
     initial = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
-        json=_submit_body(thread["id"], "Original", message_id=human_id),
+        json=_submit_body("Original"),
     )
     assert initial.status_code == 200
     original_messages = await _messages(client, thread["id"])
+    human_id = original_messages[0]["id"]
 
     original_agent = app.state.pdf_chat_agent
     app.state.pdf_chat_agent = _FailingAgent("private edit failure")
     try:
         failed = await client.post(
             f"/api/v1/chat/threads/{thread['id']}/stream",
-            json=_submit_body(
-                thread["id"],
-                "Edited",
-                action={"type": "edit", "targetMessageId": str(human_id)},
-            ),
+            json=_edit_body(human_id, "Edited"),
         )
     finally:
         app.state.pdf_chat_agent = original_agent
@@ -414,7 +393,7 @@ async def test_post_header_failure_emits_error_then_done_and_retry_uses_sql(
     try:
         failed = await client.post(
             f"/api/v1/chat/threads/{thread['id']}/stream",
-            json=_submit_body(thread["id"], "Retry me"),
+            json=_submit_body("Retry me"),
         )
     finally:
         app.state.pdf_chat_agent = original_agent
@@ -439,7 +418,8 @@ async def test_post_header_failure_emits_error_then_done_and_retry_uses_sql(
     assert diagnostic_failure not in repr(vars(timing))
     failed_resume = await client.get(
         f"/api/v1/chat/threads/{thread['id']}/streams/"
-        f"{failed.headers[RESUMABLE_STREAM_ID_HEADER]}"
+        f"{failed.headers[RESUMABLE_STREAM_ID_HEADER]}",
+        params={"cursor": 0},
     )
     assert failed_resume.status_code == 204
     assert failed_resume.content == b""
@@ -449,11 +429,7 @@ async def test_post_header_failure_emits_error_then_done_and_retry_uses_sql(
     _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
     retried = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
-        json={
-            "id": thread["id"],
-            "trigger": "regenerate-message",
-            "messageId": unanswered[0]["id"],
-        },
+        json=_regenerate_body(unanswered[0]["id"]),
     )
     assert retried.status_code == 200, retried.text
     assert _chunk_types(retried.text)[-2:] == ["finish", "[DONE]"]
@@ -487,7 +463,8 @@ async def test_pre_commit_retained_delivery_limit_and_timing_settle_as_failed(
 
     response = await _direct_stream_response(
         app,
-        _submit_body(thread["id"], sensitive_content),
+        UUID(thread["id"]),
+        _submit_body(sensitive_content),
     )
     reader = response.body_iterator
     assert isinstance(reader, RetainedChatRunReader)
@@ -529,7 +506,6 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
     app.state.settings.diagnostic_event_persistence_enabled = True
     thread = await _new_thread(client, "Post-commit retained delivery limit")
     thread_id = UUID(thread["id"])
-    human_id = uuid4()
     prompt = "private prompt sentinel"
     provider_detail = "provider response sentinel"
     tool_detail = "tool payload sentinel"
@@ -572,7 +548,8 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
     monkeypatch.setattr(retained_module, "_log_retained_lifecycle", observed_log)
     response = await _direct_stream_response(
         app,
-        _submit_body(thread["id"], prompt, message_id=human_id),
+        thread_id,
+        _submit_body(prompt),
     )
     stream_id = UUID(response.headers[RESUMABLE_STREAM_ID_HEADER])
     stop_task: asyncio.Task[Any] | None = None
@@ -630,19 +607,18 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
         assert "finish" not in _chunk_types(retained_body)
 
         canonical_messages = await _messages(client, thread["id"])
-        assert [
-            (message["id"], message["role"], message["content"])
-            for message in canonical_messages
-        ] == [
-            (str(human_id), ChatMessageRole.human, prompt),
-            (canonical_messages[1]["id"], ChatMessageRole.ai, expected_answer),
+        assert canonical_messages[0]["role"] == ChatMessageRole.human
+        assert canonical_messages[0]["text"] == prompt
+        assert canonical_messages[1]["role"] == ChatMessageRole.ai
+        assert canonical_messages[1]["parts"] == [
+            {"type": "text", "text": expected_answer, "state": "done"}
         ]
         assistant_id = UUID(canonical_messages[1]["id"])
         async with session_factory() as session:
             persisted = await list_persisted_chat_messages(session, thread_id)
             assert len(persisted) == 2
             human, assistant = persisted
-            assert human.id == human_id
+            assert human.id == UUID(canonical_messages[0]["id"])
             assert assistant.id == assistant_id
             assert assistant.metadata_json is not None
             checkpoint = dict(assistant.metadata_json["canonical_checkpoint"])
@@ -665,7 +641,8 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
         assert timing.payload_json == {}
 
         terminal = await client.get(
-            f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}"
+            f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}",
+            params={"cursor": 0},
         )
         assert terminal.status_code == 204
         assert terminal.content == b""
@@ -716,43 +693,35 @@ async def test_stream_rejects_route_identity_and_stale_explicit_reload_target(
     thread = await _new_thread(client, "Direct targets")
     wrong_thread = await _new_thread(client, "Wrong target")
 
-    mismatched = await client.post(
+    legacy_route_identity = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
-        json=_submit_body(wrong_thread["id"], "Wrong scope"),
+        json=_submit_body("Wrong scope", id=wrong_thread["id"]),
     )
-    assert mismatched.status_code == 422
+    assert legacy_route_identity.status_code == 422
 
     foreign_submit = await client.post(
         f"/api/v1/chat/threads/{wrong_thread['id']}/stream",
-        json=_submit_body(wrong_thread["id"], "Foreign canonical turn"),
+        json=_submit_body("Foreign canonical turn"),
     )
     assert foreign_submit.status_code == 200
     foreign_messages = await _messages(client, wrong_thread["id"])
 
     submitted = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
-        json=_submit_body(thread["id"], "Canonical"),
+        json=_submit_body("Canonical"),
     )
     assert submitted.status_code == 200
     canonical_messages = await _messages(client, thread["id"])
 
     foreign = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
-        json={
-            "id": thread["id"],
-            "trigger": "regenerate-message",
-            "messageId": foreign_messages[-1]["id"],
-        },
+        json=_regenerate_body(foreign_messages[-1]["id"]),
     )
     assert foreign.status_code == 409
 
     reloaded = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
-        json={
-            "id": thread["id"],
-            "trigger": "regenerate-message",
-            "messageId": canonical_messages[-1]["id"],
-        },
+        json=_regenerate_body(canonical_messages[-1]["id"]),
     )
     assert reloaded.status_code == 200
     replaced_messages = await _messages(client, thread["id"])
@@ -760,18 +729,14 @@ async def test_stream_rejects_route_identity_and_stale_explicit_reload_target(
 
     stale = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
-        json={
-            "id": thread["id"],
-            "trigger": "regenerate-message",
-            "messageId": canonical_messages[-1]["id"],
-        },
+        json=_regenerate_body(canonical_messages[-1]["id"]),
     )
     assert stale.status_code == 409
     assert await _messages(client, thread["id"]) == replaced_messages
 
     missing = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
-        json={"id": thread["id"], "trigger": "regenerate-message"},
+        json={"command": "regenerate"},
     )
     assert missing.status_code == 422
 
@@ -780,49 +745,25 @@ def test_stream_request_schema_requires_wire_discriminators() -> None:
     schema = ChatStreamRequest.model_json_schema()
     definitions = schema["$defs"]
 
-    assert schema["discriminator"]["propertyName"] == "trigger"
-    assert "messageId" in definitions["ChatStreamRegenerateRequest"]["required"]
-    assert "messageId" not in definitions["ChatStreamSubmitRequest"]["properties"]
-    assert "type" in definitions["PdfChatTextPartRequest"]["required"]
-    assert "type" in definitions["ChatStreamEditActionRequest"]["required"]
+    assert schema["discriminator"]["propertyName"] == "command"
+    assert "targetMessageId" in definitions["ChatStreamRegenerateRequest"]["required"]
+    assert "targetMessageId" not in definitions["ChatStreamSubmitRequest"]["properties"]
 
 
-def test_stream_projection_preserves_submit_and_edit_selection_intent() -> None:
-    thread_id = str(uuid4())
-    omitted_body = _submit_body(thread_id, "Reuse historical context")
-    omitted_body.pop("selections")
+def test_stream_projection_preserves_submit_selections() -> None:
     target_message_id = str(uuid4())
-    omitted_body["action"] = {
-        "type": "edit",
-        "targetMessageId": target_message_id,
-    }
-    explicit_empty_body = _submit_body(thread_id, "Replace context")
-    explicit_empty_body["action"] = {
-        "type": "edit",
-        "targetMessageId": target_message_id,
-    }
+    edit_body = _edit_body(target_message_id, "Reuse historical context")
 
-    omitted = ChatStreamRequest.model_validate(omitted_body).root
-    explicit_empty = ChatStreamRequest.model_validate(explicit_empty_body).root
-    submit = ChatStreamRequest.model_validate(
-        _submit_body(thread_id, "New question")
-    ).root
+    edit = ChatStreamRequest.model_validate(edit_body).root
+    submit = ChatStreamRequest.model_validate(_submit_body("New question")).root
 
-    assert isinstance(omitted, ChatStreamSubmitRequest)
-    assert isinstance(explicit_empty, ChatStreamSubmitRequest)
+    assert isinstance(edit, ChatStreamEditRequest)
     assert isinstance(submit, ChatStreamSubmitRequest)
-    omitted_intent = _project_edit_stream_command(omitted).selection_intent
-    explicit_empty_intent = _project_edit_stream_command(
-        explicit_empty
-    ).selection_intent
-    assert isinstance(omitted_intent, OmittedEditSelections)
-    assert isinstance(explicit_empty_intent, ExplicitEditSelections)
-    assert explicit_empty_intent.selections == ()
+    assert _project_edit_stream_command(edit).message == "Reuse historical context"
     assert _project_submit_stream_command(submit).selections == ()
 
 
 def test_stream_projection_preserves_two_ordered_submit_and_edit_selections() -> None:
-    thread_id = str(uuid4())
     first_document_id = uuid4()
     second_document_id = uuid4()
     selections = [
@@ -849,14 +790,9 @@ def test_stream_projection_preserves_two_ordered_submit_and_edit_selections() ->
             "sentence_indices": [1, 3],
         },
     ]
-    submit_body = _submit_body(thread_id, "Compare selections")
+    submit_body = _submit_body("Compare selections")
     submit_body["selections"] = selections
-    edit_body = _submit_body(thread_id, "Revise comparison")
-    edit_body["selections"] = selections
-    edit_body["action"] = {
-        "type": "edit",
-        "targetMessageId": str(uuid4()),
-    }
+    edit_body = _edit_body(str(uuid4()), "Revise comparison")
     workspace_document_id = uuid4()
     workspace_state = {
         "openDocumentIds": [str(workspace_document_id)],
@@ -870,12 +806,11 @@ def test_stream_projection_preserves_two_ordered_submit_and_edit_selections() ->
     edit = ChatStreamRequest.model_validate(edit_body).root
 
     assert isinstance(submit, ChatStreamSubmitRequest)
-    assert isinstance(edit, ChatStreamSubmitRequest)
+    assert isinstance(edit, ChatStreamEditRequest)
     submit_command = _project_submit_stream_command(submit)
     edit_command = _project_edit_stream_command(edit)
     assert submit_command.selections == tuple(submit.selections)
-    assert isinstance(edit_command.selection_intent, ExplicitEditSelections)
-    assert edit_command.selection_intent.selections == tuple(edit.selections)
+    assert edit_command.message == "Revise comparison"
     assert [selection.document_id for selection in submit_command.selections] == [
         first_document_id,
         second_document_id,
@@ -897,13 +832,13 @@ def test_stream_projection_preserves_two_ordered_submit_and_edit_selections() ->
     assert submit_command.workspace_page_by_document_id == {workspace_document_id: 4}
 
 
-@pytest.mark.parametrize("required_field", ["message", "workspaceState"])
+@pytest.mark.parametrize("required_field", ["text", "workspaceState"])
 async def test_stream_route_requires_submit_context(
     client,
     required_field: str,
 ) -> None:
     thread = await _new_thread(client, f"Missing submit {required_field}")
-    body = _submit_body(thread["id"], "Incomplete submit")
+    body = _submit_body("Incomplete submit")
     del body[required_field]
 
     response = await client.post(
@@ -920,7 +855,7 @@ async def test_stream_route_rejects_native_submit_message_id(
     message_id: str | None,
 ) -> None:
     thread = await _new_thread(client, "Forbidden native submit message ID")
-    body = _submit_body(thread["id"], "Strict submit")
+    body = _submit_body("Strict submit")
     body["messageId"] = message_id
 
     response = await client.post(
@@ -931,17 +866,10 @@ async def test_stream_route_rejects_native_submit_message_id(
     assert response.status_code == 422
 
 
-@pytest.mark.parametrize("missing_discriminator", ["text", "edit"])
-async def test_stream_route_rejects_missing_wire_discriminator(
-    client,
-    missing_discriminator: str,
-) -> None:
-    thread = await _new_thread(client, f"Missing {missing_discriminator} discriminator")
-    body = _submit_body(thread["id"], "Strict boundary")
-    if missing_discriminator == "text":
-        del body["message"]["parts"][0]["type"]  # type: ignore[index]
-    else:
-        body["action"] = {"targetMessageId": str(uuid4())}
+async def test_stream_route_rejects_missing_command_discriminator(client) -> None:
+    thread = await _new_thread(client, "Missing command discriminator")
+    body = _submit_body("Strict boundary")
+    del body["command"]
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
@@ -971,6 +899,10 @@ async def test_stream_route_rejects_missing_wire_discriminator(
             },
         ),
         ("action", None),
+        ("id", "00000000-0000-0000-0000-000000000001"),
+        ("trigger", "regenerate-message"),
+        ("messageId", "00000000-0000-0000-0000-000000000001"),
+        ("text", "Ignored"),
         (
             "workspaceState",
             {
@@ -993,12 +925,7 @@ async def test_stream_route_rejects_regeneration_submission_context(
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
-        json={
-            "id": thread["id"],
-            "trigger": "regenerate-message",
-            "messageId": str(uuid4()),
-            field: value,
-        },
+        json=_regenerate_body(str(uuid4()), **{field: value}),
     )
 
     assert response.status_code == 422
@@ -1087,7 +1014,7 @@ async def test_reader_response_preserves_body_failure_when_cleanup_fails() -> No
     assert body.close_calls == 1
 
 
-async def test_resume_route_replays_active_bytes_and_terminal_ids_miss(
+async def test_resume_route_continues_from_validated_byte_cursor(
     client,
     app,
 ) -> None:
@@ -1096,7 +1023,8 @@ async def test_resume_route_replays_active_bytes_and_terminal_ids_miss(
     _install_test_pdf_chat_agent(app, model=model)
     original = await _direct_stream_response(
         app,
-        _submit_body(thread["id"], "Resume me"),
+        UUID(thread["id"]),
+        _submit_body("Resume me"),
     )
     stream_id = UUID(original.headers[RESUMABLE_STREAM_ID_HEADER])
     original_sent: list[bytes] = []
@@ -1118,60 +1046,99 @@ async def test_resume_route_replays_active_bytes_and_terminal_ids_miss(
         )
     )
     await asyncio.wait_for(original_started.wait(), timeout=1)
+    run = original.body_iterator._run
+    while len(run.chunks) < 3:
+        await asyncio.sleep(0)
+    first_boundary = len(run.chunks[0])
+    retained_end = run.byte_count
 
     wrong_thread = await resume_chat_response_stream(
         thread_id=uuid4(),
         stream_id=stream_id,
         request=_direct_request(app),
+        cursor=retained_end,
     )
     unknown = await resume_chat_response_stream(
         thread_id=UUID(thread["id"]),
         stream_id=uuid4(),
         request=_direct_request(app),
+        cursor=retained_end,
     )
     assert wrong_thread.status_code == 204
     assert unknown.status_code == 204
     assert wrong_thread.body == b""
     assert unknown.body == b""
 
-    resumed = await resume_chat_response_stream(
+    from_zero = await resume_chat_response_stream(
         thread_id=UUID(thread["id"]),
         stream_id=stream_id,
-        request=_direct_request(app, request_id="req-resume"),
+        request=_direct_request(app, request_id="req-resume-zero"),
+        cursor=0,
     )
-    assert isinstance(resumed, ReaderStreamingResponse)
-    assert resumed.status_code == 200
-    assert resumed.headers["x-vercel-ai-ui-message-stream"] == "v1"
-    resumed_sent: list[bytes] = []
+    assert isinstance(from_zero, ReaderStreamingResponse)
+    assert await anext(from_zero.body_iterator) == run.chunks[0]
+    await from_zero.body_iterator.aclose()
 
-    async def capture_send(message) -> None:
-        if message["type"] == "http.response.body":
-            body = message.get("body", b"")
-            if body:
-                resumed_sent.append(body)
-
-    resumed_task = asyncio.create_task(
-        resumed(
-            {"type": "http", "asgi": {"spec_version": "2.4"}},
-            _never_receive,
-            capture_send,
+    with pytest.raises(ChatStreamCursorInvalidError) as negative:
+        await resume_chat_response_stream(
+            thread_id=UUID(thread["id"]),
+            stream_id=stream_id,
+            request=_direct_request(app),
+            cursor=-1,
         )
+    assert negative.value.details["reason"] == "negative"
+    with pytest.raises(ChatStreamCursorInvalidError) as past_end:
+        await resume_chat_response_stream(
+            thread_id=UUID(thread["id"]),
+            stream_id=stream_id,
+            request=_direct_request(app),
+            cursor=retained_end + 1,
+        )
+    assert past_end.value.details["reason"] == "past_end"
+    with pytest.raises(ChatStreamCursorInvalidError) as misaligned:
+        await resume_chat_response_stream(
+            thread_id=UUID(thread["id"]),
+            stream_id=stream_id,
+            request=_direct_request(app),
+            cursor=first_boundary + 1,
+        )
+    assert misaligned.value.details["reason"] == "not_event_boundary"
+
+    resumed_middle = await resume_chat_response_stream(
+        thread_id=UUID(thread["id"]),
+        stream_id=stream_id,
+        request=_direct_request(app, request_id="req-resume-middle"),
+        cursor=first_boundary,
     )
+    resumed_end = await resume_chat_response_stream(
+        thread_id=UUID(thread["id"]),
+        stream_id=stream_id,
+        request=_direct_request(app, request_id="req-resume-end"),
+        cursor=retained_end,
+    )
+    assert isinstance(resumed_middle, ReaderStreamingResponse)
+    assert isinstance(resumed_end, ReaderStreamingResponse)
+    assert resumed_middle.headers["x-vercel-ai-ui-message-stream"] == "v1"
+
+    async def collect(response: ReaderStreamingResponse) -> bytes:
+        return b"".join([chunk async for chunk in response.body_iterator])
+
+    middle_task = asyncio.create_task(collect(resumed_middle))
+    end_task = asyncio.create_task(collect(resumed_end))
     model.release["Resume me"].set()
-    await asyncio.wait_for(
-        asyncio.gather(original_task, resumed_task),
+    middle_body, end_body = await asyncio.wait_for(
+        asyncio.gather(middle_task, end_task),
         timeout=1,
     )
+    await asyncio.wait_for(original_task, timeout=1)
     original_body = b"".join(original_sent)
-    replay_body = b"".join(resumed_sent)
-    assert replay_body == original_body
-    replay = replay_body.decode()
-    assert _chunk_types(replay) == [
+    assert middle_body == original_body[first_boundary:]
+    assert end_body == original_body[retained_end:]
+    assert _chunk_types(original_body.decode()) == [
         "start",
         "text-start",
         "text-delta",
         "text-end",
-        "message-metadata",
         "finish",
         "[DONE]",
     ]
@@ -1185,6 +1152,7 @@ async def test_resume_route_replays_active_bytes_and_terminal_ids_miss(
         thread_id=UUID(thread["id"]),
         stream_id=stream_id,
         request=_direct_request(app),
+        cursor=0,
     )
     assert settled.status_code == 204
     assert settled.body == b""

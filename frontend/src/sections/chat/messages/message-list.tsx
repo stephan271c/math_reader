@@ -28,7 +28,11 @@ import { HumanMessage } from "@/sections/chat/thread/messages/human";
 import { TooltipIconButton } from "@/sections/chat/thread/tooltip-icon-button";
 import type { MathReaderRunContext } from "@/sections/chat/runtime/chat-runtime-provider";
 import { useMathReaderChatThreadPresentation } from "@/sections/chat/runtime/chat-runtime-provider";
-import { regenerationRunConfig } from "@/sections/chat/runtime/stream-request";
+import {
+  CHAT_HUMAN_MESSAGE_INPUT_MAX_LENGTH,
+  isChatHumanMessageOverLimit,
+  regenerationRunConfig,
+} from "@/sections/chat/runtime/stream-request";
 import {
   appendRuntimeUserEdit,
   canonicalAssistantRetryTarget,
@@ -48,7 +52,10 @@ type MessageListContextValue = Readonly<{
 const MessageListContext = createContext<MessageListContextValue | null>(null);
 
 type ThreadRunPresentation = Readonly<{
+  hasMoreOlderMessages: boolean;
   isRunning: boolean;
+  isLoadingOlderMessages: boolean;
+  loadOlderMessages: () => Promise<void>;
   reconnecting: boolean;
 }>;
 
@@ -98,6 +105,18 @@ function RuntimeMessageList({
       <div
         className={`mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4 pt-6 pb-20 ${!chatStarted ? "pt-24" : ""}`}
       >
+        {runPresentation.hasMoreOlderMessages ? (
+          <button
+            className="mx-auto rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-60"
+            disabled={runPresentation.isLoadingOlderMessages}
+            onClick={() => void runPresentation.loadOlderMessages()}
+            type="button"
+          >
+            {runPresentation.isLoadingOlderMessages
+              ? "Loading earlier messages…"
+              : "Load earlier messages"}
+          </button>
+        ) : null}
         <ThreadPrimitive.Messages>
           {({ message }) => {
             if (message.role === "user") {
@@ -132,11 +151,21 @@ function useThreadRunPresentation(): ThreadRunPresentation {
   const presentation = useMathReaderChatThreadPresentation(localThreadId);
   return useMemo<ThreadRunPresentation>(
     () => ({
+      hasMoreOlderMessages: presentation.hasMoreOlderMessages,
       isRunning: parserIsRunning || presentation.activity === "running",
+      isLoadingOlderMessages: presentation.isLoadingOlderMessages,
+      loadOlderMessages: presentation.loadOlderMessages,
       reconnecting:
         parserIsRunning && presentation.streamConnection === "reconnecting",
     }),
-    [parserIsRunning, presentation.activity, presentation.streamConnection],
+    [
+      parserIsRunning,
+      presentation.activity,
+      presentation.hasMoreOlderMessages,
+      presentation.isLoadingOlderMessages,
+      presentation.loadOlderMessages,
+      presentation.streamConnection,
+    ],
   );
 }
 
@@ -248,11 +277,13 @@ export function runThreadActionIfIdle(
 function RuntimeUserEditComposer({ isRunning }: { isRunning: boolean }) {
   const context = useMessageListContext();
   const aui = useAui();
+  const composerText = useAuiState((state) => state.composer.text);
+  const messageIsTooLong = isChatHumanMessageOverLimit(composerText);
   const prepareEditRunContext = (
     event: Pick<SubmitEvent<HTMLFormElement>, "preventDefault">,
   ) => {
     event.preventDefault();
-    if (isRunning) {
+    if (isRunning || messageIsTooLong) {
       return;
     }
     const composer = aui.composer();
@@ -297,9 +328,16 @@ function RuntimeUserEditComposer({ isRunning }: { isRunning: boolean }) {
     >
       <ComposerPrimitive.Input
         autoFocus
+        aria-invalid={messageIsTooLong}
+        maxLength={CHAT_HUMAN_MESSAGE_INPUT_MAX_LENGTH}
         className="min-h-20 min-w-0 resize-y rounded-2xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none"
       />
       <div className="ml-auto flex items-center gap-1">
+        {messageIsTooLong ? (
+          <span aria-live="polite" className="mr-1 text-xs text-red-600">
+            Message must be 20,000 characters or fewer.
+          </span>
+        ) : null}
         <ComposerPrimitive.Cancel
           render={
             <TooltipIconButton
@@ -315,7 +353,7 @@ function RuntimeUserEditComposer({ isRunning }: { isRunning: boolean }) {
           type="submit"
           variant="secondary"
           className="size-8"
-          disabled={isRunning}
+          disabled={isRunning || messageIsTooLong}
           tooltip="Submit edit"
         >
           <Check className="size-4" />

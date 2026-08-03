@@ -10,7 +10,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.messages.tool import ToolCall
 from pydantic import ValidationError
 
-from app.chat.assistant_payloads import AssistantToolInput
+from app.chat.assistant_payloads import AssistantToolInput, safe_tool_error_text
 from app.chat.agent.tool.registration import canonicalize_pdf_chat_tool_input
 from app.chat.context.assistant_metadata import (
     AssistantListProjectDocumentsInputPart,
@@ -235,11 +235,8 @@ class AssistantStreamState:
             raise RuntimeError("Persisted tool lifecycle state is inconsistent.")
         updated = assistant_tool_output_part(
             current,
-            output=output_result.output,
             error_text=(
-                output_result.error_text or ""
-                if output_result.status == "error"
-                else None
+                safe_tool_error_text() if output_result.status == "error" else None
             ),
         )
         self._ordered_ui_parts[index] = updated

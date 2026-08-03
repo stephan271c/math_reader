@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Literal, TypedDict
 
 from app.chat.context.model_document_status import ModelDocumentStatus
-from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
+from app.documents.regions import CitationPreferredTarget
 from app.statement_index.types import (
     StatementSearchSourceArtifact as _StatementSearchSourceArtifact,
 )
@@ -74,28 +74,20 @@ class RetrievalModelResult(TypedDict):
 
 
 class RetrievalArtifactSource(TypedDict):
-    """UI source payload for highlighting a retrieved chunk."""
+    """Compact UI source payload for one retrieved chunk."""
 
-    sourceId: str
+    citationId: str
     sourceRef: str
     documentId: str
-    documentRef: str
-    documentTitle: str
-    chunkId: str
-    citationId: str
     title: str
-    pageIndices: list[int]
-    markdownStartLine: int | None
-    markdownEndLine: int | None
-    line_regions: list[AppLineRegionPayload]
-    pdf_regions: list[AppPdfRegionPayload]
+    chunkId: str
+    target: CitationPreferredTarget | None
     snippet: str | None
 
 
 class RetrievalSourceArtifact(TypedDict):
     """Artifact paired with retrieval content; consumed by chat clients."""
 
-    toolCallId: str | None
     sources: list[RetrievalArtifactSource]
 
 
@@ -106,6 +98,7 @@ ToolArtifact = RetrievalSourceArtifact | _StatementSearchSourceArtifact
 __all__ = [
     "ProjectDocumentToolResult",
     "ReadFileResult",
+    "CitationPreferredTarget",
     "RetrievalArtifactSource",
     "RetrievalMarkdownLocation",
     "RetrievalModelResult",

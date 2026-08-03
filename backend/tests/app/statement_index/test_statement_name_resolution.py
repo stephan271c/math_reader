@@ -7,7 +7,6 @@ from typing import Any, cast
 
 import pytest
 
-from app.documents.schemas import DocumentStatementNameIdentifier
 from app.statement_index.identifier_presentations import (
     StatementNameIdentifierPresentation,
     StatementNameIdentifierProjection,
@@ -32,6 +31,11 @@ from doc_processing.latex_utils.statements.types import (
     STATEMENT_ENVIRONMENTS,
     TYPE_ALIASES,
 )
+
+
+class _IdentifierProjection(StatementNameIdentifierProjection):
+    """Concrete boundary used to exercise generic identifier projection."""
+
 
 FIXTURE_PATH = (
     Path(__file__).resolve().parents[2] / "fixtures" / "statement_name_resolution.json"
@@ -551,14 +555,14 @@ def test_identifier_presentation_retains_validated_semantic_identity() -> None:
         "normalized_label": "thm:main",
         "display_value": "Thm:Main",
     }
-    projection = presentation.to_projection(DocumentStatementNameIdentifier)
-    assert isinstance(projection, DocumentStatementNameIdentifier)
+    projection = presentation.to_projection(_IdentifierProjection)
+    assert isinstance(projection, _IdentifierProjection)
     assert isinstance(projection, StatementNameIdentifierProjection)
     assert projection.model_dump() == presentation.to_payload()
 
 
-def test_document_identifier_projection_keeps_default_extra_ignore_policy() -> None:
-    projection = DocumentStatementNameIdentifier.model_validate(
+def test_identifier_projection_keeps_default_extra_ignore_policy() -> None:
+    projection = _IdentifierProjection.model_validate(
         {
             "kind": "declared_alias",
             "normalized_type": None,

@@ -5,7 +5,10 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain.tools import tool
 
 import app.chat.agent.pdf_chat as pdf_chat_module
-from app.chat.agent.tool.registration import build_pdf_chat_tools
+from app.chat.agent.tool.registration import (
+    build_pdf_chat_tools,
+    canonicalize_pdf_chat_tool_input,
+)
 from app.core.config import get_settings
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 
@@ -107,6 +110,22 @@ def test_retrieve_project_context_tool_accepts_optional_scope_and_document_id(
     assert "document_id" in retrieve_tool.args
     assert document_id_field.is_required() is False
     assert document_id_field.default is None
+
+
+def test_retrieve_project_context_tool_rejects_limit_above_twenty() -> None:
+    assert (
+        canonicalize_pdf_chat_tool_input(
+            tool_name="retrieve_project_context",
+            tool_input={"query": "bounded", "limit": 20},
+        ).limit
+        == 20
+    )
+
+    with pytest.raises(ValueError, match="less than or equal to 20"):
+        canonicalize_pdf_chat_tool_input(
+            tool_name="retrieve_project_context",
+            tool_input={"query": "unbounded", "limit": 21},
+        )
 
 
 def test_retrieve_project_context_tool_guides_query_rewriting(session_factory) -> None:

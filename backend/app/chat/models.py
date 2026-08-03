@@ -100,6 +100,12 @@ class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
     )
     content: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    canonical_index: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
     metadata_json: Mapped[dict[str, Any] | None] = mapped_column(
         NulStrippingJSON(),
         nullable=True,
@@ -115,3 +121,19 @@ class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     turn_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
 
     thread: Mapped["ChatThread"] = relationship(back_populates="messages")
+
+
+class ChatHistoryRevision(Base):
+    """Minimal canonical replacement marker for one transcript revision."""
+
+    __tablename__ = "chat_history_revisions"
+
+    thread_id: Mapped[UUID] = mapped_column(
+        ForeignKey("chat_threads.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # The last canonical message preserved before this revision's replacement.
+    # It deliberately has no message foreign key because a later, earlier edit
+    # may delete the message while the revision marker must remain readable.
+    prefix_last_message_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)

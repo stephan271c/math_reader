@@ -23,18 +23,20 @@ import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.s
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
 import type {
-  ChatMessageRead,
   ChatStreamRequest,
   ChatThreadCreate,
   DocumentChatAnchorRead,
 } from "@/lib/api-client/types.gen";
-import type { CanonicalChatHistory } from "@/lib/api/chat";
 import { createPendingSelection } from "@/lib/chat/scope";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
+import { publicUiPartsToPdfChatParts } from "@/lib/chat/metadata";
 import { queryKeys } from "@/lib/query-keys";
 import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
-import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
+import {
+  SELECTED_PROJECT_THREAD_HISTORY_PROFILE,
+  type CanonicalChatHistory,
+} from "@/lib/chat/threads/history-cache";
 import { useSettingsStore } from "@/lib/settings-store";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import {
@@ -78,6 +80,7 @@ import {
   boundedWait,
   defaultThreads,
   historyMessage,
+  type ChatHistoryFixtureMessage,
   newSettings,
   oldSettings,
   projectA,
@@ -395,9 +398,8 @@ export type RuntimeHarness = Readonly<{
   events: string[];
   invalidatedQueryKeys: readonly unknown[][];
   invalidateThreadMessages: (threadId: string) => Promise<void>;
-  messageRequests: Array<
-    Readonly<{ fromMessageId: string | null; threadId: string }>
-  >;
+  messageRequests: Array<Readonly<{ before: string | null; threadId: string }>>;
+  syncRequests: Array<Readonly<{ afterRevision: number; threadId: string }>>;
   messageCacheUpdateCount: (threadId: string) => number;
   pendingQueryCount: () => number;
   postThreadIds: string[];
@@ -444,7 +446,7 @@ export type RuntimeHarness = Readonly<{
     observation: Readonly<{
       activity: "idle" | "running";
       canonicalRevision?: number;
-      messages?: ChatMessageRead[];
+      messages?: ChatHistoryFixtureMessage[];
     }>,
   ) => void;
   setWorkspaceCaptureReadiness: (readiness: WorkspaceCaptureReadiness) => void;
@@ -470,7 +472,7 @@ export function renderRuntimeHarness(
     gateNavigation?: boolean;
     initialProjectId: string;
     initialThreadId?: string;
-    initialMessages?: ChatMessageRead[];
+    initialMessages?: ChatHistoryFixtureMessage[];
     initialRunningThreadIds?: readonly string[];
     initialDocumentAnchors?: readonly Readonly<{
       anchors: DocumentChatAnchorRead[];
@@ -479,13 +481,13 @@ export function renderRuntimeHarness(
     messagesResponse?: RuntimeHarnessResponse;
     messagesForRequest?: (
       request: Readonly<{
-        fromMessageId: string | null;
+        before: string | null;
         threadId: string;
       }>,
-    ) => ChatMessageRead[] | Promise<ChatMessageRead[]>;
+    ) => ChatHistoryFixtureMessage[] | Promise<ChatHistoryFixtureMessage[]>;
     messagesResponseForRequest?: (
       request: Readonly<{
-        fromMessageId: string | null;
+        before: string | null;
         requestNumber: number;
         threadId: string;
       }>,
@@ -571,13 +573,19 @@ export function renderRuntimeHarness(
   > = [];
   const streamBodies: ChatStreamRequest[] = [];
   const messageRequests: Array<
-    Readonly<{ fromMessageId: string | null; threadId: string }>
+    Readonly<{ before: string | null; threadId: string }>
+  > = [];
+  const syncRequests: Array<
+    Readonly<{ afterRevision: number; threadId: string }>
   > = [];
   const completedTailByThread = new Map<
     string,
-    Map<string, readonly [ChatMessageRead, ChatMessageRead]>
+    Map<string, readonly [ChatHistoryFixtureMessage, ChatHistoryFixtureMessage]>
   >();
-  const canonicalMessagesByThread = new Map<string, ChatMessageRead[]>();
+  const canonicalMessagesByThread = new Map<
+    string,
+    ChatHistoryFixtureMessage[]
+  >();
   const canonicalRevisionByThread = new Map<string, number>();
   const observationControllers = new Map<
     string,
@@ -590,7 +598,7 @@ export function renderRuntimeHarness(
     runningThreads.add(threadId);
   }
   const observationEncoder = new TextEncoder();
-  const canonicalMessages = (threadId: string): ChatMessageRead[] => {
+  const canonicalMessages = (threadId: string): ChatHistoryFixtureMessage[] => {
     let messages = canonicalMessagesByThread.get(threadId);
     if (!messages) {
       messages = [...(options.initialMessages ?? [])];
@@ -602,6 +610,68 @@ export function renderRuntimeHarness(
   const canonicalRevision = (threadId: string): number => {
     canonicalMessages(threadId);
     return canonicalRevisionByThread.get(threadId) ?? 0;
+  };
+  const historyWireMessage = (message: ChatHistoryFixtureMessage) => {
+    const metadata = message.metadata_json;
+    if (message.role === "human") {
+      return {
+        id: message.id,
+        role: "human" as const,
+        ...(metadata?.selections?.length
+          ? { selections: metadata.selections }
+          : {}),
+        text: message.content,
+      };
+    }
+    const parts = metadata?.ui_parts?.length
+      ? metadata.ui_parts
+      : message.content
+        ? [
+            {
+              type: "text" as const,
+              text: message.content,
+              state: "done" as const,
+            },
+          ]
+        : [];
+    return {
+      id: message.id,
+      parts,
+      role: "ai" as const,
+      ...(metadata?.citation_context
+        ? { citation_context: metadata.citation_context }
+        : {}),
+    };
+  };
+  const historyPage = (threadId: string) => ({
+    canonical_revision: canonicalRevision(threadId),
+    has_more: false,
+    messages: canonicalMessages(threadId).map(historyWireMessage),
+    next_cursor: null,
+  });
+  const historyPdfMessage = (
+    message: ChatHistoryFixtureMessage,
+  ): PdfChatMessage => {
+    const wire = historyWireMessage(message);
+    return wire.role === "human"
+      ? {
+          id: wire.id,
+          metadata: {
+            ...(wire.selections?.length ? { selections: wire.selections } : {}),
+          },
+          parts: [{ type: "text", text: wire.text }],
+          role: "user",
+        }
+      : {
+          id: wire.id,
+          metadata: {
+            ...(wire.citation_context
+              ? { citation_context: wire.citation_context }
+              : {}),
+          },
+          parts: publicUiPartsToPdfChatParts(wire.parts),
+          role: "assistant",
+        };
   };
   const emitObservation = (threadId: string) => {
     const encoded = observationEncoder.encode(
@@ -904,12 +974,14 @@ export function renderRuntimeHarness(
           title: normalizedBody.title,
           workspaceState: {
             ...normalizedBody.workspaceState,
-            schemaVersion: 1 as const,
           },
         };
         createdThreadByIdempotencyKey.set(operationKey, createdThread);
         createPayloadByIdempotencyKey.set(operationKey, payloadFingerprint);
         ensuredThreads.unshift(createdThread);
+      }
+      if (!createdThread) {
+        throw new Error("Expected the thread fixture to be initialized.");
       }
       createRequests.push({
         body: body as ChatThreadCreate,
@@ -953,7 +1025,11 @@ export function renderRuntimeHarness(
         (candidate) => candidate.id === threadId,
       );
       assert.ok(thread);
-      return Response.json({ ...thread, title: body.title });
+      return Response.json({
+        id: thread.id,
+        title: body.title,
+        updated_at: thread.updated_at,
+      });
     }
     if (request.method === "GET" && observationMatch) {
       const threadId = observationMatch[1];
@@ -984,11 +1060,41 @@ export function renderRuntimeHarness(
         { headers: { "content-type": "text/event-stream" }, status: 200 },
       );
     }
+    if (request.method === "GET" && url.pathname.endsWith("/messages/sync")) {
+      const threadId = url.pathname.split("/")[5];
+      const afterRevision = Number(url.searchParams.get("after_revision"));
+      syncRequests.push({ afterRevision, threadId });
+      events.push(`messages-sync:${threadId}:${afterRevision}`);
+      const cached = queryClient.getQueryData<CanonicalChatHistory>(
+        queryKeys.threadMessages(apiUrl, canonicalThreadId(threadId)),
+      );
+      const currentFixtures = canonicalMessages(threadId);
+      const current = currentFixtures.map(historyPdfMessage);
+      let commonPrefixLength = 0;
+      while (
+        cached?.messages[commonPrefixLength] &&
+        current[commonPrefixLength] &&
+        JSON.stringify(cached.messages[commonPrefixLength]) ===
+          JSON.stringify(current[commonPrefixLength])
+      ) {
+        commonPrefixLength += 1;
+      }
+      return Response.json({
+        canonical_revision: canonicalRevision(threadId),
+        messages: currentFixtures
+          .slice(commonPrefixLength)
+          .map(historyWireMessage),
+        prefix_last_message_id:
+          commonPrefixLength === 0
+            ? null
+            : currentFixtures[commonPrefixLength - 1]?.id,
+      });
+    }
     if (request.method === "GET" && url.pathname.endsWith("/messages")) {
       const threadId = url.pathname.split("/")[5];
-      const fromMessageId = url.searchParams.get("from_message_id");
+      const before = url.searchParams.get("before");
       events.push(`messages:${threadId}`);
-      const messageRequest = { fromMessageId, threadId };
+      const messageRequest = { before, threadId };
       messageRequests.push(messageRequest);
       const requestNumber = messageRequests.length;
       await messagesGate;
@@ -1003,45 +1109,22 @@ export function renderRuntimeHarness(
         });
       }
       if (options.messagesForRequest) {
-        return Response.json(await options.messagesForRequest(messageRequest), {
-          headers: {
-            "x-chat-canonical-revision": String(canonicalRevision(threadId)),
-          },
+        return Response.json({
+          canonical_revision: canonicalRevision(threadId),
+          has_more: false,
+          messages: (await options.messagesForRequest(messageRequest)).map(
+            historyWireMessage,
+          ),
+          next_cursor: null,
         });
       }
       if (options.messagesResponse) {
-        const headers = new Headers(options.messagesResponse.headers);
-        if (!headers.has("x-chat-canonical-revision")) {
-          headers.set(
-            "x-chat-canonical-revision",
-            String(canonicalRevision(threadId)),
-          );
-        }
         return new Response(options.messagesResponse.body ?? null, {
-          headers,
+          headers: options.messagesResponse.headers,
           status: options.messagesResponse.status,
         });
       }
-      if (fromMessageId) {
-        const tail = completedTailByThread.get(threadId)?.get(fromMessageId);
-        if (!tail) {
-          return Response.json(
-            {
-              error: {
-                code: "missing_completed_tail",
-                message: `No completed tail exists at ${fromMessageId}.`,
-              },
-            },
-            { status: 500 },
-          );
-        }
-        return Response.json(tail);
-      }
-      return Response.json(canonicalMessages(threadId), {
-        headers: {
-          "x-chat-canonical-revision": String(canonicalRevision(threadId)),
-        },
-      });
+      return Response.json(historyPage(threadId));
     }
     if (request.method === "GET" && retainedStreamMatch) {
       const [, threadId, streamId] = retainedStreamMatch;
@@ -1130,7 +1213,7 @@ export function renderRuntimeHarness(
         typeof init?.body === "string"
           ? JSON.parse(init.body)
           : await request.clone().json()
-      ) as { id?: unknown };
+      ) as Record<string, unknown>;
       postThreadIds.push(threadId);
       streamRequests.push({
         bodyThreadId: body.id,
@@ -1160,31 +1243,31 @@ export function renderRuntimeHarness(
       const assistantMessageId =
         options.assistantMessageIds?.[streamBodies.length - 1] ?? threadId;
       const cursorMessageId = (() => {
-        if (streamBody.trigger === "submit-message") {
-          return streamBody.message.id;
+        if (streamBody.command === "submit") {
+          return `server-human-${streamBodies.length}`;
+        }
+        if (streamBody.command === "edit") {
+          return streamBody.targetMessageId;
         }
         const completedTail = [
           ...(completedTailByThread.get(threadId)?.values() ?? []),
-        ].find(([, assistant]) => assistant.id === streamBody.messageId);
+        ].find(([, assistant]) => assistant.id === streamBody.targetMessageId);
         if (completedTail) return completedTail[0].id;
         const targetIndex = (options.initialMessages ?? []).findIndex(
-          (message) => message.id === streamBody.messageId,
+          (message) => message.id === streamBody.targetMessageId,
         );
         return targetIndex > 0 &&
           options.initialMessages?.[targetIndex - 1]?.role === "human"
           ? options.initialMessages[targetIndex - 1]!.id
-          : streamBody.messageId;
+          : streamBody.targetMessageId;
       })();
       const humanMessage = (() => {
-        if (streamBody.trigger === "submit-message") {
+        if (streamBody.command === "submit" || streamBody.command === "edit") {
           return historyMessage(
             threadId,
             cursorMessageId,
             "human",
-            streamBody.message.parts
-              .filter((part) => part.type === "text")
-              .map((part) => part.text)
-              .join(""),
+            streamBody.text,
           );
         }
         return (
@@ -1564,6 +1647,7 @@ export function renderRuntimeHarness(
     streamBodies,
     streams,
     stopRequests,
+    syncRequests,
     setThreadObservation: (threadId, observation) => {
       if (observation.messages) {
         canonicalMessagesByThread.set(threadId, [...observation.messages]);

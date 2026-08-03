@@ -4,8 +4,9 @@ import test from "node:test";
 import {
   createProjectChatThreadForApi,
   forkChatThreadAtMessageForApi,
+  getChatThreadHistoryPageForApi,
+  getChatThreadHistorySyncForApi,
   getChatThreadForApi,
-  listChatThreadMessagesForApi,
   listProjectChatThreadsForApi,
 } from "@/lib/api/chat";
 import { ApiError } from "@/lib/api/errors";
@@ -24,22 +25,19 @@ const workspaceState = {
 
 function threadResponse(threadId = "thread-1", projectId = "project-1") {
   return {
-    created_at: now,
     id: threadId,
-    preview: "Question",
     project_id: projectId,
     title: "Question",
     updated_at: now,
-    workspaceState: { ...workspaceState, schemaVersion: 1 },
+    workspaceState,
   };
 }
 
 function threadSummaryResponse(threadId = "thread-1", projectId = "project-1") {
-  const {
-    preview: _preview,
-    workspaceState: _workspaceState,
-    ...summary
-  } = threadResponse(threadId, projectId);
+  const { workspaceState: _workspaceState, ...summary } = threadResponse(
+    threadId,
+    projectId,
+  );
   return summary;
 }
 
@@ -90,10 +88,7 @@ test("thread creation sends one idempotency key and accepts the server UUID", as
       ),
   );
   assert.equal(initialized.id, createdThreadId);
-  assert.deepEqual(initialized.workspaceState, {
-    ...workspaceState,
-    schemaVersion: 1,
-  });
+  assert.deepEqual(initialized.workspaceState, workspaceState);
   assert.ok(request);
   assert.equal(request.method, "POST");
   assert.equal(request.url, `${apiUrl}/api/v1/projects/project-1/chat/threads`);
@@ -176,7 +171,6 @@ test("thread list summaries normalize without workspace state", async () => {
 
   assert.deepEqual(summaries, [
     {
-      created_at: now,
       id: threadId,
       project_id: "project-1",
       title: "Question",
@@ -199,92 +193,92 @@ test("full thread detail still requires workspace state", async () => {
   );
 });
 
-test("canonical reads preserve stable message ids and persisted UI parts", async () => {
-  const messages = await withMockFetch(
-    async () =>
-      jsonResponse(
-        [
+test("bounded canonical reads preserve stable message ids and ordered UI parts", async () => {
+  let requestUrl = "";
+  const page = await withMockFetch(
+    async (input, init) => {
+      requestUrl = (await captureFetchRequest(input, init)).url;
+      return jsonResponse({
+        canonical_revision: 2,
+        has_more: true,
+        messages: [
           {
-            content: "Question",
-            created_at: now,
             id: "human-1",
-            metadata_json: {
-              selections: [
-                {
-                  document_id: "document-1",
-                  document_title: "Notes",
-                  pages: [
-                    {
-                      page_index: 2,
-                      rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }],
-                    },
-                  ],
-                  text: "Selected theorem",
-                },
-              ],
-            },
             role: "human",
-            thread_id: "thread-1",
-            updated_at: now,
+            selections: [
+              {
+                document_id: "document-1",
+                document_title: "Notes",
+                pages: [
+                  {
+                    page_index: 2,
+                    rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }],
+                  },
+                ],
+                text: "Selected theorem",
+              },
+            ],
+            text: "Question",
           },
           {
-            content: "Answer",
-            created_at: now,
             id: "assistant-1",
-            metadata_json: {
-              ui_parts: [
-                { type: "reasoning", text: "Plan.", state: "done" },
-                { type: "step-start" },
-                {
-                  type: "tool-list_project_documents",
-                  toolCallId: "list-1",
-                  state: "output-available",
-                  input: {},
-                  output: [
-                    {
-                      id: "document-1",
-                      title: "Notes",
-                      status: "fully_indexed",
-                    },
-                  ],
-                  title: "Listing documents",
-                },
-                { type: "reasoning", text: "Checked.", state: "done" },
-                { type: "text", text: "Answer", state: "done" },
-              ],
-              citation_context: { current_pdf_document_id: null },
-            },
+            parts: [
+              { type: "reasoning", text: "Plan.", state: "done" },
+              { type: "step-start" },
+              {
+                type: "tool-list_project_documents",
+                toolCallId: "list-1",
+                state: "output-available",
+                input: {},
+                output: [
+                  {
+                    id: "document-1",
+                    title: "Notes",
+                    status: "fully_indexed",
+                  },
+                ],
+                title: "Listing documents",
+              },
+              { type: "reasoning", text: "Checked.", state: "done" },
+              { type: "text", text: "Answer", state: "done" },
+            ],
             role: "ai",
-            thread_id: "thread-1",
-            updated_at: now,
           },
           {
-            content: "Legacy answer",
-            created_at: now,
             id: "assistant-legacy",
-            metadata_json: {
-              ui_parts: [{ type: "step-start" }],
-            },
+            parts: [
+              { type: "step-start" },
+              { type: "text", text: "Legacy answer", state: "done" },
+            ],
             role: "ai",
-            thread_id: "thread-1",
-            updated_at: now,
           },
         ],
-        { headers: { "x-chat-canonical-revision": "2" } },
-      ),
-    () => listChatThreadMessagesForApi(apiUrl, threadId),
+        next_cursor: "older-page",
+      });
+    },
+    () =>
+      getChatThreadHistoryPageForApi(apiUrl, threadId, {
+        before: "newer-page",
+        limit: 3,
+      }),
   );
 
-  assert.equal(messages.canonicalRevision, 2);
+  assert.equal(
+    requestUrl,
+    `${apiUrl}/api/v1/chat/threads/thread-1/messages?before=newer-page&limit=3`,
+  );
+  assert.equal(page.canonicalRevision, 2);
+  assert.equal(page.hasMore, true);
+  assert.equal(page.nextCursor, "older-page");
   assert.deepEqual(
-    messages.messages.map(({ id, role }) => ({ id, role })),
+    page.messages.map(({ id, role }) => ({ id, role })),
     [
       { id: "human-1", role: "user" },
       { id: "assistant-1", role: "assistant" },
       { id: "assistant-legacy", role: "assistant" },
     ],
   );
-  assert.deepEqual(messages.messages[1].parts, [
+  assert.deepEqual(page.messages[1].parts, [
     { type: "reasoning", text: "Plan.", state: "done" },
     { type: "step-start" },
     {
@@ -298,11 +292,11 @@ test("canonical reads preserve stable message ids and persisted UI parts", async
     { type: "reasoning", text: "Checked.", state: "done" },
     { type: "text", text: "Answer", state: "done" },
   ]);
-  assert.deepEqual(messages.messages[2].parts, [
+  assert.deepEqual(page.messages[2].parts, [
     { type: "step-start" },
     { type: "text", text: "Legacy answer", state: "done" },
   ]);
-  assert.deepEqual(messages.messages[0].metadata?.selections, [
+  assert.deepEqual(page.messages[0].metadata?.selections, [
     {
       document_id: "document-1",
       document_title: "Notes",
@@ -315,15 +309,47 @@ test("canonical reads preserve stable message ids and persisted UI parts", async
       text: "Selected theorem",
     },
   ]);
-  assert.equal(messages.messages[1].metadata?.citation_context, undefined);
+  assert.equal(page.messages[1].metadata?.citation_context, undefined);
 });
 
-test("canonical reads reject a response without its server revision", async () => {
+test("canonical synchronization carries its request revision for ordering", async () => {
+  const synchronization = await withMockFetch(
+    async () =>
+      jsonResponse({
+        canonical_revision: 4,
+        messages: [{ id: "assistant-2", parts: [], role: "ai" }],
+        prefix_last_message_id: "human-2",
+      }),
+    () => getChatThreadHistorySyncForApi(apiUrl, threadId, 3),
+  );
+
+  assert.deepEqual(synchronization, {
+    canonicalRevision: 4,
+    messages: [
+      {
+        id: "assistant-2",
+        metadata: {},
+        parts: [],
+        role: "assistant",
+      },
+    ],
+    prefixLastMessageId: "human-2",
+    requestedAfterRevision: 3,
+  });
+});
+
+test("canonical reads reject an invalid server revision", async () => {
   await assert.rejects(
     withMockFetch(
-      async () => jsonResponse([]),
-      () => listChatThreadMessagesForApi(apiUrl, threadId),
+      async () =>
+        jsonResponse({
+          canonical_revision: -1,
+          has_more: false,
+          messages: [],
+          next_cursor: null,
+        }),
+      () => getChatThreadHistoryPageForApi(apiUrl, threadId),
     ),
-    /missing canonical revision/,
+    /invalid canonical revision/,
   );
 });

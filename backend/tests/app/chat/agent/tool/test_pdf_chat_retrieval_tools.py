@@ -252,7 +252,6 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         project_id=project_id,
         query="context",
         limit=2,
-        tool_call_id="call-rag",
     )
     document_results, document_artifact = await retrieve_project_context_impl(
         session_factory=session_factory,
@@ -276,14 +275,10 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
     ]
     assert document_results[0]["document_ref"] == "D1"
     assert document_results[0]["source_ref"] == "second-chunk"
-    assert project_artifact["toolCallId"] == "call-rag"
+    assert set(project_artifact) == {"sources"}
     assert [source["chunkId"] for source in project_artifact["sources"]] == [
         "second-chunk",
         "first-chunk",
-    ]
-    assert [source["documentRef"] for source in project_artifact["sources"]] == [
-        "D1",
-        "D2",
     ]
     assert [source["sourceRef"] for source in project_artifact["sources"]] == [
         "D1:second-chunk",
@@ -292,7 +287,6 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
     assert [source["chunkId"] for source in document_artifact["sources"]] == [
         "second-chunk"
     ]
-    assert document_artifact["sources"][0]["documentRef"] == "D1"
     assert document_artifact["sources"][0]["sourceRef"] == "second-chunk"
     assert (
         project_results[0]["citation_id"]
@@ -310,24 +304,15 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
     assert "line_regions" not in project_results[0]
     assert "statement_indices" not in project_results[0]
     assert "math_spans" not in project_results[0]
-    assert project_artifact["sources"][0]["sourceId"] == (
-        f"{second_document['id']}:chunk:second-chunk"
-    )
     assert project_artifact["sources"][0]["documentId"] == second_document["id"]
-    assert project_artifact["sources"][0]["documentTitle"] == "second"
     assert project_artifact["sources"][0]["citationId"] == (
         f"{second_document['id']}:chunk:second-chunk"
     )
     assert project_artifact["sources"][0]["title"] == "second"
-    assert project_artifact["sources"][0]["pageIndices"] == [0]
-    assert project_artifact["sources"][0]["pdf_regions"] == [
-        {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
-    ]
-    assert project_artifact["sources"][0]["line_regions"] == [
-        {"page_index": 0, "bbox_2d": [2.0, 3.0, 4.0, 5.0]}
-    ]
-    assert project_artifact["sources"][0]["markdownStartLine"] == 2
-    assert project_artifact["sources"][0]["markdownEndLine"] == 3
+    assert project_artifact["sources"][0]["target"] == {
+        "kind": "lines",
+        "regions": [{"page_index": 0, "bbox_2d": [2.0, 3.0, 4.0, 5.0]}],
+    }
     assert project_artifact["sources"][0]["snippet"] == "Second document context."
     assert project_results[0]["statements"] == [
         {
@@ -584,14 +569,12 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
         project_id=project_id,
         query="Theorem 4.5",
         document_id=current_document_id,
-        tool_call_id="call-current",
     )
     document_results = await statement_search_impl(
         session_factory=session_factory,
         project_id=project_id,
         query="Theorem 4.5",
         document_id=other_document["id"],
-        tool_call_id="call-other",
     )
     missing_result = await statement_search_impl(
         session_factory=session_factory,
@@ -623,49 +606,15 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
     assert result["used_by"] == ["Corollary 4.6"]
     assert "pdf_regions" not in result
     assert artifact == {
-        "toolCallId": "call-current",
-        "document_id": current_document["id"],
-        "document_title": "current",
-        "statement_index": 1,
+        "citationId": f"{current_document['id']}:statement:1",
+        "documentId": current_document["id"],
+        "title": "current",
+        "statementIndex": 1,
         "name": "Theorem 4.5",
-        "statement_type": "Theorem",
-        "author_label": "4.5",
-        "system_number": "2",
-        "identifiers": [
-            {
-                "kind": "author_label",
-                "normalized_type": "theorem",
-                "normalized_label": "4.5",
-                "display_value": "4.5",
-            },
-            {
-                "kind": "system_number",
-                "normalized_type": "theorem",
-                "normalized_label": "2",
-                "display_value": "2",
-            },
-        ],
-        "aliases": ["Theorem 4.5", "4.5", "2"],
-        "targets": [
-            {
-                "kind": "statement",
-                "label": "Highlight statement",
-                "page_indices": [2],
-                "line_regions": [
-                    {"page_index": 2, "bbox_2d": None, "global_line_index": 9}
-                ],
-                "pdf_regions": [{"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}],
-            },
-            {
-                "kind": "proof",
-                "label": "Highlight proof",
-                "page_indices": [3],
-                "line_regions": [
-                    {"page_index": 3, "bbox_2d": None, "global_line_index": 12}
-                ],
-                "pdf_regions": [{"page_index": 3, "bbox_2d": [5.0, 6.0, 7.0, 8.0]}],
-            },
-        ],
+        "target": {
+            "kind": "lines",
+            "regions": [{"page_index": 2, "bbox_2d": None, "global_line_index": 9}],
+        },
     }
     assert document_results is not None
     document_model, document_artifact = document_results
@@ -673,9 +622,8 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
         "other",
         "Theorem 4.5",
     )
-    assert document_artifact["toolCallId"] == "call-other"
-    assert document_artifact["document_title"] == "other"
-    assert document_artifact["statement_index"] == 0
+    assert document_artifact["title"] == "other"
+    assert document_artifact["statementIndex"] == 0
     assert missing_result is None
 
     with pytest.raises(ValueError, match="not linked"):

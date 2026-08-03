@@ -6,20 +6,17 @@ from dataclasses import dataclass
 from typing import TypeAlias
 from uuid import UUID
 
+from app.chat.context.selection_types import ChatSelection
 from app.chat.context.turn_context_snapshot import TurnContextSnapshot
-from app.chat.runs.message_metadata import ResolvedEditSelections
 from app.chat.repository import ChatRepository
-from app.documents.chat_anchors.service import DocumentChatAnchorService
-from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
-from app.documents.repositories.documents import DocumentsRepository
 
 
 @dataclass(frozen=True, slots=True)
 class ChatMessageUpdatePlan:
-    """Content plus the single immutable selection owner for an Edit."""
+    """Content and preserved turn context for an Edit."""
 
     content: str
-    resolved_selections: ResolvedEditSelections
+    selections: tuple[ChatSelection, ...]
     turn_context: TurnContextSnapshot
 
 
@@ -48,6 +45,7 @@ class EditReplacementPlan:
     turn_id: UUID
     delete_message_ids: tuple[UUID, ...]
     human_message_update: ChatMessageUpdatePlan
+    prefix_last_message_id: UUID | None = None
 
 
 RegenerationReplacementPlan: TypeAlias = (
@@ -78,18 +76,6 @@ async def apply_replacement_plan(
         message = loaded_messages[0]
         delete_messages = loaded_messages[1:]
         thread = await repository.reload_thread_for_metadata_mutation(thread_id)
-        anchor_service = DocumentChatAnchorService(
-            DocumentsRepository(repository.session),
-            DocumentChatAnchorRepository(repository.session),
-        )
-        resolved_selections = replacement_plan.human_message_update.resolved_selections
-        existing_anchors = (
-            await anchor_service.load_submitted_selection_anchors(
-                human_message=message,
-            )
-            if resolved_selections.selection_was_explicit
-            else ()
-        )
 
         repository.stage_turn_context_replacement_document_ledger(
             thread=thread,
@@ -98,16 +84,10 @@ async def apply_replacement_plan(
         message = await repository.update_human_message_for_edit(
             message,
             content=replacement_plan.human_message_update.content,
-            selections=resolved_selections.selections,
+            selections=replacement_plan.human_message_update.selections,
             turn_context=replacement_plan.human_message_update.turn_context,
             turn_id=replacement_plan.turn_id,
         )
-        if resolved_selections.selection_was_explicit:
-            anchor_service.stage_submitted_selection_anchor_reconciliation(
-                human_message=message,
-                selections=resolved_selections.selections,
-                existing=existing_anchors,
-            )
     elif isinstance(replacement_plan, AnsweredRegenerationReplacementPlan):
         delete_messages = await repository.list_messages_by_ids(
             thread_id=thread_id,

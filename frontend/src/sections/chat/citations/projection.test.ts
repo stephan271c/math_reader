@@ -7,26 +7,8 @@ import {
   multiChunkTargets,
 } from "@/sections/chat/citations/test-fixtures";
 import type { AssistantChatMessage } from "@/lib/chat/types";
-import type {
-  ChatMessageRead,
-  PublicChatMessageMetadata,
-} from "@/lib/api-client/types.gen";
-import { citationContext, persistedUiParts } from "@/lib/chat/metadata";
-
-const exactResolution = {
-  method: "exact" as const,
-  matched_label_kind: "author_label" as const,
-  label_normalization_tier: "exact" as const,
-  canonical_type: "Lemma",
-  matched_alias: "Lemma",
-  type_edit_distance: 0,
-  type_match_method: "exact" as const,
-  candidate_count: 1,
-  tied_candidate_count: 1,
-  ambiguous: false,
-  tie_breaker: "none" as const,
-  alternatives: [],
-};
+import type { ChatAssistantHistoryMessageRead } from "@/lib/api-client/types.gen";
+import { publicUiPartsToPdfChatParts } from "@/lib/chat/metadata";
 
 test("assistant citation projection exposes render-ready citation and highlight models", () => {
   const message: AssistantChatMessage = {
@@ -40,22 +22,14 @@ test("assistant citation projection exposes render-ready citation and highlight 
         type: "data-rag-sources",
         id: "call-rag",
         data: {
-          toolCallId: "call-rag",
           sources: [
             {
-              sourceId: "doc-1:chunk:chunk_001",
+              citationId: "doc-1:chunk:chunk_001",
               sourceRef: "chunk_001",
               documentId: "doc-1",
-              documentRef: "D1",
-              documentTitle: "Alpha Notes",
-              chunkId: "chunk_001",
-              citationId: "doc-1:chunk:chunk_001",
               title: "Alpha Notes",
-              pageIndices: [0],
-              markdownStartLine: null,
-              markdownEndLine: null,
-              line_regions: [],
-              pdf_regions: [],
+              chunkId: "chunk_001",
+              target: { kind: "pdf", pageIndices: [0], regions: [] },
               snippet: "Chunk one text",
             },
           ],
@@ -65,20 +39,12 @@ test("assistant citation projection exposes render-ready citation and highlight 
         type: "data-statement-search-source",
         id: "call-statement",
         data: {
-          toolCallId: "call-statement",
-          document_id: "doc-1",
-          document_title: "Alpha Notes",
-          statement_index: 4,
+          citationId: "doc-1:statement:4",
+          documentId: "doc-1",
+          title: "Alpha Notes",
+          statementIndex: 4,
           name: "Lemma 4.4",
-          targets: [
-            {
-              kind: "statement",
-              label: "Highlight statement",
-              page_indices: [2],
-              line_regions: [],
-              pdf_regions: [],
-            },
-          ],
+          target: { kind: "pdf", pageIndices: [2], regions: [] },
         },
       },
       { type: "text", text: "Use [source:chunk_001].", state: "done" },
@@ -120,7 +86,7 @@ test("assistant citation projection exposes render-ready citation and highlight 
     [
       {
         documentId: "doc-1",
-        label: "Highlight statement",
+        label: "Highlight Lemma 4.4",
         pageIndices: [2],
       },
     ],
@@ -135,13 +101,14 @@ test("assistant citation projection consumes typed source parts without decoding
     parts: [
       {
         type: "data-statement-search-source",
+        id: " call-with-significant-spacing ",
         data: {
-          toolCallId: " call-with-significant-spacing ",
-          document_id: "doc-1",
-          document_title: "Notes",
-          statement_index: 1,
+          citationId: "doc-1:statement:1",
+          documentId: "doc-1",
+          title: "Notes",
+          statementIndex: 1,
           name: "Lemma 1",
-          targets: [],
+          target: null,
         },
       },
     ],
@@ -236,20 +203,12 @@ test("backend mention annotations reuse a richer tool-derived statement target",
         type: "data-statement-search-source",
         id: "call-statement",
         data: {
-          toolCallId: "call-statement",
-          document_id: "doc-1",
-          document_title: "Alpha Notes",
-          statement_index: 4,
+          citationId: "doc-1:statement:4",
+          documentId: "doc-1",
+          title: "Alpha Notes",
+          statementIndex: 4,
           name: "Lemma 4.4",
-          targets: [
-            {
-              kind: "statement",
-              label: "Highlight statement",
-              page_indices: [2],
-              line_regions: [],
-              pdf_regions: [],
-            },
-          ],
+          target: { kind: "pdf", pageIndices: [2], regions: [] },
         },
       },
       { type: "text", text: "Use Lemma 4.4.", state: "done" },
@@ -264,7 +223,6 @@ test("backend mention annotations reuse a richer tool-derived statement target",
               overlap_group: null,
               statement_index: 4,
               statement_name: "Lemma 4.4",
-              resolution: exactResolution,
             },
           ],
         },
@@ -305,7 +263,6 @@ test("backend mention annotations create minimal unlocated targets without a cat
               overlap_group: null,
               statement_index: 4,
               statement_name: "Theorem 4.5",
-              resolution: { ...exactResolution, canonical_type: "Theorem" },
             },
           ],
         },
@@ -325,16 +282,9 @@ test("backend mention annotations create minimal unlocated targets without a cat
       kind: "statement",
       label: "Theorem 4.5",
       documentId: "doc-1",
-      documentTitle: undefined,
       statementIndex: 4,
       name: "Theorem 4.5",
-      statementType: null,
-      authorLabel: null,
-      systemNumber: null,
-      aliases: [],
       pageIndices: [],
-      markdownStartLine: null,
-      markdownEndLine: null,
       regions: [],
       snippet: null,
     },
@@ -366,7 +316,6 @@ test("once-per-target and explicit suppression apply across text parts", () => {
               overlap_group: null,
               statement_index: 4,
               statement_name: "Theorem 4.5",
-              resolution: exactResolution,
             },
             {
               text_part_index: 1,
@@ -375,7 +324,6 @@ test("once-per-target and explicit suppression apply across text parts", () => {
               overlap_group: null,
               statement_index: 4,
               statement_name: "Theorem 4.5",
-              resolution: exactResolution,
             },
           ],
         },
@@ -414,7 +362,6 @@ test("image alt and reference-style links stay protected during projection", () 
             overlap_group: null,
             statement_index: 4,
             statement_name: "Theorem 4.5",
-            resolution: exactResolution,
           })),
         },
       },
@@ -429,19 +376,12 @@ test("image alt and reference-style links stay protected during projection", () 
 
 test("ambiguous explicit chunk tokens remain literal during projection", () => {
   const source = (documentId: string, documentTitle: string) => ({
-    sourceId: `${documentId}:chunk:shared`,
+    citationId: `${documentId}:chunk:shared`,
     sourceRef: "shared",
     documentId,
-    documentRef: documentId,
-    documentTitle,
-    chunkId: "shared",
-    citationId: `${documentId}:chunk:shared`,
     title: documentTitle,
-    pageIndices: [0],
-    markdownStartLine: null,
-    markdownEndLine: null,
-    line_regions: [],
-    pdf_regions: [],
+    chunkId: "shared",
+    target: { kind: "pdf" as const, pageIndices: [0], regions: [] },
     snippet: null,
   });
   const message: AssistantChatMessage = {
@@ -451,8 +391,8 @@ test("ambiguous explicit chunk tokens remain literal during projection", () => {
     parts: [
       {
         type: "data-rag-sources",
+        id: "retrieve-shared",
         data: {
-          toolCallId: "retrieve-shared",
           sources: [
             source("doc-1", "First Notes"),
             source("doc-2", "Second Notes"),
@@ -483,12 +423,11 @@ test("live final delivery and history reload produce the same projection", () =>
             overlap_group: null,
             statement_index: 4,
             statement_name: "Theorem 4.5",
-            resolution: exactResolution,
           },
         ],
       },
     },
-  ] satisfies NonNullable<PublicChatMessageMetadata["ui_parts"]>;
+  ] satisfies AssistantChatMessage["parts"];
   const liveMessage: AssistantChatMessage = {
     id: "assistant-live",
     role: "assistant",
@@ -497,23 +436,17 @@ test("live final delivery and history reload produce the same projection", () =>
     },
     parts: completedParts,
   };
-  const historyRow: ChatMessageRead = {
+  const historyRow: ChatAssistantHistoryMessageRead = {
     id: "assistant-history",
-    thread_id: "thread-1",
     role: "ai",
-    content: "Use Theorem 4.5.",
-    metadata_json: {
-      citation_context: { current_pdf_document_id: "doc-1" },
-      ui_parts: completedParts,
-    },
-    created_at: "2026-08-01T00:00:00Z",
-    updated_at: "2026-08-01T00:00:00Z",
+    citation_context: { current_pdf_document_id: "doc-1" },
+    parts: completedParts,
   };
   const historyMessage: AssistantChatMessage = {
     id: historyRow.id,
     role: "assistant",
-    metadata: { citation_context: citationContext(historyRow) },
-    parts: persistedUiParts(historyRow),
+    metadata: { citation_context: historyRow.citation_context },
+    parts: publicUiPartsToPdfChatParts(historyRow.parts),
   };
 
   assert.deepEqual(
@@ -542,7 +475,6 @@ test("malformed annotation part indices and bounds fail at projection", () => {
               overlap_group: null,
               statement_index: 4,
               statement_name: "Theorem 4.5",
-              resolution: exactResolution,
             },
           ],
         },
@@ -603,25 +535,6 @@ test("malformed annotation part indices and bounds fail at projection", () => {
       /Statement mention span must be non-empty/,
     ],
     [{ ...occurrence, overlap_group: " " }, /Expected a non-empty string/],
-    [
-      {
-        ...occurrence,
-        resolution: { ...occurrence.resolution, candidate_count: 0 },
-      },
-      /Expected a positive integer/,
-    ],
-    [
-      {
-        ...occurrence,
-        resolution: {
-          ...occurrence.resolution,
-          candidate_count: 2,
-          tied_candidate_count: 2,
-          ambiguous: false,
-        },
-      },
-      /Ambiguity must match tied candidate count/,
-    ],
   ] as const) {
     assert.throws(
       () =>
@@ -640,7 +553,7 @@ test("malformed annotation part indices and bounds fail at projection", () => {
   }
 });
 
-test("assistant citation projection ignores raw retrieve_project_context output without decoded data parts", () => {
+test("assistant citation projection ignores a completed tool marker without citation data parts", () => {
   const message: AssistantChatMessage = {
     id: "assistant-1",
     role: "assistant",
@@ -650,24 +563,8 @@ test("assistant citation projection ignores raw retrieve_project_context output 
         type: "tool-retrieve_project_context",
         toolCallId: "call-rag",
         state: "output-available",
-        input: { query: "lemma", scope: null, document_id: null },
-        output: [
-          {
-            document_id: "doc-1",
-            document_title: "Alpha Notes",
-            chunk_id: "chunk_001",
-            citation_id: "doc-1:chunk:chunk_001",
-            score: 0.1,
-            text: "Chunk one text",
-            markdown_location: {
-              start_line: 10,
-              end_line: 12,
-              start_offset: 100,
-              end_offset: 200,
-            },
-            statements: [],
-          },
-        ],
+        input: { summary: "Retrieved project context" },
+        output: null,
       },
     ],
   };
@@ -737,38 +634,23 @@ test("assistant citation projection uses one index for markdown and source rows"
         type: "data-rag-sources",
         id: "call-rag",
         data: {
-          toolCallId: "call-rag",
           sources: [
             {
-              sourceId: "doc-1:chunk:chunk_001",
+              citationId: "doc-1:chunk:chunk_001",
               sourceRef: "chunk_001",
               documentId: "doc-1",
-              documentRef: "D1",
-              documentTitle: "Alpha Notes",
-              chunkId: "chunk_001",
-              citationId: "doc-1:chunk:chunk_001",
               title: "Alpha Notes",
-              pageIndices: [0],
-              markdownStartLine: 10,
-              markdownEndLine: 12,
-              line_regions: [],
-              pdf_regions: [],
+              chunkId: "chunk_001",
+              target: { kind: "pdf", pageIndices: [0], regions: [] },
               snippet: "Chunk one text",
             },
             {
-              sourceId: "doc-1:chunk:chunk_002",
+              citationId: "doc-1:chunk:chunk_002",
               sourceRef: "chunk_002",
               documentId: "doc-1",
-              documentRef: "D1",
-              documentTitle: "Alpha Notes",
-              chunkId: "chunk_002",
-              citationId: "doc-1:chunk:chunk_002",
               title: "Alpha Notes",
-              pageIndices: [1],
-              markdownStartLine: 20,
-              markdownEndLine: 22,
-              line_regions: [],
-              pdf_regions: [],
+              chunkId: "chunk_002",
+              target: { kind: "pdf", pageIndices: [1], regions: [] },
               snippet: "Chunk two text",
             },
           ],

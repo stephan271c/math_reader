@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, NotRequired, TypedDict
+from itertools import islice
+from typing import Any, Literal, NotRequired, TypedDict
 
 from doc_processing.layout.geometry_types import BBox2D, parse_strict_bbox_2d
 
@@ -28,6 +29,25 @@ class AppLineRegionPayload(TypedDict):
     global_line_index: NotRequired[int]
     block_index: NotRequired[int]
     line_index: NotRequired[int]
+
+
+class CitationLineTarget(TypedDict):
+    """Preferred line-aware navigation geometry for one citation."""
+
+    kind: Literal["lines"]
+    regions: list[AppLineRegionPayload]
+
+
+class CitationPdfTarget(TypedDict):
+    """Fallback PDF navigation geometry for one citation."""
+
+    kind: Literal["pdf"]
+    pageIndices: list[int]
+    regions: list[AppPdfRegionPayload]
+
+
+CitationPreferredTarget = CitationLineTarget | CitationPdfTarget
+MAX_CITATION_TARGET_REGIONS = 64
 
 
 class RegionGeometryContractError(ValueError):
@@ -241,6 +261,33 @@ def line_regions_to_payload(
     regions: Iterable[AppLineRegion],
 ) -> list[AppLineRegionPayload]:
     return [region.to_payload() for region in regions]
+
+
+def preferred_citation_target(
+    *,
+    page_indices: Iterable[int],
+    line_regions: Iterable[AppLineRegion],
+    pdf_regions: Iterable[AppPdfRegion],
+) -> CitationPreferredTarget | None:
+    """Project one preferred citation geometry channel for browser navigation."""
+
+    line_payloads = line_regions_to_payload(
+        islice(line_regions, MAX_CITATION_TARGET_REGIONS)
+    )
+    if line_payloads:
+        return {"kind": "lines", "regions": line_payloads}
+
+    page_index_values = list(islice(page_indices, MAX_CITATION_TARGET_REGIONS))
+    pdf_payloads = pdf_regions_to_payload(
+        islice(pdf_regions, MAX_CITATION_TARGET_REGIONS)
+    )
+    if page_index_values or pdf_payloads:
+        return {
+            "kind": "pdf",
+            "pageIndices": page_index_values,
+            "regions": pdf_payloads,
+        }
+    return None
 
 
 def _bbox_2d_from_canonical_payload(value: list[float]) -> BBox2D:

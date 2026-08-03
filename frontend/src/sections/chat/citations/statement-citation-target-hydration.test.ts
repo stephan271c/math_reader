@@ -22,21 +22,16 @@ function installFetchMock(t: { after: (fn: () => void) => void }) {
 
     if (
       request.method === "GET" &&
-      url.pathname === "/api/v1/documents/doc-1/statements/3"
+      url.pathname === "/api/v1/documents/doc-1/statements/3/citation-target"
     ) {
       return Response.json({
         document_id: "doc-1",
-        document_title: "Paper.pdf",
         name: "Theorem A",
-        page_indices: [4],
-        line_regions: [{ page_index: 4, bbox_2d: [1, 2, 3, 4] }],
-        pdf_regions: [{ page_index: 4, bbox_2d: [5, 6, 7, 8] }],
         statement_index: 3,
-        statement_text: "Detailed theorem text.",
-        proof_text: "Proof geometry must not hydrate the statement target.",
-        proof_page_indices: [9],
-        proof_line_regions: [{ page_index: 9, bbox_2d: [9, 10, 11, 12] }],
-        proof_pdf_regions: [{ page_index: 9, bbox_2d: [13, 14, 15, 16] }],
+        target: {
+          kind: "lines",
+          regions: [{ page_index: 4, bbox_2d: [1, 2, 3, 4] }],
+        },
       });
     }
 
@@ -48,7 +43,7 @@ function installFetchMock(t: { after: (fn: () => void) => void }) {
   return calls;
 }
 
-test("statement citation hydration fetches detail once and never loads a catalog", async (t) => {
+test("statement citation hydration fetches a compact target once and never loads a catalog", async (t) => {
   const calls = installFetchMock(t);
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -86,10 +81,6 @@ test("statement citation hydration fetches detail once and never loads a catalog
     pageIndices: [],
     regions: [],
     statementIndex: 3,
-    statementType: null,
-    authorLabel: null,
-    systemNumber: null,
-    aliases: [],
   };
 
   const first = await currentHydrate()(unlocated);
@@ -99,7 +90,9 @@ test("statement citation hydration fetches detail once and never loads a catalog
   assert.deepEqual(second.pageIndices, [4]);
   assert.deepEqual(first.regions, [{ page_index: 4, bbox_2d: [1, 2, 3, 4] }]);
   assert.deepEqual(second.regions, first.regions);
-  assert.deepEqual(calls, ["GET /api/v1/documents/doc-1/statements/3"]);
+  assert.deepEqual(calls, [
+    "GET /api/v1/documents/doc-1/statements/3/citation-target",
+  ]);
 
   const located = { ...unlocated, pageIndices: [0] };
   const chunk = chunkCitationTarget({
@@ -108,6 +101,8 @@ test("statement citation hydration fetches detail once and never loads a catalog
   });
   assert.equal(await currentHydrate()(located), located);
   assert.equal(await currentHydrate()(chunk), chunk);
-  assert.deepEqual(calls, ["GET /api/v1/documents/doc-1/statements/3"]);
+  assert.deepEqual(calls, [
+    "GET /api/v1/documents/doc-1/statements/3/citation-target",
+  ]);
   view.unmount();
 });

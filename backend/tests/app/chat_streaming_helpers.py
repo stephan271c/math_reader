@@ -33,7 +33,7 @@ from tests.app.chat_agent_helpers import (
 )
 
 
-_EMPTY_SUCCESS_CHUNK_TYPES = ("start", "message-metadata", "finish", "[DONE]")
+_EMPTY_SUCCESS_CHUNK_TYPES = ("start", "finish", "[DONE]")
 
 
 def _ui_chunks(body: str) -> list[dict | str]:
@@ -65,29 +65,24 @@ def assert_empty_success_chunks(body: str) -> None:
     assert [
         chunk if isinstance(chunk, str) else chunk["type"] for chunk in chunks
     ] == list(_EMPTY_SUCCESS_CHUNK_TYPES)
-    start_chunk = _expected_start_chunk(chunks[0])
-    assert chunks[0] == start_chunk
-    assert chunks[1] == {
-        "type": "message-metadata",
-        "messageMetadata": start_chunk["messageMetadata"],
-    }
-    assert chunks[2] == {"type": "finish", "finishReason": "stop"}
-    assert chunks[3] == "[DONE]"
+    _expected_start_chunk(chunks[0])
+    assert chunks[1] == {"type": "finish", "finishReason": "stop"}
+    assert chunks[2] == "[DONE]"
 
 
 def _expected_start_chunk(chunk: dict | str) -> dict[str, Any]:
     assert isinstance(chunk, dict)
-    assert set(chunk) == {"type", "messageId", "messageMetadata"}
+    assert set(chunk) in (
+        {"type", "messageId"},
+        {"type", "messageId", "messageMetadata"},
+    )
     assert chunk["type"] == "start"
     message_id = chunk["messageId"]
     assert isinstance(message_id, str)
     UUID(message_id)
-    assert chunk["messageMetadata"] == {"backend_message_id": message_id}
-    return {
-        "type": "start",
-        "messageId": message_id,
-        "messageMetadata": {"backend_message_id": message_id},
-    }
+    if "messageMetadata" in chunk:
+        assert set(chunk["messageMetadata"]) == {"citation_context"}
+    return chunk
 
 
 def _message_stream_part(text: str) -> dict:
@@ -129,26 +124,40 @@ async def _create_chat_thread(
 
 
 def _submit_body(
-    thread_id: str,
     text: str,
-    *,
-    message_id=None,
     **extra,
 ) -> dict[str, object]:
     return {
-        "id": thread_id,
-        "trigger": "submit-message",
-        "message": {
-            "id": str(message_id or uuid4()),
-            "role": "user",
-            "parts": [{"type": "text", "text": text}],
-        },
+        "command": "submit",
+        "text": text,
         "selections": [],
         "workspaceState": {
             "openDocumentIds": [],
             "activeDocumentId": None,
             "pageByDocumentId": {},
         },
+        **extra,
+    }
+
+
+def _edit_body(target_message_id: str, text: str, **extra) -> dict[str, object]:
+    return {
+        "command": "edit",
+        "targetMessageId": target_message_id,
+        "text": text,
+        "workspaceState": {
+            "openDocumentIds": [],
+            "activeDocumentId": None,
+            "pageByDocumentId": {},
+        },
+        **extra,
+    }
+
+
+def _regenerate_body(target_message_id: str, **extra) -> dict[str, object]:
+    return {
+        "command": "regenerate",
+        "targetMessageId": target_message_id,
         **extra,
     }
 
@@ -161,7 +170,7 @@ async def _new_thread(client, name: str) -> dict:
 async def _messages(client, thread_id: str) -> list[dict]:
     response = await client.get(f"/api/v1/chat/threads/{thread_id}/messages")
     assert response.status_code == 200
-    return response.json()
+    return response.json()["messages"]
 
 
 async def _chat_stream_timing_events(
@@ -195,12 +204,16 @@ async def _cancel_unsettled_task(task: asyncio.Task[Any] | None) -> None:
         raise AssertionError("cancelled task did not settle within 1 second")
 
 
-async def _direct_stream_response(app, body: dict[str, object]):
+async def _direct_stream_response(
+    app,
+    thread_id: UUID,
+    body: dict[str, object],
+):
     request = Request({"type": "http", "app": app, "headers": []})
-    request.state.request_id = f"req-{body['id']}"
+    request.state.request_id = f"req-{thread_id}"
     async with get_session_factory()() as session:
         return await stream_chat_response(
-            thread_id=UUID(str(body["id"])),
+            thread_id=thread_id,
             payload=ChatStreamRequest.model_validate(body),
             request=request,
             session=session,

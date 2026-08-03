@@ -43,7 +43,6 @@ from app.chat.streaming.persistence import (
 from app.chat.streaming.protocol import (
     DataStatementMentionAnnotationsChunk,
     FinishChunk,
-    MessageMetadataChunk,
     StartChunk,
     StreamChunk,
 )
@@ -211,7 +210,6 @@ async def stream_chat_run(
         mapper = StreamEventMapper(state)
         citation_context = citation_context_from_chat_context(prepared.context)
         message_metadata = stream_message_metadata(
-            assistant_message_id=state.assistant_message_id,
             citation_context=citation_context,
         )
 
@@ -289,6 +287,7 @@ async def stream_chat_run(
             nonlocal annotation_part
             annotation_part = await persist_assistant_message(
                 thread_id=thread_id,
+                human_message_id=prepared.human_message_id,
                 assistant_message_id=state.assistant_message_id,
                 turn_id=prepared.turn_id,
                 emitted_text=completed_assistant.emitted_text,
@@ -307,7 +306,6 @@ async def stream_chat_run(
 
         if annotation_part is not None:
             yield DataStatementMentionAnnotationsChunk(data=annotation_part.data)
-        yield MessageMetadataChunk(messageMetadata=message_metadata)
         yield FinishChunk(finishReason="stop")
         execution.select_delivery_terminal(RetainedChatRunOutcome.COMPLETED)
     except (asyncio.CancelledError, GeneratorExit) as exc:

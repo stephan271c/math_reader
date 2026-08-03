@@ -39,7 +39,6 @@ function documentFixture(id: string): DocumentRead {
 
 function threadFixture(id: string, projectId: string): ChatThreadSummary {
   return {
-    created_at: now,
     id: canonicalThreadId(id),
     project_id: projectId,
     title: id,

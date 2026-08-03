@@ -1,7 +1,8 @@
 import type { DocumentRead, ProjectRead } from "../../../src/lib/api/backend";
 import type {
-  ChatMessageRead,
-  ChatThreadRead,
+  ChatAssistantHistoryMessageRead,
+  ChatHumanHistoryMessageRead,
+  ChatThreadDetailRead,
   DocumentChatAnchorRead,
   ExtractionPipelineConfig,
 } from "../../../src/lib/api-client/types.gen";
@@ -45,7 +46,7 @@ export type SidebarWorkflowRequestLog = {
     projectId: string;
   }>;
   messageRequests: Array<{
-    fromMessageId: string | null;
+    before: string | null;
     threadId: string;
   }>;
   regenerateBodies: unknown[];
@@ -68,14 +69,26 @@ export type SidebarWorkflowRequestLog = {
 
 export type SidebarWorkflowState = {
   anchorsByDocument: Partial<Record<string, DocumentChatAnchorRead[]>>;
+  canonicalChangesByThread: Partial<
+    Record<
+      string,
+      Array<{ prefixLastMessageId: string | null; revision: number }>
+    >
+  >;
+  canonicalRevisionsByThread: Partial<Record<string, number>>;
   documentsByProject: Partial<Record<string, DocumentRead[]>>;
   knownDocumentIds: Set<string>;
   log: SidebarWorkflowRequestLog;
-  messagesByThread: Partial<Record<string, ChatMessageRead[]>>;
+  messagesByThread: Partial<
+    Record<
+      string,
+      Array<ChatHumanHistoryMessageRead | ChatAssistantHistoryMessageRead>
+    >
+  >;
   projects: ProjectRead[];
   runningThreadIds: Set<string>;
   stoppedThreadIds: Set<string>;
-  threadsByProject: Partial<Record<string, ChatThreadRead[]>>;
+  threadsByProject: Partial<Record<string, ChatThreadDetailRead[]>>;
 };
 
 export function documentFixture(
@@ -92,10 +105,9 @@ export function documentFixture(
 export function threadFixture(
   id: string,
   title: string,
-  preview: string,
   projectId = PROJECT_ALPHA_ID,
-): ChatThreadRead {
-  return baseThreadFixture(id, title, preview, projectId, now);
+): ChatThreadDetailRead {
+  return baseThreadFixture(id, title, projectId, now);
 }
 
 export function chatAnchorFixture(documentId: string): DocumentChatAnchorRead {
@@ -108,11 +120,10 @@ export function chatAnchorFixture(documentId: string): DocumentChatAnchorRead {
   );
 }
 
-function alphaExtraThread(index: number): ChatThreadRead {
+function alphaExtraThread(index: number): ChatThreadDetailRead {
   return threadFixture(
     `33333333-3333-4333-8333-${String(index).padStart(12, "0")}`,
     `Alpha extra thread ${index}`,
-    `Alpha extra thread ${index} preview`,
   );
 }
 
@@ -135,6 +146,8 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
     anchorsByDocument: {
       [DOC_INDEXED_ID]: [chatAnchorFixture(DOC_INDEXED_ID)],
     },
+    canonicalChangesByThread: {},
+    canonicalRevisionsByThread: {},
     documentsByProject,
     knownDocumentIds: new Set(
       Object.values(documentsByProject).flatMap((projectDocuments) =>
@@ -162,12 +175,8 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
     stoppedThreadIds: new Set(),
     threadsByProject: {
       [PROJECT_ALPHA_ID]: [
-        threadFixture(THREAD_FIRST_ID, "First thread", "First thread preview"),
-        threadFixture(
-          THREAD_SECOND_ID,
-          "Second thread",
-          "Second thread preview",
-        ),
+        threadFixture(THREAD_FIRST_ID, "First thread"),
+        threadFixture(THREAD_SECOND_ID, "Second thread"),
         ...Array.from({ length: 59 }, (_, index) =>
           alphaExtraThread(index + 3),
         ),

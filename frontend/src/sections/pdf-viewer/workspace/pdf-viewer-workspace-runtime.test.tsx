@@ -99,9 +99,7 @@ function threadFixture(
   workspaceState: ChatThread["workspaceState"],
 ): ChatThread {
   return {
-    created_at: NOW,
     id: canonicalThreadId(id),
-    preview: id,
     project_id: PROJECT_ID,
     title: id,
     updated_at: NOW,
@@ -336,19 +334,16 @@ test("runtime publishes capture only for its current hydrated workspace scope", 
     activeDocumentId: "doc-a",
     openDocumentIds: ["doc-a"],
     pageByDocumentId: { "doc-a": 2 },
-    schemaVersion: 1,
   });
   const replacementThreadA = threadFixture(THREAD_A, {
     activeDocumentId: "doc-a-stale",
     openDocumentIds: ["doc-a", "doc-a-stale"],
     pageByDocumentId: { "doc-a": 2, "doc-a-stale": 4 },
-    schemaVersion: 1,
   });
   const threadB = threadFixture(THREAD_B, {
     activeDocumentId: "doc-b",
     openDocumentIds: ["doc-b"],
     pageByDocumentId: { "doc-b": 7 },
-    schemaVersion: 1,
   });
 
   useWorkspaceStateStore.setState({

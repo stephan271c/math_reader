@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from bisect import bisect_left
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -131,6 +132,33 @@ class RetainedChatReaderKind(StrEnum):
     RESUME = "resume"
 
 
+class RetainedChatRunCursorErrorReason(StrEnum):
+    """Why a byte cursor cannot address the active retained stream."""
+
+    NEGATIVE = "negative"
+    PAST_END = "past_end"
+    NOT_EVENT_BOUNDARY = "not_event_boundary"
+
+
+class RetainedChatRunCursorError(ValueError):
+    """An explicit retained byte cursor does not name an event boundary."""
+
+    def __init__(
+        self,
+        *,
+        reason: RetainedChatRunCursorErrorReason,
+        cursor: int,
+        retained_end: int,
+    ) -> None:
+        self.reason = reason
+        self.cursor = cursor
+        self.retained_end = retained_end
+        super().__init__(
+            f"Retained chat cursor is {reason.value}: "
+            f"cursor={cursor}, retained_end={retained_end}."
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class RetainedChatRunLimits:
     """Fixed in-memory limits for the trusted single-process topology."""
@@ -167,6 +195,7 @@ class _RetainedChatRun:
     admission_returned: asyncio.Event
     lifecycle_task: asyncio.Task[RetainedChatRunOutcome] | None = None
     chunks: list[bytes] = field(default_factory=list)
+    chunk_end_offsets: list[int] = field(default_factory=list)
     byte_count: int = 0
     reader_count: int = 0
     cancellation_reason: RetainedChatRunSettlementReason | None = None
@@ -207,12 +236,14 @@ class RetainedChatRunReader(AsyncIterator[bytes]):
         run: _RetainedChatRun,
         kind: RetainedChatReaderKind,
         request_id: str | None,
+        *,
+        chunk_offset: int = 0,
     ) -> None:
         self._manager = manager
         self._run = run
         self._kind = kind
         self._request_id = request_id
-        self._offset = 0
+        self._offset = chunk_offset
         self._closed = False
         self._close_task: asyncio.Task[None] | None = None
 
@@ -384,13 +415,25 @@ class RetainedChatRunManager:
         *,
         thread_id: UUID,
         stream_id: UUID,
+        cursor: int,
         request_id: str | None = None,
     ) -> RetainedChatRunReader | None:
-        """Attach at byte zero only while the exact producer remains active."""
+        """Attach at an event-aligned byte cursor while the producer is active."""
 
         reader: RetainedChatRunReader | None = None
         async with self._changed:
             run = self._active_runs_by_stream.get(stream_id)
+            if cursor < 0:
+                retained_end = (
+                    run.byte_count
+                    if run is not None and run.thread_id == thread_id
+                    else 0
+                )
+                raise RetainedChatRunCursorError(
+                    reason=RetainedChatRunCursorErrorReason.NEGATIVE,
+                    cursor=cursor,
+                    retained_end=retained_end,
+                )
             if run is None:
                 miss_reason = "inactive"
             elif run.thread_id != thread_id:
@@ -426,12 +469,14 @@ class RetainedChatRunManager:
                 )
             else:
                 miss_reason = None
+                chunk_offset = self._chunk_offset_for_cursor_locked(run, cursor)
                 run.reader_count += 1
                 reader = RetainedChatRunReader(
                     self,
                     run,
                     RetainedChatReaderKind.RESUME,
                     request_id,
+                    chunk_offset=chunk_offset,
                 )
             lifecycle_metrics = self._lifecycle_metrics_locked()
 
@@ -990,6 +1035,7 @@ class RetainedChatRunManager:
                 raise failure
             run.chunks.append(chunk)
             run.byte_count += len(chunk)
+            run.chunk_end_offsets.append(run.byte_count)
             self._retained_bytes += len(chunk)
             self._changed.notify_all()
 
@@ -1036,6 +1082,7 @@ class RetainedChatRunManager:
             if terminal_bytes:
                 run.chunks.append(terminal_bytes)
                 run.byte_count += len(terminal_bytes)
+                run.chunk_end_offsets.append(run.byte_count)
                 self._retained_bytes += len(terminal_bytes)
             if run.reader_count == 0:
                 self._release_buffer_locked(run)
@@ -1101,6 +1148,40 @@ class RetainedChatRunManager:
                     "Reader woke before retained chat terminal publication."
                 )
             return None
+
+    @staticmethod
+    def _chunk_offset_for_cursor_locked(
+        run: _RetainedChatRun,
+        cursor: int,
+    ) -> int:
+        """Map one validated byte/event boundary to its next retained chunk."""
+
+        if cursor < 0:
+            raise RetainedChatRunCursorError(
+                reason=RetainedChatRunCursorErrorReason.NEGATIVE,
+                cursor=cursor,
+                retained_end=run.byte_count,
+            )
+        if cursor > run.byte_count:
+            raise RetainedChatRunCursorError(
+                reason=RetainedChatRunCursorErrorReason.PAST_END,
+                cursor=cursor,
+                retained_end=run.byte_count,
+            )
+        if cursor == 0:
+            return 0
+
+        boundary_index = bisect_left(run.chunk_end_offsets, cursor)
+        if (
+            boundary_index == len(run.chunk_end_offsets)
+            or run.chunk_end_offsets[boundary_index] != cursor
+        ):
+            raise RetainedChatRunCursorError(
+                reason=RetainedChatRunCursorErrorReason.NOT_EVENT_BOUNDARY,
+                cursor=cursor,
+                retained_end=run.byte_count,
+            )
+        return boundary_index + 1
 
     async def _close_reader(
         self,
@@ -1246,6 +1327,7 @@ class RetainedChatRunManager:
         self._retained_bytes -= run.byte_count
         run.byte_count = 0
         run.chunks.clear()
+        run.chunk_end_offsets.clear()
 
     def _lifecycle_metrics_locked(self) -> dict[str, int]:
         return {
@@ -1331,6 +1413,8 @@ def get_retained_chat_run_manager(request: Request) -> RetainedChatRunManager:
 __all__ = [
     "RetainedChatObservationSubscription",
     "RetainedChatRunAdmission",
+    "RetainedChatRunCursorError",
+    "RetainedChatRunCursorErrorReason",
     "RetainedChatRunLimits",
     "RetainedChatRunManager",
     "RetainedChatRunExecution",

@@ -10,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.chat.assistant_payloads import (
     AssistantStatementMentionAnnotationsData,
     AssistantStatementMentionOccurrence,
-    AssistantStatementMentionResolution,
 )
 from app.chat.context.assistant_metadata import (
     AssistantStatementMentionAnnotationsPart,
@@ -24,10 +23,7 @@ from app.statement_index.mentions import (
     statement_name_registry_from_document_records,
 )
 from app.statement_index.repository import StatementIndexRepository
-from app.statement_index.resolution import (
-    StatementNameRegistryEntry,
-    StatementNameResolution,
-)
+from app.statement_index.resolution import StatementNameRegistryEntry
 from app.statement_index.schemas import DocumentStatementIndexRecord
 
 
@@ -72,7 +68,6 @@ def build_mention_annotations_from_registry(
                     overlap_group=occurrence.overlap_group,
                     statement_index=resolution.statement_index,
                     statement_name=statement_display_name(target),
-                    resolution=_project_resolution(resolution),
                 )
             )
     return AssistantStatementMentionAnnotationsPart(
@@ -97,22 +92,3 @@ async def append_statement_mention_annotations(
         records=records,
     )
     return (*ui_parts, annotation_part), annotation_part
-
-
-def _project_resolution(
-    resolution: StatementNameResolution[DocumentStatementIndexRecord],
-) -> AssistantStatementMentionResolution:
-    return AssistantStatementMentionResolution(
-        method=resolution.method,
-        matched_label_kind=resolution.matched_label_kind,
-        label_normalization_tier=resolution.label_normalization_tier,
-        canonical_type=resolution.canonical_type,
-        matched_alias=resolution.matched_alias,
-        type_edit_distance=resolution.type_edit_distance,
-        type_match_method=resolution.type_match_method,
-        candidate_count=resolution.candidate_count,
-        tied_candidate_count=resolution.tied_candidate_count,
-        ambiguous=resolution.ambiguous,
-        tie_breaker=resolution.tie_breaker,
-        alternatives=resolution.alternatives,
-    )

@@ -3,14 +3,19 @@ import {
   deleteProjectChatThread,
   forkChatThreadAtMessage,
   getChatThread,
+  listChatThreadMessages,
   listProjectChatThreads,
+  syncChatThreadMessages,
   updateChatThread,
 } from "@/lib/api-client/sdk.gen";
 import type {
   ChatForkRequest,
-  ChatMessageRead,
+  ChatAssistantHistoryMessageRead,
+  ChatHistoryPageRead,
+  ChatHistorySyncRead,
+  ChatHumanHistoryMessageRead,
   ChatThreadCreate,
-  ChatThreadRead,
+  ChatThreadDetailRead,
   ChatThreadSummaryRead,
   ChatThreadWorkspaceStateRead,
   ChatThreadWorkspaceStateUpdate,
@@ -18,13 +23,13 @@ import type {
   GetChatThreadData,
   ForkChatThreadAtMessageData,
   ListChatThreadMessagesData,
-  ListChatThreadMessagesErrors,
-  ListChatThreadMessagesResponses,
   ListProjectChatThreadsData,
+  SyncChatThreadMessagesData,
   UpdateChatThreadData,
 } from "@/lib/api-client/types.gen";
 import type {
   ChatThread,
+  ChatThreadRenameReceipt,
   ChatThreadSummary,
   PdfChatMessage,
 } from "@/lib/chat/types";
@@ -34,21 +39,15 @@ import {
 } from "@/lib/chat/canonical-thread-id";
 import { backendClient } from "@/lib/api/client";
 import { ApiError, toApiError } from "@/lib/api/errors";
+import { publicUiPartsToPdfChatParts } from "@/lib/chat/metadata";
 import {
-  citationContext,
-  messageSelections,
-  persistedUiParts,
-} from "@/lib/chat/metadata";
+  type CanonicalChatHistoryPage,
+  type CanonicalChatHistorySync,
+} from "@/lib/chat/threads/history-cache";
 
 export type ChatThreadWorkspaceStateForApi = ChatThreadWorkspaceStateRead;
 
-export type CanonicalChatHistory = Readonly<{
-  canonicalRevision: number;
-  messages: PdfChatMessage[];
-}>;
-
 const CHAT_THREAD_TITLE_MAX_LENGTH = 255;
-const CANONICAL_REVISION_HEADER = "x-chat-canonical-revision";
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -78,41 +77,40 @@ function projectThreadListQuery(
   };
 }
 
-function toMessage(message: ChatMessageRead): PdfChatMessage {
-  const selections = messageSelections(message);
+type ChatHistoryMessageWire =
+  ChatHumanHistoryMessageRead | ChatAssistantHistoryMessageRead;
+
+function toMessage(message: ChatHistoryMessageWire): PdfChatMessage {
   if (message.role === "human") {
     return {
       id: message.id,
       role: "user",
       metadata: {
-        backend_message_id: message.id,
-        ...(selections?.length ? { selections } : {}),
+        ...(message.selections?.length
+          ? { selections: message.selections }
+          : {}),
       },
-      parts: [{ type: "text", text: message.content }],
+      parts: [{ type: "text", text: message.text }],
     };
   }
-  const assistantCitationContext = citationContext(message);
-  const persistedParts = persistedUiParts(message);
-  const hasPersistedText = persistedParts.some((part) => part.type === "text");
+  const currentPdfDocumentId =
+    message.citation_context?.current_pdf_document_id?.trim();
+  const assistantCitationContext = currentPdfDocumentId
+    ? { current_pdf_document_id: currentPdfDocumentId }
+    : undefined;
   return {
     id: message.id,
     role: "assistant",
     metadata: {
-      backend_message_id: message.id,
       ...(assistantCitationContext
         ? { citation_context: assistantCitationContext }
         : {}),
     },
-    parts: [
-      ...persistedParts,
-      ...(message.content && !hasPersistedText
-        ? ([{ type: "text", text: message.content, state: "done" }] as const)
-        : []),
-    ],
+    parts: publicUiPartsToPdfChatParts(message.parts),
   };
 }
 
-function normalizeChatThread(thread: ChatThreadRead): ChatThread {
+function normalizeChatThread(thread: ChatThreadDetailRead): ChatThread {
   if (thread.workspaceState == null) {
     throw new ApiError(
       "Failed to normalize chat thread response: missing required workspaceState.",
@@ -216,15 +214,19 @@ export async function updateChatThreadTitleForApi(
   threadId: CanonicalThreadId,
   title: string,
   signal?: AbortSignal,
-): Promise<ChatThread> {
+): Promise<ChatThreadRenameReceipt> {
   try {
-    const thread = await updateChatThread({
+    const receipt = await updateChatThread({
       client: backendClient(apiUrl),
       body: { title },
       path: { thread_id: threadId } satisfies UpdateChatThreadData["path"],
       signal,
     });
-    return normalizeChatThread(thread);
+    return {
+      id: canonicalThreadId(receipt.id),
+      title: receipt.title,
+      updated_at: receipt.updated_at,
+    };
   } catch (error) {
     throw toApiError(error, "Failed to rename thread");
   }
@@ -275,43 +277,77 @@ function defaultThreadTitle(text: string): string {
     : "New chat";
 }
 
-export async function listChatThreadMessagesForApi(
+export type ChatHistoryPageRequestOptions = Pick<
+  RequestInit,
+  "cache" | "signal"
+> &
+  Readonly<{
+    before?: string;
+    limit?: number;
+  }>;
+
+function requireCanonicalRevision(value: number): number {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new ApiError("Failed to load messages: invalid canonical revision.");
+  }
+  return value;
+}
+
+export async function getChatThreadHistoryPageForApi(
   apiUrl: string,
   threadId: CanonicalThreadId,
-  requestOptions: Pick<RequestInit, "cache" | "signal"> = {},
-): Promise<CanonicalChatHistory> {
+  requestOptions: ChatHistoryPageRequestOptions = {},
+): Promise<CanonicalChatHistoryPage> {
+  const { before, limit, ...transportOptions } = requestOptions;
   try {
-    const { data: messages, response } = await backendClient(apiUrl).get<
-      ListChatThreadMessagesResponses,
-      ListChatThreadMessagesErrors,
-      true,
-      "fields"
-    >({
-      headers: { Accept: "application/json" },
+    const page: ChatHistoryPageRead = await listChatThreadMessages({
+      client: backendClient(apiUrl),
       path: {
         thread_id: threadId,
       } satisfies ListChatThreadMessagesData["path"],
-      responseStyle: "fields",
-      throwOnError: true,
-      url: "/api/v1/chat/threads/{thread_id}/messages",
-      ...requestOptions,
+      query: {
+        ...(before === undefined ? {} : { before }),
+        ...(limit === undefined ? {} : { limit }),
+      },
+      ...transportOptions,
     });
-    const revisionValue = response.headers.get(CANONICAL_REVISION_HEADER);
-    const canonicalRevision = Number(revisionValue);
-    if (
-      revisionValue === null ||
-      !Number.isSafeInteger(canonicalRevision) ||
-      canonicalRevision < 0
-    ) {
-      throw new ApiError(
-        "Failed to load messages: missing canonical revision.",
-      );
-    }
     return {
-      canonicalRevision,
-      messages: messages.map(toMessage),
+      canonicalRevision: requireCanonicalRevision(page.canonical_revision),
+      hasMore: page.has_more,
+      messages: page.messages.map(toMessage),
+      nextCursor: page.next_cursor,
     };
   } catch (error) {
     throw toApiError(error, "Failed to load messages");
+  }
+}
+
+export async function getChatThreadHistorySyncForApi(
+  apiUrl: string,
+  threadId: CanonicalThreadId,
+  afterRevision: number,
+  requestOptions: Pick<RequestInit, "cache" | "signal"> = {},
+): Promise<CanonicalChatHistorySync> {
+  try {
+    const synchronization: ChatHistorySyncRead = await syncChatThreadMessages({
+      client: backendClient(apiUrl),
+      path: {
+        thread_id: threadId,
+      } satisfies SyncChatThreadMessagesData["path"],
+      query: {
+        after_revision: afterRevision,
+      } satisfies SyncChatThreadMessagesData["query"],
+      ...requestOptions,
+    });
+    return {
+      canonicalRevision: requireCanonicalRevision(
+        synchronization.canonical_revision,
+      ),
+      messages: synchronization.messages.map(toMessage),
+      prefixLastMessageId: synchronization.prefix_last_message_id,
+      requestedAfterRevision: afterRevision,
+    };
+  } catch (error) {
+    throw toApiError(error, "Failed to synchronize messages");
   }
 }

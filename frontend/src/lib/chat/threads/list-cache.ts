@@ -4,7 +4,11 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 
-import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
+import type {
+  ChatThread,
+  ChatThreadRenameReceipt,
+  ChatThreadSummary,
+} from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   prependProjectThreadToInfiniteData,
@@ -15,9 +19,7 @@ import {
   type ProjectThreadPaginationConfig,
   type ProjectThreadPaginationProfile,
 } from "@/lib/chat/threads/pagination";
-import {
-  SELECTED_PROJECT_THREAD_HISTORY_PAGINATION,
-} from "@/lib/chat/threads/history-cache";
+import { SELECTED_PROJECT_THREAD_HISTORY_PAGINATION } from "@/lib/chat/threads/history-cache";
 import { queryKeys } from "@/lib/query-keys";
 import { projectThreadsInfiniteQueryOptions } from "@/lib/workspace/query-options";
 import {
@@ -344,7 +346,6 @@ export function upsertProjectThread(
 
   const rootKey = queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId);
   const summary: ChatThreadSummary = {
-    created_at: thread.created_at,
     id: thread.id,
     project_id: thread.project_id,
     title: thread.title,
@@ -387,6 +388,76 @@ export function upsertProjectThread(
       prependProjectThreadToInfiniteData(pagination, cachedData, summary),
     );
   }
+}
+
+function renamedThreadSummary(
+  thread: ChatThreadSummary,
+  receipt: ChatThreadRenameReceipt,
+): ChatThreadSummary {
+  return {
+    ...thread,
+    title: receipt.title,
+    updated_at: receipt.updated_at,
+  };
+}
+
+/** Patch rename consumers without replacing cached workspace detail. */
+export async function publishProjectThreadRename(
+  queryClient: QueryClient,
+  scope: ProjectThreadScope,
+  receipt: ChatThreadRenameReceipt,
+): Promise<void> {
+  if (!hasProjectThreadScope(scope)) return;
+
+  const rootKey = queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId);
+  const detailKey = queryKeys.chatThread(scope.apiUrl, receipt.id);
+  await Promise.all([
+    queryClient.cancelQueries({ queryKey: rootKey }),
+    queryClient.cancelQueries({ exact: true, queryKey: detailKey }),
+  ]);
+  for (const [queryKey, cachedData] of queryClient.getQueriesData<unknown>({
+    queryKey: rootKey,
+  })) {
+    if (Array.isArray(cachedData)) {
+      if (!isProjectThreadsListQuery(queryKey, rootKey)) continue;
+      queryClient.setQueryData<ChatThreadSummary[]>(queryKey, () => {
+        const target = cachedData.find((thread) => thread.id === receipt.id);
+        if (!target) return cachedData;
+        return upsertThreadInList(
+          cachedData,
+          renamedThreadSummary(target, receipt),
+        );
+      });
+      continue;
+    }
+    if (!isProjectThreadInfiniteData(cachedData)) continue;
+    const pagination = paginationForProfileKey(queryKey.at(-1));
+    if (!pagination) continue;
+    const target = cachedData.pages
+      .flat()
+      .find((thread) => thread.id === receipt.id);
+    if (!target) continue;
+    queryClient.setQueryData<ProjectThreadInfiniteData>(
+      queryKey,
+      prependProjectThreadToInfiniteData(
+        pagination,
+        cachedData,
+        renamedThreadSummary(target, receipt),
+      ),
+    );
+  }
+
+  queryClient.setQueryData<ChatThread>(
+    detailKey,
+    (current) =>
+      current
+        ? {
+            ...current,
+            title: receipt.title,
+            updated_at: receipt.updated_at,
+          }
+        : current,
+  );
 }
 
 export async function publishProjectThread(

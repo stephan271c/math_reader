@@ -8,6 +8,8 @@ from pydantic import TypeAdapter, ValidationError
 from app.documents.schemas import (
     DocumentChatAnchorCreate,
     DocumentChatAnchorPageCreate,
+    DocumentStatementLinesCitationTarget,
+    DocumentStatementPdfCitationTarget,
 )
 from app.selection.contracts import SelectionOffsetRange
 from app.selection.geometry import StrictSelectionRect
@@ -15,6 +17,10 @@ from app.selection.sentence_indices import SentenceIndex
 
 
 SENTENCE_INDEX_ADAPTER = TypeAdapter(SentenceIndex)
+
+
+def _region(index: int) -> dict[str, object]:
+    return {"page_index": index, "bbox_2d": [0, 0, 1, 1]}
 
 
 def _valid_anchor_body(**overrides: object) -> dict[str, object]:
@@ -46,6 +52,32 @@ def test_document_chat_anchor_create_schema_accepts_composed_payload() -> None:
     assert anchor.source_offsets == SelectionOffsetRange(start=10, end=20)
     assert type(anchor.source_offsets) is SelectionOffsetRange
     assert anchor.sentence_indices == [0, 2]
+
+
+def test_statement_lines_citation_target_rejects_more_than_64_regions() -> None:
+    with pytest.raises(ValidationError):
+        DocumentStatementLinesCitationTarget.model_validate(
+            {"kind": "lines", "regions": [_region(index) for index in range(65)]}
+        )
+
+
+@pytest.mark.parametrize("oversized_field", ["pageIndices", "regions"])
+def test_statement_pdf_citation_target_rejects_more_than_64_geometry_entries(
+    oversized_field: str,
+) -> None:
+    payload: dict[str, object] = {
+        "kind": "pdf",
+        "pageIndices": [],
+        "regions": [],
+    }
+    payload[oversized_field] = (
+        list(range(65))
+        if oversized_field == "pageIndices"
+        else [_region(index) for index in range(65)]
+    )
+
+    with pytest.raises(ValidationError):
+        DocumentStatementPdfCitationTarget.model_validate(payload)
 
 
 def test_document_chat_anchor_create_rejects_empty_pages_wrapper_invariant() -> None:

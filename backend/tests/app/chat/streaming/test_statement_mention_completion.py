@@ -15,7 +15,6 @@ from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.chat.streaming.protocol import (
     DataStatementMentionAnnotationsChunk,
     FinishChunk,
-    MessageMetadataChunk,
     TextDeltaChunk,
     TextEndChunk,
 )
@@ -163,15 +162,10 @@ async def test_live_final_parts_equal_history_reload_parts(
         index for index, chunk in enumerate(chunks) if isinstance(chunk, TextEndChunk)
     )
     annotation_index = chunks.index(annotation)
-    metadata_index = next(
-        index
-        for index, chunk in enumerate(chunks)
-        if isinstance(chunk, MessageMetadataChunk)
-    )
     finish_index = next(
         index for index, chunk in enumerate(chunks) if isinstance(chunk, FinishChunk)
     )
-    assert text_end_index < annotation_index < metadata_index < finish_index
+    assert text_end_index < annotation_index < finish_index
     occurrence = annotation.data.occurrences[0]
     assert (occurrence.start_utf16, occurrence.end_utf16) == (7, 18)
     text_utf16 = text.encode("utf-16-le")
@@ -198,8 +192,8 @@ async def test_live_final_parts_equal_history_reload_parts(
     response = await client.get(f"/api/v1/chat/threads/{prepared.thread_id}/messages")
 
     assert response.status_code == 200
-    assistant = response.json()[-1]
-    assert assistant["metadata_json"]["ui_parts"] == live_parts
+    assistant = response.json()["messages"][-1]
+    assert assistant["parts"] == live_parts
 
 
 async def test_disconnect_after_annotation_commit_keeps_one_durable_owner(
@@ -234,10 +228,10 @@ async def test_disconnect_after_annotation_commit_keeps_one_durable_owner(
     )
     response = await client.get(f"/api/v1/chat/threads/{prepared.thread_id}/messages")
     assert response.status_code == 200
-    assistant = response.json()[-1]
+    assistant = response.json()["messages"][-1]
     annotation_parts = [
         part
-        for part in assistant["metadata_json"]["ui_parts"]
+        for part in assistant["parts"]
         if part["type"] == "data-statement-mention-annotations"
     ]
     assert len(annotation_parts) == 1
@@ -268,7 +262,7 @@ async def test_no_current_pdf_leaves_annotation_part_absent(
 
     response = await client.get(f"/api/v1/chat/threads/{prepared.thread_id}/messages")
     assert response.status_code == 200
-    parts = response.json()[-1]["metadata_json"]["ui_parts"]
+    parts = response.json()["messages"][-1]["parts"]
     assert not any(
         part["type"] == "data-statement-mention-annotations" for part in parts
     )

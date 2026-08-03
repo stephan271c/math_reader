@@ -2656,7 +2656,7 @@ async def test_statement_search_returns_none_for_invalid_or_missing_queries(
             ), query
 
 
-async def test_statement_search_with_source_returns_highlight_artifact(
+async def test_statement_search_with_source_returns_compact_statement_artifact(
     session_factory,
 ) -> None:
     first_document_id, _, _ = await _seed_statement_search_index(session_factory)
@@ -2670,51 +2670,18 @@ async def test_statement_search_with_source_returns_highlight_artifact(
         exact_with_source = await service.search_document_statement_with_source(
             document_id=first_document_id,
             query="THEOREM 2",
-            tool_call_id="call-statement",
         )
 
     assert exact_with_source is not None
     exact_model, exact_artifact = exact_with_source
     assert exact_model == exact
     assert exact_artifact == {
-        "toolCallId": "call-statement",
-        "document_id": str(first_document_id),
-        "document_title": "Alpha Notes",
-        "statement_index": 1,
+        "citationId": f"{first_document_id}:statement:1",
+        "documentId": str(first_document_id),
+        "title": "Alpha Notes",
+        "statementIndex": 1,
         "name": "Theorem 2",
-        "statement_type": "Theorem",
-        "author_label": "2",
-        "system_number": "II",
-        "identifiers": [
-            {
-                "kind": "author_label",
-                "normalized_type": "theorem",
-                "normalized_label": "2",
-                "display_value": "2",
-            },
-            {
-                "kind": "system_number",
-                "normalized_type": "theorem",
-                "normalized_label": "ii",
-                "display_value": "II",
-            },
-        ],
-        "aliases": ["Theorem 2", "2", "II", "ii"],
-        "targets": [
-            {
-                "kind": "proof",
-                "label": "Highlight proof",
-                "page_indices": [1],
-                "line_regions": [
-                    {
-                        "page_index": 1,
-                        "bbox_2d": None,
-                        "global_line_index": 3,
-                    }
-                ],
-                "pdf_regions": [{"page_index": 1, "bbox_2d": [2.0, 3.0, 4.0, 5.0]}],
-            }
-        ],
+        "target": None,
     }
 
 

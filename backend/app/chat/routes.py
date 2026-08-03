@@ -13,11 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import StreamingResponse
 
 from app.api.dependencies import get_session
-from app.chat.exceptions import ChatStreamRequestInvalidError, ThreadNotFoundError
+from app.chat.exceptions import ChatStreamCursorInvalidError, ThreadNotFoundError
 from app.chat.forking import ChatForkService
 from app.chat.models import ChatThread
 from app.chat.public_metadata import (
-    PublicChatMessageMetadata,
+    PublicTextPart,
     project_public_chat_message_metadata,
 )
 from app.chat.repository import ChatRepository
@@ -30,12 +30,11 @@ from app.chat.runs.commands import (
     ChatEditCommand,
     ChatRegenerateCommand,
     ChatSubmitCommand,
-    ExplicitEditSelections,
-    OmittedEditSelections,
 )
 from app.chat.runs.mutation import get_chat_mutation_authority
 from app.chat.runs.retained import (
     RetainedChatRunExecution,
+    RetainedChatRunCursorError,
     RetainedChatRunManager,
     get_retained_chat_run_manager,
 )
@@ -44,15 +43,21 @@ from app.chat.agent.runtime import (
     get_pdf_chat_checkpoint_history,
 )
 from app.chat.schemas import (
+    ChatAssistantHistoryMessageRead,
     ChatForkRequest,
-    ChatMessageRead,
+    ChatHistoryMessageRead,
+    ChatHistoryPageRead,
+    ChatHistorySyncRead,
+    ChatHumanHistoryMessageRead,
+    ChatStreamEditRequest,
     ChatStreamRegenerateRequest,
     ChatStreamRequest,
     ChatStreamSubmitRequest,
     ChatThreadCreate,
     ChatThreadObservation,
-    ChatThreadRead,
+    ChatThreadDetailRead,
     ChatThreadSummaryRead,
+    ChatThreadRenameRead,
     ChatThreadUpdate,
     ChatThreadWorkspaceStateRead,
 )
@@ -75,7 +80,8 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 RESUMABLE_STREAM_ID_HEADER = "x-resumable-stream-id"
-CANONICAL_REVISION_HEADER = "x-chat-canonical-revision"
+CHAT_HISTORY_DEFAULT_PAGE_SIZE = 50
+CHAT_HISTORY_MAX_PAGE_SIZE = 100
 
 UI_MESSAGE_STREAM_RESPONSE: dict[int | str, dict[str, Any]] = {
     status.HTTP_200_OK: {
@@ -103,11 +109,14 @@ UI_MESSAGE_STREAM_RESPONSE: dict[int | str, dict[str, Any]] = {
 
 UI_MESSAGE_STREAM_RESUME_RESPONSE: dict[int | str, dict[str, Any]] = {
     status.HTTP_200_OK: {
-        "description": "Replayed active AI SDK UI Message Stream.",
+        "description": "Unconsumed suffix of an active AI SDK UI Message Stream.",
         "content": {"text/event-stream": {}},
     },
     status.HTTP_204_NO_CONTENT: {
-        "description": "The addressed stream is not active.",
+        "description": (
+            "The addressed stream is expired, belongs to another thread, or was "
+            "replaced by a newer run."
+        ),
     },
     **{
         code: {
@@ -120,18 +129,6 @@ UI_MESSAGE_STREAM_RESUME_RESPONSE: dict[int | str, dict[str, Any]] = {
         }
         for code in (422, 500, 503)
     },
-}
-
-CHAT_HISTORY_RESPONSE: dict[int | str, dict[str, Any]] = {
-    status.HTTP_200_OK: {
-        "description": "Canonical visible chat history.",
-        "headers": {
-            CANONICAL_REVISION_HEADER: {
-                "description": "Monotonic revision of the returned canonical history.",
-                "schema": {"type": "integer", "minimum": 0},
-            }
-        },
-    }
 }
 
 CHAT_OBSERVATION_RESPONSE: dict[int | str, dict[str, Any]] = {
@@ -169,7 +166,6 @@ async def list_project_chat_threads(
             id=thread.id,
             project_id=thread.project_id,
             title=thread.title,
-            created_at=thread.created_at,
             updated_at=thread.updated_at,
         )
         for thread in threads
@@ -178,7 +174,7 @@ async def list_project_chat_threads(
 
 @router.post(
     "/projects/{project_id}/chat/threads",
-    response_model=ChatThreadRead,
+    response_model=ChatThreadDetailRead,
     operation_id="createProjectChatThread",
 )
 async def create_project_chat_thread(
@@ -195,7 +191,7 @@ async def create_project_chat_thread(
         ),
     ],
     session: AsyncSession = Depends(get_session),
-) -> ChatThreadRead:
+) -> ChatThreadDetailRead:
     authority = get_chat_mutation_authority(request)
     async with authority.local_chat_mutation():
         repository = ChatRepository(session)
@@ -223,7 +219,6 @@ async def create_project_chat_thread(
 
         serialized_thread = _serialize_thread(
             thread_read.thread,
-            preview=thread_read.thread.title,
             workspace_state=thread_read.workspace_state,
         )
         await session.commit()
@@ -284,20 +279,19 @@ async def delete_project_chat_thread(
 
 @router.get(
     "/chat/threads/{thread_id}",
-    response_model=ChatThreadRead,
+    response_model=ChatThreadDetailRead,
     operation_id="getChatThread",
 )
 async def get_chat_thread(
     thread_id: UUID,
     session: AsyncSession = Depends(get_session),
-) -> ChatThreadRead:
+) -> ChatThreadDetailRead:
     repository = ChatRepository(session)
     thread_read = await repository.get_thread_workspace_read(thread_id)
     if thread_read is None:
         raise ThreadNotFoundError()
     serialized_thread = _serialize_thread(
         thread_read.thread,
-        preview=thread_read.thread.title,
         workspace_state=thread_read.workspace_state,
     )
     return serialized_thread
@@ -305,40 +299,57 @@ async def get_chat_thread(
 
 @router.get(
     "/chat/threads/{thread_id}/messages",
-    response_model=list[ChatMessageRead],
+    response_model=ChatHistoryPageRead,
     operation_id="listChatThreadMessages",
-    responses=CHAT_HISTORY_RESPONSE,
 )
 async def list_chat_thread_messages(
     thread_id: UUID,
-    response: Response,
-    from_message_id: UUID | None = Query(default=None),
+    before: str | None = Query(default=None, min_length=1, max_length=512),
+    limit: int = Query(
+        default=CHAT_HISTORY_DEFAULT_PAGE_SIZE,
+        ge=1,
+        le=CHAT_HISTORY_MAX_PAGE_SIZE,
+    ),
     session: AsyncSession = Depends(get_session),
-) -> list[ChatMessageRead]:
+) -> ChatHistoryPageRead:
     repository = ChatRepository(session)
-    history = await repository.read_canonical_history(
+    page = await repository.read_canonical_history_page(
         thread_id,
-        from_message_id=from_message_id,
+        before=before,
+        limit=limit,
     )
-    if history is None:
+    if page is None:
         raise ThreadNotFoundError()
-    response.headers[CANONICAL_REVISION_HEADER] = str(history.canonical_revision)
-    public_metadata = tuple(
-        project_public_chat_message_metadata(
-            message_id=message.id,
-            role=message.role,
-            metadata=message.metadata_json,
-        )
-        for message in history.messages
+    return ChatHistoryPageRead(
+        canonical_revision=page.canonical_revision,
+        messages=[_serialize_public_message(message) for message in page.messages],
+        has_more=page.has_more,
+        next_cursor=page.next_cursor,
     )
-    return [
-        _serialize_public_message(message, metadata_json=metadata)
-        for message, metadata in zip(
-            history.messages,
-            public_metadata,
-            strict=True,
-        )
-    ]
+
+
+@router.get(
+    "/chat/threads/{thread_id}/messages/sync",
+    response_model=ChatHistorySyncRead,
+    operation_id="syncChatThreadMessages",
+)
+async def sync_chat_thread_messages(
+    thread_id: UUID,
+    after_revision: int = Query(ge=0),
+    session: AsyncSession = Depends(get_session),
+) -> ChatHistorySyncRead:
+    repository = ChatRepository(session)
+    sync = await repository.read_canonical_history_sync(
+        thread_id,
+        after_revision=after_revision,
+    )
+    if sync is None:
+        raise ThreadNotFoundError()
+    return ChatHistorySyncRead(
+        canonical_revision=sync.canonical_revision,
+        prefix_last_message_id=sync.prefix_last_message_id,
+        messages=[_serialize_public_message(message) for message in sync.messages],
+    )
 
 
 @router.get(
@@ -404,7 +415,6 @@ async def _sample_chat_thread_observation(
         generation_after, running_after = await manager.observation_sample(thread_id)
         if generation_before == generation_after and running_before == running_after:
             return ChatThreadObservation(
-                thread_id=thread_id,
                 canonical_revision=canonical_revision,
                 activity="running" if running_after else "idle",
             )
@@ -412,7 +422,7 @@ async def _sample_chat_thread_observation(
 
 @router.patch(
     "/chat/threads/{thread_id}",
-    response_model=ChatThreadRead,
+    response_model=ChatThreadRenameRead,
     operation_id="updateChatThread",
 )
 async def update_chat_thread(
@@ -420,7 +430,7 @@ async def update_chat_thread(
     payload: ChatThreadUpdate,
     request: Request,
     session: AsyncSession = Depends(get_session),
-) -> ChatThreadRead:
+) -> ChatThreadRenameRead:
     async with get_chat_mutation_authority(request).local_chat_mutation():
         try:
             repository = ChatRepository(session)
@@ -428,14 +438,13 @@ async def update_chat_thread(
                 thread_id,
                 title=payload.title,
             )
-            thread_read = await repository.thread_workspace_read(thread)
-            serialized_thread = _serialize_thread(
-                thread_read.thread,
-                preview=thread_read.thread.title,
-                workspace_state=thread_read.workspace_state,
+            receipt = ChatThreadRenameRead(
+                id=thread.id,
+                title=thread.title,
+                updated_at=thread.updated_at,
             )
             await session.commit()
-            return serialized_thread
+            return receipt
         except BaseException:
             await session.rollback()
             raise
@@ -457,11 +466,6 @@ async def stream_chat_response(
     """Admit one canonical generation and attach its initial reader."""
 
     stream_request = payload.root
-    if stream_request.id != thread_id:
-        raise ChatStreamRequestInvalidError(
-            "The request chat id does not match the route thread."
-        )
-
     checkpoint_history = await get_pdf_chat_checkpoint_history(request)
     agent = await get_pdf_chat_agent(request)
     diagnostic_recorder = require_diagnostic_recorder(request)
@@ -522,14 +526,27 @@ async def resume_chat_response_stream(
     thread_id: UUID,
     stream_id: UUID,
     request: Request,
+    cursor: int = Query(
+        description="Confirmed byte offset at a complete retained SSE event boundary."
+    ),
 ) -> Response:
-    """Replay and follow the exact active stream, or fall back to history."""
+    """Follow the exact active stream after one confirmed event boundary."""
 
-    reader = await get_retained_chat_run_manager(request).resume(
-        thread_id=thread_id,
-        stream_id=stream_id,
-        request_id=require_request_id(request),
-    )
+    try:
+        reader = await get_retained_chat_run_manager(request).resume(
+            thread_id=thread_id,
+            stream_id=stream_id,
+            cursor=cursor,
+            request_id=require_request_id(request),
+        )
+    except RetainedChatRunCursorError as exc:
+        raise ChatStreamCursorInvalidError(
+            details={
+                "reason": exc.reason.value,
+                "cursor": exc.cursor,
+                "retained_end": exc.retained_end,
+            }
+        ) from exc
     if reader is None:
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     return ReaderStreamingResponse(
@@ -561,7 +578,7 @@ async def stop_active_chat_response_stream(
 
 @router.post(
     "/chat/threads/{thread_id}/messages/{assistant_message_id}/fork",
-    response_model=ChatThreadRead,
+    response_model=ChatThreadDetailRead,
     status_code=status.HTTP_201_CREATED,
     operation_id="forkChatThreadAtMessage",
 )
@@ -571,7 +588,7 @@ async def fork_chat_thread_at_message(
     payload: ChatForkRequest,
     request: Request,
     session: AsyncSession = Depends(get_session),
-) -> ChatThreadRead:
+) -> ChatThreadDetailRead:
     repository = ChatRepository(session)
     source_thread = await repository.get_thread_basic(thread_id)
     if source_thread is None:
@@ -594,7 +611,6 @@ async def fork_chat_thread_at_message(
             )
             return _serialize_thread(
                 forked.thread,
-                preview=forked.thread.title,
                 workspace_state=forked.workspace_state,
             )
 
@@ -604,19 +620,21 @@ async def _prepare_stream_run(
     session: AsyncSession,
     checkpoint_history: ChatCheckpointHistory,
     thread_id: UUID,
-    payload: ChatStreamSubmitRequest | ChatStreamRegenerateRequest,
+    payload: ChatStreamSubmitRequest
+    | ChatStreamEditRequest
+    | ChatStreamRegenerateRequest,
 ) -> PreparedChatRun:
     service = ChatRunService(session, checkpoint_history)
-    if payload.trigger == "regenerate-message":
+    if payload.command == "regenerate":
         return await service.prepare_regeneration_for_streaming_target(
             thread_id=thread_id,
-            target_message_id=payload.message_id,
+            target_message_id=payload.target_message_id,
             payload=ChatRegenerateCommand(
                 agent_runtime_override=payload.agent_runtime_override,
             ),
         )
 
-    if payload.action is None:
+    if payload.command == "submit":
         return await service.prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=_project_submit_stream_command(payload),
@@ -625,7 +643,7 @@ async def _prepare_stream_run(
     edit_request = _project_edit_stream_command(payload)
     return await service.prepare_edit_for_streaming(
         thread_id=thread_id,
-        human_message_id=payload.action.target_message_id,
+        human_message_id=payload.target_message_id,
         payload=edit_request,
     )
 
@@ -634,8 +652,7 @@ def _project_submit_stream_command(
     payload: ChatStreamSubmitRequest,
 ) -> ChatSubmitCommand:
     return ChatSubmitCommand(
-        message=payload.message.text,
-        message_id=payload.message.id,
+        message=payload.text,
         selections=tuple(payload.selections),
         workspace_open_document_ids=tuple(payload.workspace_state.open_document_ids),
         workspace_active_document_id=payload.workspace_state.active_document_id,
@@ -644,17 +661,12 @@ def _project_submit_stream_command(
     )
 
 
-def _project_edit_stream_command(payload: ChatStreamSubmitRequest) -> ChatEditCommand:
+def _project_edit_stream_command(payload: ChatStreamEditRequest) -> ChatEditCommand:
     return ChatEditCommand(
-        message=payload.message.text,
+        message=payload.text,
         workspace_open_document_ids=tuple(payload.workspace_state.open_document_ids),
         workspace_active_document_id=payload.workspace_state.active_document_id,
         workspace_page_by_document_id=payload.workspace_state.page_by_document_id,
-        selection_intent=(
-            ExplicitEditSelections(payload.selections)
-            if "selections" in payload.model_fields_set
-            else OmittedEditSelections()
-        ),
         agent_runtime_override=payload.agent_runtime_override,
     )
 
@@ -669,16 +681,13 @@ async def _require_project(session: AsyncSession, project_id: UUID):
 def _serialize_thread(
     thread: ChatThread,
     *,
-    preview: str,
     workspace_state: ThreadWorkspaceState,
-) -> ChatThreadRead:
-    return ChatThreadRead(
+) -> ChatThreadDetailRead:
+    return ChatThreadDetailRead(
         id=thread.id,
         project_id=thread.project_id,
         title=thread.title,
-        preview=preview,
         workspaceState=_serialize_workspace_state(workspace_state),
-        created_at=thread.created_at,
         updated_at=thread.updated_at,
     )
 
@@ -687,7 +696,6 @@ def _serialize_workspace_state(
     workspace_state: ThreadWorkspaceState,
 ) -> ChatThreadWorkspaceStateRead:
     return ChatThreadWorkspaceStateRead(
-        schemaVersion=1,
         openDocumentIds=list(workspace_state.open_document_ids),
         activeDocumentId=workspace_state.active_document_id,
         pageByDocumentId=dict(workspace_state.page_by_document_id),
@@ -696,15 +704,39 @@ def _serialize_workspace_state(
 
 def _serialize_public_message(
     message: Any,
-    *,
-    metadata_json: PublicChatMessageMetadata | None,
-) -> ChatMessageRead:
-    return ChatMessageRead(
-        id=message.id,
-        thread_id=message.thread_id,
+) -> ChatHistoryMessageRead:
+    metadata = project_public_chat_message_metadata(
+        message_id=message.id,
         role=message.role,
-        content=message.content,
-        metadata_json=metadata_json,
-        created_at=message.created_at,
-        updated_at=message.updated_at,
+        metadata=message.metadata_json,
     )
+    if message.role.value == "human":
+        values: dict[str, Any] = {
+            "id": message.id,
+            "role": "human",
+            "text": message.content,
+        }
+        if metadata is not None and "selections" in metadata.model_fields_set:
+            values["selections"] = metadata.selections
+        return ChatHumanHistoryMessageRead.model_construct(**values)
+
+    parts: list[Any] = []
+    if metadata is not None and "ui_parts" in metadata.model_fields_set:
+        parts.extend(metadata.ui_parts)
+    raw_metadata = message.metadata_json
+    is_current = isinstance(raw_metadata, dict) and (
+        "canonical_checkpoint" in raw_metadata
+    )
+    has_public_text = any(isinstance(part, PublicTextPart) for part in parts)
+    if not is_current and not has_public_text and message.content:
+        parts.append(
+            PublicTextPart.model_construct(
+                type="text",
+                text=message.content,
+                state="done",
+            )
+        )
+    values = {"id": message.id, "role": "ai", "parts": parts}
+    if metadata is not None and "citation_context" in metadata.model_fields_set:
+        values["citation_context"] = metadata.citation_context
+    return ChatAssistantHistoryMessageRead.model_construct(**values)

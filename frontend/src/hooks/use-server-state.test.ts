@@ -52,8 +52,18 @@ function QueryHarness({
 }
 
 test("a late lower-revision history cannot replace a newer snapshot", () => {
-  const newer = { canonicalRevision: 4, messages: [] };
-  const stale = { canonicalRevision: 3, messages: [] };
+  const newer = {
+    canonicalRevision: 4,
+    hasMoreOlder: false,
+    messages: [],
+    olderCursor: null,
+  };
+  const stale = {
+    canonicalRevision: 3,
+    hasMoreOlder: false,
+    messages: [],
+    olderCursor: null,
+  };
   assert.equal(newestCanonicalHistory(newer, stale), newer);
   assert.equal(newestCanonicalHistory(stale, newer), newer);
 });
@@ -153,9 +163,7 @@ function ProjectThreadsInfiniteProbe({
 
 function threadFixture(index: number): ChatThread {
   return {
-    created_at: "2026-01-01T00:00:00.000Z",
     id: canonicalThreadId(`thread-${index}`),
-    preview: `Thread ${index}`,
     project_id: "project-1",
     title: `Thread ${index}`,
     updated_at: "2026-01-01T00:00:00.000Z",
@@ -163,17 +171,12 @@ function threadFixture(index: number): ChatThread {
       activeDocumentId: null,
       openDocumentIds: [],
       pageByDocumentId: {},
-      schemaVersion: 1,
     },
   };
 }
 
 function threadSummaryFixture(index: number): ChatThreadSummary {
-  const {
-    preview: _preview,
-    workspaceState: _workspaceState,
-    ...summary
-  } = threadFixture(index);
+  const { workspaceState: _workspaceState, ...summary } = threadFixture(index);
   return summary;
 }
 
@@ -759,7 +762,6 @@ test("useChatThread falls back to single-thread fetch when thread is absent from
         activeDocumentId: "doc-from-thread",
         openDocumentIds: ["doc-from-thread"],
         pageByDocumentId: { "doc-from-thread": 4 },
-        schemaVersion: 1,
       },
     });
   };

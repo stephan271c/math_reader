@@ -19,10 +19,15 @@ import {
 import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 
-import { useThreadMessages } from "@/hooks/use-server-state";
+import {
+  loadOlderChatThreadMessages,
+  synchronizeChatThreadMessages,
+  useThreadMessages,
+} from "@/hooks/use-server-state";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { invalidateChatAnchorMutationScope } from "@/lib/chat/threads/anchor-cache";
+import type { CanonicalChatHistory } from "@/lib/chat/threads/history-cache";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
 import {
@@ -146,6 +151,7 @@ export function usePerThreadChatRuntime({
   const observedCanonicalId = resumableScope?.threadId ?? null;
   const observedApiUrl = resumableScope?.apiUrl ?? ownedApiUrl;
   const [observationState] = useState(() => new ChatThreadObservationState());
+  const [isLoadingOlderMessages, setIsLoadingOlderMessages] = useState(false);
   const messagesQuery = useThreadMessages(observedApiUrl, observedCanonicalId, {
     enabled: observedCanonicalId !== null,
     requiredCanonicalRevision: () =>
@@ -164,13 +170,21 @@ export function usePerThreadChatRuntime({
     observationState.getSnapshot,
   );
   const importedHistoryRef = useRef<
-    Readonly<{ revision: number; sequence: number }> | undefined
+    Readonly<{ history: CanonicalChatHistory; sequence: number }> | undefined
   >(undefined);
   const initialHydrationImportedRef = useRef(false);
   const requestedHistoryTargetRef = useRef<
     | Readonly<{
         apiUrl: string;
         revision: number;
+        threadId: CanonicalThreadId;
+      }>
+    | undefined
+  >(undefined);
+  const historySynchronizationRef = useRef<
+    | Readonly<{
+        abortController: AbortController;
+        apiUrl: string;
         threadId: CanonicalThreadId;
       }>
     | undefined
@@ -252,6 +266,25 @@ export function usePerThreadChatRuntime({
     [resumableSession, runtime],
   );
 
+  const loadOlderMessages = useCallback(async () => {
+    if (!observedCanonicalId || isLoadingOlderMessages) return;
+    setIsLoadingOlderMessages(true);
+    try {
+      await loadOlderChatThreadMessages(
+        queryClient,
+        observedApiUrl,
+        observedCanonicalId,
+      );
+    } finally {
+      setIsLoadingOlderMessages(false);
+    }
+  }, [
+    isLoadingOlderMessages,
+    observedApiUrl,
+    observedCanonicalId,
+    queryClient,
+  ]);
+
   useEffect(
     () => registerStopHandler(localThreadId, stopActiveRun),
     [localThreadId, registerStopHandler, stopActiveRun],
@@ -269,14 +302,28 @@ export function usePerThreadChatRuntime({
     return () => observationState.disconnect();
   }, [observationState, observedApiUrl, observedCanonicalId]);
 
+  useEffect(
+    () => () => {
+      historySynchronizationRef.current?.abortController.abort();
+      historySynchronizationRef.current = undefined;
+    },
+    [observedApiUrl, observedCanonicalId],
+  );
+
   useEffect(() => {
     presentationStore.set(localThreadId, {
       activity: observationSnapshot.observation?.activity ?? "idle",
+      hasMoreOlderMessages: messagesQuery.data?.hasMoreOlder ?? false,
+      isLoadingOlderMessages,
+      loadOlderMessages,
       observationConnection: observationSnapshot.connection,
       streamConnection,
     });
   }, [
     localThreadId,
+    isLoadingOlderMessages,
+    loadOlderMessages,
+    messagesQuery.data?.hasMoreOlder,
     observationSnapshot.connection,
     observationSnapshot.observation?.activity,
     presentationStore,
@@ -402,9 +449,6 @@ export function usePerThreadChatRuntime({
       revision: observation.canonicalRevision,
       threadId: observedCanonicalId,
     } as const;
-    // The active Query reads the required revision dynamically, so its first
-    // observed target already owns that bounded attempt budget. Preserve an
-    // older revision in the same scope so a newer one can start after it.
     if (messagesQuery.isFetching) {
       if (
         !requestedTarget ||
@@ -415,6 +459,7 @@ export function usePerThreadChatRuntime({
       }
       return;
     }
+    if (historySynchronizationRef.current) return;
     if (
       requestedTarget?.apiUrl === observedApiUrl &&
       requestedTarget.threadId === observedCanonicalId &&
@@ -423,14 +468,41 @@ export function usePerThreadChatRuntime({
       return;
     }
     requestedHistoryTargetRef.current = currentTarget;
-    void queryClient.invalidateQueries(
-      {
-        exact: true,
-        queryKey: queryKeys.threadMessages(observedApiUrl, observedCanonicalId),
-        refetchType: "active",
-      },
-      { cancelRefetch: false },
-    );
+    const abortController = new AbortController();
+    historySynchronizationRef.current = {
+      abortController,
+      apiUrl: observedApiUrl,
+      threadId: observedCanonicalId,
+    };
+    void synchronizeChatThreadMessages(
+      queryClient,
+      observedApiUrl,
+      observedCanonicalId,
+      loadedRevision,
+      abortController.signal,
+    )
+      .catch(() => {
+        if (abortController.signal.aborted) return;
+        // A revision gap or invalid boundary recovers through one bounded cold
+        // page. Network errors use the same Query-owned retry policy.
+        void queryClient.invalidateQueries(
+          {
+            exact: true,
+            queryKey: queryKeys.threadMessages(
+              observedApiUrl,
+              observedCanonicalId,
+            ),
+            refetchType: "active",
+          },
+          { cancelRefetch: false },
+        );
+      })
+      .finally(() => {
+        const active = historySynchronizationRef.current;
+        if (active?.abortController === abortController) {
+          historySynchronizationRef.current = undefined;
+        }
+      });
   }, [
     messagesQuery.data?.canonicalRevision,
     messagesQuery.isFetching,
@@ -464,7 +536,7 @@ export function usePerThreadChatRuntime({
       !ownsPromotedCanonicalRuntime &&
       (!isRunning || resumableSession.hasActiveStreamCapability());
     const observationAlreadyImported =
-      importedHistoryRef.current?.revision === history.canonicalRevision &&
+      importedHistoryRef.current?.history === history &&
       importedHistoryRef.current.sequence === observationSnapshot.sequence;
     if (
       !initialHydrationCanImport &&
@@ -477,7 +549,7 @@ export function usePerThreadChatRuntime({
         canonicalMessageRepository(history.messages),
       );
       importedHistoryRef.current = {
-        revision: history.canonicalRevision,
+        history,
         sequence: observationSnapshot.sequence,
       };
       initialHydrationImportedRef.current = true;
@@ -521,7 +593,6 @@ export function createPdfChatMessage<UI_MESSAGE extends UIMessage = UIMessage>(
       ...(context?.selections.length ? { selections: context.selections } : {}),
       ...(sourceId
         ? {
-            backend_message_id: sourceId,
             edit_target_message_id: sourceId,
           }
         : {}),

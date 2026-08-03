@@ -63,7 +63,7 @@ test("sidebar composition workflows use the mocked backend correctly", async ({
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
   await expect
     .poll(() => log.messageRequests)
-    .toContainEqual({ fromMessageId: null, threadId: THREAD_FIRST_ID });
+    .toContainEqual({ before: null, threadId: THREAD_FIRST_ID });
   await expect(page.getByText("What does Lemma 1 say?")).toBeVisible();
 
   await chooseThreadAction(page, "First thread", "Delete");
@@ -513,13 +513,8 @@ test("selected project detail keeps chat active when project plus starts a new t
   });
   await expect.poll(() => log.startBodies.length).toBe(1);
   expect(log.startBodies[0]).toMatchObject({
-    id: createdThreadId,
-    trigger: "submit-message",
-    message: {
-      id: expect.any(String),
-      role: "user",
-      parts: [{ type: "text", text: "Beta detail question" }],
-    },
+    command: "submit",
+    text: "Beta detail question",
   });
 });
 

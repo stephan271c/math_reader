@@ -20,8 +20,9 @@ class CitationContextMetadata(TypedDict):
     current_pdf_document_id: str | None
 
 
-class StreamMessageMetadata(TypedDict):
-    backend_message_id: str
+class StreamMessageMetadata(TypedDict, total=False):
+    """Ephemeral presentation context that is not owned by stream identity."""
+
     citation_context: NotRequired[CitationContextMetadata]
 
 

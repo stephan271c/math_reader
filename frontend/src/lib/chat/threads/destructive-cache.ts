@@ -52,11 +52,10 @@ function removeDocumentCaches(
     queryKey: queryKeys.documentChatAnchors(apiUrl, documentId),
   });
   queryClient.removeQueries({
-    exact: true,
-    queryKey: queryKeys.documentStatementCatalog(apiUrl, documentId),
-  });
-  queryClient.removeQueries({
-    queryKey: queryKeys.documentStatementDetailsRoot(apiUrl, documentId),
+    queryKey: queryKeys.documentStatementCitationTargetsRoot(
+      apiUrl,
+      documentId,
+    ),
   });
 }
 

@@ -738,7 +738,7 @@ def _assert_selection_contract(
     assert prepared.replacement_plan is not None
     assert [
         chat_selection_to_storage_v1(selection)
-        for selection in prepared.replacement_plan.human_message_update.resolved_selections.selections
+        for selection in prepared.replacement_plan.human_message_update.selections
     ] == scenario.expected_context_selections
     frozen = (
         prepared.replacement_plan.human_message_update.turn_context.frozen_model_context

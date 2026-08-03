@@ -11,8 +11,6 @@ import type {
   DocumentChatAnchorRead,
   DocumentRead,
   DocumentStatus,
-  DocumentStatementCatalogItem,
-  DocumentStatementDetailRead,
   ExtractionPipelineConfig,
   ProjectRead,
   ResolvedSelectionResponse,
@@ -25,8 +23,6 @@ export type {
   DocumentAnnotationMetadata,
   DocumentChatAnchorCreate,
   DocumentChatAnchorRead,
-  DocumentStatementCatalogItem,
-  DocumentStatementDetailRead,
 };
 export type ExtractionPipelineSettings = {
   apiKey: string;

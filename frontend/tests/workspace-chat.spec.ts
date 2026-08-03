@@ -226,7 +226,7 @@ test("existing-thread workspace changes persist only at the next human turn", as
         (await readCanonicalThread(page, THREAD_ALPHA_SAVED_ID)).workspaceState,
       { timeout: 20000 },
     )
-    .toEqual({ ...admittedWorkspace, schemaVersion: 1 });
+    .toEqual(admittedWorkspace);
 
   const workspaceBeforeRegeneration = (
     await readCanonicalThread(page, THREAD_ALPHA_SAVED_ID)
@@ -422,13 +422,8 @@ test("new-thread create and start use one captured reader snapshot", async ({
   });
   await expect.poll(() => log.startBodies.length).toBe(1);
   expect(log.startBodies[0]).toMatchObject({
-    id: expect.any(String),
-    trigger: "submit-message",
-    message: {
-      id: expect.any(String),
-      role: "user",
-      parts: [{ type: "text", text: "Persist this workspace" }],
-    },
+    command: "submit",
+    text: "Persist this workspace",
   });
   expect(log.startBodies[0].workspaceState).toEqual(
     log.threadCreateBodies[0].body.workspaceState,
@@ -570,27 +565,30 @@ test("forking an earlier assistant captures live reader state and resumes additi
     const forkedThread = await readCanonicalThread(page, THREAD_ALPHA_FORK_ID);
     expect(forkedThread.workspaceState).toEqual({
       ...log.forkBodies[0].body.workspaceState,
-      schemaVersion: 1,
     });
     const forkedMessages = await readCanonicalThreadMessages(
       page,
       THREAD_ALPHA_FORK_ID,
     );
+    const forkedContents = forkedMessages.map((message) =>
+      message.role === "human"
+        ? message.text
+        : message.parts
+            .filter((part) => part.type === "text")
+            .map((part) => part.text)
+            .join(""),
+    );
     expect(
-      forkedMessages.map(({ content, role }) => ({ content, role })),
+      forkedMessages.map((message, index) => ({
+        content: forkedContents[index],
+        role: message.role,
+      })),
     ).toEqual([
       { content: EARLY_HUMAN_MESSAGE, role: "human" },
       { content: EARLY_ASSISTANT_MESSAGE, role: "ai" },
     ]);
-    expect(
-      forkedMessages.every((message) => message.metadata_json === null),
-    ).toBe(true);
-    expect(forkedMessages.map((message) => message.content)).not.toContain(
-      LATE_HUMAN_MESSAGE,
-    );
-    expect(forkedMessages.map((message) => message.content)).not.toContain(
-      LATE_ASSISTANT_MESSAGE,
-    );
+    expect(forkedContents).not.toContain(LATE_HUMAN_MESSAGE);
+    expect(forkedContents).not.toContain(LATE_ASSISTANT_MESSAGE);
     expect(log.unhandledRequests).toEqual([]);
   } finally {
     releaseForkResponse();

@@ -26,7 +26,8 @@ from app.chat.assistant_payloads import (
     AssistantStatementSearchSourcePayload,
     AssistantStatementSearchResult,
     AssistantToolInput,
-    AssistantToolOutput,
+    compact_tool_input_summary,
+    safe_tool_error_text,
 )
 from app.chat.agent.tool.types import ToolArtifact
 from app.chat.streaming.langchain_adapter import content_to_text
@@ -48,38 +49,15 @@ _TOOL_STEP_TITLES = {
 }
 _STATEMENT_SEARCH_ARTIFACT_KEYS = frozenset(
     (
-        "toolCallId",
-        "document_id",
-        "document_title",
-        "statement_index",
+        "citationId",
+        "documentId",
+        "title",
+        "statementIndex",
         "name",
-        "statement_type",
-        "author_label",
-        "system_number",
-        "identifiers",
-        "aliases",
-        "targets",
+        "target",
     )
 )
-_STATEMENT_SEARCH_REQUIRED_ARTIFACT_KEYS = frozenset(
-    (
-        "toolCallId",
-        "document_id",
-        "document_title",
-        "statement_index",
-        "name",
-        "targets",
-    )
-)
-_RAG_SOURCES_ARTIFACT_KEYS = frozenset(("toolCallId", "sources"))
-_KNOWN_TOOL_NAMES = frozenset(
-    {
-        "list_project_documents",
-        "retrieve_project_context",
-        "read_file",
-        "statement_search",
-    }
-)
+_RAG_SOURCES_ARTIFACT_KEYS = frozenset(("sources",))
 _PROJECT_DOCUMENT_OUTPUT: TypeAdapter[tuple[AssistantProjectDocumentSummary, ...]] = (
     TypeAdapter(tuple[AssistantProjectDocumentSummary, ...])
 )
@@ -113,9 +91,8 @@ class ChatStreamArtifactContractError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class StatementSearchSourcesArtifact:
-    """One admitted source value whose artifact ID may still be null."""
+    """One admitted compact statement citation value."""
 
-    tool_call_id: str | None
     data: AssistantStatementSearchSourcePayload
 
     @classmethod
@@ -129,26 +106,12 @@ class StatementSearchSourcesArtifact:
             tool_name="statement_search",
             artifact=artifact_mapping,
             allowed_keys=_STATEMENT_SEARCH_ARTIFACT_KEYS,
-            required_keys=_STATEMENT_SEARCH_REQUIRED_ARTIFACT_KEYS,
+            required_keys=_STATEMENT_SEARCH_ARTIFACT_KEYS,
         )
-        artifact_tool_call_id = _validate_artifact_tool_call_id(
-            tool_name="statement_search",
-            artifact=artifact_mapping,
-        )
-        if not isinstance(artifact_mapping["targets"], list):
-            _raise_artifact_contract(
-                "statement_search artifact.targets must be a list."
-            )
-
-        normalized = {
-            key: value for key, value in artifact_mapping.items() if key != "toolCallId"
-        }
-        for name in ("statement_type", "author_label", "system_number"):
-            normalized.setdefault(name, None)
-        normalized.setdefault("identifiers", [])
-        normalized.setdefault("aliases", [])
         try:
-            data = AssistantStatementSearchSourcePayload.model_validate(normalized)
+            data = AssistantStatementSearchSourcePayload.model_validate(
+                artifact_mapping
+            )
         except (
             KeyError,
             TypeError,
@@ -159,13 +122,12 @@ class StatementSearchSourcesArtifact:
                 f"statement_search artifact is malformed: {exc}"
             ) from exc
 
-        return cls(tool_call_id=artifact_tool_call_id, data=data)
+        return cls(data=data)
 
     def data_chunk(self, tool_call_id: str) -> DataStatementSearchSourceChunk:
-        values = {**self.data.__dict__, "tool_call_id": tool_call_id}
         data = AssistantStatementSearchSourceData.model_construct(
-            _fields_set=set(self.data.model_fields_set) | {"tool_call_id"},
-            **values,
+            _fields_set=set(self.data.model_fields_set),
+            **self.data.__dict__,
         )
         return DataStatementSearchSourceChunk(
             id=tool_call_id,
@@ -175,9 +137,8 @@ class StatementSearchSourcesArtifact:
 
 @dataclass(frozen=True, slots=True)
 class RagSourcesArtifact:
-    """One admitted RAG source value whose artifact ID may still be null."""
+    """One admitted compact RAG source value."""
 
-    tool_call_id: str | None
     data: AssistantRagSourcesPayload
 
     @classmethod
@@ -196,10 +157,6 @@ class RagSourcesArtifact:
             allowed_keys=_RAG_SOURCES_ARTIFACT_KEYS,
             required_keys=_RAG_SOURCES_ARTIFACT_KEYS,
         )
-        artifact_tool_call_id = _validate_artifact_tool_call_id(
-            tool_name=tool_name,
-            artifact=artifact_mapping,
-        )
         if not isinstance(artifact_mapping["sources"], list):
             _raise_artifact_contract(f"{tool_name} artifact.sources must be a list.")
 
@@ -216,13 +173,12 @@ class RagSourcesArtifact:
             raise ChatStreamArtifactContractError(
                 f"{tool_name} artifact is malformed: {exc}"
             ) from exc
-        return cls(tool_call_id=artifact_tool_call_id, data=data)
+        return cls(data=data)
 
     def data_chunk(self, tool_call_id: str) -> DataRagSourcesChunk:
-        values = {**self.data.__dict__, "tool_call_id": tool_call_id}
         data = AssistantRagSourcesData.model_construct(
-            _fields_set=set(self.data.model_fields_set) | {"tool_call_id"},
-            **values,
+            _fields_set=set(self.data.model_fields_set),
+            **self.data.__dict__,
         )
         return DataRagSourcesChunk(
             id=tool_call_id,
@@ -355,7 +311,7 @@ def stream_tool_input_chunk(
     return ToolInputAvailableChunk(
         toolCallId=tool_call_id,
         toolName=tool_name,
-        input=tool_input.model_dump(mode="json", exclude_unset=True),
+        input=compact_tool_input_summary(tool_input),
         title=title,
     )
 
@@ -369,11 +325,11 @@ def stream_tool_output_chunk(
     if output_result.status == "error":
         return ToolOutputErrorChunk(
             toolCallId=tool_call_id,
-            errorText=output_result.error_text or "",
+            errorText=safe_tool_error_text(),
         )
     return ToolOutputAvailableChunk(
         toolCallId=tool_call_id,
-        output=_tool_output_to_stream_payload(output_result),
+        output=None,
     )
 
 
@@ -527,26 +483,6 @@ def _known_success_output_matches(tool_name: str, output: object) -> bool:
     return True
 
 
-def _tool_output_to_stream_payload(output_result: ToolOutputResult) -> object:
-    """Project typed app output to the pre-existing JSON/null stream spelling."""
-
-    output_result.require_known_tool_pairing(output_result.tool_name)
-    if output_result.tool_name not in _KNOWN_TOOL_NAMES:
-        return output_result.output
-    output = cast(AssistantToolOutput, output_result.output)
-    if isinstance(output, tuple):
-        return [
-            item.model_dump(mode="json", by_alias=True, exclude_unset=True)
-            for item in output
-        ]
-    if isinstance(
-        output,
-        (AssistantDocumentMarkdownRead, AssistantStatementSearchResult),
-    ):
-        return output.model_dump(mode="json", by_alias=True, exclude_unset=True)
-    return output
-
-
 def _tool_artifact_from_message(message: ToolMessage) -> ToolArtifact | None:
     artifact = getattr(message, "artifact", None)
     if not isinstance(artifact, dict):
@@ -601,19 +537,6 @@ def _validate_artifact_keys(
             f"{tool_name} artifact is missing required fields: "
             f"{', '.join(missing_keys)}."
         )
-
-
-def _validate_artifact_tool_call_id(
-    *,
-    tool_name: str,
-    artifact: dict[str, Any],
-) -> str | None:
-    tool_call_id = artifact["toolCallId"]
-    if tool_call_id is not None and not isinstance(tool_call_id, str):
-        _raise_artifact_contract(
-            f"{tool_name} artifact.toolCallId must be a string or null."
-        )
-    return tool_call_id
 
 
 def _raise_artifact_contract(message: str) -> NoReturn:

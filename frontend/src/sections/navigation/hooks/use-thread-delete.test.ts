@@ -35,9 +35,7 @@ const request = {
 
 function threadFixture(id: string): ChatThread {
   return {
-    created_at: now,
     id: canonicalThreadId(id),
-    preview: id,
     project_id: request.projectId,
     title: id,
     updated_at: now,
@@ -45,7 +43,6 @@ function threadFixture(id: string): ChatThread {
       activeDocumentId: null,
       openDocumentIds: [],
       pageByDocumentId: {},
-      schemaVersion: 1,
     },
   };
 }

@@ -1,4 +1,4 @@
-"""Document metadata, statement-catalog, and project-membership HTTP tests."""
+"""Document metadata, statement citation, and project-membership HTTP tests."""
 
 from __future__ import annotations
 
@@ -71,143 +71,7 @@ async def test_project_document_listing_does_not_load_large_artifact_fields(
     }.issubset(unloaded)
 
 
-async def test_list_document_statement_catalog_returns_lightweight_items(
-    client,
-    session_factory,
-) -> None:
-    async with session_factory() as session:
-        document = Document(
-            title="Statement Document",
-            original_filename="statements.pdf",
-            file_size=8,
-            checksum_sha256="1" * 64,
-            status=DocumentStatus.statements_ready,
-        )
-        session.add(document)
-        await session.flush()
-        statement = DocumentStatement(
-            document_id=document.id,
-            statement_index=4,
-            statement_type="Theorem",
-            author_label="4.5",
-            system_number="T4.5",
-            statement_text="Theorem 4.5. A useful result.",
-            markdown_start_line=12,
-            markdown_end_line=14,
-            page_start_index=2,
-            page_end_index=2,
-            page_indices_json=[2],
-            pdf_regions_json=[
-                {
-                    "page_index": 2,
-                    "page_number": 3,
-                    "bbox_2d": [1, 2, 3, 4],
-                    "source": "statement_highlight",
-                }
-            ],
-            line_regions_json=[
-                {
-                    "page_index": 2,
-                    "page_number": 3,
-                    "bbox_2d": [2, 3, 4, 5],
-                    "source": "alignment",
-                }
-            ],
-        )
-        session.add(statement)
-        await session.flush()
-        session.add(
-            DocumentStatementLabel(
-                document_statement_id=statement.id,
-                document_id=document.id,
-                label_kind="latex",
-                normalized_type="theorem",
-                normalized_label="thm:main",
-            )
-        )
-        await session.commit()
-        document_id = document.id
-
-    response = await client.get(f"/api/v1/documents/{document_id}/statement-catalog")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload == [
-        {
-            "document_id": str(document_id),
-            "document_title": "Statement Document",
-            "statement_index": 4,
-            "name": "Theorem 4.5",
-            "statement_type": "Theorem",
-            "author_label": "4.5",
-            "system_number": "T4.5",
-            "identifiers": [
-                {
-                    "kind": "declared_alias",
-                    "normalized_type": "theorem",
-                    "normalized_label": "thm:main",
-                    "display_value": "thm:main",
-                },
-                {
-                    "kind": "author_label",
-                    "normalized_type": "theorem",
-                    "normalized_label": "4.5",
-                    "display_value": "4.5",
-                },
-                {
-                    "kind": "system_number",
-                    "normalized_type": "theorem",
-                    "normalized_label": "t4.5",
-                    "display_value": "T4.5",
-                },
-            ],
-            "aliases": ["Theorem 4.5", "4.5", "T4.5", "thm:main"],
-        }
-    ]
-    assert {
-        "statement_text",
-        "proof_text",
-        "references",
-        "used_by",
-        "page_indices",
-        "markdown_start_line",
-        "markdown_end_line",
-        "snippet",
-        "line_regions",
-        "pdf_regions",
-    }.isdisjoint(payload[0])
-
-
-async def test_list_document_statement_catalog_returns_empty_list_without_index(
-    client,
-    app_factory,
-) -> None:
-    document_id = await app_factory.create_document(
-        title="No Statements",
-        original_filename="empty.pdf",
-        status=DocumentStatus.ocr_ready,
-    )
-
-    response = await client.get(f"/api/v1/documents/{document_id}/statement-catalog")
-
-    assert response.status_code == 200
-    assert response.json() == []
-
-
-async def test_list_document_statement_catalog_returns_404_for_missing_document(
-    client,
-) -> None:
-    missing_document_id = uuid4()
-
-    response = await client.get(
-        f"/api/v1/documents/{missing_document_id}/statement-catalog"
-    )
-
-    assert response.status_code == 404
-    assert response.json()["error"]["code"] == "document_not_found"
-
-
-async def test_get_document_statement_detail_returns_rich_context(
+async def test_get_document_statement_citation_target_prefers_line_geometry(
     client,
     session_factory,
 ) -> None:
@@ -310,62 +174,162 @@ async def test_get_document_statement_detail_returns_rich_context(
         await session.commit()
         document_id = document.id
 
-    response = await client.get(f"/api/v1/documents/{document_id}/statements/4")
+    response = await client.get(
+        f"/api/v1/documents/{document_id}/statements/4/citation-target"
+    )
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["document_id"] == str(document_id)
-    assert payload["document_title"] == "Statement Detail"
-    assert payload["statement_index"] == 4
-    assert payload["name"] == "Theorem 4.5"
-    assert payload["identifiers"] == [
-        {
-            "kind": "declared_alias",
-            "normalized_type": "theorem",
-            "normalized_label": "thm:detail",
-            "display_value": "thm:detail",
+    assert payload == {
+        "document_id": str(document_id),
+        "statement_index": 4,
+        "name": "Theorem 4.5",
+        "target": {
+            "kind": "lines",
+            "regions": [{"page_index": 2, "bbox_2d": [2.0, 3.0, 4.0, 5.0]}],
         },
-        {
-            "kind": "author_label",
-            "normalized_type": "theorem",
-            "normalized_label": "4.5",
-            "display_value": "4.5",
-        },
-        {
-            "kind": "system_number",
-            "normalized_type": "theorem",
-            "normalized_label": "t4.5",
-            "display_value": "T4.5",
-        },
-    ]
-    assert payload["aliases"] == ["Theorem 4.5", "4.5", "T4.5", "thm:detail"]
-    assert payload["statement_text"] == "Theorem 4.5. A useful result."
-    assert payload["statement_text_origin"] == "llm"
-    assert payload["body_repair"] is None
-    assert payload["proof_text"] == "Proof of Theorem 4.5."
-    assert payload["references"] == [3]
-    assert payload["used_by"] == [5]
-    assert payload["page_indices"] == [2]
-    assert payload["pdf_regions"] == [
-        {"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
-    ]
-    assert payload["line_regions"] == [
-        {"page_index": 2, "bbox_2d": [2.0, 3.0, 4.0, 5.0]}
-    ]
-    assert payload["markdown_start_line"] == 12
-    assert payload["markdown_end_line"] == 14
-    assert payload["proof_page_indices"] == [3]
-    assert payload["proof_pdf_regions"] == [
-        {"page_index": 3, "bbox_2d": [5.0, 6.0, 7.0, 8.0]}
-    ]
-    assert payload["proof_line_regions"] == [
-        {"page_index": 3, "bbox_2d": [6.0, 7.0, 8.0, 9.0]}
-    ]
-    assert payload["proof_markdown_start_line"] == 15
-    assert payload["proof_markdown_end_line"] == 18
+    }
 
 
-async def test_get_document_statement_detail_returns_404_for_missing_statement(
+async def test_get_document_statement_citation_target_bounds_line_geometry(
+    client,
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Bounded Statement",
+            original_filename="bounded-statement.pdf",
+            file_size=8,
+            checksum_sha256="9" * 64,
+            status=DocumentStatus.statements_ready,
+        )
+        session.add(document)
+        await session.flush()
+        session.add(
+            DocumentStatement(
+                document_id=document.id,
+                statement_index=1,
+                statement_type="Theorem",
+                author_label="1",
+                system_number="T1",
+                statement_text="Theorem 1.",
+                line_regions_json=[
+                    {
+                        "page_index": index,
+                        "bbox_2d": [index, 0, index + 1, 1],
+                    }
+                    for index in range(65)
+                ],
+            )
+        )
+        await session.commit()
+        document_id = document.id
+
+    response = await client.get(
+        f"/api/v1/documents/{document_id}/statements/1/citation-target"
+    )
+
+    assert response.status_code == 200
+    regions = response.json()["target"]["regions"]
+    assert len(regions) == 64
+    assert [region["page_index"] for region in regions] == list(range(64))
+
+
+async def test_get_document_statement_citation_target_falls_back_to_pdf_geometry(
+    client,
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="PDF Statement",
+            original_filename="pdf-statement.pdf",
+            file_size=8,
+            checksum_sha256="7" * 64,
+            status=DocumentStatus.statements_ready,
+        )
+        session.add(document)
+        await session.flush()
+        session.add(
+            DocumentStatement(
+                document_id=document.id,
+                statement_index=2,
+                statement_type="Lemma",
+                author_label="2",
+                system_number="L2",
+                statement_text="Lemma 2.",
+                page_start_index=1,
+                page_end_index=1,
+                page_indices_json=[1],
+                pdf_regions_json=[
+                    {
+                        "page_index": 1,
+                        "bbox_2d": [10, 20, 30, 40],
+                    }
+                ],
+                line_regions_json=[],
+            )
+        )
+        await session.commit()
+        document_id = document.id
+
+    response = await client.get(
+        f"/api/v1/documents/{document_id}/statements/2/citation-target"
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "document_id": str(document_id),
+        "statement_index": 2,
+        "name": "Lemma 2",
+        "target": {
+            "kind": "pdf",
+            "pageIndices": [1],
+            "regions": [{"page_index": 1, "bbox_2d": [10.0, 20.0, 30.0, 40.0]}],
+        },
+    }
+
+
+async def test_get_document_statement_citation_target_is_null_when_unlocated(
+    client,
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Unlocated Statement",
+            original_filename="unlocated-statement.pdf",
+            file_size=8,
+            checksum_sha256="8" * 64,
+            status=DocumentStatus.statements_ready,
+        )
+        session.add(document)
+        await session.flush()
+        session.add(
+            DocumentStatement(
+                document_id=document.id,
+                statement_index=0,
+                statement_type="Theorem",
+                author_label=None,
+                system_number="1",
+                statement_text="An unlocated theorem.",
+            )
+        )
+        await session.commit()
+        document_id = document.id
+
+    response = await client.get(
+        f"/api/v1/documents/{document_id}/statements/0/citation-target"
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "document_id": str(document_id),
+        "statement_index": 0,
+        "name": "Theorem 1",
+        "target": None,
+    }
+
+
+async def test_get_document_statement_citation_target_returns_404_for_missing_statement(
     client,
     app_factory,
 ) -> None:
@@ -375,7 +339,9 @@ async def test_get_document_statement_detail_returns_404_for_missing_statement(
         status=DocumentStatus.statements_ready,
     )
 
-    response = await client.get(f"/api/v1/documents/{document_id}/statements/99")
+    response = await client.get(
+        f"/api/v1/documents/{document_id}/statements/99/citation-target"
+    )
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "document_statement_not_found"

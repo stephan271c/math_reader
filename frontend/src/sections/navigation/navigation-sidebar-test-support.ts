@@ -51,9 +51,7 @@ const inertRuntimeActions: SessionCleanupActions = {
 
 function threadFixture(projectId: string, index: number): ChatThread {
   return {
-    created_at: now,
     id: canonicalThreadId(`${projectId}-thread-${index}`),
-    preview: `Preview ${projectId} ${index}`,
     project_id: projectId,
     title: `Thread ${projectId} ${index}`,
     updated_at: now,
@@ -61,7 +59,6 @@ function threadFixture(projectId: string, index: number): ChatThread {
       activeDocumentId: null,
       openDocumentIds: [],
       pageByDocumentId: {},
-      schemaVersion: 1,
     },
   };
 }
@@ -315,7 +312,6 @@ function installSidebarFetchMock({
         (threadsByProject[projectId] ?? []).slice(offset, offset + limit).map(
           (thread) =>
             ({
-              created_at: thread.created_at,
               id: thread.id,
               project_id: thread.project_id,
               title: thread.title,

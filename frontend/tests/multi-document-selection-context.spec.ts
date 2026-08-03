@@ -324,15 +324,12 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
     "agentModel",
     "agentProvider",
     "agentReasoningEffort",
-    "id",
-    "message",
+    "command",
     "selections",
-    "trigger",
+    "text",
     "workspaceState",
   ]);
-  expect(startBody.message?.parts).toEqual([
-    { type: "text", text: "Compare the selected passages" },
-  ]);
+  expect(startBody.text).toBe("Compare the selected passages");
   expect(
     (startBody.selections ?? []).map(({ document_id, text }) => ({
       document_id,
@@ -364,7 +361,7 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
     page.getByRole("button", { name: "Clear selection" }),
   ).toHaveCount(0);
 
-  const humanMessageId = startBody.message?.id;
+  const humanMessageId = submittedSelections(log)[0]?.messageId;
   expect(humanMessageId).toEqual(expect.any(String));
   expect(submittedSelections(log)).toEqual([
     {
@@ -499,17 +496,19 @@ test("two locations in one PDF append highlights and clear independently", async
     { document_id: DOC_INDEXED_ID, text: secondText },
     { document_id: DOC_INDEXED_ID, text: firstText },
   ]);
+  const humanMessageId = submittedSelections(log)[0]?.messageId;
+  expect(humanMessageId).toEqual(expect.any(String));
   expect(submittedSelections(log)).toEqual([
     {
       documentId: DOC_INDEXED_ID,
-      messageId: body.message?.id,
+      messageId: humanMessageId,
       selectionIndex: 0,
       text: secondText,
       threadId: THREAD_FIRST_ID,
     },
     {
       documentId: DOC_INDEXED_ID,
-      messageId: body.message?.id,
+      messageId: humanMessageId,
       selectionIndex: 1,
       text: firstText,
       threadId: THREAD_FIRST_ID,

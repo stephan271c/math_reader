@@ -90,9 +90,7 @@ function PersistenceHarness({
 
 function threadFixture(threadId: string): ChatThread {
   return {
-    created_at: "2026-07-15T12:00:00.000Z",
     id: canonicalThreadId(threadId),
-    preview: threadId,
     project_id: PROJECT_A_ID,
     title: threadId,
     updated_at: "2026-07-15T12:00:00.000Z",
@@ -100,7 +98,6 @@ function threadFixture(threadId: string): ChatThread {
       activeDocumentId: "doc-b",
       openDocumentIds: ["doc-b"],
       pageByDocumentId: { "doc-b": 9 },
-      schemaVersion: 1,
     },
   };
 }

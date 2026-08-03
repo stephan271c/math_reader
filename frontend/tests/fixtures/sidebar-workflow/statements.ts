@@ -1,6 +1,5 @@
 import type {
-  DocumentStatementCatalogItem,
-  DocumentStatementDetailRead,
+  DocumentStatementCitationTargetRead,
   ExtractionPipelineConfig,
 } from "../../../src/lib/api-client/types.gen";
 import { errorResponse, fulfillJson, type MockApiHandler } from "../api-core";
@@ -65,12 +64,12 @@ export function statementHandlers(
         return true;
       }
 
-      const catalogMatch = matchApiRoute(
+      const statementTargetMatch = matchApiRoute(
         context,
-        apiRoutes.listDocumentStatementCatalog,
+        apiRoutes.getDocumentStatementCitationTarget,
       );
-      if (catalogMatch) {
-        if (!state.knownDocumentIds.has(catalogMatch.documentId)) {
+      if (statementTargetMatch) {
+        if (!state.knownDocumentIds.has(statementTargetMatch.documentId)) {
           await fulfillJson(
             route,
             errorResponse("document_not_found", "Document not found."),
@@ -78,53 +77,14 @@ export function statementHandlers(
           );
           return true;
         }
-        const catalog: DocumentStatementCatalogItem[] = [
-          {
-            aliases: [],
-            author_label: null,
-            document_id: catalogMatch.documentId,
-            document_title: "Indexed Paper",
-            name: "Lemma 1",
-            statement_index: 0,
-            statement_type: "Lemma",
-            system_number: "1",
-          },
-        ];
-        await fulfillJson(route, catalog);
-        return true;
-      }
-
-      const statementDetailMatch = matchApiRoute(
-        context,
-        apiRoutes.getDocumentStatementDetail,
-      );
-      if (statementDetailMatch) {
-        if (!state.knownDocumentIds.has(statementDetailMatch.documentId)) {
-          await fulfillJson(
-            route,
-            errorResponse("document_not_found", "Document not found."),
-            404,
-          );
-          return true;
-        }
-        const statement: DocumentStatementDetailRead = {
-          aliases: [],
-          author_label: null,
-          document_id: statementDetailMatch.documentId,
-          document_title: "Indexed Paper",
-          line_regions: [{ bbox_2d: [1, 2, 3, 4], page_index: 0 }],
-          markdown_end_line: 3,
-          markdown_start_line: 1,
+        const statement: DocumentStatementCitationTargetRead = {
+          document_id: statementTargetMatch.documentId,
           name: "Lemma 1",
-          page_indices: [0],
-          pdf_regions: [],
-          proof_text: null,
-          references: [],
-          statement_index: Number(statementDetailMatch.statementIndex),
-          statement_text: "Lemma 1 statement.",
-          statement_type: "lemma",
-          system_number: "1",
-          used_by: [],
+          statement_index: Number(statementTargetMatch.statementIndex),
+          target: {
+            kind: "lines",
+            regions: [{ bbox_2d: [1, 2, 3, 4], page_index: 0 }],
+          },
         };
         await fulfillJson(route, statement);
         return true;

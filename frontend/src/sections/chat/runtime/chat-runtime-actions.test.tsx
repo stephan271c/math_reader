@@ -32,6 +32,7 @@ import {
   waitForRunning,
   waitForStopped,
 } from "./chat-runtime-test-support";
+import { CHAT_HUMAN_MESSAGE_INPUT_MAX_LENGTH } from "./stream-request";
 
 test("a rejected fork request reports failure without post-commit cleanup", async (t) => {
   const assistantMessageId = "fork-failure-assistant";
@@ -256,8 +257,8 @@ for (const regenerationCase of regenerationCases) {
       await waitForRunning(runtime, [threadA]);
       assert.equal(harness.workspaceCaptureCount(), 0);
       const request = harness.streamBodies[0]!;
-      assert.equal(request.trigger, "regenerate-message");
-      assert.equal(request.messageId, regenerationCase.expectedTarget);
+      assert.equal(request.command, "regenerate");
+      assert.equal(request.targetMessageId, regenerationCase.expectedTarget);
       assertRequestSettings(request, newSettings);
 
       await act(async () => {
@@ -513,7 +514,7 @@ test(
     );
     await waitForStopped(runtime, [threadA]);
     const failedRequest = harness.streamBodies[0]!;
-    assert.equal(failedRequest.trigger, "submit-message");
+    assert.equal(failedRequest.command, "submit");
     assertRequestSettings(failedRequest, oldSettings);
     assert.equal(
       failedRequest.selections?.[0]?.text,
@@ -538,7 +539,7 @@ test(
     );
     await waitForStopped(runtime, [threadA]);
     const laterRequest = harness.streamBodies[1]!;
-    assert.equal(laterRequest.trigger, "submit-message");
+    assert.equal(laterRequest.command, "submit");
     assertRequestSettings(laterRequest, newSettings);
     assert.deepEqual(laterRequest.selections, []);
     assert.equal(harness.workspaceCaptureCount(), 2);
@@ -574,8 +575,8 @@ test(
       boundedWait,
     );
     const request = harness.streamBodies[0]!;
-    assert.equal(request.trigger, "submit-message");
-    if (request.trigger !== "submit-message") assert.fail("Expected submit");
+    assert.equal(request.command, "submit");
+    if (request.command !== "submit") assert.fail("Expected submit");
     assert.equal(request.selections?.length, 1);
     assert.equal(request.selections?.[0]?.text, "Transferred selection");
     assert.equal(
@@ -614,9 +615,9 @@ test(
       boundedWait,
     );
     const request = harness.streamBodies[0]!;
-    assert.equal(request.trigger, "submit-message");
-    if (request.trigger !== "submit-message") assert.fail("Expected submit");
-    assert.equal(request.message.parts[0]?.text, "normalized message");
+    assert.equal(request.command, "submit");
+    if (request.command !== "submit") assert.fail("Expected submit");
+    assert.equal(request.text, "normalized message");
     const accepted = runtime.observation
       .getThread(harness.snapshot().localThreadId)
       .messages.at(-2);
@@ -721,6 +722,10 @@ test(
       .getAllByRole("textbox")
       .find((element) => !element.hasAttribute("placeholder"));
     assert.ok(editInput);
+    assert.equal(
+      (editInput as HTMLTextAreaElement).maxLength,
+      CHAT_HUMAN_MESSAGE_INPUT_MAX_LENGTH,
+    );
     await user.clear(editInput);
     await user.type(editInput, "Edited with current settings");
     fireEvent.click(panel.getByRole("button", { name: "Submit edit" }));
@@ -732,15 +737,10 @@ test(
     await waitForRunning(runtime, [threadA]);
     assert.equal(harness.workspaceCaptureCount(), 1);
     const request = harness.streamBodies[0]!;
-    assert.equal(request.trigger, "submit-message");
-    assert.deepEqual(request.action, {
-      targetMessageId: userMessageId,
-      type: "edit",
-    });
-    assert.match(
-      request.message?.parts[0]?.text ?? "",
-      /Edited with current settings$/,
-    );
+    assert.equal(request.command, "edit");
+    if (request.command !== "edit") assert.fail("Expected edit");
+    assert.equal(request.targetMessageId, userMessageId);
+    assert.match(request.text, /Edited with current settings$/);
     assert.equal("selections" in request, false);
     assertRequestSettings(request, newSettings);
 
@@ -860,9 +860,13 @@ test(
     });
     await waitForStopped(runtime, [threadA]);
     await waitFor(() => {
+      // The canonical history cache keeps the cold page and synchronizes only
+      // the changed suffix after settlement; Reload must not refetch the page.
       assert.deepEqual(harness.messageRequests, [
-        { fromMessageId: null, threadId: threadA },
-        { fromMessageId: null, threadId: threadA },
+        { before: null, threadId: threadA },
+      ]);
+      assert.deepEqual(harness.syncRequests, [
+        { afterRevision: 2, threadId: threadA },
       ]);
     }, boundedWait);
     await waitFor(() => {

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import type { GetDocumentStatementDetailData } from "@/lib/api-client/types.gen";
+import type { GetDocumentStatementCitationTargetData } from "@/lib/api-client/types.gen";
 import {
   apiRoutes,
   buildApiPath,
@@ -19,14 +19,14 @@ type Equal<TActual, TExpected> = [TActual] extends [TExpected]
 
 type _StatementRouteOwnsGeneratedPathParams = Assert<
   Equal<
-    keyof typeof apiRoutes.getDocumentStatementDetail.pathParams,
-    keyof GetDocumentStatementDetailData["path"]
+    keyof typeof apiRoutes.getDocumentStatementCitationTarget.pathParams,
+    keyof GetDocumentStatementCitationTargetData["path"]
   >
 >;
 
 type _StatementFixtureParamsUseCamelCaseMapValues = Assert<
   Equal<
-    ApiRoutePathParams<typeof apiRoutes.getDocumentStatementDetail>,
+    ApiRoutePathParams<typeof apiRoutes.getDocumentStatementCitationTarget>,
     { documentId: string; statementIndex: string }
   >
 >;
@@ -43,8 +43,8 @@ function mockContext(method: string, path: string): MockApiContext {
 
 test("fixture matcher extracts route-specific camelCase path params", () => {
   const match = matchApiRoute(
-    mockContext("GET", "/api/v1/documents/doc-1/statements/4"),
-    apiRoutes.getDocumentStatementDetail,
+    mockContext("GET", "/api/v1/documents/doc-1/statements/4/citation-target"),
+    apiRoutes.getDocumentStatementCitationTarget,
   );
 
   assert.deepEqual(match, {

@@ -1,6 +1,6 @@
 import type { DocumentRead, ProjectRead } from "../../src/lib/api/backend";
 import type {
-  ChatThreadRead,
+  ChatThreadDetailRead,
   ChatThreadSummaryRead,
   DocumentChatAnchorRead,
 } from "../../src/lib/api-client/types.gen";
@@ -38,14 +38,11 @@ export function documentFixture(
 export function threadFixture(
   id: string,
   title: string,
-  preview: string | null,
   projectId: string,
   now = defaultMockNow,
-): ChatThreadRead {
+): ChatThreadDetailRead {
   return {
-    created_at: now,
     id,
-    preview,
     project_id: projectId,
     title,
     updated_at: now,
@@ -53,16 +50,14 @@ export function threadFixture(
       activeDocumentId: null,
       openDocumentIds: [],
       pageByDocumentId: {},
-      schemaVersion: 1,
     },
   };
 }
 
 export function threadSummaryFixture(
-  thread: ChatThreadRead,
+  thread: ChatThreadDetailRead,
 ): ChatThreadSummaryRead {
   return {
-    created_at: thread.created_at,
     id: thread.id,
     project_id: thread.project_id,
     title: thread.title,

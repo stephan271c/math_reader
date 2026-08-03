@@ -56,30 +56,30 @@ test("query keys include backend api url and scoped ids", () => {
     ["backend", "http://api-a.test", "document-chat-anchors", "document-1"],
   );
   assert.deepEqual(
-    queryKeys.documentStatementCatalogRoot("http://api-a.test"),
-    ["backend", "http://api-a.test", "document-statement-catalog"],
-  );
-  assert.deepEqual(
-    queryKeys.documentStatementCatalog("http://api-a.test", "document-1"),
-    [
-      "backend",
+    queryKeys.documentStatementCitationTargetsRoot(
       "http://api-a.test",
-      "document-statement-catalog",
       "document-1",
-    ],
-  );
-  assert.deepEqual(
-    queryKeys.documentStatementDetailsRoot("http://api-a.test", "document-1"),
-    ["backend", "http://api-a.test", "documents", "document-1", "statements"],
-  );
-  assert.deepEqual(
-    queryKeys.documentStatementDetail("http://api-a.test", "document-1", 3),
+    ),
     [
       "backend",
       "http://api-a.test",
       "documents",
       "document-1",
-      "statements",
+      "statement-citation-targets",
+    ],
+  );
+  assert.deepEqual(
+    queryKeys.documentStatementCitationTarget(
+      "http://api-a.test",
+      "document-1",
+      3,
+    ),
+    [
+      "backend",
+      "http://api-a.test",
+      "documents",
+      "document-1",
+      "statement-citation-targets",
       3,
     ],
   );

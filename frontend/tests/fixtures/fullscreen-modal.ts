@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 
 import type { DocumentRead, ProjectRead } from "../../src/lib/api/backend";
-import type { ChatThreadRead } from "../../src/lib/api-client/types.gen";
+import type { ChatThreadDetailRead } from "../../src/lib/api-client/types.gen";
 import {
   corsHeaders,
   errorResponse,
@@ -28,7 +28,7 @@ const THREAD_FIRST_ID = "33333333-3333-4333-8333-333333333331";
 type FullscreenModalState = {
   documentsByProject: Partial<Record<string, DocumentRead[]>>;
   projects: ProjectRead[];
-  threadsByProject: Partial<Record<string, ChatThreadRead[]>>;
+  threadsByProject: Partial<Record<string, ChatThreadDetailRead[]>>;
 };
 
 function createFullscreenModalState(): FullscreenModalState {
@@ -48,13 +48,7 @@ function createFullscreenModalState(): FullscreenModalState {
     ],
     threadsByProject: {
       [PROJECT_ALPHA_ID]: [
-        threadFixture(
-          THREAD_FIRST_ID,
-          "First thread",
-          "First thread preview",
-          PROJECT_ALPHA_ID,
-          now,
-        ),
+        threadFixture(THREAD_FIRST_ID, "First thread", PROJECT_ALPHA_ID, now),
       ],
       [PROJECT_BETA_ID]: [],
     },
@@ -165,14 +159,11 @@ function threadHandlers(state: FullscreenModalState): MockApiHandler[] {
         );
         return true;
       }
-      await route.fulfill({
-        body: "[]",
-        headers: {
-          ...corsHeaders,
-          "content-type": "application/json",
-          "x-chat-canonical-revision": "0",
-        },
-        status: 200,
+      await fulfillJson(route, {
+        canonical_revision: 0,
+        has_more: false,
+        messages: [],
+        next_cursor: null,
       });
       return true;
     },

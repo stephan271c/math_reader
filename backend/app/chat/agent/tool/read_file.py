@@ -31,6 +31,8 @@ from app.rag.retrieval_results import retrieval_result_from_persisted_chunk
 
 MAX_READ_FILE_LINE_CHARS = 5000
 MAX_READ_FILE_TOTAL_CHARS = 50_000
+MAX_READ_FILE_SOURCE_COUNT = 20
+MAX_READ_FILE_SOURCE_ARTIFACT_BYTES = 32 * 1024
 
 
 async def read_file_impl(
@@ -134,7 +136,6 @@ async def read_file_with_sources_impl(
     document_id: str,
     offset: int = 1,
     limit: int = DEFAULT_READ_FILE_LIMIT,
-    tool_call_id: str | None = None,
 ) -> tuple[ReadFileResult, RetrievalSourceArtifact]:
     """Read OCR markdown and expose overlapping indexed chunks as citations."""
 
@@ -162,6 +163,7 @@ async def read_file_with_sources_impl(
                         DocumentChunk.markdown_start_line,
                         DocumentChunk.chunk_id,
                     )
+                    .limit(MAX_READ_FILE_SOURCE_COUNT)
                 )
             ).all()
         )
@@ -174,7 +176,8 @@ async def read_file_with_sources_impl(
         retrieval_results,
         document_titles={resolved_document_id: result["title"]},
         citation_refs=citation_refs,
-        tool_call_id=tool_call_id,
+        max_sources=MAX_READ_FILE_SOURCE_COUNT,
+        max_serialized_bytes=MAX_READ_FILE_SOURCE_ARTIFACT_BYTES,
     )
 
 

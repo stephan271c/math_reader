@@ -43,7 +43,6 @@ test("matching thread detail workspace hydrates without a thread mutation reques
       activeDocumentId: "backend-doc",
       openDocumentIds: ["backend-doc"],
       pageByDocumentId: { "backend-doc": 2 },
-      schemaVersion: 1,
     });
   };
 
@@ -111,7 +110,6 @@ test("sync publishes its captured scope only after hydration completes", async (
             activeDocumentId: "published-doc",
             openDocumentIds: ["published-doc"],
             pageByDocumentId: {},
-            schemaVersion: 1,
           },
         }),
       ),
@@ -149,7 +147,6 @@ test("thread detail workspace adds missing documents without closing existing on
       activeDocumentId: "backend-doc",
       openDocumentIds: ["backend-doc"],
       pageByDocumentId: { "backend-doc": 2 },
-      schemaVersion: 1,
     });
   };
 
@@ -237,7 +234,6 @@ test("a selected thread derives only its saved workspace target", async (t) => {
         activeDocumentId: "thread-doc",
         openDocumentIds: ["thread-doc"],
         pageByDocumentId: { "thread-doc": 6 },
-        schemaVersion: 1,
       },
     }),
   );
@@ -416,7 +412,6 @@ test("an empty selected-thread snapshot remains an additive no-op target", async
         activeDocumentId: null,
         openDocumentIds: [],
         pageByDocumentId: {},
-        schemaVersion: 1,
       },
     }),
   );
@@ -460,7 +455,6 @@ test("switching thread and threadless scopes selects only the current source", a
         activeDocumentId: "thread-a-doc",
         openDocumentIds: ["thread-a-doc"],
         pageByDocumentId: { "thread-a-doc": 2 },
-        schemaVersion: 1,
       },
     }),
   );
@@ -498,7 +492,6 @@ test("switching thread and threadless scopes selects only the current source", a
         activeDocumentId: "thread-b-doc",
         openDocumentIds: ["thread-b-doc"],
         pageByDocumentId: { "thread-b-doc": 8 },
-        schemaVersion: 1,
       },
     }),
   );
@@ -607,7 +600,6 @@ test("an empty thread snapshot preserves focus and does not react to a later use
             activeDocumentId: null,
             openDocumentIds: [],
             pageByDocumentId: {},
-            schemaVersion: 1,
           },
           viewerStateOverride,
         }),

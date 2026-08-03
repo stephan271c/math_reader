@@ -160,17 +160,11 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
     ).json()
     thread = await _create_chat_thread(client, project["id"])
 
-    message_id = uuid4()
     streamed = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
         json={
-            "id": thread["id"],
-            "trigger": "submit-message",
-            "message": {
-                "id": str(message_id),
-                "role": "user",
-                "parts": [{"type": "text", "text": "Track detached usage"}],
-            },
+            "command": "submit",
+            "text": "Track detached usage",
             "selections": [],
             "workspaceState": {
                 "openDocumentIds": [],
@@ -184,9 +178,9 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
     assert streamed.status_code == 200
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
-    ).json()
+    ).json()["messages"]
     assert [message["role"] for message in messages] == ["human", "ai"]
-    assert messages[0]["id"] == str(message_id)
+    UUID(messages[0]["id"])
     assistant = messages[1]
 
     async with session_factory() as session:
@@ -274,13 +268,8 @@ async def test_retained_chat_usage_and_stream_observability_are_independent(
     streamed = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
         json={
-            "id": thread["id"],
-            "trigger": "submit-message",
-            "message": {
-                "id": str(uuid4()),
-                "role": "user",
-                "parts": [{"type": "text", "text": "Check independent logging"}],
-            },
+            "command": "submit",
+            "text": "Check independent logging",
             "selections": [],
             "workspaceState": {
                 "openDocumentIds": [],
@@ -328,13 +317,8 @@ async def test_pipeline_detail_off_preserves_failed_stream_diagnostic(
         streamed = await client.post(
             f"/api/v1/chat/threads/{thread['id']}/stream",
             json={
-                "id": thread["id"],
-                "trigger": "submit-message",
-                "message": {
-                    "id": str(uuid4()),
-                    "role": "user",
-                    "parts": [{"type": "text", "text": "Fail this run"}],
-                },
+                "command": "submit",
+                "text": "Fail this run",
                 "selections": [],
                 "workspaceState": {
                     "openDocumentIds": [],
@@ -711,11 +695,10 @@ async def test_stream_emits_durable_application_annotations_before_finish(
     async for chunk in stream:
         observed.append(chunk.type)
 
-    assert observed[-5:] == [
+    assert observed[-4:] == [
         "text-end",
         "durable-commit",
         "data-statement-mention-annotations",
-        "message-metadata",
         "finish",
     ]
 

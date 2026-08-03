@@ -1,4 +1,4 @@
-import type { PublicStatementMentionOccurrence } from "@/lib/api-client/types.gen";
+import type { StatementMentionOccurrence } from "@/lib/chat/types";
 import { CitationIndex } from "@/sections/chat/citations/citation-index";
 import { sourceTokenMarkdown } from "@/sections/chat/citations/labels";
 import type { CitationTarget } from "@/sections/chat/citations/targets";
@@ -10,7 +10,7 @@ export type AnnotatedCitationMarkdown = {
 export type CitationAnnotationOptions = {
   currentStatementDocumentId?: string | null;
   excludedStatementTargetIds?: ReadonlySet<string>;
-  statementMentions?: readonly PublicStatementMentionOccurrence[];
+  statementMentions?: readonly StatementMentionOccurrence[];
 };
 
 export type CitationMarkdownProjectionAnnotation = {
@@ -186,7 +186,7 @@ function explicitSourceOperations(
 
 function assertValidMentionSpans(
   text: string,
-  mentions: readonly PublicStatementMentionOccurrence[],
+  mentions: readonly StatementMentionOccurrence[],
 ): void {
   const identities = new Set<string>();
   for (const mention of mentions) {
@@ -210,7 +210,7 @@ function assertValidMentionSpans(
 function statementMentionOperations(
   text: string,
   citationIndex: CitationIndex,
-  mentions: readonly PublicStatementMentionOccurrence[],
+  mentions: readonly StatementMentionOccurrence[],
   documentId: string | null | undefined,
   protectedSpans: readonly ProtectedSpan[],
   explicitOperations: readonly TextOperation[],

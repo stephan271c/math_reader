@@ -40,7 +40,6 @@ export function installWorkspaceQueryFixture(
       ),
       selectedProjectThreadHistoryInfiniteData(
         fixture.threads.map((thread) => ({
-          created_at: thread.created_at,
           id: thread.id,
           project_id: thread.project_id,
           title: thread.title,

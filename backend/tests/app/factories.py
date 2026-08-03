@@ -637,6 +637,7 @@ class AppTestFactory:
                         thread_id=thread_id,
                         role=role,
                         content=content,
+                        canonical_index=index,
                         metadata_json=(metadata_by_index or {}).get(index),
                         turn_context_json=(
                             {

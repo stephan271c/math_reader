@@ -8,15 +8,11 @@ from uuid import UUID
 
 from app.rag.retrieval_results import RetrievalResult
 from app.documents.regions import (
-    AppLineRegion,
-    AppPdfRegion,
     line_regions_to_payload,
     pdf_regions_to_payload,
+    preferred_citation_target,
 )
 from app.statement_index.contracts import StatementIndexContractError
-from app.statement_index.identifier_presentations import (
-    statement_name_identifier_presentations,
-)
 from app.statement_index.location_evidence import (
     StatementLocationEvidence,
     StatementLocationEvidencePayload,
@@ -35,7 +31,6 @@ from app.statement_index.types import (
     StatementRetrievalMetadataResult,
     StatementSearchResult,
     StatementSearchSourceArtifact,
-    StatementSearchSourceTarget,
     statement_markdown_location,
 )
 
@@ -333,73 +328,23 @@ def statement_search_model_result(
     }
 
 
-def _highlight_target(
-    *,
-    kind: str,
-    label: str,
-    page_indices: list[int],
-    line_regions: list[AppLineRegion],
-    pdf_regions: list[AppPdfRegion],
-) -> StatementSearchSourceTarget | None:
-    if not page_indices and not line_regions and not pdf_regions:
-        return None
-    return {
-        "kind": kind,
-        "label": label,
-        "page_indices": page_indices,
-        "line_regions": line_regions_to_payload(line_regions),
-        "pdf_regions": pdf_regions_to_payload(pdf_regions),
-    }
-
-
 def statement_search_source_artifact(
     record: StatementSearchRecord,
-    *,
-    tool_call_id: str | None,
 ) -> StatementSearchSourceArtifact:
     """Build source highlights paired with a model-facing search result."""
 
     statement = record.statement
-    identifier_presentations = statement_name_identifier_presentations(
-        labels=statement.labels,
-        statement_type=statement.statement_type,
-        author_label=statement.author_label,
-        system_number=statement.system_number,
-    )
-    targets = [
-        target
-        for target in (
-            _highlight_target(
-                kind="statement",
-                label="Highlight statement",
-                page_indices=statement_page_indices(statement.page_coverage),
-                line_regions=statement.line_regions,
-                pdf_regions=statement.pdf_regions,
-            ),
-            _highlight_target(
-                kind="proof",
-                label="Highlight proof",
-                page_indices=statement_page_indices(statement.proof_page_coverage),
-                line_regions=statement.proof_line_regions,
-                pdf_regions=statement.proof_pdf_regions,
-            ),
-        )
-        if target is not None
-    ]
     return {
-        "toolCallId": tool_call_id,
-        "document_id": str(statement.document_id),
-        "document_title": record.document_title,
-        "statement_index": statement.statement_index,
+        "citationId": _statement_citation_id(statement),
+        "documentId": str(statement.document_id),
+        "title": record.document_title,
+        "statementIndex": statement.statement_index,
         "name": statement_display_name(statement),
-        "statement_type": statement.statement_type,
-        "author_label": statement.author_label,
-        "system_number": statement.system_number,
-        "identifiers": [
-            presentation.to_payload() for presentation in identifier_presentations
-        ],
-        "aliases": _aliases(statement),
-        "targets": targets,
+        "target": preferred_citation_target(
+            page_indices=statement_page_indices(statement.page_coverage),
+            line_regions=statement.line_regions,
+            pdf_regions=statement.pdf_regions,
+        ),
     }
 
 

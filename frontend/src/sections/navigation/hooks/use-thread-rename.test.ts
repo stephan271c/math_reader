@@ -39,9 +39,7 @@ function threadFixture(
   targetProjectId = projectId,
 ): ChatThread {
   return {
-    created_at: now,
     id: canonicalThreadId(id),
-    preview: title,
     project_id: targetProjectId,
     title,
     updated_at: now,
@@ -49,14 +47,12 @@ function threadFixture(
       activeDocumentId: null,
       openDocumentIds: [],
       pageByDocumentId: {},
-      schemaVersion: 1,
     },
   };
 }
 
 function threadSummaryFixture(thread: ChatThread): ChatThreadSummary {
   return {
-    created_at: thread.created_at,
     id: thread.id,
     project_id: thread.project_id,
     title: thread.title,
@@ -101,7 +97,6 @@ test("useThreadRename fences stale list reads and reflows every scoped paginatio
   const originalThread = threads[5]!;
   const renamedThread = {
     ...originalThread,
-    preview: "Renamed while a stale list is pending",
     title: "Renamed while a stale list is pending",
   };
   const summaries = threads.map(threadSummaryFixture);
@@ -143,15 +138,27 @@ test("useThreadRename fences stale list reads and reflows every scoped paginatio
   };
   const unrelatedProjectBefore: ProjectThreadInfiniteData = {
     pageParams: [{ limit: 51, offset: 0 }],
-    pages: [[threadSummaryFixture(threadFixture("Other project", "other", "project-2"))]],
+    pages: [
+      [
+        threadSummaryFixture(
+          threadFixture("Other project", "other", "project-2"),
+        ),
+      ],
+    ],
   };
   const otherOriginBefore: ProjectThreadInfiniteData = {
     pageParams: [{ limit: 51, offset: 0 }],
-    pages: [[threadSummaryFixture(threadFixture("Other origin", "other-origin"))]],
+    pages: [
+      [threadSummaryFixture(threadFixture("Other origin", "other-origin"))],
+    ],
   };
   queryClient.setQueryData(selectedKey, selectedBefore);
   queryClient.setQueryData(previewKey, previewBefore);
   queryClient.setQueryData(listKey, summaries);
+  queryClient.setQueryData(
+    queryKeys.chatThread(apiUrl, originalThread.id),
+    originalThread,
+  );
   queryClient.setQueryData(unrelatedProjectKey, unrelatedProjectBefore);
   queryClient.setQueryData(otherOriginKey, otherOriginBefore);
 
@@ -190,14 +197,20 @@ test("useThreadRename fences stale list reads and reflows every scoped paginatio
   await withMockFetch(
     async (input, init) => {
       calls.push(await captureFetchRequest(input, init));
-      return Response.json(renamedThread);
+      return Response.json({
+        id: renamedThread.id,
+        title: renamedThread.title,
+        updated_at: renamedThread.updated_at,
+      });
     },
     async () => {
       act(() => {
         controls.current!.startRename(originalThread);
       });
       act(() => {
-        controls.current!.setRenameName("  Renamed while a stale list is pending  ");
+        controls.current!.setRenameName(
+          "  Renamed while a stale list is pending  ",
+        );
       });
       act(() => {
         controls.current!.submitRename(originalThread);
@@ -211,10 +224,7 @@ test("useThreadRename fences stale list reads and reflows every scoped paginatio
 
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.method, "PATCH");
-  assert.equal(
-    new URL(calls[0]!.url).origin,
-    new URL(apiUrl).origin,
-  );
+  assert.equal(new URL(calls[0]!.url).origin, new URL(apiUrl).origin);
   assert.deepEqual(calls[0]!.jsonBody, {
     title: "Renamed while a stale list is pending",
   });
@@ -224,10 +234,13 @@ test("useThreadRename fences stale list reads and reflows every scoped paginatio
 
   const selected =
     queryClient.getQueryData<ProjectThreadInfiniteData>(selectedKey);
-  const preview = queryClient.getQueryData<ProjectThreadInfiniteData>(previewKey);
+  const preview =
+    queryClient.getQueryData<ProjectThreadInfiniteData>(previewKey);
   const canonicalOrder = [
     renamedThread.id,
-    ...summaries.filter(({ id }) => id !== renamedThread.id).map(({ id }) => id),
+    ...summaries
+      .filter(({ id }) => id !== renamedThread.id)
+      .map(({ id }) => id),
   ];
   assert.deepEqual(
     renderIds(SELECTED_PROJECT_THREAD_HISTORY_PAGINATION, selected),
@@ -251,9 +264,7 @@ test("useThreadRename fences stale list reads and reflows every scoped paginatio
   );
   assert.equal(queryClient.getQueryData(otherOriginKey), otherOriginBefore);
   assert.deepEqual(
-    queryClient.getQueryData(
-      queryKeys.chatThread(apiUrl, renamedThread.id),
-    ),
+    queryClient.getQueryData(queryKeys.chatThread(apiUrl, renamedThread.id)),
     renamedThread,
   );
 
@@ -286,7 +297,6 @@ test("useThreadRename completes detail publication and draft cleanup in the muta
   const originalThread = threadFixture("Original title");
   const renamedThread = {
     ...originalThread,
-    preview: "Captured-scope rename",
     title: "Captured-scope rename",
   };
   const destinationApiUrl = "http://destination-api.test";
@@ -301,7 +311,13 @@ test("useThreadRename completes detail publication and draft cleanup in the muta
     destinationApiUrl,
     destinationProjectId,
   );
-  queryClient.setQueryData(originListKey, [threadSummaryFixture(originalThread)]);
+  queryClient.setQueryData(originListKey, [
+    threadSummaryFixture(originalThread),
+  ]);
+  queryClient.setQueryData(
+    queryKeys.chatThread(apiUrl, originalThread.id),
+    originalThread,
+  );
   queryClient.setQueryData(destinationListKey, [
     threadSummaryFixture(destinationThread),
   ]);
@@ -358,7 +374,13 @@ test("useThreadRename completes detail publication and draft cleanup in the muta
         assert.equal(controls.current!.renamePending, true);
       });
       await act(async () => {
-        patchResponse.resolve(Response.json(renamedThread));
+        patchResponse.resolve(
+          Response.json({
+            id: renamedThread.id,
+            title: renamedThread.title,
+            updated_at: renamedThread.updated_at,
+          }),
+        );
       });
       await waitFor(() => assert.equal(controls.current!.renamePending, false));
     },
@@ -369,18 +391,16 @@ test("useThreadRename completes detail publication and draft cleanup in the muta
     assert.equal(controls.current!.renamingThreadId, null);
     assert.equal(controls.current!.renameName, "");
   });
-  assert.deepEqual(
-    queryClient.getQueryData(originListKey),
-    [threadSummaryFixture(renamedThread)],
-  );
+  assert.deepEqual(queryClient.getQueryData(originListKey), [
+    threadSummaryFixture(renamedThread),
+  ]);
   assert.deepEqual(
     queryClient.getQueryData(queryKeys.chatThread(apiUrl, renamedThread.id)),
     renamedThread,
   );
-  assert.deepEqual(
-    queryClient.getQueryData(destinationListKey),
-    [threadSummaryFixture(destinationThread)],
-  );
+  assert.deepEqual(queryClient.getQueryData(destinationListKey), [
+    threadSummaryFixture(destinationThread),
+  ]);
   assert.deepEqual(
     queryClient.getQueryData(
       queryKeys.chatThread(destinationApiUrl, destinationThread.id),

@@ -19,6 +19,7 @@ import { queryKeys } from "@/lib/query-keys";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 
 import type { AssistantChatMessage, PdfChatMessage } from "@/lib/chat/types";
+import type { ChatAssistantHistoryMessageRead } from "@/lib/api-client/types.gen";
 
 import { buildAssistantCitationProjection } from "@/sections/chat/citations/projection";
 
@@ -86,11 +87,10 @@ function resumableKey(threadId: CanonicalThreadId): string {
 function expectedSettlementInvalidations(
   targetApiUrl: string,
   projectId: string,
-  threadId: CanonicalThreadId,
+  _threadId: CanonicalThreadId,
   affectedDocumentIds: readonly string[] | "unknown" = "unknown",
 ): unknown[][] {
   return [
-    [...queryKeys.threadMessages(targetApiUrl, threadId)],
     ...(affectedDocumentIds === "unknown"
       ? [[...queryKeys.documentChatAnchorsRoot(targetApiUrl)]]
       : affectedDocumentIds.map((documentId) => [
@@ -119,7 +119,6 @@ function lifecycleStreamBody(): Readonly<{
     {
       type: "start",
       messageId: "assistant-lifecycle",
-      messageMetadata: { backend_message_id: "assistant-lifecycle" },
     },
     { type: "reasoning-start", id: "reasoning-assistant-lifecycle" },
     {
@@ -132,34 +131,26 @@ function lifecycleStreamBody(): Readonly<{
       type: "tool-input-available",
       toolCallId: "tool-lifecycle",
       toolName: "retrieve_project_context",
-      input: { query: "lemma" },
+      input: { summary: "Retrieve context" },
       title: "Retrieve context",
     },
     {
       type: "tool-output-available",
       toolCallId: "tool-lifecycle",
-      output: [],
+      output: null,
     },
     {
       type: "data-rag-sources",
       id: "sources-lifecycle",
       data: {
-        toolCallId: "tool-lifecycle",
         sources: [
           {
-            sourceId: "doc-1:chunk:chunk-1",
+            citationId: "doc-1:chunk:chunk-1",
             sourceRef: "chunk-1",
             documentId: "doc-1",
-            documentRef: "D1",
-            documentTitle: "Notes",
-            chunkId: "chunk-1",
-            citationId: "doc-1:chunk:chunk-1",
             title: "Notes",
-            pageIndices: [0],
-            markdownStartLine: 10,
-            markdownEndLine: 12,
-            line_regions: [],
-            pdf_regions: [],
+            chunkId: "chunk-1",
+            target: { kind: "pdf", pageIndices: [0], regions: [] },
             snippet: "Lifecycle source",
           },
         ],
@@ -181,10 +172,6 @@ function lifecycleStreamBody(): Readonly<{
     },
     { type: "reasoning-end", id: "reasoning-assistant-lifecycle-2" },
     { type: "text-end", id: "text-assistant-lifecycle" },
-    {
-      type: "message-metadata",
-      messageMetadata: { backend_message_id: "assistant-lifecycle" },
-    },
     { type: "finish", finishReason: "stop" },
   ];
   const encoder = new TextEncoder();
@@ -304,30 +291,26 @@ test(
             type: "tool-retrieve_project_context" as const,
             toolCallId: "tool-lifecycle",
             state: "output-available" as const,
-            input: { query: "lemma" },
-            output: [],
             title: "Retrieve context",
+            input: { summary: "Retrieve context" },
+            output: null,
           },
           {
             type: "data-rag-sources" as const,
             id: "sources-lifecycle",
             data: {
-              toolCallId: "tool-lifecycle",
               sources: [
                 {
-                  sourceId: "doc-1:chunk:chunk-1",
+                  citationId: "doc-1:chunk:chunk-1",
                   sourceRef: "chunk-1",
                   documentId: "doc-1",
-                  documentRef: "D1",
-                  documentTitle: "Notes",
-                  chunkId: "chunk-1",
-                  citationId: "doc-1:chunk:chunk-1",
                   title: "Notes",
-                  pageIndices: [0],
-                  markdownStartLine: 10,
-                  markdownEndLine: 12,
-                  line_regions: [],
-                  pdf_regions: [],
+                  chunkId: "chunk-1",
+                  target: {
+                    kind: "pdf" as const,
+                    pageIndices: [0],
+                    regions: [],
+                  },
                   snippet: "Lifecycle source",
                 },
               ],
@@ -483,22 +466,17 @@ test(
                 type: "data-rag-sources",
                 id: "sources-1",
                 data: {
-                  toolCallId: "tool-1",
                   sources: [
                     {
-                      sourceId: "doc-1:chunk:chunk-1",
+                      citationId: "doc-1:chunk:chunk-1",
                       sourceRef: "chunk-1",
                       documentId: "doc-1",
-                      documentRef: "D1",
-                      documentTitle: "Notes",
-                      chunkId: "chunk-1",
-                      citationId: "doc-1:chunk:chunk-1",
                       title: "Notes",
-                      pageIndices: [0],
-                      markdownStartLine: 10,
-                      markdownEndLine: 12,
-                      line_regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
-                      pdf_regions: [{ page_index: 0, bbox_2d: [5, 6, 7, 8] }],
+                      chunkId: "chunk-1",
+                      target: {
+                        kind: "lines",
+                        regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+                      },
                       snippet: "Lemma source",
                     },
                   ],
@@ -569,20 +547,6 @@ test(
             overlap_group: null,
             statement_index: 4,
             statement_name: "Theorem 4.5",
-            resolution: {
-              method: "exact" as const,
-              matched_label_kind: "author_label" as const,
-              label_normalization_tier: "exact" as const,
-              canonical_type: "theorem",
-              matched_alias: null,
-              type_edit_distance: null,
-              type_match_method: "exact" as const,
-              candidate_count: 1,
-              tied_candidate_count: 1,
-              ambiguous: false,
-              tie_breaker: "none" as const,
-              alternatives: [],
-            },
           },
         ],
       },
@@ -728,7 +692,7 @@ test(
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     await waitFor(() => {
       assert.deepEqual(harness.messageRequests, [
-        { fromMessageId: null, threadId: threadA },
+        { before: null, threadId: threadA },
       ]);
     }, boundedWait);
 
@@ -745,20 +709,19 @@ test(
     });
     await waitForStream(harness, threadA);
     const editRequest = harness.streamBodies.at(-1);
-    assert.ok(editRequest && editRequest.trigger === "submit-message");
-    assert.deepEqual(editRequest.action, {
-      type: "edit",
-      targetMessageId: humanId,
-    });
-    assert.equal(editRequest.message.id, humanId);
+    assert.ok(editRequest && editRequest.command === "edit");
+    assert.equal(editRequest.targetMessageId, humanId);
+    assert.equal(editRequest.text, "Edited question");
     const invalidationsBeforeEditFinish = harness.invalidatedQueryKeys.length;
 
     await act(async () => harness.stream(threadA).finish());
     await waitForStopped(runtime, [threadA]);
     await waitFor(() => {
       assert.deepEqual(harness.messageRequests, [
-        { fromMessageId: null, threadId: threadA },
-        { fromMessageId: null, threadId: threadA },
+        { before: null, threadId: threadA },
+      ]);
+      assert.deepEqual(harness.syncRequests, [
+        { afterRevision: 2, threadId: threadA },
       ]);
       assert.deepEqual(
         harness
@@ -790,10 +753,9 @@ test(
     await waitForStream(harness, threadA);
     const regenerationRequest = harness.streamBodies.at(-1);
     assert.ok(
-      regenerationRequest &&
-        regenerationRequest.trigger === "regenerate-message",
+      regenerationRequest && regenerationRequest.command === "regenerate",
     );
-    assert.equal(regenerationRequest.messageId, threadA);
+    assert.equal(regenerationRequest.targetMessageId, threadA);
     const invalidationsBeforeRegenerationFinish =
       harness.invalidatedQueryKeys.length;
 
@@ -801,9 +763,11 @@ test(
     await waitForStopped(runtime, [threadA]);
     await waitFor(() => {
       assert.deepEqual(harness.messageRequests, [
-        { fromMessageId: null, threadId: threadA },
-        { fromMessageId: null, threadId: threadA },
-        { fromMessageId: null, threadId: threadA },
+        { before: null, threadId: threadA },
+      ]);
+      assert.deepEqual(harness.syncRequests, [
+        { afterRevision: 2, threadId: threadA },
+        { afterRevision: 4, threadId: threadA },
       ]);
       const cached = harness.getCachedMessages(threadA);
       assert.ok(cached);
@@ -1101,7 +1065,7 @@ test(
     );
     assert.deepEqual(harness.streamRequests, [
       {
-        bodyThreadId: initialization.threadId,
+        bodyThreadId: undefined,
         pathThreadId: initialization.threadId,
       },
     ]);

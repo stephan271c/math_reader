@@ -12,6 +12,7 @@ import { removeDeletedThreadFromCache } from "@/lib/chat/threads/destructive-cac
 import {
   invalidateProjectThreads,
   publishProjectThread,
+  publishProjectThreadRename,
   type ProjectThreadDirectory,
 } from "@/lib/chat/threads/list-cache";
 import { logApiError } from "@/lib/frontend-logger";
@@ -245,12 +246,12 @@ export function createRemoteThreadAdapter({
           "Cannot rename a chat thread before its canonical owner is registered.",
         );
       }
-      const renamed = await operations.rename(
+      const receipt = await operations.rename(
         owner.apiUrl,
         targetThreadId,
         title,
       );
-      await publishThread(owner, renamed);
+      await publishProjectThreadRename(queryClient, owner, receipt);
     },
 
     async delete(remoteId) {

@@ -42,18 +42,17 @@ from app.documents.regions import (
     normalize_pdf_regions_for_app,
     pdf_regions_to_payload,
 )
-from app.statement_index.normalization import StatementTypeMatchMethod
-from app.statement_index.resolution import (
-    StatementLabelNormalizationTier,
-    StatementNameMatchedLabelKind,
-    StatementNameResolutionMethod,
-    StatementNameTieBreaker,
-)
 
 
 PositiveStrictInt = Annotated[StrictInt, Field(ge=1)]
 NonNegativeStrictInt = Annotated[StrictInt, Field(ge=0)]
+RetrievalLimit = Annotated[StrictInt, Field(ge=1, le=20)]
 RetrievalTarget = Literal["project", "current_pdf", "document"]
+
+TOOL_INPUT_SUMMARY_MAX_CHARS = 200
+TOOL_ERROR_TEXT_MAX_CHARS = 200
+CITATION_SOURCE_MAX_COUNT = 20
+CITATION_TARGET_MAX_REGIONS = 64
 
 
 class AssistantPayload(BaseModel):
@@ -74,7 +73,7 @@ class AssistantRetrieveProjectContextInput(AssistantPayload):
     query: StrictStr
     scope: RetrievalTarget | None = None
     document_id: StrictStr | None = None
-    limit: PositiveStrictInt = 5
+    limit: RetrievalLimit = 5
 
 
 class AssistantReadFileInput(AssistantPayload):
@@ -94,6 +93,44 @@ type AssistantToolInput = (
     | AssistantReadFileInput
     | AssistantStatementSearchInput
 )
+
+
+class AssistantToolInputSummary(AssistantPayload):
+    """Small user-facing explanation retained while a tool call is pending."""
+
+    summary: Annotated[
+        StrictStr,
+        Field(min_length=1, max_length=TOOL_INPUT_SUMMARY_MAX_CHARS),
+    ]
+
+
+def compact_tool_input_summary(
+    tool_input: AssistantToolInput,
+) -> AssistantToolInputSummary:
+    """Project admitted tool arguments to one bounded display-only sentence."""
+
+    if isinstance(tool_input, AssistantNoToolInput):
+        text = "All project documents"
+    elif isinstance(tool_input, AssistantRetrieveProjectContextInput):
+        text = f"Query: {tool_input.query}"
+    elif isinstance(tool_input, AssistantReadFileInput):
+        document = tool_input.document_id or "current PDF"
+        text = (
+            f"{document}, starting at line {tool_input.offset}, "
+            f"up to {tool_input.limit} lines"
+        )
+    else:
+        text = f"Query: {tool_input.query}"
+    normalized = " ".join(text.split())
+    if len(normalized) > TOOL_INPUT_SUMMARY_MAX_CHARS:
+        normalized = normalized[: TOOL_INPUT_SUMMARY_MAX_CHARS - 1].rstrip() + "…"
+    return AssistantToolInputSummary(summary=normalized)
+
+
+def safe_tool_error_text() -> str:
+    """Return a bounded error safe for persistence and browser display."""
+
+    return "Unable to complete this tool call."
 
 
 class AssistantProjectDocumentSummary(AssistantPayload):
@@ -175,43 +212,6 @@ class AssistantStatementSearchNameResolution(AssistantPayload):
     candidate_count: StrictInt
 
 
-class AssistantStatementMentionResolution(AssistantPayload):
-    """Categorical backend evidence for one resolved prose occurrence."""
-
-    method: StatementNameResolutionMethod
-    matched_label_kind: StatementNameMatchedLabelKind
-    label_normalization_tier: StatementLabelNormalizationTier
-    canonical_type: StrictStr | None
-    matched_alias: StrictStr | None
-    type_edit_distance: NonNegativeStrictInt | None
-    type_match_method: StatementTypeMatchMethod | None
-    candidate_count: PositiveStrictInt
-    tied_candidate_count: PositiveStrictInt
-    ambiguous: StrictBool
-    tie_breaker: StatementNameTieBreaker
-    alternatives: tuple[NonNegativeStrictInt, ...]
-
-    @model_validator(mode="after")
-    def require_consistent_tie_projection(self) -> AssistantStatementMentionResolution:
-        ambiguous = self.tied_candidate_count > 1
-        if self.tied_candidate_count > self.candidate_count:
-            raise ValueError("tied candidates cannot exceed retained candidates")
-        if self.ambiguous is not ambiguous:
-            raise ValueError("ambiguous must match tied_candidate_count")
-        expected_tie_breaker = "statement_index" if ambiguous else "none"
-        if self.tie_breaker != expected_tie_breaker:
-            raise ValueError("tie_breaker must match the ambiguity state")
-        if bool(self.alternatives) is not ambiguous:
-            raise ValueError(
-                "alternatives must be present exactly for ambiguous matches"
-            )
-        if len(set(self.alternatives)) != len(self.alternatives):
-            raise ValueError("alternative statement indices must be unique")
-        if ambiguous and len(self.alternatives) != self.tied_candidate_count:
-            raise ValueError("alternatives must retain every tied candidate")
-        return self
-
-
 class AssistantStatementMentionOccurrence(AssistantPayload):
     """One resolved, part-relative interval in browser UTF-16 coordinates."""
 
@@ -221,7 +221,6 @@ class AssistantStatementMentionOccurrence(AssistantPayload):
     overlap_group: StrictStr | None
     statement_index: NonNegativeStrictInt
     statement_name: Annotated[StrictStr, Field(min_length=1)]
-    resolution: AssistantStatementMentionResolution
 
     @field_validator("statement_name")
     @classmethod
@@ -240,14 +239,6 @@ class AssistantStatementMentionOccurrence(AssistantPayload):
             raise ValueError("statement mention interval must be nonempty")
         if self.overlap_group is not None and not self.overlap_group:
             raise ValueError("statement mention overlap group must not be empty")
-        if self.resolution.ambiguous and (
-            not self.resolution.alternatives
-            or self.resolution.alternatives[0] != self.statement_index
-        ):
-            raise ValueError(
-                "ambiguous statement mention alternatives must begin with the "
-                "selected statement index"
-            )
         return self
 
 
@@ -340,65 +331,65 @@ class AssistantLineRegion(AssistantPayload):
         return payload
 
 
-class AssistantStatementSearchSourceIdentifier(AssistantPayload):
-    kind: Literal["author_label", "system_number", "declared_alias"]
-    normalized_type: StrictStr | None = None
-    normalized_label: StrictStr
-    display_value: StrictStr
+class AssistantCitationLineTarget(AssistantPayload):
+    kind: Literal["lines"]
+    regions: tuple[AssistantLineRegion, ...] = Field(
+        max_length=CITATION_TARGET_MAX_REGIONS
+    )
 
 
-class AssistantStatementSearchSourceTarget(AssistantPayload):
-    kind: Literal["statement", "proof"]
-    label: StrictStr
-    page_indices: tuple[StrictInt, ...]
-    line_regions: tuple[AssistantLineRegion, ...]
-    pdf_regions: tuple[AssistantPdfRegion, ...]
+class AssistantCitationPdfTarget(AssistantPayload):
+    kind: Literal["pdf"]
+    page_indices: tuple[StrictInt, ...] = Field(
+        alias="pageIndices",
+        max_length=CITATION_TARGET_MAX_REGIONS,
+    )
+    regions: tuple[AssistantPdfRegion, ...] = Field(
+        max_length=CITATION_TARGET_MAX_REGIONS
+    )
+
+
+type AssistantCitationPreferredTarget = Annotated[
+    AssistantCitationLineTarget | AssistantCitationPdfTarget,
+    Field(discriminator="kind"),
+]
 
 
 class AssistantStatementSearchSourcePayload(AssistantPayload):
     """Statement source members independent of artifact/stream call identity."""
 
-    document_id: StrictStr
-    document_title: StrictStr
-    statement_index: StrictInt
+    citation_id: StrictStr = Field(alias="citationId")
+    document_id: StrictStr = Field(alias="documentId")
+    title: StrictStr
+    statement_index: StrictInt = Field(alias="statementIndex")
     name: StrictStr
-    statement_type: StrictStr | None = None
-    author_label: StrictStr | None = None
-    system_number: StrictStr | None = None
-    identifiers: tuple[AssistantStatementSearchSourceIdentifier, ...] = ()
-    aliases: tuple[StrictStr, ...] = ()
-    targets: tuple[AssistantStatementSearchSourceTarget, ...]
+    target: AssistantCitationPreferredTarget | None
 
 
 class AssistantStatementSearchSourceData(AssistantStatementSearchSourcePayload):
-    tool_call_id: StrictStr = Field(alias="toolCallId")
+    pass
 
 
 class AssistantRagCitationSource(AssistantPayload):
-    source_id: StrictStr = Field(alias="sourceId")
+    citation_id: StrictStr = Field(alias="citationId")
     source_ref: StrictStr = Field(alias="sourceRef")
     document_id: StrictStr = Field(alias="documentId")
-    document_ref: StrictStr = Field(alias="documentRef")
-    document_title: StrictStr = Field(alias="documentTitle")
-    chunk_id: StrictStr = Field(alias="chunkId")
-    citation_id: StrictStr = Field(alias="citationId")
     title: StrictStr
-    page_indices: tuple[StrictInt, ...] = Field(alias="pageIndices")
-    markdown_start_line: StrictInt | None = Field(alias="markdownStartLine")
-    markdown_end_line: StrictInt | None = Field(alias="markdownEndLine")
-    line_regions: tuple[AssistantLineRegion, ...]
-    pdf_regions: tuple[AssistantPdfRegion, ...]
+    chunk_id: StrictStr = Field(alias="chunkId")
+    target: AssistantCitationPreferredTarget | None
     snippet: StrictStr | None = None
 
 
 class AssistantRagSourcesPayload(AssistantPayload):
     """RAG source members independent of artifact/stream call identity."""
 
-    sources: tuple[AssistantRagCitationSource, ...]
+    sources: tuple[AssistantRagCitationSource, ...] = Field(
+        max_length=CITATION_SOURCE_MAX_COUNT
+    )
 
 
 class AssistantRagSourcesData(AssistantRagSourcesPayload):
-    tool_call_id: StrictStr = Field(alias="toolCallId")
+    pass
 
 
 type AssistantToolOutput = (

@@ -15,7 +15,11 @@ from app.chat.context.assistant_metadata import (
 )
 from app.chat.context.message_metadata_types import StreamMessageMetadata
 from app.chat.context.types import PreparedPdfChatContext
-from app.chat.runs.replacement import ChatReplacementPlan, apply_replacement_plan
+from app.chat.runs.replacement import (
+    ChatReplacementPlan,
+    EditReplacementPlan,
+    apply_replacement_plan,
+)
 from app.chat.repository import ChatRepository
 from app.chat.statement_mention_annotations import append_statement_mention_annotations
 from app.db.session import get_session_factory
@@ -30,6 +34,7 @@ __all__ = [
 async def persist_assistant_message(
     *,
     thread_id: UUID,
+    human_message_id: UUID,
     assistant_message_id: UUID,
     turn_id: UUID,
     emitted_text: str,
@@ -81,7 +86,14 @@ async def persist_assistant_message(
             ),
             turn_id=turn_id,
         )
-        await repository.advance_canonical_revision(thread_id)
+        await repository.advance_canonical_revision(
+            thread_id,
+            prefix_last_message_id=(
+                replacement_plan.prefix_last_message_id
+                if isinstance(replacement_plan, EditReplacementPlan)
+                else human_message_id
+            ),
+        )
         await repository.touch_thread(thread_id)
         await session.commit()
         return annotation_part
@@ -117,14 +129,14 @@ def citation_context_from_chat_context(
 
 def stream_message_metadata(
     *,
-    assistant_message_id: UUID,
     citation_context: AssistantCitationContext | None,
-) -> StreamMessageMetadata:
-    """Build metadata sent during streaming for client-side message correlation."""
+) -> StreamMessageMetadata | None:
+    """Build optional presentation metadata for the live assistant message."""
 
-    metadata: StreamMessageMetadata = {"backend_message_id": str(assistant_message_id)}
-    if citation_context is not None:
-        metadata["citation_context"] = {
+    if citation_context is None:
+        return None
+    return {
+        "citation_context": {
             "current_pdf_document_id": citation_context.current_pdf_document_id
         }
-    return metadata
+    }

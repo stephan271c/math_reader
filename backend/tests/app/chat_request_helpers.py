@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from typing import TypedDict
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.models import ChatMessage
@@ -11,8 +11,6 @@ from app.chat.runs.commands import (
     ChatEditCommand,
     ChatRegenerateCommand,
     ChatSubmitCommand,
-    EditSelectionIntent,
-    OmittedEditSelections,
 )
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.schemas import ActiveSelectionRequest
@@ -95,7 +93,6 @@ def selection_requests(
 def chat_submit_command(
     *,
     message: str,
-    message_id: UUID | None = None,
     selections: Sequence[ActiveSelectionRequest] = (),
     workspace_open_document_ids: Sequence[UUID] = (),
     workspace_active_document_id: UUID | None = None,
@@ -106,7 +103,6 @@ def chat_submit_command(
 
     return ChatSubmitCommand(
         message=message,
-        message_id=message_id or uuid4(),
         selections=tuple(selections),
         workspace_open_document_ids=tuple(workspace_open_document_ids),
         workspace_active_document_id=workspace_active_document_id,
@@ -118,9 +114,6 @@ def chat_submit_command(
 def chat_edit_command(
     *,
     message: str,
-    selection_intent: EditSelectionIntent[
-        ActiveSelectionRequest
-    ] = OmittedEditSelections(),
     workspace_open_document_ids: Sequence[UUID] = (),
     workspace_active_document_id: UUID | None = None,
     workspace_page_by_document_id: Mapping[UUID, int] | None = None,
@@ -130,7 +123,6 @@ def chat_edit_command(
 
     return ChatEditCommand(
         message=message,
-        selection_intent=selection_intent,
         workspace_open_document_ids=tuple(workspace_open_document_ids),
         workspace_active_document_id=workspace_active_document_id,
         workspace_page_by_document_id=workspace_page_by_document_id or {},

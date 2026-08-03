@@ -51,8 +51,11 @@ function defaultReconnectDelayMs(attempt: number): number {
   return Math.min(200 * 2 ** Math.min(attempt, 4), 3_200);
 }
 
-function streamUrl(identity: ResumableChatStreamIdentity): string {
-  return `${identity.scope.apiUrl}/api/v1/chat/threads/${identity.scope.threadId}/streams/${encodeURIComponent(identity.streamId)}`;
+function streamUrl(
+  identity: ResumableChatStreamIdentity,
+  cursor: number,
+): string {
+  return `${identity.scope.apiUrl}/api/v1/chat/threads/${identity.scope.threadId}/streams/${encodeURIComponent(identity.streamId)}?cursor=${cursor}`;
 }
 
 function matchingTerminalByteCount(
@@ -73,15 +76,43 @@ function matchingTerminalByteCount(
   return { matchedBytes: nextMatched, terminal: false };
 }
 
-type ActiveReader = Readonly<{
-  reader: ReadableStreamDefaultReader<Uint8Array>;
-  replay: boolean;
-}>;
+class RetainedStreamContinuationRejected extends Error {}
+class RetainedStreamByteBoundExceeded extends Error {}
+
+function appendBytes(
+  left: Uint8Array<ArrayBufferLike>,
+  right: Uint8Array<ArrayBufferLike>,
+): Uint8Array<ArrayBuffer> {
+  const joined = new Uint8Array(left.byteLength + right.byteLength);
+  joined.set(left);
+  joined.set(right, left.byteLength);
+  return joined;
+}
+
+function lastSseRecordBoundary(bytes: Uint8Array): number {
+  let boundary = 0;
+  for (let index = 1; index < bytes.byteLength; index += 1) {
+    if (bytes[index - 1] === 10 && bytes[index] === 10) {
+      boundary = index + 1;
+      continue;
+    }
+    if (
+      index >= 3 &&
+      bytes[index - 3] === 13 &&
+      bytes[index - 2] === 10 &&
+      bytes[index - 1] === 13 &&
+      bytes[index] === 10
+    ) {
+      boundary = index + 1;
+    }
+  }
+  return boundary;
+}
 
 /**
- * Presents the initial response and byte-zero replay readers as one body to a
- * single AI SDK parser. Only raw delivered bytes and reconnect plumbing live
- * here; backend observation remains the lifecycle authority.
+ * Presents the initial response and cursor-resumed readers as one body to a
+ * single AI SDK parser. The confirmed byte cursor advances only after a chunk
+ * is accepted by that body; backend observation remains lifecycle authority.
  */
 export function continueRetainedStream(
   initial: ReadableStream<Uint8Array>,
@@ -90,28 +121,26 @@ export function continueRetainedStream(
   const owner = new AbortController();
   const scheduler = options.scheduler ?? browserScheduler;
   const reconnectDelayMs = options.reconnectDelayMs ?? defaultReconnectDelayMs;
-  let active: ActiveReader | null = {
-    reader: initial.getReader(),
-    replay: false,
-  };
+  let active: ReadableStreamDefaultReader<Uint8Array> | null =
+    initial.getReader();
   let attempt = 0;
-  let deliveredBytes = 0;
+  let confirmedCursor = 0;
   let matchedTerminalBytes = 0;
   let terminalDelivered = false;
   let cancelled = false;
-  let pendingChunk: Uint8Array | null = null;
+  let unconfirmedBytes = new Uint8Array();
 
   const releaseActive = async (reason?: unknown) => {
     const current = active;
     active = null;
     if (!current) return;
     try {
-      await current.reader.cancel(reason);
+      await current.cancel(reason);
     } catch {
       // A failed network reader is already detached.
     }
     try {
-      current.reader.releaseLock();
+      current.releaseLock();
     } catch {
       // Cancellation may already have released the lock.
     }
@@ -140,64 +169,40 @@ export function continueRetainedStream(
     );
   };
 
-  const openReplay = async (): Promise<boolean> => {
+  const openContinuation = async (): Promise<boolean> => {
     options.onConnectionChange?.("reconnecting");
     while (!owner.signal.aborted) {
       const latest = await activity();
       if (!latest || latest.activity === "idle") return false;
       try {
-        const response = await options.fetch(streamUrl(options.identity), {
-          headers: { Accept: "text/event-stream" },
-          signal: owner.signal,
-        });
+        const response = await options.fetch(
+          streamUrl(options.identity, confirmedCursor),
+          {
+            headers: { Accept: "text/event-stream" },
+            signal: owner.signal,
+          },
+        );
         if (response.status === 204) {
           options.onCapabilityRetired();
           return false;
         }
+        if (response.status >= 400 && response.status < 500) {
+          throw new RetainedStreamContinuationRejected(
+            `Stream continuation was rejected with ${response.status}.`,
+          );
+        }
         if (!response.ok || !response.body) {
-          throw new Error(`Stream replay failed with ${response.status}.`);
+          throw new Error(
+            `Stream continuation failed with ${response.status}.`,
+          );
         }
-
-        let candidate: ReadableStreamDefaultReader<Uint8Array> | null =
-          response.body.getReader();
-        try {
-          let remainingPrefix = deliveredBytes;
-          while (remainingPrefix > 0) {
-            const result = await candidate.read();
-            if (result.done) {
-              throw new Error(
-                "Stream replay ended before the delivered prefix.",
-              );
-            }
-            if (result.value.byteLength <= remainingPrefix) {
-              remainingPrefix -= result.value.byteLength;
-              continue;
-            }
-            pendingChunk = result.value.slice(remainingPrefix);
-            remainingPrefix = 0;
-          }
-          active = { reader: candidate, replay: true };
-          candidate = null;
-          attempt = 0;
-          options.onConnectionChange?.("connected");
-          return true;
-        } finally {
-          if (candidate) {
-            try {
-              await candidate.cancel();
-            } catch {
-              // A failed replay candidate is already detached.
-            }
-            try {
-              candidate.releaseLock();
-            } catch {
-              // Cancellation may already have released the lock.
-            }
-          }
-        }
+        active = response.body.getReader();
+        attempt = 0;
+        options.onConnectionChange?.("connected");
+        return true;
       } catch (error) {
         if (owner.signal.aborted) return false;
-        void error;
+        if (error instanceof RetainedStreamContinuationRejected) throw error;
         try {
           await scheduler.wait(reconnectDelayMs(attempt++), owner.signal);
         } catch {
@@ -210,23 +215,31 @@ export function continueRetainedStream(
 
   const nextChunk = async (): Promise<Uint8Array | null> => {
     while (!owner.signal.aborted) {
-      if (pendingChunk) {
-        const chunk = pendingChunk;
-        pendingChunk = null;
-        return chunk;
-      }
-      if (!active && !(await openReplay())) return null;
-      if (pendingChunk) {
-        const chunk = pendingChunk;
-        pendingChunk = null;
-        return chunk;
-      }
+      if (!active && !(await openContinuation())) return null;
       try {
-        const result = await active!.reader.read();
-        if (!result.done) return result.value;
+        const result = await active!.read();
+        if (!result.done) {
+          unconfirmedBytes = appendBytes(unconfirmedBytes, result.value);
+          if (
+            confirmedCursor + unconfirmedBytes.byteLength >
+            MAX_RETAINED_STREAM_BYTES
+          ) {
+            throw new RetainedStreamByteBoundExceeded(
+              "Retained chat stream exceeded its byte bound.",
+            );
+          }
+          const boundary = lastSseRecordBoundary(unconfirmedBytes);
+          if (boundary === 0) continue;
+          const confirmed = unconfirmedBytes.slice(0, boundary);
+          unconfirmedBytes = unconfirmedBytes.slice(boundary);
+          return confirmed;
+        }
       } catch (error) {
-        void error;
+        if (error instanceof RetainedStreamByteBoundExceeded) throw error;
       }
+      // A partial record was never exposed to the parser, so the next reader
+      // safely requests the last complete-record cursor and replaces it.
+      unconfirmedBytes = new Uint8Array();
       await releaseActive();
       if (terminalDelivered) return null;
       const latest = await activity();
@@ -246,11 +259,13 @@ export function continueRetainedStream(
             controller.close();
             return;
           }
-          if (deliveredBytes + chunk.byteLength > MAX_RETAINED_STREAM_BYTES) {
-            throw new Error("Retained chat stream exceeded its byte bound.");
+          if (confirmedCursor + chunk.byteLength > MAX_RETAINED_STREAM_BYTES) {
+            throw new RetainedStreamByteBoundExceeded(
+              "Retained chat stream exceeded its byte bound.",
+            );
           }
           controller.enqueue(chunk);
-          deliveredBytes += chunk.byteLength;
+          confirmedCursor += chunk.byteLength;
           const terminal = matchingTerminalByteCount(
             chunk,
             matchedTerminalBytes,

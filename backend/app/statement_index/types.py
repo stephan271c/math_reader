@@ -11,9 +11,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, NotRequired, Self, TypedDict
 
-from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
-from app.statement_index.identifier_presentations import (
-    StatementNameIdentifierPayload,
+from app.documents.regions import (
+    AppLineRegionPayload,
+    AppPdfRegionPayload,
+    CitationPreferredTarget,
 )
 from app.statement_index.location_evidence import StatementLocationEvidencePayload
 from app.statement_index.normalization import StatementTypeMatchMethod
@@ -226,27 +227,12 @@ class StatementNameResolutionOutcome(TypedDict):
     candidate_count: int
 
 
-class StatementSearchSourceTarget(TypedDict):
-    """Highlight target for one source span in a statement search artifact."""
-
-    kind: str
-    label: str
-    page_indices: list[int]
-    line_regions: list[AppLineRegionPayload]
-    pdf_regions: list[AppPdfRegionPayload]
-
-
 class StatementSearchSourceArtifact(TypedDict):
-    """Tool-call source artifact that lets clients highlight statement regions."""
+    """Compact citation target paired with a statement-search result."""
 
-    toolCallId: str | None
-    document_id: str
-    document_title: str
-    statement_index: int
+    citationId: str
+    documentId: str
+    title: str
+    statementIndex: int
     name: str
-    statement_type: str
-    author_label: str | None
-    system_number: str
-    identifiers: list[StatementNameIdentifierPayload]
-    aliases: list[str]
-    targets: list[StatementSearchSourceTarget]
+    target: CitationPreferredTarget | None

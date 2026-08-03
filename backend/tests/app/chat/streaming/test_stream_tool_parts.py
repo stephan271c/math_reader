@@ -181,7 +181,7 @@ def test_tool_step_ledger_rejects_mismatched_known_output_before_completion() ->
     assert ledger.is_completed("call-read") is False
 
 
-def test_statement_tool_output_sse_preserves_required_explicit_nulls() -> None:
+def test_statement_tool_output_sse_emits_only_compact_completion_marker() -> None:
     output = AssistantStatementSearchResult.model_validate(
         {
             "document_id": "doc-1",
@@ -223,14 +223,7 @@ def test_statement_tool_output_sse_preserves_required_explicit_nulls() -> None:
 
     assert encode_ui_sse_chunk(chunk) == (
         'data: {"type":"tool-output-available","toolCallId":"call-statement",'
-        '"output":{"document_id":"doc-1","document_title":"Paper",'
-        '"name":"Lemma 4.4","statement":"A lemma.","proof":null,'
-        '"markdown_location":{"start_line":20,"end_line":22,'
-        '"start_offset":null,"end_offset":null},"proof_markdown_location":'
-        '{"start_line":null,"end_line":null,"start_offset":null,'
-        '"end_offset":null},"equations":[],"references":[],"used_by":[],'
-        '"name_resolution":{"method":"exact","type_match_method":null,'
-        '"ambiguous":false,"candidate_count":1}}}\n\n'
+        '"output":null}\n\n'
     )
 
 
@@ -258,12 +251,12 @@ def test_live_statement_output_requires_name_resolution() -> None:
         "used_by": [],
     }
     artifact = {
-        "toolCallId": None,
-        "document_id": "doc-1",
-        "document_title": "Paper",
-        "statement_index": 4,
+        "citationId": "doc-1:statement:4",
+        "documentId": "doc-1",
+        "title": "Paper",
+        "statementIndex": 4,
         "name": "Lemma 4.4",
-        "targets": [],
+        "target": None,
     }
 
     with pytest.raises(
@@ -324,7 +317,7 @@ def test_live_retrieval_output_rejects_historical_full_statement_shape() -> None
                 content=json.dumps(output),
                 name="retrieve_project_context",
                 tool_call_id="call-retrieve",
-                artifact={"toolCallId": None, "sources": []},
+                artifact={"sources": []},
             )
         )
 
@@ -339,12 +332,12 @@ def test_live_retrieval_output_rejects_historical_full_statement_shape() -> None
                 _statement_output(current=True)
             ),
             {
-                "toolCallId": None,
-                "document_id": "doc-1",
-                "document_title": "Paper",
-                "statement_index": 4,
+                "citationId": "doc-1:statement:4",
+                "documentId": "doc-1",
+                "title": "Paper",
+                "statementIndex": 4,
                 "name": "Lemma 4.4",
-                "targets": [],
+                "target": None,
             },
             True,
             id="current-statement",
@@ -356,12 +349,12 @@ def test_live_retrieval_output_rejects_historical_full_statement_shape() -> None
                 _statement_output(current=False)
             ),
             {
-                "toolCallId": None,
-                "document_id": "doc-1",
-                "document_title": "Paper",
-                "statement_index": 4,
+                "citationId": "doc-1:statement:4",
+                "documentId": "doc-1",
+                "title": "Paper",
+                "statementIndex": 4,
                 "name": "Lemma 4.4",
-                "targets": [],
+                "target": None,
             },
             False,
             id="historical-statement",
@@ -370,7 +363,7 @@ def test_live_retrieval_output_rejects_historical_full_statement_shape() -> None
             "retrieve_project_context",
             [_retrieval_output(current=True)],
             (AssistantRetrievalResult.model_validate(_retrieval_output(current=True)),),
-            {"toolCallId": None, "sources": []},
+            {"sources": []},
             True,
             id="current-retrieval",
         ),
@@ -382,7 +375,7 @@ def test_live_retrieval_output_rejects_historical_full_statement_shape() -> None
                     _retrieval_output(current=False)
                 ),
             ),
-            {"toolCallId": None, "sources": []},
+            {"sources": []},
             False,
             id="historical-retrieval",
         ),
@@ -419,7 +412,7 @@ def test_raw_and_canonical_known_tool_checks_share_current_output_policy(
         direct_result.require_known_tool_pairing(tool_name)
 
 
-def test_read_file_tool_output_sse_preserves_terminal_explicit_nulls() -> None:
+def test_read_file_tool_output_sse_emits_only_compact_completion_marker() -> None:
     output = AssistantDocumentMarkdownRead.model_validate(
         {
             "document_id": "doc-1",
@@ -448,11 +441,7 @@ def test_read_file_tool_output_sse_preserves_terminal_explicit_nulls() -> None:
 
     assert encode_ui_sse_chunk(chunk) == (
         'data: {"type":"tool-output-available","toolCallId":"call-read",'
-        '"output":{"document_id":"doc-1","title":"Paper",'
-        '"content_type":"ocr_markdown","line_numbering":"1-indexed",'
-        '"offset":1,"limit":10,"total_lines":5,"start_line":1,"end_line":5,'
-        '"has_more":false,"next_offset":null,"truncated_by":null,'
-        '"text":"00001 | First line"}}\n\n'
+        '"output":null}\n\n'
     )
 
 

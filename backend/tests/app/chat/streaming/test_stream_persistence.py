@@ -49,6 +49,7 @@ async def test_persist_assistant_message_revalidates_checkpoint_reference() -> N
     with pytest.raises(ValueError, match="nonblank string"):
         await persist_assistant_message(
             thread_id=uuid4(),
+            human_message_id=uuid4(),
             assistant_message_id=assistant_id,
             turn_id=turn_id,
             emitted_text="not persisted",
@@ -111,6 +112,7 @@ async def test_persist_assistant_message_rejects_cross_identity_checkpoint_befor
     with pytest.raises(ValueError) as exc_info:
         await persist_assistant_message(
             thread_id=thread_id,
+            human_message_id=human_id,
             assistant_message_id=replacement_id,
             turn_id=turn_id,
             emitted_text="replacement",
@@ -159,6 +161,7 @@ async def test_assistant_replacement_advances_canonical_revision_once(
     replacement_id = uuid4()
     await persist_assistant_message(
         thread_id=thread_id,
+        human_message_id=human_id,
         assistant_message_id=replacement_id,
         turn_id=turn_id,
         emitted_text="new answer",
@@ -203,18 +206,11 @@ def test_citation_context_preserves_admitted_current_pdf_document_id() -> None:
     )
 
 
-def test_stream_message_metadata_includes_backend_id_and_optional_citation() -> None:
-    assistant_message_id = uuid4()
-
+def test_stream_message_metadata_only_includes_optional_citation_context() -> None:
+    assert stream_message_metadata(citation_context=None) is None
     assert stream_message_metadata(
-        assistant_message_id=assistant_message_id,
-        citation_context=None,
-    ) == {"backend_message_id": str(assistant_message_id)}
-    assert stream_message_metadata(
-        assistant_message_id=assistant_message_id,
         citation_context=AssistantCitationContext(current_pdf_document_id="doc-active"),
     ) == {
-        "backend_message_id": str(assistant_message_id),
         "citation_context": {"current_pdf_document_id": "doc-active"},
     }
 
@@ -255,6 +251,7 @@ async def test_persistence_appends_part_relative_annotations_before_commit(
     assistant_id = uuid4()
     annotation_part = await persist_assistant_message(
         thread_id=thread_id,
+        human_message_id=human_id,
         assistant_message_id=assistant_id,
         turn_id=turn_id,
         emitted_text="😀 See Theorem 4.5",
@@ -333,6 +330,7 @@ async def test_persistence_records_confirmed_empty_annotations_without_statement
     assistant_id = uuid4()
     annotation_part = await persist_assistant_message(
         thread_id=thread_id,
+        human_message_id=human_id,
         assistant_message_id=assistant_id,
         turn_id=turn_id,
         emitted_text="Theorem 4.5 is unavailable.",
@@ -449,6 +447,7 @@ async def test_repository_json_is_detached_from_completed_stream_state(
 
     await persist_assistant_message(
         thread_id=thread_id,
+        human_message_id=human_id,
         assistant_message_id=completed.assistant_message_id,
         turn_id=turn_id,
         emitted_text=completed.emitted_text,
@@ -545,6 +544,7 @@ async def test_assistant_database_failure_preserves_previous_canonical_assistant
     with pytest.raises(RuntimeError, match="assistant insert failed"):
         await persist_assistant_message(
             thread_id=thread_id,
+            human_message_id=human_id,
             assistant_message_id=replacement_id,
             turn_id=turn_id,
             emitted_text="replacement",

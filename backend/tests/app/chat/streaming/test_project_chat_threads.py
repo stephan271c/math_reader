@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+import json
 from uuid import UUID, uuid4
 
 import pytest
@@ -57,7 +59,6 @@ async def test_chat_threads_are_listed_by_project(client) -> None:
         "id",
         "project_id",
         "title",
-        "created_at",
         "updated_at",
     }
     assert threads[0]["id"] == created["id"]
@@ -149,7 +150,7 @@ async def test_thread_summary_query_work_is_history_independent(
     assert mutated_count > 1
 
 
-async def test_public_history_queries_only_visible_rows_and_supports_a_tail(
+async def test_public_history_is_bounded_and_paginates_older_rows(
     client,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -174,6 +175,7 @@ async def test_public_history_queries_only_visible_rows_and_supports_a_tail(
                     thread_id=thread_id,
                     role=ChatMessageRole.human,
                     content="first human",
+                    canonical_index=0,
                     created_at=base_time,
                     updated_at=base_time,
                 ),
@@ -182,6 +184,7 @@ async def test_public_history_queries_only_visible_rows_and_supports_a_tail(
                     thread_id=thread_id,
                     role=ChatMessageRole.ai,
                     content="assistant",
+                    canonical_index=1,
                     created_at=base_time + timedelta(seconds=1),
                     updated_at=base_time + timedelta(seconds=1),
                 ),
@@ -190,6 +193,7 @@ async def test_public_history_queries_only_visible_rows_and_supports_a_tail(
                     thread_id=thread_id,
                     role=ChatMessageRole.human,
                     content="second human",
+                    canonical_index=2,
                     created_at=base_time + timedelta(seconds=2),
                     updated_at=base_time + timedelta(seconds=2),
                 ),
@@ -213,34 +217,233 @@ async def test_public_history_queries_only_visible_rows_and_supports_a_tail(
 
     event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
     try:
-        history_response = await client.get(
-            f"/api/v1/chat/threads/{thread_id}/messages"
-        )
-        tail_response = await client.get(
+        newest_response = await client.get(
             f"/api/v1/chat/threads/{thread_id}/messages",
-            params={"from_message_id": str(assistant_id)},
+            params={"limit": 2},
+        )
+        newest = newest_response.json()
+        older_response = await client.get(
+            f"/api/v1/chat/threads/{thread_id}/messages",
+            params={"limit": 2, "before": newest["next_cursor"]},
         )
     finally:
         event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
 
-    assert history_response.status_code == 200
-    assert [message["id"] for message in history_response.json()] == [
-        str(human_id),
+    assert newest_response.status_code == 200
+    assert newest["canonical_revision"] == 0
+    assert newest["has_more"] is True
+    assert newest["next_cursor"]
+    assert [message["id"] for message in newest["messages"]] == [
         str(assistant_id),
         str(later_human_id),
     ]
-    assert tail_response.status_code == 200
-    assert [message["id"] for message in tail_response.json()] == [
-        str(assistant_id),
-        str(later_human_id),
+    assert newest["messages"][0] == {
+        "id": str(assistant_id),
+        "role": "ai",
+        "parts": [{"type": "text", "text": "assistant", "state": "done"}],
+    }
+    older = older_response.json()
+    assert older_response.status_code == 200
+    assert older["has_more"] is False
+    assert older["next_cursor"] is None
+    assert older["messages"] == [
+        {"id": str(human_id), "role": "human", "text": "first human"}
     ]
-    assert history_response.headers["x-chat-canonical-revision"] == "0"
-    assert tail_response.headers["x-chat-canonical-revision"] == "0"
-    assert len(statements) == 2
-    assert all(
-        "chat_threads" in statement and "chat_messages" in statement
-        for statement in statements
+    assert len(statements) == 7
+
+
+async def test_current_assistant_text_is_serialized_exactly_once(
+    client,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project = (await client.post("/api/v1/projects", json={"name": "Once"})).json()
+    thread = await _create_chat_thread(client, project["id"], title="Once")
+    thread_id = UUID(thread["id"])
+    assistant_id = uuid4()
+    turn_id = uuid4()
+    async with session_factory() as session:
+        session.add(
+            ChatMessage(
+                id=assistant_id,
+                thread_id=thread_id,
+                role=ChatMessageRole.ai,
+                content="only once",
+                canonical_index=0,
+                turn_id=turn_id,
+                metadata_json={
+                    "message_schema_version": 2,
+                    "ui_parts": [
+                        {"type": "text", "text": "only once", "state": "done"}
+                    ],
+                    "canonical_checkpoint": {
+                        "checkpoint_id": "current",
+                        "turn_id": str(turn_id),
+                        "producer_assistant_run_id": str(assistant_id),
+                    },
+                },
+            )
+        )
+        await session.commit()
+
+    response = await client.get(f"/api/v1/chat/threads/{thread_id}/messages")
+
+    assert response.status_code == 200, response.text
+    row = response.json()["messages"][0]
+    assert row == {
+        "id": str(assistant_id),
+        "role": "ai",
+        "parts": [{"type": "text", "text": "only once", "state": "done"}],
+    }
+    assert response.text.count("only once") == 1
+
+
+async def test_cold_history_cursor_validates_scope_anchor_and_rebases_safely(
+    client,
+    app_factory: AppTestFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _, first_thread_id = await app_factory.create_thread()
+    _, second_thread_id = await app_factory.create_thread()
+    first_ids = await app_factory.seed_messages(
+        first_thread_id,
+        [
+            (ChatMessageRole.human, "first"),
+            (ChatMessageRole.ai, "answer"),
+        ],
     )
+    await app_factory.seed_messages(
+        second_thread_id,
+        [
+            (ChatMessageRole.human, "foreign"),
+            (ChatMessageRole.ai, "foreign answer"),
+        ],
+    )
+    first_page = await client.get(
+        f"/api/v1/chat/threads/{first_thread_id}/messages",
+        params={"limit": 1},
+    )
+    cursor = first_page.json()["next_cursor"]
+    assert cursor
+
+    foreign = await client.get(
+        f"/api/v1/chat/threads/{second_thread_id}/messages",
+        params={"limit": 1, "before": cursor},
+    )
+    assert foreign.status_code == 422
+    assert foreign.json()["error"]["code"] == "chat_history_cursor_invalid"
+
+    decoded = json.loads(
+        urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode("utf-8")
+    )
+    decoded["message_id"] = str(uuid4())
+    fabricated_cursor = (
+        urlsafe_b64encode(
+            json.dumps(decoded, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        )
+        .decode("ascii")
+        .rstrip("=")
+    )
+    fabricated = await client.get(
+        f"/api/v1/chat/threads/{first_thread_id}/messages",
+        params={"limit": 1, "before": fabricated_cursor},
+    )
+    assert fabricated.status_code == 422
+    assert fabricated.json()["error"]["code"] == "chat_history_cursor_invalid"
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        appended_id = uuid4()
+        session.add(
+            ChatMessage(
+                id=appended_id,
+                thread_id=first_thread_id,
+                role=ChatMessageRole.human,
+                content="appended",
+                canonical_index=2,
+            )
+        )
+        await repository.advance_canonical_revision(
+            first_thread_id,
+            prefix_last_message_id=first_ids[-1],
+        )
+        await session.commit()
+    after_append = await client.get(
+        f"/api/v1/chat/threads/{first_thread_id}/messages",
+        params={"limit": 1, "before": cursor},
+    )
+    assert after_append.status_code == 200, after_append.text
+    assert after_append.json()["canonical_revision"] == 1
+    assert [row["id"] for row in after_append.json()["messages"]] == [str(first_ids[0])]
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        appended = await repository.get_message(first_thread_id, appended_id)
+        assert appended is not None
+        appended.content = "edited later"
+        await repository.advance_canonical_revision(
+            first_thread_id,
+            prefix_last_message_id=first_ids[-1],
+        )
+        await session.commit()
+    after_later_edit = await client.get(
+        f"/api/v1/chat/threads/{first_thread_id}/messages",
+        params={"limit": 1, "before": cursor},
+    )
+    assert after_later_edit.status_code == 200, after_later_edit.text
+    assert after_later_edit.json()["canonical_revision"] == 2
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        removed_anchor = await repository.get_message(first_thread_id, first_ids[-1])
+        assert removed_anchor is not None
+        await repository.delete_messages([removed_anchor])
+        await repository.advance_canonical_revision(
+            first_thread_id,
+            prefix_last_message_id=first_ids[0],
+        )
+        await session.commit()
+    removed = await client.get(
+        f"/api/v1/chat/threads/{first_thread_id}/messages",
+        params={"limit": 1, "before": cursor},
+    )
+    assert removed.status_code == 409
+    assert removed.json()["error"]["code"] == "chat_history_revision_gap"
+
+
+async def test_rename_returns_receipt_without_replacing_workspace_state(
+    client,
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    created = await client.post(
+        f"/api/v1/projects/{project_id}/chat/threads",
+        headers={"Idempotency-Key": f"rename-{uuid4()}"},
+        json={
+            "title": "Before",
+            "workspaceState": {
+                "openDocumentIds": [str(document_id)],
+                "activeDocumentId": str(document_id),
+                "pageByDocumentId": {str(document_id): 7},
+            },
+        },
+    )
+    thread_id = created.json()["id"]
+
+    renamed = await client.patch(
+        f"/api/v1/chat/threads/{thread_id}",
+        json={"title": "After"},
+    )
+
+    assert renamed.status_code == 200, renamed.text
+    assert set(renamed.json()) == {"id", "title", "updated_at"}
+    assert renamed.json()["id"] == thread_id
+    assert renamed.json()["title"] == "After"
+    detail = (await client.get(f"/api/v1/chat/threads/{thread_id}")).json()
+    assert detail["workspaceState"] == {
+        "openDocumentIds": [str(document_id)],
+        "activeDocumentId": str(document_id),
+        "pageByDocumentId": {str(document_id): 7},
+    }
 
 
 async def test_create_chat_thread_rejects_unknown_fields(client) -> None:
@@ -355,7 +558,6 @@ async def test_created_chat_thread_workspace_state_persists_and_round_trips(
     assert response.status_code == 200, response.text
     thread_id = UUID(response.json()["id"])
     expected_workspace_state = {
-        "schemaVersion": 1,
         "openDocumentIds": [str(first_document_id), str(second_document_id)],
         "activeDocumentId": str(first_document_id),
         "pageByDocumentId": {
@@ -495,7 +697,6 @@ async def test_get_chat_thread_reconciles_unlinked_workspace_without_writing_met
 
     assert response.status_code == 200, response.text
     assert response.json()["workspaceState"] == {
-        "schemaVersion": 1,
         "openDocumentIds": [str(document_id)],
         "activeDocumentId": None,
         "pageByDocumentId": {str(document_id): 4},

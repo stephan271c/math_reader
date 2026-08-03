@@ -7,7 +7,7 @@ tool-owned source payloads before they cross that boundary.
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
@@ -18,19 +18,21 @@ from pydantic import (
 )
 
 from app.chat.assistant_payloads import (
+    AssistantCitationLineTarget as CitationLineTarget,
+    AssistantCitationPdfTarget as CitationPdfTarget,
     AssistantRagCitationSource as RagCitationSource,
     AssistantRagSourcesData as RagSourcesData,
     AssistantStatementMentionAnnotationsData as StatementMentionAnnotationsData,
     AssistantStatementSearchSourceData as StatementSearchSourceData,
-    AssistantStatementSearchSourceIdentifier as StatementSearchSourceIdentifier,
-    AssistantStatementSearchSourceTarget as StatementSearchSourceTarget,
+    AssistantToolInputSummary,
+    TOOL_ERROR_TEXT_MAX_CHARS,
 )
 from app.chat.context.message_metadata_types import StreamMessageMetadata
 
 __all__ = [
+    "CitationLineTarget",
+    "CitationPdfTarget",
     "RagCitationSource",
-    "StatementSearchSourceIdentifier",
-    "StatementSearchSourceTarget",
 ]
 
 
@@ -93,25 +95,24 @@ class ToolInputAvailableChunk(StreamChunkModel):
     type: Literal["tool-input-available"] = "tool-input-available"
     tool_call_id: str = Field(alias="toolCallId")
     tool_name: str = Field(alias="toolName")
-    input: dict[str, Any]
+    input: AssistantToolInputSummary
     title: str | None = None
 
 
 class ToolOutputAvailableChunk(StreamChunkModel):
     type: Literal["tool-output-available"] = "tool-output-available"
     tool_call_id: str = Field(alias="toolCallId")
-    output: Any
+    output: None = None
 
 
 class ToolOutputErrorChunk(StreamChunkModel):
     type: Literal["tool-output-error"] = "tool-output-error"
     tool_call_id: str = Field(alias="toolCallId")
-    error_text: str = Field(alias="errorText")
-
-
-class MessageMetadataChunk(StreamChunkModel):
-    type: Literal["message-metadata"] = "message-metadata"
-    message_metadata: StreamMessageMetadata = Field(alias="messageMetadata")
+    error_text: str = Field(
+        alias="errorText",
+        min_length=1,
+        max_length=TOOL_ERROR_TEXT_MAX_CHARS,
+    )
 
 
 class ErrorChunk(StreamChunkModel):
@@ -125,15 +126,11 @@ class FinishChunk(StreamChunkModel):
         default=None,
         alias="finishReason",
     )
-    message_metadata: StreamMessageMetadata | None = Field(
-        default=None,
-        alias="messageMetadata",
-    )
 
 
 class DataStatementSearchSourceChunk(StreamChunkModel):
     type: Literal["data-statement-search-source"] = "data-statement-search-source"
-    id: str | None = None
+    id: str
     data: StatementSearchSourceData
     transient: bool | None = None
 
@@ -145,19 +142,17 @@ class DataStatementSearchSourceChunk(StreamChunkModel):
     ) -> dict[str, object]:
         """Project the shared value with the stream caller's null policy."""
 
-        payload = value.model_dump(
+        return value.model_dump(
             mode="json",
             by_alias=True,
             exclude_none=info.exclude_none,
             exclude_unset=info.exclude_unset,
         )
-        tool_call_id = payload.pop("toolCallId")
-        return {"toolCallId": tool_call_id, **payload}
 
 
 class DataRagSourcesChunk(StreamChunkModel):
     type: Literal["data-rag-sources"] = "data-rag-sources"
-    id: str | None = None
+    id: str
     data: RagSourcesData
     transient: bool | None = None
 
@@ -169,14 +164,12 @@ class DataRagSourcesChunk(StreamChunkModel):
     ) -> dict[str, object]:
         """Project the shared value with the stream caller's null policy."""
 
-        payload = value.model_dump(
+        return value.model_dump(
             mode="json",
             by_alias=True,
             exclude_none=info.exclude_none,
             exclude_unset=info.exclude_unset,
         )
-        tool_call_id = payload.pop("toolCallId")
-        return {"toolCallId": tool_call_id, **payload}
 
 
 class DataStatementMentionAnnotationsChunk(StreamChunkModel):
@@ -216,7 +209,6 @@ StreamChunk = Annotated[
     | ToolInputAvailableChunk
     | ToolOutputAvailableChunk
     | ToolOutputErrorChunk
-    | MessageMetadataChunk
     | ErrorChunk
     | FinishChunk
     | DataStatementSearchSourceChunk
@@ -229,7 +221,12 @@ StreamChunk = Annotated[
 def encode_ui_sse_chunk(chunk: StreamChunk) -> str:
     """Serialize one typed UI message stream chunk as an SSE data frame."""
 
-    payload = chunk.model_dump_json(by_alias=True, exclude_none=True)
+    # ``null`` is the compact success marker required by the AI SDK tool
+    # lifecycle protocol. Other chunks retain the protocol's null-omission rule.
+    payload = chunk.model_dump_json(
+        by_alias=True,
+        exclude_none=not isinstance(chunk, ToolOutputAvailableChunk),
+    )
     return f"data: {payload}\n\n"
 
 

@@ -1,15 +1,20 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from app.chat.agent.tool.read_file import (
     MAX_READ_FILE_LINE_CHARS,
+    MAX_READ_FILE_SOURCE_ARTIFACT_BYTES,
+    MAX_READ_FILE_SOURCE_COUNT,
     MAX_READ_FILE_TOTAL_CHARS,
     read_file_impl,
     read_file_with_sources_impl,
 )
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
+from app.documents.regions import MAX_CITATION_TARGET_REGIONS
 from app.rag.models import DocumentChunk
 
 
@@ -124,24 +129,85 @@ async def test_read_file_exposes_overlapping_chunks_as_citation_sources(
         document_id=str(document_id),
         offset=4,
         limit=5,
-        tool_call_id="call-read",
     )
 
     assert result["start_line"] == 4
     assert result["end_line"] == 8
-    assert artifact["toolCallId"] == "call-read"
+    assert set(artifact) == {"sources"}
     assert [source["sourceRef"] for source in artifact["sources"]] == [
         "chunk_001",
         "chunk_002",
-    ]
-    assert [source["documentTitle"] for source in artifact["sources"]] == [
-        "paper.pdf",
-        "paper.pdf",
     ]
     assert [source["title"] for source in artifact["sources"]] == [
         "paper.pdf",
         "paper.pdf",
     ]
+    assert [source["target"] for source in artifact["sources"]] == [
+        {"kind": "pdf", "pageIndices": [0], "regions": []},
+        {"kind": "pdf", "pageIndices": [1], "regions": []},
+    ]
+    assert (
+        len(json.dumps(artifact, ensure_ascii=True, separators=(",", ":")).encode())
+        <= MAX_READ_FILE_SOURCE_ARTIFACT_BYTES
+    )
+
+
+async def test_read_file_bounds_overlapping_source_count_and_serialized_size(
+    app_factory,
+    session_factory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_ocr_document(
+        title="large-source-set.pdf",
+        ocr_markdown="Only line",
+    )
+    regions = [
+        {
+            "page_index": index,
+            "bbox_2d": [1.0, 2.0, 3.0, 4.0],
+            "global_line_index": index,
+        }
+        for index in range(MAX_CITATION_TARGET_REGIONS + 16)
+    ]
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = DocumentStatus.indexed
+        session.add_all(
+            [
+                DocumentChunk(
+                    document_id=document_id,
+                    chunk_id=f"chunk_{index:03d}",
+                    text=f"Chunk {index}",
+                    search_text=f"chunk {index}",
+                    markdown_start_line=1,
+                    markdown_end_line=1,
+                    page_indices_json=list(range(MAX_CITATION_TARGET_REGIONS + 16)),
+                    line_regions_json=regions,
+                    pdf_regions_json=[],
+                )
+                for index in range(MAX_READ_FILE_SOURCE_COUNT + 5)
+            ]
+        )
+        await session.commit()
+
+    _, artifact = await read_file_with_sources_impl(
+        session_factory=session_factory,
+        project_id=project_id,
+        document_id=str(document_id),
+    )
+
+    serialized_size = len(
+        json.dumps(artifact, ensure_ascii=True, separators=(",", ":")).encode()
+    )
+    assert len(artifact["sources"]) <= MAX_READ_FILE_SOURCE_COUNT
+    assert len(artifact["sources"]) < MAX_READ_FILE_SOURCE_COUNT
+    assert all(
+        source["target"] is not None
+        and source["target"]["kind"] == "lines"
+        and len(source["target"]["regions"]) <= MAX_CITATION_TARGET_REGIONS
+        for source in artifact["sources"]
+    )
+    assert serialized_size <= MAX_READ_FILE_SOURCE_ARTIFACT_BYTES
 
 
 async def test_read_file_hides_embedding_checkpoints_until_rag_is_published(

@@ -13,7 +13,6 @@ from app.chat.streaming.protocol import (
     ErrorChunk,
     FinishChunk,
     FinishStepChunk,
-    MessageMetadataChunk,
     ReasoningDeltaChunk,
     ReasoningEndChunk,
     ReasoningStartChunk,
@@ -36,10 +35,7 @@ _CONTRACT_FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "chat_ui
 
 def _success_contract_chunks() -> list[StreamChunk]:
     return [
-        StartChunk(
-            messageId="assistant-stable",
-            messageMetadata={"backend_message_id": "assistant-stable"},
-        ),
+        StartChunk(messageId="assistant-stable"),
         TextStartChunk(id="text-assistant-stable"),
         TextDeltaChunk(id="text-assistant-stable", delta="Answer"),
         TextEndChunk(id="text-assistant-stable"),
@@ -50,41 +46,33 @@ def _success_contract_chunks() -> list[StreamChunk]:
         ToolInputAvailableChunk(
             toolCallId="tool-1",
             toolName="statement_search",
-            input={"query": "lemma"},
+            input={"summary": "Search statements"},
             title="Search statements",
         ),
         ToolOutputAvailableChunk(
             toolCallId="tool-1",
-            output={"name": "Lemma 1"},
+            output=None,
         ),
         DataRagSourcesChunk(
-            id="sources-1",
+            id="tool-1",
             data={
-                "toolCallId": "tool-1",
                 "sources": [
                     {
-                        "sourceId": "doc-1:chunk:chunk-1",
+                        "citationId": "doc-1:chunk:chunk-1",
                         "sourceRef": "chunk-1",
                         "documentId": "doc-1",
-                        "documentRef": "D1",
-                        "documentTitle": "Notes",
-                        "chunkId": "chunk-1",
-                        "citationId": "doc-1:chunk:chunk-1",
                         "title": "Notes",
-                        "pageIndices": [0],
-                        "markdownStartLine": 10,
-                        "markdownEndLine": 12,
-                        "line_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
-                        "pdf_regions": [{"page_index": 0, "bbox_2d": [5, 6, 7, 8]}],
+                        "chunkId": "chunk-1",
+                        "target": {
+                            "kind": "lines",
+                            "regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
+                        },
                         "snippet": "Lemma source",
                     }
                 ],
             },
         ),
         FinishStepChunk(),
-        MessageMetadataChunk(
-            messageMetadata={"backend_message_id": "assistant-stable"}
-        ),
         FinishChunk(finishReason="stop"),
     ]
 
@@ -110,23 +98,16 @@ def test_typed_chunk_encoder_preserves_wire_shape_and_rejects_raw_mappings() -> 
 
 def _replayed_contract_chunks() -> list[StreamChunk]:
     return [
-        StartChunk(
-            messageId="assistant-replayed",
-            messageMetadata={"backend_message_id": "assistant-replayed"},
-        ),
+        StartChunk(messageId="assistant-replayed"),
         TextStartChunk(id="text-assistant-replayed"),
         TextDeltaChunk(id="text-assistant-replayed", delta="Replay π"),
         TextEndChunk(id="text-assistant-replayed"),
-        MessageMetadataChunk(
-            messageMetadata={"backend_message_id": "assistant-replayed"}
-        ),
         FinishChunk(finishReason="stop"),
     ]
 
 
 def _statement_annotation_contract_chunks() -> list[StreamChunk]:
     message_metadata = {
-        "backend_message_id": "assistant-statement-annotations",
         "citation_context": {"current_pdf_document_id": "doc-1"},
     }
     return [
@@ -150,25 +131,10 @@ def _statement_annotation_contract_chunks() -> list[StreamChunk]:
                         "overlap_group": None,
                         "statement_index": 4,
                         "statement_name": "Theorem 4.5",
-                        "resolution": {
-                            "method": "exact",
-                            "matched_label_kind": "author_label",
-                            "label_normalization_tier": "exact",
-                            "canonical_type": "theorem",
-                            "matched_alias": None,
-                            "type_edit_distance": None,
-                            "type_match_method": "exact",
-                            "candidate_count": 1,
-                            "tied_candidate_count": 1,
-                            "ambiguous": False,
-                            "tie_breaker": "none",
-                            "alternatives": [],
-                        },
                     }
                 ]
             }
         ),
-        MessageMetadataChunk(messageMetadata=message_metadata),
         FinishChunk(finishReason="stop"),
     ]
 
@@ -194,6 +160,10 @@ def test_cross_language_ui_stream_fixtures_are_python_serializer_output() -> Non
     assert (_CONTRACT_FIXTURES / "error.sse").read_bytes() == error
 
     contract = json.loads((_CONTRACT_FIXTURES / "contract.json").read_text())
+    tool_split = success.index(b"tool-output-available") + len(b"tool-output")
+    finalization_split = success.index(b'"finishReason":"stop"') + len(
+        b'"finishReason":"'
+    )
     utf8_split = replayed.index("π".encode()) + 1
     finish_split = replayed.index(b"[DONE]") + len(b"[DO")
     annotation_utf8_split = statement_annotations.index("😀".encode()) + 1
@@ -213,6 +183,7 @@ def test_cross_language_ui_stream_fixtures_are_python_serializer_output() -> Non
                 "X-Vercel-AI-UI-Message-Stream"
             ],
         },
+        "success_split_offsets": [tool_split, finalization_split],
         "replayed_success_split_offsets": [utf8_split, finish_split],
         "statement_annotation_split_offsets": [
             annotation_utf8_split,

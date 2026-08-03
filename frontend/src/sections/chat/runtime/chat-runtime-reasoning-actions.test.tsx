@@ -5,7 +5,7 @@ import test from "node:test";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import type { ChatMessageRead } from "@/lib/api-client/types.gen";
+import type { ChatHistoryFixtureMessage } from "./chat-runtime-http-test-support";
 import {
   boundedWait,
   historyMessage,
@@ -49,7 +49,7 @@ function reasoningHistoryMessage(
   id: string,
   text: string,
   reasoning: string,
-): ChatMessageRead {
+): ChatHistoryFixtureMessage {
   return {
     ...historyMessage(threadId, id, "ai", text),
     metadata_json: {
@@ -80,16 +80,11 @@ test("regeneration replaces the selected assistant reasoning transcript", async 
     newTrace,
   );
   const canonicalFixtures = structuredClone([human, original, replacement]);
-  let replacementAvailable = false;
   const harness = renderRuntimeHarness(t, {
     assistantMessageIds: [replacement.id],
     initialMessages: [human, original],
     initialProjectId: projectA,
     initialThreadId: threadA,
-    messagesForRequest: ({ threadId }) =>
-      threadId === threadA && replacementAvailable
-        ? [human, replacement]
-        : [human, original],
     renderChatPanel: true,
   });
   const runtime = (await waitForRemoteThread(harness, threadA)).controller;
@@ -125,7 +120,6 @@ test("regeneration replaces the selected assistant reasoning transcript", async 
   assert.deepEqual(selectedAssistantRepository(runtime), initialRepository);
   assert.deepEqual([human, original, replacement], canonicalFixtures);
 
-  replacementAvailable = true;
   await user.click(
     await panel.findByRole("button", { name: "Regenerate response" }),
   );
@@ -135,6 +129,13 @@ test("regeneration replaces the selected assistant reasoning transcript", async 
     harness.stream(threadA).finish();
   });
   await waitForStopped(runtime, [threadA]);
+  await act(async () => {
+    harness.setThreadObservation(threadA, {
+      activity: "idle",
+      canonicalRevision: 5,
+      messages: [human, replacement],
+    });
+  });
 
   await waitFor(() => {
     assert.deepEqual(

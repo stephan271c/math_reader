@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -11,12 +11,10 @@ from pydantic import BaseModel, Field
 from app.core.schemas import ORMModel
 from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.progress import DocumentProcessingProgress
+from app.documents.regions import MAX_CITATION_TARGET_REGIONS
 from app.selection.contracts import SelectionOffsetRange
 from app.selection.geometry import StrictSelectionRect
 from app.selection.sentence_indices import SentenceIndex
-from app.statement_index.identifier_presentations import (
-    StatementNameIdentifierProjection,
-)
 
 
 class PdfRegion(BaseModel):
@@ -111,50 +109,40 @@ class DocumentAnnotationMetadata(BaseModel):
     has_annotated_pdf: bool
 
 
-class DocumentStatementNameIdentifier(StatementNameIdentifierProjection):
-    """API projection retaining display fields outside the resolver model."""
+class DocumentStatementLinesCitationTarget(BaseModel):
+    """Preferred statement target resolved through document line identity."""
+
+    kind: Literal["lines"]
+    regions: list[LineRegion] = Field(
+        min_length=1,
+        max_length=MAX_CITATION_TARGET_REGIONS,
+    )
 
 
-class DocumentStatementCatalogItem(BaseModel):
+class DocumentStatementPdfCitationTarget(BaseModel):
+    """Fallback statement target in PDF coordinate space."""
+
+    kind: Literal["pdf"]
+    page_indices: list[int] = Field(
+        alias="pageIndices",
+        max_length=MAX_CITATION_TARGET_REGIONS,
+    )
+    regions: list[PdfRegion] = Field(max_length=MAX_CITATION_TARGET_REGIONS)
+
+
+DocumentStatementCitationTarget = Annotated[
+    DocumentStatementLinesCitationTarget | DocumentStatementPdfCitationTarget,
+    Field(discriminator="kind"),
+]
+
+
+class DocumentStatementCitationTargetRead(BaseModel):
+    """Minimal identity and navigation data for a statement citation."""
+
     document_id: UUID
-    document_title: str
     statement_index: int
     name: str
-    statement_type: str
-    author_label: str | None = None
-    system_number: str
-    identifiers: list[DocumentStatementNameIdentifier] = Field(default_factory=list)
-    aliases: list[str] = Field(default_factory=list)
-
-
-class DocumentStatementDetailRead(BaseModel):
-    """Full statement payload including statement/proof provenance geometry."""
-
-    document_id: UUID
-    document_title: str
-    statement_index: int
-    name: str
-    statement_type: str
-    author_label: str | None = None
-    system_number: str
-    identifiers: list[DocumentStatementNameIdentifier] = Field(default_factory=list)
-    aliases: list[str] = Field(default_factory=list)
-    statement_text: str
-    statement_text_origin: Literal["llm", "ocr", "tex"] = "llm"
-    body_repair: dict[str, object] | None = None
-    proof_text: str | None = None
-    references: list[int] = Field(default_factory=list)
-    used_by: list[int] = Field(default_factory=list)
-    page_indices: list[int] = Field(default_factory=list)
-    pdf_regions: list[PdfRegion] = Field(default_factory=list)
-    line_regions: list[LineRegion] = Field(default_factory=list)
-    markdown_start_line: int | None = None
-    markdown_end_line: int | None = None
-    proof_page_indices: list[int] = Field(default_factory=list)
-    proof_pdf_regions: list[PdfRegion] = Field(default_factory=list)
-    proof_line_regions: list[LineRegion] = Field(default_factory=list)
-    proof_markdown_start_line: int | None = None
-    proof_markdown_end_line: int | None = None
+    target: DocumentStatementCitationTarget | None
 
 
 class DocumentChatAnchorCreate(BaseModel):

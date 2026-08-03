@@ -13,6 +13,8 @@ import {
   MESSAGE_ASSISTANT_ID,
   MESSAGE_HUMAN_ID,
 } from "./fixtures/sidebar-workflow/state";
+import { resumableChatStorageKey } from "../src/sections/chat/runtime/resumable-chat";
+import { canonicalThreadId } from "../src/lib/chat/canonical-thread-id";
 
 function workspaceUrl(
   fixture: ResumableChatLifecycleFixture,
@@ -115,6 +117,18 @@ test("hard refresh resumes the exact active stream and publishes one canonical c
       THREAD_FIRST_ID,
       question,
     );
+    const storageKey = resumableChatStorageKey({
+      apiUrl: fixture.apiOrigin,
+      threadId: canonicalThreadId(THREAD_FIRST_ID),
+    });
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (key) => window.sessionStorage.getItem(key),
+          storageKey,
+        ),
+      )
+      .toBe(run.streamId);
     const streamingAssistantBody = page
       .locator(".assistant-message-body")
       .last();
@@ -131,6 +145,14 @@ test("hard refresh resumes the exact active stream and publishes one canonical c
 
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect
+      .poll(() =>
+        page.evaluate(
+          (key) => window.sessionStorage.getItem(key),
+          storageKey,
+        ),
+      )
+      .toBe(run.streamId);
+    await expect
       .poll(() => fixture.log.consumerDetached)
       .toContainEqual({ streamId: run.streamId, threadId: THREAD_FIRST_ID });
     await expect
@@ -145,7 +167,7 @@ test("hard refresh resumes the exact active stream and publishes one canonical c
     await expect(page.getByText(answer, { exact: true })).toHaveCount(1);
     await expect(page.getByText(question, { exact: true })).toHaveCount(1);
     await expect(
-      page.getByRole("button", { name: /Lifecycle documents/ }),
+      page.getByText("Lifecycle documents", { exact: true }),
     ).toHaveCount(1);
     await expect(
       page.getByRole("button", { name: "[lifecycle-source]" }),
@@ -203,7 +225,17 @@ test("completion in the refresh gap returns 204 and canonical history wins once"
     expect(fixture.runState(THREAD_FIRST_ID)).toBe("completed");
     expect(
       fixture.state.messagesByThread[THREAD_FIRST_ID]?.slice(-2).map(
-        ({ content, id, role }) => ({ content, id, role }),
+        (message) => ({
+          content:
+            message.role === "human"
+              ? message.text
+              : message.parts
+                  .filter((part) => part.type === "text")
+                  .map((part) => part.text)
+                  .join(""),
+          id: message.id,
+          role: message.role,
+        }),
       ),
     ).toEqual([
       { content: question, id: run.humanId, role: "human" },

@@ -61,10 +61,11 @@ async def test_postgres_submit_failure_rolls_back_complete_staged_turn(
     app_factory = AppTestFactory(factory)
     project_id, document_id = await app_factory.create_project_with_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
-    message_id = uuid4()
+    prepared_message_id: UUID | None = None
     authority = ChatMutationAuthority(factory)
 
     async def stage_then_fail(session: AsyncSession):
+        nonlocal prepared_message_id
         prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(),
@@ -72,20 +73,19 @@ async def test_postgres_submit_failure_rolls_back_complete_staged_turn(
             thread_id=thread_id,
             payload=chat_submit_command(
                 message="Do not commit this turn",
-                message_id=message_id,
                 selections=selection_requests(_selection(document_id)),
                 workspace_open_document_ids=(document_id,),
                 workspace_active_document_id=document_id,
                 workspace_page_by_document_id={document_id: 2},
             ),
         )
-        assert prepared.human_message_id == message_id
-        assert await session.get(ChatMessage, message_id) is not None
+        prepared_message_id = prepared.human_message_id
+        assert await session.get(ChatMessage, prepared_message_id) is not None
         assert (
             await session.scalar(
                 select(func.count())
                 .select_from(DocumentChatAnchor)
-                .where(DocumentChatAnchor.message_id == message_id)
+                .where(DocumentChatAnchor.message_id == prepared_message_id)
             )
             == 1
         )
@@ -97,6 +97,7 @@ async def test_postgres_submit_failure_rolls_back_complete_staged_turn(
             prepare=stage_then_fail,
         )
 
+    assert prepared_message_id is not None
     async with factory() as session:
         thread = await session.get(ChatThread, thread_id)
         messages = list(
@@ -107,7 +108,7 @@ async def test_postgres_submit_failure_rolls_back_complete_staged_turn(
         anchors = list(
             await session.scalars(
                 select(DocumentChatAnchor).where(
-                    DocumentChatAnchor.message_id == message_id
+                    DocumentChatAnchor.message_id == prepared_message_id
                 )
             )
         )
@@ -198,6 +199,7 @@ async def test_postgres_regeneration_replacement_is_atomic_on_constraint_failure
     with pytest.raises(IntegrityError):
         await persist_assistant_message(
             thread_id=thread_id,
+            human_message_id=human_id,
             assistant_message_id=replacement_id,
             turn_id=turn_id,
             emitted_text="replacement",

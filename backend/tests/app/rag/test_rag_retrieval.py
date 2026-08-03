@@ -13,8 +13,10 @@ from app.core.config import Settings
 from app.rag import repository as rag_repository
 from app.rag import retrieval_results as retrieval_results_module
 from app.rag.retrieval import (
+    MAX_RETRIEVAL_LIMIT,
     RetrievalDatabaseBoundaryError,
     RetrievalService,
+    _rrf_candidate_limit,
 )
 from app.rag.models import (
     DOCUMENT_CHUNK_SEARCH_TEXT_BM25_INDEX_NAME,
@@ -55,7 +57,7 @@ async def test_retrieval_returns_no_results_for_blank_query(
     assert session.statements == []
 
 
-@pytest.mark.parametrize("limit", [0, -1, True, 1.5, "2"])
+@pytest.mark.parametrize("limit", [0, -1, True, 1.5, "2", 21])
 async def test_retrieval_rejects_invalid_limit_before_embedding_or_sql(
     monkeypatch: pytest.MonkeyPatch,
     limit: object,
@@ -69,7 +71,7 @@ async def test_retrieval_rejects_invalid_limit_before_embedding_or_sql(
 
     session = _CapturedPostgresSession()
 
-    with pytest.raises(ValueError, match="positive integer"):
+    with pytest.raises(ValueError, match="integer from 1 to 20"):
         await _retrieval_service(session, embed_query=track_embed).retrieve(
             query="query",
             project_id=uuid4(),
@@ -78,6 +80,10 @@ async def test_retrieval_rejects_invalid_limit_before_embedding_or_sql(
 
     assert embed_calls == 0
     assert session.statements == []
+
+
+def test_max_retrieval_limit_bounds_each_rrf_candidate_channel() -> None:
+    assert _rrf_candidate_limit(MAX_RETRIEVAL_LIMIT) == 250
 
 
 async def test_retrieval_rejects_non_postgres_before_blank_query_or_embedding(

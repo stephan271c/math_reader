@@ -15,6 +15,21 @@ class ThreadNotFoundError(NotFoundError):
     message = "Thread not found."
 
 
+class ChatHistoryCursorInvalidError(UnprocessableEntityError):
+    code = "chat_history_cursor_invalid"
+    message = "Chat history cursor is invalid."
+
+
+class ChatHistoryRevisionConflictError(ConflictError):
+    code = "chat_history_revision_conflict"
+    message = "Chat history revision is newer than the canonical thread."
+
+
+class ChatHistoryRevisionGapError(ConflictError):
+    code = "chat_history_revision_gap"
+    message = "Chat history revision requires bounded cold hydration."
+
+
 class ChatThreadIdempotencyConflictError(ConflictError):
     """The project-scoped creation key was used for another payload."""
 
@@ -65,13 +80,6 @@ class ChatTurnReplayUnavailableError(ConflictError):
         "Cannot replay this turn because it was created before turn tracking was "
         "available."
     )
-
-
-class ChatTurnConflictError(ConflictError):
-    """Raised when a submitted message ID conflicts with canonical history."""
-
-    code = "chat_turn_conflict"
-    message = "The submitted message ID conflicts with an existing canonical message."
 
 
 class ChatRunActiveError(ConflictError):
@@ -128,8 +136,8 @@ class ChatSelectionContextInvalidError(UnprocessableEntityError):
     message = "Chat selection context is invalid."
 
 
-class ChatStreamRequestInvalidError(UnprocessableEntityError):
-    """Raised when transport identity conflicts with the scoped stream route."""
+class ChatStreamCursorInvalidError(UnprocessableEntityError):
+    """Raised when a retained byte cursor is not an admitted event boundary."""
 
-    code = "chat_stream_request_invalid"
-    message = "Chat stream request is invalid."
+    code = "chat_stream_cursor_invalid"
+    message = "Chat stream cursor is invalid."

@@ -19,7 +19,6 @@ function event(
     `data: ${JSON.stringify({
       activity,
       canonical_revision: canonicalRevision,
-      thread_id: threadId,
     })}\n\n`,
   );
 }

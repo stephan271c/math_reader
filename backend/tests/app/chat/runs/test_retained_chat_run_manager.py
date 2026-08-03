@@ -16,6 +16,8 @@ from app.chat.exceptions import (
     ChatRunQuiescenceError,
 )
 from app.chat.runs.retained import (
+    RetainedChatRunCursorError,
+    RetainedChatRunCursorErrorReason,
     RetainedChatRunExecution,
     RetainedChatRunLimits,
     RetainedChatRunManager,
@@ -253,10 +255,12 @@ async def test_active_replay_unindexes_at_settlement_and_readers_own_tail() -> N
     fast = await manager.resume(
         thread_id=prepared.thread_id,
         stream_id=admitted.stream_id,
+        cursor=0,
     )
     slow = await manager.resume(
         thread_id=prepared.thread_id,
         stream_id=admitted.stream_id,
+        cursor=0,
     )
     assert fast is not None
     assert slow is not None
@@ -271,6 +275,7 @@ async def test_active_replay_unindexes_at_settlement_and_readers_own_tail() -> N
         await manager.resume(
             thread_id=prepared.thread_id,
             stream_id=admitted.stream_id,
+            cursor=0,
         )
         is None
     )
@@ -283,6 +288,121 @@ async def test_active_replay_unindexes_at_settlement_and_readers_own_tail() -> N
     assert first_bytes + fast_tail == expected
     slow_bytes = await _bytes(slow)
     assert slow_bytes == expected
+    await manager.shutdown()
+
+
+async def test_resume_cursor_transfers_only_the_event_aligned_suffix() -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    prepared = _prepared(uuid4())
+    release = asyncio.Event()
+    first_two_buffered = asyncio.Event()
+
+    first_chunk = StartChunk(messageId=str(uuid4()))
+    second_chunk = TextDeltaChunk(id="text-1", delta="middle")
+    third_chunk = TextDeltaChunk(id="text-1", delta="tail")
+    first_bytes = encode_ui_sse_chunk(first_chunk).encode()
+    second_bytes = encode_ui_sse_chunk(second_chunk).encode()
+    third_bytes = encode_ui_sse_chunk(third_chunk).encode()
+
+    async def stream(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        yield first_chunk
+        yield second_chunk
+        first_two_buffered.set()
+        await release.wait()
+        yield third_chunk
+
+    admitted = await _start(manager, prepared, stream)
+    assert await anext(admitted.reader) == first_bytes
+    await asyncio.wait_for(first_two_buffered.wait(), timeout=1)
+    await admitted.reader.aclose()
+
+    from_zero = await manager.resume(
+        thread_id=prepared.thread_id,
+        stream_id=admitted.stream_id,
+        cursor=0,
+    )
+    from_middle = await manager.resume(
+        thread_id=prepared.thread_id,
+        stream_id=admitted.stream_id,
+        cursor=len(first_bytes),
+    )
+    from_current_end = await manager.resume(
+        thread_id=prepared.thread_id,
+        stream_id=admitted.stream_id,
+        cursor=len(first_bytes) + len(second_bytes),
+    )
+    assert from_zero is not None
+    assert from_middle is not None
+    assert from_current_end is not None
+
+    exact_end_next = asyncio.create_task(anext(from_current_end))
+    await asyncio.sleep(0)
+    assert not exact_end_next.done()
+
+    release.set()
+    assert await exact_end_next == third_bytes
+    done_bytes = encode_ui_done().encode()
+    assert await _bytes(from_current_end) == done_bytes
+    assert await _bytes(from_middle) == second_bytes + third_bytes + done_bytes
+    assert (
+        await _bytes(from_zero) == first_bytes + second_bytes + third_bytes + done_bytes
+    )
+    await manager.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("cursor_factory", "reason"),
+    [
+        (lambda _end: -1, RetainedChatRunCursorErrorReason.NEGATIVE),
+        (lambda end: end + 1, RetainedChatRunCursorErrorReason.PAST_END),
+        (lambda _end: 1, RetainedChatRunCursorErrorReason.NOT_EVENT_BOUNDARY),
+    ],
+)
+async def test_resume_rejects_invalid_cursor_without_attaching_reader(
+    cursor_factory,
+    reason: RetainedChatRunCursorErrorReason,
+) -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    prepared = _prepared(uuid4())
+    release = asyncio.Event()
+    first_chunk = StartChunk(messageId=str(uuid4()))
+    first_bytes = encode_ui_sse_chunk(first_chunk).encode()
+
+    async def stream(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        yield first_chunk
+        await release.wait()
+
+    admitted = await _start(manager, prepared, stream)
+    assert await anext(admitted.reader) == first_bytes
+    await admitted.reader.aclose()
+    run = manager._active_runs_by_stream[admitted.stream_id]
+    assert run.reader_count == 0
+
+    cursor = cursor_factory(len(first_bytes))
+    with pytest.raises(RetainedChatRunCursorError) as error:
+        await manager.resume(
+            thread_id=prepared.thread_id,
+            stream_id=admitted.stream_id,
+            cursor=cursor,
+        )
+
+    assert error.value.reason is reason
+    assert error.value.cursor == cursor
+    assert error.value.retained_end == len(first_bytes)
+    assert run.reader_count == 0
+
+    exact_end = await manager.resume(
+        thread_id=prepared.thread_id,
+        stream_id=admitted.stream_id,
+        cursor=len(first_bytes),
+    )
+    assert exact_end is not None
+    release.set()
+    assert await _bytes(exact_end) == encode_ui_done().encode()
     await manager.shutdown()
 
 
@@ -386,6 +506,7 @@ async def test_lifecycle_logs_report_bounded_counts_and_request_correlation(
     resumed = await manager.resume(
         thread_id=prepared.thread_id,
         stream_id=admitted.stream_id,
+        cursor=0,
         request_id="req-resume",
     )
     assert resumed is not None
@@ -395,6 +516,7 @@ async def test_lifecycle_logs_report_bounded_counts_and_request_correlation(
         await manager.resume(
             thread_id=prepared.thread_id,
             stream_id=admitted.stream_id,
+            cursor=0,
             request_id="req-miss",
         )
         is None
@@ -580,6 +702,7 @@ async def test_cancelled_reader_close_finishes_accounting_once() -> None:
     observer = await manager.resume(
         thread_id=prepared.thread_id,
         stream_id=admitted.stream_id,
+        cursor=0,
     )
     assert observer is not None
     release.set()
@@ -650,6 +773,7 @@ async def test_completion_failure_and_cancellation_wake_readers() -> None:
     attached = await manager.resume(
         thread_id=cancelled_prepared.thread_id,
         stream_id=cancelled.stream_id,
+        cursor=0,
     )
     assert attached is not None
     outcome = await manager.cancel_active(

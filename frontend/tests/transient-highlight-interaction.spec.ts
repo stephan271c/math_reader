@@ -14,7 +14,7 @@ import type { ScrollPlugin } from "@embedpdf/plugin-scroll";
 import type { SelectionPlugin } from "@embedpdf/plugin-selection";
 
 import type {
-  DocumentStatementDetailRead,
+  DocumentStatementCitationTargetRead,
   ResolvedSelectionResponse,
 } from "../src/lib/api-client/types.gen";
 import { API_ORIGIN, corsHeaders, fulfillJson } from "./fixtures/api-core";
@@ -405,25 +405,15 @@ async function setupInteractionMocks(page: Page) {
     });
   });
 
-  const statementUrl = `${API_ORIGIN}/api/v1/documents/${DOC_INDEXED_ID}/statements/0`;
-  const statement: DocumentStatementDetailRead = {
-    aliases: [],
-    author_label: null,
+  const statementUrl = `${API_ORIGIN}/api/v1/documents/${DOC_INDEXED_ID}/statements/0/citation-target`;
+  const statement: DocumentStatementCitationTargetRead = {
     document_id: DOC_INDEXED_ID,
-    document_title: "Indexed Paper",
-    line_regions: [{ bbox_2d: [...SELECTABLE_TEXT_REGION], page_index: 0 }],
-    markdown_end_line: 3,
-    markdown_start_line: 1,
     name: "Lemma 1",
-    page_indices: [0],
-    pdf_regions: [],
-    proof_text: null,
-    references: [],
     statement_index: 0,
-    statement_text: "Lemma 1 statement.",
-    statement_type: "lemma",
-    system_number: "1",
-    used_by: [],
+    target: {
+      kind: "lines",
+      regions: [{ bbox_2d: [...SELECTABLE_TEXT_REGION], page_index: 0 }],
+    },
   };
   await page.route(statementUrl, async (route) => {
     await fulfillJson(route, statement);

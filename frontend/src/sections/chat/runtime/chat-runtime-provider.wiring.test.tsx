@@ -23,6 +23,6 @@ test("provider composes a remote adapter with one mounted thread runtime", async
     threadA,
   );
   assert.deepEqual(harness.messageRequests, [
-    { fromMessageId: null, threadId: threadA },
+    { before: null, threadId: threadA },
   ]);
 });

@@ -29,19 +29,21 @@ export const queryKeys = {
     ["backend", apiUrl, "document-chat-anchors"] as const,
   documentChatAnchors: (apiUrl: string, documentId: string) =>
     [...queryKeys.documentChatAnchorsRoot(apiUrl), documentId] as const,
-  documentStatementCatalogRoot: (apiUrl: string) =>
-    ["backend", apiUrl, "document-statement-catalog"] as const,
-  documentStatementCatalog: (apiUrl: string, documentId: string) =>
-    [...queryKeys.documentStatementCatalogRoot(apiUrl), documentId] as const,
-  documentStatementDetailsRoot: (apiUrl: string, documentId: string) =>
-    ["backend", apiUrl, "documents", documentId, "statements"] as const,
-  documentStatementDetail: (
+  documentStatementCitationTargetsRoot: (apiUrl: string, documentId: string) =>
+    [
+      "backend",
+      apiUrl,
+      "documents",
+      documentId,
+      "statement-citation-targets",
+    ] as const,
+  documentStatementCitationTarget: (
     apiUrl: string,
     documentId: string,
     statementIndex: number,
   ) =>
     [
-      ...queryKeys.documentStatementDetailsRoot(apiUrl, documentId),
+      ...queryKeys.documentStatementCitationTargetsRoot(apiUrl, documentId),
       statementIndex,
     ] as const,
 };

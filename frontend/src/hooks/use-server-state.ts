@@ -13,20 +13,18 @@ import {
 import {
   type DocumentChatAnchorRead,
   type DocumentRead,
-  type DocumentStatementCatalogItem,
-  type DocumentStatementDetailRead,
   type ProjectRead,
 } from "@/lib/api/backend";
 import {
-  getDocumentStatementDetail,
+  getDocumentStatementCitationTarget,
   listDocumentChatAnchors,
-  listDocumentStatementCatalog,
 } from "@/lib/api-client/sdk.gen";
+import type { DocumentStatementCitationTargetRead } from "@/lib/api-client/types.gen";
 import { backendClient } from "@/lib/api/client";
 import {
+  getChatThreadHistoryPageForApi,
+  getChatThreadHistorySyncForApi,
   getChatThreadForApi,
-  listChatThreadMessagesForApi,
-  type CanonicalChatHistory,
 } from "@/lib/api/chat";
 import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
@@ -37,12 +35,19 @@ import {
 import { queryKeys } from "@/lib/query-keys";
 import { findCachedChatThread } from "@/lib/chat/threads/list-cache";
 import {
+  applyCanonicalHistorySync,
+  canonicalHistoryFromPage,
+  newestCanonicalHistory,
+  prependCanonicalHistoryPage,
+  type CanonicalChatHistory,
+} from "@/lib/chat/threads/history-cache";
+import {
   projectDocumentsQueryOptions,
   projectsQueryOptions,
   projectThreadsInfiniteQueryOptions,
 } from "@/lib/workspace/query-options";
 
-const STATEMENT_DETAIL_STALE_TIME_MS = 60_000;
+const STATEMENT_CITATION_TARGET_STALE_TIME_MS = 60_000;
 
 type ServerQueryOptions<TData> = Omit<
   UseQueryOptions<TData, Error, TData, readonly unknown[]>,
@@ -61,32 +66,7 @@ type ThreadMessagesOptions = ServerQueryOptions<CanonicalChatHistory> &
     requiredCanonicalRevision?: () => number;
   }>;
 
-class StaleCanonicalHistoryError extends Error {
-  constructor(actual: number, required: number) {
-    super(
-      `Canonical chat history revision ${actual} is below required revision ${required}.`,
-    );
-    this.name = "StaleCanonicalHistoryError";
-  }
-}
-
-export function newestCanonicalHistory(
-  current: CanonicalChatHistory | undefined,
-  incoming: CanonicalChatHistory,
-  requiredCanonicalRevision = -1,
-): CanonicalChatHistory {
-  const newest =
-    current && current.canonicalRevision > incoming.canonicalRevision
-      ? current
-      : incoming;
-  if (newest.canonicalRevision < requiredCanonicalRevision) {
-    throw new StaleCanonicalHistoryError(
-      newest.canonicalRevision,
-      requiredCanonicalRevision,
-    );
-  }
-  return newest;
-}
+export { newestCanonicalHistory } from "@/lib/chat/threads/history-cache";
 
 function queryEnabled(
   requiredValues: string[],
@@ -241,9 +221,9 @@ export function useThreadMessages(
       if (threadId === null) {
         throw new Error("No canonical chat thread is selected.");
       }
-      const history = await listChatThreadMessagesForApi(apiUrl, threadId, {
-        signal,
-      });
+      const history = canonicalHistoryFromPage(
+        await getChatThreadHistoryPageForApi(apiUrl, threadId, { signal }),
+      );
       const current = queryClient.getQueryData<CanonicalChatHistory>(queryKey);
       return newestCanonicalHistory(
         current,
@@ -253,6 +233,61 @@ export function useThreadMessages(
     },
     enabled: threadId !== null && queryEnabled([apiUrl], queryOptions.enabled),
   });
+}
+
+export async function synchronizeChatThreadMessages(
+  queryClient: QueryClient,
+  apiUrl: string,
+  threadId: CanonicalThreadId,
+  afterRevision: number,
+  signal?: AbortSignal,
+): Promise<CanonicalChatHistory> {
+  const key = queryKeys.threadMessages(apiUrl, threadId);
+  const incoming = await getChatThreadHistorySyncForApi(
+    apiUrl,
+    threadId,
+    afterRevision,
+    { signal },
+  );
+  let applied: CanonicalChatHistory | undefined;
+  queryClient.setQueryData<CanonicalChatHistory>(key, (current) => {
+    if (!current) return current;
+    applied = applyCanonicalHistorySync(current, incoming);
+    return applied;
+  });
+  if (!applied) {
+    throw new Error("Canonical chat history cache is not hydrated.");
+  }
+  return applied;
+}
+
+export async function loadOlderChatThreadMessages(
+  queryClient: QueryClient,
+  apiUrl: string,
+  threadId: CanonicalThreadId,
+  signal?: AbortSignal,
+): Promise<CanonicalChatHistory> {
+  const key = queryKeys.threadMessages(apiUrl, threadId);
+  const current = queryClient.getQueryData<CanonicalChatHistory>(key);
+  const cursor = current?.olderCursor;
+  if (!current || !cursor) {
+    if (current) return current;
+    throw new Error("Canonical chat history cache is not hydrated.");
+  }
+  const page = await getChatThreadHistoryPageForApi(apiUrl, threadId, {
+    before: cursor,
+    signal,
+  });
+  let applied: CanonicalChatHistory | undefined;
+  queryClient.setQueryData<CanonicalChatHistory>(key, (latest) => {
+    if (!latest) return latest;
+    applied = prependCanonicalHistoryPage(latest, page, cursor);
+    return applied;
+  });
+  if (!applied) {
+    throw new Error("Canonical chat history cache is not hydrated.");
+  }
+  return applied;
 }
 
 export function useDocumentChatAnchors(
@@ -273,46 +308,19 @@ export function useDocumentChatAnchors(
   });
 }
 
-export function useDocumentStatementCatalog(
-  apiUrl: string,
-  documentId: string,
-  options?: ServerQueryOptions<DocumentStatementCatalogItem[]>,
-) {
-  return useQuery<DocumentStatementCatalogItem[], Error>({
-    ...options,
-    ...documentStatementCatalogQueryOptions(apiUrl, documentId),
-    enabled: queryEnabled([apiUrl, documentId], options?.enabled),
-  });
-}
-
-export function documentStatementCatalogQueryOptions(
-  apiUrl: string,
-  documentId: string,
-) {
-  return queryOptions<DocumentStatementCatalogItem[], Error>({
-    queryKey: queryKeys.documentStatementCatalog(apiUrl, documentId),
-    queryFn: ({ signal }) =>
-      listDocumentStatementCatalog({
-        client: backendClient(apiUrl),
-        path: { document_id: documentId },
-        signal,
-      }),
-  });
-}
-
-export function documentStatementDetailQueryOptions(
+export function documentStatementCitationTargetQueryOptions(
   apiUrl: string,
   documentId: string,
   statementIndex: number,
 ) {
-  return queryOptions<DocumentStatementDetailRead, Error>({
-    queryKey: queryKeys.documentStatementDetail(
+  return queryOptions<DocumentStatementCitationTargetRead, Error>({
+    queryKey: queryKeys.documentStatementCitationTarget(
       apiUrl,
       documentId,
       statementIndex,
     ),
     queryFn: ({ signal }) =>
-      getDocumentStatementDetail({
+      getDocumentStatementCitationTarget({
         client: backendClient(apiUrl),
         path: {
           document_id: documentId,
@@ -320,19 +328,23 @@ export function documentStatementDetailQueryOptions(
         },
         signal,
       }),
-    staleTime: STATEMENT_DETAIL_STALE_TIME_MS,
+    staleTime: STATEMENT_CITATION_TARGET_STALE_TIME_MS,
   });
 }
 
-export function useDocumentStatementDetail(
+export function useDocumentStatementCitationTarget(
   apiUrl: string,
   documentId: string,
   statementIndex: number,
-  options?: ServerQueryOptions<DocumentStatementDetailRead>,
+  options?: ServerQueryOptions<DocumentStatementCitationTargetRead>,
 ) {
-  return useQuery<DocumentStatementDetailRead, Error>({
+  return useQuery<DocumentStatementCitationTargetRead, Error>({
     ...options,
-    ...documentStatementDetailQueryOptions(apiUrl, documentId, statementIndex),
+    ...documentStatementCitationTargetQueryOptions(
+      apiUrl,
+      documentId,
+      statementIndex,
+    ),
     enabled:
       queryEnabled([apiUrl, documentId], options?.enabled) &&
       Number.isInteger(statementIndex) &&

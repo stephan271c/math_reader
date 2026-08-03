@@ -3,6 +3,7 @@ from __future__ import annotations
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.context.assistant_metadata import (
@@ -16,7 +17,8 @@ from app.chat.context.turn_context_snapshot import (
     TurnContextSnapshot,
 )
 from app.chat.enums import ChatMessageRole
-from app.chat.models import ChatMessage
+from app.chat.exceptions import ChatHistoryRevisionGapError
+from app.chat.models import ChatHistoryRevision, ChatMessage, ChatThread
 from app.chat.repository import ChatMessagesMissingError, ChatRepository
 from tests.app.chat_message_test_support import (
     list_persisted_chat_messages,
@@ -241,7 +243,10 @@ async def test_canonical_revision_advances_and_rolls_back_with_transcript(
             turn_context=_empty_snapshot(),
             turn_id=uuid4(),
         )
-        await repository.advance_canonical_revision(thread_id)
+        await repository.advance_canonical_revision(
+            thread_id,
+            prefix_last_message_id=None,
+        )
         assert await repository.get_canonical_revision(thread_id) == 1
         await session.rollback()
 
@@ -266,7 +271,10 @@ async def test_canonical_revision_advances_and_rolls_back_with_transcript(
             turn_context=_empty_snapshot(),
             turn_id=uuid4(),
         )
-        await repository.advance_canonical_revision(thread_id)
+        await repository.advance_canonical_revision(
+            thread_id,
+            prefix_last_message_id=None,
+        )
         await session.commit()
 
     async with session_factory() as session:
@@ -274,6 +282,228 @@ async def test_canonical_revision_advances_and_rolls_back_with_transcript(
     assert history is not None
     assert history.canonical_revision == 1
     assert [message.content for message in history.messages] == ["committed"]
+
+
+async def test_history_sync_combines_append_delete_regenerate_and_early_edit_boundaries(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    first_human_id = uuid4()
+    first_assistant_id = uuid4()
+    second_human_id = uuid4()
+    second_assistant_id = uuid4()
+    first_turn_id = uuid4()
+    second_turn_id = uuid4()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.create_human_message(
+            thread_id=thread_id,
+            message_id=first_human_id,
+            turn_id=first_turn_id,
+            content="first",
+            turn_context=_empty_snapshot(),
+        )
+        await repository.advance_canonical_revision(
+            thread_id, prefix_last_message_id=None
+        )
+        await repository.create_assistant_message(
+            thread_id=thread_id,
+            message_id=first_assistant_id,
+            turn_id=first_turn_id,
+            content="first answer",
+            metadata_json=_assistant_metadata(
+                assistant_message_id=first_assistant_id,
+                turn_id=first_turn_id,
+            ),
+        )
+        await repository.advance_canonical_revision(
+            thread_id, prefix_last_message_id=first_human_id
+        )
+        await repository.create_human_message(
+            thread_id=thread_id,
+            message_id=second_human_id,
+            turn_id=second_turn_id,
+            content="second",
+            turn_context=_empty_snapshot(),
+        )
+        await repository.advance_canonical_revision(
+            thread_id, prefix_last_message_id=first_assistant_id
+        )
+        await repository.create_assistant_message(
+            thread_id=thread_id,
+            message_id=second_assistant_id,
+            turn_id=second_turn_id,
+            content="second answer",
+            metadata_json=_assistant_metadata(
+                assistant_message_id=second_assistant_id,
+                turn_id=second_turn_id,
+            ),
+        )
+        await repository.advance_canonical_revision(
+            thread_id, prefix_last_message_id=second_human_id
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        appended = await repository.read_canonical_history_sync(
+            thread_id, after_revision=2
+        )
+        unchanged = await repository.read_canonical_history_sync(
+            thread_id, after_revision=4
+        )
+    assert appended is not None
+    assert appended.canonical_revision == 4
+    assert appended.prefix_last_message_id == first_assistant_id
+    assert [message.id for message in appended.messages] == [
+        second_human_id,
+        second_assistant_id,
+    ]
+    assert unchanged is not None
+    assert unchanged.prefix_last_message_id == second_assistant_id
+    assert unchanged.messages == ()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        deleted = await repository.get_message(thread_id, second_assistant_id)
+        assert deleted is not None
+        await repository.delete_messages([deleted])
+        await repository.advance_canonical_revision(
+            thread_id, prefix_last_message_id=second_human_id
+        )
+        await session.commit()
+    async with session_factory() as session:
+        deleted_tail = await ChatRepository(session).read_canonical_history_sync(
+            thread_id, after_revision=4
+        )
+    assert deleted_tail is not None
+    assert deleted_tail.prefix_last_message_id == second_human_id
+    assert deleted_tail.messages == ()
+
+    replacement_id = uuid4()
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.create_assistant_message(
+            thread_id=thread_id,
+            message_id=replacement_id,
+            turn_id=second_turn_id,
+            content="replacement",
+            metadata_json=_assistant_metadata(
+                assistant_message_id=replacement_id,
+                turn_id=second_turn_id,
+            ),
+        )
+        await repository.advance_canonical_revision(
+            thread_id, prefix_last_message_id=second_human_id
+        )
+        await session.commit()
+    async with session_factory() as session:
+        regenerated = await ChatRepository(session).read_canonical_history_sync(
+            thread_id, after_revision=5
+        )
+    assert regenerated is not None
+    assert regenerated.prefix_last_message_id == second_human_id
+    assert [message.id for message in regenerated.messages] == [replacement_id]
+
+    edited_assistant_id = uuid4()
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        first_human = await repository.get_message(thread_id, first_human_id)
+        assert first_human is not None
+        first_human.content = "edited first"
+        following = await repository.list_visible_messages_after(
+            thread_id=thread_id,
+            message=first_human,
+        )
+        await repository.delete_messages(following)
+        await repository.create_assistant_message(
+            thread_id=thread_id,
+            message_id=edited_assistant_id,
+            turn_id=first_turn_id,
+            content="edited answer",
+            metadata_json=_assistant_metadata(
+                assistant_message_id=edited_assistant_id,
+                turn_id=first_turn_id,
+            ),
+        )
+        await repository.advance_canonical_revision(
+            thread_id, prefix_last_message_id=None
+        )
+        await session.commit()
+    async with session_factory() as session:
+        early_edit = await ChatRepository(session).read_canonical_history_sync(
+            thread_id, after_revision=6
+        )
+        markers = list(
+            (
+                await session.scalars(
+                    select(ChatHistoryRevision).where(
+                        ChatHistoryRevision.thread_id == thread_id
+                    )
+                )
+            ).all()
+        )
+    assert early_edit is not None
+    assert early_edit.prefix_last_message_id is None
+    assert [(message.id, message.content) for message in early_edit.messages] == [
+        (first_human_id, "edited first"),
+        (edited_assistant_id, "edited answer"),
+    ]
+    assert [marker.revision for marker in markers] == list(range(1, 8))
+
+
+async def test_history_sync_rejects_suffix_larger_than_hard_limit(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    await app_factory.seed_messages(
+        thread_id,
+        [(ChatMessageRole.human, f"message {index}") for index in range(201)],
+    )
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.advance_canonical_revision(
+            thread_id,
+            prefix_last_message_id=None,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(ChatHistoryRevisionGapError):
+            await ChatRepository(session).read_canonical_history_sync(
+                thread_id,
+                after_revision=0,
+            )
+
+
+async def test_history_sync_rejects_unbounded_revision_marker_span(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    async with session_factory() as session:
+        thread = await session.get(ChatThread, thread_id)
+        assert thread is not None
+        thread.canonical_revision = 513
+        session.add_all(
+            ChatHistoryRevision(
+                thread_id=thread_id,
+                revision=revision,
+                prefix_last_message_id=None,
+            )
+            for revision in range(1, 514)
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(ChatHistoryRevisionGapError):
+            await ChatRepository(session).read_canonical_history_sync(
+                thread_id,
+                after_revision=0,
+            )
 
 
 async def test_list_messages_by_ids_preserves_requested_order_and_scope(

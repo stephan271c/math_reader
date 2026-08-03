@@ -16,7 +16,10 @@ from app.chat.context.turn_context_snapshot import (
     TurnContextSnapshot,
     snapshot_from_turn_context,
 )
-from app.chat.schemas import ChatMessageRead
+from app.chat.schemas import (
+    ChatAssistantHistoryMessageRead,
+    ChatHumanHistoryMessageRead,
+)
 from app.projects.snapshots import ProjectDocumentSnapshot
 from app.statement_index.types import MentionedStatementSnapshot
 
@@ -126,4 +129,11 @@ def test_turn_context_full_and_empty_round_trip_preserves_every_field() -> None:
     }
     with pytest.raises(TurnContextSnapshotDecodeError, match="exact V2 fields"):
         TurnContextSnapshot.from_metadata(malformed_unrelated)
-    assert "turn_context_json" not in ChatMessageRead.model_json_schema()["properties"]
+    assert (
+        "turn_context_json"
+        not in ChatHumanHistoryMessageRead.model_json_schema()["properties"]
+    )
+    assert (
+        "turn_context_json"
+        not in ChatAssistantHistoryMessageRead.model_json_schema()["properties"]
+    )

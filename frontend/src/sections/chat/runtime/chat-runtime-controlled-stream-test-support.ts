@@ -49,7 +49,6 @@ export function createControlledStream(
       enqueue({
         type: "start",
         messageId,
-        messageMetadata: { backend_message_id: messageId },
       });
       enqueue({ type: "text-start", id: textPartId });
     },

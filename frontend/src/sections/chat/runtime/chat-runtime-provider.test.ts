@@ -2,9 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { PdfChatMessage } from "@/lib/chat/types";
+import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   buildMathReaderStreamAction,
   canonicalMessageRepository,
+  CHAT_HUMAN_MESSAGE_MAX_LENGTH,
+  isChatHumanMessageOverLimit,
+  prepareMathReaderStreamRequest,
   sanitizeChatTransportResponse,
   type MathReaderRunContext,
 } from "./stream-request";
@@ -33,7 +37,7 @@ function userMessage(
   };
 }
 
-test("submit and edit action admission require one stable user and run context", () => {
+test("submit and edit action admission require text and run context", () => {
   assert.throws(
     () =>
       buildMathReaderStreamAction({
@@ -58,12 +62,92 @@ test("submit and edit action admission require one stable user and run context",
     () =>
       buildMathReaderStreamAction({
         fallbackSettings: {},
-        messages: [userMessage("   ", "Question")],
+        messages: [userMessage("message-id", "   ")],
         requestMetadata: { custom: { mathReader: runContext } },
         trigger: "submit-message",
       }),
-    /submission context is missing/,
+    /message text is blank/,
   );
+  assert.doesNotThrow(() =>
+    buildMathReaderStreamAction({
+      fallbackSettings: {},
+      messages: [
+        userMessage("message-id", "x".repeat(CHAT_HUMAN_MESSAGE_MAX_LENGTH)),
+      ],
+      requestMetadata: { custom: { mathReader: runContext } },
+      trigger: "submit-message",
+    }),
+  );
+  assert.throws(
+    () =>
+      buildMathReaderStreamAction({
+        fallbackSettings: {},
+        messages: [
+          userMessage(
+            "message-id",
+            "x".repeat(CHAT_HUMAN_MESSAGE_MAX_LENGTH + 1),
+          ),
+        ],
+        requestMetadata: { custom: { mathReader: runContext } },
+        trigger: "submit-message",
+      }),
+    /exceeds 20000 characters/,
+  );
+});
+
+test("submit and edit share the 20,000 Unicode code-point boundary", () => {
+  const atLimit = "😀".repeat(CHAT_HUMAN_MESSAGE_MAX_LENGTH);
+  const overLimit = `${atLimit}😀`;
+
+  for (const editTarget of [undefined, "canonical-human-id"]) {
+    assert.doesNotThrow(() =>
+      buildMathReaderStreamAction({
+        fallbackSettings: {},
+        messages: [userMessage("message-id", atLimit, editTarget)],
+        requestMetadata: { custom: { mathReader: runContext } },
+        trigger: "submit-message",
+      }),
+    );
+    assert.throws(
+      () =>
+        buildMathReaderStreamAction({
+          fallbackSettings: {},
+          messages: [userMessage("message-id", overLimit, editTarget)],
+          requestMetadata: { custom: { mathReader: runContext } },
+          trigger: "submit-message",
+        }),
+      /exceeds 20000 characters/,
+    );
+  }
+
+  assert.equal(isChatHumanMessageOverLimit(atLimit), false);
+  assert.equal(isChatHumanMessageOverLimit(overLimit), true);
+});
+
+test("request serialization trims nonblank overrides and omits blank ones", () => {
+  const request = prepareMathReaderStreamRequest({
+    action: {
+      kind: "regenerate",
+      settings: {
+        agentApiKey: "   ",
+        agentBaseUrl: null,
+        agentModel: " model-name ",
+        agentProvider: "\tprovider\n",
+        agentReasoningEffort: "high",
+      },
+      targetMessageId: "assistant-id",
+    },
+    apiUrl: "http://api.test",
+    canonicalThreadId: canonicalThreadId("thread-id"),
+  });
+
+  assert.deepEqual(request.body, {
+    agentModel: "model-name",
+    agentProvider: "provider",
+    agentReasoningEffort: "high",
+    command: "regenerate",
+    targetMessageId: "assistant-id",
+  });
 });
 
 test("canonical hydration keeps stable message ancestry", () => {

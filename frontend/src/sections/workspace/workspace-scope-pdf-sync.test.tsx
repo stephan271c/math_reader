@@ -187,7 +187,6 @@ test("successful selected-thread fetch does not hydrate PDF workspace when proje
     activeDocumentId: "backend-doc",
     openDocumentIds: ["backend-doc"],
     pageByDocumentId: { "backend-doc": 2 },
-    schemaVersion: 1,
   });
   const queryClient = createQueryClient(
     initialData({ projectDocuments: null }),

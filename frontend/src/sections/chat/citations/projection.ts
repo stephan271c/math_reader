@@ -21,9 +21,9 @@ import {
 } from "@/sections/chat/citations/targets";
 import type {
   AssistantChatMessage,
+  StatementMentionOccurrence,
   StatementSearchSourceData,
 } from "@/lib/chat/types";
-import type { PublicStatementMentionOccurrence } from "@/lib/api-client/types.gen";
 import type { RenderSourceRow } from "@/sections/chat/citations/labels";
 
 export type AssistantCitationProjection = {
@@ -106,11 +106,8 @@ export function buildAssistantCitationProjection(
 
 type StatementMentions = Readonly<{
   documentId: string | null;
-  occurrences: readonly PublicStatementMentionOccurrence[];
-  byTextPartIndex: ReadonlyMap<
-    number,
-    readonly PublicStatementMentionOccurrence[]
-  >;
+  occurrences: readonly StatementMentionOccurrence[];
+  byTextPartIndex: ReadonlyMap<number, readonly StatementMentionOccurrence[]>;
 }>;
 
 function statementMentionsFromMessage(
@@ -138,7 +135,7 @@ function statementMentionsFromMessage(
   }
 
   const namesByTarget = new Map<number, string>();
-  const byTextPartIndex = new Map<number, PublicStatementMentionOccurrence[]>();
+  const byTextPartIndex = new Map<number, StatementMentionOccurrence[]>();
   for (const occurrence of data.occurrences) {
     const textPart = message.parts[occurrence.text_part_index];
     if (textPart?.type !== "text") {
@@ -163,7 +160,7 @@ function statementMentionsFromMessage(
 
 /**
  * Keeps typed source affordances live without parsing accumulated markdown or
- * loading statement-catalog candidates while the assistant is streaming.
+ * making additional statement-target requests while the assistant is streaming.
  */
 export function buildStreamingAssistantCitationProjection(
   message: AssistantChatMessage,
@@ -189,8 +186,8 @@ function searchSourcesByToolCallId(
 ): Record<string, StatementSearchSourceData> {
   const output: Record<string, StatementSearchSourceData> = {};
   for (const part of parts) {
-    if (part.type === "data-statement-search-source") {
-      output[part.data.toolCallId] = part.data;
+    if (part.type === "data-statement-search-source" && part.id) {
+      output[part.id] = part.data;
     }
   }
   return output;

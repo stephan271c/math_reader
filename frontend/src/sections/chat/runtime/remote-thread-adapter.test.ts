@@ -28,9 +28,8 @@ const workspacePayload = {
 };
 const thread: ChatThread = {
   ...threadFixture(threadA, projectA),
-  preview: "",
   title: "New chat",
-  workspaceState: { ...workspacePayload, schemaVersion: 1 },
+  workspaceState: { ...workspacePayload },
 };
 
 function fixture(

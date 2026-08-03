@@ -241,11 +241,11 @@ test(
       );
       assert.equal(harness.streamBodies.length, 1);
       const request = harness.streamBodies[0];
-      assert.equal(request?.trigger, "submit-message");
-      if (request?.trigger !== "submit-message") {
+      assert.equal(request?.command, "submit");
+      if (request?.command !== "submit") {
         assert.fail("Expected a submitted human message");
       }
-      assert.equal(request.message.parts[0]?.text, submittedText);
+      assert.equal(request.text, submittedText);
       assert.ok(panel.getByRole("button", { name: "Stop" }));
       assertSingleRespondingStatus(harness.container);
     }, boundedWait);
@@ -694,8 +694,12 @@ test(
     );
     const canonicalId = harness.createRequests[0]!.threadId;
     const submitted = harness.streamBodies[0];
-    assert.ok(submitted && submitted.trigger === "submit-message");
+    assert.ok(submitted && submitted.command === "submit");
     await waitForStream(harness, canonicalId);
+    const submittedHumanId = harness
+      .snapshot()
+      .controller.observation.getThread(canonicalId)
+      .messages.findLast((message) => message.role === "user")!.id;
     await act(async () => {
       harness.stream(canonicalId).pushText("discarded first-turn partial");
     });
@@ -719,7 +723,7 @@ test(
         messages: [
           historyMessage(
             canonicalId,
-            submitted.message.id,
+            submittedHumanId,
             "human",
             "First turn that does not complete",
           ),
@@ -845,7 +849,7 @@ test(
     });
     await waitForStream(harness, threadA);
     const request = harness.streamBodies.at(-1);
-    assert.ok(request && request.trigger === "submit-message");
+    assert.ok(request && request.command === "submit");
     assert.ok(request.selections);
     assert.deepEqual(
       request.selections.map(({ document_id }) => document_id),
@@ -947,16 +951,16 @@ test(
     const canonicalB = harness.createRequests[1]!.threadId;
     await waitForStream(harness, canonicalB);
     assert.deepEqual(harness.streamRequests, [
-      { bodyThreadId: canonicalA, pathThreadId: canonicalA },
-      { bodyThreadId: canonicalB, pathThreadId: canonicalB },
+      { bodyThreadId: undefined, pathThreadId: canonicalA },
+      { bodyThreadId: undefined, pathThreadId: canonicalB },
     ]);
     const [streamA, streamB] = harness.streamBodies;
-    assert.equal(streamA?.trigger, "submit-message");
-    assert.equal(streamB?.trigger, "submit-message");
-    if (streamA?.trigger !== "submit-message") {
+    assert.equal(streamA?.command, "submit");
+    assert.equal(streamB?.command, "submit");
+    if (streamA?.command !== "submit") {
       assert.fail("Expected project A submit request");
     }
-    if (streamB?.trigger !== "submit-message") {
+    if (streamB?.command !== "submit") {
       assert.fail("Expected project B submit request");
     }
     const initializationWorkspaceA =
@@ -1149,12 +1153,9 @@ test(
     );
     assert.deepEqual(harness.postThreadIds, [canonicalThreadId]);
     const request = harness.streamBodies[0]!;
-    assert.equal(request.trigger, "submit-message");
-    if (request.trigger !== "submit-message") assert.fail("Expected submit");
-    assert.equal(
-      request.message.parts[0]?.text,
-      "Initialize A before selecting B",
-    );
+    assert.equal(request.command, "submit");
+    if (request.command !== "submit") assert.fail("Expected submit");
+    assert.equal(request.text, "Initialize A before selecting B");
     assert.equal(threadAState.composer.text, "");
     assert.doesNotMatch(
       observedText(localThreadB),
@@ -1268,7 +1269,7 @@ test(
     assert.deepEqual(harness.routeUpdates, []);
     assert.deepEqual(harness.streamRequests, [
       {
-        bodyThreadId: canonicalThreadId,
+        bodyThreadId: undefined,
         pathThreadId: canonicalThreadId,
       },
     ]);

@@ -35,7 +35,6 @@ async def retrieve_project_context_impl(
     query: str,
     document_id: str | None = None,
     limit: int = 5,
-    tool_call_id: str | None = None,
 ) -> tuple[list[RetrievalModelResult], RetrievalSourceArtifact]:
     """Run project-authorized retrieval and return model JSON plus UI sources."""
 
@@ -84,7 +83,6 @@ async def retrieve_project_context_impl(
             retrieval_results,
             document_titles=document_titles,
             citation_refs=citation_refs,
-            tool_call_id=tool_call_id,
         )
         return model_result, artifact
 

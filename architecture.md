@@ -316,14 +316,14 @@ The approved chat authority contract is:
 
 | Concern | Approved authority/behavior |
 | --- | --- |
-| thread/human request identity | caller UUID, first committed record wins |
+| thread/human request identity | route-scoped thread plus backend-generated human UUID |
 | assistant identity | backend run preparation, canonical after DB commit |
 | human/private-snapshot admission | one database transaction |
 | active execution | one process-owned retained producer after preparation commit |
 | same-thread concurrency | one reservation/producer; competing admission is rejected |
 | different-thread concurrency | independent retained producers and thread runtimes |
 | live output | exact encoded AI SDK UI Message Stream bytes through disposable readers |
-| mid-run reconnect | exact active stream ID replays from byte zero; terminal/unknown returns 204 and canonical history |
+| mid-run reconnect | exact active stream ID continues from the last complete-event byte cursor; terminal/unknown returns 204 and canonical history |
 | canonical history | database messages and semantic UI parts |
 | Stop | DELETE the exact thread/stream producer and await settlement |
 | delete/Fork/project delete while active | deletion fences and settles; Fork returns 409 for an active source |
@@ -339,7 +339,7 @@ The route layer is split between process-owned execution and canonical persisten
 
 - `routes.py`: thread CRUD, canonical message reads, initial/resume/Stop stream methods, and durable Fork.
 - `runs/retained.py`: reserves one producer per thread, owns execution,
-  provides bounded byte replay, and fences destructive mutations.
+  provides bounded event-aligned byte-cursor continuation, and fences destructive mutations.
 - `runs/mutation.py`: the short process-local durable-mutation and
   stream-preparation authority; it does not own provider execution.
 - `runs/service.py`: validates thread/project scope, persists new human messages with private turn snapshots, resolves turn context, enforces latest-message edit/rerun rules, and prepares checkpoint replay.
@@ -354,6 +354,8 @@ The initial stream request reserves the thread, prepares and commits
 human/private-snapshot input once, then promotes one process-owned producer. Successful
 assistant persistence is a separate short atomic transaction. HTTP responses
 are disposable buffer readers and canonical thread/message reads remain pure.
+Submit, Edit, and Regenerate use separate closed commands; the route owns thread
+identity, human text is bounded, and optional runtime overrides must be nonblank.
 
 Thread create, Fork, title/workspace updates, and human/context admission use
 one process-local mutation authority. Thread/project deletion and Fork first
@@ -751,8 +753,9 @@ frontend keeps no last-sent map or workspace delta ledger.
   bounded buffer; reader loss never cancels the producer.
 - Navigation selects another retained thread runtime without cancelling the
   producer. A hard refresh hydrates canonical human history and resumes the
-  exact active stream from byte zero. A terminal/unknown resume returns 204 and
-  falls back to canonical history.
+  exact active stream after the last confirmed complete SSE event. The browser
+  never downloads and discards an already-consumed prefix. A terminal/unknown
+  resume returns 204 and falls back to canonical history.
 - On finish or error the frontend refetches canonical history and anchors.
 
 4. Edit, regenerate, and Fork:

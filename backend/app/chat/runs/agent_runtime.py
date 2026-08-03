@@ -5,15 +5,17 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Protocol, cast
 
+from pydantic.experimental.missing_sentinel import MISSING
+
 
 class AdmittedAgentRuntimePayload(Protocol):
     """Normalized request fields whose route completeness is already validated."""
 
-    agentModel: str | None
-    agentApiKey: str | None
-    agentProvider: str | None
-    agentBaseUrl: str | None
-    agentReasoningEffort: str | None
+    agentModel: str | MISSING
+    agentApiKey: str | MISSING
+    agentProvider: str | MISSING
+    agentBaseUrl: str | MISSING
+    agentReasoningEffort: str | MISSING
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,7 +42,7 @@ class AgentRuntimeOverride:
     ) -> AgentRuntimeOverride:
         """Materialize runtime settings after request-field admission succeeds."""
 
-        if payload.agentModel is None:
+        if payload.agentModel is MISSING:
             route = None
         else:
             route = AgentRouteOverride(
@@ -51,6 +53,10 @@ class AgentRuntimeOverride:
 
         return cls(
             route=route,
-            api_key=payload.agentApiKey,
-            reasoning_effort=payload.agentReasoningEffort,
+            api_key=None if payload.agentApiKey is MISSING else payload.agentApiKey,
+            reasoning_effort=(
+                None
+                if payload.agentReasoningEffort is MISSING
+                else payload.agentReasoningEffort
+            ),
         )

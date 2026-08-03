@@ -5,19 +5,13 @@ from uuid import uuid4
 
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
-from sqlalchemy import delete, select
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.repository as chat_repository_module
 import app.chat.runs.service as chat_run_service_module
 from app.chat.enums import ChatMessageRole
-from app.chat.exceptions import (
-    ChatSelectionContextInvalidError,
-    ChatWorkspaceStateInvalidError,
-    InvalidChatEditError,
-)
-from app.documents.models import DocumentChatAnchor
-from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
+from app.chat.exceptions import ChatWorkspaceStateInvalidError, InvalidChatEditError
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.context.selection_types import (
@@ -25,9 +19,6 @@ from app.chat.context.selection_types import (
 )
 from app.chat.context.turn_context_snapshot import TurnContextSnapshotDecodeError
 from app.chat.runs.service import CanonicalRunBase, ChatRunService
-from app.chat.runs.commands import ExplicitEditSelections, OmittedEditSelections
-from app.chat.runs.replacement import apply_replacement_plan
-from app.chat.schemas import ActiveSelectionRequest
 from app.projects.models import ProjectDocument
 
 from tests.app.chat_message_test_support import list_persisted_chat_messages
@@ -35,7 +26,6 @@ from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
     chat_edit_command,
     checkpoint_history_dependency,
-    selection_requests,
     workspace_command_fields,
 )
 from tests.app.chat_run_service_helpers import (
@@ -60,7 +50,7 @@ def _malformed_selection_metadata(selection: dict) -> dict:
     }
 
 
-async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
+async def test_prepare_edit_rejects_wrong_role_and_accepts_early_human_message(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -88,16 +78,18 @@ async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
     assert "not a user message" in exc_info.value.detail
 
     async with session_factory() as session:
-        with pytest.raises(InvalidChatEditError) as exc_info:
-            await ChatRunService(
-                session, checkpoint_history_dependency()
-            ).prepare_edit_for_streaming(
-                thread_id=thread_id,
-                human_message_id=message_ids[0],
-                payload=chat_edit_command(message="old human"),
-            )
-    assert exc_info.value.status_code == 409
-    assert "latest user message" in exc_info.value.detail
+        prepared = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
+        ).prepare_edit_for_streaming(
+            thread_id=thread_id,
+            human_message_id=message_ids[0],
+            payload=chat_edit_command(message="edited first question"),
+        )
+
+    assert prepared.replacement_plan is not None
+    assert prepared.replacement_plan.prefix_last_message_id is None
+    assert prepared.replacement_plan.delete_message_ids == tuple(message_ids[1:])
 
 
 async def test_prepare_edit_preserves_missing_and_foreign_target_classification(
@@ -166,14 +158,7 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
     assert prepared.replacement_plan.turn_id == prepared.turn_id
     assert prepared.replacement_plan.delete_message_ids == (assistant_id,)
     assert prepared.replacement_plan.human_message_update.content == "new question"
-    assert (
-        prepared.replacement_plan.human_message_update.resolved_selections.selections
-        == ()
-    )
-    assert (
-        prepared.replacement_plan.human_message_update.resolved_selections.selection_was_explicit
-        is False
-    )
+    assert prepared.replacement_plan.human_message_update.selections == ()
     assert checkpoint_history.before_turn_calls == [(thread_id, prepared.turn_id)]
     assert len(prepared.agent_input["messages"]) == 2
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
@@ -323,208 +308,6 @@ async def test_invalid_edit_workspace_rolls_back_without_changing_snapshot(
     assert [message.content for message in messages] == ["old question", "old answer"]
 
 
-@pytest.mark.parametrize(
-    (
-        "intent_kind",
-        "expected_document_order",
-        "expected_anchor_order",
-        "expected_explicit",
-    ),
-    (
-        ("omitted", ("a",), (), False),
-        ("explicit-empty", (), (), True),
-        ("explicit-replacement", ("b", "a"), ("b", "a"), True),
-    ),
-)
-async def test_edit_selection_intent_has_one_durable_contract(
-    intent_kind: str,
-    expected_document_order: tuple[str, ...],
-    expected_anchor_order: tuple[str, ...],
-    expected_explicit: bool,
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    project_id, document_a_id = await app_factory.create_project_with_document(
-        title="Document A"
-    )
-    document_b_id = await app_factory.add_project_document(
-        project_id,
-        title="Document B",
-        with_ocr=False,
-    )
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
-    human_id, _assistant_id = await app_factory.seed_messages(
-        thread_id,
-        [
-            (ChatMessageRole.human, "old question"),
-            (ChatMessageRole.ai, "old answer"),
-        ],
-        metadata_by_index={
-            0: {
-                "selections": [_selection(document_a_id)],
-                "empty_response": False,
-            }
-        },
-    )
-    replacement_requests = selection_requests(
-        {**_selection(document_b_id), "text": "B replacement"},
-        {**_selection(document_a_id), "text": "A replacement"},
-    )
-    selection_intent = (
-        OmittedEditSelections()
-        if intent_kind == "omitted"
-        else ExplicitEditSelections(
-            () if intent_kind == "explicit-empty" else replacement_requests
-        )
-    )
-
-    async with session_factory() as session:
-        prepared = await ChatRunService(
-            session,
-            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
-        ).prepare_edit_for_streaming(
-            thread_id=thread_id,
-            human_message_id=human_id,
-            payload=chat_edit_command(
-                message="new question",
-                selection_intent=selection_intent,
-            ),
-        )
-        assert prepared.replacement_plan is not None
-        assert (
-            prepared.replacement_plan.human_message_update.resolved_selections.selection_was_explicit
-            is expected_explicit
-        )
-        await apply_replacement_plan(
-            repository=ChatRepository(session),
-            thread_id=thread_id,
-            replacement_plan=prepared.replacement_plan,
-        )
-        await session.commit()
-
-    expected_ids = {
-        "a": document_a_id,
-        "b": document_b_id,
-    }
-    async with session_factory() as session:
-        human = await session.get(ChatMessage, human_id)
-        anchors = await DocumentChatAnchorRepository(
-            session
-        ).list_submitted_selection_anchors_for_message(
-            thread_id=thread_id,
-            message_id=human_id,
-        )
-        turn_context = await session.scalar(
-            select(ChatMessage.turn_context_json).where(ChatMessage.id == human_id)
-        )
-
-    assert human is not None
-    persisted_selections = (human.metadata_json or {}).get("selections", [])
-    assert [selection["document_id"] for selection in persisted_selections] == [
-        str(expected_ids[key]) for key in expected_document_order
-    ]
-    assert [anchor.document_id for anchor in anchors] == [
-        expected_ids[key] for key in expected_anchor_order
-    ]
-    assert human.content == "new question"
-    assert human.metadata_json is not None
-    assert human.metadata_json["empty_response"] is False
-    assert turn_context is not None
-    assert turn_context["selections"] == persisted_selections
-
-
-@pytest.mark.parametrize("invalid_later_kind", ["foreign", "unknown"])
-async def test_edit_rejects_invalid_later_selection_without_side_effects(
-    invalid_later_kind: str,
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project_id, document_id = await app_factory.create_project_with_document()
-    if invalid_later_kind == "foreign":
-        _, invalid_document_id = await app_factory.create_project_with_document()
-    else:
-        invalid_document_id = uuid4()
-    _, thread_id = await app_factory.create_thread(project_id=project_id)
-    human_id, assistant_id = await app_factory.seed_messages(
-        thread_id,
-        [
-            (ChatMessageRole.human, "old question"),
-            (ChatMessageRole.ai, "old answer"),
-        ],
-    )
-    async with session_factory() as session:
-        repository = ChatRepository(session)
-        await repository.update_thread_workspace_state(
-            thread_id,
-            open_document_ids=[document_id],
-            active_document_id=document_id,
-            page_by_document_id={document_id: 1},
-        )
-        await session.commit()
-    checkpoint_history = _FakeCheckpointHistory()
-    selections = [_selection(document_id), _selection(invalid_document_id)]
-    ordered_requests = selection_requests(*selections)
-    admission_calls: list[tuple[ActiveSelectionRequest, ...]] = []
-    admit_chat_selections = chat_run_service_module.admit_chat_selections
-
-    async def record_admission(**kwargs: Any):
-        admission_calls.append(tuple(kwargs["requests"]))
-        return await admit_chat_selections(**kwargs)
-
-    monkeypatch.setattr(
-        chat_run_service_module,
-        "admit_chat_selections",
-        record_admission,
-    )
-
-    async with session_factory() as session:
-        with pytest.raises(ChatSelectionContextInvalidError):
-            await ChatRunService(
-                session,
-                checkpoint_history_dependency(checkpoint_history=checkpoint_history),
-            ).prepare_edit_for_streaming(
-                thread_id=thread_id,
-                human_message_id=human_id,
-                payload=chat_edit_command(
-                    message="rejected replacement",
-                    selection_intent=ExplicitEditSelections(ordered_requests),
-                    **workspace_command_fields(
-                        open_document_ids=(document_id,),
-                        active_document_id=document_id,
-                        page_by_document_id={document_id: 7},
-                    ),
-                ),
-            )
-
-    assert admission_calls == [ordered_requests]
-    assert checkpoint_history.before_turn_calls == []
-    async with session_factory() as session:
-        repository = ChatRepository(session)
-        thread = await repository.get_thread_basic(thread_id)
-        assert thread is not None
-        workspace_state = await repository.read_thread_workspace_state(thread)
-        messages = await list_persisted_chat_messages(session, thread_id)
-        anchors = list(
-            (
-                await session.scalars(
-                    select(DocumentChatAnchor).where(
-                        DocumentChatAnchor.thread_id == thread_id
-                    )
-                )
-            ).all()
-        )
-
-    assert workspace_state.open_document_ids == (document_id,)
-    assert workspace_state.active_document_id == document_id
-    assert workspace_state.page_by_document_id == {document_id: 1}
-    assert [(message.id, message.role, message.content) for message in messages] == [
-        (human_id, ChatMessageRole.human, "old question"),
-        (assistant_id, ChatMessageRole.ai, "old answer"),
-    ]
-    assert anchors == []
-
-
 async def test_prepare_edit_retries_dangling_human_without_checkpoint(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
@@ -596,51 +379,10 @@ async def test_prepare_edit_reuses_ordered_historical_selections_after_unlink(
         )
 
     assert prepared.replacement_plan is not None
-    resolved = prepared.replacement_plan.human_message_update.resolved_selections
-    assert resolved.selection_was_explicit is False
     assert [
-        chat_selection_to_storage_v1(selection) for selection in resolved.selections
+        chat_selection_to_storage_v1(selection)
+        for selection in prepared.replacement_plan.human_message_update.selections
     ] == (historical_selections)
-
-
-async def test_prepare_edit_explicit_empty_does_not_restore_stored_selections(
-    session_factory: async_sessionmaker[AsyncSession],
-    app_factory: AppTestFactory,
-) -> None:
-    selection = _selection()
-    _, thread_id = await app_factory.create_thread()
-    human_id, _assistant_id = await app_factory.seed_messages(
-        thread_id,
-        [
-            (ChatMessageRole.human, "old question"),
-            (ChatMessageRole.ai, "old answer"),
-        ],
-        metadata_by_index={0: {"selections": [selection]}},
-    )
-
-    async with session_factory() as session:
-        prepared = await ChatRunService(
-            session,
-            checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
-        ).prepare_edit_for_streaming(
-            thread_id=thread_id,
-            human_message_id=human_id,
-            payload=chat_edit_command(
-                message="new question",
-                selection_intent=ExplicitEditSelections(()),
-            ),
-        )
-
-    assert prepared.replacement_plan is not None
-    resolved = prepared.replacement_plan.human_message_update.resolved_selections
-    assert resolved.selections == ()
-    assert resolved.selection_was_explicit is True
-    assert (
-        "<active_selections"
-        not in prepared.replacement_plan.human_message_update.turn_context.frozen_model_context
-    )
-    assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
-    assert "<active_selections" not in prepared.agent_input["messages"][0].content
 
 
 async def test_prepare_edit_omitted_selections_rejects_malformed_stored_collection(
@@ -681,11 +423,9 @@ async def test_prepare_edit_omitted_selections_rejects_malformed_stored_collecti
     assert messages[0].metadata_json == malformed_metadata
 
 
-@pytest.mark.parametrize("explicit_empty", [False, True], ids=["omitted", "explicit"])
 async def test_prepare_edit_ignores_non_object_public_metadata(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
-    explicit_empty: bool,
 ) -> None:
     _, thread_id = await app_factory.create_thread()
     human_id, _assistant_id = await app_factory.seed_messages(
@@ -701,14 +441,6 @@ async def test_prepare_edit_ignores_non_object_public_metadata(
         human_message.metadata_json = cast(Any, ["not", "an", "object"])
         await session.commit()
 
-    payload = (
-        chat_edit_command(
-            message="new question",
-            selection_intent=ExplicitEditSelections(()),
-        )
-        if explicit_empty
-        else chat_edit_command(message="new question")
-    )
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
@@ -716,7 +448,7 @@ async def test_prepare_edit_ignores_non_object_public_metadata(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=payload,
+            payload=chat_edit_command(message="new question"),
         )
     assert prepared.human_message_id == human_id
 

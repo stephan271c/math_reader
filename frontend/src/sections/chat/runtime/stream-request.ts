@@ -3,7 +3,6 @@ import type { MessageFormatRepository } from "@assistant-ui/react";
 import type {
   ActiveSelectionRequest,
   ChatStreamRequest,
-  PdfChatSubmittedMessageRequest,
   ChatThreadWorkspaceStateUpdate,
 } from "@/lib/api-client/types.gen";
 import type { AgentReasoningEffort } from "@/lib/chat/scope";
@@ -18,6 +17,29 @@ export interface AgentSettingsInput {
   agentReasoningEffort?: AgentReasoningEffort;
 }
 
+export const CHAT_HUMAN_MESSAGE_MAX_LENGTH = 20_000;
+// HTML maxLength counts UTF-16 code units. Keep that native backstop large
+// enough for 20,000 non-BMP code points; the shared input limiter below
+// enforces the actual API contract for every mix of Unicode characters.
+export const CHAT_HUMAN_MESSAGE_INPUT_MAX_LENGTH =
+  CHAT_HUMAN_MESSAGE_MAX_LENGTH * 2;
+
+export function chatHumanMessageCodePointLength(text: string): number {
+  return Array.from(text).length;
+}
+
+export function isChatHumanMessageOverLimit(text: string): boolean {
+  return chatHumanMessageCodePointLength(text) > CHAT_HUMAN_MESSAGE_MAX_LENGTH;
+}
+
+type AgentRuntimeOverrides = Readonly<{
+  agentModel?: string;
+  agentApiKey?: string;
+  agentProvider?: string;
+  agentBaseUrl?: string;
+  agentReasoningEffort?: AgentReasoningEffort;
+}>;
+
 export type MathReaderRunContext = Readonly<{
   settings: AgentSettingsInput;
   selections: ActiveSelectionRequest[];
@@ -31,14 +53,14 @@ export type MathReaderRegenerationContext = Readonly<{
 export type MathReaderStreamAction =
   | Readonly<{
       kind: "submit";
-      message: PdfChatSubmittedMessageRequest;
+      text: string;
       selections: ActiveSelectionRequest[];
       settings: AgentSettingsInput;
       workspaceState: ChatThreadWorkspaceStateUpdate;
     }>
   | Readonly<{
       kind: "edit";
-      message: PdfChatSubmittedMessageRequest;
+      text: string;
       settings: AgentSettingsInput;
       targetMessageId: string;
       workspaceState: ChatThreadWorkspaceStateUpdate;
@@ -101,47 +123,86 @@ export function prepareMathReaderStreamRequest({
   action,
   apiUrl,
   canonicalThreadId,
-}: StreamRequestPreparation): { api: string; body: ChatStreamRequest } {
+}: StreamRequestPreparation): {
+  api: string;
+  body: ChatStreamRequest;
+} {
   const api = `${apiUrl}/api/v1/chat/threads/${canonicalThreadId}/stream`;
+  const settings = normalizedAgentSettings(action.settings);
   switch (action.kind) {
     case "submit":
       return {
         api,
         body: {
-          id: canonicalThreadId,
-          trigger: "submit-message",
-          message: action.message,
+          command: "submit",
+          text: action.text,
           selections: action.selections,
           workspaceState: action.workspaceState,
-          ...action.settings,
+          ...settings,
         },
       };
     case "edit":
       return {
         api,
         body: {
-          id: canonicalThreadId,
-          trigger: "submit-message",
-          message: action.message,
-          action: {
-            type: "edit",
-            targetMessageId: action.targetMessageId,
-          },
+          command: "edit",
+          targetMessageId: action.targetMessageId,
+          text: action.text,
           workspaceState: action.workspaceState,
-          ...action.settings,
+          ...settings,
         },
       };
     case "regenerate":
       return {
         api,
         body: {
-          id: canonicalThreadId,
-          trigger: "regenerate-message",
-          messageId: action.targetMessageId,
-          ...action.settings,
+          command: "regenerate",
+          targetMessageId: action.targetMessageId,
+          ...settings,
         },
       };
   }
+}
+
+function normalizedAgentSettings(
+  settings: AgentSettingsInput,
+): AgentRuntimeOverrides {
+  const normalized: {
+    agentModel?: string;
+    agentApiKey?: string;
+    agentProvider?: string;
+    agentBaseUrl?: string;
+    agentReasoningEffort?: AgentReasoningEffort;
+  } = {};
+  for (const key of [
+    "agentModel",
+    "agentApiKey",
+    "agentProvider",
+    "agentBaseUrl",
+  ] as const) {
+    const value = settings[key]?.trim();
+    if (value) normalized[key] = value;
+  }
+  if (settings.agentReasoningEffort !== undefined) {
+    normalized.agentReasoningEffort = settings.agentReasoningEffort;
+  }
+  return normalized;
+}
+
+function admittedHumanText(message: PdfChatMessage): string {
+  const text = message.parts
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join("");
+  if (!text.trim()) {
+    throw new Error("Chat message text is blank.");
+  }
+  if (isChatHumanMessageOverLimit(text)) {
+    throw new Error(
+      `Chat message text exceeds ${CHAT_HUMAN_MESSAGE_MAX_LENGTH} characters.`,
+    );
+  }
+  return text;
 }
 
 export function buildMathReaderStreamAction({
@@ -164,21 +225,10 @@ export function buildMathReaderStreamAction({
 
   const runContext = mathReaderRunContext(requestMetadata);
   const submitted = messages.at(-1);
-  if (
-    !submitted ||
-    submitted.role !== "user" ||
-    !submitted.id.trim() ||
-    !runContext
-  ) {
+  if (!submitted || submitted.role !== "user" || !runContext) {
     throw new Error("Chat submission context is missing.");
   }
-  const message = {
-    id: submitted.id,
-    role: "user" as const,
-    parts: submitted.parts
-      .filter((part) => part.type === "text")
-      .map((part) => ({ type: "text" as const, text: part.text })),
-  };
+  const text = admittedHumanText(submitted);
   const targetMessageId = submitted.metadata?.edit_target_message_id;
   if (targetMessageId !== undefined) {
     if (!targetMessageId.trim()) {
@@ -186,7 +236,7 @@ export function buildMathReaderStreamAction({
     }
     return {
       kind: "edit",
-      message: { ...message, id: targetMessageId },
+      text,
       settings: runContext.settings,
       targetMessageId,
       workspaceState: runContext.workspaceState,
@@ -194,7 +244,7 @@ export function buildMathReaderStreamAction({
   }
   return {
     kind: "submit",
-    message,
+    text,
     selections: runContext.selections,
     settings: runContext.settings,
     workspaceState: runContext.workspaceState,

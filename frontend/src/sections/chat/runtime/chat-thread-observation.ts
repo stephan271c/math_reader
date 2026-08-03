@@ -63,7 +63,6 @@ function parseObservation(
   const revision = record.canonical_revision;
   const activity = record.activity;
   if (
-    record.thread_id !== expectedThreadId ||
     !Number.isSafeInteger(revision) ||
     (revision as number) < 0 ||
     (activity !== "idle" && activity !== "running")

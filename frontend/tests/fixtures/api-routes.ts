@@ -9,12 +9,11 @@ import type {
   ForkChatThreadAtMessageData,
   GetChatThreadData,
   GetDocumentPdfData,
-  GetDocumentStatementDetailData,
+  GetDocumentStatementCitationTargetData,
   GetOcrSettingsData,
   ImportArxivProjectDocumentData,
   ListChatThreadMessagesData,
   ListDocumentChatAnchorsData,
-  ListDocumentStatementCatalogData,
   ListProjectChatThreadsData,
   ListProjectDocumentsData,
   ListProjectsData,
@@ -28,6 +27,7 @@ import type {
   SaveAnnotatedDocumentPdfData,
   StreamChatResponseData,
   StopActiveChatResponseStreamData,
+  SyncChatThreadMessagesData,
   UpdateProjectData,
   UploadProjectDocumentData,
 } from "../../src/lib/api-client/types.gen";
@@ -159,10 +159,11 @@ export const apiRoutes = {
     "GET",
     "/api/v1/documents/{document_id}/pdf",
   )({ document_id: "documentId" }),
-  getDocumentStatementDetail: route<GetDocumentStatementDetailData>(
-    "GET",
-    "/api/v1/documents/{document_id}/statements/{statement_index}",
-  )({ document_id: "documentId", statement_index: "statementIndex" }),
+  getDocumentStatementCitationTarget:
+    route<GetDocumentStatementCitationTargetData>(
+      "GET",
+      "/api/v1/documents/{document_id}/statements/{statement_index}/citation-target",
+    )({ document_id: "documentId", statement_index: "statementIndex" }),
   getOcrSettings: route<GetOcrSettingsData>("GET", "/api/v1/settings/ocr")({}),
   importArxivProjectDocument: route<ImportArxivProjectDocumentData>(
     "POST",
@@ -172,6 +173,10 @@ export const apiRoutes = {
     "GET",
     "/api/v1/chat/threads/{thread_id}/messages",
   )({ thread_id: "threadId" }),
+  syncChatThreadMessages: route<SyncChatThreadMessagesData>(
+    "GET",
+    "/api/v1/chat/threads/{thread_id}/messages/sync",
+  )({ thread_id: "threadId" }),
   getChatThread: route<GetChatThreadData>(
     "GET",
     "/api/v1/chat/threads/{thread_id}",
@@ -179,10 +184,6 @@ export const apiRoutes = {
   listDocumentChatAnchors: route<ListDocumentChatAnchorsData>(
     "GET",
     documentChatAnchorsUrl,
-  )({ document_id: "documentId" }),
-  listDocumentStatementCatalog: route<ListDocumentStatementCatalogData>(
-    "GET",
-    "/api/v1/documents/{document_id}/statement-catalog",
   )({ document_id: "documentId" }),
   listProjectChatThreads: route<ListProjectChatThreadsData>(
     "GET",

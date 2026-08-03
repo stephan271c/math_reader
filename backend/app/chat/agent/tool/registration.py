@@ -18,6 +18,7 @@ from app.chat.assistant_payloads import (
     AssistantStatementSearchInput,
     AssistantToolInput,
     PositiveStrictInt,
+    RetrievalLimit,
     RetrievalTarget,
 )
 from app.chat.context.read_file_limits import DEFAULT_READ_FILE_LIMIT
@@ -130,7 +131,7 @@ def build_pdf_chat_tools(
         runtime: ToolRuntime[PdfChatModelCallContext],
         scope: RetrievalTarget | None = None,
         document_id: StrictStr | None = None,
-        limit: PositiveStrictInt = 5,
+        limit: RetrievalLimit = 5,
     ) -> tuple[str, RetrievalSourceArtifact]:
         """Retrieve project chunks using scope='project', 'current_pdf', or 'document'.
 
@@ -157,7 +158,6 @@ def build_pdf_chat_tools(
             query=query,
             document_id=resolved_document_id,
             limit=limit,
-            tool_call_id=tool_runtime.tool_call_id,
         )
         return json.dumps(model_result), artifact
 
@@ -191,7 +191,6 @@ def build_pdf_chat_tools(
             project_id=tool_runtime.project_id,
             query=query,
             document_id=resolved_document_id,
-            tool_call_id=tool_runtime.tool_call_id,
         )
         if result is None:
             return json.dumps(None), None
@@ -220,7 +219,6 @@ def build_pdf_chat_tools(
             document_id=resolved_document_id,
             offset=offset,
             limit=limit,
-            tool_call_id=tool_runtime.tool_call_id,
         )
 
     return [

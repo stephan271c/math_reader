@@ -24,7 +24,6 @@ async def statement_search_impl(
     project_id: UUID,
     query: str,
     document_id: str,
-    tool_call_id: str | None = None,
 ) -> tuple[StatementSearchResult, StatementSearchSourceArtifact] | None:
     """Search one project-authorized document for a named statement."""
 
@@ -39,5 +38,4 @@ async def statement_search_impl(
         ).search_document_statement_with_source(
             query=query,
             document_id=requested_document_id,
-            tool_call_id=tool_call_id,
         )

@@ -1,6 +1,7 @@
 import type {
   ActiveSelectionRequest,
-  ChatMessageRead,
+  ChatAssistantHistoryMessageRead,
+  ChatHumanHistoryMessageRead,
   ChatStreamRequest,
   DocumentChatAnchorRead,
   PublicChatSelection,
@@ -13,6 +14,12 @@ import {
   type MockApiHandler,
 } from "../api-core";
 import { apiRoutes, matchApiRoute } from "../api-routes";
+import {
+  canonicalHistoryFixtureRevision,
+  canonicalHistoryFixtureSynchronization,
+  initializeCanonicalHistoryFixture,
+  recordCanonicalHistoryFixtureReplacement,
+} from "../canonical-chat-history";
 import {
   DOC_INDEXED_ID,
   findThread,
@@ -63,27 +70,31 @@ function persistSubmittedAnchors(
   });
 }
 
-function initialThreadMessages(threadId: string): ChatMessageRead[] {
+type HistoryMessage =
+  ChatHumanHistoryMessageRead | ChatAssistantHistoryMessageRead;
+
+function initialThreadMessages(_threadId: string): HistoryMessage[] {
   return [
     {
-      content: "What does Lemma 1 say?",
-      created_at: now,
       id: MESSAGE_HUMAN_ID,
-      metadata_json: null,
       role: "human",
-      thread_id: threadId,
-      updated_at: now,
+      text: "What does Lemma 1 say?",
     },
     {
-      content: `Existing answer cites [source:${DOC_INDEXED_ID}:statement:0] with sources.`,
-      created_at: now,
+      citation_context: { current_pdf_document_id: DOC_INDEXED_ID },
       id: MESSAGE_ASSISTANT_ID,
-      metadata_json: {
-        citation_context: { current_pdf_document_id: DOC_INDEXED_ID },
-      },
+      parts: [
+        {
+          type: "text",
+          text: `Existing answer cites [source:${DOC_INDEXED_ID}:statement:0] with sources.`,
+          state: "done",
+        },
+        {
+          type: "data-statement-mention-annotations",
+          data: { occurrences: [] },
+        },
+      ],
       role: "ai",
-      thread_id: threadId,
-      updated_at: now,
     },
   ];
 }
@@ -91,17 +102,17 @@ function initialThreadMessages(threadId: string): ChatMessageRead[] {
 function canonicalMessages(
   state: SidebarWorkflowState,
   threadId: string,
-): ChatMessageRead[] {
+): HistoryMessage[] {
   const existing = state.messagesByThread[threadId];
   if (existing) return existing;
   const messages = initialThreadMessages(threadId);
   state.messagesByThread[threadId] = messages;
+  initializeCanonicalHistoryFixture(state, threadId, 2);
   return messages;
 }
 
 function submittedText(body: ChatStreamRequest): string {
-  if (body.trigger !== "submit-message") return "";
-  return body.message.parts.map((part) => part.text).join("");
+  return body.command === "regenerate" ? "" : body.text;
 }
 
 function publicSelections(
@@ -153,6 +164,36 @@ export function chatHandlers(
         return true;
       }
 
+      const syncMatch = matchApiRoute(
+        context,
+        apiRoutes.syncChatThreadMessages,
+      );
+      if (syncMatch) {
+        const afterRevision = Number(
+          context.url.searchParams.get("after_revision") ?? "0",
+        );
+        const messages = canonicalMessages(state, syncMatch.threadId);
+        const synchronization = canonicalHistoryFixtureSynchronization(
+          state,
+          syncMatch.threadId,
+          messages,
+          afterRevision,
+        );
+        if (!synchronization) {
+          await fulfillJson(
+            context.route,
+            errorResponse(
+              "chat_history_revision_gap",
+              "Chat history revision requires bounded cold hydration.",
+            ),
+            409,
+          );
+          return true;
+        }
+        await fulfillJson(context.route, synchronization);
+        return true;
+      }
+
       const messagesMatch = matchApiRoute(
         context,
         apiRoutes.listChatThreadMessages,
@@ -169,16 +210,16 @@ export function chatHandlers(
           );
           return true;
         }
-        const fromMessageId = context.url.searchParams.get("from_message_id");
+        const before = context.url.searchParams.get("before");
         state.log.messageRequests.push({
-          fromMessageId,
+          before,
           threadId: messagesMatch.threadId,
         });
         const messages = canonicalMessages(state, messagesMatch.threadId);
-        const cursorIndex = fromMessageId
-          ? messages.findIndex((message) => message.id === fromMessageId)
-          : 0;
-        if (fromMessageId && cursorIndex < 0) {
+        const cursorIndex = before
+          ? messages.findIndex((message) => message.id === before)
+          : messages.length;
+        if (before && cursorIndex < 0) {
           await fulfillJson(
             context.route,
             errorResponse(
@@ -189,14 +230,18 @@ export function chatHandlers(
           );
           return true;
         }
-        await context.route.fulfill({
-          body: JSON.stringify(messages.slice(cursorIndex)),
-          headers: {
-            ...corsHeaders,
-            "content-type": "application/json",
-            "x-chat-canonical-revision": String(messages.length),
-          },
-          status: 200,
+        const limit = Number(context.url.searchParams.get("limit") ?? "50");
+        const available = messages.slice(0, cursorIndex);
+        const page = available.slice(-limit);
+        await fulfillJson(context.route, {
+          canonical_revision: canonicalHistoryFixtureRevision(
+            state,
+            messagesMatch.threadId,
+          ),
+          has_more: page.length < available.length,
+          messages: page,
+          next_cursor:
+            page.length < available.length ? (page[0]?.id ?? null) : null,
         });
         return true;
       }
@@ -219,8 +264,9 @@ export function chatHandlers(
       let answer = "Regenerated answer";
       let delayResponse = false;
 
-      if (body.trigger === "submit-message") {
-        const selections = body.selections ?? [];
+      if (body.command !== "regenerate") {
+        const selections =
+          body.command === "submit" ? (body.selections ?? []) : [];
         const projectDocumentIds = new Set(
           (state.documentsByProject[thread.project_id] ?? []).map(
             (document) => document.id,
@@ -242,30 +288,36 @@ export function chatHandlers(
         }
         const text = submittedText(body);
         delayResponse = text === options.delayedSubmit?.text;
-        const targetId = body.action?.targetMessageId;
+        const targetId =
+          body.command === "edit" ? body.targetMessageId : undefined;
         const targetIndex = targetId
           ? messages.findIndex((message) => message.id === targetId)
           : -1;
-        const human: ChatMessageRead = {
-          content: text,
-          created_at: now,
-          id: targetId ?? body.message.id,
-          metadata_json: selections.length
-            ? {
-                selections: publicSelections(selections),
-              }
-            : null,
+        const submittedHumanId = `55555555-5555-4555-8555-${String(
+          state.log.startBodies.length + state.log.editBodies.length + 1,
+        ).padStart(12, "0")}`;
+        const human: ChatHumanHistoryMessageRead = {
+          id: targetId ?? submittedHumanId,
           role: "human",
-          thread_id: streamMatch.threadId,
-          updated_at: now,
+          ...(selections.length
+            ? { selections: publicSelections(selections) }
+            : {}),
+          text,
         };
         canonicalBase =
           targetIndex >= 0
             ? [...messages.slice(0, targetIndex), human]
             : [...messages, human];
+        state.messagesByThread[streamMatch.threadId] = canonicalBase;
+        recordCanonicalHistoryFixtureReplacement(
+          state,
+          streamMatch.threadId,
+          targetIndex >= 0
+            ? (messages[targetIndex - 1]?.id ?? null)
+            : (messages.at(-1)?.id ?? null),
+        );
         thread.workspaceState = {
           ...body.workspaceState!,
-          schemaVersion: 1,
         };
         persistSubmittedAnchors(
           state,
@@ -292,7 +344,7 @@ export function chatHandlers(
           state.messagesByThread[streamMatch.threadId] = canonicalBase;
           await context.route.fulfill({
             body: `${[
-              { type: "start", messageId: `failed-${body.message.id}` },
+              { type: "start", messageId: `failed-${human.id}` },
               { type: "error", errorText: "Generation failed." },
             ]
               .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`)
@@ -300,7 +352,7 @@ export function chatHandlers(
             headers: {
               ...corsHeaders,
               "content-type": "text/event-stream",
-              "x-resumable-stream-id": `failed-stream-${body.message.id}`,
+              "x-resumable-stream-id": `failed-stream-${human.id}`,
               "x-vercel-ai-ui-message-stream": "v1",
             },
             status: 200,
@@ -313,7 +365,9 @@ export function chatHandlers(
         );
         const currentAssistant =
           messages.at(-1)?.role === "ai" ? messages.at(-1) : undefined;
-        if (![lastHuman?.id, currentAssistant?.id].includes(body.messageId)) {
+        if (
+          ![lastHuman?.id, currentAssistant?.id].includes(body.targetMessageId)
+        ) {
           await fulfillJson(
             context.route,
             errorResponse(
@@ -340,15 +394,16 @@ export function chatHandlers(
       state.messagesByThread[streamMatch.threadId] = [
         ...canonicalBase,
         {
-          content: answer,
-          created_at: now,
           id: assistantMessageId,
-          metadata_json: null,
+          parts: [{ type: "text", text: answer, state: "done" }],
           role: "ai",
-          thread_id: streamMatch.threadId,
-          updated_at: now,
         },
       ];
+      recordCanonicalHistoryFixtureReplacement(
+        state,
+        streamMatch.threadId,
+        canonicalBase.at(-1)?.id ?? null,
+      );
       if (delayResponse) {
         await options.delayedSubmit!.until;
       }

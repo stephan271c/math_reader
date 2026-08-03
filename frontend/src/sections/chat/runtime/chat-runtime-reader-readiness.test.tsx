@@ -98,8 +98,8 @@ test(
       boundedWait,
     );
     const request = harness.streamBodies[0]!;
-    assert.equal(request.trigger, "submit-message");
-    if (request.trigger !== "submit-message") assert.fail("Expected submit");
+    assert.equal(request.command, "submit");
+    if (request.command !== "submit") assert.fail("Expected submit");
     assertRequestSettings(request, newSettings);
     assert.deepEqual(request.workspaceState, {
       activeDocumentId: "registration-1",
@@ -353,8 +353,8 @@ test(
       harness.createRequests[0]?.body,
     );
     const request = harness.streamBodies[0]!;
-    assert.equal(request.trigger, "submit-message");
-    if (request.trigger !== "submit-message") assert.fail("Expected submit");
+    assert.equal(request.command, "submit");
+    if (request.command !== "submit") assert.fail("Expected submit");
     assert.equal(harness.workspaceCaptureCount(), 2);
     assert.deepEqual(request.workspaceState, {
       activeDocumentId: "capture-2",
@@ -366,10 +366,7 @@ test(
       "Selection retained across initialization",
     );
     assertRequestSettings(request, newSettings);
-    assert.match(
-      request.message.parts[0]?.text ?? "",
-      /Retry with current context$/,
-    );
+    assert.match(request.text, /Retry with current context$/);
     assert.equal(
       panel.queryByRole("group", {
         name: "Selection: Selection retained across initialization",

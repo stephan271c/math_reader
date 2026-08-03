@@ -46,6 +46,7 @@ async def test_document_delta_is_stored_only_in_the_human_snapshot(
             role=ChatMessageRole.ai,
             content="answer",
             turn_id=initial.turn_id,
+            canonical_index=1,
         )
         await session.commit()
 

@@ -3,40 +3,39 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from math import isfinite
-from types import MappingProxyType
 from typing import Annotated, Literal, cast
 from uuid import UUID
 
 from pydantic import Field, StrictStr, ValidationError, model_validator
 
 from app.chat.assistant_payloads import (
-    AssistantDocumentMarkdownRead,
+    AssistantCitationLineTarget,
+    AssistantCitationPdfTarget,
     AssistantLineRegion,
     AssistantMarkdownLocation,
     AssistantNoToolInput,
     AssistantPayload,
     AssistantPdfRegion,
-    AssistantProjectDocumentSummary,
     AssistantRagCitationSource,
     AssistantRagSourcesData,
     AssistantReadFileInput,
     AssistantHistoricalRetrievalStatementContext,
-    AssistantRetrievalResult,
     AssistantRetrievalStatementContext,
     AssistantRetrieveProjectContextInput,
     AssistantStatementSearchInput,
     AssistantStatementSearchNameResolution,
-    AssistantStatementSearchResult,
     AssistantStatementSearchSourceData,
-    AssistantStatementSearchSourceIdentifier,
-    AssistantStatementSearchSourceTarget,
     AssistantStatementMentionAnnotationsData,
     AssistantToolInput,
+    AssistantToolInputSummary,
+    TOOL_ERROR_TEXT_MAX_CHARS,
+    compact_tool_input_summary,
 )
 from app.chat.checkpoints import CanonicalCheckpointRef
 
 __all__ = [
+    "AssistantCitationLineTarget",
+    "AssistantCitationPdfTarget",
     "AssistantLineRegion",
     "AssistantMarkdownLocation",
     "AssistantPdfRegion",
@@ -44,8 +43,6 @@ __all__ = [
     "AssistantHistoricalRetrievalStatementContext",
     "AssistantRetrievalStatementContext",
     "AssistantStatementSearchNameResolution",
-    "AssistantStatementSearchSourceIdentifier",
-    "AssistantStatementSearchSourceTarget",
     "AssistantStatementMentionAnnotationsPart",
 ]
 
@@ -82,21 +79,21 @@ class _AssistantToolPart(_CanonicalAssistantValue):
 class AssistantListProjectDocumentsInputPart(_AssistantToolPart):
     type: Literal["tool-list_project_documents"]
     state: Literal["input-available"]
-    input: AssistantNoToolInput
+    input: AssistantToolInputSummary
 
 
 class AssistantListProjectDocumentsOutputPart(_AssistantToolPart):
     type: Literal["tool-list_project_documents"]
     state: Literal["output-available"]
-    input: AssistantNoToolInput
-    output: tuple[AssistantProjectDocumentSummary, ...]
 
 
 class AssistantListProjectDocumentsErrorPart(_AssistantToolPart):
     type: Literal["tool-list_project_documents"]
     state: Literal["output-error"]
-    input: AssistantNoToolInput
-    error_text: StrictStr = Field(alias="errorText")
+    error_text: Annotated[
+        StrictStr,
+        Field(alias="errorText", min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
+    ]
 
 
 type AssistantListProjectDocumentsPart = Annotated[
@@ -110,21 +107,21 @@ type AssistantListProjectDocumentsPart = Annotated[
 class AssistantRetrieveProjectContextInputPart(_AssistantToolPart):
     type: Literal["tool-retrieve_project_context"]
     state: Literal["input-available"]
-    input: AssistantRetrieveProjectContextInput
+    input: AssistantToolInputSummary
 
 
 class AssistantRetrieveProjectContextOutputPart(_AssistantToolPart):
     type: Literal["tool-retrieve_project_context"]
     state: Literal["output-available"]
-    input: AssistantRetrieveProjectContextInput
-    output: tuple[AssistantRetrievalResult, ...]
 
 
 class AssistantRetrieveProjectContextErrorPart(_AssistantToolPart):
     type: Literal["tool-retrieve_project_context"]
     state: Literal["output-error"]
-    input: AssistantRetrieveProjectContextInput
-    error_text: StrictStr = Field(alias="errorText")
+    error_text: Annotated[
+        StrictStr,
+        Field(alias="errorText", min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
+    ]
 
 
 type AssistantRetrieveProjectContextPart = Annotated[
@@ -138,21 +135,21 @@ type AssistantRetrieveProjectContextPart = Annotated[
 class AssistantReadFileInputPart(_AssistantToolPart):
     type: Literal["tool-read_file"]
     state: Literal["input-available"]
-    input: AssistantReadFileInput
+    input: AssistantToolInputSummary
 
 
 class AssistantReadFileOutputPart(_AssistantToolPart):
     type: Literal["tool-read_file"]
     state: Literal["output-available"]
-    input: AssistantReadFileInput
-    output: AssistantDocumentMarkdownRead
 
 
 class AssistantReadFileErrorPart(_AssistantToolPart):
     type: Literal["tool-read_file"]
     state: Literal["output-error"]
-    input: AssistantReadFileInput
-    error_text: StrictStr = Field(alias="errorText")
+    error_text: Annotated[
+        StrictStr,
+        Field(alias="errorText", min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
+    ]
 
 
 type AssistantReadFilePart = Annotated[
@@ -166,21 +163,21 @@ type AssistantReadFilePart = Annotated[
 class AssistantStatementSearchInputPart(_AssistantToolPart):
     type: Literal["tool-statement_search"]
     state: Literal["input-available"]
-    input: AssistantStatementSearchInput
+    input: AssistantToolInputSummary
 
 
 class AssistantStatementSearchOutputPart(_AssistantToolPart):
     type: Literal["tool-statement_search"]
     state: Literal["output-available"]
-    input: AssistantStatementSearchInput
-    output: AssistantStatementSearchResult | None
 
 
 class AssistantStatementSearchErrorPart(_AssistantToolPart):
     type: Literal["tool-statement_search"]
     state: Literal["output-error"]
-    input: AssistantStatementSearchInput
-    error_text: StrictStr = Field(alias="errorText")
+    error_text: Annotated[
+        StrictStr,
+        Field(alias="errorText", min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
+    ]
 
 
 type AssistantStatementSearchPart = Annotated[
@@ -192,14 +189,7 @@ type AssistantStatementSearchPart = Annotated[
 
 
 class _AssistantDataPart(_CanonicalAssistantValue):
-    id: StrictStr | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def reject_explicit_null_id(cls, value: object) -> object:
-        if isinstance(value, Mapping) and "id" in value and value["id"] is None:
-            raise ValueError("data part id must be omitted or a string")
-        return value
+    id: StrictStr
 
 
 class AssistantStatementSearchSourcePart(_AssistantDataPart):
@@ -243,11 +233,6 @@ class AssistantMessageMetadataV2(_CanonicalAssistantValue):
     empty_response: Literal[True] | None = None
     citation_context: AssistantCitationContext | None = None
     canonical_checkpoint: AssistantCheckpointRef | None = None
-    opaque_top_level_internal: tuple[tuple[StrictStr, object], ...] = Field(
-        default=(),
-        exclude=True,
-        repr=False,
-    )
 
     @model_validator(mode="before")
     @classmethod
@@ -321,63 +306,19 @@ class AssistantMetadataDecodeError(ValueError):
     """Raised when present versioned assistant SQL metadata cannot hydrate."""
 
 
-_KNOWN_STORAGE_NAMES = frozenset(
-    {
-        "message_schema_version",
-        "ui_parts",
-        "empty_response",
-        "citation_context",
-        "canonical_checkpoint",
-    }
-)
-
-
-def _opaque_json_from_storage(value: object) -> object:
-    if value is None or isinstance(value, (str, bool)):
-        return value
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value
-    if isinstance(value, float) and isfinite(value):
-        return value
-    if isinstance(value, list):
-        return tuple(_opaque_json_from_storage(item) for item in value)
-    if isinstance(value, Mapping) and all(isinstance(key, str) for key in value):
-        return MappingProxyType(
-            {key: _opaque_json_from_storage(item) for key, item in value.items()}
-        )
-    raise ValueError("opaque assistant metadata must be finite JSON")
-
-
-def _opaque_json_to_storage(value: object) -> object:
-    if value is None or isinstance(value, (str, bool)):
-        return value
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value
-    if isinstance(value, float) and isfinite(value):
-        return value
-    if isinstance(value, tuple):
-        return [_opaque_json_to_storage(item) for item in value]
-    if isinstance(value, Mapping) and all(isinstance(key, str) for key in value):
-        return {key: _opaque_json_to_storage(item) for key, item in value.items()}
-    raise TypeError("Canonical opaque assistant metadata is not frozen JSON.")
-
-
 def assistant_metadata_to_storage(
     metadata: AssistantMessageMetadata,
 ) -> AssistantMetadataStorage:
     """Serialize one canonical assistant value to its existing SQL spelling."""
 
-    stored: AssistantMetadataStorage = {
-        key: _opaque_json_to_storage(value)
-        for key, value in metadata.opaque_top_level_internal
-    }
-    canonical = metadata.model_dump(
-        mode="json",
-        by_alias=True,
-        exclude_unset=True,
+    return cast(
+        AssistantMetadataStorage,
+        metadata.model_dump(
+            mode="json",
+            by_alias=True,
+            exclude_unset=True,
+        ),
     )
-    stored.update(cast(dict[str, object], canonical))
-    return stored
 
 
 def assistant_metadata_from_storage(
@@ -390,22 +331,12 @@ def assistant_metadata_from_storage(
     try:
         if not isinstance(raw, Mapping) or not all(isinstance(key, str) for key in raw):
             raise ValueError("expected a JSON object")
-        known = {
-            key: value for key, value in raw.items() if key in _KNOWN_STORAGE_NAMES
-        }
-        version = known.get("message_schema_version")
+        version = raw.get("message_schema_version")
         if type(version) is not int or version != 2:
             raise ValueError("message_schema_version must be the integer 2")
-        if "empty_response" in known and known["empty_response"] is not True:
+        if "empty_response" in raw and raw["empty_response"] is not True:
             raise ValueError("empty_response must be the boolean true")
-        opaque = tuple(
-            (key, _opaque_json_from_storage(value))
-            for key, value in raw.items()
-            if key not in _KNOWN_STORAGE_NAMES
-        )
-        if opaque:
-            known["opaque_top_level_internal"] = opaque
-        return AssistantMessageMetadataV2.model_validate(known)
+        return AssistantMessageMetadataV2.model_validate(raw)
     except (TypeError, ValueError, ValidationError) as exc:
         raise AssistantMetadataDecodeError(
             f"Stored assistant message {message_id} metadata is undecodable."
@@ -416,14 +347,14 @@ def _input_part_values(
     *,
     part_type: str,
     tool_call_id: str,
-    tool_input: AssistantToolInput,
+    input_summary: AssistantToolInputSummary,
     title: str,
 ) -> dict[str, object]:
     return {
         "type": part_type,
         "tool_call_id": tool_call_id,
         "state": "input-available",
-        "input": tool_input,
+        "input": input_summary,
         "title": title,
     }
 
@@ -440,7 +371,7 @@ def assistant_tool_input_part(
     common = _input_part_values(
         part_type=f"tool-{tool_name}",
         tool_call_id=tool_call_id,
-        tool_input=tool_input,
+        input_summary=compact_tool_input_summary(tool_input),
         title=title,
     )
     fields = set(common)
@@ -472,7 +403,6 @@ def _tool_common(part: AssistantToolInputPart, *, state: str) -> dict[str, objec
         "type": part.type,
         "tool_call_id": part.tool_call_id,
         "state": state,
-        "input": part.input,
         "title": part.title,
     }
 
@@ -480,10 +410,9 @@ def _tool_common(part: AssistantToolInputPart, *, state: str) -> dict[str, objec
 def assistant_tool_output_part(
     part: AssistantToolInputPart,
     *,
-    output: object,
     error_text: str | None,
 ) -> AssistantToolPart:
-    """Finalize one canonical tool state while retaining its admitted values."""
+    """Finalize one compact tool state without retaining model input or output."""
 
     if error_text is not None:
         common = _tool_common(part, state="output-error")
@@ -506,34 +435,31 @@ def assistant_tool_output_part(
         )
 
     common = _tool_common(part, state="output-available")
-    values = {**common, "output": output}
-    fields = set(values)
+    fields = set(common)
     if isinstance(part, AssistantListProjectDocumentsInputPart):
         return AssistantListProjectDocumentsOutputPart.model_construct(
-            _fields_set=fields, **values
+            _fields_set=fields, **common
         )
     if isinstance(part, AssistantRetrieveProjectContextInputPart):
         return AssistantRetrieveProjectContextOutputPart.model_construct(
-            _fields_set=fields, **values
+            _fields_set=fields, **common
         )
     if isinstance(part, AssistantReadFileInputPart):
-        return AssistantReadFileOutputPart.model_construct(_fields_set=fields, **values)
+        return AssistantReadFileOutputPart.model_construct(_fields_set=fields, **common)
     return AssistantStatementSearchOutputPart.model_construct(
-        _fields_set=fields, **values
+        _fields_set=fields, **common
     )
 
 
 def assistant_data_part(
     *,
     part_type: Literal["data-statement-search-source", "data-rag-sources"],
-    part_id: str | None,
+    part_id: str,
     data: AssistantStatementSearchSourceData | AssistantRagSourcesData,
 ) -> AssistantStatementSearchSourcePart | AssistantRagSourcesPart:
     """Embed one admitted source value directly in its durable UI part."""
 
-    values: dict[str, object] = {"type": part_type, "data": data}
-    if part_id is not None:
-        values["id"] = part_id
+    values: dict[str, object] = {"type": part_type, "id": part_id, "data": data}
     fields = set(values)
     if part_type == "data-statement-search-source" and isinstance(
         data, AssistantStatementSearchSourceData

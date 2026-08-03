@@ -12,6 +12,10 @@ import {
   useMathReaderChatRuntime,
   useMathReaderChatThreadPresentation,
 } from "@/sections/chat/runtime/chat-runtime-provider";
+import {
+  CHAT_HUMAN_MESSAGE_INPUT_MAX_LENGTH,
+  isChatHumanMessageOverLimit,
+} from "@/sections/chat/runtime/stream-request";
 import type { WorkspaceCaptureReadiness } from "@/sections/chat/run/chat-surface-context";
 
 interface ChatComposerProps {
@@ -39,13 +43,17 @@ export function ChatComposer({
   const hideToolCallsId = `${composerId}-render-tool-calls`;
   const showReasoningId = `${composerId}-render-reasoning`;
   const parserIsRunning = useAuiState((state) => state.thread.isRunning);
+  const composerText = useAuiState((state) => state.composer.text);
   const localThreadId = useAuiState((state) => state.threadListItem.id);
   const presentation = useMathReaderChatThreadPresentation(localThreadId);
   const isRunning = parserIsRunning || presentation.activity === "running";
   const { stopRun } = useMathReaderChatRuntime();
   const [isStopping, setIsStopping] = useState(false);
+  const messageIsTooLong = isChatHumanMessageOverLimit(composerText);
   const submissionIsBlocked =
-    isSubmissionBlocked || workspaceCaptureReadiness !== "ready";
+    isSubmissionBlocked ||
+    messageIsTooLong ||
+    workspaceCaptureReadiness !== "ready";
   const handleSubmitCapture = (
     event: React.SyntheticEvent<HTMLFormElement>,
   ) => {
@@ -88,6 +96,8 @@ export function ChatComposer({
       <div className="grid min-w-0 grid-rows-[1fr_auto] gap-2">
         <ComposerPrimitive.Input
           ref={textareaRef}
+          aria-invalid={messageIsTooLong}
+          maxLength={CHAT_HUMAN_MESSAGE_INPUT_MAX_LENGTH}
           placeholder="Ask about the open PDFs..."
           submitMode={submissionIsBlocked ? "none" : "enter"}
           className="field-sizing-content w-full min-w-0 max-w-full resize-none border-none bg-transparent px-4 pt-4 pb-0 shadow-none outline-none"
@@ -129,6 +139,11 @@ export function ChatComposer({
             </Button>
           ) : (
             <div className="flex items-center gap-2">
+              {messageIsTooLong ? (
+                <span aria-live="polite" className="text-xs text-red-600">
+                  Message must be 20,000 characters or fewer.
+                </span>
+              ) : null}
               {workspaceCaptureReadiness === "pending" ? (
                 <span
                   aria-label="Preparing reader..."

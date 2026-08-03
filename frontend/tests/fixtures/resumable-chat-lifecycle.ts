@@ -10,12 +10,17 @@ import type { AddressInfo } from "node:net";
 import type { Page } from "@playwright/test";
 
 import type {
-  ChatMessageRead,
+  ChatAssistantHistoryMessageRead,
+  ChatHumanHistoryMessageRead,
   ChatStreamRequest,
   DocumentChatAnchorRead,
 } from "../../src/lib/api-client/types.gen";
 import { installMockApi, fulfillNoContent } from "./api-core";
 import { apiRoutes, matchApiRoute } from "./api-routes";
+import {
+  canonicalHistoryFixtureRevision,
+  recordCanonicalHistoryFixtureReplacement,
+} from "./canonical-chat-history";
 import { chatAnchorHandlers } from "./sidebar-workflow/chat-anchors";
 import { chatHandlers } from "./sidebar-workflow/chat";
 import { documentHandlers } from "./sidebar-workflow/documents";
@@ -35,6 +40,9 @@ const UI_STREAM_HEADER = "x-vercel-ai-ui-message-stream";
 
 type RunState = "active" | "completed" | "lost" | "stopped";
 
+type HistoryMessage =
+  ChatHumanHistoryMessageRead | ChatAssistantHistoryMessageRead;
+
 type ControlledRun = {
   answer: string;
   assistantId: string;
@@ -52,7 +60,7 @@ export type ResumableChatLifecycleLog = {
   deleteOrder: string[];
   resumeRequests: Array<{ streamId: string; threadId: string }>;
   staleMessageRequests: Array<{
-    fromMessageId: string | null;
+    before: string | null;
     reason: "canonical-tail" | "cursor-missing" | "thread-missing";
     threadId: string;
   }>;
@@ -86,11 +94,6 @@ function event(payload: unknown): Buffer {
 
 function doneEvent(): Buffer {
   return Buffer.from("data: [DONE]\n\n");
-}
-
-function submittedText(body: ChatStreamRequest): string {
-  if (body.trigger !== "submit-message") return "Regenerated question";
-  return body.message.parts.map((part) => part.text).join("");
 }
 
 function append(run: ControlledRun, chunks: Buffer[]): void {
@@ -137,71 +140,55 @@ function readBody(request: IncomingMessage): Promise<ChatStreamRequest> {
 }
 
 function canonicalHuman(
-  threadId: string,
-  body: ChatStreamRequest,
+  id: string,
   question: string,
-): ChatMessageRead {
-  const id =
-    body.trigger === "submit-message" ? body.message.id : body.messageId;
+): ChatHumanHistoryMessageRead {
   return {
-    content: question,
-    created_at: now,
     id,
-    metadata_json: null,
     role: "human",
-    thread_id: threadId,
-    updated_at: now,
+    text: question,
   };
 }
 
-function canonicalAssistant(run: ControlledRun): ChatMessageRead {
-  const sourceId = `${DOC_INDEXED_ID}:chunk:lifecycle-source`;
+function canonicalAssistant(
+  run: ControlledRun,
+): ChatAssistantHistoryMessageRead {
+  const citationId = `${DOC_INDEXED_ID}:chunk:lifecycle-source`;
   return {
-    content: run.answer,
-    created_at: now,
+    citation_context: { current_pdf_document_id: DOC_INDEXED_ID },
     id: run.assistantId,
-    metadata_json: {
-      citation_context: { current_pdf_document_id: DOC_INDEXED_ID },
-      ui_parts: [
-        { type: "step-start" },
-        {
-          type: "tool-list_project_documents",
-          toolCallId: `tool-${run.streamId}`,
-          state: "output-available",
-          input: {},
-          output: [],
-          title: "Lifecycle documents",
+    parts: [
+      { type: "step-start" },
+      {
+        type: "tool-list_project_documents",
+        toolCallId: `tool-${run.streamId}`,
+        state: "output-available",
+        title: "Lifecycle documents",
+      },
+      {
+        type: "data-rag-sources",
+        id: `tool-${run.streamId}`,
+        data: {
+          sources: [
+            {
+              citationId,
+              sourceRef: "lifecycle-source",
+              documentId: DOC_INDEXED_ID,
+              title: "Indexed Paper",
+              chunkId: "lifecycle-source",
+              target: { kind: "pdf", pageIndices: [0], regions: [] },
+              snippet: "Retained lifecycle source",
+            },
+          ],
         },
-        {
-          type: "data-rag-sources",
-          id: `sources-${run.streamId}`,
-          data: {
-            toolCallId: `tool-${run.streamId}`,
-            sources: [
-              {
-                sourceId,
-                sourceRef: "lifecycle-source",
-                documentId: DOC_INDEXED_ID,
-                documentRef: "D1",
-                documentTitle: "Indexed Paper",
-                chunkId: "lifecycle-source",
-                citationId: sourceId,
-                title: "Indexed Paper",
-                pageIndices: [0],
-                markdownStartLine: 1,
-                markdownEndLine: 2,
-                line_regions: [],
-                pdf_regions: [],
-                snippet: "Retained lifecycle source",
-              },
-            ],
-          },
-        },
-      ],
-    },
+      },
+      {
+        type: "data-statement-mention-annotations",
+        data: { occurrences: [] },
+      },
+      { type: "text", text: run.answer, state: "done" },
+    ],
     role: "ai",
-    thread_id: run.threadId,
-    updated_at: now,
   };
 }
 
@@ -238,9 +225,13 @@ export async function setupResumableChatLifecycleMocks(
     stopRequests: [],
   };
 
-  const attach = (run: ControlledRun, response: ServerResponse): void => {
+  const attach = (
+    run: ControlledRun,
+    response: ServerResponse,
+    startIndex = 0,
+  ): void => {
     run.consumers.add(response);
-    for (const chunk of run.buffer) response.write(chunk);
+    for (const chunk of run.buffer.slice(startIndex)) response.write(chunk);
     response.on("close", () => {
       run.consumers.delete(response);
       if (!response.writableEnded && run.state === "active") {
@@ -276,20 +267,53 @@ export async function setupResumableChatLifecycleMocks(
       if (request.method === "POST" && streamMatch) {
         const threadId = decodeURIComponent(streamMatch[1]!);
         const body = await readBody(request);
-        const question = submittedText(body);
         const suffix = String(nextRun++).padStart(12, "0");
         const streamId = `88888888-8888-4888-8888-${suffix}`;
         const assistantId = `99999999-9999-4999-8999-${suffix}`;
+        const existing = state.messagesByThread[threadId] ?? [];
+        let canonicalBase: HistoryMessage[];
+        let humanId: string;
+        let question: string;
+        if (body.command === "submit") {
+          humanId = `77777777-7777-4777-8777-${suffix}`;
+          question = body.text;
+          canonicalBase = [...existing, canonicalHuman(humanId, question)];
+        } else if (body.command === "edit") {
+          const targetIndex = existing.findIndex(
+            (message) => message.id === body.targetMessageId,
+          );
+          if (targetIndex < 0 || existing[targetIndex]?.role !== "human") {
+            throw new Error("Edit target is not a canonical human message");
+          }
+          humanId = body.targetMessageId;
+          question = body.text;
+          canonicalBase = [
+            ...existing.slice(0, targetIndex),
+            canonicalHuman(humanId, question),
+          ];
+        } else {
+          const targetIndex = existing.findIndex(
+            (message) => message.id === body.targetMessageId,
+          );
+          const humanIndex =
+            existing[targetIndex]?.role === "human"
+              ? targetIndex
+              : targetIndex - 1;
+          const human = existing[humanIndex];
+          if (human?.role !== "human") {
+            throw new Error("Regenerate target has no canonical human turn");
+          }
+          humanId = human.id;
+          question = human.text;
+          canonicalBase = existing.slice(0, humanIndex + 1);
+        }
         const answer = `Retained answer for ${question}`;
         const run: ControlledRun = {
           answer,
           assistantId,
           buffer: [],
           consumers: new Set(),
-          humanId:
-            body.trigger === "submit-message"
-              ? body.message.id
-              : body.messageId,
+          humanId,
           question,
           state: "active",
           streamId,
@@ -297,13 +321,7 @@ export async function setupResumableChatLifecycleMocks(
         };
         runsByThread.set(threadId, run);
         runsByStream.set(streamId, run);
-        const existing = state.messagesByThread[threadId] ?? [];
-        state.messagesByThread[threadId] = [
-          ...existing,
-          canonicalHuman(threadId, body, question),
-        ];
-        const thread = findThread(state, threadId);
-        if (thread) thread.preview = question;
+        state.messagesByThread[threadId] = canonicalBase;
         log.startRequests.push({ streamId, threadId });
 
         response.writeHead(200, streamHeaders(streamId));
@@ -312,7 +330,11 @@ export async function setupResumableChatLifecycleMocks(
           event({
             type: "start",
             messageId: assistantId,
-            messageMetadata: { backend_message_id: assistantId },
+            messageMetadata: {
+              citation_context: {
+                current_pdf_document_id: DOC_INDEXED_ID,
+              },
+            },
           }),
           event({ type: "text-start", id: `text-${assistantId}` }),
           event({
@@ -336,8 +358,38 @@ export async function setupResumableChatLifecycleMocks(
             response.end();
             return;
           }
+          const cursorValue = url.searchParams.get("cursor");
+          const cursor =
+            cursorValue === null ? Number.NaN : Number(cursorValue);
+          let retainedOffset = 0;
+          let startIndex = 0;
+          while (startIndex < run.buffer.length && retainedOffset < cursor) {
+            retainedOffset += run.buffer[startIndex]!.byteLength;
+            startIndex += 1;
+          }
+          if (
+            !Number.isSafeInteger(cursor) ||
+            cursor < 0 ||
+            retainedOffset !== cursor
+          ) {
+            response.writeHead(422, {
+              "access-control-allow-origin": "*",
+              "content-type": "application/json",
+            });
+            response.end(
+              JSON.stringify({
+                error: {
+                  code: "chat_stream_cursor_invalid",
+                  details: {},
+                  message: "Chat stream cursor is invalid.",
+                  request_id: "fixture-request",
+                },
+              }),
+            );
+            return;
+          }
           response.writeHead(200, streamHeaders());
-          attach(run, response);
+          attach(run, response, startIndex);
           return;
         }
       }
@@ -376,8 +428,10 @@ export async function setupResumableChatLifecycleMocks(
           response.write(
             event({
               activity: latestRun?.state === "active" ? "running" : "idle",
-              canonical_revision: state.messagesByThread[threadId]?.length ?? 0,
-              thread_id: threadId,
+              canonical_revision: canonicalHistoryFixtureRevision(
+                state,
+                threadId,
+              ),
             }),
           );
         };
@@ -413,53 +467,49 @@ export async function setupResumableChatLifecycleMocks(
         type: "tool-input-available",
         toolCallId: `tool-${run.streamId}`,
         toolName: "list_project_documents",
-        input: {},
+        input: { summary: "Lifecycle documents" },
         title: "Lifecycle documents",
       }),
       event({
         type: "tool-output-available",
         toolCallId: `tool-${run.streamId}`,
-        output: [],
+        output: null,
       }),
       event({
         type: "data-rag-sources",
-        id: `sources-${run.streamId}`,
+        id: `tool-${run.streamId}`,
         data: {
-          toolCallId: `tool-${run.streamId}`,
           sources: [
             {
-              sourceId: `${DOC_INDEXED_ID}:chunk:lifecycle-source`,
+              citationId: `${DOC_INDEXED_ID}:chunk:lifecycle-source`,
               sourceRef: "lifecycle-source",
               documentId: DOC_INDEXED_ID,
-              documentRef: "D1",
-              documentTitle: "Indexed Paper",
-              chunkId: "lifecycle-source",
-              citationId: `${DOC_INDEXED_ID}:chunk:lifecycle-source`,
               title: "Indexed Paper",
-              pageIndices: [0],
-              markdownStartLine: 1,
-              markdownEndLine: 2,
-              line_regions: [],
-              pdf_regions: [],
+              chunkId: "lifecycle-source",
+              target: { kind: "pdf", pageIndices: [0], regions: [] },
               snippet: "Retained lifecycle source",
             },
           ],
         },
       }),
       event({
-        type: "message-metadata",
-        messageMetadata: { backend_message_id: run.assistantId },
+        type: "data-statement-mention-annotations",
+        data: { occurrences: [] },
       }),
       event({ type: "finish", finishReason: "stop" }),
       doneEvent(),
     ]);
     run.state = "completed";
+    const canonicalBase = state.messagesByThread[threadId] ?? [];
     state.messagesByThread[threadId] = [
-      ...(state.messagesByThread[threadId] ?? []),
+      ...canonicalBase,
       canonicalAssistant(run),
     ];
-    const thread = findThread(state, threadId);
-    if (thread) thread.preview = run.answer;
+    recordCanonicalHistoryFixtureReplacement(
+      state,
+      threadId,
+      canonicalBase.at(-1)?.id ?? null,
+    );
     state.anchorsByDocument[DOC_INDEXED_ID] = [
       ...(state.anchorsByDocument[DOC_INDEXED_ID] ?? []),
       persistedAnchor(run),
@@ -501,26 +551,26 @@ export async function setupResumableChatLifecycleMocks(
           );
           if (!messagesMatch) return false;
           const threadId = messagesMatch.threadId;
-          const fromMessageId = context.url.searchParams.get("from_message_id");
+          const before = context.url.searchParams.get("before");
           const messages = state.messagesByThread[threadId];
           if (!findThread(state, threadId) && !messages) {
             log.staleMessageRequests.push({
-              fromMessageId,
+              before,
               reason: "thread-missing",
               threadId,
             });
           } else if (
-            fromMessageId &&
-            !messages?.some((message) => message.id === fromMessageId)
+            before &&
+            !messages?.some((message) => message.id === before)
           ) {
             log.staleMessageRequests.push({
-              fromMessageId,
+              before,
               reason: "cursor-missing",
               threadId,
             });
-          } else if (fromMessageId) {
+          } else if (before) {
             log.staleMessageRequests.push({
-              fromMessageId,
+              before,
               reason: "canonical-tail",
               threadId,
             });

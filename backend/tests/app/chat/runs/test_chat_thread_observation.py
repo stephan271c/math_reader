@@ -13,7 +13,6 @@ import app.chat.streaming.response as response_module
 from app.chat.enums import ChatMessageRole
 from app.chat.repository import ChatRepository
 from app.chat.routes import (
-    CANONICAL_REVISION_HEADER,
     RESUMABLE_STREAM_ID_HEADER,
     _sample_chat_thread_observation,
     observe_chat_thread,
@@ -37,6 +36,14 @@ from tests.app.chat_streaming_helpers import (
     _submit_body,
 )
 from tests.app.factories import AppTestFactory
+
+
+def _public_history_content(message: dict[str, Any]) -> str:
+    if message["role"] == ChatMessageRole.human:
+        return cast(str, message["text"])
+    return "".join(
+        cast(str, part["text"]) for part in message["parts"] if part["type"] == "text"
+    )
 
 
 class _PreparationAuthority:
@@ -244,7 +251,10 @@ async def test_idle_snapshot_retries_to_include_revision_committed_before_settle
     )
     await sql_read_started.wait()
     async with session_factory() as session:
-        await ChatRepository(session).advance_canonical_revision(thread_id)
+        await ChatRepository(session).advance_canonical_revision(
+            thread_id,
+            prefix_last_message_id=None,
+        )
         await session.commit()
     producer_release.set()
     _ = b"".join([chunk async for chunk in admitted.reader])
@@ -263,7 +273,10 @@ async def test_process_restart_preserves_revision_and_reports_idle(
 ) -> None:
     _, thread_id = await app_factory.create_thread()
     async with session_factory() as session:
-        await ChatRepository(session).advance_canonical_revision(thread_id)
+        await ChatRepository(session).advance_canonical_revision(
+            thread_id,
+            prefix_last_message_id=None,
+        )
         await session.commit()
 
     restarted_manager = RetainedChatRunManager(_PreparationAuthority())
@@ -306,7 +319,6 @@ async def test_observation_route_emits_immediate_full_snapshot_and_disconnects_r
         event.removeprefix("data: ").strip()
     )
     assert observation == ChatThreadObservation(
-        thread_id=thread_id,
         canonical_revision=0,
         activity="running",
     )
@@ -367,14 +379,14 @@ async def test_real_persistence_is_public_before_idle_and_wins_racing_stop(
     )
     try:
         assert await _next_observation(observation_response) == ChatThreadObservation(
-            thread_id=thread_id,
             canonical_revision=0,
             activity="idle",
         )
 
         response = await _direct_stream_response(
             app,
-            _submit_body(thread["id"], prompt),
+            thread_id,
+            _submit_body(prompt),
         )
         await asyncio.wait_for(model.started[(prompt, 1)].wait(), timeout=1)
         assert await _wait_for_observation(
@@ -382,7 +394,6 @@ async def test_real_persistence_is_public_before_idle_and_wins_racing_stop(
             activity="running",
             canonical_revision=1,
         ) == ChatThreadObservation(
-            thread_id=thread_id,
             canonical_revision=1,
             activity="running",
         )
@@ -397,9 +408,10 @@ async def test_real_persistence_is_public_before_idle_and_wins_racing_stop(
 
         before_stop = await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
         assert before_stop.status_code == 200
-        assert before_stop.headers[CANONICAL_REVISION_HEADER] == "1"
+        assert before_stop.json()["canonical_revision"] == 1
         assert [
-            (message["role"], message["content"]) for message in before_stop.json()
+            (message["role"], _public_history_content(message))
+            for message in before_stop.json()["messages"]
         ] == [(ChatMessageRole.human, prompt)]
 
         stop_task = asyncio.create_task(
@@ -421,9 +433,10 @@ async def test_real_persistence_is_public_before_idle_and_wins_racing_stop(
         assert await manager.is_thread_active(thread_id)
         before_idle = await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
         assert before_idle.status_code == 200
-        assert before_idle.headers[CANONICAL_REVISION_HEADER] == "2"
+        assert before_idle.json()["canonical_revision"] == 2
         assert [
-            (message["role"], message["content"]) for message in before_idle.json()
+            (message["role"], _public_history_content(message))
+            for message in before_idle.json()["messages"]
         ] == [
             (ChatMessageRole.human, prompt),
             (ChatMessageRole.ai, "partial"),
@@ -436,21 +449,18 @@ async def test_real_persistence_is_public_before_idle_and_wins_racing_stop(
         final_observation_response = await _open_observation(app, thread_id)
         idle = await _next_observation(final_observation_response)
         assert idle == ChatThreadObservation(
-            thread_id=thread_id,
             canonical_revision=2,
             activity="idle",
         )
         history = await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
         assert history.status_code == 200
-        assert history.headers[CANONICAL_REVISION_HEADER] == str(
-            idle.canonical_revision
-        )
+        assert history.json()["canonical_revision"] == idle.canonical_revision
         assert history.json() == before_idle.json()
 
         async with session_factory() as session:
             persisted = await list_persisted_chat_messages(session, thread_id)
         assistant = persisted[-1]
-        assert assistant.id == UUID(history.json()[-1]["id"])
+        assert assistant.id == UUID(history.json()["messages"][-1]["id"])
         assert assistant.metadata_json is not None
         checkpoint_metadata = dict(assistant.metadata_json["canonical_checkpoint"])
         exact_checkpoint = (
@@ -523,14 +533,14 @@ async def test_stop_before_real_persistence_leaves_unanswered_human_revision(
     )
     try:
         assert await _next_observation(observation_response) == ChatThreadObservation(
-            thread_id=thread_id,
             canonical_revision=0,
             activity="idle",
         )
 
         response = await _direct_stream_response(
             app,
-            _submit_body(thread["id"], prompt),
+            thread_id,
+            _submit_body(prompt),
         )
         stream_id = response.headers[RESUMABLE_STREAM_ID_HEADER]
         await asyncio.wait_for(model.started[(prompt, 1)].wait(), timeout=1)
@@ -539,7 +549,6 @@ async def test_stop_before_real_persistence_leaves_unanswered_human_revision(
             activity="running",
             canonical_revision=1,
         ) == ChatThreadObservation(
-            thread_id=thread_id,
             canonical_revision=1,
             activity="running",
         )
@@ -565,20 +574,21 @@ async def test_stop_before_real_persistence_leaves_unanswered_human_revision(
         assert await _next_observation(
             final_observation_response
         ) == ChatThreadObservation(
-            thread_id=thread_id,
             canonical_revision=1,
             activity="idle",
         )
         history = await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
         assert history.status_code == 200
-        assert history.headers[CANONICAL_REVISION_HEADER] == "1"
+        assert history.json()["canonical_revision"] == 1
         assert [
-            (message["role"], message["content"]) for message in history.json()
+            (message["role"], _public_history_content(message))
+            for message in history.json()["messages"]
         ] == [(ChatMessageRole.human, prompt)]
         assert "partial" not in repr(history.json())
 
         replay = await client.get(
-            f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}"
+            f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}",
+            params={"cursor": 0},
         )
         assert replay.status_code == 204
         assert replay.content == b""
@@ -608,13 +618,13 @@ async def test_real_partial_non_success_returns_truthful_idle_without_assistant(
     response = None
     try:
         assert await _next_observation(observation_response) == ChatThreadObservation(
-            thread_id=thread_id,
             canonical_revision=0,
             activity="idle",
         )
         response = await _direct_stream_response(
             app,
-            _submit_body(thread["id"], f"Select {outcome}"),
+            thread_id,
+            _submit_body(f"Select {outcome}"),
         )
         stream_id = response.headers[RESUMABLE_STREAM_ID_HEADER]
         await _wait_for_observation(
@@ -634,7 +644,6 @@ async def test_real_partial_non_success_returns_truthful_idle_without_assistant(
         assert await _next_observation(
             final_observation_response
         ) == ChatThreadObservation(
-            thread_id=thread_id,
             canonical_revision=1,
             activity="running",
         )
@@ -656,17 +665,17 @@ async def test_real_partial_non_success_returns_truthful_idle_without_assistant(
         )
         history = await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
         assert history.status_code == 200
-        assert history.headers[CANONICAL_REVISION_HEADER] == str(
-            idle.canonical_revision
-        )
+        assert history.json()["canonical_revision"] == idle.canonical_revision
         assert [
-            (message["role"], message["content"]) for message in history.json()
+            (message["role"], _public_history_content(message))
+            for message in history.json()["messages"]
         ] == [(ChatMessageRole.human, f"Select {outcome}")]
         assert "ephemeral partial" not in repr(history.json())
         assert await manager.is_thread_active(thread_id) is False
 
         replay = await client.get(
-            f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}"
+            f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}",
+            params={"cursor": 0},
         )
         assert replay.status_code == 204
         assert replay.content == b""
@@ -688,12 +697,12 @@ async def test_fresh_manager_reports_committed_public_history_without_replay(
     thread = await _new_thread(client, "Restarted observation")
     completed = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
-        json=_submit_body(thread["id"], "Survive restart"),
+        json=_submit_body("Survive restart"),
     )
     assert completed.status_code == 200
     old_stream_id = completed.headers[RESUMABLE_STREAM_ID_HEADER]
     history_before = await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
-    revision = int(history_before.headers[CANONICAL_REVISION_HEADER])
+    revision = history_before.json()["canonical_revision"]
     assert revision == 2
 
     previous_manager = app.state.retained_chat_run_manager
@@ -704,7 +713,6 @@ async def test_fresh_manager_reports_committed_public_history_without_replay(
     observation_response = await _open_observation(app, thread_id)
     try:
         assert await _next_observation(observation_response) == ChatThreadObservation(
-            thread_id=thread_id,
             canonical_revision=revision,
             activity="idle",
         )
@@ -713,15 +721,16 @@ async def test_fresh_manager_reports_committed_public_history_without_replay(
         history_after = await client.get(
             f"/api/v1/chat/threads/{thread['id']}/messages"
         )
-        assert history_after.headers[CANONICAL_REVISION_HEADER] == str(revision)
+        assert history_after.json()["canonical_revision"] == revision
         assert history_after.json() == history_before.json()
-        assert [message["role"] for message in history_after.json()] == [
+        assert [message["role"] for message in history_after.json()["messages"]] == [
             ChatMessageRole.human,
             ChatMessageRole.ai,
         ]
 
         replay = await client.get(
-            f"/api/v1/chat/threads/{thread['id']}/streams/{old_stream_id}"
+            f"/api/v1/chat/threads/{thread['id']}/streams/{old_stream_id}",
+            params={"cursor": 0},
         )
         assert replay.status_code == 204
         assert replay.content == b""

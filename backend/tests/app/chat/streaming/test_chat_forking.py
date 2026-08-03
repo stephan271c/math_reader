@@ -66,13 +66,8 @@ async def _run(client, app, thread_id: str, message: str) -> None:
     response = await client.post(
         f"/api/v1/chat/threads/{thread_id}/stream",
         json={
-            "id": thread_id,
-            "trigger": "submit-message",
-            "message": {
-                "id": str(uuid4()),
-                "role": "user",
-                "parts": [{"type": "text", "text": message}],
-            },
+            "command": "submit",
+            "text": message,
             "workspaceState": _workspace_state(),
             "selections": [],
         },
@@ -85,7 +80,24 @@ async def _run(client, app, thread_id: str, message: str) -> None:
 async def _messages(client, thread_id: str) -> list[dict]:
     response = await client.get(f"/api/v1/chat/threads/{thread_id}/messages")
     assert response.status_code == 200, response.text
-    return response.json()
+    rows = response.json()["messages"]
+    projected: list[dict] = []
+    for row in rows:
+        item = dict(row)
+        if row["role"] == "human":
+            item["content"] = row["text"]
+            item["metadata_json"] = (
+                {"selections": row["selections"]} if "selections" in row else None
+            )
+        else:
+            item["content"] = "".join(
+                part["text"] for part in row["parts"] if part["type"] == "text"
+            )
+            item["metadata_json"] = {"ui_parts": row["parts"]}
+            if "citation_context" in row:
+                item["metadata_json"]["citation_context"] = row["citation_context"]
+        projected.append(item)
+    return projected
 
 
 async def _checkpoint_contents(
@@ -215,13 +227,11 @@ async def test_fork_creates_named_thread_with_history_through_target(
     )
 
     assert first_fork["title"] == "Thread A (2)"
-    assert first_fork["workspaceState"] == fork_workspace | {"schemaVersion": 1}
+    assert first_fork["workspaceState"] == fork_workspace
     source_after_fork = (
         await client.get(f"/api/v1/chat/threads/{source['id']}")
     ).json()
-    assert source_after_fork["workspaceState"] == source_workspace | {
-        "schemaVersion": 1
-    }
+    assert source_after_fork["workspaceState"] == source_workspace
     fork_messages = await _messages(client, first_fork["id"])
     assert [(message["role"], message["content"]) for message in fork_messages] == [
         ("human", "First question"),
@@ -276,9 +286,8 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
     regenerated_response = await client.post(
         f"/api/v1/chat/threads/{forked['id']}/stream",
         json={
-            "id": forked["id"],
-            "trigger": "regenerate-message",
-            "messageId": copied_assistant["id"],
+            "command": "regenerate",
+            "targetMessageId": copied_assistant["id"],
         },
     )
     assert regenerated_response.status_code == 200, regenerated_response.text
@@ -488,9 +497,8 @@ async def test_fork_a5_regenerates_and_continues_without_mutating_a10(
     regeneration = await client.post(
         f"/api/v1/chat/threads/{forked['id']}/stream",
         json={
-            "id": forked["id"],
-            "trigger": "regenerate-message",
-            "messageId": copied_a5_id,
+            "command": "regenerate",
+            "targetMessageId": copied_a5_id,
         },
     )
     assert regeneration.status_code == 200, regeneration.text
@@ -631,13 +639,8 @@ async def test_fork_failed_next_turn_can_regenerate_unanswered_human(
     failed_admission = await client.post(
         f"/api/v1/chat/threads/{forked['id']}/stream",
         json={
-            "id": forked["id"],
-            "trigger": "submit-message",
-            "message": {
-                "id": str(uuid4()),
-                "role": "user",
-                "parts": [{"type": "text", "text": "Retry me"}],
-            },
+            "command": "submit",
+            "text": "Retry me",
             "workspaceState": _workspace_state(),
             "selections": [],
         },
@@ -654,9 +657,8 @@ async def test_fork_failed_next_turn_can_regenerate_unanswered_human(
     regeneration = await client.post(
         f"/api/v1/chat/threads/{forked['id']}/stream",
         json={
-            "id": forked["id"],
-            "trigger": "regenerate-message",
-            "messageId": failed_messages[-1]["id"],
+            "command": "regenerate",
+            "targetMessageId": failed_messages[-1]["id"],
         },
     )
     assert regeneration.status_code == 200, regeneration.text
@@ -745,13 +747,8 @@ async def test_fork_rejects_failed_and_unknown_assistant_ids(client, app) -> Non
     failed_admission = await client.post(
         f"/api/v1/chat/threads/{failed_thread['id']}/stream",
         json={
-            "id": failed_thread["id"],
-            "trigger": "submit-message",
-            "message": {
-                "id": str(uuid4()),
-                "role": "user",
-                "parts": [{"type": "text", "text": "Fails"}],
-            },
+            "command": "submit",
+            "text": "Fails",
             "workspaceState": _workspace_state(),
             "selections": [],
         },

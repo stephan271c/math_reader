@@ -7,7 +7,7 @@ into app-owned context contracts used by chat runs.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -18,8 +18,8 @@ from pydantic import (
     RootModel,
     ValidationInfo,
     field_validator,
-    model_validator,
 )
+from pydantic.experimental.missing_sentinel import MISSING
 
 from app.chat.context.selection_types import (
     MAX_SELECTION_TEXT_CHARS,
@@ -27,8 +27,11 @@ from app.chat.context.selection_types import (
     ChatSelectionRect,
     validate_selection_collection_limits,
 )
-from app.chat.enums import ChatMessageRole
-from app.chat.public_metadata import PublicChatMessageMetadata
+from app.chat.public_metadata import (
+    PublicChatSelection,
+    PublicCitationContext,
+    PublicUiPart,
+)
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.core.schemas import ORMModel
 from app.selection.contracts import SelectionOffsetRange
@@ -36,6 +39,12 @@ from app.selection.sentence_indices import SentenceIndex
 
 ThreadTitle = Annotated[str, Field(min_length=1, max_length=255)]
 PositivePageNumber = Annotated[int, Field(strict=True, ge=1)]
+MAX_HUMAN_MESSAGE_CHARS = 20_000
+HumanMessageText = Annotated[
+    str,
+    Field(min_length=1, max_length=MAX_HUMAN_MESSAGE_CHARS),
+]
+NonBlankAgentRuntimeString = Annotated[str, Field(min_length=1)]
 
 
 class ChatThreadUpdate(BaseModel):
@@ -64,39 +73,75 @@ class ChatThreadWorkspaceStateUpdate(_ChatThreadWorkspaceStateCore):
 
 
 class ChatThreadWorkspaceStateRead(_ChatThreadWorkspaceStateCore):
-    schema_version: Literal[1] = Field(alias="schemaVersion")
+    pass
 
 
 class ChatThreadSummaryRead(ORMModel):
     id: UUID
     project_id: UUID
     title: str
-    created_at: datetime
     updated_at: datetime
 
 
-class ChatThreadRead(ORMModel):
+class ChatThreadDetailRead(ORMModel):
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
     id: UUID
     project_id: UUID
     title: str
-    preview: str | None = None
     workspace_state: ChatThreadWorkspaceStateRead = Field(alias="workspaceState")
-    created_at: datetime
     updated_at: datetime
 
 
-class ChatMessageRead(ORMModel):
-    """Public visible message shape with projected rendering metadata."""
+class ChatThreadRenameRead(ORMModel):
+    id: UUID
+    title: str
+    updated_at: datetime
+
+
+class ChatHumanHistoryMessageRead(BaseModel):
+    """Consumer-shaped human history row with one prose representation."""
+
+    model_config = ConfigDict(extra="forbid")
 
     id: UUID
-    thread_id: UUID
-    role: ChatMessageRole
-    content: str
-    metadata_json: PublicChatMessageMetadata | None
-    created_at: datetime
-    updated_at: datetime
+    role: Literal["human"]
+    text: str
+    selections: list[PublicChatSelection] | MISSING = MISSING
+
+
+class ChatAssistantHistoryMessageRead(BaseModel):
+    """Consumer-shaped assistant history row with ordered UI parts only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    role: Literal["ai"]
+    parts: list[PublicUiPart]
+    citation_context: PublicCitationContext | MISSING = MISSING
+
+
+ChatHistoryMessageRead = Annotated[
+    ChatHumanHistoryMessageRead | ChatAssistantHistoryMessageRead,
+    Field(discriminator="role"),
+]
+
+
+class ChatHistoryPageRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    canonical_revision: int = Field(ge=0)
+    messages: list[ChatHistoryMessageRead]
+    has_more: bool
+    next_cursor: str | None
+
+
+class ChatHistorySyncRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    canonical_revision: int = Field(ge=0)
+    prefix_last_message_id: UUID | None
+    messages: list[ChatHistoryMessageRead]
 
 
 class ChatThreadObservation(BaseModel):
@@ -104,7 +149,6 @@ class ChatThreadObservation(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    thread_id: UUID
     canonical_revision: int = Field(ge=0)
     activity: Literal["idle", "running"]
 
@@ -157,13 +201,6 @@ class ChatThreadCreate(BaseModel):
         return value
 
 
-def _normalize_optional_agent_runtime_string(value: str | None) -> str | None:
-    if value is None:
-        return None
-    normalized = value.strip()
-    return normalized or None
-
-
 class _AgentRuntimeOverrideRequest(BaseModel):
     """Process-local model settings accepted by chat run commands."""
 
@@ -171,39 +208,46 @@ class _AgentRuntimeOverrideRequest(BaseModel):
 
     _agent_runtime_override: AgentRuntimeOverride = PrivateAttr()
 
-    agentModel: str | None = None
-    agentApiKey: str | None = Field(default=None, repr=False)
-    agentProvider: str | None = None
-    agentBaseUrl: str | None = Field(default=None, validate_default=True)
-    agentReasoningEffort: str | None = None
+    agentModel: NonBlankAgentRuntimeString | MISSING = MISSING
+    agentApiKey: NonBlankAgentRuntimeString | MISSING = Field(
+        default=MISSING,
+        repr=False,
+    )
+    agentProvider: NonBlankAgentRuntimeString | MISSING = MISSING
+    agentBaseUrl: NonBlankAgentRuntimeString | MISSING = Field(
+        default=MISSING,
+        validate_default=True,
+    )
+    agentReasoningEffort: NonBlankAgentRuntimeString | MISSING = MISSING
 
     @field_validator(
         "agentModel",
         "agentApiKey",
         "agentProvider",
         "agentReasoningEffort",
+        mode="before",
     )
     @classmethod
-    def normalize_agent_runtime_string(cls, value: str | None) -> str | None:
-        return _normalize_optional_agent_runtime_string(value)
+    def normalize_agent_runtime_string(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
 
-    @field_validator("agentBaseUrl")
+    @field_validator("agentBaseUrl", mode="before")
     @classmethod
     def admit_agent_route(
         cls,
-        value: str | None,
+        value: object,
         info: ValidationInfo,
-    ) -> str | None:
+    ) -> object:
         """Attach route failures to one secret-free request field."""
 
-        base_url = _normalize_optional_agent_runtime_string(value)
+        base_url = value.strip() if isinstance(value, str) else value
         route_values = (
-            info.data.get("agentModel"),
-            info.data.get("agentProvider"),
+            info.data.get("agentModel", MISSING),
+            info.data.get("agentProvider", MISSING),
             base_url,
         )
-        if any(route_value is not None for route_value in route_values) and any(
-            route_value is None for route_value in route_values
+        if any(route_value is not MISSING for route_value in route_values) and any(
+            route_value is MISSING for route_value in route_values
         ):
             raise ValueError(
                 "agentModel, agentProvider, and agentBaseUrl must be provided together"
@@ -234,72 +278,60 @@ class _SelectionChatRuntimeContextRequest(_AgentRuntimeOverrideRequest):
         return value
 
 
-class PdfChatTextPartRequest(BaseModel):
-    """Text input from the configured AI SDK UIMessage transport."""
+class ChatStreamSubmitRequest(_SelectionChatRuntimeContextRequest):
+    """Minimal command for one new human turn."""
 
-    model_config = ConfigDict(extra="forbid")
+    selections: list[ActiveSelectionRequest] = Field(default_factory=list)
+    command: Literal["submit"]
+    text: HumanMessageText
+    workspace_state: ChatThreadWorkspaceStateUpdate = Field(alias="workspaceState")
 
-    type: Literal["text"]
-    text: str
-
-
-class PdfChatSubmittedMessageRequest(BaseModel):
-    """The one user UIMessage whose content is being submitted or edited."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    id: UUID
-    role: Literal["user"]
-    parts: list[PdfChatTextPartRequest] = Field(min_length=1)
-
-    @model_validator(mode="after")
-    def reject_blank_text(self) -> Self:
-        if not self.text.strip():
+    @field_validator("text")
+    @classmethod
+    def reject_blank_text(cls, value: str) -> str:
+        if not value.strip():
             raise ValueError("submitted message text must not be blank")
-        return self
-
-    @property
-    def text(self) -> str:
-        return "".join(part.text for part in self.parts)
+        return value
 
 
-class ChatStreamEditActionRequest(BaseModel):
-    """Small extension needed because assistant-ui Edit has no native target."""
+class ChatStreamEditRequest(_AgentRuntimeOverrideRequest):
+    """Minimal command for replacing the latest canonical human turn."""
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    type: Literal["edit"]
+    command: Literal["edit"]
     target_message_id: UUID = Field(alias="targetMessageId")
-
-
-class ChatStreamSubmitRequest(_SelectionChatRuntimeContextRequest):
-    """Submit or Edit request for one process-owned chat stream."""
-
-    selections: list[ActiveSelectionRequest] = Field(default_factory=list)
-    id: UUID
-    trigger: Literal["submit-message"]
-    message: PdfChatSubmittedMessageRequest
-    action: ChatStreamEditActionRequest | None = None
+    text: HumanMessageText
     workspace_state: ChatThreadWorkspaceStateUpdate = Field(alias="workspaceState")
+
+    @field_validator("text")
+    @classmethod
+    def reject_blank_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("submitted message text must not be blank")
+        return value
 
 
 class ChatStreamRegenerateRequest(_AgentRuntimeOverrideRequest):
     """Reload or Retry request targeting one stable application message."""
 
-    id: UUID
-    trigger: Literal["regenerate-message"]
-    message_id: UUID = Field(alias="messageId")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    command: Literal["regenerate"]
+    target_message_id: UUID = Field(alias="targetMessageId")
 
 
 class ChatStreamRequest(
     RootModel[
         Annotated[
-            ChatStreamSubmitRequest | ChatStreamRegenerateRequest,
-            Field(discriminator="trigger"),
+            ChatStreamSubmitRequest
+            | ChatStreamEditRequest
+            | ChatStreamRegenerateRequest,
+            Field(discriminator="command"),
         ]
     ]
 ):
-    """Trigger-discriminated request body for one process-owned chat stream."""
+    """Closed command union for one process-owned chat stream."""
 
 
 class ChatForkRequest(BaseModel):

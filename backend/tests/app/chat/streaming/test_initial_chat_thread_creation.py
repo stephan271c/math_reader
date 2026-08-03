@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.checkpoints import CanonicalCheckpointRef
+from app.chat.context.assistant_metadata import AssistantTextPart
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread, ChatThreadCreationRequest
 from app.chat.repository import ChatRepository
@@ -106,7 +107,6 @@ async def test_create_thread_atomically_saves_workspace_without_messages(
     thread = response.json()
     UUID(thread["id"])
     assert thread["workspaceState"] == {
-        "schemaVersion": 1,
         "openDocumentIds": [str(document_id)],
         "activeDocumentId": str(document_id),
         "pageByDocumentId": {str(document_id): 4},
@@ -116,7 +116,12 @@ async def test_create_thread_atomically_saves_workspace_without_messages(
         f"/api/v1/chat/threads/{thread['id']}/messages"
     )
     assert messages_response.status_code == 200
-    assert messages_response.json() == []
+    assert messages_response.json() == {
+        "canonical_revision": 0,
+        "messages": [],
+        "has_more": False,
+        "next_cursor": None,
+    }
 
 
 async def test_idempotent_thread_create_replays_canonical_mutable_state(
@@ -160,7 +165,6 @@ async def test_idempotent_thread_create_replays_canonical_mutable_state(
     assert replayed.json()["id"] == str(thread_id)
     assert replayed.json()["title"] == "Canonical title"
     assert replayed.json()["workspaceState"] == {
-        "schemaVersion": 1,
         "openDocumentIds": [],
         "activeDocumentId": None,
         "pageByDocumentId": {},
@@ -325,7 +329,6 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
     app_factory: AppTestFactory,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
-    message_id = uuid4()
     create_response = await _create_thread(
         client,
         project_id,
@@ -349,7 +352,6 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
             thread_id=thread_id,
             payload=chat_submit_command(
                 message="Explain this selection",
-                message_id=message_id,
                 selections=selection_requests(_selection_payload(document_id)),
                 **workspace_command_fields(
                     open_document_ids=(document_id,),
@@ -359,6 +361,7 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
             ),
         )
         await session.commit()
+    message_id = prepared.human_message_id
 
     assert prepared.canonical_base.kind.value == "empty_thread"
     assert prepared.canonical_base.checkpoint_ref is None
@@ -368,10 +371,13 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
     assistant_message_id = uuid4()
     await persist_assistant_message(
         thread_id=thread_id,
+        human_message_id=prepared.human_message_id,
         assistant_message_id=assistant_message_id,
         turn_id=prepared.turn_id,
         emitted_text="Saved response",
-        persisted_ui_parts=[],
+        persisted_ui_parts=[
+            AssistantTextPart(type="text", text="Saved response", state="done")
+        ],
         replacement_plan=None,
         canonical_checkpoint=CanonicalCheckpointRef(
             checkpoint_id="test-checkpoint",
@@ -382,12 +388,30 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
 
     messages_response = await client.get(f"/api/v1/chat/threads/{thread_id}/messages")
     assert messages_response.status_code == 200
-    assert [
-        (message["id"], message["role"], message["content"])
-        for message in messages_response.json()
-    ] == [
-        (str(message_id), "human", "Explain this selection"),
-        (str(assistant_message_id), "ai", "Saved response"),
+    assert messages_response.json()["messages"] == [
+        {
+            "id": str(message_id),
+            "role": "human",
+            "text": "Explain this selection",
+            "selections": [
+                {
+                    "document_id": str(document_id),
+                    "document_title": "Scoped document",
+                    "pages": [
+                        {
+                            "page_index": 0,
+                            "rects": [{"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}],
+                        }
+                    ],
+                    "text": "Selected text",
+                }
+            ],
+        },
+        {
+            "id": str(assistant_message_id),
+            "role": "ai",
+            "parts": [{"type": "text", "text": "Saved response", "state": "done"}],
+        },
     ]
 
     async with session_factory() as session:
@@ -432,7 +456,6 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
     assert created.status_code == 200, created.text
     thread_id = UUID(created.json()["id"])
 
-    message_id = uuid4()
     selection_a = _named_selection_payload(
         document_a_id,
         text="Alpha document context",
@@ -446,13 +469,8 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
     streamed = await client.post(
         f"/api/v1/chat/threads/{thread_id}/stream",
         json={
-            "id": str(thread_id),
-            "trigger": "submit-message",
-            "message": {
-                "id": str(message_id),
-                "role": "user",
-                "parts": [{"type": "text", "text": "Compare these two selections"}],
-            },
+            "command": "submit",
+            "text": "Compare these two selections",
             "selections": [selection_a, selection_b],
             "workspaceState": {
                 "openDocumentIds": [str(document_a_id), str(document_b_id)],
@@ -469,27 +487,28 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
 
     messages_response = await client.get(f"/api/v1/chat/threads/{thread_id}/messages")
     assert messages_response.status_code == 200, messages_response.text
-    messages = messages_response.json()
-    assert [(message["role"], message["content"]) for message in messages] == [
-        ("human", "Compare these two selections"),
-        ("ai", "Answer 1: Compare these two selections"),
+    messages = messages_response.json()["messages"]
+    assert messages[0]["role"] == "human"
+    assert messages[0]["text"] == "Compare these two selections"
+    message_id = UUID(messages[0]["id"])
+    assert (
+        "".join(part["text"] for part in messages[1]["parts"] if part["type"] == "text")
+        == "Answer 1: Compare these two selections"
+    )
+    assert messages[0]["selections"] == [
+        {
+            "document_id": selection_a["document_id"],
+            "document_title": "Document A",
+            "pages": selection_a["pages"],
+            "text": selection_a["text"],
+        },
+        {
+            "document_id": selection_b["document_id"],
+            "document_title": "Document B",
+            "pages": selection_b["pages"],
+            "text": selection_b["text"],
+        },
     ]
-    assert messages[0]["metadata_json"] == {
-        "selections": [
-            {
-                "document_id": selection_a["document_id"],
-                "document_title": "Document A",
-                "pages": selection_a["pages"],
-                "text": selection_a["text"],
-            },
-            {
-                "document_id": selection_b["document_id"],
-                "document_title": "Document B",
-                "pages": selection_b["pages"],
-                "text": selection_b["text"],
-            },
-        ]
-    }
 
     anchors_by_document: list[list[dict[str, object]]] = []
     for document_id in (document_a_id, document_b_id):
@@ -569,17 +588,11 @@ async def test_public_run_rejects_client_document_title_before_persistence(
     assert created.status_code == 200, created.text
     thread_id = UUID(created.json()["id"])
 
-    message_id = uuid4()
     response = await client.post(
         f"/api/v1/chat/threads/{thread_id}/stream",
         json={
-            "id": str(thread_id),
-            "trigger": "submit-message",
-            "message": {
-                "id": str(message_id),
-                "role": "user",
-                "parts": [{"type": "text", "text": "Explain this selection"}],
-            },
+            "command": "submit",
+            "text": "Explain this selection",
             "selections": [
                 {
                     **_selection_payload(document_id),
@@ -599,7 +612,7 @@ async def test_public_run_rejects_client_document_title_before_persistence(
     assert error["code"] == "request_validation_failed"
     assert error["details"]["issues"] == [
         {
-            "path": ["body", "submit-message", "selections", 0, "document_title"],
+            "path": ["body", "submit", "selections", 0, "document_title"],
             "message": "Extra inputs are not permitted",
             "type": "extra_forbidden",
         }
@@ -610,7 +623,7 @@ async def test_public_run_rejects_client_document_title_before_persistence(
             (
                 await session.scalars(
                     select(DocumentChatAnchor).where(
-                        DocumentChatAnchor.message_id == message_id
+                        DocumentChatAnchor.thread_id == thread_id
                     )
                 )
             ).all()

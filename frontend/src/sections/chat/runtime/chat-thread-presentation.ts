@@ -6,12 +6,20 @@ import type { RetainedStreamConnection } from "./retained-stream-continuation";
 
 export type ChatThreadPresentation = Readonly<{
   activity: ChatThreadActivity;
+  hasMoreOlderMessages: boolean;
+  isLoadingOlderMessages: boolean;
+  loadOlderMessages: () => Promise<void>;
   observationConnection: ObservationConnection;
   streamConnection: RetainedStreamConnection;
 }>;
 
+const loadNoOlderMessages = () => Promise.resolve();
+
 const IDLE_PRESENTATION: ChatThreadPresentation = {
   activity: "idle",
+  hasMoreOlderMessages: false,
+  isLoadingOlderMessages: false,
+  loadOlderMessages: loadNoOlderMessages,
   observationConnection: "connected",
   streamConnection: "connected",
 };
@@ -28,6 +36,9 @@ export class ChatThreadPresentationStore {
     const current = this.get(localThreadId);
     if (
       current.activity === presentation.activity &&
+      current.hasMoreOlderMessages === presentation.hasMoreOlderMessages &&
+      current.isLoadingOlderMessages === presentation.isLoadingOlderMessages &&
+      current.loadOlderMessages === presentation.loadOlderMessages &&
       current.observationConnection === presentation.observationConnection &&
       current.streamConnection === presentation.streamConnection
     ) {

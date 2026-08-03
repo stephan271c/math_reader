@@ -5,6 +5,10 @@ from uuid import uuid4
 import pytest
 from pydantic import StrictStr, TypeAdapter, ValidationError
 
+from app.chat.assistant_payloads import (
+    TOOL_ERROR_TEXT_MAX_CHARS,
+    TOOL_INPUT_SUMMARY_MAX_CHARS,
+)
 from app.chat.context.assistant_metadata import (
     AssistantCheckpointRef,
     AssistantCitationContext,
@@ -12,7 +16,6 @@ from app.chat.context.assistant_metadata import (
     AssistantRagCitationSource,
     AssistantRagSourcesData,
     AssistantRagSourcesPart,
-    AssistantStatementSearchInput,
     AssistantStatementSearchOutputPart,
     AssistantTextPart,
     assistant_metadata_to_storage,
@@ -54,25 +57,21 @@ def _public_dump(
 def _rag_source() -> AssistantRagCitationSource:
     return AssistantRagCitationSource.model_validate(
         {
-            "sourceId": "doc-1:chunk:chunk-1",
+            "citationId": "doc-1:chunk:chunk-1",
             "sourceRef": "chunk-1",
             "documentId": "doc-1",
-            "documentRef": "D1",
-            "documentTitle": "Notes",
             "chunkId": "chunk-1",
-            "citationId": "doc-1:chunk:chunk-1",
             "title": "Notes",
-            "pageIndices": [0],
-            "markdownStartLine": None,
-            "markdownEndLine": None,
-            "line_regions": [
-                {
-                    "page_index": 0,
-                    "bbox_2d": None,
-                    "global_line_index": 0,
-                }
-            ],
-            "pdf_regions": [{"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}],
+            "target": {
+                "kind": "lines",
+                "regions": [
+                    {
+                        "page_index": 0,
+                        "bbox_2d": None,
+                        "global_line_index": 0,
+                    }
+                ],
+            },
             "snippet": None,
         }
     )
@@ -140,7 +139,7 @@ def test_version_two_content_preserves_exact_whitespace() -> None:
     }
 
 
-def test_null_statement_result_and_citation_null_remain_explicit() -> None:
+def test_completed_tool_part_omits_input_and_output() -> None:
     metadata = AssistantMessageMetadataV2(
         message_schema_version=2,
         ui_parts=(
@@ -148,8 +147,6 @@ def test_null_statement_result_and_citation_null_remain_explicit() -> None:
                 type="tool-statement_search",
                 toolCallId="statement-null",
                 state="output-available",
-                input=AssistantStatementSearchInput(query="missing theorem"),
-                output=None,
                 title="Using statement search",
             ),
         ),
@@ -163,8 +160,6 @@ def test_null_statement_result_and_citation_null_remain_explicit() -> None:
                 "type": "tool-statement_search",
                 "toolCallId": "statement-null",
                 "state": "output-available",
-                "input": {"query": "missing theorem"},
-                "output": None,
                 "title": "Using statement search",
             }
         ],
@@ -172,7 +167,7 @@ def test_null_statement_result_and_citation_null_remain_explicit() -> None:
     }
 
 
-def test_historical_statement_resolution_omission_is_not_public() -> None:
+def test_completed_tool_part_rejects_raw_input_and_output() -> None:
     raw = {
         "message_schema_version": 2,
         "ui_parts": [
@@ -209,28 +204,75 @@ def test_historical_statement_resolution_omission_is_not_public() -> None:
         "private_assistant_data": {"retained": True},
     }
 
-    projected = project_public_chat_message_metadata(
-        message_id=uuid4(),
-        role=ChatMessageRole.ai,
-        metadata=raw,
-    )
+    with pytest.raises(CurrentChatMessageMetadataInvalidError):
+        project_public_chat_message_metadata(
+            message_id=uuid4(),
+            role=ChatMessageRole.ai,
+            metadata=raw,
+        )
 
-    assert projected is not None
-    dumped = projected.model_dump(mode="json", by_alias=True)
-    output = dumped["ui_parts"][0]["output"]  # type: ignore[index]
-    assert output["statement"] == "Exact visible statement"
-    assert output["equations"] == ["x = y"]
-    assert "name_resolution" not in output
-    assert "private_assistant_data" not in repr(dumped)
+
+def test_failed_tool_part_rejects_raw_input_and_output() -> None:
+    raw = {
+        "message_schema_version": 2,
+        "ui_parts": [
+            {
+                "type": "tool-read_file",
+                "toolCallId": "read-legacy",
+                "state": "output-error",
+                "input": {"document_id": "doc-1"},
+                "output": {"traceback": "private"},
+                "errorText": "Unable to complete this tool call.",
+                "title": "Reading PDF markdown",
+            }
+        ],
+    }
+
+    with pytest.raises(CurrentChatMessageMetadataInvalidError):
+        project_public_chat_message_metadata(
+            message_id=uuid4(),
+            role=ChatMessageRole.ai,
+            metadata=raw,
+        )
+
+
+def test_public_tool_display_text_has_explicit_size_bounds() -> None:
+    adapter = TypeAdapter(PublicUiPart)
+    pending = {
+        "type": "tool-read_file",
+        "toolCallId": "read-pending",
+        "state": "input-available",
+        "input": {"summary": "x" * TOOL_INPUT_SUMMARY_MAX_CHARS},
+        "title": "Reading PDF markdown",
+    }
+    failed = {
+        "type": "tool-read_file",
+        "toolCallId": "read-failed",
+        "state": "output-error",
+        "errorText": "x" * TOOL_ERROR_TEXT_MAX_CHARS,
+        "title": "Reading PDF markdown",
+    }
+
+    adapter.validate_python(pending)
+    adapter.validate_python(failed)
+    with pytest.raises(ValidationError):
+        adapter.validate_python(
+            {
+                **pending,
+                "input": {"summary": "x" * (TOOL_INPUT_SUMMARY_MAX_CHARS + 1)},
+            }
+        )
+    with pytest.raises(ValidationError):
+        adapter.validate_python(
+            {**failed, "errorText": "x" * (TOOL_ERROR_TEXT_MAX_CHARS + 1)}
+        )
 
 
 def test_source_geometry_aliases_and_optional_omission_are_preserved() -> None:
     part = AssistantRagSourcesPart(
         type="data-rag-sources",
-        data=AssistantRagSourcesData(
-            toolCallId="retrieve-1",
-            sources=(_rag_source(),),
-        ),
+        id="retrieve-1",
+        data=AssistantRagSourcesData(sources=(_rag_source(),)),
     )
     metadata = AssistantMessageMetadataV2(
         message_schema_version=2,
@@ -241,13 +283,12 @@ def test_source_geometry_aliases_and_optional_omission_are_preserved() -> None:
     dumped = _public_dump(metadata)
 
     source = dumped["ui_parts"][0]["data"]["sources"][0]  # type: ignore[index]
-    assert source["sourceId"] == "doc-1:chunk:chunk-1"
-    assert source["pageIndices"] == [0]
-    assert source["line_regions"] == [
+    assert source["citationId"] == "doc-1:chunk:chunk-1"
+    assert source["target"]["kind"] == "lines"
+    assert source["target"]["regions"] == [
         {"page_index": 0, "bbox_2d": None, "global_line_index": 0}
     ]
-    assert source["pdf_regions"] == [{"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}]
-    assert "block_index" not in source["line_regions"][0]
+    assert "block_index" not in source["target"]["regions"][0]
 
 
 def test_statement_mention_annotations_project_as_closed_public_contract() -> None:
@@ -267,20 +308,6 @@ def test_statement_mention_annotations_project_as_closed_public_contract() -> No
                                 "overlap_group": None,
                                 "statement_index": 4,
                                 "statement_name": "Theorem 4.5",
-                                "resolution": {
-                                    "method": "exact",
-                                    "matched_label_kind": "author_label",
-                                    "label_normalization_tier": "exact",
-                                    "canonical_type": "theorem",
-                                    "matched_alias": None,
-                                    "type_edit_distance": None,
-                                    "type_match_method": "exact",
-                                    "candidate_count": 1,
-                                    "tied_candidate_count": 1,
-                                    "ambiguous": False,
-                                    "tie_breaker": "none",
-                                    "alternatives": [],
-                                },
                             }
                         ]
                     },
@@ -301,20 +328,6 @@ def test_statement_mention_annotations_project_as_closed_public_contract() -> No
                     "overlap_group": None,
                     "statement_index": 4,
                     "statement_name": "Theorem 4.5",
-                    "resolution": {
-                        "method": "exact",
-                        "matched_label_kind": "author_label",
-                        "label_normalization_tier": "exact",
-                        "canonical_type": "theorem",
-                        "matched_alias": None,
-                        "type_edit_distance": None,
-                        "type_match_method": "exact",
-                        "candidate_count": 1,
-                        "tied_candidate_count": 1,
-                        "ambiguous": False,
-                        "tie_breaker": "none",
-                        "alternatives": [],
-                    },
                 }
             ]
         },
@@ -334,12 +347,11 @@ def test_typed_future_internal_fields_never_leak() -> None:
             "future_secret": "no",
         }
     )
-    data = AssistantRagSourcesData.model_construct(
-        tool_call_id="retrieve-future", sources=(source,)
-    )
+    data = AssistantRagSourcesData.model_construct(sources=(source,))
     part = AssistantRagSourcesPart.model_construct(
-        _fields_set={"type", "data"},
+        _fields_set={"type", "id", "data"},
         type="data-rag-sources",
+        id="retrieve-future",
         data=data,
     )
     metadata = FutureAssistantMetadata(
@@ -367,7 +379,8 @@ def test_checkpoint_only_metadata_has_no_public_payload() -> None:
     assert project_public_assistant_metadata(metadata) is None
 
 
-def test_opaque_top_level_internal_metadata_is_preserved_but_not_public() -> None:
+def test_unknown_top_level_internal_metadata_is_rejected() -> None:
+    message_id = uuid4()
     raw = {
         "message_schema_version": 2,
         "ui_parts": [{"type": "step-start"}],
@@ -377,15 +390,15 @@ def test_opaque_top_level_internal_metadata_is_preserved_but_not_public() -> Non
         },
     }
 
-    projected = project_public_chat_message_metadata(
-        message_id=uuid4(),
-        role=ChatMessageRole.ai,
-        metadata=raw,
-    )
-
-    assert projected is not None
-    assert projected.model_dump(mode="json") == {"ui_parts": [{"type": "step-start"}]}
-    assert "private_assistant_data" not in repr(projected)
+    with pytest.raises(
+        CurrentChatMessageMetadataInvalidError,
+        match=rf"Stored assistant message {message_id} metadata is undecodable",
+    ):
+        project_public_chat_message_metadata(
+            message_id=message_id,
+            role=ChatMessageRole.ai,
+            metadata=raw,
+        )
 
 
 def test_malformed_supported_version_has_contextual_failure() -> None:

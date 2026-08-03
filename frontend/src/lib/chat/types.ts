@@ -1,11 +1,9 @@
 import type { UIMessage, UITools } from "ai";
 import type {
-  ChatMessageRead,
-  ChatThreadRead,
+  ChatThreadDetailRead,
+  ChatThreadRenameRead,
   ChatThreadSummaryRead,
   PublicChatSelection,
-  PublicStatementMentionAnnotationsData,
-  PublicStatementSearchSourceIdentifier,
 } from "@/lib/api-client/types.gen";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type {
@@ -13,85 +11,17 @@ import type {
   SourceHighlightRegion,
 } from "@/lib/pdf/highlights";
 
-export type { ChatMessageRead };
 export type ChatMessageSelection = PublicChatSelection;
-export type ChatThread = Omit<ChatThreadRead, "id"> & {
+export type ChatThread = Omit<ChatThreadDetailRead, "id"> & {
   id: CanonicalThreadId;
 };
 export type ChatThreadSummary = Omit<ChatThreadSummaryRead, "id"> & {
   id: CanonicalThreadId;
 };
-export type ModelDocumentStatus =
-  "no_ocr_markdown" | "ocr_markdown_no_rag_chunks" | "fully_indexed";
-
-export interface DocumentSummary {
-  id: string;
-  title: string;
-  status: ModelDocumentStatus;
-}
-
-export interface RetrievalResult {
-  document_id: string;
-  document_title: string;
-  document_ref: string;
-  chunk_id: string;
-  source_ref: string;
-  citation_id: string;
-  score: number;
-  text: string;
-  markdown_location: {
-    start_line: number | null;
-    end_line: number | null;
-    start_offset: number | null;
-    end_offset: number | null;
-  };
-  statements: RetrievalStatementResult[];
-}
-
-export interface RetrievalStatementResult {
-  name: string;
-  references: string[];
-  used_by: string[];
-}
-
-export interface DocumentMarkdownRead {
-  document_id: string;
-  title: string;
-  content_type: "ocr_markdown";
-  line_numbering: "1-indexed";
-  offset: number;
-  limit: number;
-  total_lines: number;
-  start_line: number;
-  end_line: number;
-  has_more: boolean;
-  next_offset: number | null;
-  truncated_by: "total_chars" | "line_limit" | null;
-  text: string;
-}
-
-export interface StatementMarkdownLocation {
-  start_line: number | null;
-  end_line: number | null;
-  start_offset: number | null;
-  end_offset: number | null;
-}
-
-export interface StatementSearchResult {
-  document_id: string;
-  document_title: string;
-  name: string;
-  statement: string;
-  proof: string | null;
-  markdown_location: StatementMarkdownLocation;
-  proof_markdown_location: StatementMarkdownLocation;
-  equations: string[];
-  references: string[];
-  used_by: string[];
-}
-
+export type ChatThreadRenameReceipt = Omit<ChatThreadRenameRead, "id"> & {
+  id: CanonicalThreadId;
+};
 export interface PdfChatMetadata {
-  backend_message_id?: string;
   edit_target_message_id?: string;
   selections?: ChatMessageSelection[];
   citation_context?: {
@@ -99,96 +29,75 @@ export interface PdfChatMetadata {
   };
 }
 
-export interface PublicCitationSource {
-  sourceId: string;
-  documentId: string;
-  chunkId: string;
-  title: string;
-  page?: number | null;
-  pageIndices?: number[] | null;
-  markdownStartLine?: number | null;
-  markdownEndLine?: number | null;
-  url?: string | null;
-  snippet?: string | null;
-}
-
-export interface StatementSearchSourceTarget {
-  kind: "statement" | "proof";
-  label: string;
-  page_indices: number[];
-  line_regions: SourceHighlightRegion[];
-  pdf_regions: DrawableHighlightRegion[];
-}
-
-export type StatementNameIdentifierKind =
-  PublicStatementSearchSourceIdentifier["kind"];
-export type StatementSearchSourceIdentifier =
-  PublicStatementSearchSourceIdentifier;
+export type CitationPreferredTarget =
+  | {
+      kind: "lines";
+      regions: SourceHighlightRegion[];
+    }
+  | {
+      kind: "pdf";
+      pageIndices: number[];
+      regions: DrawableHighlightRegion[];
+    };
 
 export interface StatementSearchSourceData {
-  toolCallId: string;
-  document_id: string;
-  document_title: string;
-  statement_index: number;
+  citationId: string;
+  documentId: string;
+  title: string;
+  statementIndex: number;
   name: string;
-  statement_type?: string | null;
-  author_label?: string | null;
-  system_number?: string | null;
-  identifiers?: StatementSearchSourceIdentifier[];
-  aliases?: string[];
-  targets: StatementSearchSourceTarget[];
+  target: CitationPreferredTarget | null;
 }
 
 export interface RagSourceData {
-  sourceId: string;
+  citationId: string;
   sourceRef: string;
   documentId: string;
-  documentRef: string;
-  documentTitle: string;
-  chunkId: string;
-  citationId: string;
   title: string;
-  pageIndices: number[];
-  markdownStartLine: number | null;
-  markdownEndLine: number | null;
-  line_regions: SourceHighlightRegion[];
-  pdf_regions: DrawableHighlightRegion[];
+  chunkId: string;
+  target: CitationPreferredTarget | null;
   snippet: string | null;
 }
 
 export interface RagSourcesData {
-  toolCallId: string;
   sources: RagSourceData[];
 }
 
+export interface StatementMentionOccurrence {
+  text_part_index: number;
+  start_utf16: number;
+  end_utf16: number;
+  overlap_group: string | null;
+  statement_index: number;
+  statement_name: string;
+}
+
+export interface StatementMentionAnnotationsData {
+  occurrences: StatementMentionOccurrence[];
+}
+
 export type PdfChatDataParts = {
-  sources: PublicCitationSource[];
-  "statement-mention-annotations": PublicStatementMentionAnnotationsData;
+  "statement-mention-annotations": StatementMentionAnnotationsData;
   "statement-search-source": StatementSearchSourceData;
   "rag-sources": RagSourcesData;
 };
 
 export interface PdfChatTools extends UITools {
   list_project_documents: {
-    input: Record<string, never>;
-    output: DocumentSummary[];
+    input: { summary: string };
+    output: null;
   };
   retrieve_project_context: {
-    input: {
-      query: string;
-      scope?: "project" | "current_pdf" | "document" | null;
-      document_id?: string | null;
-      limit?: number;
-    };
-    output: RetrievalResult[];
+    input: { summary: string };
+    output: null;
   };
   read_file: {
-    input: { document_id?: string | null; offset?: number; limit?: number };
-    output: DocumentMarkdownRead;
+    input: { summary: string };
+    output: null;
   };
   statement_search: {
-    input: { query: string; document_id?: string | null };
-    output: StatementSearchResult | null;
+    input: { summary: string };
+    output: null;
   };
 }
 

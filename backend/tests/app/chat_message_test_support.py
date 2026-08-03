@@ -25,7 +25,9 @@ async def list_persisted_chat_messages(
     statement = select(ChatMessage).where(ChatMessage.thread_id == thread_id)
     if include_turn_context:
         statement = statement.options(undefer(ChatMessage.turn_context_json))
-    rows = await session.scalars(statement.order_by(ChatMessage.created_at.asc()))
+    rows = await session.scalars(
+        statement.order_by(ChatMessage.canonical_index.asc(), ChatMessage.id.asc())
+    )
     return list(rows.all())
 
 
@@ -37,6 +39,7 @@ def stage_synthetic_chat_message(
     role: ChatMessageRole,
     content: str,
     turn_id: UUID | None,
+    canonical_index: int = 0,
     metadata_json: dict[str, Any] | None = None,
     turn_context_json: dict[str, Any] | None = None,
 ) -> ChatMessage:
@@ -48,6 +51,7 @@ def stage_synthetic_chat_message(
         thread_id=thread_id,
         role=role,
         content=content,
+        canonical_index=canonical_index,
         metadata_json=metadata_json,
         turn_context_json=turn_context_json,
         turn_id=turn_id,

@@ -353,7 +353,7 @@ export class ResumableChatSession {
   }
 
   #streamUrl(identity: ResumableChatStreamIdentity): string {
-    return `${identity.scope.apiUrl}/api/v1/chat/threads/${identity.scope.threadId}/streams/${encodeURIComponent(identity.streamId)}`;
+    return `${identity.scope.apiUrl}/api/v1/chat/threads/${identity.scope.threadId}/streams/${encodeURIComponent(identity.streamId)}?cursor=0`;
   }
 
   #activeStreamUrl(scope: ResumableChatScope): string {

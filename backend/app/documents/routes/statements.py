@@ -19,8 +19,7 @@ from app.documents.repositories.documents import DocumentsRepository
 from app.documents.routes.helpers import require_basic_document
 from app.documents.schemas import (
     DocumentRead,
-    DocumentStatementCatalogItem,
-    DocumentStatementDetailRead,
+    DocumentStatementCitationTargetRead,
 )
 from app.documents.serialization.documents import serialize_document
 from app.ingestion.exceptions import DocumentStatementExtractionEnqueueError
@@ -28,8 +27,7 @@ from app.ingestion.ingest import DocumentIngestService
 from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDispatcher
 from app.ingestion.schemas import ExtractionPipelineConfig
 from app.documents.serialization.statements import (
-    serialize_statement_catalog_item,
-    serialize_statement_detail,
+    serialize_statement_citation_target,
 )
 from app.statement_index.service import StatementIndexService
 
@@ -91,43 +89,19 @@ async def resume_document_statements(
 
 
 @router.get(
-    "/documents/{document_id}/statement-catalog",
-    response_model=list[DocumentStatementCatalogItem],
-    operation_id="listDocumentStatementCatalog",
-)
-async def list_document_statement_catalog(
-    document_id: UUID,
-    session: AsyncSession = Depends(get_session),
-) -> list[DocumentStatementCatalogItem]:
-    """Return lightweight statement index entries for document navigation."""
-    repository = DocumentsRepository(session)
-    document = await require_basic_document(repository, document_id)
-
-    service = StatementIndexService(session)
-    statements = await service.list_catalog_by_document(document_id=document_id)
-    return [
-        serialize_statement_catalog_item(
-            statement,
-            document_title=document.title,
-        )
-        for statement in statements
-    ]
-
-
-@router.get(
-    "/documents/{document_id}/statements/{statement_index}",
-    response_model=DocumentStatementDetailRead,
+    "/documents/{document_id}/statements/{statement_index}/citation-target",
+    response_model=DocumentStatementCitationTargetRead,
     response_model_exclude_unset=True,
-    operation_id="getDocumentStatementDetail",
+    operation_id="getDocumentStatementCitationTarget",
 )
-async def get_document_statement_detail(
+async def get_document_statement_citation_target(
     document_id: UUID,
     statement_index: int,
     session: AsyncSession = Depends(get_session),
-) -> DocumentStatementDetailRead:
-    """Return one statement with statement/proof text and source locations."""
+) -> DocumentStatementCitationTargetRead:
+    """Return only the identity and preferred navigation target for a statement."""
     repository = DocumentsRepository(session)
-    document = await require_basic_document(repository, document_id)
+    await require_basic_document(repository, document_id)
 
     service = StatementIndexService(session)
     statement = await service.get_statement(
@@ -141,4 +115,4 @@ async def get_document_statement_detail(
                 "statement_index": statement_index,
             }
         )
-    return serialize_statement_detail(statement, document_title=document.title)
+    return serialize_statement_citation_target(statement)

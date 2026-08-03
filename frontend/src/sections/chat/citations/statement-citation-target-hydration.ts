@@ -3,10 +3,10 @@
 import { useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
-import { documentStatementDetailQueryOptions } from "@/hooks/use-server-state";
+import { documentStatementCitationTargetQueryOptions } from "@/hooks/use-server-state";
 import { logApiError } from "@/lib/frontend-logger";
 import {
-  citationTargetFromStatementDetail,
+  citationTargetFromStatementCitationTarget,
   type CitationTarget,
 } from "@/sections/chat/citations/targets";
 
@@ -24,16 +24,16 @@ export function useStatementCitationTargetHydration(apiUrl: string) {
       }
 
       try {
-        const detail = await queryClient.fetchQuery(
-          documentStatementDetailQueryOptions(
+        const citationTarget = await queryClient.fetchQuery(
+          documentStatementCitationTargetQueryOptions(
             apiUrl,
             target.documentId,
             target.statementIndex,
           ),
         );
-        return citationTargetFromStatementDetail(detail);
+        return citationTargetFromStatementCitationTarget(citationTarget);
       } catch (error) {
-        logApiError("Failed to load statement citation detail", error);
+        logApiError("Failed to load statement citation target", error);
         throw error;
       }
     },

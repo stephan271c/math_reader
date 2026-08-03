@@ -69,6 +69,8 @@ async def _admit_turn(
     assistant_id = None
     if answer:
         async with session_factory() as session:
+            human = await session.get(ChatMessage, prepared.human_message_id)
+            assert human is not None
             assistant = stage_synthetic_chat_message(
                 session,
                 message_id=uuid4(),
@@ -76,6 +78,7 @@ async def _admit_turn(
                 role=ChatMessageRole.ai,
                 content=f"Answer to {payload.message}",
                 turn_id=prepared.turn_id,
+                canonical_index=human.canonical_index + 1,
             )
             assistant_id = UUID(str(assistant.id))
             await session.commit()

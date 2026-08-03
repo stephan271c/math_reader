@@ -24,13 +24,22 @@ def test_openapi_chat_stream_response(openapi_schema: dict) -> None:
         }
     }
 
-    resume_responses = get_operation(
+    resume_operation = get_operation(
         openapi_schema,
         "/api/v1/chat/threads/{thread_id}/streams/{stream_id}",
         "get",
-    )["responses"]
+    )
+    resume_responses = resume_operation["responses"]
     assert set(resume_responses["200"]["content"]) == {"text/event-stream"}
     assert "content" not in resume_responses["204"]
+    cursor = next(
+        parameter
+        for parameter in resume_operation["parameters"]
+        if parameter["name"] == "cursor"
+    )
+    assert cursor["in"] == "query"
+    assert cursor["required"] is True
+    assert cursor["schema"]["type"] == "integer"
 
     stop_responses = get_operation(
         openapi_schema,
@@ -41,15 +50,42 @@ def test_openapi_chat_stream_response(openapi_schema: dict) -> None:
 
 
 def test_openapi_chat_observation_and_history_revision(openapi_schema: dict) -> None:
-    history_response = get_operation(
+    history_operation = get_operation(
         openapi_schema,
         "/api/v1/chat/threads/{thread_id}/messages",
         "get",
-    )["responses"]["200"]
-    assert history_response["headers"]["x-chat-canonical-revision"] == {
-        "description": "Monotonic revision of the returned canonical history.",
-        "schema": {"type": "integer", "minimum": 0},
+    )
+    history_schema = history_operation["responses"]["200"]["content"][
+        "application/json"
+    ]["schema"]
+    assert history_schema == {"$ref": "#/components/schemas/ChatHistoryPageRead"}
+    history_parameters = {
+        parameter["name"]: parameter for parameter in history_operation["parameters"]
     }
+    assert history_parameters["limit"]["schema"] == {
+        "type": "integer",
+        "maximum": 100,
+        "minimum": 1,
+        "default": 50,
+        "title": "Limit",
+    }
+    assert history_parameters["before"]["required"] is False
+
+    sync_operation = get_operation(
+        openapi_schema,
+        "/api/v1/chat/threads/{thread_id}/messages/sync",
+        "get",
+    )
+    assert sync_operation["responses"]["200"]["content"]["application/json"][
+        "schema"
+    ] == {"$ref": "#/components/schemas/ChatHistorySyncRead"}
+    after_revision = next(
+        parameter
+        for parameter in sync_operation["parameters"]
+        if parameter["name"] == "after_revision"
+    )
+    assert after_revision["required"] is True
+    assert after_revision["schema"]["minimum"] == 0
 
     observation_response = get_operation(
         openapi_schema,
@@ -62,7 +98,6 @@ def test_openapi_chat_observation_and_history_revision(openapi_schema: dict) -> 
     observation = openapi_schema["components"]["schemas"]["ChatThreadObservation"]
     assert observation["additionalProperties"] is False
     assert set(observation["required"]) == {
-        "thread_id",
         "canonical_revision",
         "activity",
     }
@@ -93,26 +128,31 @@ def test_openapi_chat_command_requests_are_strict_and_operation_specific(
 
     stream_union = openapi_schema["components"]["schemas"]["ChatStreamRequest"]
     assert stream_union["discriminator"] == {
-        "propertyName": "trigger",
+        "propertyName": "command",
         "mapping": {
-            "regenerate-message": "#/components/schemas/ChatStreamRegenerateRequest",
-            "submit-message": "#/components/schemas/ChatStreamSubmitRequest",
+            "edit": "#/components/schemas/ChatStreamEditRequest",
+            "regenerate": "#/components/schemas/ChatStreamRegenerateRequest",
+            "submit": "#/components/schemas/ChatStreamSubmitRequest",
         },
     }
     assert stream_union["oneOf"] == [
         {"$ref": "#/components/schemas/ChatStreamSubmitRequest"},
+        {"$ref": "#/components/schemas/ChatStreamEditRequest"},
         {"$ref": "#/components/schemas/ChatStreamRegenerateRequest"},
     ]
 
     stream_members = {
         "ChatStreamSubmitRequest": (
-            runtime_fields
-            | {"action", "id", "message", "selections", "trigger", "workspaceState"},
-            {"id", "message", "trigger", "workspaceState"},
+            runtime_fields | {"command", "text", "selections", "workspaceState"},
+            {"command", "text", "workspaceState"},
+        ),
+        "ChatStreamEditRequest": (
+            runtime_fields | {"command", "targetMessageId", "text", "workspaceState"},
+            {"command", "targetMessageId", "text", "workspaceState"},
         ),
         "ChatStreamRegenerateRequest": (
-            runtime_fields | {"id", "messageId", "trigger"},
-            {"id", "messageId", "trigger"},
+            runtime_fields | {"command", "targetMessageId"},
+            {"command", "targetMessageId"},
         ),
     }
     for schema_name, (properties, required) in stream_members.items():
@@ -120,6 +160,19 @@ def test_openapi_chat_command_requests_are_strict_and_operation_specific(
         assert request_schema["additionalProperties"] is False
         assert set(request_schema["properties"]) == properties
         assert set(request_schema["required"]) == required
+        for runtime_field in runtime_fields:
+            assert request_schema["properties"][runtime_field]["type"] == "string"
+    assert {
+        "ChatStreamEditActionRequest",
+        "PdfChatSubmittedMessageRequest",
+        "PdfChatTextPartRequest",
+    }.isdisjoint(openapi_schema["components"]["schemas"])
+    assert (
+        openapi_schema["components"]["schemas"]["ChatStreamSubmitRequest"][
+            "properties"
+        ]["text"]["maxLength"]
+        == 20_000
+    )
 
     request_schemas_by_path = {
         "/api/v1/chat/threads/{thread_id}/stream": "ChatStreamRequest",
@@ -156,35 +209,37 @@ def test_openapi_omits_legacy_chat_lifecycle_contracts(openapi_schema: dict) -> 
     assert legacy_schemas.isdisjoint(openapi_schema["components"]["schemas"])
 
 
-def test_openapi_chat_message_metadata_is_typed_and_allowlisted(
+def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
     openapi_schema: dict,
 ) -> None:
-    message_schema = openapi_schema["components"]["schemas"]["ChatMessageRead"]
-    metadata_json = schema_properties(openapi_schema, "ChatMessageRead")[
-        "metadata_json"
-    ]
-
-    assert "metadata_json" in message_schema["required"]
-    object_schema = metadata_json["anyOf"][0]
-    assert object_schema == {"$ref": "#/components/schemas/PublicChatMessageMetadata"}
-    public_metadata = openapi_schema["components"]["schemas"][
-        "PublicChatMessageMetadata"
-    ]
-    assert public_metadata["additionalProperties"] is False
-    assert set(public_metadata["properties"]) == {
+    components = openapi_schema["components"]["schemas"]
+    human = components["ChatHumanHistoryMessageRead"]
+    assistant = components["ChatAssistantHistoryMessageRead"]
+    assert human["additionalProperties"] is False
+    assert assistant["additionalProperties"] is False
+    assert set(human["properties"]) == {"id", "role", "text", "selections"}
+    assert set(human["required"]) == {"id", "role", "text"}
+    assert set(assistant["properties"]) == {
+        "id",
+        "role",
+        "parts",
         "citation_context",
-        "selections",
-        "ui_parts",
     }
-    assert not public_metadata.get("required")
-    for property_name in ("citation_context", "selections", "ui_parts"):
-        property_schema = public_metadata["properties"][property_name]
-        assert property_schema.get("type") != "null"
-        assert all(
-            candidate.get("type") != "null"
-            for candidate in property_schema.get("anyOf", [])
-        )
-    assert "canonical_checkpoint" not in public_metadata["properties"]
+    assert set(assistant["required"]) == {"id", "role", "parts"}
+    assert human["properties"]["role"]["const"] == "human"
+    assert assistant["properties"]["role"]["const"] == "ai"
+    assert {
+        "thread_id",
+        "content",
+        "metadata_json",
+        "created_at",
+        "updated_at",
+    }.isdisjoint(human["properties"] | assistant["properties"])
+    assert {
+        "ChatMessageRead",
+        "PublicChatMessageMetadata",
+        "ChatThreadRead",
+    }.isdisjoint(components)
 
     selection = openapi_schema["components"]["schemas"]["PublicChatSelection"]
     assert selection["additionalProperties"] is False
@@ -202,7 +257,7 @@ def test_openapi_chat_message_metadata_is_typed_and_allowlisted(
         "selection_expansion",
     }.isdisjoint(selection["properties"])
 
-    ui_parts = public_metadata["properties"]["ui_parts"]["items"]
+    ui_parts = assistant["properties"]["parts"]["items"]
     expected_part_types = {
         "step-start",
         "text",
@@ -218,7 +273,6 @@ def test_openapi_chat_message_metadata_is_typed_and_allowlisted(
     assert ui_parts["discriminator"]["propertyName"] == "type"
     assert set(ui_parts["discriminator"]["mapping"]) == expected_part_types
 
-    components = openapi_schema["components"]["schemas"]
     public_part_schema_names: set[str] = set()
     for variant in ui_parts["oneOf"]:
         schema_name = variant["$ref"].rsplit("/", 1)[-1]
@@ -260,30 +314,68 @@ def test_openapi_chat_message_metadata_is_typed_and_allowlisted(
         ]
     } == {"string", "null"}
 
-    retrieval_result = components["PublicRetrievalResult"]
-    statement_items = retrieval_result["properties"]["statements"]["items"]
-    assert statement_items == {
-        "$ref": "#/components/schemas/PublicRetrievalStatementResult"
-    }
-    retrieval_statement = components["PublicRetrievalStatementResult"]
-    assert retrieval_statement["additionalProperties"] is False
-    assert set(retrieval_statement["properties"]) == {
-        "name",
-        "references",
-        "used_by",
-    }
-    assert set(retrieval_statement["required"]) == {
-        "name",
-        "references",
-        "used_by",
-    }
-
-    statement_result = components["PublicStatementSearchResult"]
-    assert statement_result["properties"]["equations"]["items"] == {"type": "string"}
-
     for content_part_name in ("PublicTextPart", "PublicReasoningPart"):
         assert "state" in components[content_part_name]["required"]
+    pending_tool = components["PublicRetrieveProjectContextInputPart"]
+    completed_tool = components["PublicRetrieveProjectContextOutputPart"]
+    failed_tool = components["PublicRetrieveProjectContextErrorPart"]
+    assert set(pending_tool["properties"]) == {
+        "type",
+        "toolCallId",
+        "title",
+        "state",
+        "input",
+    }
+    assert set(completed_tool["properties"]) == {
+        "type",
+        "toolCallId",
+        "title",
+        "state",
+    }
+    assert set(failed_tool["properties"]) == {
+        "type",
+        "toolCallId",
+        "title",
+        "state",
+        "errorText",
+    }
+    assert completed_tool["additionalProperties"] is False
+    assert failed_tool["additionalProperties"] is False
+    assert components["PublicToolInputSummary"]["properties"]["summary"] == {
+        "maxLength": 200,
+        "minLength": 1,
+        "title": "Summary",
+        "type": "string",
+    }
+    assert failed_tool["properties"]["errorText"]["maxLength"] == 200
+
+    rag_source = components["PublicRagCitationSource"]
+    assert set(rag_source["properties"]) == {
+        "citationId",
+        "sourceRef",
+        "documentId",
+        "title",
+        "chunkId",
+        "target",
+        "snippet",
+    }
     assert "snippet" in components["PublicRagCitationSource"]["required"]
+    statement_source = components["PublicStatementSearchSourceData"]
+    assert set(statement_source["properties"]) == {
+        "citationId",
+        "documentId",
+        "title",
+        "statementIndex",
+        "name",
+        "target",
+    }
+    assert {
+        "PublicRetrievalResult",
+        "PublicRetrievalStatementResult",
+        "PublicDocumentMarkdownRead",
+        "PublicStatementSearchResult",
+        "PublicStatementMentionResolution",
+    }.isdisjoint(components)
 
     mention = components["PublicStatementMentionOccurrence"]
     assert set(mention["required"]) == {
@@ -293,52 +385,6 @@ def test_openapi_chat_message_metadata_is_typed_and_allowlisted(
         "overlap_group",
         "statement_index",
         "statement_name",
-        "resolution",
-    }
-    resolution = components["PublicStatementMentionResolution"]
-    assert resolution["properties"]["method"] == {
-        "enum": [
-            "exact",
-            "exact_alias",
-            "exact_plural",
-            "type_typo",
-            "unique_label_fallback",
-            "parent_label_fallback",
-            "duplicate_fallback",
-            "exact_untyped_name",
-        ],
-        "title": "Method",
-        "type": "string",
-    }
-    assert resolution["properties"]["matched_label_kind"] == {
-        "anyOf": [
-            {
-                "enum": ["author_label", "system_number", "declared_alias"],
-                "type": "string",
-            },
-            {"const": "name", "type": "string"},
-        ],
-        "title": "Matched Label Kind",
-    }
-    assert resolution["properties"]["label_normalization_tier"] == {
-        "enum": ["exact", "terminal_punctuation", "parent_subitem"],
-        "title": "Label Normalization Tier",
-        "type": "string",
-    }
-    assert resolution["properties"]["type_match_method"] == {
-        "anyOf": [
-            {
-                "enum": ["exact", "exact_alias", "exact_plural", "type_typo"],
-                "type": "string",
-            },
-            {"type": "null"},
-        ],
-        "title": "Type Match Method",
-    }
-    assert resolution["properties"]["tie_breaker"] == {
-        "enum": ["none", "statement_index"],
-        "title": "Tie Breaker",
-        "type": "string",
     }
 
 
@@ -347,13 +393,11 @@ def test_openapi_chat_history_exposes_only_visible_roles_and_no_private_snapshot
 ) -> None:
     components = openapi_schema["components"]["schemas"]
 
-    assert components["ChatMessageRole"] == {
-        "description": "Visible conversation message roles.",
-        "enum": ["human", "ai"],
-        "title": "ChatMessageRole",
-        "type": "string",
-    }
-    assert "turn_context_json" not in components["ChatMessageRead"]["properties"]
+    for schema_name in (
+        "ChatHumanHistoryMessageRead",
+        "ChatAssistantHistoryMessageRead",
+    ):
+        assert "turn_context_json" not in components[schema_name]["properties"]
     assert not any("TurnContext" in schema_name for schema_name in components)
 
 
@@ -370,46 +414,39 @@ def test_representative_chat_history_validates_against_openapi_response_schema(
         "components": openapi_schema["components"],
         **response_schema,
     }
-    messages = [
-        {
-            "id": "00000000-0000-0000-0000-000000000001",
-            "thread_id": "00000000-0000-0000-0000-000000000010",
-            "role": "human",
-            "content": "Question",
-            "metadata_json": None,
-            "created_at": "2026-01-01T00:00:00Z",
-            "updated_at": "2026-01-01T00:00:00Z",
-        },
-        {
-            "id": "00000000-0000-0000-0000-000000000002",
-            "thread_id": "00000000-0000-0000-0000-000000000010",
-            "role": "ai",
-            "content": "Answer",
-            "metadata_json": {
-                "ui_parts": [
+    page = {
+        "canonical_revision": 8,
+        "has_more": False,
+        "next_cursor": None,
+        "messages": [
+            {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "role": "human",
+                "text": "Question",
+            },
+            {
+                "id": "00000000-0000-0000-0000-000000000002",
+                "role": "ai",
+                "parts": [
                     {
                         "type": "tool-statement_search",
                         "toolCallId": "statement-null",
                         "state": "output-available",
                         "title": "Using statement search",
-                        "input": {"query": "Missing theorem"},
-                        "output": None,
                     }
                 ],
                 "citation_context": {"current_pdf_document_id": None},
             },
-            "created_at": "2026-01-01T00:00:00Z",
-            "updated_at": "2026-01-01T00:00:00Z",
-        },
-    ]
+        ],
+    }
 
-    Draft202012Validator(validation_schema).validate(messages)
+    Draft202012Validator(validation_schema).validate(page)
 
 
 def test_openapi_chat_thread_workspace_state_uses_camel_case_aliases(
     openapi_schema: dict,
 ) -> None:
-    thread_properties = schema_properties(openapi_schema, "ChatThreadRead")
+    thread_properties = schema_properties(openapi_schema, "ChatThreadDetailRead")
     request_properties = schema_properties(
         openapi_schema,
         "ChatThreadWorkspaceStateUpdate",
@@ -440,13 +477,11 @@ def test_openapi_chat_thread_workspace_state_uses_camel_case_aliases(
     assert request_schema["additionalProperties"] is False
     assert "schemaVersion" not in request_properties
     assert set(response_properties) == {
-        "schemaVersion",
         "openDocumentIds",
         "activeDocumentId",
         "pageByDocumentId",
     }
     assert set(response_schema["required"]) == {
-        "schemaVersion",
         "openDocumentIds",
         "activeDocumentId",
         "pageByDocumentId",
@@ -473,26 +508,34 @@ def test_openapi_uses_thread_summaries_only_for_project_list(
         "id",
         "project_id",
         "title",
-        "created_at",
         "updated_at",
     }
     assert set(summary_schema["required"]) == set(summary_schema["properties"])
 
-    full_threadoperations = (
+    detail_operations = (
         ("/api/v1/projects/{project_id}/chat/threads", "post", "200"),
         ("/api/v1/chat/threads/{thread_id}", "get", "200"),
-        ("/api/v1/chat/threads/{thread_id}", "patch", "200"),
         (
             "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/fork",
             "post",
             "201",
         ),
     )
-    for path, method, status_code in full_threadoperations:
+    for path, method, status_code in detail_operations:
         response_schema = get_operation(openapi_schema, path, method)["responses"][
             status_code
         ]["content"]["application/json"]["schema"]
-        assert response_schema == {"$ref": "#/components/schemas/ChatThreadRead"}
+        assert response_schema == {"$ref": "#/components/schemas/ChatThreadDetailRead"}
+
+    rename_schema = get_operation(
+        openapi_schema,
+        "/api/v1/chat/threads/{thread_id}",
+        "patch",
+    )["responses"]["200"]["content"]["application/json"]["schema"]
+    assert rename_schema == {"$ref": "#/components/schemas/ChatThreadRenameRead"}
+    assert set(
+        openapi_schema["components"]["schemas"]["ChatThreadRenameRead"]["properties"]
+    ) == {"id", "title", "updated_at"}
 
 
 def test_openapi_exposes_only_server_generated_thread_creation(

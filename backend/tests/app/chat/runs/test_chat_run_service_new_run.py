@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
+from pydantic import TypeAdapter
 from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -22,7 +23,7 @@ from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.runs.replacement import apply_replacement_plan
-from app.chat.runs.commands import ChatSubmitCommand, ExplicitEditSelections
+from app.chat.runs.commands import ChatSubmitCommand
 from app.chat.runs.service import (
     CanonicalRunBase,
     CanonicalRunBaseKind,
@@ -55,6 +56,9 @@ from tests.app.chat_run_service_helpers import (
 from tests.app.chat_agent_helpers import _prepared_pdf_chat_context
 
 
+_CHAT_STREAM_REQUEST_ADAPTER = TypeAdapter(ChatStreamRequest)
+
+
 def _valid_chat_selection() -> dict[str, object]:
     return {
         "document_id": str(uuid4()),
@@ -71,15 +75,10 @@ def _valid_chat_selection() -> dict[str, object]:
 def _admit_public_submit_selection(
     selection: dict[str, object],
 ) -> ActiveSelectionRequest:
-    request = ChatStreamRequest.model_validate(
+    request = _CHAT_STREAM_REQUEST_ADAPTER.validate_python(
         {
-            "id": str(uuid4()),
-            "trigger": "submit-message",
-            "message": {
-                "id": str(uuid4()),
-                "role": "user",
-                "parts": [{"type": "text", "text": "question"}],
-            },
+            "command": "submit",
+            "text": "question",
             "selections": [selection],
             "workspaceState": empty_workspace_state_payload(),
         }
@@ -295,10 +294,7 @@ async def test_null_only_offsets_persist_as_null_and_survive_edit_regeneration(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=admitted.human_message_id,
-            payload=chat_edit_command(
-                message="edited question",
-                selection_intent=ExplicitEditSelections(selection_requests(selection)),
-            ),
+            payload=chat_edit_command(message="edited question"),
         )
         await apply_replacement_plan(
             repository=ChatRepository(session),
@@ -372,7 +368,6 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
-    message_id = uuid4()
     selection = {
         "document_id": str(document_id),
         "text": "selected text",
@@ -389,7 +384,6 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
             thread_id=thread_id,
             payload=chat_submit_command(
                 message="Explain the proof",
-                message_id=message_id,
                 **workspace_command_fields(
                     open_document_ids=(document_id,),
                     active_document_id=document_id,
@@ -399,6 +393,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
             ),
         )
         await session.commit()
+    message_id = prepared.human_message_id
 
     assert prepared.thread_id == thread_id
     assert prepared.canonical_base == CanonicalRunBase.initial()
@@ -623,6 +618,7 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
             role=ChatMessageRole.ai,
             content="Baseline answer",
             turn_id=initial.turn_id,
+            canonical_index=1,
         )
         await session.commit()
 
@@ -725,6 +721,7 @@ async def test_new_turn_document_diff_has_history_independent_sql_work(
                 role=ChatMessageRole.ai,
                 content="Initial answer",
                 turn_id=initial.turn_id,
+                canonical_index=1,
             )
             await session.commit()
         async with session_factory() as session:
@@ -837,7 +834,6 @@ async def test_foreign_later_selection_rejects_complete_run_without_side_effects
     project_id, document_id = await app_factory.create_project_with_document()
     _, foreign_document_id = await app_factory.create_project_with_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
-    message_id = uuid4()
     selections = [
         _selection_for(document_id, text_value="valid first"),
         _selection_for(foreign_document_id, text_value="foreign second"),
@@ -851,21 +847,12 @@ async def test_foreign_later_selection_rejects_complete_run_without_side_effects
                 thread_id=thread_id,
                 payload=chat_submit_command(
                     message="Reject all",
-                    message_id=message_id,
                     selections=selection_requests(*selections),
                 ),
             )
     async with session_factory() as session:
         messages = await list_persisted_chat_messages(session, thread_id)
-        anchors = list(
-            (
-                await session.scalars(
-                    select(DocumentChatAnchor).where(
-                        DocumentChatAnchor.message_id == message_id
-                    )
-                )
-            ).all()
-        )
+        anchors = list((await session.scalars(select(DocumentChatAnchor))).all())
     assert messages == []
     assert anchors == []
 
@@ -922,7 +909,6 @@ async def test_prepare_new_run_persists_compact_selection_anchors(
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
-    message_id = uuid4()
     selection = {
         "document_id": str(document_id),
         "text": "selected text",
@@ -957,7 +943,6 @@ async def test_prepare_new_run_persists_compact_selection_anchors(
             thread_id=thread_id,
             payload=chat_submit_command(
                 message="Explain the proof",
-                message_id=message_id,
                 selections=[
                     _admit_public_submit_selection(selection),
                     _admit_public_submit_selection(second_selection),

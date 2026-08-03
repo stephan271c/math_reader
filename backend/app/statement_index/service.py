@@ -192,7 +192,6 @@ class StatementIndexService:
         *,
         document_id: UUID,
         query: str,
-        tool_call_id: str | None = None,
     ) -> tuple[StatementSearchResult, StatementSearchSourceArtifact] | None:
         """Search by name and return both model payload and source artifact."""
 
@@ -204,7 +203,7 @@ class StatementIndexService:
             return None
         return (
             statement_search_model_result(record),
-            statement_search_source_artifact(record, tool_call_id=tool_call_id),
+            statement_search_source_artifact(record),
         )
 
     async def search_document_statement_detail(

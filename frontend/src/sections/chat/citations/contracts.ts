@@ -1,98 +1,21 @@
 import { z } from "zod";
 
 import type {
-  PublicStatementMentionAnnotationsData,
-  PublicStatementMentionResolution,
-  PublicStatementSearchSourceIdentifier,
-} from "@/lib/api-client/types.gen";
-import type {
+  CitationPreferredTarget,
   RagSourcesData,
+  StatementMentionAnnotationsData,
   StatementSearchSourceData,
-  StatementNameIdentifierKind,
 } from "@/lib/chat/types";
 import type {
   DrawableHighlightRegion,
   SourceHighlightRegion,
 } from "@/lib/pdf/highlights";
 
-export const statementNameIdentifierKinds = {
-  author_label: "author_label",
-  system_number: "system_number",
-  declared_alias: "declared_alias",
-} as const satisfies Record<
-  StatementNameIdentifierKind,
-  StatementNameIdentifierKind
->;
-
-export const statementNameIdentifierKindSchema = z.enum(
-  statementNameIdentifierKinds,
-);
-
-export const statementMentionResolutionMethods = {
-  exact: "exact",
-  exact_alias: "exact_alias",
-  exact_plural: "exact_plural",
-  type_typo: "type_typo",
-  unique_label_fallback: "unique_label_fallback",
-  parent_label_fallback: "parent_label_fallback",
-  duplicate_fallback: "duplicate_fallback",
-  exact_untyped_name: "exact_untyped_name",
-} as const satisfies Record<
-  PublicStatementMentionResolution["method"],
-  PublicStatementMentionResolution["method"]
->;
-
-export const statementMentionMatchedLabelKinds = {
-  author_label: "author_label",
-  system_number: "system_number",
-  declared_alias: "declared_alias",
-  name: "name",
-} as const satisfies Record<
-  PublicStatementMentionResolution["matched_label_kind"],
-  PublicStatementMentionResolution["matched_label_kind"]
->;
-
-export const statementMentionLabelNormalizationTiers = {
-  exact: "exact",
-  terminal_punctuation: "terminal_punctuation",
-  parent_subitem: "parent_subitem",
-} as const satisfies Record<
-  PublicStatementMentionResolution["label_normalization_tier"],
-  PublicStatementMentionResolution["label_normalization_tier"]
->;
-
-type StatementMentionTypeMatchMethod = NonNullable<
-  PublicStatementMentionResolution["type_match_method"]
->;
-
-export const statementMentionTypeMatchMethods = {
-  exact: "exact",
-  exact_alias: "exact_alias",
-  exact_plural: "exact_plural",
-  type_typo: "type_typo",
-} as const satisfies Record<
-  StatementMentionTypeMatchMethod,
-  StatementMentionTypeMatchMethod
->;
-
-export const statementMentionTieBreakers = {
-  none: "none",
-  statement_index: "statement_index",
-} as const satisfies Record<
-  PublicStatementMentionResolution["tie_breaker"],
-  PublicStatementMentionResolution["tie_breaker"]
->;
-
 const nonNegativeIntegerSchema = z
   .number()
   .int()
   .min(0)
   .refine((value) => Number.isFinite(value), "Expected a finite integer");
-
-const positiveIntegerSchema = nonNegativeIntegerSchema.refine(
-  (value) => value > 0,
-  "Expected a positive integer",
-);
 
 const finiteNumberSchema = z
   .number()
@@ -106,8 +29,6 @@ const nonBlankStringSchema = z
 const nonBlankUnmodifiedStringSchema = z
   .string()
   .refine((value) => value.trim().length > 0, "Expected a non-empty string");
-
-const nullableStringSchema = z.string().nullable();
 
 const bbox2dSchema = z
   .tuple([
@@ -164,85 +85,25 @@ export const pageIndicesSchema = z.array(nonNegativeIntegerSchema);
 export const lineRegionsSchema = z.array(lineRegionSchema);
 export const pdfRegionsSchema = z.array(pdfRegionSchema);
 
-export const statementSearchSourceTargetSchema = z
-  .object({
-    kind: z.enum(["statement", "proof"]),
-    label: nonBlankStringSchema,
-    page_indices: pageIndicesSchema,
-    line_regions: lineRegionsSchema,
-    pdf_regions: pdfRegionsSchema,
-  })
-  .strict();
-
-export const statementSearchSourceIdentifierSchema = z
-  .object({
-    kind: statementNameIdentifierKindSchema,
-    normalized_type: z.string().nullable().optional(),
-    normalized_label: nonBlankStringSchema,
-    display_value: nonBlankStringSchema,
-  })
-  .strict() satisfies z.ZodType<PublicStatementSearchSourceIdentifier>;
-
-const statementMentionResolutionSchema = z
-  .object({
-    method: z.enum(statementMentionResolutionMethods),
-    matched_label_kind: z.enum(statementMentionMatchedLabelKinds),
-    label_normalization_tier: z.enum(statementMentionLabelNormalizationTiers),
-    canonical_type: z.string().nullable(),
-    matched_alias: z.string().nullable(),
-    type_edit_distance: nonNegativeIntegerSchema.nullable(),
-    type_match_method: z.enum(statementMentionTypeMatchMethods).nullable(),
-    candidate_count: positiveIntegerSchema,
-    tied_candidate_count: positiveIntegerSchema,
-    ambiguous: z.boolean(),
-    tie_breaker: z.enum(statementMentionTieBreakers),
-    alternatives: z.array(nonNegativeIntegerSchema),
-  })
-  .strict()
-  .superRefine((resolution, context) => {
-    if (resolution.tied_candidate_count > resolution.candidate_count) {
-      context.addIssue({
-        code: "custom",
-        message: "Tied candidates must be included in candidate count",
-        path: ["tied_candidate_count"],
-      });
-    }
-    const expectedAmbiguous = resolution.tied_candidate_count > 1;
-    if (resolution.ambiguous !== expectedAmbiguous) {
-      context.addIssue({
-        code: "custom",
-        message: "Ambiguity must match tied candidate count",
-        path: ["ambiguous"],
-      });
-    }
-    const expectedTieBreaker = expectedAmbiguous ? "statement_index" : "none";
-    if (resolution.tie_breaker !== expectedTieBreaker) {
-      context.addIssue({
-        code: "custom",
-        message: "Tie breaker must match ambiguity",
-        path: ["tie_breaker"],
-      });
-    }
-    const expectedAlternativeCount = expectedAmbiguous
-      ? resolution.tied_candidate_count
-      : 0;
-    if (resolution.alternatives.length !== expectedAlternativeCount) {
-      context.addIssue({
-        code: "custom",
-        message: "Alternatives must match tied candidates",
-        path: ["alternatives"],
-      });
-    }
-    if (
-      new Set(resolution.alternatives).size !== resolution.alternatives.length
-    ) {
-      context.addIssue({
-        code: "custom",
-        message: "Alternatives must be unique",
-        path: ["alternatives"],
-      });
-    }
-  }) satisfies z.ZodType<PublicStatementMentionResolution>;
+export const citationPreferredTargetSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("lines"),
+      regions: lineRegionsSchema.min(1),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("pdf"),
+      pageIndices: pageIndicesSchema,
+      regions: pdfRegionsSchema,
+    })
+    .strict()
+    .refine(
+      (target) => target.pageIndices.length > 0 || target.regions.length > 0,
+      "Expected PDF target geometry",
+    ),
+]) satisfies z.ZodType<CitationPreferredTarget>;
 
 const statementMentionOccurrenceSchema = z
   .object({
@@ -252,7 +113,6 @@ const statementMentionOccurrenceSchema = z
     overlap_group: nonBlankUnmodifiedStringSchema.nullable(),
     statement_index: nonNegativeIntegerSchema,
     statement_name: nonBlankUnmodifiedStringSchema,
-    resolution: statementMentionResolutionSchema,
   })
   .strict()
   .superRefine((occurrence, context) => {
@@ -263,62 +123,39 @@ const statementMentionOccurrenceSchema = z
         path: ["end_utf16"],
       });
     }
-    if (
-      occurrence.resolution.ambiguous &&
-      !occurrence.resolution.alternatives.includes(occurrence.statement_index)
-    ) {
-      context.addIssue({
-        code: "custom",
-        message: "Ambiguous alternatives must include the selected statement",
-        path: ["resolution", "alternatives"],
-      });
-    }
   });
 
 export const statementMentionAnnotationsDataSchema = z
   .object({
     occurrences: z.array(statementMentionOccurrenceSchema),
   })
-  .strict() satisfies z.ZodType<PublicStatementMentionAnnotationsData>;
+  .strict() satisfies z.ZodType<StatementMentionAnnotationsData>;
 
 export const statementSearchSourceDataSchema = z
   .object({
-    toolCallId: nonBlankStringSchema,
-    document_id: nonBlankStringSchema,
-    document_title: z.string(),
-    statement_index: nonNegativeIntegerSchema,
+    citationId: nonBlankStringSchema,
+    documentId: nonBlankStringSchema,
+    title: z.string(),
+    statementIndex: nonNegativeIntegerSchema,
     name: z.string(),
-    statement_type: z.string().nullable().optional(),
-    author_label: z.string().nullable().optional(),
-    system_number: z.string().nullable().optional(),
-    identifiers: z.array(statementSearchSourceIdentifierSchema).optional(),
-    aliases: z.array(nonBlankStringSchema).optional(),
-    targets: z.array(statementSearchSourceTargetSchema),
+    target: citationPreferredTargetSchema.nullable(),
   })
   .strict() satisfies z.ZodType<StatementSearchSourceData>;
 
 export const ragSourceDataSchema = z
   .object({
-    sourceId: nonBlankStringSchema,
+    citationId: nonBlankStringSchema,
     sourceRef: nonBlankStringSchema,
     documentId: nonBlankStringSchema,
-    documentRef: nonBlankStringSchema,
-    documentTitle: z.string(),
-    chunkId: nonBlankStringSchema,
-    citationId: nonBlankStringSchema,
     title: z.string(),
-    pageIndices: pageIndicesSchema,
-    markdownStartLine: nonNegativeIntegerSchema.nullable().default(null),
-    markdownEndLine: nonNegativeIntegerSchema.nullable().default(null),
-    line_regions: lineRegionsSchema,
-    pdf_regions: pdfRegionsSchema,
-    snippet: nullableStringSchema.default(null),
+    chunkId: nonBlankStringSchema,
+    target: citationPreferredTargetSchema.nullable(),
+    snippet: z.string().nullable(),
   })
   .strict();
 
 export const ragSourcesDataSchema = z
   .object({
-    toolCallId: nonBlankStringSchema,
     sources: z.array(ragSourceDataSchema),
   })
   .strict() satisfies z.ZodType<RagSourcesData>;
