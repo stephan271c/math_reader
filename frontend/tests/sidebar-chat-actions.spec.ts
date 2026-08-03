@@ -2,8 +2,10 @@ import { expect, test } from "./fixtures/test";
 
 import { seedExtractionSettings } from "./fixtures/browser-support";
 import { API_ORIGIN } from "./fixtures/api-core";
+import { openOrActivateProjectDocument } from "./fixtures/project-document-navigation";
 
 import {
+  DOC_INDEXED_ID,
   PROJECT_ALPHA_ID,
   PROJECT_BETA_ID,
   setupSidebarWorkflowMocks,
@@ -39,13 +41,7 @@ test("chat composition workflows preserve commands, edit, regeneration, toggles,
     .click();
   await page.getByText("First thread").click();
   await page.getByRole("button", { name: "Documents" }).click();
-  const openSelectionDocumentCard = page
-    .getByText("Indexed Paper", { exact: true })
-    .locator("xpath=ancestor::div[contains(@class, 'rounded-2xl')][1]");
-  await openSelectionDocumentCard.getByRole("button", { name: "Open" }).click();
-  await expect(
-    openSelectionDocumentCard.getByRole("button", { name: "Active" }),
-  ).toBeVisible({ timeout: 15000 });
+  await openOrActivateProjectDocument(page, DOC_INDEXED_ID, "Indexed Paper");
 
   const statementCitationButton = page
     .getByRole("button", { name: "Indexed Paper: Lemma 1" })

@@ -216,6 +216,7 @@ test("ProjectDocumentList renders valid local document cards", () => {
 
   assert.match(html, /Local\.pdf/);
   assert.match(html, /uploading/);
+  assert.match(html, /aria-current="true"/);
   assert.match(html, /aria-label="Activate Local\.pdf"/);
   assert.doesNotMatch(html, />Activate</);
   assert.doesNotMatch(html, />Active</);
@@ -399,7 +400,9 @@ test("buildProjectDocumentListItems exposes statement extraction retry actions",
     [{ disabled: true, label: "Resume extraction", loading: true }],
   );
 
-  item.retryActions[0]?.onClick?.();
+  const [retryAction] = item.retryActions;
+  assert.ok(retryAction);
+  retryAction.onClick();
 
   assert.deepEqual(retryRequests, [
     { type: "resume-statements", documentId: "doc-1" },
@@ -441,7 +444,9 @@ test("buildProjectDocumentListItems exposes OCR retry action", () => {
     [{ disabled: false, label: "Retry OCR", loading: false }],
   );
 
-  item.retryActions[0]?.onClick?.();
+  const [retryAction] = item.retryActions;
+  assert.ok(retryAction);
+  retryAction.onClick();
 
   assert.deepEqual(retryRequests, [{ type: "retry-ocr", documentId: "doc-1" }]);
 });
@@ -490,7 +495,9 @@ test("buildProjectDocumentListItems exposes interrupted indexing resume action",
   );
   assert.equal(item.statusLabel, "Embedding interrupted after 5/20 chunks");
 
-  item.retryActions[0]?.onClick?.();
+  const [retryAction] = item.retryActions;
+  assert.ok(retryAction);
+  retryAction.onClick();
 
   assert.deepEqual(retryRequests, [
     { type: "resume-indexing", documentId: "doc-1" },
@@ -536,7 +543,9 @@ test("buildProjectDocumentListItems routes OCR-complete stale progress to statem
     ["Resume extraction"],
   );
 
-  item.retryActions[0]?.onClick?.();
+  const [retryAction] = item.retryActions;
+  assert.ok(retryAction);
+  retryAction.onClick();
 
   assert.deepEqual(retryRequests, [
     { type: "resume-statements", documentId: "doc-1" },
@@ -583,7 +592,9 @@ test("buildProjectDocumentListItems routes zero stale embedding progress to stat
     ["Resume extraction"],
   );
 
-  item.retryActions[0]?.onClick?.();
+  const [retryAction] = item.retryActions;
+  assert.ok(retryAction);
+  retryAction.onClick();
 
   assert.deepEqual(retryRequests, [
     { type: "resume-statements", documentId: "doc-1" },

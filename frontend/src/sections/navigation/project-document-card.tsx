@@ -24,6 +24,7 @@ export function ProjectDocumentCard(props: ProjectDocumentCardProps) {
       role="group"
     >
       <button
+        aria-current={props.item.active ? "true" : undefined}
         aria-label={props.item.cardAction.label}
         className="absolute inset-0 rounded-2xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2F6868]"
         onClick={props.item.cardAction.onClick}
@@ -59,7 +60,7 @@ export function ProjectDocumentCard(props: ProjectDocumentCardProps) {
         </div>
 
         {props.item.retryActions.length > 0 && (
-          <div className="pointer-events-auto mt-4 flex items-center gap-2">
+          <div className="mt-4 flex items-center gap-2">
             {props.item.retryActions.map((action) => (
               <DocumentListActionButton key={action.id} action={action} />
             ))}

@@ -86,7 +86,12 @@ test("project replacement removes prior PDFs and fences stale open completion", 
     await openSelectedProjectDetail(page, "Alpha Persisted Project");
     await openProjectDocumentsView(page, "Alpha Persisted Project");
     const thirdCard = projectDocumentCard(page, "Alpha Third Paper");
-    await thirdCard.getByRole("button", { name: "Open" }).click();
+    await thirdCard
+      .getByRole("button", {
+        exact: true,
+        name: "Open Alpha Third Paper",
+      })
+      .click();
     await delayedOpenStarted;
 
     await openSelectedProjectDetail(page, "Beta Newest Project");

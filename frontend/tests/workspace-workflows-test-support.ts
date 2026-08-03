@@ -1,19 +1,12 @@
 import { expect, type Page } from "./fixtures/test";
 
+import { projectDocumentCard } from "./fixtures/project-document-navigation";
 import { readProbeState } from "./fixtures/workspace-persistence/pdf-workspace";
 import {
   DOC_ALPHA_FIRST_ID,
   DOC_ALPHA_SECOND_ID,
   PROJECT_ALPHA_ID,
 } from "./fixtures/workspace-persistence/projects-documents";
-
-function projectDocumentCard(page: Page, title: string) {
-  return page
-    .getByText(title, { exact: true })
-    .locator(
-      "xpath=ancestor::div[.//button[normalize-space(.)='Open' or normalize-space(.)='Active' or normalize-space(.)='Activate']][1]",
-    );
-}
 
 function projectRoute(projectId: string, documentIds: string[] = []) {
   const params = new URLSearchParams({ projectId });

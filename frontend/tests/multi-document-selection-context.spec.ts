@@ -17,6 +17,7 @@ import {
   readTransientHighlightCount,
   readTransientHighlightLocations,
 } from "./fixtures/pdf-selection-interaction";
+import { openOrActivateProjectDocument } from "./fixtures/project-document-navigation";
 import {
   DOC_INDEXED_ID,
   DOC_SECOND_ID,
@@ -131,13 +132,6 @@ async function setupSelectionFixture(page: Page): Promise<SelectionFixture> {
   return { log, resolveBodies };
 }
 
-function documentCard(page: Page, title: string): Locator {
-  return page.getByRole("group", {
-    exact: true,
-    name: `Document: ${title}`,
-  });
-}
-
 async function showDocuments(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Documents" }).click();
 }
@@ -152,21 +146,10 @@ async function enterFirstThread(page: Page): Promise<void> {
 
 async function openOrActivateDocument(
   page: Page,
+  documentId: string,
   title: string,
 ): Promise<void> {
-  const card = documentCard(page, title);
-  const active = card.getByRole("button", { name: "Active" });
-  if (!(await active.isVisible())) {
-    const open = card.getByRole("button", { name: "Open" });
-    if (await open.isVisible()) {
-      await open.click();
-    } else {
-      await card.getByRole("button", { name: "Activate" }).click();
-    }
-  }
-  await expect(active).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator("embedpdf-container")).toBeVisible();
-  await expect.poll(() => isPdfPageReady(page), { timeout: 10_000 }).toBe(true);
+  await openOrActivateProjectDocument(page, documentId, title);
 }
 
 function pendingCard(page: Page, text: string): Locator {
@@ -284,12 +267,12 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
   await enterFirstThread(page);
   await showDocuments(page);
 
-  await openOrActivateDocument(page, "Indexed Paper");
+  await openOrActivateDocument(page, DOC_INDEXED_ID, "Indexed Paper");
   const alphaText = await addSelection(page, ALPHA_FIRST);
   await expect.poll(() => readTransientHighlightCount(page)).toBe(1);
   await expect(pendingCard(page, alphaText)).toContainText("Indexed Paper");
 
-  await openOrActivateDocument(page, "Second Indexed Paper");
+  await openOrActivateDocument(page, DOC_SECOND_ID, "Second Indexed Paper");
   await expect(pendingCard(page, alphaText)).toBeVisible();
   await expect.poll(() => readTransientHighlightCount(page)).toBe(0);
   const betaText = await addSelection(page, BETA, "middle");
@@ -299,7 +282,7 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
     expect.stringContaining(betaText),
   ]);
 
-  await openOrActivateDocument(page, "Indexed Paper");
+  await openOrActivateDocument(page, DOC_INDEXED_ID, "Indexed Paper");
   await expect.poll(() => readTransientHighlightCount(page)).toBe(1);
   await pendingCard(page, alphaText)
     .getByRole("button", { name: "Clear selection" })
@@ -308,9 +291,9 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
   await expect(pendingCard(page, betaText)).toBeVisible();
   await expect.poll(() => readTransientHighlightCount(page)).toBe(0);
 
-  await openOrActivateDocument(page, "Second Indexed Paper");
+  await openOrActivateDocument(page, DOC_SECOND_ID, "Second Indexed Paper");
   await expect.poll(() => readTransientHighlightCount(page)).toBe(1);
-  await openOrActivateDocument(page, "Indexed Paper");
+  await openOrActivateDocument(page, DOC_INDEXED_ID, "Indexed Paper");
   const readdedAlphaText = await addSelection(page, ALPHA_FIRST);
   expect(readdedAlphaText).toBe(alphaText);
   expect(await pendingCardTexts(page)).toEqual([
@@ -402,13 +385,13 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
 
   await chooseThread(page, "Second thread");
   await showDocuments(page);
-  await openOrActivateDocument(page, "Indexed Paper");
+  await openOrActivateDocument(page, DOC_INDEXED_ID, "Indexed Paper");
   await page.getByRole("button", { name: alphaText, exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
 
   await chooseThread(page, "Second thread");
   await showDocuments(page);
-  await openOrActivateDocument(page, "Second Indexed Paper");
+  await openOrActivateDocument(page, DOC_SECOND_ID, "Second Indexed Paper");
   await page.getByRole("button", { name: betaText, exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
 
@@ -450,7 +433,7 @@ test("two locations in one PDF append highlights and clear independently", async
   );
   await enterFirstThread(page);
   await showDocuments(page);
-  await openOrActivateDocument(page, "Indexed Paper");
+  await openOrActivateDocument(page, DOC_INDEXED_ID, "Indexed Paper");
 
   const firstText = await addSelection(page, ALPHA_FIRST);
   const firstHighlightLocations = await readTransientHighlightLocations(page);

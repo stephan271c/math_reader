@@ -5,7 +5,6 @@ export {
   DOC_BETA_ONLY_ID,
   DOC_MISSING_ID,
   LOCAL_ONLY_DOCUMENT_ID,
-  openDocumentFromProjects,
   openProjectDocumentsView,
   openProjectFolderList,
   openSelectedProjectDetail,

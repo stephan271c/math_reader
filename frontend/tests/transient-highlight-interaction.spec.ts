@@ -19,6 +19,7 @@ import type {
 } from "../src/lib/api-client/types.gen";
 import { API_ORIGIN, corsHeaders, fulfillJson } from "./fixtures/api-core";
 import { selectionPdfBuffer } from "./fixtures/api-factories";
+import { openOrActivateProjectDocument } from "./fixtures/project-document-navigation";
 import {
   DOC_INDEXED_ID,
   PROJECT_ALPHA_ID,
@@ -506,13 +507,7 @@ test("Math Reader transient highlights defer pointer interaction to the PDF text
     .click();
   await page.getByText("First thread").click();
   await page.getByRole("button", { name: "Documents" }).click();
-  const documentCard = page
-    .getByText("Indexed Paper", { exact: true })
-    .locator("xpath=ancestor::div[contains(@class, 'rounded-2xl')][1]");
-  await documentCard.getByRole("button", { name: "Open" }).click();
-  await expect(
-    documentCard.getByRole("button", { name: "Active" }),
-  ).toBeVisible({ timeout: 15_000 });
+  await openOrActivateProjectDocument(page, DOC_INDEXED_ID, "Indexed Paper");
 
   let initial: InstalledViewerInteractionProbe | null = null;
   await expect

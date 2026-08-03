@@ -824,14 +824,6 @@ export async function readProbeState(page: Page): Promise<ProbeState> {
   });
 }
 
-function documentCard(page: Page, title: string) {
-  return page
-    .getByText(title, { exact: true })
-    .locator(
-      "xpath=ancestor::div[.//button[normalize-space(.)='Open' or normalize-space(.)='Active' or normalize-space(.)='Activate']][1]",
-    );
-}
-
 function threadButton(page: Page, title: string) {
   return page
     .getByText(title, { exact: true })
@@ -901,17 +893,6 @@ export async function selectThreadViaProject(
 ) {
   await openSelectedProjectDetail(page, projectName);
   await selectThreadFromVisibleHistory(page, title);
-}
-
-export async function openDocumentFromProjects(page: Page, title: string) {
-  const card = documentCard(page, title);
-  await expect(card.getByRole("button", { name: "Open" })).toBeEnabled({
-    timeout: 15000,
-  });
-  await card.getByRole("button", { name: "Open" }).click();
-  await expect(card.getByRole("button", { name: "Active" })).toBeVisible({
-    timeout: 15000,
-  });
 }
 
 export async function reportDocumentPage(

@@ -146,6 +146,30 @@ export async function isPdfPageReady(page: Page): Promise<boolean> {
   }
 }
 
+export async function isPdfDocumentReady(
+  page: Page,
+  expectedViewerDocumentId: string,
+): Promise<boolean> {
+  try {
+    return await page
+      .locator("embedpdf-container")
+      .evaluate(async (container, expectedDocumentId) => {
+        const viewer = container as EmbedPdfViewerElement;
+        const registry = await viewer.registry;
+        const documentManager = registry
+          .getPlugin<DocumentManagerPlugin>("document-manager")
+          ?.provides();
+        if (!documentManager) return false;
+        return (
+          documentManager.getActiveDocumentId() === expectedDocumentId &&
+          Boolean(documentManager.getActiveDocument())
+        );
+      }, expectedViewerDocumentId);
+  } catch {
+    return false;
+  }
+}
+
 function browserPointFor(probe: ActivePageProbe, point: PdfPoint): PdfPoint {
   const scale = probe.pageBounds.width / probe.pageSize.width;
   return {

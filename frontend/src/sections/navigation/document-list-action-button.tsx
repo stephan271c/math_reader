@@ -3,13 +3,14 @@
 import { Loader2, RefreshCw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import type { DocumentListItemAction } from "./project-document-list-contracts";
+import type { DocumentRetryAction } from "./project-document-list-contracts";
 
 export function DocumentListActionButton(props: {
-  action: DocumentListItemAction;
+  action: DocumentRetryAction;
 }) {
   return (
     <Button
+      className="pointer-events-auto"
       size="sm"
       variant="outline"
       disabled={props.action.disabled}

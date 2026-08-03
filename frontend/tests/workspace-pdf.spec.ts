@@ -1,6 +1,7 @@
 import { expect, test } from "./fixtures/test";
 
 import { API_ORIGIN, corsHeaders, errorResponse } from "./fixtures/api-core";
+import { expectProjectDocumentActive } from "./fixtures/project-document-navigation";
 
 import { selectThreadViaProject } from "./fixtures/workspace-persistence/chat";
 import { readProbeState } from "./fixtures/workspace-persistence/pdf-workspace";
@@ -166,10 +167,17 @@ test("empty thread resume preserves focus and permits later PDF opens", async ({
 
   await openProjectDocumentsView(page, "Alpha Persisted Project");
   const secondCard = projectDocumentCard(page, "Alpha Second Paper");
-  await secondCard.getByRole("button", { name: "Open" }).click();
-  await expect(secondCard.getByRole("button", { name: "Active" })).toBeVisible({
-    timeout: 15000,
-  });
+  await secondCard
+    .getByRole("button", {
+      exact: true,
+      name: "Open Alpha Second Paper",
+    })
+    .click();
+  await expectProjectDocumentActive(
+    page,
+    DOC_ALPHA_SECOND_ID,
+    "Alpha Second Paper",
+  );
   await expectOpenDocumentSet(page, [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID]);
 
   // Hydration is event-owned. Once the explicit open is reflected in both the

@@ -6,6 +6,7 @@ import {
   errorResponse,
   installIdleChatObservationMock,
 } from "./fixtures/api-core";
+import { expectProjectDocumentActive } from "./fixtures/project-document-navigation";
 
 import {
   EARLY_ASSISTANT_MESSAGE,
@@ -171,10 +172,17 @@ test("existing-thread workspace changes persist only at the next human turn", as
   await openProjectDocumentsView(page, "Alpha Persisted Project");
 
   const firstCard = projectDocumentCard(page, "Alpha First Paper");
-  await firstCard.getByRole("button", { name: "Open" }).click();
-  await expect(firstCard.getByRole("button", { name: "Active" })).toBeVisible({
-    timeout: 15000,
-  });
+  await firstCard
+    .getByRole("button", {
+      exact: true,
+      name: "Open Alpha First Paper",
+    })
+    .click();
+  await expectProjectDocumentActive(
+    page,
+    DOC_ALPHA_FIRST_ID,
+    "Alpha First Paper",
+  );
   const navigationPanel = page.locator("aside").first();
   await navigationPanel.getByLabel("Close Alpha Second Paper").click();
   await advanceActiveDocumentToPageTwo(page, DOC_ALPHA_FIRST_ID);
@@ -332,10 +340,17 @@ test("new-chat viewer changes remain in the project reader session", async ({
     });
 
   const secondCard = projectDocumentCard(page, "Alpha Second Paper");
-  await secondCard.getByRole("button", { name: "Open" }).click();
-  await expect(secondCard.getByRole("button", { name: "Active" })).toBeVisible({
-    timeout: 15000,
-  });
+  await secondCard
+    .getByRole("button", {
+      exact: true,
+      name: "Open Alpha Second Paper",
+    })
+    .click();
+  await expectProjectDocumentActive(
+    page,
+    DOC_ALPHA_SECOND_ID,
+    "Alpha Second Paper",
+  );
   await expect
     .poll(() => readProbeState(page), { timeout: 20000 })
     .toMatchObject({
@@ -469,9 +484,16 @@ test("forking an earlier assistant captures live reader state and resumes additi
     const navigationPanel = page.locator("aside").first();
     await navigationPanel.getByLabel("Close Alpha Second Paper").click();
     const firstCard = projectDocumentCard(page, "Alpha First Paper");
-    await firstCard.getByRole("button", { name: "Activate" }).click();
-    await expect(firstCard.getByRole("button", { name: "Active" })).toBeVisible(
-      { timeout: 15000 },
+    await firstCard
+      .getByRole("button", {
+        exact: true,
+        name: "Activate Alpha First Paper",
+      })
+      .click();
+    await expectProjectDocumentActive(
+      page,
+      DOC_ALPHA_FIRST_ID,
+      "Alpha First Paper",
     );
     await advanceActiveDocumentToPageTwo(page, DOC_ALPHA_FIRST_ID);
     await expectOpenDocumentSet(page, [DOC_ALPHA_FIRST_ID, DOC_ALPHA_THIRD_ID]);
@@ -490,10 +512,17 @@ test("forking an earlier assistant captures live reader state and resumes additi
     await forkStarted;
 
     const secondCard = projectDocumentCard(page, "Alpha Second Paper");
-    await secondCard.getByRole("button", { name: "Open" }).click();
-    await expect(
-      secondCard.getByRole("button", { name: "Active" }),
-    ).toBeVisible({ timeout: 15000 });
+    await secondCard
+      .getByRole("button", {
+        exact: true,
+        name: "Open Alpha Second Paper",
+      })
+      .click();
+    await expectProjectDocumentActive(
+      page,
+      DOC_ALPHA_SECOND_ID,
+      "Alpha Second Paper",
+    );
     releaseForkResponse();
 
     await expect(page).toHaveURL(

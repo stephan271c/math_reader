@@ -10,12 +10,12 @@ import {
   type DocumentProcessingRetryIntent,
 } from "@/sections/navigation/document-processing-retry";
 
-export interface DocumentListItemAction {
-  disabled?: boolean;
+export interface DocumentRetryAction {
+  disabled: boolean;
   id: string;
   label: string;
-  loading?: boolean;
-  onClick?: () => void;
+  loading: boolean;
+  onClick: () => void;
 }
 
 interface DocumentCardAction {
@@ -32,7 +32,7 @@ export interface ProjectDocumentListItem {
   };
   error?: string | null;
   id: string;
-  retryActions: DocumentListItemAction[];
+  retryActions: DocumentRetryAction[];
   statusLabel: string | null;
   title: string;
 }
@@ -104,7 +104,7 @@ function projectDocumentRetryActions(options: {
   document: DocumentRead;
   retrying: boolean;
   onRetryProcessing: (intent: DocumentProcessingRetryIntent) => void;
-}): DocumentListItemAction[] {
+}): DocumentRetryAction[] {
   return documentProcessingRetryIntentsForDocument(options.document).map(
     (intent) => retryActionForIntent(intent, options),
   );
@@ -116,7 +116,7 @@ function retryActionForIntent(
     retrying: boolean;
     onRetryProcessing: (intent: DocumentProcessingRetryIntent) => void;
   },
-): DocumentListItemAction {
+): DocumentRetryAction {
   switch (intent.type) {
     case "resume-statements":
       return {

@@ -1,8 +1,10 @@
 import { expect, test } from "./fixtures/test";
 
 import { clickEmbedPdfShadowButton } from "./fixtures/browser-support";
+import { openOrActivateProjectDocument } from "./fixtures/project-document-navigation";
 
 import {
+  DOC_INDEXED_ID,
   setupSidebarWorkflowMocks,
   THREAD_FIRST_ID,
 } from "./fixtures/sidebar-workflow";
@@ -23,15 +25,7 @@ test("pdf chat anchors render, select their thread, and move with PDF zoom", asy
   await page.getByText("First thread").click();
   await page.getByRole("button", { name: "Documents" }).click();
 
-  const indexedCard = page
-    .getByText("Indexed Paper", { exact: true })
-    .locator("xpath=ancestor::div[contains(@class, 'rounded-2xl')][1]");
-  await indexedCard.getByRole("button", { name: "Open" }).click();
-  await expect(indexedCard.getByRole("button", { name: "Active" })).toBeVisible(
-    {
-      timeout: 15000,
-    },
-  );
+  await openOrActivateProjectDocument(page, DOC_INDEXED_ID, "Indexed Paper");
 
   const anchor = page.getByRole("button", { name: "Anchor theorem text" });
   await expect(anchor).toBeVisible({ timeout: 20000 });

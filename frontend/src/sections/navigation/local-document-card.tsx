@@ -22,6 +22,7 @@ export function LocalDocumentCard(props: LocalDocumentCardProps) {
       aria-label={`Document: ${props.item.title}`}
     >
       <button
+        aria-current={props.item.active ? "true" : undefined}
         aria-label={props.item.cardAction.label}
         className="absolute inset-0 rounded-2xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2F6868]"
         onClick={props.item.cardAction.onClick}
