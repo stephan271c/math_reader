@@ -17,7 +17,6 @@ from app.chat.exceptions import (
 )
 from app.chat.runs.retained import (
     RetainedChatRunCursorError,
-    RetainedChatRunCursorErrorReason,
     RetainedChatRunExecution,
     RetainedChatRunLimits,
     RetainedChatRunManager,
@@ -291,6 +290,55 @@ async def test_active_replay_unindexes_at_settlement_and_readers_own_tail() -> N
     await manager.shutdown()
 
 
+async def test_settled_capability_cannot_attach_to_replacement_run() -> None:
+    manager = RetainedChatRunManager(_PreparationAuthority())
+    prepared = _prepared(uuid4())
+
+    async def settled_stream(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        yield StartChunk(messageId=str(uuid4()))
+
+    first = await _start(manager, prepared, settled_stream)
+    await _bytes(first.reader)
+    assert not await manager.is_thread_active(prepared.thread_id)
+
+    release_replacement = asyncio.Event()
+    replacement_chunk = StartChunk(messageId=str(uuid4()))
+
+    async def replacement_stream(
+        _prepared: PreparedChatRun,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        yield replacement_chunk
+        await release_replacement.wait()
+
+    replacement = await _start(manager, prepared, replacement_stream)
+    assert (
+        await manager.resume(
+            thread_id=prepared.thread_id,
+            stream_id=first.stream_id,
+            cursor=0,
+        )
+        is None
+    )
+
+    replacement_reader = await manager.resume(
+        thread_id=prepared.thread_id,
+        stream_id=replacement.stream_id,
+        cursor=0,
+    )
+    assert replacement_reader is not None
+    assert (
+        await anext(replacement_reader)
+        == encode_ui_sse_chunk(replacement_chunk).encode()
+    )
+
+    release_replacement.set()
+    await _bytes(replacement.reader)
+    await _bytes(replacement_reader)
+    await manager.shutdown()
+
+
 async def test_resume_cursor_transfers_only_the_event_aligned_suffix() -> None:
     manager = RetainedChatRunManager(_PreparationAuthority())
     prepared = _prepared(uuid4())
@@ -353,16 +401,14 @@ async def test_resume_cursor_transfers_only_the_event_aligned_suffix() -> None:
 
 
 @pytest.mark.parametrize(
-    ("cursor_factory", "reason"),
+    "cursor_factory",
     [
-        (lambda _end: -1, RetainedChatRunCursorErrorReason.NEGATIVE),
-        (lambda end: end + 1, RetainedChatRunCursorErrorReason.PAST_END),
-        (lambda _end: 1, RetainedChatRunCursorErrorReason.NOT_EVENT_BOUNDARY),
+        lambda end: end + 1,
+        lambda _end: 1,
     ],
 )
 async def test_resume_rejects_invalid_cursor_without_attaching_reader(
     cursor_factory,
-    reason: RetainedChatRunCursorErrorReason,
 ) -> None:
     manager = RetainedChatRunManager(_PreparationAuthority())
     prepared = _prepared(uuid4())
@@ -383,16 +429,13 @@ async def test_resume_rejects_invalid_cursor_without_attaching_reader(
     assert run.reader_count == 0
 
     cursor = cursor_factory(len(first_bytes))
-    with pytest.raises(RetainedChatRunCursorError) as error:
+    with pytest.raises(RetainedChatRunCursorError):
         await manager.resume(
             thread_id=prepared.thread_id,
             stream_id=admitted.stream_id,
             cursor=cursor,
         )
 
-    assert error.value.reason is reason
-    assert error.value.cursor == cursor
-    assert error.value.retained_end == len(first_bytes)
     assert run.reader_count == 0
 
     exact_end = await manager.resume(

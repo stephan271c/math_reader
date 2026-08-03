@@ -1047,14 +1047,11 @@ async def test_resume_route_continues_from_validated_byte_cursor(
     assert await anext(from_zero.body_iterator) == run.chunks[0]
     await from_zero.body_iterator.aclose()
 
-    with pytest.raises(ChatStreamCursorInvalidError) as negative:
-        await resume_chat_response_stream(
-            thread_id=UUID(thread["id"]),
-            stream_id=stream_id,
-            request=_direct_request(app),
-            cursor=-1,
-        )
-    assert negative.value.details["reason"] == "negative"
+    negative = await client.get(
+        f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}",
+        params={"cursor": -1},
+    )
+    assert negative.status_code == 422
     with pytest.raises(ChatStreamCursorInvalidError) as past_end:
         await resume_chat_response_stream(
             thread_id=UUID(thread["id"]),
@@ -1062,7 +1059,6 @@ async def test_resume_route_continues_from_validated_byte_cursor(
             request=_direct_request(app),
             cursor=retained_end + 1,
         )
-    assert past_end.value.details["reason"] == "past_end"
     with pytest.raises(ChatStreamCursorInvalidError) as misaligned:
         await resume_chat_response_stream(
             thread_id=UUID(thread["id"]),
@@ -1070,7 +1066,7 @@ async def test_resume_route_continues_from_validated_byte_cursor(
             request=_direct_request(app),
             cursor=first_boundary + 1,
         )
-    assert misaligned.value.details["reason"] == "not_event_boundary"
+    assert past_end.value.details == misaligned.value.details == {}
 
     resumed_middle = await resume_chat_response_stream(
         thread_id=UUID(thread["id"]),

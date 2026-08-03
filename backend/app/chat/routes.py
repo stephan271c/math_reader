@@ -527,7 +527,8 @@ async def resume_chat_response_stream(
     stream_id: UUID,
     request: Request,
     cursor: int = Query(
-        description="Confirmed byte offset at a complete retained SSE event boundary."
+        ge=0,
+        description="Confirmed byte offset at a complete retained SSE event boundary.",
     ),
 ) -> Response:
     """Follow the exact active stream after one confirmed event boundary."""
@@ -540,13 +541,7 @@ async def resume_chat_response_stream(
             request_id=require_request_id(request),
         )
     except RetainedChatRunCursorError as exc:
-        raise ChatStreamCursorInvalidError(
-            details={
-                "reason": exc.reason.value,
-                "cursor": exc.cursor,
-                "retained_end": exc.retained_end,
-            }
-        ) from exc
+        raise ChatStreamCursorInvalidError() from exc
     if reader is None:
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     return ReaderStreamingResponse(

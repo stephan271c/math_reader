@@ -132,31 +132,8 @@ class RetainedChatReaderKind(StrEnum):
     RESUME = "resume"
 
 
-class RetainedChatRunCursorErrorReason(StrEnum):
-    """Why a byte cursor cannot address the active retained stream."""
-
-    NEGATIVE = "negative"
-    PAST_END = "past_end"
-    NOT_EVENT_BOUNDARY = "not_event_boundary"
-
-
 class RetainedChatRunCursorError(ValueError):
     """An explicit retained byte cursor does not name an event boundary."""
-
-    def __init__(
-        self,
-        *,
-        reason: RetainedChatRunCursorErrorReason,
-        cursor: int,
-        retained_end: int,
-    ) -> None:
-        self.reason = reason
-        self.cursor = cursor
-        self.retained_end = retained_end
-        super().__init__(
-            f"Retained chat cursor is {reason.value}: "
-            f"cursor={cursor}, retained_end={retained_end}."
-        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -423,17 +400,6 @@ class RetainedChatRunManager:
         reader: RetainedChatRunReader | None = None
         async with self._changed:
             run = self._active_runs_by_stream.get(stream_id)
-            if cursor < 0:
-                retained_end = (
-                    run.byte_count
-                    if run is not None and run.thread_id == thread_id
-                    else 0
-                )
-                raise RetainedChatRunCursorError(
-                    reason=RetainedChatRunCursorErrorReason.NEGATIVE,
-                    cursor=cursor,
-                    retained_end=retained_end,
-                )
             if run is None:
                 miss_reason = "inactive"
             elif run.thread_id != thread_id:
@@ -1156,18 +1122,8 @@ class RetainedChatRunManager:
     ) -> int:
         """Map one validated byte/event boundary to its next retained chunk."""
 
-        if cursor < 0:
-            raise RetainedChatRunCursorError(
-                reason=RetainedChatRunCursorErrorReason.NEGATIVE,
-                cursor=cursor,
-                retained_end=run.byte_count,
-            )
         if cursor > run.byte_count:
-            raise RetainedChatRunCursorError(
-                reason=RetainedChatRunCursorErrorReason.PAST_END,
-                cursor=cursor,
-                retained_end=run.byte_count,
-            )
+            raise RetainedChatRunCursorError
         if cursor == 0:
             return 0
 
@@ -1176,11 +1132,7 @@ class RetainedChatRunManager:
             boundary_index == len(run.chunk_end_offsets)
             or run.chunk_end_offsets[boundary_index] != cursor
         ):
-            raise RetainedChatRunCursorError(
-                reason=RetainedChatRunCursorErrorReason.NOT_EVENT_BOUNDARY,
-                cursor=cursor,
-                retained_end=run.byte_count,
-            )
+            raise RetainedChatRunCursorError
         return boundary_index + 1
 
     async def _close_reader(
@@ -1414,7 +1366,6 @@ __all__ = [
     "RetainedChatObservationSubscription",
     "RetainedChatRunAdmission",
     "RetainedChatRunCursorError",
-    "RetainedChatRunCursorErrorReason",
     "RetainedChatRunLimits",
     "RetainedChatRunManager",
     "RetainedChatRunExecution",
