@@ -20,7 +20,7 @@ from app.chat.context.assistant_metadata import (
     AssistantStepStartPart,
     AssistantStatementSearchInputPart,
     AssistantTextPart,
-    AssistantUiPartV2,
+    AssistantUiPartV3,
     assistant_data_part,
     assistant_tool_input_part,
     assistant_tool_output_part,
@@ -32,6 +32,8 @@ from app.chat.streaming.langchain_adapter import (
 )
 from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
+    DataReadFileResultChunk,
+    DataProjectDocumentsResultChunk,
     DataStatementSearchSourceChunk,
     FinishStepChunk,
     ReasoningDeltaChunk,
@@ -68,7 +70,7 @@ class CompletedAssistant:
 
     assistant_message_id: UUID
     emitted_text: str
-    persisted_ui_parts: tuple[AssistantUiPartV2, ...]
+    persisted_ui_parts: tuple[AssistantUiPartV3, ...]
 
 
 @dataclass(slots=True)
@@ -108,13 +110,14 @@ class AssistantStreamState:
     """Sole per-response owner of live fragments and canonical UI parts."""
 
     assistant_message_id: UUID = field(default_factory=uuid4)
+    current_pdf_document_id: str | None = None
     text_part_id: str | None = None
     text_part_count: int = 0
     reasoning_part_id: str | None = None
     reasoning_part_count: int = 0
     tool_steps: ToolStepLedger = field(default_factory=ToolStepLedger)
     _text_fragments: list[str] = field(default_factory=list, repr=False)
-    _ordered_ui_parts: list[AssistantUiPartV2 | _PersistedContentPartBuilder] = field(
+    _ordered_ui_parts: list[AssistantUiPartV3 | _PersistedContentPartBuilder] = field(
         default_factory=list,
         repr=False,
     )
@@ -206,7 +209,10 @@ class AssistantStreamState:
         tool_call_id: str,
         output_result: ToolOutputResult,
         data_chunks: tuple[
-            DataStatementSearchSourceChunk | DataRagSourcesChunk,
+            DataStatementSearchSourceChunk
+            | DataRagSourcesChunk
+            | DataReadFileResultChunk
+            | DataProjectDocumentsResultChunk,
             ...,
         ],
     ) -> bool:
@@ -218,7 +224,7 @@ class AssistantStreamState:
             return False
         index = self._tool_part_indexes.get(tool_call_id)
         if index is None:
-            raise RuntimeError("Completed tool call is missing its persisted input.")
+            raise RuntimeError("Completed tool state is missing its persisted input.")
         current = self._ordered_ui_parts[index]
         if (
             not isinstance(
@@ -266,7 +272,7 @@ class AssistantStreamState:
                 raise RuntimeError(
                     "Assistant content parts must be finalized before completion."
                 )
-            persisted_ui_parts: list[AssistantUiPartV2] = []
+            persisted_ui_parts: list[AssistantUiPartV3] = []
             for part in self._ordered_ui_parts:
                 if isinstance(part, _PersistedContentPartBuilder):
                     persisted_part = part.persisted_part()
@@ -417,7 +423,11 @@ class StreamEventMapper:
             return []
 
         output_result = tool_output_result(message)
-        data_chunks = tool_data_chunks(tool_call_id, output_result)
+        data_chunks = tool_data_chunks(
+            tool_call_id,
+            output_result,
+            current_pdf_document_id=self.state.current_pdf_document_id,
+        )
         completed = self.state.complete_tool_call(
             tool_call_id=tool_call_id,
             output_result=output_result,

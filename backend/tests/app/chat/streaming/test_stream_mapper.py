@@ -8,7 +8,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
 from app.chat.agent.tool.registration import canonicalize_pdf_chat_tool_input
 from app.chat.assistant_payloads import AssistantProjectDocumentsResult
-from app.chat.context.assistant_metadata import AssistantUiPartV2
+from app.chat.context.assistant_metadata import AssistantUiPartV3
 from app.chat.streaming import mapper as stream_mapper_module
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 from app.chat.streaming.mapper import (
@@ -56,7 +56,7 @@ def _state_with_started_tool_call(
 
 
 def _dump_parts(
-    parts: tuple[AssistantUiPartV2, ...],
+    parts: tuple[AssistantUiPartV3, ...],
 ) -> tuple[dict[str, object], ...]:
     return tuple(
         part.model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -286,14 +286,8 @@ def test_completed_assistant_owns_detached_provider_input_and_seals_state() -> N
         "type": "tool-retrieve_project_context",
         "toolCallId": "call-1",
         "state": "output-available",
-        "input": {
-            "query": "theorem",
-            "scope": "document",
-            "document_id": "doc-1",
-            "limit": 2,
-        },
+        "input": {"summary": "Query: theorem"},
         "title": "Retrieving context",
-        "output": [],
     }
     with pytest.raises(RuntimeError, match="immutable"):
         state.append_text_delta("too late")
@@ -381,6 +375,7 @@ def test_stream_event_mapper_restarts_reasoning_after_tool_step_finish() -> None
         "start-step",
         "tool-input-available",
         "tool-output-available",
+        "data-project-documents-result",
         "reasoning-end",
         "finish-step",
         "reasoning-start",
@@ -421,6 +416,7 @@ def test_stream_event_mapper_ignores_duplicate_completed_tool_outputs() -> None:
 
     assert [event.type for event in first_events] == [
         "tool-output-available",
+        "data-project-documents-result",
         "finish-step",
     ]
     assert second_events == []
@@ -474,6 +470,7 @@ def test_stream_event_mapper_ignores_owned_tool_input_before_unused_validation(
         )
         assert [event.type for event in completion_events] == [
             "tool-output-available",
+            "data-project-documents-result",
             "finish-step",
         ]
     duplicate_with_bad_args = AIMessage.model_construct(
@@ -502,12 +499,9 @@ def test_stream_event_mapper_ignores_owned_tool_input_before_unused_validation(
         "tool-input-available",
     ]
     assert duplicate_events == []
-    assert (
-        state.completed()
-        .persisted_ui_parts[1]
-        .input.model_dump(mode="json", exclude_unset=True)
-        == {}
-    )
+    assert state.completed().persisted_ui_parts[1].input.model_dump(
+        mode="json", exclude_unset=True
+    ) == {"summary": "All project documents"}
 
 
 def test_stream_event_mapper_canonicalizes_each_owned_tool_call_once(
@@ -588,9 +582,13 @@ def test_stream_event_mapper_keeps_guard_for_owned_call_after_completion() -> No
 
 
 @pytest.mark.parametrize(
-    ("tool_name", "provider_input", "canonical_input"),
+    ("tool_name", "provider_input", "display_input"),
     [
-        ("list_project_documents", {}, {}),
+        (
+            "list_project_documents",
+            {},
+            {"summary": "All project documents"},
+        ),
         (
             "retrieve_project_context",
             {
@@ -599,29 +597,24 @@ def test_stream_event_mapper_keeps_guard_for_owned_call_after_completion() -> No
                 "document_id": "doc-1",
                 "limit": 3,
             },
-            {
-                "query": "compactness theorem",
-                "scope": "document",
-                "document_id": "doc-1",
-                "limit": 3,
-            },
+            {"summary": "Query: compactness theorem"},
         ),
         (
             "statement_search",
             {"query": "Theorem 4.5"},
-            {"query": "Theorem 4.5"},
+            {"summary": "Query: Theorem 4.5"},
         ),
         (
             "read_file",
             {"document_id": "doc-3", "offset": 4, "limit": 20},
-            {"document_id": "doc-3", "offset": 4, "limit": 20},
+            {"summary": "Starting at line 4, up to 20 lines"},
         ),
     ],
 )
 def test_stream_event_mapper_admits_canonical_tool_inputs(
     tool_name: str,
     provider_input: dict[str, object],
-    canonical_input: dict[str, object],
+    display_input: dict[str, object],
 ) -> None:
     state = AssistantStreamState()
     mapper = StreamEventMapper(state)
@@ -645,14 +638,14 @@ def test_stream_event_mapper_admits_canonical_tool_inputs(
 
     tool_input_event = events[1]
     assert isinstance(tool_input_event, ToolInputAvailableChunk)
-    assert tool_input_event.input == canonical_input
+    assert tool_input_event.input.model_dump(mode="json") == display_input
     ai_message.tool_calls[0]["args"].clear()
     completed = state.completed()
     assert (
         completed.persisted_ui_parts[1].input.model_dump(
             mode="json", exclude_unset=True
         )
-        == canonical_input
+        == display_input
     )
 
 
@@ -909,22 +902,16 @@ async def test_step_events_stream_and_persist_statement_search_artifact() -> Non
         tool_input={"query": "Lemma 4.4"},
     )
     artifact = {
-        "toolCallId": None,
-        "document_id": "doc-1",
-        "document_title": "Doc One",
-        "statement_index": 4,
+        "citationId": "doc-1:statement:4",
+        "documentId": "doc-1",
+        "title": "Doc One",
+        "statementIndex": 4,
         "name": "Lemma 4.4",
-        "targets": [
-            {
-                "kind": "statement",
-                "label": "Highlight statement",
-                "page_indices": [2],
-                "line_regions": [
-                    {"page_index": 2, "bbox_2d": [1, 2, 3, 4]},
-                ],
-                "pdf_regions": [],
-            }
-        ],
+        "target": {
+            "kind": "pdf",
+            "pageIndices": [2],
+            "regions": [{"page_index": 2, "bbox_2d": [1, 2, 3, 4]}],
+        },
     }
     events = [
         event
@@ -965,4 +952,4 @@ async def test_step_events_stream_and_persist_statement_search_artifact() -> Non
     data_part = chunks[1]
     assert isinstance(data_part, dict)
     assert data_part["id"] == "call-statement"
-    assert data_part["data"]["toolCallId"] == "call-statement"
+    assert data_part["data"]["citationId"] == "doc-1:statement:4"

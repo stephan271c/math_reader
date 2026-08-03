@@ -162,6 +162,7 @@ function canonicalAssistant(
         type: "tool-list_project_documents",
         toolCallId: `tool-${run.streamId}`,
         state: "output-available",
+        input: { summary: "All project documents" },
         title: "Lifecycle documents",
       },
       {

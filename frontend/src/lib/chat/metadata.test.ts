@@ -21,12 +21,14 @@ const compactPublicParts = [
     type: "tool-retrieve_project_context",
     toolCallId: "retrieve-output",
     state: "output-available",
+    input: { summary: "Query: compactness" },
     title: "Retrieved context",
   },
   {
     type: "tool-read_file",
     toolCallId: "read-error",
     state: "output-error",
+    input: { summary: "Starting at line 1, up to 10 lines" },
     errorText: "Unable to read the document",
     title: "Reading document",
   },
@@ -87,7 +89,7 @@ test("compact public UI parts adapt without exposing tool payloads", () => {
       type: "tool-retrieve_project_context",
       toolCallId: "retrieve-output",
       state: "output-available",
-      input: { summary: "Retrieved context" },
+      input: { summary: "Query: compactness" },
       output: null,
       title: "Retrieved context",
     },
@@ -95,7 +97,7 @@ test("compact public UI parts adapt without exposing tool payloads", () => {
       type: "tool-read_file",
       toolCallId: "read-error",
       state: "output-error",
-      input: undefined,
+      input: { summary: "Starting at line 1, up to 10 lines" },
       errorText: "Unable to read the document",
       title: "Reading document",
     },
@@ -128,6 +130,161 @@ test("pending public tool parts require a bounded display summary", () => {
           title: "Searching statements",
         },
       ] as unknown as PublicUiParts),
-    /missing its summary/,
+    /missing its display input summary/,
   );
+});
+
+test("completed public tool parts require their real display summary", () => {
+  for (const state of ["output-available", "output-error"] as const) {
+    assert.throws(
+      () =>
+        publicUiPartsToPdfChatParts([
+          {
+            type: "tool-statement_search",
+            toolCallId: `missing-${state}`,
+            state,
+            ...(state === "output-error" ? { errorText: "Safe error" } : {}),
+            title: "Searching statements",
+          },
+        ] as unknown as PublicUiParts),
+      /missing its display input summary/,
+    );
+  }
+});
+
+test("completed request summaries and bounded result data survive history decode", () => {
+  const adapted = publicUiPartsToPdfChatParts([
+    {
+      type: "tool-read_file",
+      toolCallId: "read-current",
+      state: "output-available",
+      input: { summary: "Starting at line 20, up to 10 lines" },
+      title: "Reading PDF markdown",
+    },
+    {
+      type: "data-read-file-result",
+      id: "read-current",
+      data: {
+        document_title: "Notes",
+        show_document_label: false,
+        requested_offset: 20,
+        requested_limit: 10,
+        start_line: 20,
+        end_line: 29,
+        total_lines: 30,
+        preview: "00020 | Actual returned text",
+      },
+    },
+    {
+      type: "data-project-documents-result",
+      id: "list-current",
+      data: {
+        document_count: 2,
+        documents: [{ title: "Notes", status: "fully_indexed" }],
+        omitted_count: 1,
+        truncated: false,
+      },
+    },
+  ] as unknown as PublicUiParts);
+
+  assert.deepEqual(adapted, [
+    {
+      type: "tool-read_file",
+      toolCallId: "read-current",
+      state: "output-available",
+      input: { summary: "Starting at line 20, up to 10 lines" },
+      output: null,
+      title: "Reading PDF markdown",
+    },
+    {
+      type: "data-read-file-result",
+      id: "read-current",
+      data: {
+        document_title: "Notes",
+        show_document_label: false,
+        requested_offset: 20,
+        requested_limit: 10,
+        start_line: 20,
+        end_line: 29,
+        total_lines: 30,
+        preview: "00020 | Actual returned text",
+      },
+    },
+    {
+      type: "data-project-documents-result",
+      id: "list-current",
+      data: {
+        document_count: 2,
+        documents: [{ title: "Notes", status: "fully_indexed" }],
+        omitted_count: 1,
+        truncated: false,
+      },
+    },
+  ]);
+});
+
+test("backend-valid non-BMP display text survives history adaptation", () => {
+  const symbol = "𝛑";
+  const title = symbol.repeat(160);
+  const preview = symbol.repeat(800);
+  const adapted = publicUiPartsToPdfChatParts([
+    {
+      type: "data-statement-search-source",
+      id: "statement-unicode",
+      data: {
+        citationId: "doc-1:statement:1",
+        documentId: "doc-1",
+        title,
+        statementIndex: 1,
+        name: title,
+        target: { kind: "pdf", pageIndices: [0], regions: [] },
+        snippet: preview,
+      },
+    },
+    {
+      type: "data-rag-sources",
+      id: "rag-unicode",
+      data: {
+        sources: [
+          {
+            citationId: "doc-1:chunk:chunk-1",
+            sourceRef: "chunk-1",
+            documentId: "doc-1",
+            title,
+            chunkId: "chunk-1",
+            target: { kind: "pdf", pageIndices: [0], regions: [] },
+            snippet: symbol.repeat(320),
+          },
+        ],
+      },
+    },
+    {
+      type: "data-read-file-result",
+      id: "read-unicode",
+      data: {
+        document_title: title,
+        show_document_label: false,
+        requested_offset: 1,
+        requested_limit: 1,
+        start_line: 1,
+        end_line: 1,
+        total_lines: 1,
+        preview,
+      },
+    },
+  ] as unknown as PublicUiParts);
+
+  assert.equal(adapted[0]?.type, "data-statement-search-source");
+  assert.equal(adapted[1]?.type, "data-rag-sources");
+  assert.equal(adapted[2]?.type, "data-read-file-result");
+  if (adapted[0]?.type === "data-statement-search-source") {
+    assert.equal(adapted[0].data.title, title);
+    assert.equal(adapted[0].data.snippet, preview);
+  }
+  if (adapted[1]?.type === "data-rag-sources") {
+    assert.equal(adapted[1].data.sources[0]?.snippet, symbol.repeat(320));
+  }
+  if (adapted[2]?.type === "data-read-file-result") {
+    assert.equal(adapted[2].data.preview, preview);
+  }
 });

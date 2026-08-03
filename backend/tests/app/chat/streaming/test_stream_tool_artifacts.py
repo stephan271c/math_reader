@@ -6,7 +6,13 @@ import pytest
 from langchain_core.messages import ToolMessage
 
 from app.chat.agent.tool.registration import canonicalize_pdf_chat_tool_input
-from app.chat.context.assistant_metadata import AssistantUiPartV2
+from app.chat.assistant_payloads import (
+    RAG_SOURCE_PREVIEW_MAX_CHARS,
+    TOOL_DOCUMENT_DISPLAY_MAX_COUNT,
+    TOOL_DOCUMENT_TITLE_MAX_CHARS,
+    TOOL_RESULT_PREVIEW_MAX_CHARS,
+)
+from app.chat.context.assistant_metadata import AssistantUiPartV3
 from app.chat.streaming.mapper import AssistantStreamState
 from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
@@ -67,7 +73,7 @@ def _retrieval_output() -> list[dict[str, object]]:
     ]
 
 
-def _dump_parts(parts: tuple[AssistantUiPartV2, ...]) -> list[dict[str, object]]:
+def _dump_parts(parts: tuple[AssistantUiPartV3, ...]) -> list[dict[str, object]]:
     return [
         part.model_dump(mode="json", by_alias=True, exclude_unset=True)
         for part in parts
@@ -203,11 +209,21 @@ def test_statement_search_data_part_persists_compact_artifact() -> None:
             "toolCallId": "call-statement",
             "title": "Using statement search",
             "state": "output-available",
+            "input": {"summary": "Query: lemma"},
         },
         {
             "type": "data-statement-search-source",
             "id": "call-statement",
-            "data": artifact,
+            "data": {
+                **artifact,
+                "snippet": "A lemma.",
+                "name_resolution": {
+                    "method": "exact",
+                    "type_match_method": None,
+                    "ambiguous": False,
+                    "candidate_count": 1,
+                },
+            },
         },
         {"type": "reasoning", "text": "after tool", "state": "done"},
         {"type": "text", "text": "answer", "state": "done"},
@@ -246,6 +262,7 @@ def test_rag_sources_data_part_persists_compact_artifact() -> None:
             "toolCallId": "call-rag",
             "title": "Retrieving context",
             "state": "output-available",
+            "input": {"summary": "Query: context"},
         },
         {
             "type": "data-rag-sources",
@@ -267,10 +284,29 @@ def test_read_file_chunk_sources_use_compact_rag_source_data_part() -> None:
     assert isinstance(output_result.artifact, RagSourcesArtifact)
     chunks = tool_data_chunks("call-read", output_result)
 
-    assert len(chunks) == 1
-    assert chunks[0].type == "data-rag-sources"
+    assert len(chunks) == 2
+    assert chunks[0].type == "data-read-file-result"
     assert chunks[0].id == "call-read"
-    assert chunks[0].data.sources[0].source_ref == "chunk_002"
+    assert chunks[0].data.model_dump(mode="json") == {
+        "document_title": "Doc One",
+        "show_document_label": False,
+        "requested_offset": 20,
+        "requested_limit": 10,
+        "start_line": 20,
+        "end_line": 29,
+        "total_lines": 30,
+        "preview": "00020 | Chunk preview",
+    }
+    noncurrent_chunks = tool_data_chunks(
+        "call-read-noncurrent",
+        output_result,
+        current_pdf_document_id="doc-current",
+    )
+    assert noncurrent_chunks[0].type == "data-read-file-result"
+    assert noncurrent_chunks[0].data.show_document_label is True
+    assert chunks[1].type == "data-rag-sources"
+    assert chunks[1].id == "call-read"
+    assert chunks[1].data.sources[0].source_ref == "chunk_002"
 
 
 def test_project_document_tool_output_admits_bounded_result() -> None:
@@ -290,6 +326,165 @@ def test_project_document_tool_output_admits_bounded_result() -> None:
 
     assert output_result.output.documents[0].title == "Notes"
     assert output_result.output.truncated is True
+
+    chunks = tool_data_chunks("call-list", output_result)
+    assert len(chunks) == 1
+    assert chunks[0].type == "data-project-documents-result"
+    assert chunks[0].data.model_dump(mode="json") == {
+        "document_count": 1,
+        "documents": [{"title": "Notes", "status": "fully_indexed"}],
+        "omitted_count": 0,
+        "truncated": True,
+    }
+    assert "doc-1" not in chunks[0].model_dump_json()
+
+
+def test_display_projections_enforce_independent_preview_and_listing_bounds() -> None:
+    documents = [
+        {
+            "id": f"private-doc-{index}",
+            "title": f"Document {index} " + ("x" * 300),
+            "status": "fully_indexed",
+        }
+        for index in range(7)
+    ]
+    list_result = tool_output_result(
+        ToolMessage(
+            content=json.dumps({"documents": documents, "truncated": False}),
+            name="list_project_documents",
+            tool_call_id="call-list-bounded",
+        )
+    )
+    list_chunk = tool_data_chunks("call-list-bounded", list_result)[0]
+
+    assert list_chunk.type == "data-project-documents-result"
+    assert list_chunk.data.document_count == 7
+    assert len(list_chunk.data.documents) == TOOL_DOCUMENT_DISPLAY_MAX_COUNT
+    assert list_chunk.data.omitted_count == 2
+    assert all(
+        len(document.title) <= TOOL_DOCUMENT_TITLE_MAX_CHARS
+        for document in list_chunk.data.documents
+    )
+    assert "private-doc" not in list_chunk.model_dump_json()
+
+    statement_output = _statement_output()
+    statement_output["statement"] = "s" * 2_000
+    statement_result = tool_output_result(
+        ToolMessage(
+            content=json.dumps(statement_output),
+            name="statement_search",
+            tool_call_id="call-statement-bounded",
+            artifact=_statement_artifact(
+                title="t" * 300,
+                name="n" * 300,
+            ),
+        )
+    )
+    statement_chunk = tool_data_chunks("call-statement-bounded", statement_result)[0]
+
+    assert statement_chunk.type == "data-statement-search-source"
+    assert statement_chunk.data.snippet is not None
+    assert len(statement_chunk.data.snippet) == TOOL_RESULT_PREVIEW_MAX_CHARS
+    assert statement_chunk.data.snippet.endswith("…")
+    assert len(statement_chunk.data.title) == TOOL_DOCUMENT_TITLE_MAX_CHARS
+    assert len(statement_chunk.data.name) == TOOL_DOCUMENT_TITLE_MAX_CHARS
+
+    rag_result = tool_output_result(
+        _rag_message(
+            _rag_artifact(
+                sources=[
+                    _rag_source(
+                        title="r" * 300,
+                        snippet="p" * 1_000,
+                    )
+                ]
+            )
+        )
+    )
+    rag_chunk = tool_data_chunks("call-rag-bounded", rag_result)[0]
+    assert rag_chunk.type == "data-rag-sources"
+    assert len(rag_chunk.data.sources[0].title) == TOOL_DOCUMENT_TITLE_MAX_CHARS
+    assert rag_chunk.data.sources[0].snippet is not None
+    assert len(rag_chunk.data.sources[0].snippet) == RAG_SOURCE_PREVIEW_MAX_CHARS
+
+
+def test_display_projection_bounds_count_non_bmp_code_points() -> None:
+    symbol = "𝛑"
+    exact_title = symbol * TOOL_DOCUMENT_TITLE_MAX_CHARS
+    exact_rag_preview = symbol * RAG_SOURCE_PREVIEW_MAX_CHARS
+    rag_result = tool_output_result(
+        _rag_message(
+            _rag_artifact(
+                sources=[
+                    _rag_source(title=exact_title, snippet=exact_rag_preview),
+                ]
+            )
+        )
+    )
+    rag_chunk = tool_data_chunks("call-rag-unicode", rag_result)[0]
+    assert rag_chunk.data.sources[0].title == exact_title
+    assert rag_chunk.data.sources[0].snippet == exact_rag_preview
+
+    truncated_rag = tool_data_chunks(
+        "call-rag-unicode-over",
+        tool_output_result(
+            _rag_message(
+                _rag_artifact(
+                    sources=[_rag_source(snippet=symbol * 321)],
+                )
+            )
+        ),
+    )[0]
+    truncated_snippet = truncated_rag.data.sources[0].snippet
+    assert truncated_snippet is not None
+    assert len(truncated_snippet) == RAG_SOURCE_PREVIEW_MAX_CHARS
+    assert truncated_snippet.endswith("…")
+
+    statement_output = _statement_output()
+    statement_output["statement"] = symbol * TOOL_RESULT_PREVIEW_MAX_CHARS
+    statement_chunk = tool_data_chunks(
+        "call-statement-unicode",
+        tool_output_result(
+            ToolMessage(
+                content=json.dumps(statement_output),
+                name="statement_search",
+                tool_call_id="call-statement-unicode",
+                artifact=_statement_artifact(title=exact_title, name=exact_title),
+            )
+        ),
+    )[0]
+    assert statement_chunk.data.title == exact_title
+    assert statement_chunk.data.name == exact_title
+    assert statement_chunk.data.snippet == symbol * TOOL_RESULT_PREVIEW_MAX_CHARS
+
+    read_output = {
+        "document_id": "doc-1",
+        "title": exact_title,
+        "content_type": "ocr_markdown",
+        "line_numbering": "1-indexed",
+        "offset": 1,
+        "limit": 1,
+        "total_lines": 1,
+        "start_line": 1,
+        "end_line": 1,
+        "has_more": False,
+        "next_offset": None,
+        "truncated_by": None,
+        "text": symbol * (TOOL_RESULT_PREVIEW_MAX_CHARS + 1),
+    }
+    read_chunk = tool_data_chunks(
+        "call-read-unicode",
+        tool_output_result(
+            ToolMessage(
+                content=json.dumps(read_output),
+                name="read_file",
+                tool_call_id="call-read-unicode",
+                artifact={"sources": []},
+            )
+        ),
+    )[0]
+    assert len(read_chunk.data.preview) == TOOL_RESULT_PREVIEW_MAX_CHARS
+    assert read_chunk.data.preview.endswith("…")
 
 
 @pytest.mark.parametrize(

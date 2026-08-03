@@ -3,6 +3,8 @@ import type {
   ChatThreadDetailRead,
   ChatThreadRenameRead,
   ChatThreadSummaryRead,
+  PublicProjectDocumentsDisplayData,
+  PublicReadFileDisplayData,
   PublicChatSelection,
 } from "@/lib/api-client/types.gen";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
@@ -48,6 +50,13 @@ export interface StatementSearchSourceData {
   statementIndex: number;
   name: string;
   target: CitationPreferredTarget | null;
+  snippet?: string | null;
+  name_resolution?: {
+    method: string;
+    type_match_method: string | null;
+    ambiguous: boolean;
+    candidate_count: number;
+  };
 }
 
 export interface RagSourceData {
@@ -63,6 +72,9 @@ export interface RagSourceData {
 export interface RagSourcesData {
   sources: RagSourceData[];
 }
+
+export type ReadFileDisplayData = PublicReadFileDisplayData;
+export type ProjectDocumentsDisplayData = PublicProjectDocumentsDisplayData;
 
 export interface StatementMentionOccurrence {
   text_part_index: number;
@@ -81,6 +93,8 @@ export type PdfChatDataParts = {
   "statement-mention-annotations": StatementMentionAnnotationsData;
   "statement-search-source": StatementSearchSourceData;
   "rag-sources": RagSourcesData;
+  "read-file-result": ReadFileDisplayData;
+  "project-documents-result": ProjectDocumentsDisplayData;
 };
 
 export interface PdfChatTools extends UITools {

@@ -71,9 +71,9 @@ def test_openapi_chat_observation_and_history_revision(openapi_schema: dict) -> 
     }
     assert history_parameters["before"]["required"] is False
 
-    assert "/api/v1/chat/threads/{thread_id}/messages/sync" not in openapi_schema[
-        "paths"
-    ]
+    assert (
+        "/api/v1/chat/threads/{thread_id}/messages/sync" not in openapi_schema["paths"]
+    )
     assert "ChatHistorySyncRead" not in openapi_schema["components"]["schemas"]
 
     observation_response = get_operation(
@@ -257,6 +257,8 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "tool-statement_search",
         "data-statement-search-source",
         "data-rag-sources",
+        "data-read-file-result",
+        "data-project-documents-result",
         "data-statement-mention-annotations",
     }
     assert ui_parts["discriminator"]["propertyName"] == "type"
@@ -320,6 +322,7 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "toolCallId",
         "title",
         "state",
+        "input",
     }
     assert set(failed_tool["properties"]) == {
         "type",
@@ -327,9 +330,12 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "title",
         "state",
         "errorText",
+        "input",
     }
     assert completed_tool["additionalProperties"] is False
     assert failed_tool["additionalProperties"] is False
+    assert "input" in completed_tool["required"]
+    assert "input" in failed_tool["required"]
     assert components["PublicToolInputSummary"]["properties"]["summary"] == {
         "maxLength": 200,
         "minLength": 1,
@@ -349,6 +355,8 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "snippet",
     }
     assert "snippet" in components["PublicRagCitationSource"]["required"]
+    assert rag_source["properties"]["title"]["maxLength"] == 160
+    assert rag_source["properties"]["snippet"]["anyOf"][0]["maxLength"] == 320
     statement_source = components["PublicStatementSearchSourceData"]
     assert set(statement_source["properties"]) == {
         "citationId",
@@ -357,7 +365,16 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "statementIndex",
         "name",
         "target",
+        "snippet",
+        "name_resolution",
     }
+    assert statement_source["properties"]["snippet"]["anyOf"][0]["maxLength"] == 800
+    assert statement_source["properties"]["title"]["maxLength"] == 160
+    assert statement_source["properties"]["name"]["maxLength"] == 160
+    read_display = components["PublicReadFileDisplayData"]
+    assert read_display["properties"]["preview"]["maxLength"] == 800
+    project_documents_display = components["PublicProjectDocumentsDisplayData"]
+    assert project_documents_display["properties"]["documents"]["maxItems"] == 5
     assert {
         "PublicRetrievalResult",
         "PublicRetrievalStatementResult",
@@ -421,6 +438,7 @@ def test_representative_chat_history_validates_against_openapi_response_schema(
                         "type": "tool-statement_search",
                         "toolCallId": "statement-null",
                         "state": "output-available",
+                        "input": {"summary": "Query: Theorem 4.5"},
                         "title": "Using statement search",
                     }
                 ],

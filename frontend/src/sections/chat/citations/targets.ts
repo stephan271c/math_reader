@@ -94,7 +94,9 @@ function targetGeometry(target: CitationPreferredTarget | null): {
   };
 }
 
-function ragSourceTarget(payload: RagSourceData): ChunkCitationTarget | null {
+export function citationTargetFromRagSource(
+  payload: RagSourceData,
+): ChunkCitationTarget | null {
   const geometry = targetGeometry(payload.target);
   if (!geometry.pageIndices.length && !geometry.regions.length) return null;
   return {
@@ -110,7 +112,7 @@ function ragSourceTarget(payload: RagSourceData): ChunkCitationTarget | null {
   };
 }
 
-function statementSearchTarget(
+export function citationTargetFromStatementSearchSource(
   source: StatementSearchSourceData,
 ): StatementCitationTarget {
   return {
@@ -133,14 +135,14 @@ export function citationTargetsFromMessageParts(
   for (const part of parts) {
     if (part.type === "data-rag-sources") {
       for (const source of part.data.sources) {
-        const target = ragSourceTarget(source);
+        const target = citationTargetFromRagSource(source);
         if (target) targets.push(target);
       }
       continue;
     }
 
     if (part.type === "data-statement-search-source") {
-      targets.push(statementSearchTarget(part.data));
+      targets.push(citationTargetFromStatementSearchSource(part.data));
     }
   }
 

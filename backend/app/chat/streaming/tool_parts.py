@@ -17,14 +17,21 @@ from pydantic import TypeAdapter, ValidationError
 
 from app.chat.assistant_payloads import (
     AssistantDocumentMarkdownRead,
+    AssistantProjectDocumentDisplay,
+    AssistantProjectDocumentsDisplayData,
     AssistantProjectDocumentsResult,
     AssistantRagSourcesPayload,
     AssistantRagSourcesData,
+    AssistantReadFileDisplayData,
     AssistantRetrievalResult,
     AssistantStatementSearchSourceData,
     AssistantStatementSearchSourcePayload,
     AssistantStatementSearchResult,
     AssistantToolInput,
+    TOOL_DOCUMENT_DISPLAY_MAX_COUNT,
+    TOOL_DOCUMENT_TITLE_MAX_CHARS,
+    RAG_SOURCE_PREVIEW_MAX_CHARS,
+    TOOL_RESULT_PREVIEW_MAX_CHARS,
     compact_tool_input_summary,
     safe_tool_error_text,
 )
@@ -32,6 +39,8 @@ from app.chat.agent.tool.types import ToolArtifact
 from app.chat.streaming.langchain_adapter import content_to_text
 from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
+    DataReadFileResultChunk,
+    DataProjectDocumentsResultChunk,
     DataStatementSearchSourceChunk,
     ToolInputAvailableChunk,
     ToolOutputAvailableChunk,
@@ -108,9 +117,15 @@ class StatementSearchSourcesArtifact:
             required_keys=_STATEMENT_SEARCH_ARTIFACT_KEYS,
         )
         try:
-            data = AssistantStatementSearchSourcePayload.model_validate(
-                artifact_mapping
-            )
+            bounded_mapping = dict(artifact_mapping)
+            for field_name in ("title", "name"):
+                field_value = bounded_mapping.get(field_name)
+                if isinstance(field_value, str):
+                    bounded_mapping[field_name] = _bounded_display_text(
+                        field_value,
+                        max_chars=TOOL_DOCUMENT_TITLE_MAX_CHARS,
+                    )
+            data = AssistantStatementSearchSourcePayload.model_validate(bounded_mapping)
         except (
             KeyError,
             TypeError,
@@ -123,10 +138,20 @@ class StatementSearchSourcesArtifact:
 
         return cls(data=data)
 
-    def data_chunk(self, tool_call_id: str) -> DataStatementSearchSourceChunk:
-        data = AssistantStatementSearchSourceData.model_construct(
-            _fields_set=set(self.data.model_fields_set),
+    def data_chunk(
+        self,
+        tool_call_id: str,
+        *,
+        output: AssistantStatementSearchResult,
+    ) -> DataStatementSearchSourceChunk:
+        values = {
             **self.data.__dict__,
+            "snippet": _bounded_preview(output.statement),
+            "name_resolution": output.name_resolution,
+        }
+        data = AssistantStatementSearchSourceData.model_construct(
+            _fields_set=set(values),
+            **values,
         )
         return DataStatementSearchSourceChunk(
             id=tool_call_id,
@@ -161,7 +186,12 @@ class RagSourcesArtifact:
 
         try:
             data = AssistantRagSourcesPayload.model_validate(
-                {"sources": artifact_mapping["sources"]}
+                {
+                    "sources": [
+                        _bounded_rag_source(source)
+                        for source in artifact_mapping["sources"]
+                    ]
+                }
             )
         except (
             KeyError,
@@ -335,15 +365,34 @@ def stream_tool_output_chunk(
 def tool_data_chunks(
     tool_call_id: str,
     output_result: ToolOutputResult,
-) -> tuple[DataStatementSearchSourceChunk | DataRagSourcesChunk, ...]:
+    *,
+    current_pdf_document_id: str | None = None,
+) -> tuple[
+    DataStatementSearchSourceChunk
+    | DataRagSourcesChunk
+    | DataReadFileResultChunk
+    | DataProjectDocumentsResultChunk,
+    ...,
+]:
     """Build structured source data chunks from known successful tool artifacts."""
 
     if output_result.status == "error":
         return ()
     if output_result.tool_name == "statement_search":
         return _statement_search_source_chunks(tool_call_id, output_result)
-    if output_result.tool_name in {"read_file", "retrieve_project_context"}:
+    if output_result.tool_name == "read_file":
+        return (
+            _read_file_result_chunk(
+                tool_call_id,
+                output_result,
+                current_pdf_document_id=current_pdf_document_id,
+            ),
+            _required_rag_sources_artifact(output_result).data_chunk(tool_call_id),
+        )
+    if output_result.tool_name == "retrieve_project_context":
         return (_required_rag_sources_artifact(output_result).data_chunk(tool_call_id),)
+    if output_result.tool_name == "list_project_documents":
+        return (_project_documents_result_chunk(tool_call_id, output_result),)
     return ()
 
 
@@ -354,11 +403,111 @@ def _statement_search_source_chunks(
     artifact = output_result.artifact
     if artifact is None and output_result.output is None:
         return ()
+    parsed_artifact = _required_statement_search_sources_artifact(output_result)
+    if not isinstance(output_result.output, AssistantStatementSearchResult):
+        _raise_artifact_contract(
+            "Successful statement_search source projection requires its admitted output."
+        )
     return (
-        _required_statement_search_sources_artifact(output_result).data_chunk(
-            tool_call_id
+        parsed_artifact.data_chunk(
+            tool_call_id,
+            output=output_result.output,
         ),
     )
+
+
+def _read_file_result_chunk(
+    tool_call_id: str,
+    output_result: ToolOutputResult,
+    *,
+    current_pdf_document_id: str | None,
+) -> DataReadFileResultChunk:
+    output = output_result.output
+    if not isinstance(output, AssistantDocumentMarkdownRead):
+        _raise_artifact_contract(
+            "Successful read_file display projection requires its admitted output."
+        )
+    data = AssistantReadFileDisplayData(
+        document_title=_bounded_display_text(
+            output.title,
+            max_chars=TOOL_DOCUMENT_TITLE_MAX_CHARS,
+        ),
+        show_document_label=(
+            current_pdf_document_id is not None
+            and output.document_id != current_pdf_document_id
+        ),
+        requested_offset=output.offset,
+        requested_limit=output.limit,
+        start_line=output.start_line,
+        end_line=output.end_line,
+        total_lines=output.total_lines,
+        preview=_bounded_preview(output.text),
+    )
+    return DataReadFileResultChunk(id=tool_call_id, data=data)
+
+
+def _project_documents_result_chunk(
+    tool_call_id: str,
+    output_result: ToolOutputResult,
+) -> DataProjectDocumentsResultChunk:
+    output = output_result.output
+    if not isinstance(output, AssistantProjectDocumentsResult):
+        _raise_artifact_contract(
+            "Successful list_project_documents display projection requires its admitted output."
+        )
+    displayed = output.documents[:TOOL_DOCUMENT_DISPLAY_MAX_COUNT]
+    data = AssistantProjectDocumentsDisplayData(
+        document_count=len(output.documents),
+        documents=tuple(
+            AssistantProjectDocumentDisplay(
+                title=_bounded_display_text(
+                    document.title,
+                    max_chars=TOOL_DOCUMENT_TITLE_MAX_CHARS,
+                ),
+                status=document.status,
+            )
+            for document in displayed
+        ),
+        omitted_count=len(output.documents) - len(displayed),
+        truncated=output.truncated,
+    )
+    return DataProjectDocumentsResultChunk(id=tool_call_id, data=data)
+
+
+def _bounded_display_text(value: str, *, max_chars: int) -> str:
+    normalized = " ".join(value.split())
+    if len(normalized) <= max_chars:
+        return normalized
+    return normalized[: max_chars - 1].rstrip() + "…"
+
+
+def _bounded_preview(
+    value: str,
+    *,
+    max_chars: int = TOOL_RESULT_PREVIEW_MAX_CHARS,
+) -> str:
+    if len(value) <= max_chars:
+        return value
+    return value[: max_chars - 1].rstrip() + "…"
+
+
+def _bounded_rag_source(value: object) -> object:
+    if not isinstance(value, dict):
+        return value
+    bounded = dict(value)
+    title = bounded.get("title")
+    if isinstance(title, str):
+        bounded["title"] = _bounded_display_text(
+            title,
+            max_chars=TOOL_DOCUMENT_TITLE_MAX_CHARS,
+        )
+    snippet = bounded.get("snippet")
+    if isinstance(snippet, str):
+        bounded["snippet"] = _bounded_preview(
+            snippet,
+            max_chars=RAG_SOURCE_PREVIEW_MAX_CHARS,
+        )
+    return bounded
 
 
 def _required_statement_search_sources_artifact(

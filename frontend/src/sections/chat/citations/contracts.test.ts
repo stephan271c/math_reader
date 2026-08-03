@@ -4,7 +4,9 @@ import test from "node:test";
 import {
   citationPreferredTargetSchema,
   lineRegionSchema,
+  ragSourcesDataSchema,
   statementMentionAnnotationsDataSchema,
+  statementSearchSourceDataSchema,
 } from "@/sections/chat/citations/contracts";
 
 test("lineRegionSchema reports paired line-index issues at the missing field", () => {
@@ -115,6 +117,54 @@ test("statement mention annotations reject public resolution diagnostics", () =>
   assert.equal(
     statementMentionAnnotationsDataSchema.safeParse({
       occurrences: [{ ...occurrence, resolution: { method: "exact" } }],
+    }).success,
+    false,
+  );
+});
+
+test("citation display bounds count Unicode code points instead of UTF-16 units", () => {
+  const symbol = "𝛑";
+  const statement = {
+    citationId: "doc-1:statement:1",
+    documentId: "doc-1",
+    title: symbol.repeat(160),
+    statementIndex: 1,
+    name: symbol.repeat(160),
+    target: { kind: "pdf", pageIndices: [0], regions: [] },
+    snippet: symbol.repeat(800),
+  };
+  assert.equal(statementSearchSourceDataSchema.safeParse(statement).success, true);
+  assert.equal(
+    statementSearchSourceDataSchema.safeParse({
+      ...statement,
+      title: symbol.repeat(161),
+    }).success,
+    false,
+  );
+  assert.equal(
+    statementSearchSourceDataSchema.safeParse({
+      ...statement,
+      snippet: symbol.repeat(801),
+    }).success,
+    false,
+  );
+
+  const ragSource = {
+    citationId: "doc-1:chunk:chunk-1",
+    sourceRef: "chunk-1",
+    documentId: "doc-1",
+    title: symbol.repeat(160),
+    chunkId: "chunk-1",
+    target: { kind: "pdf", pageIndices: [0], regions: [] },
+    snippet: symbol.repeat(320),
+  };
+  assert.equal(
+    ragSourcesDataSchema.safeParse({ sources: [ragSource] }).success,
+    true,
+  );
+  assert.equal(
+    ragSourcesDataSchema.safeParse({
+      sources: [{ ...ragSource, snippet: symbol.repeat(321) }],
     }).success,
     false,
   );

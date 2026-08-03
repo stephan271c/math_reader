@@ -155,6 +155,7 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
                     "type": "tool-list_project_documents",
                     "toolCallId": "list-private",
                     "state": "output-available",
+                    "input": {"summary": "All project documents"},
                     "title": "Listing documents",
                 },
                 {
@@ -198,6 +199,7 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
             "type": "tool-list_project_documents",
             "toolCallId": "list-private",
             "state": "output-available",
+            "input": {"summary": "All project documents"},
             "title": "Listing documents",
         },
         {

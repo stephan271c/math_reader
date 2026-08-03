@@ -22,29 +22,28 @@ function compactToolPart(part: PublicToolPart): PdfChatPart {
     toolCallId: part.toolCallId,
     ...(part.title ? { title: part.title } : {}),
   };
+  if (typeof part.input?.summary !== "string") {
+    throw new Error("Public tool part is missing its display input summary");
+  }
   switch (part.state) {
-    case "input-available": {
-      if (typeof part.input.summary !== "string") {
-        throw new Error("Public pending tool part is missing its summary");
-      }
+    case "input-available":
       return {
         ...base,
         state: "input-available",
         input: part.input,
       };
-    }
     case "output-available":
       return {
         ...base,
         state: "output-available",
-        input: { summary: part.title ?? "Completed tool call" },
+        input: part.input,
         output: null,
       };
     case "output-error":
       return {
         ...base,
         state: "output-error",
-        input: undefined,
+        input: part.input,
         errorText: part.errorText,
       };
     default:
@@ -81,6 +80,12 @@ function toPdfChatPart(part: PublicUiPart): PdfChatPart {
         id: part.id,
         data,
       };
+    }
+    case "data-read-file-result": {
+      return { type: part.type, id: part.id, data: part.data };
+    }
+    case "data-project-documents-result": {
+      return { type: part.type, id: part.id, data: part.data };
     }
     case "data-statement-mention-annotations":
       return {

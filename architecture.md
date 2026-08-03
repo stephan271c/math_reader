@@ -777,9 +777,10 @@ frontend keeps no last-sent map or workspace delta ledger.
   boundaries release and best-effort target checkpoint cleanup begins.
 
 5. Stop and failure:
-- Stop sends DELETE for the exact canonical thread and opaque stream ID. The
-  backend cancels and awaits only that producer; the frontend then detaches its
-  local reader and clears the scoped resumable ID.
+- Stop sends the thread-addressed `/active-stream` DELETE for the exact
+  canonical thread. The backend selects and awaits the lifecycle active when it
+  handles the command; the frontend then detaches its disposable reader and
+  clears any scoped resumable capability as appropriate.
 - Cancellation before assistant persistence leaves the admitted human
   unanswered. If assistant persistence commits, canonical completion wins.
 - Provider and reader errors appear as normal runtime errors; canonical message

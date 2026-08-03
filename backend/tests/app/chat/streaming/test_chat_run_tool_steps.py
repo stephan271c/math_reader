@@ -97,7 +97,7 @@ class _ToolAgent:
                             name="read_file",
                             tool_call_id="call-read",
                             status=self.status,
-                            artifact={"toolCallId": None, "sources": []},
+                            artifact={"sources": []},
                         )
                     ]
                 }
@@ -111,13 +111,13 @@ class _ToolAgent:
     [
         (
             "success",
-            {"state": "output-available", "output": _READ_FILE_OUTPUT},
+            {"state": "output-available"},
         ),
         (
             "error",
             {
                 "state": "output-error",
-                "errorText": "Document OCR unavailable",
+                "errorText": "Unable to complete this tool call.",
             },
         ),
     ],
@@ -164,17 +164,36 @@ async def test_retained_run_persists_completed_tool_state(
         {
             "type": "tool-read_file",
             "toolCallId": "call-read",
-            "input": {"document_id": "doc-1"},
+            "input": {"summary": "Starting at line 1, up to 200 lines"},
             "title": "Reading PDF markdown",
             **expected_completion,
         },
     ]
     if status == "success":
-        expected_ui_parts.append(
-            {
-                "type": "data-rag-sources",
-                "data": {"toolCallId": "call-read", "sources": []},
-            }
+        expected_ui_parts.extend(
+            [
+                {
+                    "type": "data-read-file-result",
+                    "id": "call-read",
+                    "data": {
+                        "document_title": "Notes",
+                        "show_document_label": False,
+                        "requested_offset": 1,
+                        "requested_limit": 10,
+                        "start_line": 1,
+                        "end_line": 10,
+                        "total_lines": 10,
+                        "preview": "00001 | Notes",
+                    },
+                },
+                {
+                    "type": "data-rag-sources",
+                    "id": "call-read",
+                    "data": {"sources": []},
+                },
+            ]
         )
     expected_ui_parts.append({"type": "text", "text": "Done.", "state": "done"})
     assert messages[-1]["parts"] == expected_ui_parts
+    assert "Document OCR unavailable" not in repr(messages[-1])
+    assert all("output" not in part for part in messages[-1]["parts"])

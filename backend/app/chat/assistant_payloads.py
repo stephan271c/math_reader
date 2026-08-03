@@ -35,7 +35,10 @@ from pydantic import (
 )
 
 from app.chat.context.model_document_status import ModelDocumentStatus
-from app.chat.context.read_file_limits import DEFAULT_READ_FILE_LIMIT
+from app.chat.context.read_file_limits import (
+    DEFAULT_READ_FILE_LIMIT,
+    MAX_READ_FILE_LIMIT,
+)
 from app.documents.regions import (
     line_regions_to_payload,
     normalize_line_regions_for_app,
@@ -47,12 +50,17 @@ from app.documents.regions import (
 PositiveStrictInt = Annotated[StrictInt, Field(ge=1)]
 NonNegativeStrictInt = Annotated[StrictInt, Field(ge=0)]
 RetrievalLimit = Annotated[StrictInt, Field(ge=1, le=20)]
+ReadFileLimit = Annotated[StrictInt, Field(ge=1, le=MAX_READ_FILE_LIMIT)]
 RetrievalTarget = Literal["project", "current_pdf", "document"]
 
 TOOL_INPUT_SUMMARY_MAX_CHARS = 200
 TOOL_ERROR_TEXT_MAX_CHARS = 200
 CITATION_SOURCE_MAX_COUNT = 20
 CITATION_TARGET_MAX_REGIONS = 64
+TOOL_RESULT_PREVIEW_MAX_CHARS = 800
+TOOL_DOCUMENT_TITLE_MAX_CHARS = 160
+TOOL_DOCUMENT_DISPLAY_MAX_COUNT = 5
+RAG_SOURCE_PREVIEW_MAX_CHARS = 320
 
 
 class AssistantPayload(BaseModel):
@@ -79,7 +87,7 @@ class AssistantRetrieveProjectContextInput(AssistantPayload):
 class AssistantReadFileInput(AssistantPayload):
     document_id: StrictStr | None = None
     offset: PositiveStrictInt = 1
-    limit: PositiveStrictInt = DEFAULT_READ_FILE_LIMIT
+    limit: ReadFileLimit = DEFAULT_READ_FILE_LIMIT
 
 
 class AssistantStatementSearchInput(AssistantPayload):
@@ -114,14 +122,17 @@ def compact_tool_input_summary(
     elif isinstance(tool_input, AssistantRetrieveProjectContextInput):
         text = f"Query: {tool_input.query}"
     elif isinstance(tool_input, AssistantReadFileInput):
-        document = tool_input.document_id or "current PDF"
-        text = (
-            f"{document}, starting at line {tool_input.offset}, "
-            f"up to {tool_input.limit} lines"
-        )
+        text = f"Starting at line {tool_input.offset}, up to {tool_input.limit} lines"
     else:
         text = f"Query: {tool_input.query}"
-    normalized = " ".join(text.split())
+    normalized = (
+        text
+        if isinstance(
+            tool_input,
+            (AssistantRetrieveProjectContextInput, AssistantStatementSearchInput),
+        )
+        else " ".join(text.split())
+    )
     if len(normalized) > TOOL_INPUT_SUMMARY_MAX_CHARS:
         normalized = normalized[: TOOL_INPUT_SUMMARY_MAX_CHARS - 1].rstrip() + "…"
     return AssistantToolInputSummary(summary=normalized)
@@ -142,6 +153,35 @@ class AssistantProjectDocumentSummary(AssistantPayload):
 class AssistantProjectDocumentsResult(AssistantPayload):
     documents: tuple[AssistantProjectDocumentSummary, ...]
     truncated: StrictBool
+
+
+class AssistantProjectDocumentDisplay(AssistantPayload):
+    """One UUID-free document row admitted for compact tool rendering."""
+
+    title: Annotated[
+        StrictStr,
+        Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS),
+    ]
+    status: ModelDocumentStatus
+
+
+class AssistantProjectDocumentsDisplayData(AssistantPayload):
+    """Bounded result projection for ``list_project_documents``."""
+
+    document_count: NonNegativeStrictInt
+    documents: tuple[AssistantProjectDocumentDisplay, ...] = Field(
+        max_length=TOOL_DOCUMENT_DISPLAY_MAX_COUNT
+    )
+    omitted_count: NonNegativeStrictInt
+    truncated: StrictBool
+
+    @model_validator(mode="after")
+    def require_consistent_document_count(self) -> AssistantProjectDocumentsDisplayData:
+        if self.document_count != len(self.documents) + self.omitted_count:
+            raise ValueError(
+                "document display count must include shown and omitted rows"
+            )
+        return self
 
 
 class AssistantMarkdownLocation(AssistantPayload):
@@ -184,6 +224,31 @@ class AssistantDocumentMarkdownRead(AssistantPayload):
     next_offset: PositiveStrictInt | None
     truncated_by: Literal["total_chars", "line_limit"] | None
     text: StrictStr
+
+
+class AssistantReadFileDisplayData(AssistantPayload):
+    """Bounded actual-result projection for ``read_file``."""
+
+    document_title: Annotated[
+        StrictStr,
+        Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS),
+    ]
+    show_document_label: StrictBool
+    requested_offset: PositiveStrictInt
+    requested_limit: PositiveStrictInt
+    start_line: PositiveStrictInt
+    end_line: PositiveStrictInt
+    total_lines: PositiveStrictInt
+    preview: Annotated[
+        StrictStr,
+        Field(max_length=TOOL_RESULT_PREVIEW_MAX_CHARS),
+    ]
+
+    @model_validator(mode="after")
+    def require_valid_actual_range(self) -> AssistantReadFileDisplayData:
+        if self.end_line < self.start_line or self.end_line > self.total_lines:
+            raise ValueError("read display line range must be ordered and in bounds")
+        return self
 
 
 class AssistantStatementSearchNameResolution(AssistantPayload):
@@ -348,7 +413,16 @@ class AssistantStatementSearchSourcePayload(AssistantPayload):
 
 
 class AssistantStatementSearchSourceData(AssistantStatementSearchSourcePayload):
-    pass
+    """Statement target plus an independently bounded display projection."""
+
+    snippet: (
+        Annotated[
+            StrictStr,
+            Field(max_length=TOOL_RESULT_PREVIEW_MAX_CHARS),
+        ]
+        | None
+    ) = None
+    name_resolution: AssistantStatementSearchNameResolution | None = None
 
 
 class AssistantRagCitationSource(AssistantPayload):

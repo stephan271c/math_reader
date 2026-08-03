@@ -449,7 +449,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
         (message_id, ChatMessageRole.human, "Explain the proof")
     ]
     assert messages[0].metadata_json == {
-        "message_schema_version": 2,
+        "message_schema_version": 3,
         "selections": [enriched_selection],
     }
     assert messages[0].turn_id == prepared.turn_id
@@ -673,7 +673,7 @@ async def test_document_added_after_baseline_is_admitted_with_current_backend_ti
     assert human is not None
     admitted_selection = {**later_selection, "document_title": "Later Document"}
     assert human.metadata_json == {
-        "message_schema_version": 2,
+        "message_schema_version": 3,
         "selections": [admitted_selection],
     }
     assert messages[-1] is human
@@ -955,6 +955,6 @@ async def test_prepare_new_run_persists_compact_selection_anchors(
         messages = await list_persisted_chat_messages(session, thread_id)
 
     assert messages[0].metadata_json == {
-        "message_schema_version": 2,
+        "message_schema_version": 3,
         "selections": [expected_selection, expected_second_selection],
     }

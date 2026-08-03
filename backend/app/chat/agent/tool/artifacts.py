@@ -16,11 +16,12 @@ from app.chat.agent.tool.types import (
     RetrievalModelStatementContextResult,
     RetrievalSourceArtifact,
 )
+from app.chat.assistant_payloads import RAG_SOURCE_PREVIEW_MAX_CHARS
 from app.rag.retrieval_results import RetrievalResult
 from app.documents.regions import preferred_citation_target
 from app.statement_index.types import StatementRetrievalMetadataResult
 
-RETRIEVAL_SNIPPET_MAX_CHARS = 320
+RETRIEVAL_SNIPPET_MAX_CHARS = RAG_SOURCE_PREVIEW_MAX_CHARS
 
 
 @dataclass(frozen=True, slots=True)

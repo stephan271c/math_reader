@@ -97,7 +97,7 @@ async def test_persist_assistant_message_rejects_cross_identity_checkpoint_befor
         turn_id = previous.turn_id
         assert turn_id is not None
         previous.metadata_json = {
-            "message_schema_version": 2,
+            "message_schema_version": 3,
             "ui_parts": [
                 {"type": "reasoning", "text": "previous trace", "state": "done"},
                 {"type": "text", "text": "canonical answer", "state": "done"},
@@ -461,7 +461,9 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         AssistantStatementSearchOutputPart,
         completed.persisted_ui_parts[3],
     )
-    assert "input" not in completed_statement.model_dump(exclude_unset=True)
+    assert completed_statement.input == AssistantToolInputSummary(
+        summary="Query: Theorem 1.1"
+    )
 
     async with session_factory() as session:
         stored = await ChatRepository(session).get_message(
@@ -475,9 +477,9 @@ async def test_repository_json_is_detached_from_completed_stream_state(
             dict[str, Any],
             stored.metadata_json["ui_parts"][3],
         )
-        assert "input" not in stored_tool
+        assert stored_tool["input"] == {"summary": "All project documents"}
         assert "output" not in stored_tool
-        assert "input" not in stored_statement
+        assert stored_statement["input"] == {"summary": "Query: Theorem 1.1"}
         projected = project_public_chat_message_metadata(
             message_id=stored.id,
             role=stored.role,
@@ -486,9 +488,9 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         assert projected is not None
         projected_tool = projected.model_dump(mode="json")["ui_parts"][1]
         projected_statement = projected.model_dump(mode="json")["ui_parts"][3]
-        assert "input" not in projected_tool
+        assert projected_tool["input"] == {"summary": "All project documents"}
         assert "output" not in projected_tool
-        assert "input" not in projected_statement
+        assert projected_statement["input"] == {"summary": "Query: Theorem 1.1"}
         stored_tool["title"] = "ORM mutation"
 
     assert completed_tool.title != "ORM mutation"
@@ -515,7 +517,7 @@ async def test_assistant_database_failure_preserves_previous_canonical_assistant
         turn_id = previous.turn_id
         assert turn_id is not None
         previous.metadata_json = {
-            "message_schema_version": 2,
+            "message_schema_version": 3,
             "ui_parts": [
                 {"type": "reasoning", "text": "previous trace", "state": "done"},
                 {"type": "text", "text": "canonical answer", "state": "done"},
@@ -567,7 +569,7 @@ async def test_assistant_database_failure_preserves_previous_canonical_assistant
         (previous_assistant_id, "canonical answer"),
     ]
     assert messages[-1].metadata_json == {
-        "message_schema_version": 2,
+        "message_schema_version": 3,
         "ui_parts": [
             {"type": "reasoning", "text": "previous trace", "state": "done"},
             {"type": "text", "text": "canonical answer", "state": "done"},

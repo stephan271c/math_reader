@@ -1,11 +1,14 @@
-import { CheckCircle2, Highlighter, LoaderCircle, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, LoaderCircle, XCircle } from "lucide-react";
 import { getToolName, type UIMessagePart } from "ai";
 
-import { Button } from "@/components/ui/button";
 import type { PdfChatDataParts, PdfChatTools } from "@/lib/chat/types";
 import { cn } from "@/lib/utils";
-import type { CitationHighlightTarget } from "@/sections/chat/citations/targets";
-import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
+import { CitationButton } from "@/sections/chat/citations/citation-button";
+import type { CitationTarget } from "@/sections/chat/citations/targets";
+import type {
+  ToolPresentation,
+  ToolSourcePreview,
+} from "@/sections/chat/thread/messages/tool-presentation";
 
 type PdfChatPart = UIMessagePart<PdfChatDataParts, PdfChatTools>;
 type ToolPart = Extract<PdfChatPart, { toolCallId: string }>;
@@ -16,79 +19,303 @@ function toolTitle(part: ToolPart): string {
 
 export function ToolResult({
   part,
-  statementSearchHighlightTargets,
+  presentation,
+  selectedCitationId,
+  onCitationClick,
 }: {
   part: ToolPart;
-  statementSearchHighlightTargets?: CitationHighlightTarget[];
+  presentation?: ToolPresentation | null;
+  selectedCitationId?: string | null;
+  onCitationClick?: (target: CitationTarget) => void;
 }) {
-  const { highlightBackendDocumentRegions } = usePdfViewerHighlights();
   const isDone = part.state === "output-available";
   const isError = part.state === "output-error";
+  const isExpandable = isDone && Boolean(presentation);
   const stateLabel = isDone ? "Completed" : isError ? "Failed" : "In progress";
-  const highlightTargets = statementSearchHighlightTargets ?? [];
-  const pendingSummary =
-    !isDone &&
-    !isError &&
-    part.input &&
-    typeof part.input === "object" &&
-    "summary" in part.input
+  const inputSummary =
+    part.input && typeof part.input === "object" && "summary" in part.input
       ? String(part.input.summary)
       : null;
+  const visibleInputSummary = inputSummary;
+  const header = (
+    <div className="flex min-w-0 items-start gap-2 px-3 py-2">
+      {isDone ? (
+        <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-[#2F6868]" />
+      ) : isError ? (
+        <XCircle className="mt-0.5 size-4 shrink-0 text-red-600" />
+      ) : (
+        <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin text-slate-500" />
+      )}
+      <div className="min-w-0 flex-1">
+        <p className="truncate">{toolTitle(part)}</p>
+        {visibleInputSummary ? (
+          <p className="mt-0.5 line-clamp-2 text-xs text-slate-500">
+            {visibleInputSummary}
+          </p>
+        ) : isError ? (
+          <p className="mt-0.5 line-clamp-2 text-xs text-red-700">
+            {String(part.errorText)}
+          </p>
+        ) : null}
+        {isError && visibleInputSummary ? (
+          <p className="mt-0.5 line-clamp-2 text-xs text-red-700">
+            {String(part.errorText)}
+          </p>
+        ) : null}
+      </div>
+      {isExpandable ? (
+        <ChevronDown
+          aria-hidden="true"
+          className="mt-0.5 size-4 shrink-0 text-slate-500 transition-transform group-open:rotate-180"
+        />
+      ) : null}
+    </div>
+  );
+  const className = cn(
+    "mr-auto w-full min-w-0 max-w-xl rounded-2xl border border-slate-200 bg-slate-50 text-sm text-slate-700",
+    isError && "border-red-200 bg-red-50 text-red-900",
+  );
+
+  if (isExpandable && presentation) {
+    return (
+      <details
+        role="status"
+        aria-label={`${toolTitle(part)}: ${stateLabel}`}
+        className={cn(className, "group")}
+      >
+        <summary className="cursor-pointer list-none rounded-2xl marker:content-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2F6868]/35">
+          {header}
+        </summary>
+        <ToolPresentationDetails
+          presentation={presentation}
+          selectedCitationId={selectedCitationId ?? null}
+          onCitationClick={onCitationClick}
+        />
+      </details>
+    );
+  }
 
   return (
     <div
       role="status"
       aria-label={`${toolTitle(part)}: ${stateLabel}`}
-      className={cn(
-        "mr-auto w-full min-w-0 max-w-xl rounded-2xl border border-slate-200 bg-slate-50 text-sm text-slate-700",
-        isError && "border-red-200 bg-red-50 text-red-900",
-      )}
+      className={className}
     >
-      <div className="flex min-w-0 items-start gap-2 px-3 py-2">
-        {isDone ? (
-          <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-[#2F6868]" />
-        ) : isError ? (
-          <XCircle className="mt-0.5 size-4 shrink-0 text-red-600" />
-        ) : (
-          <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin text-slate-500" />
-        )}
-        <div className="min-w-0 flex-1">
-          <p className="truncate">{toolTitle(part)}</p>
-          {pendingSummary ? (
-            <p className="mt-0.5 line-clamp-2 text-xs text-slate-500">
-              {pendingSummary}
-            </p>
-          ) : isError ? (
-            <p className="mt-0.5 line-clamp-2 text-xs text-red-700">
-              {String(part.errorText)}
-            </p>
-          ) : null}
-        </div>
-      </div>
+      {header}
+    </div>
+  );
+}
 
-      {highlightTargets.length > 0 ? (
-        <div className="flex min-w-0 flex-wrap gap-2 border-t border-slate-200 bg-amber-50/60 px-3 py-2">
-          {highlightTargets.map((target, index) => (
-            <Button
-              key={`${target.documentId}-${target.label}-${index}`}
-              type="button"
-              variant="outline"
-              size="sm"
-              className="min-w-0 max-w-full border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
-              onClick={() =>
-                void highlightBackendDocumentRegions(
-                  target.documentId,
-                  target.regions,
-                  { pageIndices: target.pageIndices },
-                )
-              }
-            >
-              <Highlighter className="mr-1 size-4" />
-              <span className="min-w-0 truncate">{target.label}</span>
-            </Button>
+function ToolPresentationDetails({
+  presentation,
+  selectedCitationId,
+  onCitationClick,
+}: {
+  presentation: ToolPresentation;
+  selectedCitationId: string | null;
+  onCitationClick?: (target: CitationTarget) => void;
+}) {
+  if (presentation.kind === "retrieve") {
+    return (
+      <div className="space-y-2 border-t border-slate-200 px-3 py-2">
+        {presentation.sources.length ? (
+          presentation.sources.map((source, index) => (
+            <SourcePreviewRow
+              key={source.target?.id ?? `source-${index}`}
+              source={source}
+              index={index}
+              selectedCitationId={selectedCitationId}
+              onCitationClick={onCitationClick}
+            />
+          ))
+        ) : (
+          <p className="text-xs text-slate-500">No source previews returned.</p>
+        )}
+      </div>
+    );
+  }
+
+  if (presentation.kind === "read") {
+    const { result } = presentation;
+    const requestedEnd = result.requested_offset + result.requested_limit - 1;
+    return (
+      <div className="space-y-2 border-t border-slate-200 px-3 py-2">
+        {presentation.documentLabel ? (
+          <p className="text-xs font-medium text-slate-600">
+            {presentation.documentLabel}
+          </p>
+        ) : null}
+        <p className="text-xs text-slate-500">
+          Requested lines {result.requested_offset}–{requestedEnd}; read lines{" "}
+          {result.start_line}–{result.end_line} of {result.total_lines}.
+        </p>
+        <p className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-white p-2 text-xs text-slate-700">
+          {result.preview}
+        </p>
+        {presentation.sources.some((source) => source.target) ? (
+          <>
+            <p className="text-xs text-slate-500">
+              Sources mark indexed chunks that overlap the returned lines;
+              highlights may extend beyond the requested and read ranges.
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {presentation.sources.map((source, index) =>
+                source.target ? (
+                  <SourceMarker
+                    key={source.target.id}
+                    index={index}
+                    target={source.target}
+                    selected={selectedCitationId === source.target.id}
+                    onCitationClick={onCitationClick}
+                  />
+                ) : null,
+              )}
+            </div>
+          </>
+        ) : (
+          <p className="text-xs text-slate-500">
+            {presentation.sources.length
+              ? "Indexed chunks overlap, but no navigable source marker is available."
+              : "No indexed chunk overlaps this line range."}
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  if (presentation.kind === "statement") {
+    const { source } = presentation;
+    return (
+      <div className="space-y-2 border-t border-slate-200 px-3 py-2">
+        {source ? (
+          <>
+            <div className="flex min-w-0 items-center gap-2">
+              <p className="min-w-0 flex-1 font-medium">{source.name}</p>
+              {presentation.target ? (
+                <SourceMarker
+                  index={0}
+                  target={presentation.target}
+                  selected={selectedCitationId === presentation.target.id}
+                  onCitationClick={onCitationClick}
+                />
+              ) : null}
+            </div>
+            {presentation.documentLabel ? (
+              <p className="text-xs text-slate-500">
+                {presentation.documentLabel}
+              </p>
+            ) : null}
+            {presentation.resolutionCaveat ? (
+              <p className="text-xs text-amber-800">
+                {presentation.resolutionCaveat}
+              </p>
+            ) : null}
+            {source.snippet ? (
+              <p className="whitespace-pre-wrap break-words text-xs">
+                {source.snippet}
+              </p>
+            ) : null}
+          </>
+        ) : (
+          <p className="text-xs text-slate-500">No matching statement found.</p>
+        )}
+      </div>
+    );
+  }
+
+  const { result } = presentation;
+  return (
+    <div className="space-y-2 border-t border-slate-200 px-3 py-2">
+      <p className="text-xs text-slate-500">
+        {result.document_count} document
+        {result.document_count === 1 ? "" : "s"} returned
+        {result.truncated ? "; more are available" : ""}.
+      </p>
+      {result.documents.length ? (
+        <ul className="space-y-1 text-xs">
+          {result.documents.map((document, index) => (
+            <li key={`${document.title}-${index}`} className="flex gap-2">
+              <span className="min-w-0 flex-1 truncate">{document.title}</span>
+              <span className="shrink-0 text-slate-500">
+                {documentStatusLabel(document.status)}
+              </span>
+            </li>
           ))}
-        </div>
+        </ul>
+      ) : null}
+      {result.omitted_count ? (
+        <p className="text-xs text-slate-500">
+          and {result.omitted_count} more
+        </p>
       ) : null}
     </div>
   );
+}
+
+function SourcePreviewRow({
+  source,
+  index,
+  selectedCitationId,
+  onCitationClick,
+}: {
+  source: ToolSourcePreview;
+  index: number;
+  selectedCitationId: string | null;
+  onCitationClick?: (target: CitationTarget) => void;
+}) {
+  return (
+    <div className="flex min-w-0 items-start gap-2 rounded-lg bg-white p-2 text-xs">
+      <div className="min-w-0 flex-1">
+        {source.documentLabel ? (
+          <p className="mb-0.5 truncate font-medium text-slate-600">
+            {source.documentLabel}
+          </p>
+        ) : null}
+        <p className="break-words text-slate-700">
+          {source.preview ?? "Source preview unavailable."}
+        </p>
+      </div>
+      {source.target ? (
+        <SourceMarker
+          index={index}
+          target={source.target}
+          selected={selectedCitationId === source.target.id}
+          onCitationClick={onCitationClick}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function SourceMarker({
+  index,
+  target,
+  selected,
+  onCitationClick,
+}: {
+  index: number;
+  target: CitationTarget;
+  selected: boolean;
+  onCitationClick?: (target: CitationTarget) => void;
+}) {
+  return (
+    <CitationButton
+      selected={selected}
+      title={`Open source ${index + 1}`}
+      onClick={() => onCitationClick?.(target)}
+    >
+      Source {index + 1}
+    </CitationButton>
+  );
+}
+
+function documentStatusLabel(status: string): string {
+  switch (status) {
+    case "fully_indexed":
+      return "Indexed";
+    case "ocr_markdown_no_rag_chunks":
+      return "Text ready";
+    default:
+      return "Text unavailable";
+  }
 }

@@ -13,6 +13,7 @@ from app.chat.context.selection_types import (
 )
 
 CURRENT_CHAT_MESSAGE_METADATA_SCHEMA_VERSION: Final = 2
+CURRENT_ASSISTANT_MESSAGE_METADATA_SCHEMA_VERSION: Final = 3
 CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY: Final = "message_schema_version"
 
 

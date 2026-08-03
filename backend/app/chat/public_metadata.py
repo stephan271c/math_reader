@@ -21,9 +21,14 @@ from pydantic.experimental.missing_sentinel import MISSING
 
 from app.chat.assistant_payloads import (
     AssistantStatementMentionOccurrence,
+    RAG_SOURCE_PREVIEW_MAX_CHARS,
     TOOL_ERROR_TEXT_MAX_CHARS,
+    TOOL_DOCUMENT_DISPLAY_MAX_COUNT,
+    TOOL_DOCUMENT_TITLE_MAX_CHARS,
     TOOL_INPUT_SUMMARY_MAX_CHARS,
+    TOOL_RESULT_PREVIEW_MAX_CHARS,
 )
+from app.chat.context.model_document_status import ModelDocumentStatus
 from app.chat.context import assistant_metadata as assistant
 from app.chat.context.message_metadata_types import (
     CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY,
@@ -126,7 +131,7 @@ class PublicToolInputSummary(_PublicMetadataModel):
 
 class _PublicToolPart(_PublicMetadataModel):
     toolCallId: StrictStr = Field(min_length=1)
-    title: StrictStr
+    title: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
 
 
 class PublicListProjectDocumentsInputPart(_PublicToolPart):
@@ -138,6 +143,7 @@ class PublicListProjectDocumentsInputPart(_PublicToolPart):
 class PublicListProjectDocumentsOutputPart(_PublicToolPart):
     type: Literal["tool-list_project_documents"]
     state: Literal["output-available"]
+    input: PublicToolInputSummary
 
 
 class PublicListProjectDocumentsErrorPart(_PublicToolPart):
@@ -147,6 +153,7 @@ class PublicListProjectDocumentsErrorPart(_PublicToolPart):
         min_length=1,
         max_length=TOOL_ERROR_TEXT_MAX_CHARS,
     )
+    input: PublicToolInputSummary
 
 
 type PublicListProjectDocumentsPart = Annotated[
@@ -166,6 +173,7 @@ class PublicRetrieveProjectContextInputPart(_PublicToolPart):
 class PublicRetrieveProjectContextOutputPart(_PublicToolPart):
     type: Literal["tool-retrieve_project_context"]
     state: Literal["output-available"]
+    input: PublicToolInputSummary
 
 
 class PublicRetrieveProjectContextErrorPart(_PublicToolPart):
@@ -175,6 +183,7 @@ class PublicRetrieveProjectContextErrorPart(_PublicToolPart):
         min_length=1,
         max_length=TOOL_ERROR_TEXT_MAX_CHARS,
     )
+    input: PublicToolInputSummary
 
 
 type PublicRetrieveProjectContextPart = Annotated[
@@ -194,6 +203,7 @@ class PublicReadFileInputPart(_PublicToolPart):
 class PublicReadFileOutputPart(_PublicToolPart):
     type: Literal["tool-read_file"]
     state: Literal["output-available"]
+    input: PublicToolInputSummary
 
 
 class PublicReadFileErrorPart(_PublicToolPart):
@@ -203,6 +213,7 @@ class PublicReadFileErrorPart(_PublicToolPart):
         min_length=1,
         max_length=TOOL_ERROR_TEXT_MAX_CHARS,
     )
+    input: PublicToolInputSummary
 
 
 type PublicReadFilePart = Annotated[
@@ -220,6 +231,7 @@ class PublicStatementSearchInputPart(_PublicToolPart):
 class PublicStatementSearchOutputPart(_PublicToolPart):
     type: Literal["tool-statement_search"]
     state: Literal["output-available"]
+    input: PublicToolInputSummary
 
 
 class PublicStatementSearchErrorPart(_PublicToolPart):
@@ -229,6 +241,7 @@ class PublicStatementSearchErrorPart(_PublicToolPart):
         min_length=1,
         max_length=TOOL_ERROR_TEXT_MAX_CHARS,
     )
+    input: PublicToolInputSummary
 
 
 type PublicStatementSearchPart = Annotated[
@@ -256,13 +269,25 @@ PublicCitationPreferredTarget = Annotated[
 ]
 
 
+class PublicStatementSearchNameResolution(_PublicMetadataModel):
+    method: StrictStr
+    type_match_method: StrictStr | None
+    ambiguous: bool
+    candidate_count: NonNegativeInt
+
+
 class PublicStatementSearchSourceData(_PublicMetadataModel):
     citation_id: NonBlankStr = Field(alias="citationId")
     document_id: NonBlankStr = Field(alias="documentId")
-    title: StrictStr
+    title: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
     statement_index: NonNegativeInt = Field(alias="statementIndex")
-    name: StrictStr
+    name: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
     target: PublicCitationPreferredTarget | None
+    snippet: StrictStr | None | MISSING = Field(
+        default=MISSING,
+        max_length=TOOL_RESULT_PREVIEW_MAX_CHARS,
+    )
+    name_resolution: PublicStatementSearchNameResolution | MISSING = MISSING
 
 
 class PublicRagCitationSource(_PublicMetadataModel):
@@ -272,13 +297,41 @@ class PublicRagCitationSource(_PublicMetadataModel):
     source_ref: NonBlankStr = Field(alias="sourceRef")
     document_id: NonBlankStr = Field(alias="documentId")
     chunk_id: NonBlankStr = Field(alias="chunkId")
-    title: StrictStr
+    title: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
     target: PublicCitationPreferredTarget | None
-    snippet: StrictStr | None | MISSING = MISSING
+    snippet: StrictStr | None | MISSING = Field(
+        default=MISSING,
+        max_length=RAG_SOURCE_PREVIEW_MAX_CHARS,
+    )
 
 
 class PublicRagSourcesData(_PublicMetadataModel):
     sources: list[PublicRagCitationSource]
+
+
+class PublicReadFileDisplayData(_PublicMetadataModel):
+    document_title: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
+    show_document_label: bool
+    requested_offset: PositiveInt
+    requested_limit: PositiveInt
+    start_line: PositiveInt
+    end_line: PositiveInt
+    total_lines: PositiveInt
+    preview: StrictStr = Field(max_length=TOOL_RESULT_PREVIEW_MAX_CHARS)
+
+
+class PublicProjectDocumentDisplay(_PublicMetadataModel):
+    title: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
+    status: ModelDocumentStatus
+
+
+class PublicProjectDocumentsDisplayData(_PublicMetadataModel):
+    document_count: NonNegativeInt
+    documents: list[PublicProjectDocumentDisplay] = Field(
+        max_length=TOOL_DOCUMENT_DISPLAY_MAX_COUNT
+    )
+    omitted_count: NonNegativeInt
+    truncated: bool
 
 
 class PublicStatementMentionOccurrence(_PublicMetadataModel):
@@ -306,6 +359,18 @@ class PublicRagSourcesPart(_PublicMetadataModel):
     data: PublicRagSourcesData
 
 
+class PublicReadFileResultPart(_PublicMetadataModel):
+    type: Literal["data-read-file-result"]
+    id: NonBlankStr
+    data: PublicReadFileDisplayData
+
+
+class PublicProjectDocumentsResultPart(_PublicMetadataModel):
+    type: Literal["data-project-documents-result"]
+    id: NonBlankStr
+    data: PublicProjectDocumentsDisplayData
+
+
 class PublicStatementMentionAnnotationsPart(_PublicMetadataModel):
     type: Literal["data-statement-mention-annotations"]
     data: PublicStatementMentionAnnotationsData
@@ -321,6 +386,8 @@ PublicUiPart = Annotated[
     | PublicStatementSearchPart
     | PublicStatementSearchSourcePart
     | PublicRagSourcesPart
+    | PublicReadFileResultPart
+    | PublicProjectDocumentsResultPart
     | PublicStatementMentionAnnotationsPart,
     Field(discriminator="type"),
 ]
@@ -453,7 +520,7 @@ def _project_selection(selection: ChatSelection) -> PublicChatSelection:
     return PublicChatSelection.model_construct(**cast(dict[str, Any], values))
 
 
-def _project_ui_part(part: assistant.AssistantUiPartV2) -> object:
+def _project_ui_part(part: assistant.AssistantUiPartV3) -> object:
     if isinstance(part, assistant.AssistantStepStartPart):
         return PublicStepStartPart.model_construct(type=part.type)
     if isinstance(part, assistant.AssistantTextPart):
@@ -471,11 +538,11 @@ def _project_ui_part(part: assistant.AssistantUiPartV2) -> object:
         )
     if isinstance(part, assistant.AssistantListProjectDocumentsOutputPart):
         return PublicListProjectDocumentsOutputPart.model_construct(
-            **_tool_common(part),
+            **_completed_tool_common(part),
         )
     if isinstance(part, assistant.AssistantListProjectDocumentsErrorPart):
         return PublicListProjectDocumentsErrorPart.model_construct(
-            **_tool_common(part),
+            **_completed_tool_common(part),
             errorText=part.error_text,
         )
     if isinstance(part, assistant.AssistantRetrieveProjectContextInputPart):
@@ -485,11 +552,11 @@ def _project_ui_part(part: assistant.AssistantUiPartV2) -> object:
         )
     if isinstance(part, assistant.AssistantRetrieveProjectContextOutputPart):
         return PublicRetrieveProjectContextOutputPart.model_construct(
-            **_tool_common(part),
+            **_completed_tool_common(part),
         )
     if isinstance(part, assistant.AssistantRetrieveProjectContextErrorPart):
         return PublicRetrieveProjectContextErrorPart.model_construct(
-            **_tool_common(part),
+            **_completed_tool_common(part),
             errorText=part.error_text,
         )
     if isinstance(part, assistant.AssistantReadFileInputPart):
@@ -499,11 +566,11 @@ def _project_ui_part(part: assistant.AssistantUiPartV2) -> object:
         )
     if isinstance(part, assistant.AssistantReadFileOutputPart):
         return PublicReadFileOutputPart.model_construct(
-            **_tool_common(part),
+            **_completed_tool_common(part),
         )
     if isinstance(part, assistant.AssistantReadFileErrorPart):
         return PublicReadFileErrorPart.model_construct(
-            **_tool_common(part),
+            **_completed_tool_common(part),
             errorText=part.error_text,
         )
     if isinstance(part, assistant.AssistantStatementSearchInputPart):
@@ -513,11 +580,11 @@ def _project_ui_part(part: assistant.AssistantUiPartV2) -> object:
         )
     if isinstance(part, assistant.AssistantStatementSearchOutputPart):
         return PublicStatementSearchOutputPart.model_construct(
-            **_tool_common(part),
+            **_completed_tool_common(part),
         )
     if isinstance(part, assistant.AssistantStatementSearchErrorPart):
         return PublicStatementSearchErrorPart.model_construct(
-            **_tool_common(part),
+            **_completed_tool_common(part),
             errorText=part.error_text,
         )
     if isinstance(part, assistant.AssistantStatementSearchSourcePart):
@@ -534,6 +601,31 @@ def _project_ui_part(part: assistant.AssistantUiPartV2) -> object:
                     _project_statement_mention_occurrence(occurrence)
                     for occurrence in part.data.occurrences
                 ]
+            ),
+        )
+    if isinstance(part, assistant.AssistantReadFileResultPart):
+        return PublicReadFileResultPart.model_construct(
+            type=part.type,
+            id=part.id,
+            data=PublicReadFileDisplayData.model_construct(
+                **part.data.model_dump(mode="python")
+            ),
+        )
+    if isinstance(part, assistant.AssistantProjectDocumentsResultPart):
+        return PublicProjectDocumentsResultPart.model_construct(
+            type=part.type,
+            id=part.id,
+            data=PublicProjectDocumentsDisplayData.model_construct(
+                document_count=part.data.document_count,
+                documents=[
+                    PublicProjectDocumentDisplay.model_construct(
+                        title=document.title,
+                        status=document.status,
+                    )
+                    for document in part.data.documents
+                ],
+                omitted_count=part.data.omitted_count,
+                truncated=part.data.truncated,
             ),
         )
     return PublicRagSourcesPart.model_construct(
@@ -562,6 +654,13 @@ def _tool_common(part: assistant.AssistantToolPart) -> dict[str, Any]:
         "toolCallId": part.tool_call_id,
         "state": part.state,
         "title": part.title,
+    }
+
+
+def _completed_tool_common(part: assistant.AssistantToolPart) -> dict[str, Any]:
+    return {
+        **_tool_common(part),
+        "input": PublicToolInputSummary.model_construct(summary=part.input.summary),
     }
 
 
@@ -598,15 +697,45 @@ def _project_preferred_target(
 def _project_statement_source_data(
     value: assistant.AssistantStatementSearchSourceData,
 ) -> PublicStatementSearchSourceData:
-    return PublicStatementSearchSourceData.model_construct(
-        citation_id=value.citation_id,
-        document_id=value.document_id,
-        title=value.title,
-        statement_index=value.statement_index,
-        name=value.name,
-        target=(
+    values: dict[str, Any] = {
+        "citation_id": value.citation_id,
+        "document_id": value.document_id,
+        "title": _bounded_public_text(
+            value.title,
+            max_chars=TOOL_DOCUMENT_TITLE_MAX_CHARS,
+            normalize_whitespace=True,
+        ),
+        "statement_index": value.statement_index,
+        "name": _bounded_public_text(
+            value.name,
+            max_chars=TOOL_DOCUMENT_TITLE_MAX_CHARS,
+            normalize_whitespace=True,
+        ),
+        "target": (
             None if value.target is None else _project_preferred_target(value.target)
         ),
+    }
+    if "snippet" in value.model_fields_set:
+        values["snippet"] = (
+            None
+            if value.snippet is None
+            else _bounded_public_text(
+                value.snippet,
+                max_chars=TOOL_RESULT_PREVIEW_MAX_CHARS,
+            )
+        )
+    if (
+        "name_resolution" in value.model_fields_set
+        and value.name_resolution is not None
+    ):
+        values["name_resolution"] = PublicStatementSearchNameResolution.model_construct(
+            method=value.name_resolution.method,
+            type_match_method=value.name_resolution.type_match_method,
+            ambiguous=value.name_resolution.ambiguous,
+            candidate_count=value.name_resolution.candidate_count,
+        )
+    return PublicStatementSearchSourceData.model_construct(
+        **values,
     )
 
 
@@ -618,13 +747,24 @@ def _project_rag_source(
         "source_ref": value.source_ref,
         "document_id": value.document_id,
         "chunk_id": value.chunk_id,
-        "title": value.title,
+        "title": _bounded_public_text(
+            value.title,
+            max_chars=TOOL_DOCUMENT_TITLE_MAX_CHARS,
+            normalize_whitespace=True,
+        ),
         "target": (
             None if value.target is None else _project_preferred_target(value.target)
         ),
     }
     if "snippet" in value.model_fields_set:
-        values["snippet"] = value.snippet
+        values["snippet"] = (
+            None
+            if value.snippet is None
+            else _bounded_public_text(
+                value.snippet,
+                max_chars=RAG_SOURCE_PREVIEW_MAX_CHARS,
+            )
+        )
     return PublicRagCitationSource.model_construct(**values)
 
 
@@ -634,6 +774,18 @@ def _project_rag_data(
     return PublicRagSourcesData.model_construct(
         sources=[_project_rag_source(source) for source in value.sources],
     )
+
+
+def _bounded_public_text(
+    value: str,
+    *,
+    max_chars: int,
+    normalize_whitespace: bool = False,
+) -> str:
+    projected = " ".join(value.split()) if normalize_whitespace else value
+    if len(projected) <= max_chars:
+        return projected
+    return projected[: max_chars - 1].rstrip() + "…"
 
 
 __all__ = [

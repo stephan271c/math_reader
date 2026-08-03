@@ -194,7 +194,7 @@ export type ChatAssistantHistoryMessageRead = {
     /**
      * Parts
      */
-    parts: Array<PublicStepStartPart | PublicTextPart | PublicReasoningPart | PublicListProjectDocumentsPart | PublicRetrieveProjectContextPart | PublicReadFilePart | PublicStatementSearchPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicStatementMentionAnnotationsPart>;
+    parts: Array<PublicStepStartPart | PublicTextPart | PublicReasoningPart | PublicListProjectDocumentsPart | PublicRetrieveProjectContextPart | PublicReadFilePart | PublicStatementSearchPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicReadFileResultPart | PublicProjectDocumentsResultPart | PublicStatementMentionAnnotationsPart>;
     /**
      * Role
      */
@@ -1114,6 +1114,7 @@ export type PublicListProjectDocumentsErrorPart = {
      * Errortext
      */
     errorText: string;
+    input: PublicToolInputSummary;
     /**
      * State
      */
@@ -1159,6 +1160,7 @@ export type PublicListProjectDocumentsInputPart = {
  * PublicListProjectDocumentsOutputPart
  */
 export type PublicListProjectDocumentsOutputPart = {
+    input: PublicToolInputSummary;
     /**
      * State
      */
@@ -1184,6 +1186,57 @@ export type PublicListProjectDocumentsPart = ({
 } & PublicListProjectDocumentsOutputPart) | ({
     state: 'output-error';
 } & PublicListProjectDocumentsErrorPart);
+
+/**
+ * PublicProjectDocumentDisplay
+ */
+export type PublicProjectDocumentDisplay = {
+    /**
+     * Status
+     */
+    status: 'no_ocr_markdown' | 'ocr_markdown_no_rag_chunks' | 'fully_indexed';
+    /**
+     * Title
+     */
+    title: string;
+};
+
+/**
+ * PublicProjectDocumentsDisplayData
+ */
+export type PublicProjectDocumentsDisplayData = {
+    /**
+     * Document Count
+     */
+    document_count: number;
+    /**
+     * Documents
+     */
+    documents: Array<PublicProjectDocumentDisplay>;
+    /**
+     * Omitted Count
+     */
+    omitted_count: number;
+    /**
+     * Truncated
+     */
+    truncated: boolean;
+};
+
+/**
+ * PublicProjectDocumentsResultPart
+ */
+export type PublicProjectDocumentsResultPart = {
+    data: PublicProjectDocumentsDisplayData;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Type
+     */
+    type: 'data-project-documents-result';
+};
 
 /**
  * PublicRagCitationSource
@@ -1249,6 +1302,44 @@ export type PublicRagSourcesPart = {
 };
 
 /**
+ * PublicReadFileDisplayData
+ */
+export type PublicReadFileDisplayData = {
+    /**
+     * Document Title
+     */
+    document_title: string;
+    /**
+     * End Line
+     */
+    end_line: number;
+    /**
+     * Preview
+     */
+    preview: string;
+    /**
+     * Requested Limit
+     */
+    requested_limit: number;
+    /**
+     * Requested Offset
+     */
+    requested_offset: number;
+    /**
+     * Show Document Label
+     */
+    show_document_label: boolean;
+    /**
+     * Start Line
+     */
+    start_line: number;
+    /**
+     * Total Lines
+     */
+    total_lines: number;
+};
+
+/**
  * PublicReadFileErrorPart
  */
 export type PublicReadFileErrorPart = {
@@ -1256,6 +1347,7 @@ export type PublicReadFileErrorPart = {
      * Errortext
      */
     errorText: string;
+    input: PublicToolInputSummary;
     /**
      * State
      */
@@ -1301,6 +1393,7 @@ export type PublicReadFileInputPart = {
  * PublicReadFileOutputPart
  */
 export type PublicReadFileOutputPart = {
+    input: PublicToolInputSummary;
     /**
      * State
      */
@@ -1328,6 +1421,21 @@ export type PublicReadFilePart = ({
 } & PublicReadFileErrorPart);
 
 /**
+ * PublicReadFileResultPart
+ */
+export type PublicReadFileResultPart = {
+    data: PublicReadFileDisplayData;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Type
+     */
+    type: 'data-read-file-result';
+};
+
+/**
  * PublicReasoningPart
  */
 export type PublicReasoningPart = {
@@ -1353,6 +1461,7 @@ export type PublicRetrieveProjectContextErrorPart = {
      * Errortext
      */
     errorText: string;
+    input: PublicToolInputSummary;
     /**
      * State
      */
@@ -1398,6 +1507,7 @@ export type PublicRetrieveProjectContextInputPart = {
  * PublicRetrieveProjectContextOutputPart
  */
 export type PublicRetrieveProjectContextOutputPart = {
+    input: PublicToolInputSummary;
     /**
      * State
      */
@@ -1483,6 +1593,7 @@ export type PublicStatementSearchErrorPart = {
      * Errortext
      */
     errorText: string;
+    input: PublicToolInputSummary;
     /**
      * State
      */
@@ -1525,9 +1636,32 @@ export type PublicStatementSearchInputPart = {
 };
 
 /**
+ * PublicStatementSearchNameResolution
+ */
+export type PublicStatementSearchNameResolution = {
+    /**
+     * Ambiguous
+     */
+    ambiguous: boolean;
+    /**
+     * Candidate Count
+     */
+    candidate_count: number;
+    /**
+     * Method
+     */
+    method: string;
+    /**
+     * Type Match Method
+     */
+    type_match_method: string | null;
+};
+
+/**
  * PublicStatementSearchOutputPart
  */
 export type PublicStatementSearchOutputPart = {
+    input: PublicToolInputSummary;
     /**
      * State
      */
@@ -1570,6 +1704,14 @@ export type PublicStatementSearchSourceData = {
      * Name
      */
     name: string;
+    /**
+     * Name Resolution
+     */
+    name_resolution?: PublicStatementSearchNameResolution;
+    /**
+     * Snippet
+     */
+    snippet?: string | null;
     /**
      * Statementindex
      */

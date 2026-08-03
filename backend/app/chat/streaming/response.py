@@ -195,7 +195,14 @@ async def stream_chat_run(
 ) -> AsyncGenerator[StreamChunk, None]:
     """Execute one run for its process-owned retained producer."""
 
-    state = AssistantStreamState()
+    citation_context = citation_context_from_chat_context(prepared.context)
+    state = AssistantStreamState(
+        current_pdf_document_id=(
+            citation_context.current_pdf_document_id
+            if citation_context is not None
+            else None
+        )
+    )
     correlation: CorrelationSnapshot | None = None
     started_at = perf_counter()
     agent_stream: AsyncIterator[object] | None = None
@@ -208,7 +215,6 @@ async def stream_chat_run(
             assistant_message_id=state.assistant_message_id,
         )
         mapper = StreamEventMapper(state)
-        citation_context = citation_context_from_chat_context(prepared.context)
         message_metadata = stream_message_metadata(
             citation_context=citation_context,
         )

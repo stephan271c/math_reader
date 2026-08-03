@@ -394,7 +394,7 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
     ]
 
     assert admitted_metadata == {
-        "message_schema_version": 2,
+        "message_schema_version": 3,
         "selections": [frozen_selection, second_frozen_selection],
     }
     assert [

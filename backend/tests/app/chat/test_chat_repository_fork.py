@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.context.assistant_metadata import (
     AssistantCheckpointRef,
-    AssistantMessageMetadataV2,
+    AssistantMessageMetadataV3,
 )
 from app.chat.context.current_pdf import CurrentPdfContext, CurrentPdfPage
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
@@ -24,9 +24,9 @@ from tests.app.factories import AppTestFactory
 
 def _assistant_metadata(
     *, turn_id: UUID, assistant_id: UUID
-) -> AssistantMessageMetadataV2:
-    return AssistantMessageMetadataV2(
-        message_schema_version=2,
+) -> AssistantMessageMetadataV3:
+    return AssistantMessageMetadataV3(
+        message_schema_version=3,
         canonical_checkpoint=AssistantCheckpointRef(
             checkpoint_id=str(uuid4()),
             turn_id=turn_id,

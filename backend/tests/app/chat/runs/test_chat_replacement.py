@@ -58,7 +58,7 @@ def _selection(document_id: UUID, *, text: str) -> ChatSelection:
 
 def _selection_metadata(selection: ChatSelection) -> dict[str, object]:
     return {
-        "message_schema_version": 2,
+        "message_schema_version": 3,
         "selections": [chat_selection_to_storage_v1(selection)],
     }
 

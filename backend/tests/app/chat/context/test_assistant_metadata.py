@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from app.chat.context.assistant_metadata import (
     AssistantMetadataDecodeError,
-    AssistantMessageMetadataV2,
+    AssistantMessageMetadataV3,
     AssistantRagSourcesPart,
     assistant_metadata_from_storage,
     assistant_metadata_to_storage,
@@ -123,10 +123,15 @@ def _tool_parts() -> list[dict[str, object]]:
                     "state": "input-available",
                     "input": {"summary": title},
                 },
-                {**common, "state": "output-available"},
+                {
+                    **common,
+                    "state": "output-available",
+                    "input": {"summary": title},
+                },
                 {
                     **common,
                     "state": "output-error",
+                    "input": {"summary": title},
                     "errorText": f"Tool {index} failed",
                 },
             )
@@ -197,7 +202,7 @@ def _annotation_part() -> dict[str, object]:
     }
 
 
-def test_every_v2_ui_variant_and_tool_state_round_trips_exactly() -> None:
+def test_every_v3_ui_variant_and_tool_state_round_trips_exactly() -> None:
     raw_parts = [
         {"type": "step-start"},
         {"type": "reasoning", "text": " exact reasoning ", "state": "done"},
@@ -209,7 +214,7 @@ def test_every_v2_ui_variant_and_tool_state_round_trips_exactly() -> None:
     turn_id = uuid4()
     producer_id = uuid4()
     raw = {
-        "message_schema_version": 2,
+        "message_schema_version": 3,
         "ui_parts": raw_parts,
         "empty_response": True,
         "citation_context": {"current_pdf_document_id": "doc-1"},
@@ -219,7 +224,7 @@ def test_every_v2_ui_variant_and_tool_state_round_trips_exactly() -> None:
             "producer_assistant_run_id": str(producer_id),
         },
     }
-    admitted = AssistantMessageMetadataV2.model_validate(raw)
+    admitted = AssistantMessageMetadataV3.model_validate(raw)
     stored = assistant_metadata_to_storage(admitted)
 
     hydrated = assistant_metadata_from_storage(stored, message_id=producer_id)
@@ -238,18 +243,37 @@ def test_completed_tool_storage_rejects_broad_payload_fields(raw_field: str) -> 
         "toolCallId": "retrieve-1",
         "state": "output-available",
         "title": "Retrieving context",
+        "input": {"summary": "Query: theorem"},
         raw_field: {"raw": "payload"},
     }
     with pytest.raises(AssistantMetadataDecodeError):
         assistant_metadata_from_storage(
-            {"message_schema_version": 2, "ui_parts": [part]},
+            {"message_schema_version": 3, "ui_parts": [part]},
+            message_id=uuid4(),
+        )
+
+
+def test_current_completed_tool_storage_requires_input_summary() -> None:
+    with pytest.raises(AssistantMetadataDecodeError):
+        assistant_metadata_from_storage(
+            {
+                "message_schema_version": 3,
+                "ui_parts": [
+                    {
+                        "type": "tool-retrieve_project_context",
+                        "toolCallId": "retrieve-1",
+                        "state": "output-available",
+                        "title": "Retrieving context",
+                    }
+                ],
+            },
             message_id=uuid4(),
         )
 
 
 def test_hydration_preserves_nested_omission_and_required_nulls() -> None:
     raw = {
-        "message_schema_version": 2,
+        "message_schema_version": 3,
         "ui_parts": _data_parts(),
     }
 
@@ -266,9 +290,9 @@ def test_hydration_preserves_nested_omission_and_required_nulls() -> None:
 
 def test_data_part_explicit_null_id_is_rejected_at_admission() -> None:
     with pytest.raises(ValidationError):
-        AssistantMessageMetadataV2.model_validate(
+        AssistantMessageMetadataV3.model_validate(
             {
-                "message_schema_version": 2,
+                "message_schema_version": 3,
                 "ui_parts": [{**_data_parts()[1], "id": None}],
             }
         )
@@ -289,9 +313,9 @@ def test_statement_mention_annotations_reject_invalid_part_relative_intervals(
     occurrence["end_utf16"] = end_utf16  # type: ignore[index]
 
     with pytest.raises(ValidationError, match="statement mention"):
-        AssistantMessageMetadataV2.model_validate(
+        AssistantMessageMetadataV3.model_validate(
             {
-                "message_schema_version": 2,
+                "message_schema_version": 3,
                 "ui_parts": [
                     {"type": "text", "text": "Theorem 4.5", "state": "done"},
                     annotation,
@@ -312,7 +336,7 @@ def test_statement_mention_storage_rejects_whitespace_only_statement_name() -> N
     with pytest.raises(AssistantMetadataDecodeError):
         assistant_metadata_from_storage(
             {
-                "message_schema_version": 2,
+                "message_schema_version": 3,
                 "ui_parts": [
                     {"type": "text", "text": "Theorem 4.5", "state": "done"},
                     annotation,
@@ -334,7 +358,7 @@ def test_statement_mention_storage_rejects_removed_resolution_diagnostics() -> N
     with pytest.raises(AssistantMetadataDecodeError):
         assistant_metadata_from_storage(
             {
-                "message_schema_version": 2,
+                "message_schema_version": 3,
                 "ui_parts": [
                     {"type": "text", "text": "Theorem 4.5", "state": "done"},
                     annotation,
@@ -350,9 +374,9 @@ def test_current_pdf_metadata_requires_finalized_statement_annotations() -> None
         ValidationError,
         match="current PDF assistant metadata requires statement mention annotations",
     ):
-        AssistantMessageMetadataV2.model_validate(
+        AssistantMessageMetadataV3.model_validate(
             {
-                "message_schema_version": 2,
+                "message_schema_version": 3,
                 "ui_parts": [{"type": "text", "text": "Theorem 4.5", "state": "done"}],
                 "citation_context": {"current_pdf_document_id": "doc-1"},
             }
@@ -370,9 +394,9 @@ def test_statement_annotations_require_current_pdf_metadata() -> None:
         ValidationError,
         match="statement mention annotations require a current PDF document",
     ):
-        AssistantMessageMetadataV2.model_validate(
+        AssistantMessageMetadataV3.model_validate(
             {
-                "message_schema_version": 2,
+                "message_schema_version": 3,
                 "ui_parts": [
                     {"type": "text", "text": "Theorem 4.5", "state": "done"},
                     annotation,
@@ -386,22 +410,22 @@ def test_required_line_region_null_is_not_invented_when_omitted() -> None:
     rag_part["data"]["target"]["regions"][0].pop("bbox_2d")  # type: ignore[index,union-attr]
 
     with pytest.raises(ValidationError, match="bbox_2d"):
-        AssistantMessageMetadataV2.model_validate(
-            {"message_schema_version": 2, "ui_parts": [rag_part]}
+        AssistantMessageMetadataV3.model_validate(
+            {"message_schema_version": 3, "ui_parts": [rag_part]}
         )
 
 
 def test_explicit_empty_ui_parts_are_rejected_at_admission() -> None:
     with pytest.raises(ValidationError, match="at least 1 item"):
-        AssistantMessageMetadataV2.model_validate(
-            {"message_schema_version": 2, "ui_parts": []}
+        AssistantMessageMetadataV3.model_validate(
+            {"message_schema_version": 3, "ui_parts": []}
         )
 
 
 def test_unknown_top_level_internal_metadata_is_rejected() -> None:
     message_id = uuid4()
     raw = {
-        "message_schema_version": 2,
+        "message_schema_version": 3,
         "ui_parts": [{"type": "step-start"}],
         "private_assistant_data": {
             "retained": True,
@@ -423,12 +447,12 @@ def test_malformed_supported_version_fails_with_message_context() -> None:
         match=rf"Stored assistant message {message_id} metadata is undecodable",
     ):
         assistant_metadata_from_storage(
-            {"message_schema_version": 2, "ui_parts": [{}]},
+            {"message_schema_version": 3, "ui_parts": [{}]},
             message_id=message_id,
         )
 
 
-@pytest.mark.parametrize("version", [1, 2.0, 3, True])
+@pytest.mark.parametrize("version", [1, 2, 3.0, 4, True])
 def test_unsupported_version_fails_with_message_context(version: object) -> None:
     message_id = uuid4()
     with pytest.raises(
@@ -452,7 +476,7 @@ def test_hydration_rejects_non_boolean_true_empty_response(
     ):
         assistant_metadata_from_storage(
             {
-                "message_schema_version": 2,
+                "message_schema_version": 3,
                 "ui_parts": [{"type": "step-start"}],
                 "empty_response": empty_response,
             },

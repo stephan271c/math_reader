@@ -9,6 +9,7 @@ import type { AssistantChatMessage } from "@/lib/chat/types";
 import { isToolUIPart } from "ai";
 import { MarkdownText } from "../markdown-text";
 import { ToolResult } from "./tool-calls";
+import { buildToolPresentation } from "./tool-presentation";
 import { toast } from "sonner";
 import type { CitationTarget } from "@/sections/chat/citations/targets";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
@@ -68,12 +69,10 @@ export function AssistantMessageContent({
   const [selectedCitationId, setSelectedCitationId] = useState<string | null>(
     null,
   );
-  const {
-    annotations,
-    citationTargets,
-    sourceRow,
-    searchHighlightsByToolCallId,
-  } = useAssistantCitations(message, isLoading);
+  const { annotations, citationTargets, sourceRow } = useAssistantCitations(
+    message,
+    isLoading,
+  );
 
   const handleCitationClick = useCallback(
     (target: CitationTarget) => {
@@ -137,9 +136,9 @@ export function AssistantMessageContent({
           <ToolResult
             key={`${message.id}-${part.toolCallId}`}
             part={part}
-            statementSearchHighlightTargets={
-              searchHighlightsByToolCallId[part.toolCallId]
-            }
+            presentation={buildToolPresentation(message, part)}
+            selectedCitationId={selectedCitationId}
+            onCitationClick={handleCitationClick}
           />
         ) : null;
       })}

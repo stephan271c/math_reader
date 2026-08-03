@@ -1,4 +1,4 @@
-"""Canonical version-two assistant metadata and its strict SQL JSON codec."""
+"""Canonical version-three assistant metadata and its strict SQL JSON codec."""
 
 from __future__ import annotations
 
@@ -15,9 +15,11 @@ from app.chat.assistant_payloads import (
     AssistantMarkdownLocation,
     AssistantNoToolInput,
     AssistantPayload,
+    AssistantProjectDocumentsDisplayData,
     AssistantPdfRegion,
     AssistantRagCitationSource,
     AssistantRagSourcesData,
+    AssistantReadFileDisplayData,
     AssistantReadFileInput,
     AssistantRetrievalStatementContext,
     AssistantRetrieveProjectContextInput,
@@ -31,6 +33,10 @@ from app.chat.assistant_payloads import (
     compact_tool_input_summary,
 )
 from app.chat.checkpoints import CanonicalCheckpointRef
+from app.chat.context.message_metadata_types import (
+    CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY,
+    CURRENT_ASSISTANT_MESSAGE_METADATA_SCHEMA_VERSION,
+)
 
 __all__ = [
     "AssistantCitationLineTarget",
@@ -83,6 +89,7 @@ class AssistantListProjectDocumentsInputPart(_AssistantToolPart):
 class AssistantListProjectDocumentsOutputPart(_AssistantToolPart):
     type: Literal["tool-list_project_documents"]
     state: Literal["output-available"]
+    input: AssistantToolInputSummary
 
 
 class AssistantListProjectDocumentsErrorPart(_AssistantToolPart):
@@ -92,6 +99,7 @@ class AssistantListProjectDocumentsErrorPart(_AssistantToolPart):
         StrictStr,
         Field(alias="errorText", min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
     ]
+    input: AssistantToolInputSummary
 
 
 type AssistantListProjectDocumentsPart = Annotated[
@@ -111,6 +119,7 @@ class AssistantRetrieveProjectContextInputPart(_AssistantToolPart):
 class AssistantRetrieveProjectContextOutputPart(_AssistantToolPart):
     type: Literal["tool-retrieve_project_context"]
     state: Literal["output-available"]
+    input: AssistantToolInputSummary
 
 
 class AssistantRetrieveProjectContextErrorPart(_AssistantToolPart):
@@ -120,6 +129,7 @@ class AssistantRetrieveProjectContextErrorPart(_AssistantToolPart):
         StrictStr,
         Field(alias="errorText", min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
     ]
+    input: AssistantToolInputSummary
 
 
 type AssistantRetrieveProjectContextPart = Annotated[
@@ -139,6 +149,7 @@ class AssistantReadFileInputPart(_AssistantToolPart):
 class AssistantReadFileOutputPart(_AssistantToolPart):
     type: Literal["tool-read_file"]
     state: Literal["output-available"]
+    input: AssistantToolInputSummary
 
 
 class AssistantReadFileErrorPart(_AssistantToolPart):
@@ -148,6 +159,7 @@ class AssistantReadFileErrorPart(_AssistantToolPart):
         StrictStr,
         Field(alias="errorText", min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
     ]
+    input: AssistantToolInputSummary
 
 
 type AssistantReadFilePart = Annotated[
@@ -167,6 +179,7 @@ class AssistantStatementSearchInputPart(_AssistantToolPart):
 class AssistantStatementSearchOutputPart(_AssistantToolPart):
     type: Literal["tool-statement_search"]
     state: Literal["output-available"]
+    input: AssistantToolInputSummary
 
 
 class AssistantStatementSearchErrorPart(_AssistantToolPart):
@@ -176,6 +189,7 @@ class AssistantStatementSearchErrorPart(_AssistantToolPart):
         StrictStr,
         Field(alias="errorText", min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
     ]
+    input: AssistantToolInputSummary
 
 
 type AssistantStatementSearchPart = Annotated[
@@ -200,6 +214,16 @@ class AssistantRagSourcesPart(_AssistantDataPart):
     data: AssistantRagSourcesData
 
 
+class AssistantReadFileResultPart(_AssistantDataPart):
+    type: Literal["data-read-file-result"]
+    data: AssistantReadFileDisplayData
+
+
+class AssistantProjectDocumentsResultPart(_AssistantDataPart):
+    type: Literal["data-project-documents-result"]
+    data: AssistantProjectDocumentsDisplayData
+
+
 class AssistantStatementMentionAnnotationsPart(_CanonicalAssistantValue):
     """Application-owned finalization data, independent of tool call state."""
 
@@ -207,7 +231,7 @@ class AssistantStatementMentionAnnotationsPart(_CanonicalAssistantValue):
     data: AssistantStatementMentionAnnotationsData
 
 
-type AssistantUiPartV2 = Annotated[
+type AssistantUiPartV3 = Annotated[
     AssistantStepStartPart
     | AssistantTextPart
     | AssistantReasoningPart
@@ -217,6 +241,8 @@ type AssistantUiPartV2 = Annotated[
     | AssistantStatementSearchPart
     | AssistantStatementSearchSourcePart
     | AssistantRagSourcesPart
+    | AssistantReadFileResultPart
+    | AssistantProjectDocumentsResultPart
     | AssistantStatementMentionAnnotationsPart,
     Field(discriminator="type"),
 ]
@@ -225,9 +251,9 @@ type AssistantUiPartV2 = Annotated[
 AssistantCheckpointRef = CanonicalCheckpointRef
 
 
-class AssistantMessageMetadataV2(_CanonicalAssistantValue):
-    message_schema_version: Literal[2]
-    ui_parts: tuple[AssistantUiPartV2, ...] = Field(default=(), min_length=1)
+class AssistantMessageMetadataV3(_CanonicalAssistantValue):
+    message_schema_version: Literal[3]
+    ui_parts: tuple[AssistantUiPartV3, ...] = Field(default=(), min_length=1)
     empty_response: Literal[True] | None = None
     citation_context: AssistantCitationContext | None = None
     canonical_checkpoint: AssistantCheckpointRef | None = None
@@ -242,7 +268,7 @@ class AssistantMessageMetadataV2(_CanonicalAssistantValue):
         return value
 
     @model_validator(mode="after")
-    def validate_statement_mention_part_references(self) -> AssistantMessageMetadataV2:
+    def validate_statement_mention_part_references(self) -> AssistantMessageMetadataV3:
         annotation_indexes = [
             index
             for index, part in enumerate(self.ui_parts)
@@ -284,7 +310,7 @@ class AssistantMessageMetadataV2(_CanonicalAssistantValue):
         return self
 
 
-type AssistantMessageMetadata = AssistantMessageMetadataV2
+type AssistantMessageMetadata = AssistantMessageMetadataV3
 type AssistantMetadataStorage = dict[str, object]
 type AssistantToolInputPart = (
     AssistantListProjectDocumentsInputPart
@@ -324,17 +350,22 @@ def assistant_metadata_from_storage(
     *,
     message_id: UUID,
 ) -> AssistantMessageMetadata:
-    """Strictly hydrate one version-two application-written SQL JSON value."""
+    """Strictly hydrate one current application-written SQL JSON value."""
 
     try:
         if not isinstance(raw, Mapping) or not all(isinstance(key, str) for key in raw):
             raise ValueError("expected a JSON object")
-        version = raw.get("message_schema_version")
-        if type(version) is not int or version != 2:
-            raise ValueError("message_schema_version must be the integer 2")
+        version = raw.get(CHAT_MESSAGE_METADATA_SCHEMA_VERSION_KEY)
+        if (
+            type(version) is not int
+            or version != CURRENT_ASSISTANT_MESSAGE_METADATA_SCHEMA_VERSION
+        ):
+            raise ValueError(
+                "message_schema_version must be the current assistant version"
+            )
         if "empty_response" in raw and raw["empty_response"] is not True:
             raise ValueError("empty_response must be the boolean true")
-        return AssistantMessageMetadataV2.model_validate(raw)
+        return AssistantMessageMetadataV3.model_validate(raw)
     except (TypeError, ValueError, ValidationError) as exc:
         raise AssistantMetadataDecodeError(
             f"Stored assistant message {message_id} metadata is undecodable."
@@ -402,6 +433,7 @@ def _tool_common(part: AssistantToolInputPart, *, state: str) -> dict[str, objec
         "tool_call_id": part.tool_call_id,
         "state": state,
         "title": part.title,
+        "input": part.input,
     }
 
 
@@ -451,10 +483,23 @@ def assistant_tool_output_part(
 
 def assistant_data_part(
     *,
-    part_type: Literal["data-statement-search-source", "data-rag-sources"],
+    part_type: Literal[
+        "data-statement-search-source",
+        "data-rag-sources",
+        "data-read-file-result",
+        "data-project-documents-result",
+    ],
     part_id: str,
-    data: AssistantStatementSearchSourceData | AssistantRagSourcesData,
-) -> AssistantStatementSearchSourcePart | AssistantRagSourcesPart:
+    data: AssistantStatementSearchSourceData
+    | AssistantRagSourcesData
+    | AssistantReadFileDisplayData
+    | AssistantProjectDocumentsDisplayData,
+) -> (
+    AssistantStatementSearchSourcePart
+    | AssistantRagSourcesPart
+    | AssistantReadFileResultPart
+    | AssistantProjectDocumentsResultPart
+):
     """Embed one admitted source value directly in its durable UI part."""
 
     values: dict[str, object] = {"type": part_type, "id": part_id, "data": data}
@@ -467,16 +512,26 @@ def assistant_data_part(
         )
     if part_type == "data-rag-sources" and isinstance(data, AssistantRagSourcesData):
         return AssistantRagSourcesPart.model_construct(_fields_set=fields, **values)
+    if part_type == "data-read-file-result" and isinstance(
+        data, AssistantReadFileDisplayData
+    ):
+        return AssistantReadFileResultPart.model_construct(_fields_set=fields, **values)
+    if part_type == "data-project-documents-result" and isinstance(
+        data, AssistantProjectDocumentsDisplayData
+    ):
+        return AssistantProjectDocumentsResultPart.model_construct(
+            _fields_set=fields, **values
+        )
     raise ValueError(f"Source data does not match assistant part {part_type!r}.")
 
 
-def assistant_metadata_v2(
+def assistant_metadata_v3(
     *,
-    ui_parts: Sequence[AssistantUiPartV2],
+    ui_parts: Sequence[AssistantUiPartV3],
     citation_context: AssistantCitationContext | None,
     empty_response: bool,
     canonical_checkpoint: AssistantCheckpointRef,
-) -> AssistantMessageMetadataV2:
+) -> AssistantMessageMetadataV3:
     """Construct current canonical assistant metadata once before persistence."""
 
     has_current_pdf = (
@@ -502,9 +557,9 @@ def assistant_metadata_v2(
         fields_set.add("citation_context")
     if empty_response:
         fields_set.add("empty_response")
-    return AssistantMessageMetadataV2.model_construct(
+    return AssistantMessageMetadataV3.model_construct(
         _fields_set=fields_set,
-        message_schema_version=2,
+        message_schema_version=CURRENT_ASSISTANT_MESSAGE_METADATA_SCHEMA_VERSION,
         ui_parts=tuple(ui_parts),
         citation_context=citation_context,
         empty_response=True if empty_response else None,

@@ -6,18 +6,19 @@ import pytest
 from pydantic import StrictStr, TypeAdapter, ValidationError
 
 from app.chat.assistant_payloads import (
+    AssistantStatementSearchInput,
     TOOL_ERROR_TEXT_MAX_CHARS,
     TOOL_INPUT_SUMMARY_MAX_CHARS,
 )
 from app.chat.context.assistant_metadata import (
     AssistantCheckpointRef,
-    AssistantCitationContext,
-    AssistantMessageMetadataV2,
+    AssistantMessageMetadataV3,
     AssistantRagCitationSource,
     AssistantRagSourcesData,
     AssistantRagSourcesPart,
-    AssistantStatementSearchOutputPart,
     AssistantTextPart,
+    assistant_tool_input_part,
+    assistant_tool_output_part,
     assistant_metadata_to_storage,
 )
 from app.chat.context.message_metadata_types import (
@@ -43,7 +44,7 @@ def _checkpoint() -> AssistantCheckpointRef:
 
 
 def _public_dump(
-    metadata: AssistantMessageMetadataV2,
+    metadata: AssistantMessageMetadataV3,
 ) -> dict[str, object]:
     projected = project_public_chat_message_metadata(
         message_id=uuid4(),
@@ -125,9 +126,9 @@ def test_public_human_selections_project_only_card_and_navigation_fields() -> No
     }
 
 
-def test_version_two_content_preserves_exact_whitespace() -> None:
-    metadata = AssistantMessageMetadataV2(
-        message_schema_version=2,
+def test_version_three_content_preserves_exact_whitespace() -> None:
+    metadata = AssistantMessageMetadataV3(
+        message_schema_version=3,
         ui_parts=(
             AssistantTextPart(type="text", text="  exact answer\n", state="done"),
         ),
@@ -139,37 +140,97 @@ def test_version_two_content_preserves_exact_whitespace() -> None:
     }
 
 
-def test_completed_tool_part_omits_input_and_output() -> None:
-    metadata = AssistantMessageMetadataV2(
-        message_schema_version=2,
-        ui_parts=(
-            AssistantStatementSearchOutputPart(
-                type="tool-statement_search",
-                toolCallId="statement-null",
-                state="output-available",
-                title="Using statement search",
-            ),
-        ),
-        citation_context=AssistantCitationContext(current_pdf_document_id=None),
+def test_current_completed_tool_part_missing_summary_fails_with_context() -> None:
+    message_id = uuid4()
+    with pytest.raises(
+        CurrentChatMessageMetadataInvalidError,
+        match=rf"Stored assistant message {message_id} metadata is undecodable",
+    ):
+        project_public_chat_message_metadata(
+            message_id=message_id,
+            role=ChatMessageRole.ai,
+            metadata={
+                "message_schema_version": 3,
+                "ui_parts": [
+                    {
+                        "type": "tool-statement_search",
+                        "toolCallId": "statement-missing-summary",
+                        "state": "output-available",
+                        "title": "Using statement search",
+                    }
+                ],
+            },
+        )
+
+
+def test_new_completed_tool_part_retains_only_bounded_input_summary() -> None:
+    pending = assistant_tool_input_part(
+        tool_name="statement_search",
+        tool_call_id="statement-current",
+        tool_input=AssistantStatementSearchInput(query="Theorem 4.5"),
+        title="Using statement search",
+    )
+    completed = assistant_tool_output_part(pending, error_text=None)
+    metadata = AssistantMessageMetadataV3(
+        message_schema_version=3,
+        ui_parts=(completed,),
         canonical_checkpoint=_checkpoint(),
     )
 
-    assert _public_dump(metadata) == {
+    dumped = _public_dump(metadata)
+
+    assert dumped == {
         "ui_parts": [
             {
                 "type": "tool-statement_search",
-                "toolCallId": "statement-null",
+                "toolCallId": "statement-current",
                 "state": "output-available",
                 "title": "Using statement search",
+                "input": {"summary": "Query: Theorem 4.5"},
             }
-        ],
-        "citation_context": {"current_pdf_document_id": None},
+        ]
     }
+    assert all("output" not in part for part in dumped["ui_parts"])
+    assert "document_id" not in str(dumped)
+
+
+def test_new_failed_tool_part_retains_summary_and_safe_error_only() -> None:
+    pending = assistant_tool_input_part(
+        tool_name="statement_search",
+        tool_call_id="statement-failed",
+        tool_input=AssistantStatementSearchInput(query="Theorem 4.5"),
+        title="Using statement search",
+    )
+    completed = assistant_tool_output_part(
+        pending,
+        error_text="Unable to complete this tool call.",
+    )
+    metadata = AssistantMessageMetadataV3(
+        message_schema_version=3,
+        ui_parts=(completed,),
+        canonical_checkpoint=_checkpoint(),
+    )
+
+    dumped = _public_dump(metadata)
+
+    assert dumped == {
+        "ui_parts": [
+            {
+                "type": "tool-statement_search",
+                "toolCallId": "statement-failed",
+                "state": "output-error",
+                "title": "Using statement search",
+                "input": {"summary": "Query: Theorem 4.5"},
+                "errorText": "Unable to complete this tool call.",
+            }
+        ]
+    }
+    assert "output" not in dumped["ui_parts"][0]
 
 
 def test_completed_tool_part_rejects_raw_input_and_output() -> None:
     raw = {
-        "message_schema_version": 2,
+        "message_schema_version": 3,
         "ui_parts": [
             {
                 "type": "tool-statement_search",
@@ -214,7 +275,7 @@ def test_completed_tool_part_rejects_raw_input_and_output() -> None:
 
 def test_failed_tool_part_rejects_raw_input_and_output() -> None:
     raw = {
-        "message_schema_version": 2,
+        "message_schema_version": 3,
         "ui_parts": [
             {
                 "type": "tool-read_file",
@@ -249,6 +310,7 @@ def test_public_tool_display_text_has_explicit_size_bounds() -> None:
         "type": "tool-read_file",
         "toolCallId": "read-failed",
         "state": "output-error",
+        "input": {"summary": "Starting at line 1"},
         "errorText": "x" * TOOL_ERROR_TEXT_MAX_CHARS,
         "title": "Reading PDF markdown",
     }
@@ -274,8 +336,8 @@ def test_source_geometry_aliases_and_optional_omission_are_preserved() -> None:
         id="retrieve-1",
         data=AssistantRagSourcesData(sources=(_rag_source(),)),
     )
-    metadata = AssistantMessageMetadataV2(
-        message_schema_version=2,
+    metadata = AssistantMessageMetadataV3(
+        message_schema_version=3,
         ui_parts=(part,),
         canonical_checkpoint=_checkpoint(),
     )
@@ -291,10 +353,38 @@ def test_source_geometry_aliases_and_optional_omission_are_preserved() -> None:
     assert "block_index" not in source["target"]["regions"][0]
 
 
+def test_historical_long_source_labels_hydrate_and_project_to_new_bounds() -> None:
+    source = _rag_source().model_copy(
+        update={
+            "title": "t" * 200,
+            "snippet": "s" * 400,
+        }
+    )
+    metadata = AssistantMessageMetadataV3(
+        message_schema_version=3,
+        ui_parts=(
+            AssistantRagSourcesPart(
+                type="data-rag-sources",
+                id="retrieve-long-history",
+                data=AssistantRagSourcesData(sources=(source,)),
+            ),
+        ),
+        canonical_checkpoint=_checkpoint(),
+    )
+
+    dumped = _public_dump(metadata)
+    projected = dumped["ui_parts"][0]["data"]["sources"][0]  # type: ignore[index]
+
+    assert len(projected["title"]) == 160
+    assert projected["title"].endswith("…")
+    assert len(projected["snippet"]) == 320
+    assert projected["snippet"].endswith("…")
+
+
 def test_statement_mention_annotations_project_as_closed_public_contract() -> None:
-    metadata = AssistantMessageMetadataV2.model_validate(
+    metadata = AssistantMessageMetadataV3.model_validate(
         {
-            "message_schema_version": 2,
+            "message_schema_version": 3,
             "ui_parts": [
                 {"type": "text", "text": "😀 Theorem 4.5", "state": "done"},
                 {
@@ -338,7 +428,7 @@ def test_typed_future_internal_fields_never_leak() -> None:
     class FutureRagSource(AssistantRagCitationSource):
         future_secret: StrictStr
 
-    class FutureAssistantMetadata(AssistantMessageMetadataV2):
+    class FutureAssistantMetadata(AssistantMessageMetadataV3):
         future_checkpoint: StrictStr
 
     source = FutureRagSource.model_validate(
@@ -355,7 +445,7 @@ def test_typed_future_internal_fields_never_leak() -> None:
         data=data,
     )
     metadata = FutureAssistantMetadata(
-        message_schema_version=2,
+        message_schema_version=3,
         ui_parts=(part,),
         canonical_checkpoint=_checkpoint(),
         future_checkpoint="also no",
@@ -371,8 +461,8 @@ def test_typed_future_internal_fields_never_leak() -> None:
 
 
 def test_checkpoint_only_metadata_has_no_public_payload() -> None:
-    metadata = AssistantMessageMetadataV2(
-        message_schema_version=2,
+    metadata = AssistantMessageMetadataV3(
+        message_schema_version=3,
         canonical_checkpoint=_checkpoint(),
     )
 
@@ -382,7 +472,7 @@ def test_checkpoint_only_metadata_has_no_public_payload() -> None:
 def test_unknown_top_level_internal_metadata_is_rejected() -> None:
     message_id = uuid4()
     raw = {
-        "message_schema_version": 2,
+        "message_schema_version": 3,
         "ui_parts": [{"type": "step-start"}],
         "private_assistant_data": {
             "retained": True,
@@ -410,11 +500,11 @@ def test_malformed_supported_version_has_contextual_failure() -> None:
         project_public_chat_message_metadata(
             message_id=message_id,
             role=ChatMessageRole.ai,
-            metadata={"message_schema_version": 2, "ui_parts": "bad"},
+            metadata={"message_schema_version": 3, "ui_parts": "bad"},
         )
 
 
-@pytest.mark.parametrize("version", [1, True, 3, [], {}])
+@pytest.mark.parametrize("version", [1, 2, True, 4, [], {}])
 def test_unsupported_version_fails_loudly(version: object) -> None:
     message_id = uuid4()
     with pytest.raises(

@@ -198,9 +198,10 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
     type: "tool-list_project_documents",
     toolCallId: "list-1",
     state: "output-available",
+    input: { summary: "All project documents" },
     title: "Listing documents",
   };
-  assert.equal("input" in compactCompletedToolPart, false);
+  assert.equal("input" in compactCompletedToolPart, true);
   assert.equal("output" in compactCompletedToolPart, false);
   const page = await withMockFetch(
     async (input, init) => {
@@ -279,7 +280,7 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
       type: "tool-list_project_documents",
       toolCallId: "list-1",
       state: "output-available",
-      input: { summary: "Listing documents" },
+      input: { summary: "All project documents" },
       output: null,
       title: "Listing documents",
     },

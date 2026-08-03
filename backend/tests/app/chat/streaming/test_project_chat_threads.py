@@ -289,7 +289,7 @@ async def test_current_assistant_text_is_serialized_exactly_once(
                 canonical_index=0,
                 turn_id=turn_id,
                 metadata_json={
-                    "message_schema_version": 2,
+                    "message_schema_version": 3,
                     "ui_parts": [
                         {"type": "text", "text": "only once", "state": "done"}
                     ],
@@ -366,7 +366,6 @@ async def test_cold_history_cursor_is_revision_bound_and_thread_scoped(
     )
     assert stale.status_code == 409
     assert stale.json()["error"]["code"] == "chat_history_revision_gap"
-
 
 
 async def test_rename_returns_receipt_without_replacing_workspace_state(

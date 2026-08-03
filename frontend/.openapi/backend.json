@@ -308,7 +308,9 @@
             "items": {
               "discriminator": {
                 "mapping": {
+                  "data-project-documents-result": "#/components/schemas/PublicProjectDocumentsResultPart",
                   "data-rag-sources": "#/components/schemas/PublicRagSourcesPart",
+                  "data-read-file-result": "#/components/schemas/PublicReadFileResultPart",
                   "data-statement-mention-annotations": "#/components/schemas/PublicStatementMentionAnnotationsPart",
                   "data-statement-search-source": "#/components/schemas/PublicStatementSearchSourcePart",
                   "reasoning": "#/components/schemas/PublicReasoningPart",
@@ -348,6 +350,12 @@
                 },
                 {
                   "$ref": "#/components/schemas/PublicRagSourcesPart"
+                },
+                {
+                  "$ref": "#/components/schemas/PublicReadFileResultPart"
+                },
+                {
+                  "$ref": "#/components/schemas/PublicProjectDocumentsResultPart"
                 },
                 {
                   "$ref": "#/components/schemas/PublicStatementMentionAnnotationsPart"
@@ -1957,12 +1965,16 @@
             "title": "Errortext",
             "type": "string"
           },
+          "input": {
+            "$ref": "#/components/schemas/PublicToolInputSummary"
+          },
           "state": {
             "const": "output-error",
             "title": "State",
             "type": "string"
           },
           "title": {
+            "maxLength": 160,
             "title": "Title",
             "type": "string"
           },
@@ -1982,7 +1994,8 @@
           "title",
           "type",
           "state",
-          "errorText"
+          "errorText",
+          "input"
         ],
         "title": "PublicListProjectDocumentsErrorPart",
         "type": "object"
@@ -1999,6 +2012,7 @@
             "type": "string"
           },
           "title": {
+            "maxLength": 160,
             "title": "Title",
             "type": "string"
           },
@@ -2026,12 +2040,16 @@
       "PublicListProjectDocumentsOutputPart": {
         "additionalProperties": false,
         "properties": {
+          "input": {
+            "$ref": "#/components/schemas/PublicToolInputSummary"
+          },
           "state": {
             "const": "output-available",
             "title": "State",
             "type": "string"
           },
           "title": {
+            "maxLength": 160,
             "title": "Title",
             "type": "string"
           },
@@ -2050,7 +2068,8 @@
           "toolCallId",
           "title",
           "type",
-          "state"
+          "state",
+          "input"
         ],
         "title": "PublicListProjectDocumentsOutputPart",
         "type": "object"
@@ -2076,6 +2095,91 @@
           }
         ]
       },
+      "PublicProjectDocumentDisplay": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "no_ocr_markdown",
+              "ocr_markdown_no_rag_chunks",
+              "fully_indexed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 160,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "status"
+        ],
+        "title": "PublicProjectDocumentDisplay",
+        "type": "object"
+      },
+      "PublicProjectDocumentsDisplayData": {
+        "additionalProperties": false,
+        "properties": {
+          "document_count": {
+            "minimum": 0.0,
+            "title": "Document Count",
+            "type": "integer"
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/PublicProjectDocumentDisplay"
+            },
+            "maxItems": 5,
+            "title": "Documents",
+            "type": "array"
+          },
+          "omitted_count": {
+            "minimum": 0.0,
+            "title": "Omitted Count",
+            "type": "integer"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "document_count",
+          "documents",
+          "omitted_count",
+          "truncated"
+        ],
+        "title": "PublicProjectDocumentsDisplayData",
+        "type": "object"
+      },
+      "PublicProjectDocumentsResultPart": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PublicProjectDocumentsDisplayData"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "data-project-documents-result",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "id",
+          "data"
+        ],
+        "title": "PublicProjectDocumentsResultPart",
+        "type": "object"
+      },
       "PublicRagCitationSource": {
         "additionalProperties": false,
         "properties": {
@@ -2097,6 +2201,7 @@
           "snippet": {
             "anyOf": [
               {
+                "maxLength": 320,
                 "type": "string"
               },
               {
@@ -2136,6 +2241,7 @@
             "title": "Target"
           },
           "title": {
+            "maxLength": 160,
             "title": "Title",
             "type": "string"
           }
@@ -2194,6 +2300,62 @@
         "title": "PublicRagSourcesPart",
         "type": "object"
       },
+      "PublicReadFileDisplayData": {
+        "additionalProperties": false,
+        "properties": {
+          "document_title": {
+            "maxLength": 160,
+            "title": "Document Title",
+            "type": "string"
+          },
+          "end_line": {
+            "minimum": 1.0,
+            "title": "End Line",
+            "type": "integer"
+          },
+          "preview": {
+            "maxLength": 800,
+            "title": "Preview",
+            "type": "string"
+          },
+          "requested_limit": {
+            "minimum": 1.0,
+            "title": "Requested Limit",
+            "type": "integer"
+          },
+          "requested_offset": {
+            "minimum": 1.0,
+            "title": "Requested Offset",
+            "type": "integer"
+          },
+          "show_document_label": {
+            "title": "Show Document Label",
+            "type": "boolean"
+          },
+          "start_line": {
+            "minimum": 1.0,
+            "title": "Start Line",
+            "type": "integer"
+          },
+          "total_lines": {
+            "minimum": 1.0,
+            "title": "Total Lines",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "document_title",
+          "show_document_label",
+          "requested_offset",
+          "requested_limit",
+          "start_line",
+          "end_line",
+          "total_lines",
+          "preview"
+        ],
+        "title": "PublicReadFileDisplayData",
+        "type": "object"
+      },
       "PublicReadFileErrorPart": {
         "additionalProperties": false,
         "properties": {
@@ -2203,12 +2365,16 @@
             "title": "Errortext",
             "type": "string"
           },
+          "input": {
+            "$ref": "#/components/schemas/PublicToolInputSummary"
+          },
           "state": {
             "const": "output-error",
             "title": "State",
             "type": "string"
           },
           "title": {
+            "maxLength": 160,
             "title": "Title",
             "type": "string"
           },
@@ -2228,7 +2394,8 @@
           "title",
           "type",
           "state",
-          "errorText"
+          "errorText",
+          "input"
         ],
         "title": "PublicReadFileErrorPart",
         "type": "object"
@@ -2245,6 +2412,7 @@
             "type": "string"
           },
           "title": {
+            "maxLength": 160,
             "title": "Title",
             "type": "string"
           },
@@ -2272,12 +2440,16 @@
       "PublicReadFileOutputPart": {
         "additionalProperties": false,
         "properties": {
+          "input": {
+            "$ref": "#/components/schemas/PublicToolInputSummary"
+          },
           "state": {
             "const": "output-available",
             "title": "State",
             "type": "string"
           },
           "title": {
+            "maxLength": 160,
             "title": "Title",
             "type": "string"
           },
@@ -2296,7 +2468,8 @@
           "toolCallId",
           "title",
           "type",
-          "state"
+          "state",
+          "input"
         ],
         "title": "PublicReadFileOutputPart",
         "type": "object"
@@ -2321,6 +2494,31 @@
             "$ref": "#/components/schemas/PublicReadFileErrorPart"
           }
         ]
+      },
+      "PublicReadFileResultPart": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PublicReadFileDisplayData"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "data-read-file-result",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "id",
+          "data"
+        ],
+        "title": "PublicReadFileResultPart",
+        "type": "object"
       },
       "PublicReasoningPart": {
         "additionalProperties": false,
@@ -2358,12 +2556,16 @@
             "title": "Errortext",
             "type": "string"
           },
+          "input": {
+            "$ref": "#/components/schemas/PublicToolInputSummary"
+          },
           "state": {
             "const": "output-error",
             "title": "State",
             "type": "string"
           },
           "title": {
+            "maxLength": 160,
             "title": "Title",
             "type": "string"
           },
@@ -2383,7 +2585,8 @@
           "title",
           "type",
           "state",
-          "errorText"
+          "errorText",
+          "input"
         ],
         "title": "PublicRetrieveProjectContextErrorPart",
         "type": "object"
@@ -2400,6 +2603,7 @@
             "type": "string"
           },
           "title": {
+            "maxLength": 160,
             "title": "Title",
             "type": "string"
           },
@@ -2427,12 +2631,16 @@
       "PublicRetrieveProjectContextOutputPart": {
         "additionalProperties": false,
         "properties": {
+          "input": {
+            "$ref": "#/components/schemas/PublicToolInputSummary"
+          },
           "state": {
             "const": "output-available",
             "title": "State",
             "type": "string"
           },
           "title": {
+            "maxLength": 160,
             "title": "Title",
             "type": "string"
           },
@@ -2451,7 +2659,8 @@
           "toolCallId",
           "title",
           "type",
-          "state"
+          "state",
+          "input"
         ],
         "title": "PublicRetrieveProjectContextOutputPart",
         "type": "object"
@@ -2573,12 +2782,16 @@
             "title": "Errortext",
             "type": "string"
           },
+          "input": {
+            "$ref": "#/components/schemas/PublicToolInputSummary"
+          },
           "state": {
             "const": "output-error",
             "title": "State",
             "type": "string"
           },
           "title": {
+            "maxLength": 160,
             "title": "Title",
             "type": "string"
           },
@@ -2598,7 +2811,8 @@
           "title",
           "type",
           "state",
-          "errorText"
+          "errorText",
+          "input"
         ],
         "title": "PublicStatementSearchErrorPart",
         "type": "object"
@@ -2615,6 +2829,7 @@
             "type": "string"
           },
           "title": {
+            "maxLength": 160,
             "title": "Title",
             "type": "string"
           },
@@ -2639,15 +2854,56 @@
         "title": "PublicStatementSearchInputPart",
         "type": "object"
       },
+      "PublicStatementSearchNameResolution": {
+        "additionalProperties": false,
+        "properties": {
+          "ambiguous": {
+            "title": "Ambiguous",
+            "type": "boolean"
+          },
+          "candidate_count": {
+            "minimum": 0.0,
+            "title": "Candidate Count",
+            "type": "integer"
+          },
+          "method": {
+            "title": "Method",
+            "type": "string"
+          },
+          "type_match_method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Type Match Method"
+          }
+        },
+        "required": [
+          "method",
+          "type_match_method",
+          "ambiguous",
+          "candidate_count"
+        ],
+        "title": "PublicStatementSearchNameResolution",
+        "type": "object"
+      },
       "PublicStatementSearchOutputPart": {
         "additionalProperties": false,
         "properties": {
+          "input": {
+            "$ref": "#/components/schemas/PublicToolInputSummary"
+          },
           "state": {
             "const": "output-available",
             "title": "State",
             "type": "string"
           },
           "title": {
+            "maxLength": 160,
             "title": "Title",
             "type": "string"
           },
@@ -2666,7 +2922,8 @@
           "toolCallId",
           "title",
           "type",
-          "state"
+          "state",
+          "input"
         ],
         "title": "PublicStatementSearchOutputPart",
         "type": "object"
@@ -2706,8 +2963,25 @@
             "type": "string"
           },
           "name": {
+            "maxLength": 160,
             "title": "Name",
             "type": "string"
+          },
+          "name_resolution": {
+            "$ref": "#/components/schemas/PublicStatementSearchNameResolution",
+            "title": "Name Resolution"
+          },
+          "snippet": {
+            "anyOf": [
+              {
+                "maxLength": 800,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snippet"
           },
           "statementIndex": {
             "minimum": 0.0,
@@ -2740,6 +3014,7 @@
             "title": "Target"
           },
           "title": {
+            "maxLength": 160,
             "title": "Title",
             "type": "string"
           }

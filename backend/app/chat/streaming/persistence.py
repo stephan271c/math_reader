@@ -8,10 +8,10 @@ from uuid import UUID
 from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.context.assistant_metadata import (
     AssistantCitationContext,
-    AssistantMessageMetadataV2,
+    AssistantMessageMetadataV3,
     AssistantStatementMentionAnnotationsPart,
-    AssistantUiPartV2,
-    assistant_metadata_v2,
+    AssistantUiPartV3,
+    assistant_metadata_v3,
 )
 from app.chat.context.message_metadata_types import StreamMessageMetadata
 from app.chat.context.types import PreparedPdfChatContext
@@ -37,7 +37,7 @@ async def persist_assistant_message(
     assistant_message_id: UUID,
     turn_id: UUID,
     emitted_text: str,
-    persisted_ui_parts: Sequence[AssistantUiPartV2],
+    persisted_ui_parts: Sequence[AssistantUiPartV3],
     citation_context: AssistantCitationContext | None = None,
     replacement_plan: ChatReplacementPlan | None = None,
     canonical_checkpoint: CanonicalCheckpointRef,
@@ -94,13 +94,13 @@ async def persist_assistant_message(
 def _assistant_metadata(
     *,
     emitted_text: str,
-    persisted_ui_parts: Sequence[AssistantUiPartV2],
+    persisted_ui_parts: Sequence[AssistantUiPartV3],
     citation_context: AssistantCitationContext | None = None,
     canonical_checkpoint: CanonicalCheckpointRef,
-) -> AssistantMessageMetadataV2:
+) -> AssistantMessageMetadataV3:
     """Build canonical metadata before the repository detaches it for the ORM."""
 
-    return assistant_metadata_v2(
+    return assistant_metadata_v3(
         ui_parts=persisted_ui_parts,
         citation_context=citation_context,
         empty_response=not emitted_text,

@@ -9,6 +9,7 @@ from app.chat.agent.tool.registration import (
     build_pdf_chat_tools,
     canonicalize_pdf_chat_tool_input,
 )
+from app.chat.context.read_file_limits import MAX_READ_FILE_LIMIT
 from app.core.config import get_settings
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 
@@ -125,6 +126,24 @@ def test_retrieve_project_context_tool_rejects_limit_above_twenty() -> None:
         canonicalize_pdf_chat_tool_input(
             tool_name="retrieve_project_context",
             tool_input={"query": "unbounded", "limit": 21},
+        )
+
+
+def test_read_file_tool_rejects_limit_above_public_maximum() -> None:
+    assert (
+        canonicalize_pdf_chat_tool_input(
+            tool_name="read_file",
+            tool_input={"limit": MAX_READ_FILE_LIMIT},
+        ).limit
+        == MAX_READ_FILE_LIMIT
+    )
+
+    with pytest.raises(
+        ValueError, match=f"less than or equal to {MAX_READ_FILE_LIMIT}"
+    ):
+        canonicalize_pdf_chat_tool_input(
+            tool_name="read_file",
+            tool_input={"limit": MAX_READ_FILE_LIMIT + 1},
         )
 
 

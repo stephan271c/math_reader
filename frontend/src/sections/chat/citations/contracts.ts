@@ -30,6 +30,13 @@ const nonBlankUnmodifiedStringSchema = z
   .string()
   .refine((value) => value.trim().length > 0, "Expected a non-empty string");
 
+function codePointBoundedStringSchema(maxLength: number) {
+  return z.string().refine(
+    (value) => Array.from(value).length <= maxLength,
+    `Expected at most ${maxLength} Unicode code points`,
+  );
+}
+
 const bbox2dSchema = z
   .tuple([
     finiteNumberSchema,
@@ -135,10 +142,20 @@ export const statementSearchSourceDataSchema = z
   .object({
     citationId: nonBlankStringSchema,
     documentId: nonBlankStringSchema,
-    title: z.string(),
+    title: codePointBoundedStringSchema(160),
     statementIndex: nonNegativeIntegerSchema,
-    name: z.string(),
+    name: codePointBoundedStringSchema(160),
     target: citationPreferredTargetSchema.nullable(),
+    snippet: codePointBoundedStringSchema(800).nullable().optional(),
+    name_resolution: z
+      .object({
+        method: z.string(),
+        type_match_method: z.string().nullable(),
+        ambiguous: z.boolean(),
+        candidate_count: nonNegativeIntegerSchema,
+      })
+      .strict()
+      .optional(),
   })
   .strict() satisfies z.ZodType<StatementSearchSourceData>;
 
@@ -147,10 +164,10 @@ export const ragSourceDataSchema = z
     citationId: nonBlankStringSchema,
     sourceRef: nonBlankStringSchema,
     documentId: nonBlankStringSchema,
-    title: z.string(),
+    title: codePointBoundedStringSchema(160),
     chunkId: nonBlankStringSchema,
     target: citationPreferredTargetSchema.nullable(),
-    snippet: z.string().nullable(),
+    snippet: codePointBoundedStringSchema(320).nullable(),
   })
   .strict();
 

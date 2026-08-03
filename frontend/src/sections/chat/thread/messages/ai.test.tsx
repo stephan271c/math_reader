@@ -147,6 +147,15 @@ function assistantMessagesElement(
   );
 }
 
+function expandableSummary(status: HTMLElement): HTMLElement {
+  const summary = status.querySelector("summary");
+  assert.ok(summary instanceof HTMLElement);
+  const chevron = summary.querySelector(".lucide-chevron-down");
+  assert.ok(chevron);
+  assert.ok(chevron.classList.contains("group-open:rotate-180"));
+  return summary;
+}
+
 test("compact tool parts expose state without raw input or output", () => {
   const message: AssistantChatMessage = {
     id: "assistant-tool",
@@ -171,7 +180,7 @@ test("compact tool parts expose state without raw input or output", () => {
         type: "tool-statement_search",
         toolCallId: "statement-1",
         state: "output-error",
-        input: undefined,
+        input: { summary: "Query: unknown statement" },
         errorText: "Statement search failed.",
         title: "Searching statements",
       },
@@ -187,19 +196,420 @@ test("compact tool parts expose state without raw input or output", () => {
   );
 
   assert.match(view.container.textContent ?? "", /Listing documents/);
-  assert.ok(
-    view.getByRole("status", { name: "Listing documents: Completed" }),
-  );
+  assert.ok(view.getByRole("status", { name: "Listing documents: Completed" }));
   assert.ok(
     view.getByRole("status", { name: "Retrieving context: In progress" }),
   );
-  assert.ok(
-    view.getByRole("status", { name: "Searching statements: Failed" }),
-  );
+  assert.ok(view.getByRole("status", { name: "Searching statements: Failed" }));
   assert.match(view.container.textContent ?? "", /Searching the project/);
+  assert.match(view.container.textContent ?? "", /Query: unknown statement/);
   assert.match(view.container.textContent ?? "", /Statement search failed\./);
   assert.doesNotMatch(view.container.textContent ?? "", /Topology Notes/);
+  for (const status of view.getAllByRole("status")) {
+    assert.equal(status.querySelector("summary"), null);
+    assert.equal(status.querySelector(".lucide-chevron-down"), null);
+  }
   assert.equal(view.container.querySelector("button"), null);
+});
+
+test("completed retrieval cards keep the query and navigate tool-local sources", async () => {
+  const highlighted: Array<{
+    documentId: string;
+    pageIndices: readonly number[] | undefined;
+  }> = [];
+  const message: AssistantChatMessage = {
+    id: "assistant-tool-retrieval",
+    role: "assistant",
+    parts: [
+      {
+        type: "tool-retrieve_project_context",
+        toolCallId: "retrieve-1",
+        state: "output-available",
+        input: { summary: "Query: locally small category" },
+        output: null,
+        title: "Retrieving context",
+      },
+      {
+        type: "data-rag-sources",
+        id: "retrieve-1",
+        data: {
+          sources: [
+            {
+              citationId: "doc-1:chunk:chunk-1",
+              sourceRef: "chunk-1",
+              documentId: "doc-1",
+              title: "Category Notes",
+              chunkId: "chunk-1",
+              target: { kind: "pdf", pageIndices: [3], regions: [] },
+              snippet:
+                "A category is locally small when each hom-class is a set.",
+            },
+          ],
+        },
+      },
+    ],
+  };
+  const view = renderAssistantMessages(
+    {
+      clearTransientHighlightOwner: () => true,
+      highlightBackendDocumentRegions: async (
+        documentId,
+        _regions,
+        options,
+      ) => {
+        highlighted.push({ documentId, pageIndices: options?.pageIndices });
+        return true;
+      },
+      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+    },
+    [{ message }],
+  );
+  const user = userEvent.setup();
+  const status = view.getByRole("status", {
+    name: "Retrieving context: Completed",
+  });
+  const summary = expandableSummary(status);
+  assert.equal((status as HTMLDetailsElement).open, false);
+  assert.match(status.textContent ?? "", /Query: locally small category/);
+
+  await user.click(summary);
+  assert.equal((status as HTMLDetailsElement).open, true);
+  await user.click(summary);
+  assert.equal((status as HTMLDetailsElement).open, false);
+  summary.focus();
+  assert.equal(document.activeElement, summary);
+  assert.equal(summary.tabIndex, 0);
+  await user.click(summary);
+  assert.match(
+    status.textContent ?? "",
+    /A category is locally small when each hom-class is a set\./,
+  );
+  await user.click(view.getByTitle("Open source 1"));
+
+  await waitFor(() =>
+    assert.deepEqual(highlighted, [{ documentId: "doc-1", pageIndices: [3] }]),
+  );
+});
+
+test("statement tool markers hydrate missing geometry before navigation", async () => {
+  const highlighted: string[] = [];
+  let hydratedTargetId: string | null = null;
+  const message: AssistantChatMessage = {
+    id: "assistant-tool-statement",
+    role: "assistant",
+    parts: [
+      {
+        type: "tool-statement_search",
+        toolCallId: "statement-1",
+        state: "output-available",
+        input: { summary: "Query: theorem 4.5" },
+        output: null,
+        title: "Using statement search",
+      },
+      {
+        type: "data-statement-search-source",
+        id: "statement-1",
+        data: {
+          citationId: "doc-1:statement:4",
+          documentId: "doc-1",
+          title: "Category Notes",
+          statementIndex: 4,
+          name: "Theorem 4.5",
+          target: null,
+          snippet: "Every locally small category has the stated property.",
+          name_resolution: {
+            method: "exact",
+            type_match_method: null,
+            ambiguous: false,
+            candidate_count: 1,
+          },
+        },
+      },
+    ],
+  };
+  const view = renderAssistantMessages(
+    {
+      clearTransientHighlightOwner: () => true,
+      highlightBackendDocumentRegions: async (documentId) => {
+        highlighted.push(documentId);
+        return true;
+      },
+      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+    },
+    [
+      {
+        message,
+        hydrateCitationTarget: async (target) => {
+          hydratedTargetId = target.id;
+          return { ...target, pageIndices: [4] };
+        },
+      },
+    ],
+  );
+  const user = userEvent.setup();
+
+  const statementStatus = view.getByRole("status", {
+    name: "Using statement search: Completed",
+  });
+  await user.click(expandableSummary(statementStatus));
+  await user.click(view.getByTitle("Open source 1"));
+
+  await waitFor(() => assert.equal(hydratedTargetId, "doc-1:statement:4"));
+  await waitFor(() => assert.deepEqual(highlighted, ["doc-1"]));
+});
+
+test("read and document-list cards render bounded result summaries", async () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-tool-summaries",
+    role: "assistant",
+    parts: [
+      {
+        type: "tool-read_file",
+        toolCallId: "read-1",
+        state: "output-available",
+        input: { summary: "Starting at line 9, up to 20 lines" },
+        output: null,
+        title: "Reading PDF markdown",
+      },
+      {
+        type: "data-read-file-result",
+        id: "read-1",
+        data: {
+          document_title: "Notes",
+          show_document_label: false,
+          requested_offset: 9,
+          requested_limit: 20,
+          start_line: 9,
+          end_line: 12,
+          total_lines: 12,
+          preview: "00009 | Actual returned text",
+        },
+      },
+      { type: "data-rag-sources", id: "read-1", data: { sources: [] } },
+      {
+        type: "tool-read_file",
+        toolCallId: "read-no-target",
+        state: "output-available",
+        input: { summary: "Starting at line 1, up to 5 lines" },
+        output: null,
+        title: "Reading PDF markdown without geometry",
+      },
+      {
+        type: "data-read-file-result",
+        id: "read-no-target",
+        data: {
+          document_title: "Notes",
+          show_document_label: false,
+          requested_offset: 1,
+          requested_limit: 5,
+          start_line: 1,
+          end_line: 5,
+          total_lines: 10,
+          preview: "00001 | Returned text",
+        },
+      },
+      {
+        type: "data-rag-sources",
+        id: "read-no-target",
+        data: {
+          sources: [
+            {
+              citationId: "doc-1:chunk:chunk-no-target",
+              sourceRef: "chunk-no-target",
+              documentId: "doc-1",
+              title: "Notes",
+              chunkId: "chunk-no-target",
+              target: null,
+              snippet: "Overlapping indexed chunk",
+            },
+          ],
+        },
+      },
+      {
+        type: "tool-list_project_documents",
+        toolCallId: "list-1",
+        state: "output-available",
+        input: { summary: "All project documents" },
+        output: null,
+        title: "Listing documents",
+      },
+      {
+        type: "data-project-documents-result",
+        id: "list-1",
+        data: {
+          document_count: 7,
+          documents: [{ title: "Notes", status: "fully_indexed" }],
+          omitted_count: 6,
+          truncated: true,
+        },
+      },
+    ],
+  };
+  const view = renderAssistantMessages(
+    {
+      clearTransientHighlightOwner: () => true,
+      highlightBackendDocumentRegions: async () => true,
+      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+    },
+    [{ message }],
+  );
+  const user = userEvent.setup();
+
+  const readStatus = view.getByRole("status", {
+    name: "Reading PDF markdown: Completed",
+  });
+  await user.click(expandableSummary(readStatus));
+  assert.match(
+    view.getByRole("status", { name: "Reading PDF markdown: Completed" })
+      .textContent ?? "",
+    /Requested lines 9–28; read lines 9–12 of 12\./,
+  );
+  assert.ok(view.getByText("00009 | Actual returned text"));
+  assert.ok(view.getByText("No indexed chunk overlaps this line range."));
+  assert.equal(
+    view.queryByText(/Sources mark indexed chunks that overlap/),
+    null,
+  );
+
+  const listCard = view.getByRole("status", {
+    name: "Listing documents: Completed",
+  });
+  await user.click(expandableSummary(listCard));
+  assert.match(
+    listCard.textContent ?? "",
+    /7 documents returned; more are available/,
+  );
+  assert.match(listCard.textContent ?? "", /and 6 more/);
+  assert.match(listCard.textContent ?? "", /Notes/);
+  assert.match(listCard.textContent ?? "", /Indexed/);
+
+  const noTargetCard = view.getByRole("status", {
+    name: "Reading PDF markdown without geometry: Completed",
+  });
+  await user.click(expandableSummary(noTargetCard));
+  assert.ok(
+    view.getByText(
+      "Indexed chunks overlap, but no navigable source marker is available.",
+    ),
+  );
+  assert.equal(
+    noTargetCard.textContent?.includes(
+      "Sources mark indexed chunks that overlap the returned lines",
+    ),
+    false,
+  );
+});
+
+test("read-file overlapping chunk markers navigate region and page-only sources", async () => {
+  const highlighted: unknown[] = [];
+  const message: AssistantChatMessage = {
+    id: "assistant-read-source",
+    role: "assistant",
+    parts: [
+      {
+        type: "tool-read_file",
+        toolCallId: "read-source-1",
+        state: "output-available",
+        input: { summary: "Starting at line 20, up to 10 lines" },
+        output: null,
+        title: "Reading PDF markdown",
+      },
+      {
+        type: "data-read-file-result",
+        id: "read-source-1",
+        data: {
+          document_title: "Other Notes",
+          show_document_label: true,
+          requested_offset: 20,
+          requested_limit: 10,
+          start_line: 20,
+          end_line: 29,
+          total_lines: 40,
+          preview: "00020 | Actual returned text",
+        },
+      },
+      {
+        type: "data-rag-sources",
+        id: "read-source-1",
+        data: {
+          sources: [
+            {
+              citationId: "doc-other:chunk:chunk-1",
+              sourceRef: "chunk-1",
+              documentId: "doc-other",
+              title: "Other Notes",
+              chunkId: "chunk-1",
+              target: {
+                kind: "pdf",
+                pageIndices: [],
+                regions: [{ page_index: 4, bbox_2d: [1, 2, 3, 4] }],
+              },
+              snippet: "A drawable indexed chunk overlapping the requested lines.",
+            },
+            {
+              citationId: "doc-other:chunk:chunk-2",
+              sourceRef: "chunk-2",
+              documentId: "doc-other",
+              title: "Other Notes",
+              chunkId: "chunk-2",
+              target: { kind: "pdf", pageIndices: [5], regions: [] },
+              snippet:
+                "A larger indexed chunk overlapping the requested lines.",
+            },
+          ],
+        },
+      },
+    ],
+  };
+  const view = renderAssistantMessages(
+    {
+      clearTransientHighlightOwner: () => true,
+      highlightBackendDocumentRegions: async (
+        documentId,
+        regions,
+        options,
+      ) => {
+        highlighted.push({
+          documentId,
+          regions,
+          pageIndices: options?.pageIndices,
+        });
+        return true;
+      },
+      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+    },
+    [{ message }],
+  );
+  const user = userEvent.setup();
+
+  const status = view.getByRole("status", {
+    name: "Reading PDF markdown: Completed",
+  });
+  await user.click(expandableSummary(status));
+  assert.ok(view.getByText("Other Notes"));
+  assert.equal(
+    view.getAllByText(
+      "Sources mark indexed chunks that overlap the returned lines; highlights may extend beyond the requested and read ranges.",
+    ).length,
+    1,
+  );
+  assert.equal(
+    view.container.querySelectorAll('button[title^="Open source "]').length,
+    2,
+  );
+  await user.click(view.getByTitle("Open source 1"));
+  await user.click(view.getByTitle("Open source 2"));
+
+  await waitFor(() =>
+    assert.deepEqual(highlighted, [
+      {
+        documentId: "doc-other",
+        regions: [{ page_index: 4, bbox_2d: [1, 2, 3, 4] }],
+        pageIndices: [4],
+      },
+      { documentId: "doc-other", regions: [], pageIndices: [5] },
+    ]),
+  );
 });
 
 test("valid-JSON malformed source parts survive the wire parser and render safe text", async () => {
