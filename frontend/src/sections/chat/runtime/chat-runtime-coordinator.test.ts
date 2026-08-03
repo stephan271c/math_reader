@@ -16,6 +16,7 @@ import {
   type ChatRuntimeAppendMessage,
   type ChatRuntimeCoordinatorRuntimePort,
   type ChatRuntimeThreadPort,
+  type SubmissionSettlement,
 } from "./chat-runtime-coordinator";
 
 const apiUrl = "http://api.test";
@@ -36,12 +37,14 @@ const workspaceState = {
 function pendingSelection(
   id: string,
   status: PendingSelectionEntry["status"] = "ready",
+  documentId = "document-1",
+  viewerDocumentId = "viewer-document-1",
 ): PendingSelectionEntry {
   const selection = createPendingSelection({
     identity: {
       type: "backend",
-      backendDocumentId: "document-1",
-      viewerDocumentId: "viewer-document-1",
+      backendDocumentId: documentId,
+      viewerDocumentId,
     },
     pages: [
       {
@@ -52,14 +55,14 @@ function pendingSelection(
     text: `Selection ${id}`,
   });
   return {
-    backendDocumentId: "document-1",
+    backendDocumentId: documentId,
     highlightOwner: pendingSelectionHighlightOwnerKey(id),
     highlightRegions: [],
     id,
     rawSelection: selection,
     selection,
     status,
-    viewerDocumentId: "viewer-document-1",
+    viewerDocumentId,
   };
 }
 
@@ -186,6 +189,7 @@ function coordinatorFixture(
         } satisfies ChatRuntimeCoordinatorRuntimePort)
       : options.runtime;
   const errors: Array<Readonly<{ message: string; error: unknown }>> = [];
+  const settlements: SubmissionSettlement[] = [];
   const claimOwnership = (
     targetLocalThreadId: string,
     owner: Readonly<{ apiUrl: string; projectId: string }>,
@@ -211,6 +215,7 @@ function coordinatorFixture(
     claimOwnership,
     commitComposerText: (composer, text) => composer.setText(text),
     createCreationToken: () => "coordinator-creation-token",
+    createSubmissionId: () => "coordinator-submission-id",
     getRuntime: () => runtime,
     logError: (message, error) => errors.push({ message, error }),
     ownershipForCanonical: (canonicalId) =>
@@ -226,6 +231,7 @@ function coordinatorFixture(
       options.workspaceReady === false
         ? null
         : { scope, payload: workspaceState },
+    reportSubmissionSettlement: (settlement) => settlements.push(settlement),
     threadOwnerships: ownerships,
   });
   return {
@@ -234,6 +240,7 @@ function coordinatorFixture(
     ownerships,
     readNavigationIntent,
     runtime,
+    settlements,
     thread,
   };
 }
@@ -245,12 +252,29 @@ test("existing-thread submission clears before append and uses its admitted stat
     onSetText: (text) => events.push(`text:${text}`),
   });
   const fixture = coordinatorFixture({ remoteThreadId, thread });
-  const initialPending = [pendingSelection("initial")];
+  const initialPending: PendingSelectionEntry[] = [
+    pendingSelection("initial"),
+    {
+      ...pendingSelection(
+        "other-document-page",
+        "ready",
+        "document-2",
+        "viewer-document-2",
+      ),
+      highlightRegions: [{ page_index: 14, bbox_2d: [5, 6, 7, 8] }],
+    },
+  ];
   const finalPending = [pendingSelection("final")];
   let pendingReads = 0;
 
   const result = await fixture.coordinator.submitToLocalThread({
     localThreadId,
+    onPreparedSubmission: ({ entries, scope, submissionId }) => {
+      events.push(`handoff:${entries.map(({ id }) => id).join(",")}`);
+      assert.deepEqual(entries, initialPending);
+      assert.deepEqual(scope, { apiUrl, projectId, threadId: remoteThreadId });
+      assert.equal(submissionId, "coordinator-submission-id");
+    },
     readPendingSelections: () =>
       pendingReads++ === 0 ? initialPending : finalPending,
   });
@@ -258,11 +282,15 @@ test("existing-thread submission clears before append and uses its admitted stat
   assert.deepEqual(result, {
     type: "submitted",
     threadId: remoteThreadId,
-    pendingEntryIds: ["initial"],
+    pendingEntryIds: ["initial", "other-document-page"],
   });
   assert.equal(pendingReads, 1);
   assert.equal(fixture.thread.readText(), "");
-  assert.deepEqual(events, ["text:", "append"]);
+  assert.deepEqual(events, [
+    "handoff:initial,other-document-page",
+    "text:",
+    "append",
+  ]);
   assert.equal(fixture.thread.appended.length, 1);
   assert.equal(fixture.thread.appended[0]?.content[0].text, "Question");
   assert.equal(
@@ -272,6 +300,10 @@ test("existing-thread submission clears before append and uses its admitted stat
   assert.equal(
     fixture.thread.appended[0]?.runConfig.custom.mathReader.selections[0]?.text,
     "Selection initial",
+  );
+  assert.equal(
+    fixture.thread.appended[0]?.runConfig.custom.mathReader.selections[1]?.text,
+    "Selection other-document-page",
   );
 });
 
@@ -499,6 +531,15 @@ test("append failure preserves the composer and reports the original thread kind
   assert.equal(fixture.thread.readText(), "Question");
   assert.equal(fixture.thread.appended.length, 0);
   assert.deepEqual(events, ["text:", "append", "text:Question"]);
+  assert.deepEqual(fixture.settlements, [
+    {
+      apiUrl,
+      outcome: "rejected",
+      projectId,
+      submissionId: "coordinator-submission-id",
+      threadId: remoteThreadId,
+    },
+  ]);
 });
 
 test("append failure does not overwrite text entered after the clear", async () => {

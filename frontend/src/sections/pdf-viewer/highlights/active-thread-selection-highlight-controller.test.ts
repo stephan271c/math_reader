@@ -2,10 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
+import type { ActiveThreadSelectionHandoff } from "@/sections/pdf-viewer/selection/pdf-viewer-selection-context";
 import { ACTIVE_THREAD_SELECTION_HIGHLIGHT_OWNER } from "./transient-highlights";
 import {
+  ActiveThreadApplyFailureReporter,
   ActiveThreadSelectionHighlightController,
+  durableHandoffAcknowledgements,
   mergeActiveThreadHighlightRegions,
+  projectActiveThreadSelectionHandoff,
   type ActiveThreadHighlightScope,
 } from "./active-thread-selection-highlight-controller";
 
@@ -147,7 +151,7 @@ test("effect cleanup invalidates old work while allowing a strict-mode remount",
   );
 });
 
-test("stabilization retries retain optimistic geometry until the durable response catches up", () => {
+test("region merging retains optimistic geometry until the durable response catches up", () => {
   assert.deepEqual(mergeActiveThreadHighlightRegions([regionA], [regionB]), [
     regionA,
     regionB,
@@ -160,4 +164,98 @@ test("stabilization retries retain optimistic geometry until the durable respons
     mergeActiveThreadHighlightRegions([regionA, regionB], [regionB]),
     [regionA, regionB],
   );
+});
+
+test("handoff projection is document and page scoped without acknowledging empty or partial views", () => {
+  const handoff = {
+    apiUrl: "http://api.test",
+    entries: [
+      {
+        backendDocumentId: "backend-document-1",
+        highlightRegions: [regionA, regionB],
+        id: "entry-a",
+        viewerDocumentId: "viewer-document-1",
+      },
+      {
+        backendDocumentId: "backend-document-2",
+        highlightRegions: [{ ...regionA, page_index: 3 }],
+        id: "entry-b",
+        viewerDocumentId: "viewer-document-2",
+      },
+    ],
+    projectId: "project-1",
+    revision: 7,
+    submissionId: "submission-1",
+    threadId: "thread-a",
+  } as unknown as ActiveThreadSelectionHandoff;
+
+  const current = projectActiveThreadSelectionHandoff(
+    scope("thread-a", { pageEnd: 2, pageStart: 2 }),
+    handoff,
+  );
+  assert.ok(current);
+  assert.deepEqual(current.regions, [regionA]);
+  assert.deepEqual(durableHandoffAcknowledgements(current, []), []);
+
+  const laterPageWindow = projectActiveThreadSelectionHandoff(
+    scope("thread-a", { pageEnd: 4, pageStart: 4 }),
+    handoff,
+  );
+  assert.ok(laterPageWindow);
+  assert.deepEqual(laterPageWindow.regions, [regionB]);
+
+  const submittedOtherDocument = projectActiveThreadSelectionHandoff(
+    scope("thread-a", {
+      backendDocumentId: "backend-document-2",
+      pageEnd: 3,
+      pageStart: 3,
+      viewerDocumentId: "viewer-document-2",
+    }),
+    handoff,
+  );
+  assert.ok(submittedOtherDocument);
+  assert.deepEqual(submittedOtherDocument.regions, [
+    { ...regionA, page_index: 3 },
+  ]);
+
+  const partial = projectActiveThreadSelectionHandoff(
+    scope("thread-a", { pageEnd: 4, pageStart: 2 }),
+    handoff,
+  );
+  assert.ok(partial);
+  assert.deepEqual(durableHandoffAcknowledgements(partial, [regionA]), [
+    { entryId: "entry-a", regions: [regionA] },
+  ]);
+
+  const otherDocument = projectActiveThreadSelectionHandoff(
+    scope("thread-a", {
+      backendDocumentId: "backend-document-3",
+      viewerDocumentId: "viewer-document-3",
+    }),
+    handoff,
+  );
+  assert.ok(otherDocument);
+  assert.deepEqual(otherDocument.entries, []);
+  assert.deepEqual(
+    durableHandoffAcknowledgements(otherDocument, [regionA]),
+    [],
+  );
+});
+
+test("apply failures report once per unchanged readiness episode", () => {
+  const reporter = new ActiveThreadApplyFailureReporter();
+  const firstEpisode = {};
+  const nextEpisode = {};
+  const errors: string[] = [];
+  const failure = new Error("annotations unavailable");
+
+  const publish = (error: unknown) => errors.push(String(error));
+  reporter.report(firstEpisode, failure, publish);
+  reporter.report(firstEpisode, failure, publish);
+  reporter.report(nextEpisode, failure, publish);
+  assert.equal(errors.length, 2);
+
+  reporter.acceptSuccess();
+  reporter.report(nextEpisode, failure, publish);
+  assert.equal(errors.length, 3);
 });

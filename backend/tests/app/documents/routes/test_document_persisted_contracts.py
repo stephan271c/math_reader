@@ -3,6 +3,7 @@ from uuid import UUID
 import pytest
 
 from app.documents.exceptions import DocumentSelectionInvariantError
+from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentArtifact, DocumentChatAnchor
 from tests.app.chat_streaming_helpers import _create_chat_thread
 
@@ -31,6 +32,7 @@ async def test_chat_anchor_overlay_reports_malformed_persisted_page_detail(
                 thread_id=UUID(thread["id"]),
                 selected_text="malformed anchor",
                 pages_json=[{"page_index": 0, "rects": []}],
+                source=DocumentChatAnchorSource.thread_anchor,
             )
         )
         await session.commit()

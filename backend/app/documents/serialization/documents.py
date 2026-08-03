@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import json
-from math import isfinite
-from typing import Self
+from typing import Annotated
 from uuid import UUID
 
 from pydantic import BaseModel
+from pydantic import BeforeValidator
 from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import TypeAdapter
 from pydantic import ValidationError
-from pydantic import field_validator
-from pydantic import model_validator
 from pydantic_core import ErrorDetails
 
 from app.documents.exceptions import DocumentSelectionInvariantError
@@ -30,34 +29,25 @@ from app.documents.schemas import (
 from app.selection.geometry import StrictSelectionRect
 
 _EMPTY_CHAT_ANCHOR_PREVIEW = "Open conversation"
+_PERSISTED_RECTANGLE_FIELDS = frozenset({"x0", "y0", "x1", "y1"})
 
 
-class _PersistedChatAnchorRect(BaseModel):
-    """Stored selection rectangle from a chat anchor's ``pages_json`` payload."""
+def _reject_unexpected_persisted_rectangle_fields(value: object) -> object:
+    """Keep stored rectangle hydration strict without duplicating its semantics."""
 
-    model_config = ConfigDict(extra="forbid")
+    if isinstance(value, Mapping):
+        unexpected = set(value) - _PERSISTED_RECTANGLE_FIELDS
+        if unexpected:
+            fields = ", ".join(sorted(str(field) for field in unexpected))
+            raise ValueError(f"unexpected persisted rectangle fields: {fields}")
+    return value
 
-    x0: float
-    y0: float
-    x1: float
-    y1: float
 
-    @field_validator("x0", "y0", "x1", "y1", mode="before")
-    @classmethod
-    def reject_coerced_coordinates(cls, value: object) -> object:
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError("persisted anchor coordinates must be numeric")
-        return value
-
-    @model_validator(mode="after")
-    def validate_persisted_area(self) -> Self:
-        if not all(isfinite(value) for value in (self.x0, self.y0, self.x1, self.y1)):
-            raise ValueError("persisted anchor coordinates must be finite")
-        if self.x1 <= self.x0 or self.y1 <= self.y0:
-            raise ValueError(
-                "persisted anchor rect must have positive non-reversed area"
-            )
-        return self
+_PersistedStrictSelectionRect = Annotated[
+    StrictSelectionRect,
+    BeforeValidator(_reject_unexpected_persisted_rectangle_fields),
+]
+_PERSISTED_STRICT_SELECTION_RECT = TypeAdapter(_PersistedStrictSelectionRect)
 
 
 class _PersistedChatAnchorPage(BaseModel):
@@ -66,7 +56,7 @@ class _PersistedChatAnchorPage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     page_index: int = Field(strict=True, ge=0)
-    rects: list[_PersistedChatAnchorRect] = Field(min_length=1)
+    rects: list[_PersistedStrictSelectionRect] = Field(min_length=1)
 
 
 _PERSISTED_CHAT_ANCHOR_PAGES = TypeAdapter(list[_PersistedChatAnchorPage])
@@ -105,7 +95,7 @@ def serialize_chat_anchor_overlay(
         pages=[
             ChatAnchorOverlayTargetRead(
                 page_index=page.page_index,
-                rect=StrictSelectionRect.model_validate(page.rects[0].model_dump()),
+                rect=page.rects[0],
             )
         ],
     )
@@ -124,7 +114,7 @@ def serialize_thread_selection_highlight(
             if isinstance(row.rect_json, str)
             else row.rect_json
         )
-        rect = _PersistedChatAnchorRect.model_validate(raw_rect)
+        rect = _PERSISTED_STRICT_SELECTION_RECT.validate_python(raw_rect)
     except (json.JSONDecodeError, ValidationError) as exc:
         detail = (
             _validation_error_details(exc, root="rect")
@@ -138,7 +128,7 @@ def serialize_thread_selection_highlight(
         ) from exc
     return ThreadSelectionHighlightRead(
         page_index=row.page_index,
-        rect=StrictSelectionRect.model_validate(rect.model_dump()),
+        rect=rect,
     )
 
 

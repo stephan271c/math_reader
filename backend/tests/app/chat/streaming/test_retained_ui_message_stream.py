@@ -22,11 +22,11 @@ from app.chat.routes import (
     _project_submit_stream_command,
     resume_chat_response_stream,
 )
+from app.chat.runs.execution import RetainedChatRunOutcome
 from app.chat.runs.retained import (
     RetainedChatRunReader,
     RetainedChatRunLimits,
     RetainedChatRunManager,
-    RetainedChatRunOutcome,
 )
 from app.chat.schemas import (
     ChatStreamEditRequest,
@@ -501,7 +501,7 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
             and not post_commit_append_blocked.is_set()
         ):
             manager._limits = RetainedChatRunLimits(
-                max_stream_bytes=run.byte_count + len(failure_contract)
+                max_stream_bytes=manager._retained_bytes + len(failure_contract)
             )
             post_commit_append_blocked.set()
             await release_append.wait()
@@ -526,7 +526,14 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
         run = manager._active_runs_by_stream[stream_id]
         assert run.execution.durable_commit_won
         assert run.execution.delivery_terminal is None
-        pre_commit_body = b"".join(run.chunks).decode()
+        probe = await manager.resume(
+            thread_id=thread_id,
+            stream_id=stream_id,
+            cursor=0,
+        )
+        assert probe is not None
+        pre_commit_body = b"".join([await anext(probe) for _ in range(4)]).decode()
+        await probe.aclose()
         assert _chunk_types(pre_commit_body) == [
             "start",
             "text-start",
@@ -1014,11 +1021,11 @@ async def test_resume_route_continues_from_validated_byte_cursor(
         )
     )
     await asyncio.wait_for(original_started.wait(), timeout=1)
-    run = original.body_iterator._run
-    while len(run.chunks) < 3:
+    while len(original_sent) < 3:
         await asyncio.sleep(0)
-    first_boundary = len(run.chunks[0])
-    retained_end = run.byte_count
+    first_chunk = original_sent[0]
+    first_boundary = len(first_chunk)
+    retained_end = sum(map(len, original_sent))
 
     wrong_thread = await resume_chat_response_stream(
         thread_id=uuid4(),
@@ -1044,7 +1051,7 @@ async def test_resume_route_continues_from_validated_byte_cursor(
         cursor=0,
     )
     assert isinstance(from_zero, ReaderStreamingResponse)
-    assert await anext(from_zero.body_iterator) == run.chunks[0]
+    assert await anext(from_zero.body_iterator) == first_chunk
     await from_zero.body_iterator.aclose()
 
     negative = await client.get(

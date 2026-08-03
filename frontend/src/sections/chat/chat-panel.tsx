@@ -129,16 +129,11 @@ export function ChatPanel() {
       void (async () => {
         const result = await submitToLocalThread({
           localThreadId,
+          onPreparedSubmission: ({ entries, scope, submissionId }) =>
+            handoffPendingEntries({ ...scope, submissionId }, entries),
           readPendingSelections: () => pendingSelectionsRef.current,
         });
         if (result.type === "submitted") {
-          const submittedIds = new Set(result.pendingEntryIds);
-          handoffPendingEntries(
-            { apiUrl, projectId, threadId: result.threadId },
-            pendingSelectionsRef.current.filter((entry) =>
-              submittedIds.has(entry.id),
-            ),
-          );
           removePendingEntries(result.pendingEntryIds.map((id) => ({ id })));
           return;
         }
@@ -169,11 +164,9 @@ export function ChatPanel() {
     },
     [
       localThreadId,
-      apiUrl,
       hasResolvingSelection,
       handoffPendingEntries,
       pendingSelectionsRef,
-      projectId,
       removePendingEntries,
       submitToLocalThread,
       workspaceCaptureReadinessRef,

@@ -1,5 +1,7 @@
 "use client";
 
+/* eslint-disable react-refresh/only-export-components -- handoff operations share this runtime's state contract. */
+
 import {
   useCallback,
   useEffect,
@@ -16,6 +18,9 @@ import { backendClient } from "@/lib/api/client";
 import { logApiError } from "@/lib/frontend-logger";
 import type { ViewerState } from "@/lib/pdf/viewer-state";
 import { useSelection } from "@/providers/selection";
+import { MAX_PENDING_SELECTION_COUNT } from "@/providers/selection";
+import { useMathReaderChatRuntime } from "@/sections/chat/runtime/chat-runtime-provider";
+import type { SubmissionSettlement } from "@/sections/chat/runtime/chat-runtime-coordinator";
 import {
   usePdfAdapterCurrent,
   usePdfAdapterSelection,
@@ -29,7 +34,6 @@ import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-
 import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
 import { usePdfViewerHighlightRuntime } from "@/sections/pdf-viewer/highlights/pdf-viewer-highlight-runtime";
 import { TRANSIENT_HIGHLIGHT_CONTENTS } from "@/sections/pdf-viewer/highlights/transient-highlights";
-import { chatAnchorActivePageRange } from "@/sections/pdf-viewer/chat-anchor-active-page-range";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import {
   createSelectionResolutionController,
@@ -41,12 +45,57 @@ import {
 } from "./selection-resolution-controller";
 import {
   PdfViewerSelectionContext,
+  type ActiveThreadSelectionHandoff,
+  type ActiveThreadSelectionHandoffAcknowledgement,
   type PdfViewerSelectionContextValue,
 } from "./pdf-viewer-selection-context";
 import { usePendingSelectionDocumentCleanup } from "./use-pending-selection-document-cleanup";
 
 const FALLBACK_TOAST_DESCRIPTION =
   "Using raw PDF text because OCR or alignment is unavailable.";
+
+export function acknowledgeActiveThreadSelectionHandoffRegions(
+  current: ActiveThreadSelectionHandoff | null,
+  revision: number,
+  acknowledgements: readonly ActiveThreadSelectionHandoffAcknowledgement[],
+): ActiveThreadSelectionHandoff | null {
+  if (!current || current.revision !== revision || !acknowledgements.length) {
+    return current;
+  }
+  const acknowledgedByEntry = new Map(
+    acknowledgements.map(({ entryId, regions }) => [
+      entryId,
+      new Set(
+        regions.map(
+          (region) => `${region.page_index}:${region.bbox_2d.join(":")}`,
+        ),
+      ),
+    ]),
+  );
+  const entries = current.entries.flatMap((entry) => {
+    const acknowledged = acknowledgedByEntry.get(entry.id);
+    if (!acknowledged) return [entry];
+    const highlightRegions = entry.highlightRegions.filter(
+      (region) =>
+        !acknowledged.has(`${region.page_index}:${region.bbox_2d.join(":")}`),
+    );
+    return highlightRegions.length ? [{ ...entry, highlightRegions }] : [];
+  });
+  return entries.length ? { ...current, entries } : null;
+}
+
+export function settleActiveThreadSelectionHandoff(
+  current: ActiveThreadSelectionHandoff | null,
+  settlement: SubmissionSettlement,
+): ActiveThreadSelectionHandoff | null {
+  if (settlement.outcome === "admitted") return current;
+  return current?.apiUrl === settlement.apiUrl &&
+    current.projectId === settlement.projectId &&
+    current.threadId === settlement.threadId &&
+    current.submissionId === settlement.submissionId
+    ? null
+    : current;
+}
 
 const resolveSelection: SelectionResolutionBackendPort = ({
   apiUrl,
@@ -160,6 +209,7 @@ export function PdfViewerSelectionRuntime({
   children: ReactNode;
 }) {
   const { activeProjectId: projectId, apiUrl, threadId } = useWorkspaceScope();
+  const { registerSubmissionSettlementHandler } = useMathReaderChatRuntime();
   const pdfAdapter = usePdfAdapterCurrent();
   const selectionAdapter = usePdfAdapterSelection();
   const eventBridge = usePdfAdapterEventBridge();
@@ -174,6 +224,7 @@ export function PdfViewerSelectionRuntime({
       null,
     );
   const activeThreadSelectionHandoffRevisionRef = useRef(0);
+  const visibleScopeRef = useRef({ apiUrl, projectId, threadId });
   const {
     completePendingSelectionWithRawFallback,
     pendingSelections,
@@ -233,51 +284,76 @@ export function PdfViewerSelectionRuntime({
     PdfViewerSelectionContextValue["handoffPendingEntries"]
   >(
     (scope, entries) => {
-      const activeViewerDocumentId =
-        documentFacade.viewerState.activeDocumentId;
       if (
-        !threadId ||
         scope.apiUrl !== apiUrl ||
         scope.projectId !== projectId ||
-        scope.threadId !== threadId ||
-        !activeViewerDocumentId
+        (threadId !== null && scope.threadId !== threadId)
       ) {
         return;
       }
-      const currentPage =
-        documentFacade.currentPageByDocument[activeViewerDocumentId] ?? 1;
-      const { pageEnd, pageStart } = chatAnchorActivePageRange(currentPage);
-      const activeEntries = entries.flatMap((entry) => {
-        if (entry.viewerDocumentId !== activeViewerDocumentId) return [];
-        const highlightRegions = entry.highlightRegions.filter(
-          (region) =>
-            pageStart <= region.page_index && region.page_index <= pageEnd,
-        );
-        return highlightRegions.length ? [{ ...entry, highlightRegions }] : [];
-      });
-      if (!activeEntries.length) return;
+      const capturedEntries = entries
+        .slice(0, MAX_PENDING_SELECTION_COUNT)
+        .map((entry) => ({
+          ...entry,
+          highlightRegions: [...entry.highlightRegions],
+        }));
+      if (!capturedEntries.length) return;
       activeThreadSelectionHandoffRevisionRef.current += 1;
       setActiveThreadSelectionHandoff({
         ...scope,
-        entries: activeEntries,
+        entries: capturedEntries,
         revision: activeThreadSelectionHandoffRevisionRef.current,
       });
     },
-    [
-      apiUrl,
-      documentFacade.currentPageByDocument,
-      documentFacade.viewerState.activeDocumentId,
-      projectId,
-      threadId,
-    ],
+    [apiUrl, projectId, threadId],
   );
   const acknowledgeActiveThreadSelectionHandoff = useCallback(
-    (revision: number) => {
+    (
+      revision: number,
+      acknowledgements: Parameters<
+        PdfViewerSelectionContextValue["acknowledgeActiveThreadSelectionHandoff"]
+      >[1],
+    ) => {
+      if (!acknowledgements.length) return;
       setActiveThreadSelectionHandoff((current) =>
-        current?.revision === revision ? null : current,
+        acknowledgeActiveThreadSelectionHandoffRegions(
+          current,
+          revision,
+          acknowledgements,
+        ),
       );
     },
     [],
+  );
+
+  useLayoutEffect(() => {
+    const previous = visibleScopeRef.current;
+    visibleScopeRef.current = { apiUrl, projectId, threadId };
+    if (
+      previous.apiUrl === apiUrl &&
+      previous.projectId === projectId &&
+      previous.threadId === threadId
+    ) {
+      return;
+    }
+    setActiveThreadSelectionHandoff((current) => {
+      if (!current) return null;
+      return current.apiUrl === apiUrl &&
+        current.projectId === projectId &&
+        current.threadId === threadId
+        ? current
+        : null;
+    });
+  }, [apiUrl, projectId, threadId]);
+
+  useLayoutEffect(
+    () =>
+      registerSubmissionSettlementHandler((settlement) => {
+        setActiveThreadSelectionHandoff((current) =>
+          settleActiveThreadSelectionHandoff(current, settlement),
+        );
+      }),
+    [registerSubmissionSettlementHandler],
   );
 
   usePendingSelectionDocumentCleanup({

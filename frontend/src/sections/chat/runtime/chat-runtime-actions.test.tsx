@@ -516,6 +516,15 @@ test(
       boundedWait,
     );
     await waitForStopped(runtime, [threadA]);
+    await waitFor(
+      () =>
+        assert.ok(
+          harness.events.some((event) =>
+            event.startsWith("selection-settlement:rejected:"),
+          ),
+        ),
+      boundedWait,
+    );
     const failedRequest = harness.streamBodies[0]!;
     assert.equal(failedRequest.command, "submit");
     assertRequestSettings(failedRequest, oldSettings);

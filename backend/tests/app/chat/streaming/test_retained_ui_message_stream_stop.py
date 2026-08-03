@@ -20,9 +20,7 @@ from app.chat.routes import (
     RESUMABLE_STREAM_ID_HEADER,
     resume_chat_response_stream,
 )
-from app.chat.runs.retained import (
-    RetainedChatRunOutcome,
-)
+from app.chat.runs.execution import RetainedChatRunOutcome
 from app.chat.streaming.protocol import (
     encode_ui_done,
 )
@@ -417,7 +415,17 @@ async def test_stop_after_canonical_commit_waits_for_terminal_append(
         run = manager._active_runs_by_stream[stream_id]
         assert run.execution.durable_commit_won
         assert blocked_chunk is not None
-        buffered_body = b"".join(run.chunks).decode()
+        replay = await resume_chat_response_stream(
+            thread_id=thread_id,
+            stream_id=stream_id,
+            request=_direct_request(app, request_id="req-inspect-commit-buffer"),
+            cursor=0,
+        )
+        assert isinstance(replay, ReaderStreamingResponse)
+        buffered_body = b"".join(
+            [await anext(replay.body_iterator) for _ in range(5)]
+        ).decode()
+        await replay.body_iterator.aclose()
         buffered_chunks = _ui_chunks(buffered_body)
         assert _chunk_types(buffered_body) == [
             "start",

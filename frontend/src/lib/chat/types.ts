@@ -23,6 +23,7 @@ export type ChatThreadRenameReceipt = Omit<ChatThreadRenameRead, "id"> & {
 };
 export interface PdfChatMetadata {
   edit_target_message_id?: string;
+  local_submission_id?: string;
   selections?: ChatMessageSelection[];
   citation_context?: {
     current_pdf_document_id?: string | null;

@@ -10,8 +10,8 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.exceptions import ChatRunCapacityError
+from app.chat.runs.execution import RetainedChatRunExecution
 from app.chat.runs.retained import (
-    RetainedChatRunExecution,
     RetainedChatRunLimits,
     RetainedChatRunManager,
     RetainedChatRunReader,

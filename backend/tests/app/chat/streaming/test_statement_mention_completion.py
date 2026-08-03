@@ -10,7 +10,7 @@ from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.enums import ChatMessageRole
 from app.chat.repository import ChatRepository
-from app.chat.runs.retained import RetainedChatRunExecution
+from app.chat.runs.execution import RetainedChatRunExecution
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.chat.streaming.protocol import (
     DataStatementMentionAnnotationsChunk,

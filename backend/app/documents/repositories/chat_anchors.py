@@ -183,7 +183,7 @@ class DocumentChatAnchorRepository:
         cursor: str | None,
         limit: int,
     ) -> tuple[list[ChatAnchorOverlayRow], str | None]:
-        """Read one compact page containing only anchors in the visible range."""
+        """Read one compact page containing anchors in the requested page range."""
 
         cursor_value = None
         if cursor is not None:

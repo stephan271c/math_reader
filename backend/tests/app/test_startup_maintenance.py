@@ -10,7 +10,8 @@ from fastapi import FastAPI
 import pytest
 
 from app.chat.runs.mutation import ChatMutationAuthority
-from app.chat.runs.retained import RetainedChatRunExecution, RetainedChatRunManager
+from app.chat.runs.execution import RetainedChatRunExecution
+from app.chat.runs.retained import RetainedChatRunManager
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.chat.streaming.protocol import StartChunk
 from app.core.config import Settings

@@ -69,6 +69,7 @@ import { useSelection } from "@/providers/selection";
 import {
   ChatRuntimeProviderTestBoundary,
   type MathReaderRunContext,
+  useMathReaderChatRuntime,
 } from "./chat-runtime-provider";
 import {
   createControlledStream,
@@ -267,6 +268,17 @@ function ChatPanelSelectionFixture({
     removeCapturedPendingSelections,
     reservePendingSelection,
   } = useSelection();
+  const { registerSubmissionSettlementHandler } = useMathReaderChatRuntime();
+
+  useLayoutEffect(
+    () =>
+      registerSubmissionSettlementHandler((settlement) => {
+        events.push(
+          `selection-settlement:${settlement.outcome}:${settlement.submissionId}`,
+        );
+      }),
+    [events, registerSubmissionSettlementHandler],
+  );
 
   const addPendingSelection = useCallback(
     (text: string, ready = true) => {

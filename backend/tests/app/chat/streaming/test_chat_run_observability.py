@@ -29,11 +29,13 @@ from app.chat.agent.chat_model import ProviderRetryChatLiteLLM
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.observability import ChatObservabilityRecorder
 from app.chat.models import ChatMessage
-from app.chat.runs.retained import (
+from app.chat.runs.execution import (
     RetainedChatRunExecution,
+    RetainedChatRunOutcome,
+)
+from app.chat.runs.retained import (
     RetainedChatRunLimits,
     RetainedChatRunManager,
-    RetainedChatRunOutcome,
 )
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.chat.streaming.protocol import (
@@ -919,7 +921,7 @@ async def test_stop_during_cleanup_preserves_provider_failure_traceback(
     retained_failure = next(
         record
         for record in response_caplog.records
-        if record.getMessage().startswith("Retained chat producer failed.")
+        if record.getMessage().startswith("Retained chat lifecycle failed.")
     )
     assert retained_failure.exc_info is not None
     assert retained_failure.exc_info[0] is RuntimeError

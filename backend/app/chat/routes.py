@@ -33,8 +33,8 @@ from app.chat.runs.commands import (
     ChatSubmitCommand,
 )
 from app.chat.runs.mutation import get_chat_mutation_authority
+from app.chat.runs.execution import RetainedChatRunExecution
 from app.chat.runs.retained import (
-    RetainedChatRunExecution,
     RetainedChatRunCursorError,
     RetainedChatRunManager,
     get_retained_chat_run_manager,
@@ -342,29 +342,20 @@ async def observe_chat_thread(
     """Stream complete current-state observations without a replay cursor."""
 
     manager = get_retained_chat_run_manager(request)
-    subscription = await manager.subscribe_observations(thread_id)
-    try:
-        initial = await _sample_chat_thread_observation(
-            manager=manager,
-            thread_id=thread_id,
-        )
-    except BaseException:
-        await subscription.aclose()
-        raise
+    initial = await _sample_chat_thread_observation(
+        manager=manager,
+        thread_id=thread_id,
+    )
 
     async def observations() -> AsyncIterator[str]:
-        observation = initial
-        try:
-            while True:
-                yield f"data: {observation.model_dump_json()}\n\n"
-                if not await subscription.wait_for_change():
-                    return
-                observation = await _sample_chat_thread_observation(
-                    manager=manager,
-                    thread_id=thread_id,
-                )
-        finally:
-            await subscription.aclose()
+        generation, observation = initial
+        while True:
+            yield f"data: {observation.model_dump_json()}\n\n"
+            await manager.wait_for_observation_change(thread_id, generation)
+            generation, observation = await _sample_chat_thread_observation(
+                manager=manager,
+                thread_id=thread_id,
+            )
 
     return StreamingResponse(
         observations(),
@@ -377,7 +368,7 @@ async def _sample_chat_thread_observation(
     *,
     manager: RetainedChatRunManager,
     thread_id: UUID,
-) -> ChatThreadObservation:
+) -> tuple[int, ChatThreadObservation]:
     """Read manager and SQL authority without emitting a torn idle snapshot."""
 
     while True:
@@ -390,9 +381,12 @@ async def _sample_chat_thread_observation(
             raise ThreadNotFoundError()
         generation_after, running_after = await manager.observation_sample(thread_id)
         if generation_before == generation_after and running_before == running_after:
-            return ChatThreadObservation(
-                canonical_revision=canonical_revision,
-                activity="running" if running_after else "idle",
+            return (
+                generation_after,
+                ChatThreadObservation(
+                    canonical_revision=canonical_revision,
+                    activity="running" if running_after else "idle",
+                ),
             )
 
 

@@ -102,6 +102,9 @@ class ChunkPlan:
     protected_spans: list[ProtectedSpan]
 
 
+MarkdownSource = str | MarkdownStructure
+
+
 class ParagraphKeywordInfo(NamedTuple):
     keyword: str | None
 
@@ -198,27 +201,27 @@ def collect_math_spans(
     return spans
 
 
-def logical_blocks_from_markdown_blocks(
-    text: str,
+def _markdown_source_text(source: MarkdownSource) -> str:
+    return source.text if isinstance(source, MarkdownStructure) else source
+
+
+def logical_block_spans(
+    source: MarkdownSource,
     *,
-    structure: MarkdownStructure | None = None,
-    blocks: Sequence[MarkdownBlock] | None = None,
     start: int = 0,
     end: int | None = None,
 ) -> list[LogicalBlockSpan]:
+    text = _markdown_source_text(source)
     span_end = len(text) if end is None else end
     if start < 0 or span_end < start or span_end > len(text):
         raise ValueError("invalid paragraph span bounds")
     if not text[start:span_end].strip():
         return []
 
-    source_blocks = (
-        blocks
-        if blocks is not None
-        else structure.blocks
-        if structure is not None and structure.text == text
-        else collect_markdown_blocks(text)
-    )
+    if isinstance(source, MarkdownStructure):
+        source_blocks = source.blocks
+    else:
+        source_blocks = collect_markdown_blocks(text)
     spans: list[LogicalBlockSpan] = []
     for block in source_blocks:
         block_start = max(block.start, start)
@@ -241,24 +244,6 @@ def logical_blocks_from_markdown_blocks(
     return spans
 
 
-def split_paragraph_spans(
-    text: str,
-    *,
-    structure: MarkdownStructure | None = None,
-    blocks: Sequence[MarkdownBlock] | None = None,
-    start: int = 0,
-    end: int | None = None,
-) -> list[LogicalBlockSpan]:
-    """Compatibility wrapper returning scanner-derived logical markdown blocks."""
-    return logical_blocks_from_markdown_blocks(
-        text,
-        structure=structure,
-        blocks=blocks,
-        start=start,
-        end=end,
-    )
-
-
 def first_non_empty_line(text: str) -> str:
     return next((line for line in text.splitlines() if line.strip()), "")
 
@@ -279,11 +264,9 @@ def ends_proof(paragraph: str) -> bool:
 
 
 def build_logical_block_spans(
-    text: str,
+    source: MarkdownSource,
     *,
     limit: int,
-    structure: MarkdownStructure | None = None,
-    blocks: Sequence[MarkdownBlock] | None = None,
     start: int = 0,
     end: int | None = None,
     log: logging.Logger | None = None,
@@ -295,10 +278,9 @@ def build_logical_block_spans(
     boundary, proof terminator, or configured overflow guard ends the group.
     """
 
-    paragraphs = logical_blocks_from_markdown_blocks(
-        text,
-        structure=structure,
-        blocks=blocks,
+    text = _markdown_source_text(source)
+    paragraphs = logical_block_spans(
+        source,
         start=start,
         end=end,
     )
@@ -441,18 +423,17 @@ def build_logical_block_spans(
 
 
 def split_text_with_protected_block_spans(
-    text: str,
+    source: MarkdownSource,
     limit: int,
     *,
     base_offset: int = 0,
-    structure: MarkdownStructure | None = None,
-    blocks: Sequence[MarkdownBlock] | None = None,
     start: int = 0,
     end: int | None = None,
     log: logging.Logger | None = None,
 ) -> list[LogicalBlockSpan]:
     """Split a source range into chunks without cutting protected block spans."""
 
+    text = _markdown_source_text(source)
     span_end = len(text) if end is None else end
     if start < 0 or span_end < start or span_end > len(text):
         raise ValueError("invalid split span bounds")
@@ -461,10 +442,8 @@ def split_text_with_protected_block_spans(
 
     active_logger = log or logger
     logical_blocks = build_logical_block_spans(
-        text,
+        source,
         limit=limit,
-        structure=structure,
-        blocks=blocks,
         start=start,
         end=span_end,
         log=active_logger,
@@ -799,6 +778,7 @@ __all__ = [
     "ChunkSpan",
     "LogicalBlockSpan",
     "MarkdownBlock",
+    "MarkdownSource",
     "MarkdownStructure",
     "PROOF_CONTINUATION_KEYWORDS",
     "PROTECTED_BLOCK_KEYWORDS",
@@ -826,7 +806,6 @@ __all__ = [
     "plan_block_chunk_spans",
     "plan_chunk_spans",
     "setext_heading_level",
-    "logical_blocks_from_markdown_blocks",
-    "split_paragraph_spans",
+    "logical_block_spans",
     "split_text_with_protected_block_spans",
 ]

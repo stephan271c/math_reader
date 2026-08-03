@@ -24,6 +24,10 @@ from app.chat.exceptions import (
     ChatRunCapacityError,
     ChatRunQuiescenceError,
 )
+from app.chat.runs.execution import (
+    RetainedChatRunExecution,
+    RetainedChatRunOutcome,
+)
 from app.chat.runs.mutation import RunPreparer
 from app.chat.runs.service import PreparedChatRun
 from app.chat.streaming.protocol import (
@@ -66,54 +70,6 @@ class ChatRunPreparationAuthority(Protocol):
         thread_id: UUID,
         prepare: RunPreparer,
     ) -> PreparedChatRun: ...
-
-
-class RetainedChatRunOutcome(StrEnum):
-    """Terminal retained-delivery result, independent of canonical SQL commit."""
-
-    COMPLETED = "completed"
-    FAILED = "failed"
-    CANCELLED = "cancelled"
-
-
-@dataclass(frozen=True, slots=True)
-class RetainedChatRunDeliveryTerminal:
-    """First selected retained-delivery classification shared by both owners."""
-
-    outcome: RetainedChatRunOutcome
-    error_type: str | None = None
-
-
-@dataclass(slots=True)
-class RetainedChatRunExecution:
-    """Run-owned handoff separating canonical commit from retained delivery."""
-
-    _durable_commit_won: bool = False
-    _delivery_terminal: RetainedChatRunDeliveryTerminal | None = None
-
-    @property
-    def durable_commit_won(self) -> bool:
-        return self._durable_commit_won
-
-    @property
-    def delivery_terminal(self) -> RetainedChatRunDeliveryTerminal | None:
-        return self._delivery_terminal
-
-    def mark_durable_commit_won(self) -> None:
-        self._durable_commit_won = True
-
-    def select_delivery_terminal(
-        self,
-        outcome: RetainedChatRunOutcome,
-        *,
-        error_type: str | None = None,
-    ) -> RetainedChatRunDeliveryTerminal:
-        if self._delivery_terminal is None:
-            self._delivery_terminal = RetainedChatRunDeliveryTerminal(
-                outcome=outcome,
-                error_type=error_type,
-            )
-        return self._delivery_terminal
 
 
 class RetainedChatRunSettlementReason(StrEnum):
@@ -161,6 +117,46 @@ class RetainedChatRunLimits:
             raise ValueError("Retained chat run quiescence timeout must be positive.")
 
 
+@dataclass(slots=True)
+class _ReplayLedger:
+    """One run's encoded events and their complete byte boundaries."""
+
+    chunks: list[bytes] = field(default_factory=list)
+    _end_offsets: list[int] = field(default_factory=list)
+    byte_count: int = 0
+
+    def append(self, chunk: bytes) -> None:
+        self.chunks.append(chunk)
+        self.byte_count += len(chunk)
+        self._end_offsets.append(self.byte_count)
+
+    def next_chunk_index(self, cursor: int) -> int:
+        if cursor > self.byte_count:
+            raise RetainedChatRunCursorError
+        if cursor == 0:
+            return 0
+
+        boundary_index = bisect_left(self._end_offsets, cursor)
+        if (
+            boundary_index == len(self._end_offsets)
+            or self._end_offsets[boundary_index] != cursor
+        ):
+            raise RetainedChatRunCursorError
+        return boundary_index + 1
+
+    def chunk(self, index: int) -> bytes | None:
+        if index >= len(self.chunks):
+            return None
+        return self.chunks[index]
+
+    def clear(self) -> int:
+        released = self.byte_count
+        self.chunks.clear()
+        self._end_offsets.clear()
+        self.byte_count = 0
+        return released
+
+
 @dataclass(slots=True, eq=False)
 class _RetainedChatRun:
     stream_id: UUID
@@ -171,9 +167,7 @@ class _RetainedChatRun:
     admission: asyncio.Future[RetainedChatRunReader]
     admission_returned: asyncio.Event
     lifecycle_task: asyncio.Task[RetainedChatRunOutcome] | None = None
-    chunks: list[bytes] = field(default_factory=list)
-    chunk_end_offsets: list[int] = field(default_factory=list)
-    byte_count: int = 0
+    replay: _ReplayLedger = field(default_factory=_ReplayLedger)
     reader_count: int = 0
     cancellation_reason: RetainedChatRunSettlementReason | None = None
     terminal_outcome: RetainedChatRunOutcome | None = None
@@ -270,50 +264,6 @@ class RetainedChatRunReader(AsyncIterator[bytes]):
         self._closed = True
 
 
-class RetainedChatObservationSubscription:
-    """One bounded, disposable signal stream for replacement observations."""
-
-    def __init__(
-        self,
-        manager: RetainedChatRunManager,
-        thread_id: UUID,
-        *,
-        queue_size: int,
-    ) -> None:
-        self._manager = manager
-        self.thread_id = thread_id
-        self._signals: asyncio.Queue[bool] = asyncio.Queue(maxsize=queue_size)
-        self._closed = False
-
-    async def wait_for_change(self) -> bool:
-        """Return false after disconnect or overflow retires this subscriber."""
-
-        if self._closed:
-            return False
-        return await self._signals.get()
-
-    async def aclose(self) -> None:
-        await self._manager._close_observation_subscription(self)
-
-    def _publish_locked(self) -> bool:
-        if self._closed:
-            return False
-        try:
-            self._signals.put_nowait(True)
-        except asyncio.QueueFull:
-            self._retire_locked()
-            return False
-        return True
-
-    def _retire_locked(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        while not self._signals.empty():
-            self._signals.get_nowait()
-        self._signals.put_nowait(False)
-
-
 class _RetainedBufferLimitError(RuntimeError):
     pass
 
@@ -343,9 +293,6 @@ class RetainedChatRunManager:
         self._retained_bytes = 0
         self._reserved_terminal_bytes = 0
         self._observation_generation_by_thread: dict[UUID, int] = {}
-        self._observers_by_thread: dict[
-            UUID, set[RetainedChatObservationSubscription]
-        ] = {}
         self._accepting = True
 
     async def start(
@@ -437,7 +384,7 @@ class RetainedChatRunManager:
                 )
             else:
                 miss_reason = None
-                chunk_offset = self._chunk_offset_for_cursor_locked(run, cursor)
+                chunk_offset = run.replay.next_chunk_index(cursor)
                 run.reader_count += 1
                 reader = RetainedChatRunReader(
                     self,
@@ -535,36 +482,20 @@ class RetainedChatRunManager:
                 thread_id in self._active_by_thread,
             )
 
-    async def subscribe_observations(
+    async def wait_for_observation_change(
         self,
         thread_id: UUID,
-        *,
-        queue_size: int = 8,
-    ) -> RetainedChatObservationSubscription:
-        """Register before initial sampling so no relevant change can be missed."""
-
-        if queue_size < 1:
-            raise ValueError("Observation queue size must be positive.")
-        subscription = RetainedChatObservationSubscription(
-            self,
-            thread_id,
-            queue_size=queue_size,
-        )
-        async with self._changed:
-            self._observers_by_thread.setdefault(thread_id, set()).add(subscription)
-        return subscription
-
-    async def _close_observation_subscription(
-        self,
-        subscription: RetainedChatObservationSubscription,
+        after_generation: int,
     ) -> None:
+        """Wait until current thread state differs from a sampled generation."""
+
         async with self._changed:
-            observers = self._observers_by_thread.get(subscription.thread_id)
-            if observers is not None:
-                observers.discard(subscription)
-                if not observers:
-                    del self._observers_by_thread[subscription.thread_id]
-            subscription._retire_locked()
+            await self._changed.wait_for(
+                lambda: (
+                    self._observation_generation_by_thread.get(thread_id, 0)
+                    != after_generation
+                )
+            )
 
     @asynccontextmanager
     async def quiesce_thread(
@@ -730,24 +661,11 @@ class RetainedChatRunManager:
             await run.admission_returned.wait()
             await self._produce_stream(run, prepared, stream_factory)
         except (asyncio.CancelledError, GeneratorExit) as exc:
-            outcome = (
-                RetainedChatRunOutcome.COMPLETED
-                if run.execution.durable_commit_won
-                else RetainedChatRunOutcome.CANCELLED
-            )
-            run.execution.select_delivery_terminal(
-                outcome,
-                error_type=(
-                    None
-                    if outcome is RetainedChatRunOutcome.COMPLETED
-                    else type(exc).__name__
-                ),
-            )
+            if run.execution.delivery_terminal is None:
+                run.execution.select_delivery_cancellation(type(exc).__name__)
         except Exception as exc:
-            run.execution.select_delivery_terminal(
-                RetainedChatRunOutcome.FAILED,
-                error_type=type(exc).__name__,
-            )
+            if run.execution.delivery_terminal is None:
+                run.execution.select_delivery_failure(type(exc).__name__)
             logger.exception(
                 "Retained chat lifecycle failed. thread_id=%s project_id=%s "
                 "stream_id=%s producer_request_id=%s error_type=%s",
@@ -758,18 +676,13 @@ class RetainedChatRunManager:
                 type(exc).__name__,
             )
         except BaseException as exc:
-            run.execution.select_delivery_terminal(
-                RetainedChatRunOutcome.FAILED,
-                error_type=type(exc).__name__,
-            )
+            if run.execution.delivery_terminal is None:
+                run.execution.select_delivery_failure(type(exc).__name__)
             fatal_failure = exc
 
         terminal = (
             run.execution.delivery_terminal
-            or run.execution.select_delivery_terminal(
-                RetainedChatRunOutcome.FAILED,
-                error_type="RuntimeError",
-            )
+            or run.execution.select_delivery_failure("RuntimeError")
         )
         if terminal.outcome is RetainedChatRunOutcome.COMPLETED:
             terminal_bytes = _DONE_BYTES
@@ -858,42 +771,42 @@ class RetainedChatRunManager:
         prepared: PreparedChatRun,
         stream_factory: ChatRunStreamFactory,
     ) -> None:
+        stream: AsyncGenerator[StreamChunk, None] | None = None
+        primary_failure: BaseException | None = None
         try:
             stream = stream_factory(prepared, run.execution)
-            try:
-                async for chunk in stream:
-                    await self._append(
-                        run,
-                        encode_ui_sse_chunk(chunk).encode("utf-8"),
-                    )
-            except (asyncio.CancelledError, GeneratorExit) as exc:
-                outcome = (
-                    RetainedChatRunOutcome.COMPLETED
-                    if run.execution.durable_commit_won
-                    else RetainedChatRunOutcome.CANCELLED
+            async for chunk in stream:
+                await self._append(
+                    run,
+                    encode_ui_sse_chunk(chunk).encode("utf-8"),
                 )
-                run.execution.select_delivery_terminal(
-                    outcome,
-                    error_type=(
-                        None
-                        if outcome is RetainedChatRunOutcome.COMPLETED
-                        else type(exc).__name__
-                    ),
-                )
-                raise
-            except Exception as exc:
-                run.execution.select_delivery_terminal(
-                    RetainedChatRunOutcome.FAILED,
-                    error_type=type(exc).__name__,
-                )
-                raise
-            else:
-                run.execution.select_delivery_terminal(RetainedChatRunOutcome.COMPLETED)
-            finally:
+        except (asyncio.CancelledError, GeneratorExit) as exc:
+            primary_failure = exc
+            run.execution.select_delivery_cancellation(type(exc).__name__)
+            raise
+        except BaseException as exc:
+            primary_failure = exc
+            run.execution.select_delivery_failure(type(exc).__name__)
+            raise
+        else:
+            run.execution.select_delivery_completion()
+        finally:
+            if stream is not None:
                 try:
                     await stream.aclose()
                 except (asyncio.CancelledError, GeneratorExit):
-                    raise
+                    if primary_failure is None:
+                        raise
+                    logger.warning(
+                        "Retained chat producer cleanup was cancelled while "
+                        "preserving the primary failure. thread_id=%s project_id=%s "
+                        "stream_id=%s producer_request_id=%s",
+                        run.thread_id,
+                        run.project_id,
+                        run.stream_id,
+                        run.request_id,
+                        exc_info=True,
+                    )
                 except Exception:
                     logger.exception(
                         "Retained chat producer stream cleanup failed. "
@@ -904,58 +817,17 @@ class RetainedChatRunManager:
                         run.stream_id,
                         run.request_id,
                     )
-        except (asyncio.CancelledError, GeneratorExit) as exc:
-            run.execution.select_delivery_terminal(
-                (
-                    RetainedChatRunOutcome.COMPLETED
-                    if run.execution.durable_commit_won
-                    else RetainedChatRunOutcome.CANCELLED
-                ),
-                error_type=(
-                    None if run.execution.durable_commit_won else type(exc).__name__
-                ),
-            )
-        except _RetainedBufferLimitError:
-            logger.warning(
-                "Retained chat stream exceeded its replay limit. "
-                "thread_id=%s project_id=%s stream_id=%s producer_request_id=%s",
-                run.thread_id,
-                run.project_id,
-                run.stream_id,
-                run.request_id,
-            )
-        except Exception as exc:
-            run.execution.select_delivery_terminal(
-                RetainedChatRunOutcome.FAILED,
-                error_type=type(exc).__name__,
-            )
-            logger.exception(
-                "Retained chat producer failed. thread_id=%s project_id=%s "
-                "stream_id=%s producer_request_id=%s error_type=%s",
-                run.thread_id,
-                run.project_id,
-                run.stream_id,
-                run.request_id,
-                type(exc).__name__,
-            )
 
     async def _append(self, run: _RetainedChatRun, chunk: bytes) -> None:
         async with self._changed:
             if (
-                run.byte_count + len(chunk) + len(_FAILURE_BYTES)
+                run.replay.byte_count + len(chunk) + len(_FAILURE_BYTES)
                 > self._limits.max_stream_bytes
                 or self._retained_bytes + self._reserved_terminal_bytes + len(chunk)
                 > self._limits.max_total_bytes
             ):
-                failure = _RetainedBufferLimitError()
-                run.execution.select_delivery_terminal(
-                    RetainedChatRunOutcome.FAILED,
-                    error_type=type(failure).__name__,
-                )
-                raise failure
-            run.chunks.append(chunk)
-            run.byte_count += len(chunk)
-            run.chunk_end_offsets.append(run.byte_count)
+                raise _RetainedBufferLimitError
+            run.replay.append(chunk)
             self._retained_bytes += len(chunk)
             self._changed.notify_all()
 
@@ -982,7 +854,10 @@ class RetainedChatRunManager:
         async with self._changed:
             if len(terminal_bytes) > len(_FAILURE_BYTES):
                 raise RuntimeError("Terminal chat stream contract exceeds its reserve.")
-            if run.byte_count + len(terminal_bytes) > self._limits.max_stream_bytes:
+            if (
+                run.replay.byte_count + len(terminal_bytes)
+                > self._limits.max_stream_bytes
+            ):
                 raise RuntimeError(
                     "Terminal chat stream contract exceeds stream limit."
                 )
@@ -1000,9 +875,7 @@ class RetainedChatRunManager:
                 )
             self._reserved_terminal_bytes -= len(_FAILURE_BYTES)
             if terminal_bytes:
-                run.chunks.append(terminal_bytes)
-                run.byte_count += len(terminal_bytes)
-                run.chunk_end_offsets.append(run.byte_count)
+                run.replay.append(terminal_bytes)
                 self._retained_bytes += len(terminal_bytes)
             if run.reader_count == 0:
                 self._release_buffer_locked(run)
@@ -1054,13 +927,14 @@ class RetainedChatRunManager:
         async with self._changed:
             await self._changed.wait_for(
                 lambda: (
-                    offset < len(run.chunks)
+                    run.replay.chunk(offset) is not None
                     or run.terminal_outcome is not None
                     or run.invariant_error is not None
                 )
             )
-            if offset < len(run.chunks):
-                return run.chunks[offset]
+            chunk = run.replay.chunk(offset)
+            if chunk is not None:
+                return chunk
             if run.invariant_error is not None:
                 raise run.invariant_error
             if run.terminal_outcome is None:
@@ -1068,26 +942,6 @@ class RetainedChatRunManager:
                     "Reader woke before retained chat terminal publication."
                 )
             return None
-
-    @staticmethod
-    def _chunk_offset_for_cursor_locked(
-        run: _RetainedChatRun,
-        cursor: int,
-    ) -> int:
-        """Map one validated byte/event boundary to its next retained chunk."""
-
-        if cursor > run.byte_count:
-            raise RetainedChatRunCursorError
-        if cursor == 0:
-            return 0
-
-        boundary_index = bisect_left(run.chunk_end_offsets, cursor)
-        if (
-            boundary_index == len(run.chunk_end_offsets)
-            or run.chunk_end_offsets[boundary_index] != cursor
-        ):
-            raise RetainedChatRunCursorError
-        return boundary_index + 1
 
     async def _close_reader(
         self,
@@ -1209,26 +1063,15 @@ class RetainedChatRunManager:
             self._changed.notify_all()
 
     def _observation_changed_locked(self, thread_id: UUID) -> None:
-        """Publish a nonblocking replacement-snapshot signal under manager lock."""
+        """Advance current-state generation under the manager condition."""
 
         self._observation_generation_by_thread[thread_id] = (
             self._observation_generation_by_thread.get(thread_id, 0) + 1
         )
-        observers = self._observers_by_thread.get(thread_id)
-        if not observers:
-            return
-        retired = {observer for observer in observers if not observer._publish_locked()}
-        observers.difference_update(retired)
-        if not observers:
-            del self._observers_by_thread[thread_id]
+        self._changed.notify_all()
 
     def _release_buffer_locked(self, run: _RetainedChatRun) -> None:
-        if run.byte_count == 0:
-            return
-        self._retained_bytes -= run.byte_count
-        run.byte_count = 0
-        run.chunks.clear()
-        run.chunk_end_offsets.clear()
+        self._retained_bytes -= run.replay.clear()
 
     def _lifecycle_metrics_locked(self) -> dict[str, int]:
         return {
@@ -1312,15 +1155,11 @@ def get_retained_chat_run_manager(request: Request) -> RetainedChatRunManager:
 
 
 __all__ = [
-    "RetainedChatObservationSubscription",
     "RetainedChatRunAdmission",
     "RetainedChatRunCursorError",
     "RetainedChatRunLimits",
     "RetainedChatRunManager",
-    "RetainedChatRunExecution",
-    "RetainedChatRunDeliveryTerminal",
     "RetainedChatRunInvariantError",
-    "RetainedChatRunOutcome",
     "RetainedChatRunSettlementReason",
     "RetainedChatReaderKind",
     "RetainedChatRunReader",

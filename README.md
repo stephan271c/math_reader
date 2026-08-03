@@ -427,10 +427,12 @@ Chat generation is owned by one process-local retained producer after canonical
 preparation commits. The frontend's assistant-ui runtime reads the AI SDK UI
 Message Stream from `POST /api/v1/chat/threads/{thread_id}/stream`; the response
 header identifies the opaque stream that a refreshed runtime can resume with
-`GET /api/v1/chat/threads/{thread_id}/streams/{stream_id}`. Navigation and
-reader disconnect do not cancel provider work. Explicit Stop uses `DELETE` on
-that same stream URL and awaits the addressed producer before local reader
-detach.
+`GET /api/v1/chat/threads/{thread_id}/streams/{stream_id}?cursor={boundary}`,
+where `boundary` is the confirmed byte offset immediately after a complete SSE
+event. Navigation and reader disconnect do not cancel provider work. Explicit
+Stop uses the thread-addressed
+`DELETE /api/v1/chat/threads/{thread_id}/active-stream` endpoint and awaits the
+addressed producer before local reader detach.
 
 Thread/project deletion fences and settles matching producers before SQL
 deletion, then attempts namespaced checkpoint cleanup after commit. Fork

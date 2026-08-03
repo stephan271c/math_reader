@@ -36,6 +36,17 @@ export type DraftTransitionOutcome = "ready" | "superseded" | "failed";
 
 export type SubmitToLocalThreadInput = Readonly<{
   localThreadId: string;
+  onPreparedSubmission?: (
+    submission: Readonly<{
+      entries: readonly PendingSelectionEntry[];
+      scope: Readonly<{
+        apiUrl: string;
+        projectId: string;
+        threadId: CanonicalThreadId;
+      }>;
+      submissionId: string;
+    }>,
+  ) => void;
   readPendingSelections: () => readonly PendingSelectionEntry[];
 }>;
 
@@ -105,6 +116,7 @@ type ChatRuntimeCoordinatorDependencies = Readonly<{
     canonicalId: CanonicalThreadId | null,
   ) => ThreadOwnership;
   createCreationToken: () => string;
+  createSubmissionId: () => string;
   commitComposerText: (composer: ChatRuntimeComposerPort, text: string) => void;
   getRuntime: () => ChatRuntimeCoordinatorRuntimePort | null;
   logError: (message: string, error: unknown) => void;
@@ -115,10 +127,19 @@ type ChatRuntimeCoordinatorDependencies = Readonly<{
   readNavigationIntent: () => ChatNavigationIntent;
   readScope: () => VisibleWorkspaceScope;
   readWorkspaceCapture: () => ThreadWorkspaceCapture | null;
+  reportSubmissionSettlement: (settlement: SubmissionSettlement) => void;
   threadOwnerships: Readonly<{
     get: (localThreadId: string) => ThreadOwnership | undefined;
     set: (localThreadId: string, ownership: ThreadOwnership) => unknown;
   }>;
+}>;
+
+export type SubmissionSettlement = Readonly<{
+  apiUrl: string;
+  outcome: "admitted" | "rejected" | "retired";
+  projectId: string;
+  submissionId: string;
+  threadId: CanonicalThreadId;
 }>;
 
 function sameNavigationIntent(
@@ -183,6 +204,7 @@ export function createChatRuntimeCoordinator(
 
   const submitToLocalThread = async ({
     localThreadId,
+    onPreparedSubmission,
     readPendingSelections,
   }: SubmitToLocalThreadInput): Promise<SubmitToLocalThreadResult> => {
     const runtime = dependencies.getRuntime();
@@ -259,7 +281,9 @@ export function createChatRuntimeCoordinator(
         return { type: "blocked", reason: "workspace-not-ready" };
       }
 
+      const submissionId = dependencies.createSubmissionId();
       const context: MathReaderRunContext = {
+        localSubmissionId: submissionId,
         selections: backendSelectionsForChat(
           pending.map((entry) => entry.selection),
         ),
@@ -272,6 +296,16 @@ export function createChatRuntimeCoordinator(
       if (!submittedRemoteThreadId) {
         return { type: "blocked", reason: "opening" };
       }
+      const submittedThreadId = canonicalThreadId(submittedRemoteThreadId);
+      onPreparedSubmission?.({
+        entries: pending,
+        scope: {
+          apiUrl: actionScope.apiUrl,
+          projectId: actionScope.projectId,
+          threadId: submittedThreadId,
+        },
+        submissionId,
+      });
       dependencies.commitComposerText(submittingComposer, "");
       try {
         submittingThread.append({
@@ -280,6 +314,13 @@ export function createChatRuntimeCoordinator(
           runConfig: { custom: { mathReader: context } },
         });
       } catch (error) {
+        dependencies.reportSubmissionSettlement({
+          apiUrl: actionScope.apiUrl,
+          outcome: "rejected",
+          projectId: actionScope.projectId,
+          submissionId,
+          threadId: submittedThreadId,
+        });
         if (submittingComposer.getState().text === "") {
           dependencies.commitComposerText(submittingComposer, submittedText);
         }
@@ -287,7 +328,7 @@ export function createChatRuntimeCoordinator(
       }
       return {
         type: "submitted",
-        threadId: canonicalThreadId(submittedRemoteThreadId),
+        threadId: submittedThreadId,
         pendingEntryIds: pending.map((entry) => entry.id),
       };
     } catch (error) {

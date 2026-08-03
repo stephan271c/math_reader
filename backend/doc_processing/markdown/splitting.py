@@ -182,9 +182,8 @@ def split_markdown_structure_to_chunks(
         )
 
         body_chunks = markdown_planning.split_text_with_protected_block_spans(
-            structure.text,
+            structure,
             limit,
-            blocks=structure.blocks,
             start=body_start,
             end=body_end,
             log=logger,

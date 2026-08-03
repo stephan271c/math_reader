@@ -27,9 +27,11 @@ schema, or map model events to the UI stream. Those responsibilities live in
   and describe or apply atomic edit/regeneration settlement.
 - `mutation.py`: serializes short chat mutations and commits preparation with a
   fresh session.
-- `retained.py`: owns active provider tasks, bounded byte replay, resumable
-  readers, observations, cancellation, one destructive-admission gate, and
-  shutdown.
+- `execution.py`: holds the narrow first-wins durable-commit and retained-delivery
+  outcome contract shared by the producer and streaming persistence boundary.
+- `retained.py`: owns one lifecycle task per run, a bounded replay ledger,
+  disposable readers, generation-based observation waits, cancellation, one
+  destructive-admission gate, and shutdown.
 
 The package root intentionally exports nothing. Route-level callers import the
 specific service and lifecycle interfaces they need.
@@ -66,6 +68,11 @@ through source validation and its authoritative copy. Checkpoint cleanup runs
 best effort after that gate and the mutation authority are released.
 `apply_replacement_plan()` is intended for the assistant persistence
 transaction, not for route-time mutation.
+
+Observation responses sample the manager generation around the canonical SQL
+revision, emit the resulting complete state, then wait on the manager condition
+for a different generation before resampling. The manager retains no observer
+queue, subscriber registry, or disconnect cleanup state.
 
 ## Key invariants
 

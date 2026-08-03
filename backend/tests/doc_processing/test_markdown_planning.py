@@ -1,5 +1,6 @@
 import unittest
 from dataclasses import asdict, fields
+from unittest.mock import patch
 
 import doc_processing.markdown.planning as markdown_planning
 import doc_processing.markdown.structure as markdown_structure
@@ -16,10 +17,10 @@ from doc_processing.markdown.planning import (
     collect_fence_spans,
     collect_math_spans,
     ends_proof,
+    logical_block_spans,
     merge_under_minimum_spans,
     parse_markdown_structure,
     plan_chunk_spans,
-    split_paragraph_spans,
     split_text_with_protected_block_spans,
 )
 
@@ -301,7 +302,28 @@ class MarkdownPlanningTests(unittest.TestCase):
             all(markdown[block.start : block.end] == block.text for block in blocks)
         )
 
-    def test_split_paragraph_spans_only_closes_matching_plain_fences(self) -> None:
+    def test_planning_entry_points_reuse_parsed_structure_blocks(self) -> None:
+        markdown = "Theorem 1. Statement.\n\nProof. Work. ∎\n\nOutside."
+        structure = parse_markdown_structure(markdown)
+        expected_logical = logical_block_spans(markdown)
+        expected_grouped = build_logical_block_spans(markdown, limit=40)
+        expected_chunks = split_text_with_protected_block_spans(markdown, limit=40)
+
+        with patch.object(
+            markdown_planning,
+            "collect_markdown_blocks",
+            side_effect=AssertionError("parsed structures must not be rescanned"),
+        ):
+            self.assertEqual(logical_block_spans(structure), expected_logical)
+            self.assertEqual(
+                build_logical_block_spans(structure, limit=40), expected_grouped
+            )
+            self.assertEqual(
+                split_text_with_protected_block_spans(structure, limit=40),
+                expected_chunks,
+            )
+
+    def test_logical_block_spans_only_closes_matching_plain_fences(self) -> None:
         cases = [
             (
                 "different-marker-inside-fence",
@@ -329,7 +351,7 @@ class MarkdownPlanningTests(unittest.TestCase):
 
         for case_id, markdown, expected_inside in cases:
             with self.subTest(case_id=case_id):
-                paragraphs = split_paragraph_spans(markdown)
+                paragraphs = logical_block_spans(markdown)
 
                 self.assertEqual(len(paragraphs), 2)
                 self.assertIn(expected_inside, paragraphs[0].text)
@@ -341,10 +363,10 @@ class MarkdownPlanningTests(unittest.TestCase):
                     )
                 )
 
-    def test_split_paragraph_spans_preserves_trailing_spaces(self) -> None:
+    def test_logical_block_spans_preserves_trailing_spaces(self) -> None:
         markdown = "line with hard break  \nnext line"
 
-        paragraphs = split_paragraph_spans(markdown)
+        paragraphs = logical_block_spans(markdown)
 
         self.assertEqual(
             [span.text for span in paragraphs],
@@ -354,7 +376,7 @@ class MarkdownPlanningTests(unittest.TestCase):
             all(markdown[span.start : span.end] == span.text for span in paragraphs)
         )
 
-    def test_split_paragraph_spans_splits_at_fence_without_blank_line(self) -> None:
+    def test_logical_block_spans_splits_at_fence_without_blank_line(self) -> None:
         markdown = "\n".join(
             [
                 "This is a paragraph.",
@@ -365,7 +387,7 @@ class MarkdownPlanningTests(unittest.TestCase):
             ]
         )
 
-        paragraphs = split_paragraph_spans(markdown)
+        paragraphs = logical_block_spans(markdown)
 
         self.assertEqual(len(paragraphs), 3)
         self.assertEqual(paragraphs[0].text, "This is a paragraph.\n")
@@ -539,9 +561,9 @@ class MarkdownPlanningTests(unittest.TestCase):
         self.assertFalse(ends_proof("where QED is defined as..."))
         self.assertFalse(ends_proof("The QED symbol means done"))
 
-    def test_split_paragraph_spans_empty_returns_empty_list(self) -> None:
-        self.assertEqual(split_paragraph_spans(""), [])
-        self.assertEqual(split_paragraph_spans("   "), [])
+    def test_logical_block_spans_empty_returns_empty_list(self) -> None:
+        self.assertEqual(logical_block_spans(""), [])
+        self.assertEqual(logical_block_spans("   "), [])
 
     def test_split_text_protected_block_spans_empty_returns_empty_list(self) -> None:
         self.assertEqual(split_text_with_protected_block_spans("", 100), [])
@@ -572,8 +594,7 @@ class MarkdownPlanningTests(unittest.TestCase):
 
         structure = parse_markdown_structure(markdown)
         logical_blocks = build_logical_block_spans(
-            markdown,
-            structure=structure,
+            structure,
             limit=1000,
         )
 

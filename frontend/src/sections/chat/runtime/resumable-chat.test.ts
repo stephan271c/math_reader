@@ -21,9 +21,17 @@ test("preparation failure clears capture so the next submission can prepare", as
   window.sessionStorage.clear();
   const scope = { apiUrl, threadId: threadA } satisfies ResumableChatScope;
   let preparationCount = 0;
+  let preparationFailureCount = 0;
   const session = new ResumableChatSession(
     {
       observation: new ChatThreadObservationState(),
+      onSubmissionError() {
+        assert.fail("failed preparation must not start transport");
+      },
+      onSubmissionPreparationFailed(failedScope) {
+        assert.equal(failedScope, scope);
+        preparationFailureCount += 1;
+      },
       onSubmissionResponse() {
         assert.fail("failed preparation must not receive a response");
       },
@@ -59,6 +67,7 @@ test("preparation failure clears capture so the next submission can prepare", as
     /preparation-2/,
   );
   assert.equal(preparationCount, 2);
+  assert.equal(preparationFailureCount, 2);
   session.dispose();
 });
 

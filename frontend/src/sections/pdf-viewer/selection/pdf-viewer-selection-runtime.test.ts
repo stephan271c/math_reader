@@ -6,12 +6,18 @@ import { createElement, createRef, StrictMode } from "react";
 import { act, render } from "@testing-library/react";
 
 import type { PdfSelectionEvent } from "@/sections/pdf-viewer/adapter/types";
+import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
+import type { ActiveThreadSelectionHandoff } from "./pdf-viewer-selection-context";
 import type {
   SelectionResolutionContext,
   SelectionResolutionController,
   ViewerSelectionDraft,
 } from "./selection-resolution-controller";
-import { PdfViewerSelectionControllerRuntime } from "./pdf-viewer-selection-runtime";
+import {
+  acknowledgeActiveThreadSelectionHandoffRegions,
+  PdfViewerSelectionControllerRuntime,
+  settleActiveThreadSelectionHandoff,
+} from "./pdf-viewer-selection-runtime";
 
 const viewerState = {
   activeDocumentId: "backend-doc",
@@ -26,6 +32,72 @@ const viewerState = {
   },
   openDocumentIds: ["backend-doc"],
 };
+
+test("handoff acknowledgement removes only proven regions and retires the complete copy", () => {
+  const regionA: DrawableHighlightRegion = {
+    page_index: 1,
+    bbox_2d: [1, 2, 3, 4],
+  };
+  const regionB: DrawableHighlightRegion = {
+    page_index: 12,
+    bbox_2d: [5, 6, 7, 8],
+  };
+  const handoff = {
+    entries: [
+      { id: "entry-a", highlightRegions: [regionA, regionB] },
+      { id: "entry-b", highlightRegions: [regionB] },
+    ],
+    revision: 3,
+  } as unknown as ActiveThreadSelectionHandoff;
+
+  assert.equal(
+    acknowledgeActiveThreadSelectionHandoffRegions(handoff, 3, []),
+    handoff,
+  );
+  const partial = acknowledgeActiveThreadSelectionHandoffRegions(handoff, 3, [
+    { entryId: "entry-a", regions: [regionA] },
+  ]);
+  assert.deepEqual(
+    partial?.entries.map((entry) => [entry.id, entry.highlightRegions]),
+    [
+      ["entry-a", [regionB]],
+      ["entry-b", [regionB]],
+    ],
+  );
+  assert.equal(
+    acknowledgeActiveThreadSelectionHandoffRegions(partial, 3, [
+      { entryId: "entry-a", regions: [regionB] },
+      { entryId: "entry-b", regions: [regionB] },
+    ]),
+    null,
+  );
+});
+
+test("known rejection retires only its exact submission handoff", () => {
+  const handoff = {
+    apiUrl: "http://api.test",
+    projectId: "project-1",
+    revision: 2,
+    submissionId: "submission-1",
+    threadId: "thread-1",
+  } as ActiveThreadSelectionHandoff;
+  const rejection = {
+    apiUrl: "http://api.test",
+    outcome: "rejected" as const,
+    projectId: "project-1",
+    submissionId: "submission-1",
+    threadId: handoff.threadId,
+  };
+
+  assert.equal(
+    settleActiveThreadSelectionHandoff(handoff, {
+      ...rejection,
+      submissionId: "later-submission",
+    }),
+    handoff,
+  );
+  assert.equal(settleActiveThreadSelectionHandoff(handoff, rejection), null);
+});
 
 test("StrictMode replay leaves one live handler and selection end publishes only a draft", async () => {
   const handlers = new Set<(event: PdfSelectionEvent) => void>();

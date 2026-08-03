@@ -1,5 +1,9 @@
 import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
 import type {
+  ActiveThreadSelectionHandoff,
+  ActiveThreadSelectionHandoffAcknowledgement,
+} from "@/sections/pdf-viewer/selection/pdf-viewer-selection-context";
+import type {
   ClearTransientHighlightOwner,
   ReplaceTransientHighlightOwner,
 } from "./transient-highlight-controller";
@@ -23,6 +27,15 @@ export type ActiveThreadHighlightReservation = Readonly<{
   scope: ActiveThreadHighlightScope;
 }>;
 
+export type ActiveThreadSelectionHandoffProjection = Readonly<{
+  entries: readonly Readonly<{
+    entryId: string;
+    regions: readonly DrawableHighlightRegion[];
+  }>[];
+  regions: readonly DrawableHighlightRegion[];
+  revision: number;
+}>;
+
 type ActiveThreadHighlightPorts = Readonly<{
   clear: ClearTransientHighlightOwner;
   replace: ReplaceTransientHighlightOwner;
@@ -39,6 +52,78 @@ export function mergeActiveThreadHighlightRegions(
     unique.set(`${region.page_index}:${region.bbox_2d.join(":")}`, region);
   }
   return [...unique.values()];
+}
+
+/** Projects one complete submitted handoff only at the display boundary. */
+export function projectActiveThreadSelectionHandoff(
+  scope: ActiveThreadHighlightScope | null,
+  handoff: ActiveThreadSelectionHandoff | null,
+): ActiveThreadSelectionHandoffProjection | null {
+  if (
+    !scope ||
+    !handoff ||
+    handoff.apiUrl !== scope.apiUrl ||
+    handoff.projectId !== scope.projectId ||
+    handoff.threadId !== scope.threadId
+  ) {
+    return null;
+  }
+  const entries = handoff.entries
+    .filter(
+      (entry) =>
+        entry.backendDocumentId === scope.backendDocumentId &&
+        entry.viewerDocumentId === scope.viewerDocumentId,
+    )
+    .map((entry) => ({
+      entryId: entry.id,
+      regions: entry.highlightRegions.filter(
+        (region) =>
+          scope.pageStart <= region.page_index &&
+          region.page_index <= scope.pageEnd,
+      ),
+    }))
+    .filter((entry) => entry.regions.length > 0);
+  return {
+    entries,
+    regions: entries.flatMap((entry) => entry.regions),
+    revision: handoff.revision,
+  };
+}
+
+/** Proves only the currently queried regions that exact durable geometry owns. */
+export function durableHandoffAcknowledgements(
+  projection: ActiveThreadSelectionHandoffProjection,
+  durableRegions: readonly DrawableHighlightRegion[],
+): ActiveThreadSelectionHandoffAcknowledgement[] {
+  const durableKeys = new Set(
+    durableRegions.map(
+      (region) => `${region.page_index}:${region.bbox_2d.join(":")}`,
+    ),
+  );
+  return projection.entries.flatMap((entry) => {
+    const regions = entry.regions.filter((region) =>
+      durableKeys.has(`${region.page_index}:${region.bbox_2d.join(":")}`),
+    );
+    return regions.length ? [{ entryId: entry.entryId, regions }] : [];
+  });
+}
+
+export class ActiveThreadApplyFailureReporter {
+  private reportedEpisode: object | null = null;
+
+  report(
+    episode: object,
+    error: unknown,
+    publish: (error: unknown) => void,
+  ): void {
+    if (this.reportedEpisode === episode) return;
+    this.reportedEpisode = episode;
+    publish(error);
+  }
+
+  acceptSuccess(): void {
+    this.reportedEpisode = null;
+  }
 }
 
 /** Fences async geometry so an obsolete thread/range can never repaint. */

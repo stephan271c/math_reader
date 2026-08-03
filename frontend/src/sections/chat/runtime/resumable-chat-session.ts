@@ -36,7 +36,12 @@ export type ChatStopOutcome = "stopped" | "unconfirmed";
 
 export type ResumableChatSessionPorts = Readonly<{
   observation: ChatThreadObservationState;
-  onSubmissionResponse: (scope: ResumableChatScope) => void;
+  onSubmissionError: (scope: ResumableChatScope, error: unknown) => void;
+  onSubmissionPreparationFailed: (
+    scope: ResumableChatScope,
+    error: unknown,
+  ) => void;
+  onSubmissionResponse: (scope: ResumableChatScope, response: Response) => void;
   onSubmissionStarted: (scope: ResumableChatScope) => void;
   prepareSendMessagesRequest: (
     options: SendRequestOptions,
@@ -110,6 +115,7 @@ export class ResumableChatSession {
         } catch (error) {
           this.#storage.clear();
           this.#activeScope = null;
+          this.#ports.onSubmissionPreparationFailed(scope, error);
           throw error;
         }
       },
@@ -244,7 +250,7 @@ export class ResumableChatSession {
     this.#ports.onSubmissionStarted(scope);
     try {
       const response = await sanitizeChatTransportResponse(await request);
-      this.#ports.onSubmissionResponse(scope);
+      this.#ports.onSubmissionResponse(scope, response);
       const streamId = response.headers.get(RESUMABLE_STREAM_ID_HEADER);
       if (!streamId) {
         this.#storage.clear();
@@ -261,6 +267,7 @@ export class ResumableChatSession {
       // submission. Observation, not this browser exception, selects the
       // outcome.
       this.#storage.clear();
+      this.#ports.onSubmissionError(scope, error);
       throw error;
     }
   }

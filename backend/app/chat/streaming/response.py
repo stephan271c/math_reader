@@ -26,7 +26,7 @@ from app.chat.observability import (
     ChatStreamDeliveryStatus,
     record_chat_stream_timing,
 )
-from app.chat.runs.retained import (
+from app.chat.runs.execution import (
     RetainedChatRunExecution,
     RetainedChatRunOutcome,
 )
@@ -296,7 +296,7 @@ async def stream_chat_run(
                 replacement_plan=prepared.replacement_plan,
                 canonical_checkpoint=canonical_checkpoint,
             )
-            execution.mark_durable_commit_won()
+            execution.record_durable_commit_success()
 
         # Stop intent is ordered against this shielded SQL commit. Once it returns,
         # the committed assistant wins even if browser-visible metadata and finish
@@ -307,20 +307,11 @@ async def stream_chat_run(
         if annotation_part is not None:
             yield DataStatementMentionAnnotationsChunk(data=annotation_part.data)
         yield FinishChunk(finishReason="stop")
-        execution.select_delivery_terminal(RetainedChatRunOutcome.COMPLETED)
+        execution.select_delivery_completion()
     except (asyncio.CancelledError, GeneratorExit) as exc:
-        outcome = (
-            RetainedChatRunOutcome.COMPLETED
-            if execution.durable_commit_won
-            else RetainedChatRunOutcome.CANCELLED
-        )
-        terminal = execution.delivery_terminal or execution.select_delivery_terminal(
-            outcome,
-            error_type=(
-                None
-                if outcome is RetainedChatRunOutcome.COMPLETED
-                else type(exc).__name__
-            ),
+        terminal = (
+            execution.delivery_terminal
+            or execution.select_delivery_cancellation(type(exc).__name__)
         )
         if terminal.outcome is RetainedChatRunOutcome.FAILED:
             return
@@ -329,10 +320,7 @@ async def stream_chat_run(
         raise
     except Exception as exc:
         primary_failure_pending = True
-        execution.select_delivery_terminal(
-            RetainedChatRunOutcome.FAILED,
-            error_type=type(exc).__name__,
-        )
+        execution.select_delivery_failure(type(exc).__name__)
         raise
     finally:
         try:
@@ -345,10 +333,7 @@ async def stream_chat_run(
                 if correlation is not None:
                     terminal = (
                         execution.delivery_terminal
-                        or execution.select_delivery_terminal(
-                            RetainedChatRunOutcome.FAILED,
-                            error_type="RuntimeError",
-                        )
+                        or execution.select_delivery_failure("RuntimeError")
                     )
                     await _record_timing_bounded(
                         record_chat_stream_timing(

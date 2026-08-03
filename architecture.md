@@ -38,7 +38,7 @@ Recent commits and working-tree changes materially shifted the system in these w
 
 4. Document annotation state became part of the document domain. `DocumentArtifact` stores a bounded native EmbedPDF transfer snapshot and annotation revision alongside one immutable source PDF. Stamp appearance bytes are base64-encoded in the snapshot, and explicit Close flushes dirty state before the viewer document closes.
 
-5. Chat anchors became document-owned records. `document_chat_anchors` link document selections to chat threads/messages so the reader can display clickable selection markers over PDFs.
+5. Chat selection geometry became document-owned. `document_chat_anchors` stores ordered, message-associated submitted-selection provenance separately from the at-most-one stable visible anchor frozen for a thread; selected-thread highlights are queried separately and rendered as transient viewer annotations.
 
 6. Each persisted human chat message owns a private versioned turn-context snapshot containing its frozen model context, selections, reading-position state, project-document deltas, and mentioned statements. Public chat history contains only human and AI rows.
 
@@ -159,7 +159,7 @@ The application model centers on projects, documents, artifacts, alignment pages
   - `rag_manifest_json`
   - `annotation_revision`
 - `DocumentAlignmentPage`: page-level selection alignment shard with source hashes, confidence, markdown offsets/lines, and serialized alignment JSON.
-- `DocumentChatAnchor`: persisted selected PDF regions linked to a chat thread and optional message.
+- `DocumentChatAnchor`: persisted document geometry used either as ordered, message-associated submitted-selection provenance or as at most one thread-owned stable visible anchor.
 - `DocumentStatementExtractionPart`: one completed paid extraction part, owned by a pipeline generation/OCR revision and keyed by its deterministic extraction run key plus part index.
 - `DocumentStatement`: normalized statement/proof text, offsets, line numbers, page indices, regions, equations, references, and reverse `used_by`.
 - `DocumentStatementLabel`: normalized author-label/system-number lookup rows for statement search.
@@ -706,7 +706,7 @@ publish failures are written as the target phase's failure status.
 5. EmbedPDF renders the bytes and reports active document, current page, text, raw PDF text, and selection rectangles.
 6. Native annotation export saves a bounded structured snapshot with `PUT /api/v1/documents/{document_id}/annotations`; stamp PNG/JPEG/PDF appearance bytes remain separate from the immutable source PDF, and explicit Close flushes this operation first.
 7. Selection payloads can be resolved through `POST /api/v1/documents/{document_id}/selection/resolve`.
-8. Selection-backed chat messages can create `document_chat_anchors`; the viewer loads anchors and overlays clickable markers that navigate back to the linked thread.
+8. Selection-backed chat messages create ordered relational provenance. When an unanchored thread first needs a visible marker, it freezes at most one stable anchor from selection zero's first page and first rectangle. Selected-thread highlights are queried separately and rendered as transient viewer annotations.
 
 Open PDF tabs and current PDF state influence default retrieval/read scopes for chat tools.
 
@@ -715,10 +715,10 @@ Open PDF tabs and current PDF state influence default retrieval/read scopes for 
 The thread-creation, execution, and message endpoints involved in this flow
 are listed below. This is not an exhaustive inventory of the public chat API.
 
-- `PUT /api/v1/projects/{project_id}/chat/threads/{thread_id}`
+- `POST /api/v1/projects/{project_id}/chat/threads`
 - `POST /api/v1/chat/threads/{thread_id}/stream`
-- `GET /api/v1/chat/threads/{thread_id}/streams/{stream_id}`
-- `DELETE /api/v1/chat/threads/{thread_id}/streams/{stream_id}`
+- `GET /api/v1/chat/threads/{thread_id}/streams/{stream_id}?cursor={complete_event_byte_offset}`
+- `DELETE /api/v1/chat/threads/{thread_id}/active-stream`
 - `POST /api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/fork`
 - `GET /api/v1/chat/threads/{thread_id}/messages`
 
@@ -728,18 +728,21 @@ carry their stable target message and use the current agent settings. The
 frontend keeps no last-sent map or workspace delta ledger.
 
 1. New thread:
-- The frontend allocates the thread UUID and creates it with an idempotent PUT.
+- The frontend supplies a bounded creation token in the `Idempotency-Key`
+  header to an idempotent POST; the backend allocates and returns the canonical
+  thread UUID. The token is not the thread identity.
 - Creation runs through the single local chat mutation authority, so
-  it cannot overlap project deletion or admission for the same caller-provided
+  it cannot overlap project deletion or admission for the returned canonical
   thread identity.
 
 2. Submit and preparation:
 - The assistant-ui runtime allocates the human message UUID and sends only the
   final submitted user message, ordered selections, workspace snapshot, and
   runtime settings to the direct stream.
-- FastAPI validates scope under short mutation authority and
-  atomically commits the human message, selection anchors, private turn snapshot,
-  and immutable prepared inputs before the model call.
+- FastAPI validates scope under short mutation authority and atomically commits
+  the human message, ordered message-associated submitted-selection provenance,
+  one stable thread anchor when first needed, the private turn snapshot, and
+  immutable prepared inputs before the model call.
 
 3. Agent execution and streaming:
 - `streaming/response.py` pulls the FastAPI-owned agent from app state;
@@ -840,8 +843,11 @@ Selection path:
   active documents. Closing a document filters only that document's entries;
   changing project or API scope clears the collection.
 - Chat requests and human-message metadata use the canonical `selections`
-  collection. Admitted selections create persistent document chat anchors
-  indexed by their position in that human message.
+  collection. Admitted selections create ordered relational provenance indexed
+  by their position in that human message. An unanchored thread freezes at most
+  one visible anchor from selection zero's first page and first rectangle. The
+  viewer queries selected-thread highlights separately and renders them as
+  transient annotations.
 
 ### 4.5 Offline Research Flow
 

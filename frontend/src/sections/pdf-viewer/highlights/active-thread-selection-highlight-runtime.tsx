@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { useThreadSelectionHighlights } from "@/hooks/use-server-state";
+import { useLatestRef } from "@/hooks/use-latest-ref";
 import { logApiError } from "@/lib/frontend-logger";
 import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
 import { chatAnchorActivePageRange } from "@/sections/pdf-viewer/chat-anchor-active-page-range";
@@ -13,11 +14,23 @@ import { usePdfViewerSelection } from "@/sections/pdf-viewer/selection/pdf-viewe
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { usePdfViewerHighlightRuntime } from "./pdf-viewer-highlight-runtime";
 import {
+  ActiveThreadApplyFailureReporter,
   ActiveThreadSelectionHighlightController,
+  durableHandoffAcknowledgements,
   mergeActiveThreadHighlightRegions,
+  projectActiveThreadSelectionHandoff,
   type ActiveThreadHighlightReservation,
   type ActiveThreadHighlightScope,
 } from "./active-thread-selection-highlight-controller";
+import type {
+  ClearTransientHighlightOwner,
+  ReplaceTransientHighlightOwner,
+} from "./transient-highlight-controller";
+
+const reportHighlightApplyFailure = (error: unknown) =>
+  logApiError("Failed to display active-thread selection highlights", error);
+const reportHighlightLoadFailure = (error: unknown) =>
+  logApiError("Failed to load active-thread selection highlights", error);
 
 /** Owns transient geometry for exactly the selected thread and active reader range. */
 export function ActiveThreadSelectionHighlightRuntime() {
@@ -30,12 +43,6 @@ export function ActiveThreadSelectionHighlightRuntime() {
     acknowledgeActiveThreadSelectionHandoff,
     activeThreadSelectionHandoff,
   } = usePdfViewerSelection();
-  const [controller] = useState(
-    () => new ActiveThreadSelectionHighlightController(),
-  );
-  const [annotationRetryRevision, setAnnotationRetryRevision] = useState(0);
-  const annotationRetryCountRef = useRef(0);
-  const annotationStabilizationPassRef = useRef(0);
   const viewerDocumentId = documentFacade.viewerState.activeDocumentId;
   const backendDocumentId = viewerDocumentId
     ? viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId)
@@ -67,7 +74,6 @@ export function ActiveThreadSelectionHighlightRuntime() {
       viewerDocumentId,
     ],
   );
-  const reservationRef = useRef<ActiveThreadHighlightReservation | null>(null);
   const highlightsQuery = useThreadSelectionHighlights(
     apiUrl,
     projectId,
@@ -86,30 +92,10 @@ export function ActiveThreadSelectionHighlightRuntime() {
     [highlightsQuery.data],
   );
   const optimisticHandoff = useMemo(() => {
-    if (
-      !scope ||
-      !activeThreadSelectionHandoff ||
-      activeThreadSelectionHandoff.apiUrl !== scope.apiUrl ||
-      activeThreadSelectionHandoff.projectId !== scope.projectId ||
-      activeThreadSelectionHandoff.threadId !== scope.threadId
-    ) {
-      return null;
-    }
-    return {
-      regions: activeThreadSelectionHandoff.entries
-        .filter(
-          (entry) =>
-            entry.backendDocumentId === scope.backendDocumentId &&
-            entry.viewerDocumentId === scope.viewerDocumentId,
-        )
-        .flatMap((entry) => entry.highlightRegions)
-        .filter(
-          (region) =>
-            scope.pageStart <= region.page_index &&
-            region.page_index <= scope.pageEnd,
-        ),
-      revision: activeThreadSelectionHandoff.revision,
-    };
+    return projectActiveThreadSelectionHandoff(
+      scope,
+      activeThreadSelectionHandoff,
+    );
   }, [activeThreadSelectionHandoff, scope]);
   const regions = useMemo(() => {
     return mergeActiveThreadHighlightRegions(
@@ -117,20 +103,31 @@ export function ActiveThreadSelectionHighlightRuntime() {
       optimisticHandoff?.regions ?? [],
     );
   }, [durableRegions, optimisticHandoff]);
+  const canApplyRegions =
+    highlightsQuery.isSuccess || Boolean(optimisticHandoff?.regions.length);
+  const annotationReadiness = useMemo(
+    () => ({
+      transientAnnotationPort,
+      viewerState: documentFacade.viewerState,
+    }),
+    [documentFacade.viewerState, transientAnnotationPort],
+  );
+  const queryFailure = useMemo(
+    () => (highlightsQuery.isError ? { error: highlightsQuery.error } : null),
+    [highlightsQuery.error, highlightsQuery.isError],
+  );
 
   useEffect(() => {
     if (!highlightsQuery.isSuccess || !optimisticHandoff) return;
-    const durableKeys = new Set(
-      durableRegions.map(
-        (region) => `${region.page_index}:${region.bbox_2d.join(":")}`,
-      ),
+    const acknowledgements = durableHandoffAcknowledgements(
+      optimisticHandoff,
+      durableRegions,
     );
-    if (
-      optimisticHandoff.regions.every((region) =>
-        durableKeys.has(`${region.page_index}:${region.bbox_2d.join(":")}`),
-      )
-    ) {
-      acknowledgeActiveThreadSelectionHandoff(optimisticHandoff.revision);
+    if (acknowledgements.length) {
+      acknowledgeActiveThreadSelectionHandoff(
+        optimisticHandoff.revision,
+        acknowledgements,
+      );
     }
   }, [
     acknowledgeActiveThreadSelectionHandoff,
@@ -139,95 +136,123 @@ export function ActiveThreadSelectionHighlightRuntime() {
     optimisticHandoff,
   ]);
 
+  return (
+    <ActiveThreadHighlightApplicationRuntime
+      canApplyRegions={canApplyRegions}
+      clear={highlightRuntime.clearTransientHighlightOwner}
+      optimisticRegionsAvailable={Boolean(optimisticHandoff?.regions.length)}
+      queryFailure={queryFailure}
+      readiness={annotationReadiness}
+      regions={regions}
+      replace={highlightRuntime.replaceTransientHighlightOwner}
+      reportApplyFailure={reportHighlightApplyFailure}
+      reportLoadFailure={reportHighlightLoadFailure}
+      scope={scope}
+    />
+  );
+}
+
+/** Applies one selected-scope owner from event-driven query/viewer readiness. */
+export function ActiveThreadHighlightApplicationRuntime({
+  canApplyRegions,
+  clear,
+  optimisticRegionsAvailable,
+  queryFailure,
+  readiness,
+  regions,
+  replace,
+  reportApplyFailure,
+  reportLoadFailure,
+  scope,
+}: {
+  canApplyRegions: boolean;
+  clear: ClearTransientHighlightOwner;
+  optimisticRegionsAvailable: boolean;
+  queryFailure: Readonly<{ error: unknown }> | null;
+  readiness: object;
+  regions: DrawableHighlightRegion[];
+  replace: ReplaceTransientHighlightOwner;
+  reportApplyFailure: (error: unknown) => void;
+  reportLoadFailure: (error: unknown) => void;
+  scope: ActiveThreadHighlightScope | null;
+}) {
+  const [controller] = useState(
+    () => new ActiveThreadSelectionHighlightController(),
+  );
+  const [applyFailureReporter] = useState(
+    () => new ActiveThreadApplyFailureReporter(),
+  );
+  const reservationRef = useRef<ActiveThreadHighlightReservation | null>(null);
+
   useLayoutEffect(() => {
-    annotationRetryCountRef.current = 0;
-    annotationStabilizationPassRef.current = 0;
-    reservationRef.current = controller.reconcileScope(
+    reservationRef.current = controller.reconcileScope(scope, clear);
+  }, [clear, controller, scope]);
+  useLayoutEffect(() => () => controller.dispose(clear), [clear, controller]);
+
+  const regionsRef = useLatestRef(regions);
+  const regionsKey = useMemo(
+    () =>
+      regions
+        .map((region) => `${region.page_index}:${region.bbox_2d.join(":")}`)
+        .join("|"),
+    [regions],
+  );
+  const applyEpisode = useMemo(
+    () => ({
+      readiness,
+      replace,
+      regionsKey,
       scope,
-      highlightRuntime.clearTransientHighlightOwner,
-    );
-  }, [controller, highlightRuntime.clearTransientHighlightOwner, scope]);
-  useLayoutEffect(
-    () => () =>
-      controller.dispose(highlightRuntime.clearTransientHighlightOwner),
-    [controller, highlightRuntime.clearTransientHighlightOwner],
+    }),
+    [readiness, regionsKey, replace, scope],
   );
 
   useEffect(() => {
-    if (!scope || !highlightsQuery.isSuccess) return;
+    if (!scope || !canApplyRegions) return;
     let reservation = reservationRef.current;
     if (!reservation || reservation.scope !== scope) {
-      reservation = controller.reconcileScope(
-        scope,
-        highlightRuntime.clearTransientHighlightOwner,
-      );
+      reservation = controller.reconcileScope(scope, clear);
       reservationRef.current = reservation;
     }
     if (!reservation) return;
-    let applyFailure: unknown;
-    const applied = controller.apply(reservation, regions, {
-      clear: highlightRuntime.clearTransientHighlightOwner,
-      replace: highlightRuntime.replaceTransientHighlightOwner,
+    const applied = controller.apply(reservation, regionsRef.current, {
+      clear,
+      replace,
       reportFailure: (error) => {
-        applyFailure = error;
+        applyFailureReporter.report(applyEpisode, error, reportApplyFailure);
       },
     });
-    if (applied) {
-      annotationRetryCountRef.current = 0;
-      annotationStabilizationPassRef.current += 1;
-      if (annotationStabilizationPassRef.current >= 12) return;
-      const stabilizationRetry = globalThis.setTimeout(
-        () => setAnnotationRetryRevision((revision) => revision + 1),
-        250,
-      );
-      return () => globalThis.clearTimeout(stabilizationRetry);
-    }
-    if (applyFailure === undefined) {
-      reservationRef.current = controller.reconcileScope(
-        scope,
-        highlightRuntime.clearTransientHighlightOwner,
-      );
-    }
-    annotationRetryCountRef.current += 1;
-    if (annotationRetryCountRef.current >= 200) {
-      logApiError(
-        "Failed to display active-thread selection highlights",
-        applyFailure ?? new Error("PDF annotations are unavailable."),
-      );
-      return;
-    }
-    const retry = globalThis.setTimeout(
-      () => setAnnotationRetryRevision((revision) => revision + 1),
-      50,
-    );
-    return () => globalThis.clearTimeout(retry);
+    if (applied) applyFailureReporter.acceptSuccess();
   }, [
-    annotationRetryRevision,
-    documentFacade.viewerState,
+    applyFailureReporter,
+    applyEpisode,
+    canApplyRegions,
+    clear,
     controller,
-    highlightRuntime,
-    highlightsQuery.data,
-    highlightsQuery.isSuccess,
+    regionsRef,
+    replace,
+    reportApplyFailure,
     scope,
-    regions,
-    transientAnnotationPort,
-    viewerIdentity,
   ]);
 
   useEffect(() => {
-    if (!scope || !highlightsQuery.isError) return;
+    if (!scope || !queryFailure) return;
+    if (optimisticRegionsAvailable) {
+      reportLoadFailure(queryFailure.error);
+      return;
+    }
     const reservation = reservationRef.current;
     if (!reservation || reservation.scope !== scope) return;
-    controller.fail(reservation, highlightsQuery.error, {
-      clear: highlightRuntime.clearTransientHighlightOwner,
-      reportFailure: (error) =>
-        logApiError("Failed to load active-thread selection highlights", error),
+    controller.fail(reservation, queryFailure.error, {
+      clear,
+      reportFailure: reportLoadFailure,
     });
   }, [
+    clear,
     controller,
-    highlightRuntime.clearTransientHighlightOwner,
-    highlightsQuery.error,
-    highlightsQuery.isError,
+    optimisticRegionsAvailable,
+    queryFailure,
+    reportLoadFailure,
     scope,
   ]);
 

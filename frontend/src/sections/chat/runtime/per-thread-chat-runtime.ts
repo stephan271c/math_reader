@@ -51,6 +51,7 @@ import {
 import { ChatThreadObservationState } from "./chat-thread-observation";
 import type { ChatThreadPresentationStore } from "./chat-thread-presentation";
 import type { SessionCleanupRegistry } from "./session-chat-runtime";
+import type { SubmissionSettlement } from "./chat-runtime-coordinator";
 import type {
   ThreadOwnership,
   ThreadOwnershipDirectory,
@@ -59,6 +60,18 @@ import type {
 
 const INCOMPLETE_RESPONSE_NOTICE =
   "The assistant did not complete a response. You can retry this message.";
+
+export function responseLostIdleSettlement(
+  startCanonicalRevision: number | undefined,
+  idleCanonicalRevision: number,
+  responseLossObservationSequence: number,
+  idleObservationSequence: number,
+): "admitted" | "retired" | null {
+  if (idleObservationSequence <= responseLossObservationSequence) return null;
+  if (startCanonicalRevision === undefined) return null;
+  if (idleCanonicalRevision > startCanonicalRevision) return "admitted";
+  return idleCanonicalRevision === startCanonicalRevision ? "retired" : null;
+}
 
 export type RegisterStopHandler = (
   localThreadId: string,
@@ -81,6 +94,7 @@ export type PerThreadChatRuntimePorts = Readonly<{
   sessionCleanupRegistry: SessionCleanupRegistry;
   settingsRef: RefObject<AgentSettingsInput>;
   presentationStore: ChatThreadPresentationStore;
+  reportSubmissionSettlement: (settlement: SubmissionSettlement) => void;
   threadOwnerships: ThreadOwnershipDirectory;
 }>;
 
@@ -99,6 +113,7 @@ export function usePerThreadChatRuntime({
   sessionCleanupRegistry,
   settingsRef,
   presentationStore,
+  reportSubmissionSettlement,
   threadOwnerships,
 }: PerThreadChatRuntimePorts) {
   const queryClient = useQueryClient();
@@ -195,6 +210,15 @@ export function usePerThreadChatRuntime({
     useRef<ThreadSelectionHighlightMutationScope>({ kind: "unknown" });
   const sawRunningObservationRef = useRef(false);
   const selectionGeometryFreshnessInvalidatedRef = useRef(false);
+  const handoffSubmissionRef = useRef<
+    | Readonly<{
+        id: string;
+        responseLossObservationSequence?: number;
+        state: "prepared" | "started" | "response-lost" | "admitted";
+        startCanonicalRevision?: number;
+      }>
+    | undefined
+  >(undefined);
   const incompleteCheckRef = useRef<
     Readonly<{ revision: number; sequence: number }> | undefined
   >(undefined);
@@ -208,20 +232,22 @@ export function usePerThreadChatRuntime({
     return lifecycle.canonicalThreadId;
   }, [readOwnership, remoteCanonicalId]);
   const invalidateOwnedSelectionGeometry = useCallback(
-    (threadId: CanonicalThreadId) => {
+    async (threadId: CanonicalThreadId) => {
       if (selectionGeometryFreshnessInvalidatedRef.current) return;
       selectionGeometryFreshnessInvalidatedRef.current = true;
-      void invalidateChatAnchorMutationScope(
-        queryClient,
-        ownedApiUrl,
-        ownedAnchorMutationScopeRef.current,
-      );
-      void invalidateThreadSelectionHighlightMutationScope(queryClient, {
-        apiUrl: ownedApiUrl,
-        projectId: ownedProjectId,
-        scope: ownedSelectionHighlightMutationScopeRef.current,
-        threadId,
-      });
+      await Promise.all([
+        invalidateChatAnchorMutationScope(
+          queryClient,
+          ownedApiUrl,
+          ownedAnchorMutationScopeRef.current,
+        ),
+        invalidateThreadSelectionHighlightMutationScope(queryClient, {
+          apiUrl: ownedApiUrl,
+          projectId: ownedProjectId,
+          scope: ownedSelectionHighlightMutationScopeRef.current,
+          threadId,
+        }),
+      ]);
     },
     [ownedApiUrl, ownedProjectId, queryClient],
   );
@@ -237,6 +263,12 @@ export function usePerThreadChatRuntime({
       };
     },
     prepareSendMessagesRequest(options, scope) {
+      const localSubmissionId =
+        mathReaderRunContext(options.requestMetadata)?.localSubmissionId ??
+        options.messages.at(-1)?.metadata?.local_submission_id;
+      handoffSubmissionRef.current = localSubmissionId
+        ? { id: localSubmissionId, state: "prepared" }
+        : undefined;
       const action = buildMathReaderStreamAction({
         fallbackSettings: settingsRef.current,
         messages: options.messages,
@@ -276,10 +308,67 @@ export function usePerThreadChatRuntime({
     onSubmissionStarted(scope) {
       ownedSubmissionRef.current = true;
       selectionGeometryFreshnessInvalidatedRef.current = false;
+      const handoff = handoffSubmissionRef.current;
+      if (handoff) {
+        const observation = observationState.getSnapshot().observation;
+        handoffSubmissionRef.current = {
+          ...handoff,
+          state: "started",
+          ...(observation?.threadId === scope.threadId
+            ? { startCanonicalRevision: observation.canonicalRevision }
+            : {}),
+        };
+      }
       consumePendingCreatedThreadNavigation(localThreadId, scope.threadId);
     },
-    onSubmissionResponse(scope) {
-      invalidateOwnedSelectionGeometry(scope.threadId);
+    onSubmissionPreparationFailed(scope) {
+      const handoff = handoffSubmissionRef.current;
+      if (!handoff) return;
+      reportSubmissionSettlement({
+        apiUrl: scope.apiUrl,
+        outcome: "rejected",
+        projectId: ownedProjectId,
+        submissionId: handoff.id,
+        threadId: scope.threadId,
+      });
+      handoffSubmissionRef.current = undefined;
+    },
+    onSubmissionResponse(scope, response) {
+      const handoff = handoffSubmissionRef.current;
+      if (!response.ok) {
+        if (handoff) {
+          reportSubmissionSettlement({
+            apiUrl: scope.apiUrl,
+            outcome: "rejected",
+            projectId: ownedProjectId,
+            submissionId: handoff.id,
+            threadId: scope.threadId,
+          });
+          handoffSubmissionRef.current = undefined;
+        }
+        return;
+      }
+      if (handoff) {
+        handoffSubmissionRef.current = { ...handoff, state: "admitted" };
+        reportSubmissionSettlement({
+          apiUrl: scope.apiUrl,
+          outcome: "admitted",
+          projectId: ownedProjectId,
+          submissionId: handoff.id,
+          threadId: scope.threadId,
+        });
+      }
+      void invalidateOwnedSelectionGeometry(scope.threadId);
+    },
+    onSubmissionError() {
+      const handoff = handoffSubmissionRef.current;
+      if (!handoff || handoff.state === "admitted") return;
+      handoffSubmissionRef.current = {
+        ...handoff,
+        responseLossObservationSequence:
+          observationState.getSnapshot().sequence,
+        state: "response-lost",
+      };
     },
   });
 
@@ -402,6 +491,17 @@ export function usePerThreadChatRuntime({
     if (observation.activity === "running") {
       if (ownedSubmissionRef.current) {
         sawRunningObservationRef.current = true;
+        const handoff = handoffSubmissionRef.current;
+        if (handoff && handoff.state !== "admitted") {
+          handoffSubmissionRef.current = { ...handoff, state: "admitted" };
+          reportSubmissionSettlement({
+            apiUrl: ownedApiUrl,
+            outcome: "admitted",
+            projectId: ownedProjectId,
+            submissionId: handoff.id,
+            threadId: observation.threadId,
+          });
+        }
       }
       if (isRunning && !resumableSession.hasPendingOrActiveStreamCapability()) {
         runtime.thread.cancelRun();
@@ -414,14 +514,46 @@ export function usePerThreadChatRuntime({
     resumableSession.acceptIdleObservation(observation.threadId);
     if (isRunning) runtime.thread.cancelRun();
     const ownedSubmissionWasRunning = sawRunningObservationRef.current;
+    const handoffSubmission = handoffSubmissionRef.current;
+    handoffSubmissionRef.current = undefined;
     ownedSubmissionRef.current = false;
-    if (!ownedSubmissionWasRunning) return;
+    if (!ownedSubmissionWasRunning) {
+      if (handoffSubmission?.state === "response-lost") {
+        const responseLossSequence =
+          handoffSubmission.responseLossObservationSequence;
+        if (responseLossSequence === undefined) {
+          handoffSubmissionRef.current = handoffSubmission;
+          return;
+        }
+        const outcome = responseLostIdleSettlement(
+          handoffSubmission.startCanonicalRevision,
+          observation.canonicalRevision,
+          responseLossSequence,
+          observationSnapshot.sequence,
+        );
+        if (!outcome) {
+          handoffSubmissionRef.current = handoffSubmission;
+          return;
+        }
+        void (async () => {
+          await invalidateOwnedSelectionGeometry(observation.threadId);
+          reportSubmissionSettlement({
+            apiUrl: ownedApiUrl,
+            outcome,
+            projectId: ownedProjectId,
+            submissionId: handoffSubmission.id,
+            threadId: observation.threadId,
+          });
+        })();
+      }
+      return;
+    }
     sawRunningObservationRef.current = false;
     incompleteCheckRef.current = {
       revision: observation.canonicalRevision,
       sequence: observationSnapshot.sequence,
     };
-    invalidateOwnedSelectionGeometry(observation.threadId);
+    void invalidateOwnedSelectionGeometry(observation.threadId);
     ownedAnchorMutationScopeRef.current = { kind: "unknown" };
     ownedSelectionHighlightMutationScopeRef.current = { kind: "unknown" };
     if (ownedProjectId) {
@@ -439,6 +571,7 @@ export function usePerThreadChatRuntime({
     ownedApiUrl,
     ownedProjectId,
     queryClient,
+    reportSubmissionSettlement,
     resumableSession,
     runtime,
   ]);
@@ -590,6 +723,9 @@ export function createPdfChatMessage<UI_MESSAGE extends UIMessage = UIMessage>(
       .filter((part) => part.type === "text")
       .map((part) => ({ type: "text" as const, text: part.text })),
     metadata: {
+      ...(context?.localSubmissionId
+        ? { local_submission_id: context.localSubmissionId }
+        : {}),
       ...(context?.selections.length ? { selections: context.selections } : {}),
       ...(sourceId
         ? {

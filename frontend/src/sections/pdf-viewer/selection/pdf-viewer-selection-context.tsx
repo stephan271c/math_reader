@@ -14,12 +14,21 @@ export type ActiveThreadSelectionHandoff = Readonly<{
   entries: readonly PendingSelectionEntry[];
   projectId: string;
   revision: number;
+  submissionId: string;
   threadId: CanonicalThreadId;
+}>;
+
+export type ActiveThreadSelectionHandoffAcknowledgement = Readonly<{
+  entryId: string;
+  regions: readonly PendingSelectionEntry["highlightRegions"][number][];
 }>;
 
 export interface PdfViewerSelectionContextValue {
   activeThreadSelectionHandoff: ActiveThreadSelectionHandoff | null;
-  acknowledgeActiveThreadSelectionHandoff: (revision: number) => void;
+  acknowledgeActiveThreadSelectionHandoff: (
+    revision: number,
+    acknowledgements: readonly ActiveThreadSelectionHandoffAcknowledgement[],
+  ) => void;
   viewerSelectionDraft: ViewerSelectionDraft | null;
   addDraftToContext: (
     revision: number,
@@ -28,6 +37,7 @@ export interface PdfViewerSelectionContextValue {
     scope: Readonly<{
       apiUrl: string;
       projectId: string;
+      submissionId: string;
       threadId: CanonicalThreadId;
     }>,
     entries: readonly PendingSelectionEntry[],

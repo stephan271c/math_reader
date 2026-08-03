@@ -63,6 +63,7 @@ import {
   type DraftTransitionOutcome,
   type SubmitToLocalThreadInput,
   type SubmitToLocalThreadResult,
+  type SubmissionSettlement,
 } from "./chat-runtime-coordinator";
 
 export type { MathReaderRunContext } from "./stream-request";
@@ -80,6 +81,9 @@ type PendingThreadNavigation = ThreadRouteOwner &
 
 type ChatRuntimeContextValue = Readonly<{
   presentationStore: ChatThreadPresentationStore;
+  registerSubmissionSettlementHandler: (
+    handler: (settlement: SubmissionSettlement) => void,
+  ) => () => void;
   startNewDraft: () => Promise<DraftTransitionOutcome>;
   stopRun: (localThreadId: string) => Promise<ChatStopOutcome>;
   submitToLocalThread: (
@@ -219,6 +223,25 @@ function ChatRuntimeProviderImplementation<TController>({
     new Map<string, () => Promise<ChatStopOutcome>>(),
   );
   const runtimeRef = useRef<AssistantRuntime | null>(null);
+  const submissionSettlementHandlersRef = useRef(
+    new Set<(settlement: SubmissionSettlement) => void>(),
+  );
+
+  const registerSubmissionSettlementHandler = useCallback(
+    (handler: (settlement: SubmissionSettlement) => void) => {
+      submissionSettlementHandlersRef.current.add(handler);
+      return () => submissionSettlementHandlersRef.current.delete(handler);
+    },
+    [],
+  );
+  const reportSubmissionSettlement = useCallback(
+    (settlement: SubmissionSettlement) => {
+      for (const handler of submissionSettlementHandlersRef.current) {
+        handler(settlement);
+      }
+    },
+    [],
+  );
 
   const registerStopHandler = useCallback<RegisterStopHandler>(
     (localThreadId, handler) => {
@@ -407,6 +430,7 @@ function ChatRuntimeProviderImplementation<TController>({
         sessionCleanupRegistry,
         settingsRef: agentSettingsRef,
         presentationStore,
+        reportSubmissionSettlement,
         threadOwnerships,
       });
     },
@@ -442,6 +466,7 @@ function ChatRuntimeProviderImplementation<TController>({
         flushSync(() => flushTapSync(() => composer.setText(text)));
       },
       createCreationToken: uuidv4,
+      createSubmissionId: uuidv4,
       getRuntime: getCoordinatorRuntime,
       logError: logApiError,
       ownershipForCanonical: (canonicalId) =>
@@ -450,6 +475,7 @@ function ChatRuntimeProviderImplementation<TController>({
       readNavigationIntent,
       readScope,
       readWorkspaceCapture,
+      reportSubmissionSettlement,
       threadOwnerships,
     });
   }, [
@@ -460,6 +486,7 @@ function ChatRuntimeProviderImplementation<TController>({
     readNavigationIntent,
     readScope,
     readWorkspaceCapture,
+    reportSubmissionSettlement,
     threadOwnerships,
   ]);
 
@@ -537,6 +564,7 @@ function ChatRuntimeProviderImplementation<TController>({
     <ChatRuntimeContext.Provider
       value={{
         presentationStore,
+        registerSubmissionSettlementHandler,
         startNewDraft,
         stopRun,
         submitToLocalThread,

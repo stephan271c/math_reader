@@ -17,10 +17,8 @@ from app.chat.routes import (
     _sample_chat_thread_observation,
     observe_chat_thread,
 )
-from app.chat.runs.retained import (
-    RetainedChatRunExecution,
-    RetainedChatRunManager,
-)
+from app.chat.runs.execution import RetainedChatRunExecution
+from app.chat.runs.retained import RetainedChatRunManager
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.chat.schemas import ChatThreadObservation
 from app.chat.streaming.protocol import StartChunk, StreamChunk
@@ -204,7 +202,7 @@ async def test_snapshot_retries_when_run_starts_during_sql_read(
     )
     release_sql_read.set()
 
-    observation = await snapshot_task
+    _, observation = await snapshot_task
     assert calls == 2
     assert observation.activity == "running"
     assert observation.canonical_revision == 0
@@ -257,7 +255,7 @@ async def test_idle_snapshot_retries_to_include_revision_committed_before_settle
     _ = b"".join([chunk async for chunk in admitted.reader])
     release_sql_read.set()
 
-    observation = await snapshot_task
+    _, observation = await snapshot_task
     assert calls == 2
     assert observation.activity == "idle"
     assert observation.canonical_revision == 1
@@ -274,7 +272,7 @@ async def test_process_restart_preserves_revision_and_reports_idle(
         await session.commit()
 
     restarted_manager = RetainedChatRunManager(_PreparationAuthority())
-    observation = await _sample_chat_thread_observation(
+    _, observation = await _sample_chat_thread_observation(
         manager=restarted_manager,
         thread_id=thread_id,
     )
@@ -284,7 +282,7 @@ async def test_process_restart_preserves_revision_and_reports_idle(
     await restarted_manager.shutdown()
 
 
-async def test_observation_route_emits_immediate_full_snapshot_and_disconnects_reader(
+async def test_observation_disconnect_does_not_lose_another_readers_next_snapshot(
     app,
     app_factory: AppTestFactory,
 ) -> None:
@@ -307,22 +305,29 @@ async def test_observation_route_emits_immediate_full_snapshot_and_disconnects_r
     )
 
     response = await observe_chat_thread(thread_id, request)
-    event = await anext(response.body_iterator)
-    assert isinstance(event, str)
-    observation = ChatThreadObservation.model_validate_json(
-        event.removeprefix("data: ").strip()
-    )
-    assert observation == ChatThreadObservation(
+    other_response = await observe_chat_thread(thread_id, request)
+    expected_running = ChatThreadObservation(
         canonical_revision=0,
         activity="running",
     )
+    assert await _next_observation(response) == expected_running
+    assert await _next_observation(other_response) == expected_running
 
     await response.body_iterator.aclose()
     await admitted.reader.aclose()
     assert await manager.is_thread_active(thread_id)
+
+    # Settlement happens after the second response sampled but before it enters
+    # the generation wait. The condition predicate must observe that change
+    # immediately, without any manager-owned subscription cleanup or lost wakeup.
     producer_release.set()
     while await manager.is_thread_active(thread_id):
         await asyncio.sleep(0)
+    assert await _next_observation(other_response) == ChatThreadObservation(
+        canonical_revision=0,
+        activity="idle",
+    )
+    await other_response.body_iterator.aclose()
 
 
 async def test_real_persistence_is_public_before_idle_and_wins_racing_stop(

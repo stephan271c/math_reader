@@ -41,6 +41,7 @@ type AgentRuntimeOverrides = Readonly<{
 }>;
 
 export type MathReaderRunContext = Readonly<{
+  localSubmissionId?: string;
   settings: AgentSettingsInput;
   selections: ActiveSelectionRequest[];
   workspaceState: ChatThreadWorkspaceStateUpdate;
@@ -53,6 +54,7 @@ export type MathReaderRegenerationContext = Readonly<{
 export type MathReaderStreamAction =
   | Readonly<{
       kind: "submit";
+      localSubmissionId?: string;
       text: string;
       selections: ActiveSelectionRequest[];
       settings: AgentSettingsInput;
@@ -244,6 +246,8 @@ export function buildMathReaderStreamAction({
   }
   return {
     kind: "submit",
+    localSubmissionId:
+      runContext.localSubmissionId ?? submitted.metadata?.local_submission_id,
     text,
     selections: runContext.selections,
     settings: runContext.settings,

@@ -11,7 +11,10 @@ import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
-import { createPdfChatMessage } from "./per-thread-chat-runtime";
+import {
+  createPdfChatMessage,
+  responseLostIdleSettlement,
+} from "./per-thread-chat-runtime";
 import { resumableChatStorageKey } from "./resumable-chat";
 import {
   buildMathReaderStreamAction,
@@ -111,6 +114,14 @@ const requestRunContext: MathReaderRunContext = {
     pageByDocumentId: { "document-a": 4 },
   },
 };
+
+test("response-loss idle uses canonical revision to distinguish missed admission", () => {
+  assert.equal(responseLostIdleSettlement(4, 4, 10, 10), null);
+  assert.equal(responseLostIdleSettlement(4, 4, 10, 11), "retired");
+  assert.equal(responseLostIdleSettlement(4, 5, 10, 11), "admitted");
+  assert.equal(responseLostIdleSettlement(undefined, 5, 10, 11), null);
+  assert.equal(responseLostIdleSettlement(5, 4, 10, 11), null);
+});
 
 function userMessage(
   id: string,
@@ -571,6 +582,15 @@ test(
     });
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
 
+    await act(async () => {
+      harness.setThreadObservation(threadA, {
+        activity: "idle",
+        canonicalRevision: 0,
+        messages: [],
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+
     await submitComposer(harness, "First attempt");
     await waitFor(
       () => assert.deepEqual(harness.postThreadIds, [threadA]),
@@ -623,6 +643,11 @@ test(
       );
       assert.match(selectedMessageText(runtime), /Admitted without headers/);
       assert.equal(harness.getCachedMessages(threadA)?.length, 1);
+      assert.ok(
+        harness.events.some((event) =>
+          event.startsWith("selection-settlement:admitted:"),
+        ),
+      );
     }, boundedWait);
     assert.deepEqual(harness.stopRequests, []);
     assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
