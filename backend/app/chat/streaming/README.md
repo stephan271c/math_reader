@@ -57,8 +57,10 @@ module explicitly.
 
 Route code should call `stream_chat_run` through `RetainedChatRunManager.start`
 and return its reader with `ReaderStreamingResponse` and
-`ui_message_stream_headers()`. Resume routes create another
-`ReaderStreamingResponse` around the manager-owned replay reader.
+`ui_message_stream_headers()`. The initial reader begins at cursor zero. Resume
+routes create another `ReaderStreamingResponse` around the manager-owned replay
+reader and expose suffix-only continuation after the last confirmed complete
+SSE-event boundary.
 
 `StreamChunk` models and `encode_ui_sse_chunk()` are the supported transport
 contract used by the retained-run layer. The adapter, mapper state, tool ledger,

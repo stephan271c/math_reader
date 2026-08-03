@@ -46,6 +46,8 @@ Production profiles request one extra row beyond the visible count. That row
 acts as a continuation sentinel, so adjacent pages intentionally overlap at
 their boundary. Pagination helpers hide sentinels, deduplicate thread IDs, and
 advance offsets by visible rows rather than raw response length.
+This is project thread-directory pagination only. Canonical message history uses
+revision-bound keyset cursors and the explicit **Load earlier messages** action.
 
 `ProjectThreadDirectory` exposes those shared cached pages through the
 cursor-shaped interface required by the remote chat runtime. It first consumes

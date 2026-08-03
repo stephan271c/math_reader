@@ -44,8 +44,9 @@ the runtime coordinates them rather than redefining them.
    initialized with a captured workspace snapshot, promoted to its backend ID,
    and then appended with selections, settings, and workspace state.
 3. The per-thread transport sends the normalized action and captures the
-   backend's resumable stream ID. The AI SDK parser consumes the initial or
-   replayed byte stream for immediate UI updates.
+   backend's resumable stream ID. The AI SDK parser consumes the cursor-zero
+   initial reader, then any suffix-only continuation after the last confirmed
+   complete SSE-event boundary, for immediate UI updates.
 4. A separate observation stream reports backend activity and canonical
    revision. A newer revision cold-fetches one bounded newest history page,
    discards any older-page continuation, and replaces the ephemeral parser

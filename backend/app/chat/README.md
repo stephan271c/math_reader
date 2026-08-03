@@ -53,6 +53,9 @@ publishes typed SSE chunks. Successful completion writes the assistant,
 replacement effects, annotations, canonical checkpoint reference, and thread
 revision together. Reader disconnects only detach delivery; the retained
 producer can continue and serve bounded replay to a resumed reader.
+The initial reader starts at cursor zero; resume requests return only the suffix
+after the last confirmed complete SSE-event boundary. Observation separately
+reports current activity and canonical revision rather than replaying events.
 
 History reads use one bounded keyset page whose messages and thread revision
 come from the same SQL statement. Edits and regeneration target persisted turn
@@ -83,9 +86,12 @@ consumes AI SDK streams and closed public history.
 - Human admission commits before model execution. Assistant content becomes
   canonical only when its transcript mutation and checkpoint identity commit
   together; cancellation before that point leaves no partial assistant.
-- At most one active run owns a thread. Delete and Fork hold one process-local
-  destructive-admission gate through quiescence and canonical SQL mutation;
-  unrelated active producers continue, and checkpoint cleanup follows gate release.
+- At most one active run owns a thread. New reservations hold the one
+  process-local destructive-admission gate only through reservation. Delete
+  holds it through matching-run quiescence and SQL commit; Fork holds it through
+  source validation and the authoritative copy. Unrelated active producers
+  continue, and best-effort checkpoint cleanup follows admission-gate and
+  mutation-authority release.
 - Workspace documents must belong to the thread project, the active document
   must be open, and persisted workspace/context shapes are explicitly
   versioned and decoded strictly.

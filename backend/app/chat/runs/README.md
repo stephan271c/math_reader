@@ -59,11 +59,13 @@ agent runtime are lifespan-owned objects obtained from FastAPI `app.state` throu
 their `get_*` helpers.
 
 Consumers resume an active stream through `RetainedChatRunManager.resume()` and
-must close the returned `RetainedChatRunReader`. Destructive thread/project and
-Fork operations use the manager's thin context managers to hold one global
-admission gate through quiescence and canonical SQL mutation. Checkpoint cleanup
-runs after that gate is released. `apply_replacement_plan()` is intended for the
-assistant persistence transaction, not for route-time mutation.
+must close the returned `RetainedChatRunReader`. Thread/project Delete uses the
+manager's thin context managers to hold one global admission gate through
+matching-run quiescence and canonical SQL mutation. Fork holds the same gate
+through source validation and its authoritative copy. Checkpoint cleanup runs
+best effort after that gate and the mutation authority are released.
+`apply_replacement_plan()` is intended for the assistant persistence
+transaction, not for route-time mutation.
 
 ## Key invariants
 

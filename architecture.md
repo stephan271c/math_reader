@@ -324,10 +324,10 @@ The approved chat authority contract is:
 | different-thread concurrency | independent retained producers and thread runtimes |
 | live output | exact encoded AI SDK UI Message Stream bytes through disposable readers |
 | mid-run reconnect | exact active stream ID continues from the last complete-event byte cursor; terminal/unknown returns 204 and canonical history |
-| canonical history | database messages and semantic UI parts |
+| canonical history | bounded `(canonical_index, id)` keyset pages whose bodies carry `canonical_revision`, `has_more`, and an opaque older cursor |
 | Stop | DELETE the exact thread/stream producer and await settlement |
-| delete/Fork/project delete while active | deletion fences and settles; Fork returns 409 for an active source |
-| membership mutation | retained-run fence where required, then one short non-nested local guard |
+| delete/Fork/project delete while active | one process-local destructive-admission gate excludes new reservations; Delete settles matching runs and Fork returns 409 for an active source |
+| membership mutation | the coarse admission gate where required, then one short non-nested local mutation authority |
 | existing-thread metadata writes | one local write authority |
 | navigation | reader may remain retained/offscreen; producer continues |
 | browser disconnect | reader detaches; producer continues and may be resumed |
@@ -339,7 +339,8 @@ The route layer is split between process-owned execution and canonical persisten
 
 - `routes.py`: thread CRUD, canonical message reads, initial/resume/Stop stream methods, and durable Fork.
 - `runs/retained.py`: reserves one producer per thread, owns execution,
-  provides bounded event-aligned byte-cursor continuation, and fences destructive mutations.
+  provides bounded event-aligned byte-cursor continuation, and owns the one
+  process-local destructive-admission gate.
 - `runs/mutation.py`: the short process-local durable-mutation and
   stream-preparation authority; it does not own provider execution.
 - `runs/service.py`: validates thread/project scope, persists new human messages with private turn snapshots, resolves turn context, enforces latest-message edit/rerun rules, and prepares checkpoint replay.
@@ -358,26 +359,23 @@ Submit, Edit, and Regenerate use separate closed commands; the route owns thread
 identity, human text is bounded, and optional runtime overrides must be nonblank.
 
 Thread create, Fork, title/workspace updates, and human/context admission use
-one process-local mutation authority. Thread/project deletion and Fork first
-acquire the appropriate retained-run fence, then take that short authority.
-Deletion awaits manager-owned producer settlement before SQL commit and then
-attempts checkpoint cleanup for each affected thread namespace after commit.
-Thread deletion has one affected namespace; project deletion captures its
-thread IDs before SQL deletion and isolates an ordinary cleanup failure per
-thread so later attempts continue. SQL remains canonical and cleanup cannot
-roll it back. Checkpoint calls are directly awaited without an application
-timeout or retry, so a call that never returns prevents lifecycle release and
-the 204 response. Failed cleanup can leave orphan rows that remain unreachable
-absent unsupported exact UUID reuse. ADR-008 owns the complete ordering and the
-distinct bounds for producer settlement, nested provider close, and checkpoint
-cleanup.
+one process-local mutation authority. Separately, ordinary `start()` holds the
+single destructive-admission gate only through reservation. Delete holds that
+gate through bounded matching-run quiescence and authoritative SQL commit; Fork
+holds it through source validation, checkpoint copy, and authoritative SQL
+commit. Existing unrelated producers continue. Successful deletion and failed
+Fork checkpoint cleanup is non-transactional and best effort only after both the
+admission gate and mutation authority release, so slow or failed cleanup cannot
+hold future chat admission or replace a failed Fork's original error. SQL remains
+canonical. The gate, `ChatMutationAuthority`, manager condition, and exact
+lifecycle ownership are distinct boundaries rather than one universal lock.
 
 These guarantees require one trusted local user and exactly one chat-serving
 backend process. Celery workers do not mutate `ChatThread.metadata_json`, and
 trusted application code generates random thread/message UUIDs. There is no
 durable active-run row, distributed lock, automatic restart recovery, or
-cross-process metadata/execution fence. Replay is bounded process memory and a
-stream ID cannot be discovered by another tab/device. Supporting mutually
+cross-process metadata/execution coordination. Replay is bounded process memory
+and a stream ID cannot be discovered by another tab/device. Supporting mutually
 untrusted users or multiple chat-writing processes requires a shared durable
 execution/stream store plus an approved distributed authorization and fencing
 design.
@@ -473,7 +471,7 @@ Generated data directories, caches, dependency folders, and large experiment out
 │   │   │   ├── context/                           # generated/current-PDF/project context
 │   │   │   ├── runs/
 │   │   │   │   ├── mutation.py                    # short durable-mutation guard
-│   │   │   │   ├── retained.py                    # process-owned producer/replay/fences
+│   │   │   │   ├── retained.py                    # process-owned producer/replay/admission gate
 │   │   │   │   ├── service.py                     # new/edit/rerun preparation
 │   │   │   │   └── replacement.py                 # atomic success replacement plans
 │   │   │   ├── streaming/
@@ -756,7 +754,9 @@ frontend keeps no last-sent map or workspace delta ledger.
   exact active stream after the last confirmed complete SSE event. The browser
   never downloads and discards an already-consumed prefix. A terminal/unknown
   resume returns 204 and falls back to canonical history.
-- On finish or error the frontend refetches canonical history and anchors.
+- A newer backend observation cold-replaces canonical history with one bounded
+  newest page. Owned settlement invalidates the affected anchor queries after
+  cancelling matching in-flight drains.
 
 4. Edit, regenerate, and Fork:
 - Framework Edit carries the original persisted human ID. Reload/Retry uses the
@@ -766,10 +766,12 @@ frontend keeps no last-sent map or workspace delta ledger.
 - After successful generation, `streaming/persistence.py` applies the prepared
   replacement and creates the new assistant in one short transaction. Failure
   before that commit leaves the previous conversation intact.
-- Fork clones relational history and checkpoint ancestry under the local chat
-  mutation authority because the checkpoint API needs the newly cloned message
-  mapping. A retained source fence returns typed 409 while the source producer
-  is active, so Fork never copies a partial live assistant.
+- Fork clones relational history and checkpoint ancestry while holding the
+  destructive-admission gate and local mutation authority because the
+  checkpoint API needs the newly cloned message mapping. Source validation
+  returns typed 409 while the source producer is active, so Fork never copies a
+  partial live assistant. After failure, SQL rollback completes before both
+  boundaries release and best-effort target checkpoint cleanup begins.
 
 5. Stop and failure:
 - Stop sends DELETE for the exact canonical thread and opaque stream ID. The
@@ -781,18 +783,21 @@ frontend keeps no last-sent map or workspace delta ledger.
   reads remain the durable source of transcript truth.
 
 6. Mutation and deployment boundary:
-- Thread and project deletion fence matching retained runs before taking the
-  local chat mutation authority. They boundedly cancel and settle those
-  producers before SQL deletion. Fork uses a non-cancelling source fence and
-  rejects an active source.
+- One process-local destructive-admission gate serializes new reservations with
+  Delete and Fork. Delete boundedly cancels and settles only matching retained
+  producers before SQL deletion. Fork validates its source without cancellation
+  and rejects an active source. Unrelated existing producers continue.
 - After canonical SQL deletion, thread deletion attempts its one thread
   checkpoint namespace and project deletion attempts each captured thread
-  namespace. Cleanup is non-transactional and cannot roll back SQL; see ADR-008
-  for ordering, failure isolation, lifecycle release, and timeout details.
+  namespace. Failed Fork cleanup similarly targets only the allocated clone.
+  Cleanup is non-transactional, best effort, and begins after the admission and
+  mutation boundaries release; it cannot roll back SQL or replace the original
+  Fork failure.
 - Chat task and metadata ownership is correct only for one trusted local user
   and one chat-serving backend process. Celery does not write chat-thread
-  metadata. There is no distributed fence or automatic active-run recovery
-  after process restart; canonical database state remains authoritative.
+  metadata. There is no distributed chat coordination or automatic active-run
+  recovery after process restart; canonical database state remains
+  authoritative.
 
 The lifecycle outcomes are:
 
@@ -801,7 +806,7 @@ The lifecycle outcomes are:
 | Thread/project navigation | retained/offscreen | continues | persists normally |
 | Browser refresh/network loss | disconnects, then resumes | continues | persists normally |
 | Explicit Stop | disconnects after command | cancelled unless commit won | assistant or unanswered human |
-| Thread/project deletion | detached after fenced delete | cancelled/settled first | SQL delete, then checkpoint cleanup |
+| Thread/project deletion | detached after confirmed delete | matching runs cancelled/settled first | SQL delete, release boundaries, then best-effort checkpoint cleanup |
 | API process shutdown/restart | lost | cancelled/lost | already committed state only |
 
 ### 4.4 Retrieval and Selection Flow
