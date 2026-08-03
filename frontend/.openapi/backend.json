@@ -3890,6 +3890,30 @@
         "title": "RAGIndexingState",
         "type": "string"
       },
+      "ResolvedSelectionPageRead": {
+        "description": "Complete drawable geometry for one resolved-selection response page.",
+        "properties": {
+          "page_index": {
+            "minimum": 0.0,
+            "title": "Page Index",
+            "type": "integer"
+          },
+          "rects": {
+            "items": {
+              "$ref": "#/components/schemas/StrictSelectionRect"
+            },
+            "minItems": 1,
+            "title": "Rects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "page_index",
+          "rects"
+        ],
+        "title": "ResolvedSelectionPageRead",
+        "type": "object"
+      },
       "ResolvedSelectionResponse": {
         "description": "Compact browser contract for resolved text and durable selection anchors.",
         "properties": {
@@ -3900,7 +3924,7 @@
           },
           "pages": {
             "items": {
-              "$ref": "#/components/schemas/SelectionPageRead"
+              "$ref": "#/components/schemas/ResolvedSelectionPageRead"
             },
             "minItems": 1,
             "title": "Pages",
@@ -3966,7 +3990,7 @@
         "type": "object"
       },
       "SelectionPageRead": {
-        "description": "Resolved selection rectangles grouped by zero-based PDF page.",
+        "description": "Persisted selection rectangles grouped by zero-based PDF page.",
         "properties": {
           "page_index": {
             "minimum": 0.0,
@@ -3975,7 +3999,7 @@
           },
           "rects": {
             "items": {
-              "$ref": "#/components/schemas/SelectionRectRead"
+              "$ref": "#/components/schemas/StrictSelectionRect"
             },
             "title": "Rects",
             "type": "array"
@@ -3986,34 +4010,6 @@
           "rects"
         ],
         "title": "SelectionPageRead",
-        "type": "object"
-      },
-      "SelectionRectRead": {
-        "properties": {
-          "x0": {
-            "title": "X0",
-            "type": "number"
-          },
-          "x1": {
-            "title": "X1",
-            "type": "number"
-          },
-          "y0": {
-            "title": "Y0",
-            "type": "number"
-          },
-          "y1": {
-            "title": "Y1",
-            "type": "number"
-          }
-        },
-        "required": [
-          "x0",
-          "y0",
-          "x1",
-          "y1"
-        ],
-        "title": "SelectionRectRead",
         "type": "object"
       },
       "SelectionResolvePageRequest": {

@@ -10,7 +10,7 @@ resolution or mutate persisted statement/index data.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Final, Literal, cast
 from uuid import UUID
@@ -18,11 +18,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.exceptions import DocumentSelectionInvariantError
-from app.documents.selection.response_drafts import (
-    ResolvedSelectionDraft,
-    SelectionResolvedPage,
-    SelectionResolvedRect,
-)
+from app.documents.selection.response_drafts import ResolvedSelectionDraft
 from app.documents.regions import AppLineRegion
 from app.statement_index.schemas import (
     StatementIndexRecord,
@@ -30,7 +26,11 @@ from app.statement_index.schemas import (
 )
 from app.statement_index.service import StatementIndexService
 from doc_processing.layout.geometry import bbox_overlap_ratio_by_smaller_area
-from doc_processing.selection.resolution import SelectionOffsets
+from doc_processing.markdown.parsing import MarkdownSentenceSpan
+from doc_processing.selection.resolution import (
+    SelectionOffsets,
+    sentence_indices_for_span,
+)
 
 STATEMENT_EXPANSION_THRESHOLD: Final = 0.5
 StatementPart = Literal["statement", "proof"]
@@ -151,14 +151,15 @@ class _StatementExpansionResult:
 
     text: str
     offsets: SelectionOffsets
+    sentence_indices: list[int]
     line_regions: list[AppLineRegion]
-    resolved_pages: list[SelectionResolvedPage] | None
 
     @classmethod
     def from_matches(
         cls,
         *,
         markdown_text: str,
+        sentence_spans: Sequence[MarkdownSentenceSpan],
         expanded: list[StatementSelectionMatch],
     ) -> _StatementExpansionResult:
         """Collapse accepted statement matches into one expanded response span."""
@@ -206,8 +207,12 @@ class _StatementExpansionResult:
         return cls(
             text=markdown_text[expand_start:expand_end].strip(),
             offsets=offsets,
+            sentence_indices=sentence_indices_for_span(
+                sentence_spans,
+                expand_start,
+                expand_end,
+            ),
             line_regions=line_regions,
-            resolved_pages=_statement_expansion_geometry_projection(line_regions),
         )
 
 
@@ -215,6 +220,7 @@ async def expand_selection_to_statements(
     *,
     document_id: UUID,
     markdown_text: str,
+    sentence_spans: Sequence[MarkdownSentenceSpan],
     result: ResolvedSelectionDraft,
     session: AsyncSession,
 ) -> ResolvedSelectionDraft:
@@ -261,6 +267,7 @@ async def expand_selection_to_statements(
     return _apply_statement_expansion(
         result=result,
         markdown_text=markdown_text,
+        sentence_spans=sentence_spans,
         expanded=expanded,
     )
 
@@ -269,6 +276,7 @@ def _apply_statement_expansion(
     *,
     result: ResolvedSelectionDraft,
     markdown_text: str,
+    sentence_spans: Sequence[MarkdownSentenceSpan],
     expanded: list[StatementSelectionMatch],
 ) -> ResolvedSelectionDraft:
     if not expanded:
@@ -276,14 +284,15 @@ def _apply_statement_expansion(
 
     expansion = _StatementExpansionResult.from_matches(
         markdown_text=markdown_text,
+        sentence_spans=sentence_spans,
         expanded=expanded,
     )
     return replace(
         result,
         text=expansion.text,
         source_offsets=expansion.offsets,
+        sentence_indices=expansion.sentence_indices,
         line_regions=expansion.line_regions,
-        resolved_pages=expansion.resolved_pages,
     )
 
 
@@ -581,30 +590,3 @@ def _merge_line_regions(
         )
     )
     return merged
-
-
-def _statement_expansion_geometry_projection(
-    line_regions: Iterable[AppLineRegion],
-) -> list[SelectionResolvedPage] | None:
-    """Build response geometry from expanded statement line regions."""
-    pages: dict[int, list[SelectionResolvedRect]] = {}
-
-    for region in line_regions:
-        rect = region.bbox_2d
-        if rect is None:
-            continue
-        # Resolved pages reuse zero-based page indices and the same OCR bbox
-        # coordinate space carried by AppLineRegion.
-        x0, y0, x1, y1 = rect
-        pages.setdefault(region.page_index, []).append(
-            SelectionResolvedRect(x0=x0, y0=y0, x1=x1, y1=y1)
-        )
-
-    return (
-        [
-            SelectionResolvedPage(page_index=page_index, rects=tuple(rects))
-            for page_index, rects in sorted(pages.items())
-        ]
-        if pages
-        else None
-    )

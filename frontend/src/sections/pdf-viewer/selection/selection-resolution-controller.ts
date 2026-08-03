@@ -3,6 +3,7 @@ import type { PendingSelection } from "@/lib/chat/scope";
 import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
 import {
   buildPendingSelectionFromEmbedPdf,
+  pendingSelectionFromResolvedSelection,
   pendingSelectionHighlightRegions,
 } from "@/lib/pdf/selection";
 import type { ViewerState } from "@/lib/pdf/viewer-state";
@@ -16,7 +17,6 @@ import type { PdfSelectionEvent } from "@/sections/pdf-viewer/adapter/types";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import type { TransientHighlightOwnerMutationOutcome } from "@/sections/pdf-viewer/highlights/transient-highlight-controller";
 import type { TransientHighlightOwnerKey } from "@/sections/pdf-viewer/highlights/transient-highlights";
-import { resolvedSelectionData } from "./selection-resolution-outcome";
 
 type SelectionViewerIdentity = Pick<
   ViewerDocumentIdentityResolver,
@@ -283,9 +283,9 @@ export function createSelectionResolutionController({
 
       if (!attemptCurrent(attempt) || !context) return;
 
-      let resolvedData: ReturnType<typeof resolvedSelectionData>;
+      let pendingSelection: PendingSelection;
       try {
-        resolvedData = resolvedSelectionData(
+        pendingSelection = pendingSelectionFromResolvedSelection(
           attempt.entry.rawSelection,
           attempt.entry.backendDocumentId,
           resolved,
@@ -295,12 +295,11 @@ export function createSelectionResolutionController({
         return;
       }
 
-      const highlightRegions = resolvedData.highlightRegions.length
-        ? resolvedData.highlightRegions
-        : attempt.entry.highlightRegions;
+      const highlightRegions =
+        pendingSelectionHighlightRegions(pendingSelection);
       const outcome = context.resolvePendingSelection(attempt.entry.id, {
         highlightRegions,
-        selection: resolvedData.pendingSelection,
+        selection: pendingSelection,
       });
       if (outcome === "missing") {
         finishAttempt(attempt);

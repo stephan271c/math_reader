@@ -54,18 +54,18 @@ class DocumentChatAnchorPageCreate(BaseModel):
     rects: list[StrictSelectionRect] = Field(min_length=1)
 
 
-class SelectionRectRead(BaseModel):
-    x0: float
-    y0: float
-    x1: float
-    y1: float
-
-
 class SelectionPageRead(BaseModel):
-    """Resolved selection rectangles grouped by zero-based PDF page."""
+    """Persisted selection rectangles grouped by zero-based PDF page."""
 
-    page_index: int = Field(ge=0)
-    rects: list[SelectionRectRead]
+    page_index: int = Field(strict=True, ge=0)
+    rects: list[StrictSelectionRect]
+
+
+class ResolvedSelectionPageRead(BaseModel):
+    """Complete drawable geometry for one resolved-selection response page."""
+
+    page_index: int = Field(strict=True, ge=0)
+    rects: list[StrictSelectionRect] = Field(min_length=1)
 
 
 class SelectionResolveRequest(BaseModel):
@@ -83,7 +83,7 @@ class ResolvedSelectionResponse(BaseModel):
 
     document_id: UUID
     text: str
-    pages: list[SelectionPageRead] = Field(min_length=1)
+    pages: list[ResolvedSelectionPageRead] = Field(min_length=1)
     sentence_indices: list[int]
     source_offsets: SelectionOffsetRange
 

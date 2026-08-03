@@ -138,6 +138,11 @@ export function pendingSelectionFromResolvedSelection(
   resolvedDocId: string,
   resolved: ResolvedSelection,
 ): PendingSelection {
+  if (resolved.document_id !== resolvedDocId) {
+    throw new Error(
+      `Resolved selection document identity mismatch: expected ${resolvedDocId}, received ${resolved.document_id}.`,
+    );
+  }
   return createPendingSelection({
     identity: {
       type: "backend",

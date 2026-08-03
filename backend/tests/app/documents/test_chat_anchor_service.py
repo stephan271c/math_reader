@@ -25,6 +25,8 @@ def _selection(
     document_id: UUID,
     *,
     text: str = "selected text",
+    sentence_indices: list[int] | None = None,
+    source_offsets: tuple[int, int] = (2, 8),
 ) -> ChatSelection:
     return admitted_chat_selection(
         {
@@ -35,8 +37,11 @@ def _selection(
                     "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
                 }
             ],
-            "sentence_indices": [0],
-            "source_offsets": {"start": 2, "end": 8},
+            "sentence_indices": sentence_indices or [0],
+            "source_offsets": {
+                "start": source_offsets[0],
+                "end": source_offsets[1],
+            },
             "text": text,
         }
     )
@@ -75,7 +80,13 @@ async def test_submitted_selection_anchors_preserve_repeated_document_order(
     await app_factory.link_document(project_id, document_a_id)
     await app_factory.link_document(project_id, document_b_id)
     human_message_id = uuid4()
-    duplicate = _selection(document_a_id, text="exact duplicate")
+    expanded_text = "Theorem 1. Expanded claim.\nProof. Complete."
+    duplicate = _selection(
+        document_a_id,
+        text=expanded_text,
+        sentence_indices=[0, 1, 2, 3],
+        source_offsets=(0, len(expanded_text)),
+    )
 
     async with session_factory() as session:
         human_message = await _create_human_message(
@@ -110,14 +121,23 @@ async def test_submitted_selection_anchors_preserve_repeated_document_order(
         document_a_id,
     ]
     assert [anchor.selected_text for anchor in stored] == [
-        "exact duplicate",
-        "exact duplicate",
+        expanded_text,
+        expanded_text,
         "document B",
         "document A again",
     ]
     assert [anchor.selection_index for anchor in stored] == [0, 1, 2, 3]
     assert [anchor.selection_index for anchor in document_a_list] == [0, 1, 3]
     assert stored[0].id != stored[1].id
+    assert stored[0].selected_text == duplicate.text
+    assert stored[0].pages_json == [
+        {
+            "page_index": 0,
+            "rects": [{"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}],
+        }
+    ]
+    assert stored[0].source_offsets_json == {"start": 0, "end": len(expanded_text)}
+    assert stored[0].sentence_indices_json == [0, 1, 2, 3]
 
 
 async def test_submitted_anchor_retains_index_after_message_is_unlinked(

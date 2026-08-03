@@ -557,7 +557,7 @@ class _PartsAccumulator:
                 self.source_ends.append(end)
                 if self.sentence_spans:
                     self._add_sentence_indices(
-                        _sentence_indices_for_span(self.sentence_spans, start, end)
+                        sentence_indices_for_span(self.sentence_spans, start, end)
                     )
                     continue
             self._add_sentence_indices(fragment.sentence_indices)
@@ -567,7 +567,7 @@ class _PartsAccumulator:
         self.source_ends.append(end)
         if self.sentence_spans:
             self._add_sentence_indices(
-                _sentence_indices_for_span(self.sentence_spans, start, end)
+                sentence_indices_for_span(self.sentence_spans, start, end)
             )
 
     def _add_sentence_indices(self, sentence_ids: tuple[int, ...] | list[int]) -> None:
@@ -1527,11 +1527,13 @@ def _build_resolution_debug_metrics(
     )
 
 
-def _sentence_indices_for_span(
+def sentence_indices_for_span(
     sentence_spans: Sequence[MarkdownSentenceSpan],
     start: int,
     end: int,
 ) -> list[int]:
+    """Return canonical sentence indices overlapping a half-open source span."""
+
     if start >= end:
         return []
     indices: list[int] = []

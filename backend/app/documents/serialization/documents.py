@@ -25,10 +25,10 @@ from app.documents.schemas import (
     DocumentChatAnchorRead,
     DocumentRead,
     SelectionPageRead,
-    SelectionRectRead,
 )
 from app.rag.ownership import RAGAuthorityInvariantError
 from app.selection.contracts import SelectionOffsetRange
+from app.selection.geometry import StrictSelectionRect
 from app.selection.sentence_indices import validate_optional_sentence_index_list
 
 
@@ -59,8 +59,8 @@ class _PersistedChatAnchorRect(BaseModel):
             )
         return self
 
-    def to_read_model(self) -> SelectionRectRead:
-        return SelectionRectRead(x0=self.x0, y0=self.y0, x1=self.x1, y1=self.y1)
+    def to_read_model(self) -> StrictSelectionRect:
+        return StrictSelectionRect(x0=self.x0, y0=self.y0, x1=self.x1, y1=self.y1)
 
 
 class _PersistedChatAnchorPage(BaseModel):

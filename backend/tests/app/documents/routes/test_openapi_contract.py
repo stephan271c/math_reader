@@ -86,6 +86,12 @@ def test_openapi_selection_contracts_expose_only_compact_resolved_fields(
         "$ref": "#/components/schemas/ActiveSelectionRectRequest"
     }
 
+    resolved_pages = schema_properties(openapi_schema, "ResolvedSelectionPageRead")
+    assert resolved_pages["rects"]["minItems"] == 1
+    assert resolved_pages["rects"]["items"] == {
+        "$ref": "#/components/schemas/StrictSelectionRect"
+    }
+
 
 @pytest.mark.parametrize(
     "schema_name",

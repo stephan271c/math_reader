@@ -5,6 +5,7 @@ import { createPendingSelection } from "@/lib/chat/scope";
 import {
   buildPendingSelectionFromEmbedPdf,
   pendingSelectionFromResolvedSelection,
+  pendingSelectionHighlightRegions,
 } from "@/lib/pdf/selection";
 
 test("maps EmbedPDF selection geometry and selected text into chat payload", () => {
@@ -398,6 +399,32 @@ test("builds pending selection from resolved OCR markdown", () => {
     source_offsets: { start: 10, end: 30 },
   });
   assert.deepEqual(rawSelection, rawSnapshot);
+  assert.deepEqual(pendingSelectionHighlightRegions(resolvedSelection), [
+    { page_index: 1, bbox_2d: [4, 5, 6, 7] },
+  ]);
+});
+
+test("rejects resolved selection document mismatch at the conversion boundary", () => {
+  const rawSelection = createPendingSelection({
+    identity: {
+      type: "viewer" as const,
+      viewerDocumentId: "viewer-doc",
+    },
+    pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
+    text: "raw pdf text",
+  });
+
+  assert.throws(
+    () =>
+      pendingSelectionFromResolvedSelection(rawSelection, "expected-doc", {
+        document_id: "different-doc",
+        text: " ",
+        sentence_indices: [2],
+        source_offsets: { start: 10, end: 30 },
+        pages: [{ page_index: 1, rects: [{ x0: 4, y0: 5, x1: 4, y1: 7 }] }],
+      }),
+    /document identity mismatch: expected expected-doc, received different-doc/,
+  );
 });
 
 test("applies resolved empty source anchors", () => {
@@ -462,12 +489,43 @@ test("rejects invalid resolved OCR pending selection payloads", () => {
       }),
     /Pending selection text must contain non-whitespace characters/,
   );
-  assert.throws(
-    () =>
-      pendingSelectionFromResolvedSelection(rawSelection, "doc-1", {
-        ...validResolved,
-        pages: [{ page_index: 1, rects: [{ x0: 4, y0: 5, x1: 4, y1: 7 }] }],
-      }),
-    /Pending selection rect 0 on page 1 must have finite positive dimensions/,
-  );
+  const invalidGeometryCases = [
+    {
+      name: "zero width",
+      pages: [{ page_index: 1, rects: [{ x0: 4, y0: 5, x1: 4, y1: 7 }] }],
+    },
+    {
+      name: "zero height",
+      pages: [{ page_index: 1, rects: [{ x0: 4, y0: 5, x1: 6, y1: 5 }] }],
+    },
+    {
+      name: "reversed width",
+      pages: [{ page_index: 1, rects: [{ x0: 6, y0: 5, x1: 4, y1: 7 }] }],
+    },
+    {
+      name: "non-finite coordinate",
+      pages: [
+        {
+          page_index: 1,
+          rects: [{ x0: Number.NaN, y0: 5, x1: 6, y1: 7 }],
+        },
+      ],
+    },
+    {
+      name: "empty page geometry",
+      pages: [{ page_index: 1, rects: [] }],
+    },
+  ];
+
+  for (const testCase of invalidGeometryCases) {
+    assert.throws(
+      () =>
+        pendingSelectionFromResolvedSelection(rawSelection, "doc-1", {
+          ...validResolved,
+          pages: testCase.pages,
+        }),
+      /Pending selection (?:page 1 must have at least one rect|rect 0 on page 1 must have finite (?:coordinates|positive dimensions))/,
+      testCase.name,
+    );
+  }
 });

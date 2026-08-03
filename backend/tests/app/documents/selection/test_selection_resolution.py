@@ -316,6 +316,7 @@ async def test_selection_resolution_expands_statement_and_proof(
 
     assert result["text"] == markdown
     assert result["source_offsets"] == {"start": 0, "end": len(markdown)}
+    assert result["sentence_indices"] == [0, 1, 2, 3]
     assert result["pages"] == [
         {
             "page_index": 0,

@@ -2149,6 +2149,22 @@ export type PublicTextPart = {
 export type RagIndexingState = 'queued' | 'active' | 'completed' | 'interrupted';
 
 /**
+ * ResolvedSelectionPageRead
+ *
+ * Complete drawable geometry for one resolved-selection response page.
+ */
+export type ResolvedSelectionPageRead = {
+    /**
+     * Page Index
+     */
+    page_index: number;
+    /**
+     * Rects
+     */
+    rects: Array<StrictSelectionRect>;
+};
+
+/**
  * ResolvedSelectionResponse
  *
  * Compact browser contract for resolved text and durable selection anchors.
@@ -2161,7 +2177,7 @@ export type ResolvedSelectionResponse = {
     /**
      * Pages
      */
-    pages: Array<SelectionPageRead>;
+    pages: Array<ResolvedSelectionPageRead>;
     /**
      * Sentence Indices
      */
@@ -2192,7 +2208,7 @@ export type SelectionOffsetRange = {
 /**
  * SelectionPageRead
  *
- * Resolved selection rectangles grouped by zero-based PDF page.
+ * Persisted selection rectangles grouped by zero-based PDF page.
  */
 export type SelectionPageRead = {
     /**
@@ -2202,29 +2218,7 @@ export type SelectionPageRead = {
     /**
      * Rects
      */
-    rects: Array<SelectionRectRead>;
-};
-
-/**
- * SelectionRectRead
- */
-export type SelectionRectRead = {
-    /**
-     * X0
-     */
-    x0: number;
-    /**
-     * X1
-     */
-    x1: number;
-    /**
-     * Y0
-     */
-    y0: number;
-    /**
-     * Y1
-     */
-    y1: number;
+    rects: Array<StrictSelectionRect>;
 };
 
 /**

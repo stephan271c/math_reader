@@ -32,11 +32,19 @@ from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.schemas import StatementIndexRecord, statement_source_span
 from app.statement_index.service import StatementIndexService
 from app.selection.geometry import StrictSelectionRect
+from doc_processing.markdown.parsing import (
+    MarkdownSentenceSpan,
+    split_markdown_sentences,
+)
 from doc_processing.selection.resolution import (
     SelectionLineRegion,
     SelectionOffsets,
 )
 from tests.selection_result_builders import selection_resolution_result
+
+
+def _sentence_spans(markdown: str) -> tuple[MarkdownSentenceSpan, ...]:
+    return tuple(split_markdown_sentences(markdown))
 
 
 def _statement_record(
@@ -197,6 +205,7 @@ async def test_statement_context_includes_line_match_without_expandable_offsets(
         result = await expand_selection_to_statements(
             document_id=document_id,
             markdown_text=markdown,
+            sentence_spans=_sentence_spans(markdown),
             result=draft,
             session=session,
         )
@@ -228,6 +237,7 @@ async def test_statement_context_keeps_independent_proof_offsets(
         result = await expand_selection_to_statements(
             document_id=document_id,
             markdown_text=markdown,
+            sentence_spans=_sentence_spans(markdown),
             result=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
                 result=selection_resolution_result(
@@ -518,6 +528,7 @@ def test_apply_statement_expansion_rejects_accepted_candidate_without_offsets() 
         _apply_statement_expansion(
             result=original,
             markdown_text="Lemma. A statement.",
+            sentence_spans=_sentence_spans("Lemma. A statement."),
             expanded=[accepted_without_offsets],
         )
 
@@ -540,6 +551,7 @@ def test_apply_statement_expansion_preserves_broad_slice_for_disjoint_matches() 
     result = _apply_statement_expansion(
         result=original,
         markdown_text=markdown,
+        sentence_spans=_sentence_spans(markdown),
         expanded=[
             StatementSelectionMatch(
                 statement=_statement_record(
@@ -569,6 +581,7 @@ def test_apply_statement_expansion_preserves_broad_slice_for_disjoint_matches() 
         start=first_start,
         end=second_end,
     )
+    assert result.sentence_indices == [1, 2, 3, 4, 5]
 
 
 async def _seed_statement_document(
@@ -644,6 +657,7 @@ async def test_statement_context_expands_statement_without_proof(
         result = await expand_selection_to_statements(
             document_id=document_id,
             markdown_text=statement,
+            sentence_spans=_sentence_spans(statement),
             result=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
                 result=selection_resolution_result(
@@ -715,6 +729,7 @@ async def test_statement_context_below_threshold_keeps_selection_text_and_full_l
         result = await expand_selection_to_statements(
             document_id=document_id,
             markdown_text=markdown,
+            sentence_spans=_sentence_spans(markdown),
             result=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
                 result=selection_resolution_result(
@@ -729,7 +744,6 @@ async def test_statement_context_below_threshold_keeps_selection_text_and_full_l
         )
     assert result.text == statement[:selected_end]
     assert result.source_offsets == SelectionOffsets(start=0, end=selected_end)
-    assert result.resolved_pages is None
 
 
 async def test_statement_context_scores_line_regions_and_expands_deduped_regions(
@@ -797,6 +811,7 @@ async def test_statement_context_scores_line_regions_and_expands_deduped_regions
         result = await expand_selection_to_statements(
             document_id=document_id,
             markdown_text=markdown,
+            sentence_spans=_sentence_spans(markdown),
             result=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
                 result=selection_resolution_result(
@@ -845,7 +860,7 @@ async def test_statement_context_scores_line_regions_and_expands_deduped_regions
                 ],
             }
         ],
-        "sentence_indices": [],
+        "sentence_indices": [0, 1, 2, 3],
         "source_offsets": {"start": 0, "end": len(markdown)},
     }
 
@@ -921,6 +936,7 @@ async def test_statement_context_bbox_fallback_requires_page_and_overlap_thresho
         result = await expand_selection_to_statements(
             document_id=document_id,
             markdown_text=markdown,
+            sentence_spans=_sentence_spans(markdown),
             result=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
                 result=selection_resolution_result(
@@ -965,6 +981,7 @@ async def test_statement_context_without_offsets_or_line_regions_returns_selecti
         result = await expand_selection_to_statements(
             document_id=document_id,
             markdown_text="Unmapped selection.",
+            sentence_spans=_sentence_spans("Unmapped selection."),
             result=draft,
             session=session,
         )
@@ -1030,6 +1047,7 @@ async def test_dangling_relationship_does_not_block_compact_selection(
         result = await expand_selection_to_statements(
             document_id=document_id,
             markdown_text=statement,
+            sentence_spans=_sentence_spans(statement),
             result=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
                 result=selection_resolution_result(
@@ -1057,6 +1075,6 @@ async def test_dangling_relationship_does_not_block_compact_selection(
                 "rects": [{"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}],
             }
         ],
-        "sentence_indices": [],
+        "sentence_indices": [0, 1],
         "source_offsets": {"start": 0, "end": len(statement)},
     }

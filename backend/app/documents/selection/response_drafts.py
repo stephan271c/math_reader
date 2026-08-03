@@ -10,38 +10,22 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
+from pydantic import ValidationError
+
 from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.regions import AppLineRegion
 from app.documents.schemas import (
     ResolvedSelectionResponse,
-    SelectionPageRead,
-    SelectionRectRead,
+    ResolvedSelectionPageRead,
     SelectionResolvePageRequest,
 )
 from app.selection.contracts import SelectionOffsetRange
+from app.selection.geometry import StrictSelectionRect
 from doc_processing.selection.resolution import (
     SelectionLineRegion,
     SelectionOffsets,
     SelectionResolutionResult,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class SelectionResolvedRect:
-    """Resolved selection rectangle in the OCR/alignment coordinate space."""
-
-    x0: float
-    y0: float
-    x1: float
-    y1: float
-
-
-@dataclass(frozen=True, slots=True)
-class SelectionResolvedPage:
-    """Resolved rectangles grouped by zero-based PDF page index."""
-
-    page_index: int
-    rects: tuple[SelectionResolvedRect, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +37,6 @@ class ResolvedSelectionDraft:
     sentence_indices: list[int]
     source_offsets: SelectionOffsets
     line_regions: list[AppLineRegion]
-    resolved_pages: list[SelectionResolvedPage] | None = None
 
     @classmethod
     def from_resolution_result(
@@ -94,41 +77,19 @@ class ResolvedSelectionDraft:
     ) -> ResolvedSelectionResponse:
         """Project final facts into the compact browser contract."""
 
-        pages = self.resolved_pages or _pages_from_line_regions(self.line_regions)
-        if not pages:
+        pages = _pages_from_line_regions(self.line_regions)
+        if pages is None:
             pages = [
-                SelectionResolvedPage(
+                ResolvedSelectionPageRead(
                     page_index=page.page_index,
-                    rects=tuple(
-                        SelectionResolvedRect(
-                            x0=rect.x0,
-                            y0=rect.y0,
-                            x1=rect.x1,
-                            y1=rect.y1,
-                        )
-                        for rect in page.rects
-                    ),
+                    rects=list(page.rects),
                 )
                 for page in fallback_pages
             ]
         return ResolvedSelectionResponse(
             document_id=self.document_id,
             text=self.text,
-            pages=[
-                SelectionPageRead(
-                    page_index=page.page_index,
-                    rects=[
-                        SelectionRectRead(
-                            x0=rect.x0,
-                            y0=rect.y0,
-                            x1=rect.x1,
-                            y1=rect.y1,
-                        )
-                        for rect in page.rects
-                    ],
-                )
-                for page in pages
-            ],
+            pages=pages,
             source_offsets=SelectionOffsetRange(
                 start=self.source_offsets.start,
                 end=self.source_offsets.end,
@@ -139,17 +100,22 @@ class ResolvedSelectionDraft:
 
 def _pages_from_line_regions(
     regions: Sequence[AppLineRegion],
-) -> list[SelectionResolvedPage]:
-    pages: dict[int, list[SelectionResolvedRect]] = {}
+) -> list[ResolvedSelectionPageRead] | None:
+    if not regions:
+        return None
+
+    pages: dict[int, list[StrictSelectionRect]] = {}
     for region in regions:
         if region.bbox_2d is None:
-            continue
+            return None
         x0, y0, x1, y1 = region.bbox_2d
-        pages.setdefault(region.page_index, []).append(
-            SelectionResolvedRect(x0=x0, y0=y0, x1=x1, y1=y1)
-        )
+        try:
+            rect = StrictSelectionRect(x0=x0, y0=y0, x1=x1, y1=y1)
+        except ValidationError:
+            return None
+        pages.setdefault(region.page_index, []).append(rect)
     return [
-        SelectionResolvedPage(page_index=page_index, rects=tuple(rects))
+        ResolvedSelectionPageRead(page_index=page_index, rects=rects)
         for page_index, rects in sorted(pages.items())
     ]
 

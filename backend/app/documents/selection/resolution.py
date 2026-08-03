@@ -105,12 +105,13 @@ class SelectionResolutionService:
             session=session,
         )
 
+        sentence_spans = _sentence_spans_for_source(source)
         result = resolve_from_alignment_index(
             alignment=alignment_index,
             pages=geometry,
             raw_text=raw_text,
             markdown_text=source.ocr_markdown,
-            sentence_spans=_sentence_spans_for_source(source),
+            sentence_spans=sentence_spans,
         )
         if result is not None:
             # Statement expansion is post-processing. It never changes the
@@ -122,6 +123,7 @@ class SelectionResolutionService:
             draft = await expand_selection_to_statements(
                 document_id=source.document_id,
                 markdown_text=source.ocr_markdown,
+                sentence_spans=sentence_spans,
                 result=draft,
                 session=session,
             )
