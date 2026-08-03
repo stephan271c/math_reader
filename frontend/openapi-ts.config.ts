@@ -18,7 +18,7 @@ export default defineConfig({
     "@hey-api/typescript",
     {
       name: "@hey-api/sdk",
-      responseStyle: "fields",
+      responseStyle: "data",
     },
   ],
 });

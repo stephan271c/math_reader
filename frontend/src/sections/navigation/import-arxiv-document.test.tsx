@@ -38,7 +38,6 @@ function createQueryClient(): QueryClient {
 
 function documentFixture(id = "doc-arxiv"): DocumentRead {
   return {
-    checksum_sha256: "a".repeat(64),
     created_at: "2026-07-21T12:00:00Z",
     file_size: 1234,
     id,

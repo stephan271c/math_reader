@@ -2,7 +2,7 @@ import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
 import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
 import { listProjectDocuments, listProjects } from "@/lib/api-client/sdk.gen";
-import { backendClient, responseData } from "@/lib/api/client";
+import { backendClient } from "@/lib/api/client";
 import { listProjectChatThreadsForApi } from "@/lib/api/chat";
 import type { ChatThreadSummary } from "@/lib/chat/types";
 import { isDocumentProcessing } from "@/lib/document-status";
@@ -28,13 +28,11 @@ export function projectsQueryOptions(
   return queryOptions<ProjectRead[], Error>({
     queryKey: queryKeys.projects(apiUrl),
     queryFn: ({ signal }) =>
-      responseData(
-        listProjects({
-          client: backendClient(apiUrl),
-          ...requestOptions,
-          signal,
-        }),
-      ),
+      listProjects({
+        client: backendClient(apiUrl),
+        ...requestOptions,
+        signal,
+      }),
   });
 }
 
@@ -46,14 +44,12 @@ export function projectDocumentsQueryOptions(
   return queryOptions<DocumentRead[], Error>({
     queryKey: queryKeys.projectDocuments(apiUrl, projectId),
     queryFn: ({ signal }) =>
-      responseData(
-        listProjectDocuments({
-          client: backendClient(apiUrl),
-          path: { project_id: projectId },
-          ...requestOptions,
-          signal,
-        }),
-      ),
+      listProjectDocuments({
+        client: backendClient(apiUrl),
+        path: { project_id: projectId },
+        ...requestOptions,
+        signal,
+      }),
     refetchInterval: (query) =>
       query.state.data?.some(isDocumentProcessing)
         ? DOCUMENT_STATUS_POLL_INTERVAL_MS

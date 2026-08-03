@@ -14,7 +14,7 @@ import {
   deleteProject as deleteProjectRequest,
   updateProject,
 } from "@/lib/api-client/sdk.gen";
-import { backendClient, responseData } from "@/lib/api/client";
+import { backendClient } from "@/lib/api/client";
 import { removeDeletedProjectFromCache } from "@/lib/chat/threads/destructive-cache";
 import { queryKeys } from "@/lib/query-keys";
 import { projectsQueryOptions } from "@/lib/workspace/query-options";
@@ -134,12 +134,10 @@ export function useProjectMutations({
     mutationKey: projectMutationKeys.create,
     mutationFn: async (variables) => {
       if (variables.kind === "create") {
-        return responseData(
-          createProjectRequest({
-            body: { name: variables.name },
-            client: backendClient(variables.apiUrl),
-          }),
-        );
+        return createProjectRequest({
+          body: { name: variables.name },
+          client: backendClient(variables.apiUrl),
+        });
       }
 
       const projectsKey = queryKeys.projects(variables.apiUrl);
@@ -156,12 +154,10 @@ export function useProjectMutations({
       }
 
       try {
-        return await responseData(
-          createProjectRequest({
-            body: { name: variables.name },
-            client: backendClient(variables.apiUrl),
-          }),
-        );
+        return await createProjectRequest({
+          body: { name: variables.name },
+          client: backendClient(variables.apiUrl),
+        });
       } catch (error) {
         if (!isApiErrorCode(error, "project_name_conflict")) {
           throw error;
@@ -202,13 +198,11 @@ export function useProjectMutations({
   >({
     mutationKey: projectMutationKeys.rename,
     mutationFn: (variables) =>
-      responseData(
-        updateProject({
-          body: { name: variables.name },
-          client: backendClient(variables.apiUrl),
-          path: { project_id: variables.projectId },
-        }),
-      ),
+      updateProject({
+        body: { name: variables.name },
+        client: backendClient(variables.apiUrl),
+        path: { project_id: variables.projectId },
+      }),
   });
 
   const { mutateAsync: mutateDeleteProject } = useMutation<

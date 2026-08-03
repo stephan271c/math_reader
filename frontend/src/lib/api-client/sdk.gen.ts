@@ -21,12 +21,17 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
 /**
  * Get Chat Thread
  */
-export const getChatThread = <ThrowOnError extends boolean = true>(options: Options<GetChatThreadData, ThrowOnError>): RequestResult<GetChatThreadResponses, GetChatThreadErrors, ThrowOnError> => (options.client ?? client).get<GetChatThreadResponses, GetChatThreadErrors, ThrowOnError>({ url: '/api/v1/chat/threads/{thread_id}', ...options });
+export const getChatThread = <ThrowOnError extends boolean = true>(options: Options<GetChatThreadData, ThrowOnError>): RequestResult<GetChatThreadResponses, GetChatThreadErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetChatThreadResponses, GetChatThreadErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/chat/threads/{thread_id}',
+    ...options
+});
 
 /**
  * Update Chat Thread
  */
-export const updateChatThread = <ThrowOnError extends boolean = true>(options: Options<UpdateChatThreadData, ThrowOnError>): RequestResult<UpdateChatThreadResponses, UpdateChatThreadErrors, ThrowOnError> => (options.client ?? client).patch<UpdateChatThreadResponses, UpdateChatThreadErrors, ThrowOnError>({
+export const updateChatThread = <ThrowOnError extends boolean = true>(options: Options<UpdateChatThreadData, ThrowOnError>): RequestResult<UpdateChatThreadResponses, UpdateChatThreadErrors, ThrowOnError, 'data'> => (options.client ?? client).patch<UpdateChatThreadResponses, UpdateChatThreadErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     url: '/api/v1/chat/threads/{thread_id}',
     ...options,
     headers: {
@@ -40,17 +45,26 @@ export const updateChatThread = <ThrowOnError extends boolean = true>(options: O
  *
  * Cancel and await the lifecycle active when this request is handled.
  */
-export const stopActiveChatResponseStream = <ThrowOnError extends boolean = true>(options: Options<StopActiveChatResponseStreamData, ThrowOnError>): RequestResult<StopActiveChatResponseStreamResponses, StopActiveChatResponseStreamErrors, ThrowOnError> => (options.client ?? client).delete<StopActiveChatResponseStreamResponses, StopActiveChatResponseStreamErrors, ThrowOnError>({ url: '/api/v1/chat/threads/{thread_id}/active-stream', ...options });
+export const stopActiveChatResponseStream = <ThrowOnError extends boolean = true>(options: Options<StopActiveChatResponseStreamData, ThrowOnError>): RequestResult<StopActiveChatResponseStreamResponses, StopActiveChatResponseStreamErrors, ThrowOnError, 'data'> => (options.client ?? client).delete<StopActiveChatResponseStreamResponses, StopActiveChatResponseStreamErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/chat/threads/{thread_id}/active-stream',
+    ...options
+});
 
 /**
  * List Chat Thread Messages
  */
-export const listChatThreadMessages = <ThrowOnError extends boolean = true>(options: Options<ListChatThreadMessagesData, ThrowOnError>): RequestResult<ListChatThreadMessagesResponses, ListChatThreadMessagesErrors, ThrowOnError> => (options.client ?? client).get<ListChatThreadMessagesResponses, ListChatThreadMessagesErrors, ThrowOnError>({ url: '/api/v1/chat/threads/{thread_id}/messages', ...options });
+export const listChatThreadMessages = <ThrowOnError extends boolean = true>(options: Options<ListChatThreadMessagesData, ThrowOnError>): RequestResult<ListChatThreadMessagesResponses, ListChatThreadMessagesErrors, ThrowOnError, 'data'> => (options.client ?? client).get<ListChatThreadMessagesResponses, ListChatThreadMessagesErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/chat/threads/{thread_id}/messages',
+    ...options
+});
 
 /**
  * Fork Chat Thread At Message
  */
-export const forkChatThreadAtMessage = <ThrowOnError extends boolean = true>(options: Options<ForkChatThreadAtMessageData, ThrowOnError>): RequestResult<ForkChatThreadAtMessageResponses, ForkChatThreadAtMessageErrors, ThrowOnError> => (options.client ?? client).post<ForkChatThreadAtMessageResponses, ForkChatThreadAtMessageErrors, ThrowOnError>({
+export const forkChatThreadAtMessage = <ThrowOnError extends boolean = true>(options: Options<ForkChatThreadAtMessageData, ThrowOnError>): RequestResult<ForkChatThreadAtMessageResponses, ForkChatThreadAtMessageErrors, ThrowOnError, 'data'> => (options.client ?? client).post<ForkChatThreadAtMessageResponses, ForkChatThreadAtMessageErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     url: '/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/fork',
     ...options,
     headers: {
@@ -64,14 +78,19 @@ export const forkChatThreadAtMessage = <ThrowOnError extends boolean = true>(opt
  *
  * Stream complete current-state observations without a replay cursor.
  */
-export const observeChatThread = <ThrowOnError extends boolean = true>(options: Options<ObserveChatThreadData, ThrowOnError, ObserveChatThreadResponse>): Promise<ServerSentEventsResult<ObserveChatThreadResponses>> => (options.client ?? client).sse.get<ObserveChatThreadResponses, ObserveChatThreadErrors, ThrowOnError>({ url: '/api/v1/chat/threads/{thread_id}/observation', ...options });
+export const observeChatThread = <ThrowOnError extends boolean = true>(options: Options<ObserveChatThreadData, ThrowOnError, ObserveChatThreadResponse>): Promise<ServerSentEventsResult<ObserveChatThreadResponses>> => (options.client ?? client).sse.get<ObserveChatThreadResponses, ObserveChatThreadErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/chat/threads/{thread_id}/observation',
+    ...options
+});
 
 /**
  * Stream Chat Response
  *
  * Admit one canonical generation and attach its initial reader.
  */
-export const streamChatResponse = <ThrowOnError extends boolean = true>(options: Options<StreamChatResponseData, ThrowOnError, unknown>): Promise<ServerSentEventsResult<StreamChatResponseResponses>> => (options.client ?? client).sse.post<StreamChatResponseResponses, StreamChatResponseErrors, ThrowOnError>({
+export const streamChatResponse = <ThrowOnError extends boolean = true>(options: Options<StreamChatResponseData, ThrowOnError, unknown>): Promise<ServerSentEventsResult<StreamChatResponseResponses>> => (options.client ?? client).sse.post<StreamChatResponseResponses, StreamChatResponseErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     url: '/api/v1/chat/threads/{thread_id}/stream',
     ...options,
     headers: {
@@ -85,27 +104,44 @@ export const streamChatResponse = <ThrowOnError extends boolean = true>(options:
  *
  * Replay and follow the exact active stream, or fall back to history.
  */
-export const resumeChatResponseStream = <ThrowOnError extends boolean = true>(options: Options<ResumeChatResponseStreamData, ThrowOnError, ResumeChatResponseStreamResponse>): Promise<ServerSentEventsResult<ResumeChatResponseStreamResponses>> => (options.client ?? client).sse.get<ResumeChatResponseStreamResponses, ResumeChatResponseStreamErrors, ThrowOnError>({ url: '/api/v1/chat/threads/{thread_id}/streams/{stream_id}', ...options });
+export const resumeChatResponseStream = <ThrowOnError extends boolean = true>(options: Options<ResumeChatResponseStreamData, ThrowOnError, ResumeChatResponseStreamResponse>): Promise<ServerSentEventsResult<ResumeChatResponseStreamResponses>> => (options.client ?? client).sse.get<ResumeChatResponseStreamResponses, ResumeChatResponseStreamErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/chat/threads/{thread_id}/streams/{stream_id}',
+    ...options
+});
 
 /**
  * List Documents
  */
-export const listDocuments = <ThrowOnError extends boolean = true>(options?: Options<ListDocumentsData, ThrowOnError>): RequestResult<ListDocumentsResponses, ListDocumentsErrors, ThrowOnError> => (options?.client ?? client).get<ListDocumentsResponses, ListDocumentsErrors, ThrowOnError>({ url: '/api/v1/documents', ...options });
+export const listDocuments = <ThrowOnError extends boolean = true>(options?: Options<ListDocumentsData, ThrowOnError>): RequestResult<ListDocumentsResponses, ListDocumentsErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<ListDocumentsResponses, ListDocumentsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/documents',
+    ...options
+});
 
 /**
  * Get Document
  */
-export const getDocument = <ThrowOnError extends boolean = true>(options: Options<GetDocumentData, ThrowOnError>): RequestResult<GetDocumentResponses, GetDocumentErrors, ThrowOnError> => (options.client ?? client).get<GetDocumentResponses, GetDocumentErrors, ThrowOnError>({ url: '/api/v1/documents/{document_id}', ...options });
+export const getDocument = <ThrowOnError extends boolean = true>(options: Options<GetDocumentData, ThrowOnError>): RequestResult<GetDocumentResponses, GetDocumentErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetDocumentResponses, GetDocumentErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/documents/{document_id}',
+    ...options
+});
 
 /**
  * List Document Chat Anchors
  */
-export const listDocumentChatAnchors = <ThrowOnError extends boolean = true>(options: Options<ListDocumentChatAnchorsData, ThrowOnError>): RequestResult<ListDocumentChatAnchorsResponses, ListDocumentChatAnchorsErrors, ThrowOnError> => (options.client ?? client).get<ListDocumentChatAnchorsResponses, ListDocumentChatAnchorsErrors, ThrowOnError>({ url: '/api/v1/documents/{document_id}/chat-anchors', ...options });
+export const listDocumentChatAnchors = <ThrowOnError extends boolean = true>(options: Options<ListDocumentChatAnchorsData, ThrowOnError>): RequestResult<ListDocumentChatAnchorsResponses, ListDocumentChatAnchorsErrors, ThrowOnError, 'data'> => (options.client ?? client).get<ListDocumentChatAnchorsResponses, ListDocumentChatAnchorsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/documents/{document_id}/chat-anchors',
+    ...options
+});
 
 /**
  * Create Document Chat Anchor
  */
-export const createDocumentChatAnchor = <ThrowOnError extends boolean = true>(options: Options<CreateDocumentChatAnchorData, ThrowOnError>): RequestResult<CreateDocumentChatAnchorResponses, CreateDocumentChatAnchorErrors, ThrowOnError> => (options.client ?? client).post<CreateDocumentChatAnchorResponses, CreateDocumentChatAnchorErrors, ThrowOnError>({
+export const createDocumentChatAnchor = <ThrowOnError extends boolean = true>(options: Options<CreateDocumentChatAnchorData, ThrowOnError>): RequestResult<CreateDocumentChatAnchorResponses, CreateDocumentChatAnchorErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CreateDocumentChatAnchorResponses, CreateDocumentChatAnchorErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     url: '/api/v1/documents/{document_id}/chat-anchors',
     ...options,
     headers: {
@@ -117,7 +153,11 @@ export const createDocumentChatAnchor = <ThrowOnError extends boolean = true>(op
 /**
  * Delete Document Chat Anchor
  */
-export const deleteDocumentChatAnchor = <ThrowOnError extends boolean = true>(options: Options<DeleteDocumentChatAnchorData, ThrowOnError>): RequestResult<DeleteDocumentChatAnchorResponses, DeleteDocumentChatAnchorErrors, ThrowOnError> => (options.client ?? client).delete<DeleteDocumentChatAnchorResponses, DeleteDocumentChatAnchorErrors, ThrowOnError>({ url: '/api/v1/documents/{document_id}/chat-anchors/{anchor_id}', ...options });
+export const deleteDocumentChatAnchor = <ThrowOnError extends boolean = true>(options: Options<DeleteDocumentChatAnchorData, ThrowOnError>): RequestResult<DeleteDocumentChatAnchorResponses, DeleteDocumentChatAnchorErrors, ThrowOnError, 'data'> => (options.client ?? client).delete<DeleteDocumentChatAnchorResponses, DeleteDocumentChatAnchorErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/documents/{document_id}/chat-anchors/{anchor_id}',
+    ...options
+});
 
 /**
  * Retry Document Ocr
@@ -129,7 +169,8 @@ export const deleteDocumentChatAnchor = <ThrowOnError extends boolean = true>(op
  * document and translated to a service-unavailable API error. A concurrent
  * caller that observes the committed pending state does not publish twice.
  */
-export const retryDocumentOcr = <ThrowOnError extends boolean = true>(options: Options<RetryDocumentOcrData, ThrowOnError>): RequestResult<RetryDocumentOcrResponses, RetryDocumentOcrErrors, ThrowOnError> => (options.client ?? client).post<RetryDocumentOcrResponses, RetryDocumentOcrErrors, ThrowOnError>({
+export const retryDocumentOcr = <ThrowOnError extends boolean = true>(options: Options<RetryDocumentOcrData, ThrowOnError>): RequestResult<RetryDocumentOcrResponses, RetryDocumentOcrErrors, ThrowOnError, 'data'> => (options.client ?? client).post<RetryDocumentOcrResponses, RetryDocumentOcrErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     url: '/api/v1/documents/{document_id}/ocr/retry',
     ...options,
     headers: {
@@ -143,22 +184,31 @@ export const retryDocumentOcr = <ThrowOnError extends boolean = true>(options: O
  *
  * Serve the current PDF, preferring annotated bytes over source bytes.
  */
-export const getDocumentPdf = <ThrowOnError extends boolean = true>(options: Options<GetDocumentPdfData, ThrowOnError>): RequestResult<GetDocumentPdfResponses, GetDocumentPdfErrors, ThrowOnError> => (options.client ?? client).get<GetDocumentPdfResponses, GetDocumentPdfErrors, ThrowOnError>({ url: '/api/v1/documents/{document_id}/pdf', ...options });
+export const getDocumentPdf = <ThrowOnError extends boolean = true>(options: Options<GetDocumentPdfData, ThrowOnError>): RequestResult<GetDocumentPdfResponses, GetDocumentPdfErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetDocumentPdfResponses, GetDocumentPdfErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/documents/{document_id}/pdf',
+    ...options
+});
 
 /**
  * Reset Annotated Document Pdf
  *
  * Remove annotated bytes and return the document's annotation metadata.
  */
-export const resetAnnotatedDocumentPdf = <ThrowOnError extends boolean = true>(options: Options<ResetAnnotatedDocumentPdfData, ThrowOnError>): RequestResult<ResetAnnotatedDocumentPdfResponses, ResetAnnotatedDocumentPdfErrors, ThrowOnError> => (options.client ?? client).delete<ResetAnnotatedDocumentPdfResponses, ResetAnnotatedDocumentPdfErrors, ThrowOnError>({ url: '/api/v1/documents/{document_id}/pdf/annotated', ...options });
+export const resetAnnotatedDocumentPdf = <ThrowOnError extends boolean = true>(options: Options<ResetAnnotatedDocumentPdfData, ThrowOnError>): RequestResult<ResetAnnotatedDocumentPdfResponses, ResetAnnotatedDocumentPdfErrors, ThrowOnError, 'data'> => (options.client ?? client).delete<ResetAnnotatedDocumentPdfResponses, ResetAnnotatedDocumentPdfErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/documents/{document_id}/pdf/annotated',
+    ...options
+});
 
 /**
  * Save Annotated Document Pdf
  *
  * Validate and store annotated PDF bytes without replacing the source PDF.
  */
-export const saveAnnotatedDocumentPdf = <ThrowOnError extends boolean = true>(options: Options<SaveAnnotatedDocumentPdfData, ThrowOnError>): RequestResult<SaveAnnotatedDocumentPdfResponses, SaveAnnotatedDocumentPdfErrors, ThrowOnError> => (options.client ?? client).put<SaveAnnotatedDocumentPdfResponses, SaveAnnotatedDocumentPdfErrors, ThrowOnError>({
+export const saveAnnotatedDocumentPdf = <ThrowOnError extends boolean = true>(options: Options<SaveAnnotatedDocumentPdfData, ThrowOnError>): RequestResult<SaveAnnotatedDocumentPdfResponses, SaveAnnotatedDocumentPdfErrors, ThrowOnError, 'data'> => (options.client ?? client).put<SaveAnnotatedDocumentPdfResponses, SaveAnnotatedDocumentPdfErrors, ThrowOnError, 'data'>({
     ...formDataBodySerializer,
+    responseStyle: 'data',
     url: '/api/v1/documents/{document_id}/pdf/annotated',
     ...options,
     headers: {
@@ -172,7 +222,11 @@ export const saveAnnotatedDocumentPdf = <ThrowOnError extends boolean = true>(op
  *
  * Serve the original source PDF uploaded for the document.
  */
-export const getOriginalDocumentPdf = <ThrowOnError extends boolean = true>(options: Options<GetOriginalDocumentPdfData, ThrowOnError>): RequestResult<GetOriginalDocumentPdfResponses, GetOriginalDocumentPdfErrors, ThrowOnError> => (options.client ?? client).get<GetOriginalDocumentPdfResponses, GetOriginalDocumentPdfErrors, ThrowOnError>({ url: '/api/v1/documents/{document_id}/pdf/original', ...options });
+export const getOriginalDocumentPdf = <ThrowOnError extends boolean = true>(options: Options<GetOriginalDocumentPdfData, ThrowOnError>): RequestResult<GetOriginalDocumentPdfResponses, GetOriginalDocumentPdfErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetOriginalDocumentPdfResponses, GetOriginalDocumentPdfErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/documents/{document_id}/pdf/original',
+    ...options
+});
 
 /**
  * Retry Document Rag
@@ -183,7 +237,11 @@ export const getOriginalDocumentPdf = <ThrowOnError extends boolean = true>(opti
  * ``indexing_pending`` document can transition to ``chunks_pending``. The
  * conditional transition prevents duplicate requests before the worker starts.
  */
-export const retryDocumentRag = <ThrowOnError extends boolean = true>(options: Options<RetryDocumentRagData, ThrowOnError>): RequestResult<RetryDocumentRagResponses, RetryDocumentRagErrors, ThrowOnError> => (options.client ?? client).post<RetryDocumentRagResponses, RetryDocumentRagErrors, ThrowOnError>({ url: '/api/v1/documents/{document_id}/rag/retry', ...options });
+export const retryDocumentRag = <ThrowOnError extends boolean = true>(options: Options<RetryDocumentRagData, ThrowOnError>): RequestResult<RetryDocumentRagResponses, RetryDocumentRagErrors, ThrowOnError, 'data'> => (options.client ?? client).post<RetryDocumentRagResponses, RetryDocumentRagErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/documents/{document_id}/rag/retry',
+    ...options
+});
 
 /**
  * Resolve Document Selection
@@ -194,7 +252,8 @@ export const retryDocumentRag = <ThrowOnError extends boolean = true>(options: O
  * exposes OCR markdown text, source offsets, statement context, and debug
  * metrics. Missing or stale shards become document-alignment API errors.
  */
-export const resolveDocumentSelection = <ThrowOnError extends boolean = true>(options: Options<ResolveDocumentSelectionData, ThrowOnError>): RequestResult<ResolveDocumentSelectionResponses, ResolveDocumentSelectionErrors, ThrowOnError> => (options.client ?? client).post<ResolveDocumentSelectionResponses, ResolveDocumentSelectionErrors, ThrowOnError>({
+export const resolveDocumentSelection = <ThrowOnError extends boolean = true>(options: Options<ResolveDocumentSelectionData, ThrowOnError>): RequestResult<ResolveDocumentSelectionResponses, ResolveDocumentSelectionErrors, ThrowOnError, 'data'> => (options.client ?? client).post<ResolveDocumentSelectionResponses, ResolveDocumentSelectionErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     url: '/api/v1/documents/{document_id}/selection/resolve',
     ...options,
     headers: {
@@ -208,20 +267,24 @@ export const resolveDocumentSelection = <ThrowOnError extends boolean = true>(op
  *
  * Return lightweight statement index entries for document navigation.
  */
-export const listDocumentStatementCatalog = <ThrowOnError extends boolean = true>(options: Options<ListDocumentStatementCatalogData, ThrowOnError>): RequestResult<ListDocumentStatementCatalogResponses, ListDocumentStatementCatalogErrors, ThrowOnError> => (options.client ?? client).get<ListDocumentStatementCatalogResponses, ListDocumentStatementCatalogErrors, ThrowOnError>({ url: '/api/v1/documents/{document_id}/statement-catalog', ...options });
+export const listDocumentStatementCatalog = <ThrowOnError extends boolean = true>(options: Options<ListDocumentStatementCatalogData, ThrowOnError>): RequestResult<ListDocumentStatementCatalogResponses, ListDocumentStatementCatalogErrors, ThrowOnError, 'data'> => (options.client ?? client).get<ListDocumentStatementCatalogResponses, ListDocumentStatementCatalogErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/documents/{document_id}/statement-catalog',
+    ...options
+});
 
 /**
  * Resume Document Statements
  *
  * Start or resume statement extraction with explicit current settings.
  *
- * OCR-ready and failed documents atomically enter pending state.
- * Enqueue-capable attempts require current persisted PDF-line-index metadata.
- * Already-pending documents are returned without a second enqueue. When a
- * worker dispatch is needed, pending state is committed before queuing and
- * dispatch failures are translated to a service-unavailable API error.
+ * OCR-ready, failed, and explicitly retried pending documents require current
+ * persisted PDF-line-index metadata. Pending state is committed before broker
+ * publication so workers can load it from another session. If the process dies
+ * in that gap, the same endpoint republishes the pending resumable work.
  */
-export const resumeDocumentStatements = <ThrowOnError extends boolean = true>(options: Options<ResumeDocumentStatementsData, ThrowOnError>): RequestResult<ResumeDocumentStatementsResponses, ResumeDocumentStatementsErrors, ThrowOnError> => (options.client ?? client).post<ResumeDocumentStatementsResponses, ResumeDocumentStatementsErrors, ThrowOnError>({
+export const resumeDocumentStatements = <ThrowOnError extends boolean = true>(options: Options<ResumeDocumentStatementsData, ThrowOnError>): RequestResult<ResumeDocumentStatementsResponses, ResumeDocumentStatementsErrors, ThrowOnError, 'data'> => (options.client ?? client).post<ResumeDocumentStatementsResponses, ResumeDocumentStatementsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     url: '/api/v1/documents/{document_id}/statements/resume',
     ...options,
     headers: {
@@ -235,17 +298,26 @@ export const resumeDocumentStatements = <ThrowOnError extends boolean = true>(op
  *
  * Return one statement with statement/proof text and source locations.
  */
-export const getDocumentStatementDetail = <ThrowOnError extends boolean = true>(options: Options<GetDocumentStatementDetailData, ThrowOnError>): RequestResult<GetDocumentStatementDetailResponses, GetDocumentStatementDetailErrors, ThrowOnError> => (options.client ?? client).get<GetDocumentStatementDetailResponses, GetDocumentStatementDetailErrors, ThrowOnError>({ url: '/api/v1/documents/{document_id}/statements/{statement_index}', ...options });
+export const getDocumentStatementDetail = <ThrowOnError extends boolean = true>(options: Options<GetDocumentStatementDetailData, ThrowOnError>): RequestResult<GetDocumentStatementDetailResponses, GetDocumentStatementDetailErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetDocumentStatementDetailResponses, GetDocumentStatementDetailErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/documents/{document_id}/statements/{statement_index}',
+    ...options
+});
 
 /**
  * List Projects
  */
-export const listProjects = <ThrowOnError extends boolean = true>(options?: Options<ListProjectsData, ThrowOnError>): RequestResult<ListProjectsResponses, ListProjectsErrors, ThrowOnError> => (options?.client ?? client).get<ListProjectsResponses, ListProjectsErrors, ThrowOnError>({ url: '/api/v1/projects', ...options });
+export const listProjects = <ThrowOnError extends boolean = true>(options?: Options<ListProjectsData, ThrowOnError>): RequestResult<ListProjectsResponses, ListProjectsErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<ListProjectsResponses, ListProjectsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/projects',
+    ...options
+});
 
 /**
  * Create Project
  */
-export const createProject = <ThrowOnError extends boolean = true>(options: Options<CreateProjectData, ThrowOnError>): RequestResult<CreateProjectResponses, CreateProjectErrors, ThrowOnError> => (options.client ?? client).post<CreateProjectResponses, CreateProjectErrors, ThrowOnError>({
+export const createProject = <ThrowOnError extends boolean = true>(options: Options<CreateProjectData, ThrowOnError>): RequestResult<CreateProjectResponses, CreateProjectErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CreateProjectResponses, CreateProjectErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     url: '/api/v1/projects',
     ...options,
     headers: {
@@ -259,17 +331,26 @@ export const createProject = <ThrowOnError extends boolean = true>(options: Opti
  *
  * Delete a project, its chats, and documents no other project references.
  */
-export const deleteProject = <ThrowOnError extends boolean = true>(options: Options<DeleteProjectData, ThrowOnError>): RequestResult<DeleteProjectResponses, DeleteProjectErrors, ThrowOnError> => (options.client ?? client).delete<DeleteProjectResponses, DeleteProjectErrors, ThrowOnError>({ url: '/api/v1/projects/{project_id}', ...options });
+export const deleteProject = <ThrowOnError extends boolean = true>(options: Options<DeleteProjectData, ThrowOnError>): RequestResult<DeleteProjectResponses, DeleteProjectErrors, ThrowOnError, 'data'> => (options.client ?? client).delete<DeleteProjectResponses, DeleteProjectErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/projects/{project_id}',
+    ...options
+});
 
 /**
  * Get Project
  */
-export const getProject = <ThrowOnError extends boolean = true>(options: Options<GetProjectData, ThrowOnError>): RequestResult<GetProjectResponses, GetProjectErrors, ThrowOnError> => (options.client ?? client).get<GetProjectResponses, GetProjectErrors, ThrowOnError>({ url: '/api/v1/projects/{project_id}', ...options });
+export const getProject = <ThrowOnError extends boolean = true>(options: Options<GetProjectData, ThrowOnError>): RequestResult<GetProjectResponses, GetProjectErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetProjectResponses, GetProjectErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/projects/{project_id}',
+    ...options
+});
 
 /**
  * Update Project
  */
-export const updateProject = <ThrowOnError extends boolean = true>(options: Options<UpdateProjectData, ThrowOnError>): RequestResult<UpdateProjectResponses, UpdateProjectErrors, ThrowOnError> => (options.client ?? client).patch<UpdateProjectResponses, UpdateProjectErrors, ThrowOnError>({
+export const updateProject = <ThrowOnError extends boolean = true>(options: Options<UpdateProjectData, ThrowOnError>): RequestResult<UpdateProjectResponses, UpdateProjectErrors, ThrowOnError, 'data'> => (options.client ?? client).patch<UpdateProjectResponses, UpdateProjectErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     url: '/api/v1/projects/{project_id}',
     ...options,
     headers: {
@@ -281,12 +362,17 @@ export const updateProject = <ThrowOnError extends boolean = true>(options: Opti
 /**
  * List Project Chat Threads
  */
-export const listProjectChatThreads = <ThrowOnError extends boolean = true>(options: Options<ListProjectChatThreadsData, ThrowOnError>): RequestResult<ListProjectChatThreadsResponses, ListProjectChatThreadsErrors, ThrowOnError> => (options.client ?? client).get<ListProjectChatThreadsResponses, ListProjectChatThreadsErrors, ThrowOnError>({ url: '/api/v1/projects/{project_id}/chat/threads', ...options });
+export const listProjectChatThreads = <ThrowOnError extends boolean = true>(options: Options<ListProjectChatThreadsData, ThrowOnError>): RequestResult<ListProjectChatThreadsResponses, ListProjectChatThreadsErrors, ThrowOnError, 'data'> => (options.client ?? client).get<ListProjectChatThreadsResponses, ListProjectChatThreadsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/projects/{project_id}/chat/threads',
+    ...options
+});
 
 /**
  * Create Project Chat Thread
  */
-export const createProjectChatThread = <ThrowOnError extends boolean = true>(options: Options<CreateProjectChatThreadData, ThrowOnError>): RequestResult<CreateProjectChatThreadResponses, CreateProjectChatThreadErrors, ThrowOnError> => (options.client ?? client).post<CreateProjectChatThreadResponses, CreateProjectChatThreadErrors, ThrowOnError>({
+export const createProjectChatThread = <ThrowOnError extends boolean = true>(options: Options<CreateProjectChatThreadData, ThrowOnError>): RequestResult<CreateProjectChatThreadResponses, CreateProjectChatThreadErrors, ThrowOnError, 'data'> => (options.client ?? client).post<CreateProjectChatThreadResponses, CreateProjectChatThreadErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     url: '/api/v1/projects/{project_id}/chat/threads',
     ...options,
     headers: {
@@ -298,19 +384,28 @@ export const createProjectChatThread = <ThrowOnError extends boolean = true>(opt
 /**
  * Delete Project Chat Thread
  */
-export const deleteProjectChatThread = <ThrowOnError extends boolean = true>(options: Options<DeleteProjectChatThreadData, ThrowOnError>): RequestResult<DeleteProjectChatThreadResponses, DeleteProjectChatThreadErrors, ThrowOnError> => (options.client ?? client).delete<DeleteProjectChatThreadResponses, DeleteProjectChatThreadErrors, ThrowOnError>({ url: '/api/v1/projects/{project_id}/chat/threads/{thread_id}', ...options });
+export const deleteProjectChatThread = <ThrowOnError extends boolean = true>(options: Options<DeleteProjectChatThreadData, ThrowOnError>): RequestResult<DeleteProjectChatThreadResponses, DeleteProjectChatThreadErrors, ThrowOnError, 'data'> => (options.client ?? client).delete<DeleteProjectChatThreadResponses, DeleteProjectChatThreadErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/projects/{project_id}/chat/threads/{thread_id}',
+    ...options
+});
 
 /**
  * List Project Documents
  */
-export const listProjectDocuments = <ThrowOnError extends boolean = true>(options: Options<ListProjectDocumentsData, ThrowOnError>): RequestResult<ListProjectDocumentsResponses, ListProjectDocumentsErrors, ThrowOnError> => (options.client ?? client).get<ListProjectDocumentsResponses, ListProjectDocumentsErrors, ThrowOnError>({ url: '/api/v1/projects/{project_id}/documents', ...options });
+export const listProjectDocuments = <ThrowOnError extends boolean = true>(options: Options<ListProjectDocumentsData, ThrowOnError>): RequestResult<ListProjectDocumentsResponses, ListProjectDocumentsErrors, ThrowOnError, 'data'> => (options.client ?? client).get<ListProjectDocumentsResponses, ListProjectDocumentsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/projects/{project_id}/documents',
+    ...options
+});
 
 /**
  * Import Arxiv Project Document
  *
  * Resolve one exact arXiv version, persist it, and optionally enqueue OCR.
  */
-export const importArxivProjectDocument = <ThrowOnError extends boolean = true>(options: Options<ImportArxivProjectDocumentData, ThrowOnError>): RequestResult<ImportArxivProjectDocumentResponses, ImportArxivProjectDocumentErrors, ThrowOnError> => (options.client ?? client).post<ImportArxivProjectDocumentResponses, ImportArxivProjectDocumentErrors, ThrowOnError>({
+export const importArxivProjectDocument = <ThrowOnError extends boolean = true>(options: Options<ImportArxivProjectDocumentData, ThrowOnError>): RequestResult<ImportArxivProjectDocumentResponses, ImportArxivProjectDocumentErrors, ThrowOnError, 'data'> => (options.client ?? client).post<ImportArxivProjectDocumentResponses, ImportArxivProjectDocumentErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     url: '/api/v1/projects/{project_id}/documents/arxiv',
     ...options,
     headers: {
@@ -324,7 +419,8 @@ export const importArxivProjectDocument = <ThrowOnError extends boolean = true>(
  *
  * Attach existing documents without transferring document ownership.
  */
-export const linkExistingDocuments = <ThrowOnError extends boolean = true>(options: Options<LinkExistingDocumentsData, ThrowOnError>): RequestResult<LinkExistingDocumentsResponses, LinkExistingDocumentsErrors, ThrowOnError> => (options.client ?? client).post<LinkExistingDocumentsResponses, LinkExistingDocumentsErrors, ThrowOnError>({
+export const linkExistingDocuments = <ThrowOnError extends boolean = true>(options: Options<LinkExistingDocumentsData, ThrowOnError>): RequestResult<LinkExistingDocumentsResponses, LinkExistingDocumentsErrors, ThrowOnError, 'data'> => (options.client ?? client).post<LinkExistingDocumentsResponses, LinkExistingDocumentsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     url: '/api/v1/projects/{project_id}/documents/link-existing',
     ...options,
     headers: {
@@ -338,8 +434,9 @@ export const linkExistingDocuments = <ThrowOnError extends boolean = true>(optio
  *
  * Persist a project-linked upload and auto-enqueue OCR when configured.
  */
-export const uploadProjectDocument = <ThrowOnError extends boolean = true>(options: Options<UploadProjectDocumentData, ThrowOnError>): RequestResult<UploadProjectDocumentResponses, UploadProjectDocumentErrors, ThrowOnError> => (options.client ?? client).post<UploadProjectDocumentResponses, UploadProjectDocumentErrors, ThrowOnError>({
+export const uploadProjectDocument = <ThrowOnError extends boolean = true>(options: Options<UploadProjectDocumentData, ThrowOnError>): RequestResult<UploadProjectDocumentResponses, UploadProjectDocumentErrors, ThrowOnError, 'data'> => (options.client ?? client).post<UploadProjectDocumentResponses, UploadProjectDocumentErrors, ThrowOnError, 'data'>({
     ...formDataBodySerializer,
+    responseStyle: 'data',
     url: '/api/v1/projects/{project_id}/documents/upload',
     ...options,
     headers: {
@@ -353,17 +450,26 @@ export const uploadProjectDocument = <ThrowOnError extends boolean = true>(optio
  *
  * Remove a project membership link while leaving the document record intact.
  */
-export const removeProjectDocument = <ThrowOnError extends boolean = true>(options: Options<RemoveProjectDocumentData, ThrowOnError>): RequestResult<RemoveProjectDocumentResponses, RemoveProjectDocumentErrors, ThrowOnError> => (options.client ?? client).delete<RemoveProjectDocumentResponses, RemoveProjectDocumentErrors, ThrowOnError>({ url: '/api/v1/projects/{project_id}/documents/{document_id}', ...options });
+export const removeProjectDocument = <ThrowOnError extends boolean = true>(options: Options<RemoveProjectDocumentData, ThrowOnError>): RequestResult<RemoveProjectDocumentResponses, RemoveProjectDocumentErrors, ThrowOnError, 'data'> => (options.client ?? client).delete<RemoveProjectDocumentResponses, RemoveProjectDocumentErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/projects/{project_id}/documents/{document_id}',
+    ...options
+});
 
 /**
  * Get Ocr Settings
  */
-export const getOcrSettings = <ThrowOnError extends boolean = true>(options?: Options<GetOcrSettingsData, ThrowOnError>): RequestResult<GetOcrSettingsResponses, GetOcrSettingsErrors, ThrowOnError> => (options?.client ?? client).get<GetOcrSettingsResponses, GetOcrSettingsErrors, ThrowOnError>({ url: '/api/v1/settings/ocr', ...options });
+export const getOcrSettings = <ThrowOnError extends boolean = true>(options?: Options<GetOcrSettingsData, ThrowOnError>): RequestResult<GetOcrSettingsResponses, GetOcrSettingsErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<GetOcrSettingsResponses, GetOcrSettingsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/settings/ocr',
+    ...options
+});
 
 /**
  * Update Ocr Settings
  */
-export const updateOcrSettings = <ThrowOnError extends boolean = true>(options: Options<UpdateOcrSettingsData, ThrowOnError>): RequestResult<UpdateOcrSettingsResponses, UpdateOcrSettingsErrors, ThrowOnError> => (options.client ?? client).put<UpdateOcrSettingsResponses, UpdateOcrSettingsErrors, ThrowOnError>({
+export const updateOcrSettings = <ThrowOnError extends boolean = true>(options: Options<UpdateOcrSettingsData, ThrowOnError>): RequestResult<UpdateOcrSettingsResponses, UpdateOcrSettingsErrors, ThrowOnError, 'data'> => (options.client ?? client).put<UpdateOcrSettingsResponses, UpdateOcrSettingsErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
     url: '/api/v1/settings/ocr',
     ...options,
     headers: {

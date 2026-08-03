@@ -76,7 +76,6 @@ function projectFixture(id: string): ProjectRead {
 
 function documentFixture(id: string): DocumentRead {
   return {
-    checksum_sha256: `${id}-checksum`,
     created_at: now,
     file_size: 1,
     id,

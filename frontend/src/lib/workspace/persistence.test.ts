@@ -12,7 +12,6 @@ import { createThreadWorkspacePayloadFromViewerState } from "@/lib/workspace/thr
 
 function documentFixture(id: string, title: string): DocumentRead {
   return {
-    checksum_sha256: `${id}-checksum`,
     created_at: "2026-01-01T00:00:00.000Z",
     file_size: 1,
     id,

@@ -72,7 +72,6 @@ function documentFixture(
   projectIds = ["project-1"],
 ): DocumentRead {
   return {
-    checksum_sha256: `${id}-checksum`,
     created_at: now,
     file_size: 1,
     id,

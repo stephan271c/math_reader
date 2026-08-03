@@ -12,7 +12,7 @@ import {
 import { toast } from "sonner";
 
 import { resolveDocumentSelection } from "@/lib/api-client/sdk.gen";
-import { backendClient, responseData } from "@/lib/api/client";
+import { backendClient } from "@/lib/api/client";
 import { logApiError } from "@/lib/frontend-logger";
 import type { ViewerState } from "@/lib/pdf/viewer-state";
 import { useSelection } from "@/providers/selection";
@@ -53,14 +53,12 @@ const resolveSelection: SelectionResolutionBackendPort = ({
   rawSelection,
   signal,
 }) =>
-  responseData(
-    resolveDocumentSelection({
-      body: { pages: rawSelection.pages, text: rawSelection.text },
-      client: backendClient(apiUrl),
-      path: { document_id: backendDocumentId },
-      signal,
-    }),
-  );
+  resolveDocumentSelection({
+    body: { pages: rawSelection.pages, text: rawSelection.text },
+    client: backendClient(apiUrl),
+    path: { document_id: backendDocumentId },
+    signal,
+  });
 
 function reportSelectionResolution(event: SelectionResolutionReport): void {
   switch (event.type) {

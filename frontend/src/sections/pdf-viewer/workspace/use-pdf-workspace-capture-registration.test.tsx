@@ -42,7 +42,6 @@ type Registration = Readonly<{
 
 function documentFixture(id: string): DocumentRead {
   return {
-    checksum_sha256: `${id}-checksum`,
     created_at: NOW,
     file_size: 1,
     id,

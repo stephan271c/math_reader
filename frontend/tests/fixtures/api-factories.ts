@@ -23,7 +23,6 @@ export function documentFixture(
 ): DocumentRead {
   const now = options.now ?? defaultMockNow;
   return {
-    checksum_sha256: `${id}-sha256`,
     created_at: now,
     file_size: options.fileSize ?? 1234,
     id,

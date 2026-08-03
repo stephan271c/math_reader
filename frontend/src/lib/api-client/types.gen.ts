@@ -513,10 +513,6 @@ export type ChatThreadWorkspaceStateUpdate = {
  */
 export type DocumentAnnotationMetadata = {
     /**
-     * Annotated Pdf Sha256
-     */
-    annotated_pdf_sha256?: string | null;
-    /**
      * Annotation Revision
      */
     annotation_revision: number;
@@ -644,7 +640,7 @@ export type DocumentProcessingProgress = {
     /**
      * Phase
      */
-    phase: 'statement_extraction' | 'indexing' | 'ocr';
+    phase: 'statement_extraction' | 'embedding' | 'ocr';
     /**
      * Total
      */
@@ -661,10 +657,6 @@ export type DocumentProcessingProgress = {
  * Document list/detail response with validated transient progress data.
  */
 export type DocumentRead = {
-    /**
-     * Checksum Sha256
-     */
-    checksum_sha256: string;
     /**
      * Created At
      */

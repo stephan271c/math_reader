@@ -16,9 +16,3 @@ export function backendClient(apiUrl: string): Client {
   );
   return client;
 }
-
-export async function responseData<T>(
-  request: Promise<{ data: T }>,
-): Promise<T> {
-  return (await request).data;
-}

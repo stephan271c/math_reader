@@ -174,7 +174,7 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
     assert body["title"] == "Resolved arXiv title"
     assert body["original_filename"] == "2012.40013v2.pdf"
     assert body["file_size"] == len(pdf_bytes)
-    assert body["checksum_sha256"] == hashlib.sha256(pdf_bytes).hexdigest()
+    assert "checksum_sha256" not in body
     assert body["status"] == DocumentStatus.ocr_pending.value
     assert body["created_at"]
     assert body["updated_at"]
@@ -193,8 +193,8 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
         assert artifact is not None
         assert provenance is not None
         assert document.file_size == len(pdf_bytes)
+        assert document.checksum_sha256 == hashlib.sha256(pdf_bytes).hexdigest()
         assert artifact.source_pdf == pdf_bytes
-        assert artifact.source_pdf_sha256 == hashlib.sha256(pdf_bytes).hexdigest()
         assert provenance.base_id == "2012.40013"
         assert provenance.requested_version is None
         assert provenance.resolved_arxiv_id == "2012.40013v2"

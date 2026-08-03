@@ -163,7 +163,6 @@ test("a failed server document prefetch is fetched by the ordinary client hook",
   const projects = [{ id: "project-1", name: "Project 1" }];
   const clientDocuments: DocumentRead[] = [
     {
-      checksum_sha256: "doc-1-checksum",
       created_at: "2026-07-11T00:00:00.000Z",
       file_size: 1,
       id: "doc-1",

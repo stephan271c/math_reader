@@ -3,7 +3,6 @@ import {
   deleteProjectChatThread,
   forkChatThreadAtMessage,
   getChatThread,
-  listChatThreadMessages,
   listProjectChatThreads,
   updateChatThread,
 } from "@/lib/api-client/sdk.gen";
@@ -18,6 +17,9 @@ import type {
   CreateProjectChatThreadData,
   GetChatThreadData,
   ForkChatThreadAtMessageData,
+  ListChatThreadMessagesData,
+  ListChatThreadMessagesErrors,
+  ListChatThreadMessagesResponses,
   ListProjectChatThreadsData,
   UpdateChatThreadData,
 } from "@/lib/api-client/types.gen";
@@ -140,7 +142,7 @@ export async function listProjectChatThreadsForApi(
   const { cache, signal } = requestOptions;
   const query = projectThreadListQuery(requestOptions);
   try {
-    const { data: threads } = await listProjectChatThreads({
+    const threads = await listProjectChatThreads({
       client: backendClient(apiUrl),
       path: { project_id: projectId },
       query,
@@ -159,7 +161,7 @@ export async function getChatThreadForApi(
   requestOptions: ChatThreadRequestOptions = {},
 ): Promise<ChatThread> {
   try {
-    const { data: thread } = await getChatThread({
+    const thread = await getChatThread({
       client: backendClient(apiUrl),
       path: { thread_id: threadId } satisfies GetChatThreadData["path"],
       ...requestOptions,
@@ -186,7 +188,7 @@ export async function createProjectChatThreadForApi(
   } satisfies ChatThreadCreate;
 
   try {
-    const { data: thread } = await createProjectChatThread({
+    const thread = await createProjectChatThread({
       body,
       client: backendClient(apiUrl),
       headers: {
@@ -216,7 +218,7 @@ export async function updateChatThreadTitleForApi(
   signal?: AbortSignal,
 ): Promise<ChatThread> {
   try {
-    const { data: thread } = await updateChatThread({
+    const thread = await updateChatThread({
       client: backendClient(apiUrl),
       body: { title },
       path: { thread_id: threadId } satisfies UpdateChatThreadData["path"],
@@ -251,7 +253,7 @@ export async function forkChatThreadAtMessageForApi(
   signal?: AbortSignal,
 ): Promise<ChatThread> {
   try {
-    const { data: thread } = await forkChatThreadAtMessage({
+    const thread = await forkChatThreadAtMessage({
       client: backendClient(apiUrl),
       body: { workspaceState } satisfies ChatForkRequest,
       path: {
@@ -279,10 +281,19 @@ export async function listChatThreadMessagesForApi(
   requestOptions: Pick<RequestInit, "cache" | "signal"> = {},
 ): Promise<CanonicalChatHistory> {
   try {
-    const { data: messages, response } = await listChatThreadMessages({
-      client: backendClient(apiUrl),
+    const { data: messages, response } = await backendClient(apiUrl).get<
+      ListChatThreadMessagesResponses,
+      ListChatThreadMessagesErrors,
+      true,
+      "fields"
+    >({
       headers: { Accept: "application/json" },
-      path: { thread_id: threadId },
+      path: {
+        thread_id: threadId,
+      } satisfies ListChatThreadMessagesData["path"],
+      responseStyle: "fields",
+      throwOnError: true,
+      url: "/api/v1/chat/threads/{thread_id}/messages",
       ...requestOptions,
     });
     const revisionValue = response.headers.get(CANONICAL_REVISION_HEADER);

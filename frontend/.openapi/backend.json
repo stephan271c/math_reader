@@ -960,17 +960,6 @@
       "DocumentAnnotationMetadata": {
         "description": "Revision metadata for the mutable annotated PDF copy.",
         "properties": {
-          "annotated_pdf_sha256": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Annotated Pdf Sha256"
-          },
           "annotation_revision": {
             "title": "Annotation Revision",
             "type": "integer"
@@ -1221,7 +1210,7 @@
           "phase": {
             "enum": [
               "statement_extraction",
-              "indexing",
+              "embedding",
               "ocr"
             ],
             "title": "Phase",
@@ -1260,10 +1249,6 @@
       "DocumentRead": {
         "description": "Document list/detail response with validated transient progress data.",
         "properties": {
-          "checksum_sha256": {
-            "title": "Checksum Sha256",
-            "type": "string"
-          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -1328,7 +1313,6 @@
           "title",
           "original_filename",
           "file_size",
-          "checksum_sha256",
           "status",
           "created_at",
           "updated_at"
@@ -7386,7 +7370,7 @@
     },
     "/api/v1/documents/{document_id}/statements/resume": {
       "post": {
-        "description": "Start or resume statement extraction with explicit current settings.\n\nOCR-ready and failed documents atomically enter pending state.\nEnqueue-capable attempts require current persisted PDF-line-index metadata.\nAlready-pending documents are returned without a second enqueue. When a\nworker dispatch is needed, pending state is committed before queuing and\ndispatch failures are translated to a service-unavailable API error.",
+        "description": "Start or resume statement extraction with explicit current settings.\n\nOCR-ready, failed, and explicitly retried pending documents require current\npersisted PDF-line-index metadata. Pending state is committed before broker\npublication so workers can load it from another session. If the process dies\nin that gap, the same endpoint republishes the pending resumable work.",
         "operationId": "resumeDocumentStatements",
         "parameters": [
           {

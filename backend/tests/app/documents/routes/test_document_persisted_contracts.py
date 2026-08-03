@@ -55,11 +55,6 @@ async def _uploaded_document_and_thread(client, pdf_bytes: bytes):
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
         data={
             "title": "paper.pdf",
-            "extraction_api_key": "persisted-contract-test-key",
-            "extraction_model": "openrouter/owl-alpha",
-            "extraction_provider": "openrouter",
-            "extraction_base_url": "https://openrouter.ai/api/v1",
-            "extraction_chunk_limit": "10000",
         },
     )
     assert upload.status_code == 201, upload.text

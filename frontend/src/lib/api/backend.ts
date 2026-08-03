@@ -71,10 +71,10 @@ function completeExtractionSettings(
 
 async function withRequestError<T>(
   fallback: string,
-  run: () => Promise<{ data: T }>,
+  run: () => Promise<T>,
 ): Promise<T> {
   try {
-    return (await run()).data;
+    return await run();
   } catch (error) {
     throw toApiError(error, fallback);
   }
