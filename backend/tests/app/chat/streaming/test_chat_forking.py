@@ -154,6 +154,26 @@ async def _fork(
     return response.json()
 
 
+def _capture_checkpoint_fork_targets(
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[UUID]:
+    checkpoint_forker = app.state.pdf_chat_checkpoint_forker
+    original_fork = checkpoint_forker.fork_thread_at_assistant_turn
+    target_ids: list[UUID] = []
+
+    async def record_target(*, target_thread_id: UUID, **kwargs):
+        target_ids.append(target_thread_id)
+        return await original_fork(target_thread_id=target_thread_id, **kwargs)
+
+    monkeypatch.setattr(
+        checkpoint_forker,
+        "fork_thread_at_assistant_turn",
+        record_target,
+    )
+    return target_ids
+
+
 def _message_graph_snapshot(messages: list[ChatMessage]) -> list[tuple[object, ...]]:
     return sorted(
         (
@@ -199,6 +219,7 @@ async def test_fork_creates_named_thread_with_history_through_target(
     client,
     app,
     app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Forks"})).json()
@@ -208,6 +229,16 @@ async def test_fork_creates_named_thread_with_history_through_target(
     await _run(client, app, source["id"], "First question")
     await _run(client, app, source["id"], "Second question")
     source_messages = await _messages(client, source["id"])
+    failed_target_cleanup_calls: list[UUID] = []
+
+    async def record_failed_target_cleanup(target_thread_id: UUID) -> None:
+        failed_target_cleanup_calls.append(target_thread_id)
+
+    monkeypatch.setattr(
+        app.state.pdf_chat_checkpoint_history,
+        "delete_thread",
+        record_failed_target_cleanup,
+    )
 
     source_workspace = _workspace_state(str(document_id), page_number=2)
     async with session_factory() as session:
@@ -258,6 +289,7 @@ async def test_fork_creates_named_thread_with_history_through_target(
         "Second question",
         "Echo: Second question",
     ]
+    assert failed_target_cleanup_calls == []
 
 
 async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
@@ -771,13 +803,27 @@ async def test_renamed_fork_starts_new_naming_lineage_without_reusing_old_number
     assert original_child["title"] == "Thread A (3)"
 
 
-async def test_fork_rejects_non_assistant_target(client, app) -> None:
+async def test_fork_rejects_non_assistant_target(
+    client,
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     project = (
         await client.post("/api/v1/projects", json={"name": "Invalid fork"})
     ).json()
     thread = await _create_thread(client, project["id"], title="Thread")
     await _run(client, app, thread["id"], "Question")
     human_message = (await _messages(client, thread["id"]))[0]
+    cleanup_calls: list[UUID] = []
+
+    async def record_cleanup(target_thread_id: UUID) -> None:
+        cleanup_calls.append(target_thread_id)
+
+    monkeypatch.setattr(
+        app.state.pdf_chat_checkpoint_history,
+        "delete_thread",
+        record_cleanup,
+    )
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/messages/{human_message['id']}/fork",
@@ -786,6 +832,7 @@ async def test_fork_rejects_non_assistant_target(client, app) -> None:
 
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "chat_invalid_fork_target"
+    assert cleanup_calls == []
 
 
 async def test_fork_rejects_failed_and_unknown_assistant_ids(client, app) -> None:
@@ -916,6 +963,7 @@ async def test_partial_checkpoint_copy_failure_removes_target_thread_and_namespa
     original_aput = checkpointer.aput
     original_delete_thread = history.delete_thread
     put_calls = 0
+    copied_target_ids = _capture_checkpoint_fork_targets(app, monkeypatch)
     deleted_thread_ids: list[UUID] = []
 
     async def fail_after_one_checkpoint(*args, **kwargs):
@@ -939,9 +987,11 @@ async def test_partial_checkpoint_copy_failure_removes_target_thread_and_namespa
         )
 
     assert put_calls == 2
-    assert len(deleted_thread_ids) == 1
+    assert len(copied_target_ids) == 1
+    copied_target_id = copied_target_ids[0]
+    assert deleted_thread_ids == [copied_target_id]
     assert (
-        await checkpointer.aget_tuple(pdf_chat_agent_config(str(deleted_thread_ids[0])))
+        await checkpointer.aget_tuple(pdf_chat_agent_config(str(copied_target_id)))
         is None
     )
     threads = (
@@ -970,6 +1020,7 @@ async def test_failed_fork_cleanup_releases_chat_gates_after_sql_rollback(
     original_workspace_read = ChatRepository.thread_workspace_read
     cleanup_started = asyncio.Event()
     release_cleanup = asyncio.Event()
+    copied_target_ids = _capture_checkpoint_fork_targets(app, monkeypatch)
     cleanup_calls: list[UUID] = []
     workspace_read_failed = False
 
@@ -997,26 +1048,27 @@ async def test_failed_fork_cleanup_releases_chat_gates_after_sql_rollback(
     )
     try:
         await asyncio.wait_for(cleanup_started.wait(), timeout=2)
-        assert len(cleanup_calls) == 1
-        target_thread_id = cleanup_calls[0]
+        assert len(copied_target_ids) == 1
+        copied_target_id = copied_target_ids[0]
+        assert cleanup_calls == [copied_target_id]
 
         # Cleanup starts only after rollback: no cloned SQL graph or workspace
         # metadata remains visible while checkpoint deletion is still blocked.
         async with session_factory() as session:
-            assert await session.get(ChatThread, target_thread_id) is None
+            assert await session.get(ChatThread, copied_target_id) is None
             assert (
                 list(
                     (
                         await session.scalars(
                             select(ChatMessage).where(
-                                ChatMessage.thread_id == target_thread_id
+                                ChatMessage.thread_id == copied_target_id
                             )
                         )
                     ).all()
                 )
                 == []
             )
-            assert await _anchors_for_thread(session, target_thread_id) == []
+            assert await _anchors_for_thread(session, copied_target_id) == []
 
         # Both the SQL mutation authority and the coarse admission gate are free
         # before the failed-target checkpoint cleanup is allowed to finish.
@@ -1042,10 +1094,10 @@ async def test_failed_fork_cleanup_releases_chat_gates_after_sql_rollback(
     with pytest.raises(RuntimeError, match="authoritative fork failure"):
         await fork_task
 
-    assert cleanup_calls == [target_thread_id]
+    assert cleanup_calls == [copied_target_id]
     assert (
         await history.checkpointer.aget_tuple(
-            pdf_chat_agent_config(str(target_thread_id))
+            pdf_chat_agent_config(str(copied_target_id))
         )
         is None
     )
@@ -1069,6 +1121,7 @@ async def test_failed_fork_cleanup_error_preserves_original_failure_and_logs_tar
     assistant = (await _messages(client, source["id"]))[-1]
     history = app.state.pdf_chat_checkpoint_history
     original_workspace_read = ChatRepository.thread_workspace_read
+    copied_target_ids = _capture_checkpoint_fork_targets(app, monkeypatch)
     cleanup_calls: list[UUID] = []
     warning_calls: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
     workspace_read_failed = False
@@ -1101,11 +1154,13 @@ async def test_failed_fork_cleanup_error_preserves_original_failure_and_logs_tar
             json={"workspaceState": _workspace_state()},
         )
 
-    assert len(cleanup_calls) == 1
+    assert len(copied_target_ids) == 1
+    copied_target_id = copied_target_ids[0]
+    assert cleanup_calls == [copied_target_id]
     assert len(warning_calls) == 1
     message, args, kwargs = warning_calls[0]
     assert "failed chat Fork target" in message
-    assert str(cleanup_calls[0]) in message % args
+    assert str(copied_target_id) in message % args
     assert kwargs == {"exc_info": True}
 
 
@@ -1124,6 +1179,7 @@ async def test_invalid_fork_workspace_leaves_no_clone_or_checkpoint_residue(
     assistant = source_messages[-1]
     _, foreign_document_id = await app_factory.create_project_with_document()
     checkpoint_copy_calls = 0
+    cleanup_calls: list[UUID] = []
 
     async def reject_checkpoint_copy(*args, **kwargs):
         nonlocal checkpoint_copy_calls
@@ -1131,10 +1187,18 @@ async def test_invalid_fork_workspace_leaves_no_clone_or_checkpoint_residue(
         checkpoint_copy_calls += 1
         raise AssertionError("Invalid workspace must fail before checkpoint copying.")
 
+    async def record_cleanup(target_thread_id: UUID) -> None:
+        cleanup_calls.append(target_thread_id)
+
     monkeypatch.setattr(
         app.state.pdf_chat_checkpoint_forker,
         "fork_thread_at_assistant_turn",
         reject_checkpoint_copy,
+    )
+    monkeypatch.setattr(
+        app.state.pdf_chat_checkpoint_history,
+        "delete_thread",
+        record_cleanup,
     )
 
     response = await client.post(
@@ -1147,6 +1211,7 @@ async def test_invalid_fork_workspace_leaves_no_clone_or_checkpoint_residue(
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "chat_workspace_state_invalid"
     assert checkpoint_copy_calls == 0
+    assert cleanup_calls == []
     threads = (
         await client.get(f"/api/v1/projects/{project['id']}/chat/threads")
     ).json()
@@ -1169,6 +1234,7 @@ async def test_relational_failure_after_checkpoint_copy_cleans_both_stores(
     history = app.state.pdf_chat_checkpoint_history
     original_delete_thread = history.delete_thread
     original_workspace_read = ChatRepository.thread_workspace_read
+    copied_target_ids = _capture_checkpoint_fork_targets(app, monkeypatch)
     deleted_thread_ids: list[UUID] = []
     workspace_read_failed = False
 
@@ -1192,10 +1258,12 @@ async def test_relational_failure_after_checkpoint_copy_cleans_both_stores(
             json={"workspaceState": _workspace_state()},
         )
 
-    assert len(deleted_thread_ids) == 1
+    assert len(copied_target_ids) == 1
+    copied_target_id = copied_target_ids[0]
+    assert deleted_thread_ids == [copied_target_id]
     assert (
         await history.checkpointer.aget_tuple(
-            pdf_chat_agent_config(str(deleted_thread_ids[0]))
+            pdf_chat_agent_config(str(copied_target_id))
         )
         is None
     )
