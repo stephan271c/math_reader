@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   queryOptions,
   useInfiniteQuery,
@@ -12,15 +12,21 @@ import {
 
 import {
   type DocumentChatAnchorRead,
-  type DocumentRead,
+  type ProjectDocumentSummaryRead,
   type ProjectRead,
 } from "@/lib/api/backend";
 import {
+  getProjectDocumentStatuses,
   getDocumentStatementCitationTarget,
   listDocumentChatAnchors,
+  listProjectDocuments,
 } from "@/lib/api-client/sdk.gen";
-import type { DocumentStatementCitationTargetRead } from "@/lib/api-client/types.gen";
+import type {
+  DocumentStatementCitationTargetRead,
+  ProjectDocumentStatusRead,
+} from "@/lib/api-client/types.gen";
 import { backendClient } from "@/lib/api/client";
+import { isDocumentProcessing } from "@/lib/document-status";
 import {
   getChatThreadHistoryPageForApi,
   getChatThreadHistorySyncForApi,
@@ -42,12 +48,15 @@ import {
   type CanonicalChatHistory,
 } from "@/lib/chat/threads/history-cache";
 import {
+  PROJECT_DOCUMENT_PAGE_SIZE,
   projectDocumentsQueryOptions,
   projectsQueryOptions,
   projectThreadsInfiniteQueryOptions,
 } from "@/lib/workspace/query-options";
 
 const STATEMENT_CITATION_TARGET_STALE_TIME_MS = 60_000;
+const DOCUMENT_STATUS_POLL_INTERVAL_MS = 5_000;
+const DOCUMENT_STATUS_REQUEST_MAX_IDS = 100;
 
 type ServerQueryOptions<TData> = Omit<
   UseQueryOptions<TData, Error, TData, readonly unknown[]>,
@@ -60,6 +69,13 @@ type ProjectThreadInfiniteOptions = Pick<
   ServerQueryOptions<ChatThreadSummary[]>,
   "enabled"
 >;
+
+type ProjectDocumentsOptions = ServerQueryOptions<
+  ProjectDocumentSummaryRead[]
+> &
+  Readonly<{
+    pollStatuses?: boolean;
+  }>;
 
 type ThreadMessagesOptions = ServerQueryOptions<CanonicalChatHistory> &
   Readonly<{
@@ -89,13 +105,197 @@ export function useProjects(
 export function useProjectDocuments(
   apiUrl: string,
   projectId: string,
-  options?: ServerQueryOptions<DocumentRead[]>,
+  options?: ProjectDocumentsOptions,
 ) {
-  return useQuery<DocumentRead[], Error>({
-    ...options,
+  const { pollStatuses = false, ...queryOptions } = options ?? {};
+  const queryClient = useQueryClient();
+  const scopeKey = `${apiUrl}\u0000${projectId}`;
+  const currentScopeRef = useRef(scopeKey);
+  currentScopeRef.current = scopeKey;
+  const [isFetchingMore, setIsFetchingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<Error | null>(null);
+  const fetchMoreScopeRef = useRef<string | null>(null);
+  const documentsQuery = useQuery<ProjectDocumentSummaryRead[], Error>({
+    ...queryOptions,
     ...projectDocumentsQueryOptions(apiUrl, projectId),
-    enabled: queryEnabled([apiUrl, projectId], options?.enabled),
+    enabled: queryEnabled([apiUrl, projectId], queryOptions.enabled),
   });
+  const paginationKey = queryKeys.projectDocumentsPagination(apiUrl, projectId);
+  const paginationQuery = useQuery<string | null>({
+    queryKey: paginationKey,
+    queryFn: () => null,
+    enabled: false,
+  });
+  const activeDocumentIds = useMemo(
+    () => activeProjectDocumentIds(documentsQuery.data),
+    [documentsQuery.data],
+  );
+  const statusQuery = useQuery<ProjectDocumentStatusRead[], Error>({
+    queryKey: queryKeys.projectDocumentStatuses(
+      apiUrl,
+      projectId,
+      activeDocumentIds,
+    ),
+    queryFn: async ({ signal }) => {
+      return getProjectDocumentStatuses({
+        client: backendClient(apiUrl),
+        body: { document_ids: activeDocumentIds },
+        path: { project_id: projectId },
+        signal,
+      });
+    },
+    enabled:
+      pollStatuses &&
+      activeDocumentIds.length > 0 &&
+      queryEnabled([apiUrl, projectId], queryOptions.enabled),
+    refetchInterval:
+      pollStatuses && activeDocumentIds.length > 0
+        ? DOCUMENT_STATUS_POLL_INTERVAL_MS
+        : false,
+  });
+
+  useEffect(() => {
+    if (!pollStatuses || !statusQuery.data) return;
+    queryClient.setQueryData<ProjectDocumentSummaryRead[]>(
+      queryKeys.projectDocuments(apiUrl, projectId),
+      (current) => patchProjectDocumentStatuses(current, statusQuery.data),
+    );
+  }, [apiUrl, pollStatuses, projectId, queryClient, statusQuery.data]);
+
+  useEffect(() => {
+    setIsFetchingMore(false);
+    setLoadMoreError(null);
+  }, [scopeKey]);
+
+  const loadMore = useCallback(async () => {
+    const cursor = queryClient.getQueryData<string | null>(paginationKey);
+    if (!cursor || fetchMoreScopeRef.current === scopeKey) return;
+    fetchMoreScopeRef.current = scopeKey;
+    setIsFetchingMore(true);
+    setLoadMoreError(null);
+    try {
+      const page = await listProjectDocuments({
+        client: backendClient(apiUrl),
+        path: { project_id: projectId },
+        query: { cursor, limit: PROJECT_DOCUMENT_PAGE_SIZE },
+      });
+      const hydrationIdsKey = queryKeys.projectDocumentHydrationIds(
+        apiUrl,
+        projectId,
+      );
+      const hydrationIds =
+        queryClient.getQueryData<string[]>(hydrationIdsKey) ?? [];
+      queryClient.setQueryData<ProjectDocumentSummaryRead[]>(
+        queryKeys.projectDocuments(apiUrl, projectId),
+        (current) =>
+          mergeProjectDocumentPage(current, page.items, hydrationIds),
+      );
+      const incomingIds = new Set(page.items.map((document) => document.id));
+      queryClient.setQueryData(
+        hydrationIdsKey,
+        hydrationIds.filter((documentId) => !incomingIds.has(documentId)),
+      );
+      queryClient.setQueryData(paginationKey, page.next_cursor ?? null);
+    } catch (error) {
+      if (currentScopeRef.current === scopeKey) {
+        setLoadMoreError(
+          error instanceof Error
+            ? error
+            : new Error("Could not load more documents."),
+        );
+      }
+    } finally {
+      if (fetchMoreScopeRef.current === scopeKey) {
+        fetchMoreScopeRef.current = null;
+      }
+      if (currentScopeRef.current === scopeKey) {
+        setIsFetchingMore(false);
+      }
+    }
+  }, [apiUrl, paginationKey, projectId, queryClient, scopeKey]);
+
+  return {
+    ...documentsQuery,
+    hasMore: Boolean(paginationQuery.data),
+    isFetchingMore,
+    loadMoreError,
+    loadMore,
+  };
+}
+
+export function activeProjectDocumentIds(
+  documents: readonly ProjectDocumentSummaryRead[] | undefined,
+): string[] {
+  if (!documents) return [];
+  const ids = new Set<string>();
+  for (const document of documents) {
+    if (isDocumentProcessing(document)) ids.add(document.id);
+  }
+  return [...ids].slice(0, DOCUMENT_STATUS_REQUEST_MAX_IDS);
+}
+
+function sameProcessingProgress(
+  left: ProjectDocumentSummaryRead["processing_progress"],
+  right: ProjectDocumentStatusRead["processing_progress"],
+): boolean {
+  return (
+    left?.phase === right?.phase &&
+    left?.completed === right?.completed &&
+    left?.total === right?.total &&
+    left?.unit === right?.unit
+  );
+}
+
+export function patchProjectDocumentStatuses(
+  documents: ProjectDocumentSummaryRead[] | undefined,
+  statuses: readonly ProjectDocumentStatusRead[],
+): ProjectDocumentSummaryRead[] | undefined {
+  if (!documents || statuses.length === 0) return documents;
+  const statusById = new Map(statuses.map((status) => [status.id, status]));
+  let changed = false;
+  const patched = documents.map((document) => {
+    const status = statusById.get(document.id);
+    if (
+      !status ||
+      (document.status === status.status &&
+        document.rag_indexing_state === status.rag_indexing_state &&
+        sameProcessingProgress(
+          document.processing_progress,
+          status.processing_progress,
+        ))
+    ) {
+      return document;
+    }
+    changed = true;
+    return {
+      ...document,
+      processing_progress: status.processing_progress,
+      rag_indexing_state: status.rag_indexing_state,
+      status: status.status,
+    };
+  });
+  return changed ? patched : documents;
+}
+
+export function mergeProjectDocumentPage(
+  current: ProjectDocumentSummaryRead[] | undefined,
+  incoming: readonly ProjectDocumentSummaryRead[],
+  hydrationOnlyIds: readonly string[] = [],
+): ProjectDocumentSummaryRead[] {
+  if (!current) return [...incoming];
+  const incomingIds = new Set(incoming.map((document) => document.id));
+  const hydrationIds = new Set(hydrationOnlyIds);
+  return [
+    ...current.filter(
+      (document) =>
+        !incomingIds.has(document.id) && !hydrationIds.has(document.id),
+    ),
+    ...incoming,
+    ...current.filter(
+      (document) =>
+        !incomingIds.has(document.id) && hydrationIds.has(document.id),
+    ),
+  ];
 }
 
 export function useProjectThreadsInfinite(

@@ -31,7 +31,6 @@ from app.documents.pdf_uploads import ValidatedSourcePdf
 from app.ingestion.ingest import DocumentIngestService
 from app.observability.models import ObservabilityEvent
 from app.projects.models import ProjectDocument
-from app.projects.repository import ProjectsRepository
 
 
 class _FakeArxivClient:
@@ -136,21 +135,11 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
     session_factory,
     captured_document_tasks,
     pdf_bytes: bytes,
-    monkeypatch,
     caplog,
 ) -> None:
     project_id = await _create_project(client)
     fake = _FakeArxivClient(_acquired(pdf_bytes))
     app.state.arxiv_client = fake
-
-    async def reject_generic_membership_path(*_args, **_kwargs) -> None:
-        raise AssertionError("arXiv imports must not scan existing memberships")
-
-    monkeypatch.setattr(
-        ProjectsRepository,
-        "add_documents",
-        reject_generic_membership_path,
-    )
 
     caplog.set_level(logging.INFO, logger="app.observability.diagnostics")
     with _capture_diagnostic_logger(caplog):
@@ -171,14 +160,15 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
     assert response.status_code == 201
     body = response.json()
     document_id = UUID(body["id"])
+    assert set(body) == {
+        "id",
+        "title",
+        "status",
+        "processing_progress",
+        "rag_indexing_state",
+    }
     assert body["title"] == "Resolved arXiv title"
-    assert body["original_filename"] == "2012.40013v2.pdf"
-    assert body["file_size"] == len(pdf_bytes)
-    assert "checksum_sha256" not in body
     assert body["status"] == DocumentStatus.ocr_pending.value
-    assert body["created_at"]
-    assert body["updated_at"]
-    assert body["project_ids"] == [project_id]
     assert fake.requests == [ArxivReference("2012.40013", None)]
     assert len(captured_document_tasks.ocr_calls) == 1
     task_call = captured_document_tasks.ocr_calls[0]

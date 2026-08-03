@@ -8,13 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.tool.types import ProjectDocumentToolResult
 from app.chat.context.model_document_status import model_document_status
-from app.documents.models import Document
-from app.projects.repository import ProjectsRepository
+from app.projects.repository import ProjectDocumentToolRow, ProjectsRepository
 
 
 async def load_project_documents(
     *, session: AsyncSession, project_id: UUID
-) -> list[Document]:
+) -> list[ProjectDocumentToolRow]:
     """Load documents through the project boundary used by chat tools."""
 
     projects = ProjectsRepository(session)
@@ -22,7 +21,7 @@ async def load_project_documents(
     if project is None:
         raise ValueError("Configured project does not exist.")
 
-    return await projects.list_documents(project_id)
+    return await projects.list_document_tool_sources(project_id)
 
 
 async def list_project_documents_impl(
@@ -40,9 +39,7 @@ async def list_project_documents_impl(
             title=document.title,
             status=model_document_status(
                 document.status.value,
-                has_ocr_markdown=bool(
-                    document.artifact and document.artifact.ocr_revision > 0
-                ),
+                has_ocr_markdown=document.ocr_revision > 0,
             ),
         )
         for document in documents

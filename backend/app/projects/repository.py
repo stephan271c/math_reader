@@ -7,16 +7,44 @@ and service layers retain ownership of commit and rollback decisions.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.chat.models import ChatThread
+from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document, DocumentArtifact
 from app.projects.models import Project, ProjectDocument
 from app.projects.snapshots import ProjectDocumentSnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectDocumentSummaryRow:
+    id: UUID
+    title: str
+    status: DocumentStatus
+    processing_progress_json: dict[str, object] | None
+    rag_indexing_state: RAGIndexingState | None
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectDocumentStatusRow:
+    id: UUID
+    status: DocumentStatus
+    processing_progress_json: dict[str, object] | None
+    rag_indexing_state: RAGIndexingState | None
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectDocumentToolRow:
+    """Internal scalar source for the model-facing document discovery tool."""
+
+    id: UUID
+    title: str
+    status: DocumentStatus
+    ocr_revision: int
 
 
 class ProjectsRepository:
@@ -71,20 +99,117 @@ class ProjectsRepository:
         await self.session.delete(project)
         await self.session.flush()
 
-    async def list_documents(self, project_id: UUID) -> list[Document]:
-        result = await self.session.scalars(
-            select(Document)
-            .options(
-                selectinload(Document.project_links),
-                selectinload(Document.artifact).load_only(
-                    DocumentArtifact.ocr_revision
-                ),
+    async def list_document_summaries(
+        self,
+        project_id: UUID,
+        *,
+        cursor: UUID | None,
+        limit: int,
+    ) -> tuple[list[ProjectDocumentSummaryRow], UUID | None]:
+        """Read a bounded, scalar-only membership page in stable keyset order."""
+
+        cursor_created_at = None
+        if cursor is not None:
+            cursor_created_at = await self.session.scalar(
+                select(ProjectDocument.created_at).where(
+                    ProjectDocument.project_id == project_id,
+                    ProjectDocument.document_id == cursor,
+                )
+            )
+            if cursor_created_at is None:
+                return [], None
+
+        statement = (
+            select(
+                Document.id,
+                Document.title,
+                Document.status,
+                Document.processing_progress_json,
+                Document.rag_indexing_state,
             )
             .join(ProjectDocument, ProjectDocument.document_id == Document.id)
             .where(ProjectDocument.project_id == project_id)
-            .order_by(Document.created_at.desc())
         )
-        return list(result.all())
+        if cursor_created_at is not None and cursor is not None:
+            statement = statement.where(
+                or_(
+                    ProjectDocument.created_at < cursor_created_at,
+                    and_(
+                        ProjectDocument.created_at == cursor_created_at,
+                        ProjectDocument.document_id < cursor,
+                    ),
+                )
+            )
+        result = await self.session.execute(
+            statement.order_by(
+                ProjectDocument.created_at.desc(),
+                ProjectDocument.document_id.desc(),
+            ).limit(limit + 1)
+        )
+        rows = [ProjectDocumentSummaryRow(*row) for row in result.all()]
+        has_more = len(rows) > limit
+        page = rows[:limit]
+        next_cursor = page[-1].id if has_more else None
+        return page, next_cursor
+
+    async def get_document_statuses(
+        self,
+        project_id: UUID,
+        document_ids: Sequence[UUID],
+    ) -> list[ProjectDocumentStatusRow]:
+        """Return scalar processing state for project-owned requested IDs only."""
+
+        if not document_ids:
+            return []
+        result = await self.session.execute(
+            select(
+                Document.id,
+                Document.status,
+                Document.processing_progress_json,
+                Document.rag_indexing_state,
+            )
+            .join(ProjectDocument, ProjectDocument.document_id == Document.id)
+            .where(
+                ProjectDocument.project_id == project_id,
+                ProjectDocument.document_id.in_(document_ids),
+            )
+        )
+        rows_by_id = {row.id: ProjectDocumentStatusRow(*row) for row in result.all()}
+        return [
+            rows_by_id[document_id]
+            for document_id in document_ids
+            if document_id in rows_by_id
+        ]
+
+    async def get_document_summaries(
+        self,
+        project_id: UUID,
+        document_ids: Sequence[UUID],
+    ) -> list[ProjectDocumentSummaryRow]:
+        """Hydrate requested project-owned document summaries in request order."""
+
+        if not document_ids:
+            return []
+        result = await self.session.execute(
+            select(
+                Document.id,
+                Document.title,
+                Document.status,
+                Document.processing_progress_json,
+                Document.rag_indexing_state,
+            )
+            .join(ProjectDocument, ProjectDocument.document_id == Document.id)
+            .where(
+                ProjectDocument.project_id == project_id,
+                ProjectDocument.document_id.in_(document_ids),
+            )
+        )
+        rows_by_id = {row.id: ProjectDocumentSummaryRow(*row) for row in result.all()}
+        return [
+            rows_by_id[document_id]
+            for document_id in document_ids
+            if document_id in rows_by_id
+        ]
 
     async def list_document_snapshots(
         self, project_id: UUID
@@ -117,6 +242,29 @@ class ProjectsRepository:
             )
         return snapshots
 
+    async def list_document_tool_sources(
+        self,
+        project_id: UUID,
+    ) -> list[ProjectDocumentToolRow]:
+        """Read the bounded fields consumed by the internal chat document tool."""
+
+        result = await self.session.execute(
+            select(
+                Document.id,
+                Document.title,
+                Document.status,
+                func.coalesce(DocumentArtifact.ocr_revision, 0),
+            )
+            .join(ProjectDocument, ProjectDocument.document_id == Document.id)
+            .outerjoin(DocumentArtifact, DocumentArtifact.document_id == Document.id)
+            .where(ProjectDocument.project_id == project_id)
+            .order_by(
+                ProjectDocument.created_at.desc(),
+                ProjectDocument.document_id.desc(),
+            )
+        )
+        return [ProjectDocumentToolRow(*row) for row in result.all()]
+
     async def has_document(self, project_id: UUID, document_id: UUID) -> bool:
         result = await self.session.scalar(
             select(ProjectDocument.document_id)
@@ -128,38 +276,9 @@ class ProjectsRepository:
         )
         return result is not None
 
-    async def add_documents(
-        self, project_id: UUID, document_ids: Sequence[UUID]
-    ) -> None:
-        """Idempotently link arbitrary existing documents to a project."""
-        existing = await self.session.scalars(
-            select(ProjectDocument.document_id).where(
-                ProjectDocument.project_id == project_id
-            )
-        )
-        existing_ids = set(existing.all())
-        for document_id in document_ids:
-            if document_id in existing_ids:
-                continue
-            self.session.add(
-                ProjectDocument(project_id=project_id, document_id=document_id)
-            )
-            existing_ids.add(document_id)
-        await self.session.flush()
-
     async def add_new_document(self, project_id: UUID, document_id: UUID) -> None:
         """Link a guaranteed-new document, letting the composite key guard misuse."""
         self.session.add(
             ProjectDocument(project_id=project_id, document_id=document_id)
-        )
-        await self.session.flush()
-
-    async def remove_document(self, project_id: UUID, document_id: UUID) -> None:
-        """Remove one membership link; callers decide any orphan cleanup policy."""
-        await self.session.execute(
-            delete(ProjectDocument).where(
-                ProjectDocument.project_id == project_id,
-                ProjectDocument.document_id == document_id,
-            )
         )
         await self.session.flush()

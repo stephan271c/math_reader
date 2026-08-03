@@ -2,7 +2,7 @@
 
 import { useLayoutEffect } from "react";
 
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import {
   createThreadWorkspaceCapture,
   createThreadWorkspacePayloadFromViewerState,
@@ -21,7 +21,7 @@ import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-v
 interface UsePdfWorkspaceCaptureRegistrationOptions {
   getViewerSnapshot: () => PdfViewerRuntimeSnapshot;
   hydratedScope: VisibleWorkspaceScope | null;
-  projectDocuments: DocumentRead[];
+  projectDocuments: ProjectDocumentSummaryRead[];
   projectDocumentsReadyForWorkspaceSync: boolean;
   readiness?: WorkspaceCaptureReadiness;
   scope: VisibleWorkspaceScope;

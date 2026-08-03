@@ -6,7 +6,7 @@ import {
   type DehydratedState,
 } from "@tanstack/react-query";
 
-import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead, ProjectRead } from "@/lib/api/backend";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { DEFAULT_API_URL } from "@/lib/chat/config";
 import type { ChatThreadSummary } from "@/lib/chat/types";
@@ -24,16 +24,11 @@ function projectFixture(id: string): ProjectRead {
   return { id, name: id };
 }
 
-function documentFixture(id: string): DocumentRead {
+function documentFixture(id: string): ProjectDocumentSummaryRead {
   return {
-    created_at: now,
-    file_size: 1,
     id,
-    original_filename: `${id}.pdf`,
-    project_ids: ["project-1"],
     status: "indexed",
     title: `${id}.pdf`,
-    updated_at: now,
   };
 }
 

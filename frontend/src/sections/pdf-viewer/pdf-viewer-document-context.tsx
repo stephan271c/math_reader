@@ -2,7 +2,7 @@
 
 import { createContext, use } from "react";
 
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import type { ViewerState } from "@/lib/pdf/viewer-state";
 import type { PdfViewerRuntimeSnapshot } from "./adapter/pdf-viewer-runtime-store";
 import type { OpenDocumentOptions } from "./pdf-viewer-facade-types";
@@ -18,11 +18,11 @@ export interface PdfViewerDocumentContextValue {
   currentPageByDocument: Readonly<Record<string, number>>;
   getViewerSnapshot: () => PdfViewerRuntimeSnapshot;
   openDocument: (
-    document: DocumentRead,
+    document: ProjectDocumentSummaryRead,
     options?: OpenDocumentOptions,
   ) => Promise<void>;
   openDocumentForHydration: (
-    document: DocumentRead,
+    document: ProjectDocumentSummaryRead,
     options?: OpenDocumentOptions,
     signal?: AbortSignal,
   ) => Promise<void>;

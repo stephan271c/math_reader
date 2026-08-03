@@ -1,7 +1,10 @@
-import { type DocumentRead, type DocumentStatus } from "@/lib/api/backend";
+import {
+  type ProjectDocumentSummaryRead,
+  type DocumentStatus,
+} from "@/lib/api/backend";
 
 type DocumentProcessingProgress = NonNullable<
-  DocumentRead["processing_progress"]
+  ProjectDocumentSummaryRead["processing_progress"]
 >;
 
 export type DocumentStatusRetryCategory = "ocr" | "statements" | "indexing";
@@ -77,13 +80,13 @@ function documentStatusMetadata(
 }
 
 export function isDocumentRetryableFailure(
-  document: Pick<DocumentRead, "status">,
+  document: Pick<ProjectDocumentSummaryRead, "status">,
 ): boolean {
   return documentStatusRetryCategory(document.status) !== null;
 }
 
 export function isDocumentProcessing(
-  document: Pick<DocumentRead, "status" | "rag_indexing_state">,
+  document: Pick<ProjectDocumentSummaryRead, "status" | "rag_indexing_state">,
 ): boolean {
   if (
     (document.status === "indexing_pending" ||
@@ -123,7 +126,7 @@ function formatCompletedTotal(progress: DocumentProcessingProgress): string {
 
 export function documentStatusLabelForDocument(
   document: Pick<
-    DocumentRead,
+    ProjectDocumentSummaryRead,
     "status" | "processing_progress" | "rag_indexing_state"
   >,
 ): string {

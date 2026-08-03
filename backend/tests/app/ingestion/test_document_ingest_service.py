@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import event as sqlalchemy_event
-from sqlalchemy import null, select, update
+from sqlalchemy import null, update
 from sqlalchemy.exc import IntegrityError
 
 from app.core.config import get_settings
@@ -21,7 +21,6 @@ from app.documents.exceptions import (
 from app.documents.models import Document, DocumentArtifact
 from app.documents.pdf_uploads import ValidatedSourcePdf
 from app.ingestion.ingest import DocumentIngestService
-from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
 from app.rag.ownership import RAGWorkRepository
 from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
@@ -48,78 +47,6 @@ async def _store_migration_shaped_absent_line_index(
         await session.commit()
 
 
-async def test_link_existing_documents_stages_only_missing_distinct_memberships(
-    session_factory,
-    app_factory,
-) -> None:
-    project_id, linked_document_id = await app_factory.create_project_with_document()
-    new_document_id = await app_factory.create_document(
-        title="New Link",
-        original_filename="new-link.pdf",
-        status=DocumentStatus.uploaded,
-    )
-
-    async with session_factory() as session:
-        documents = await _ingest(session, session_factory).link_existing_documents(
-            project_id=project_id,
-            document_ids=[
-                linked_document_id,
-                new_document_id,
-                new_document_id,
-                linked_document_id,
-            ],
-        )
-        await session.commit()
-
-    assert {document.id for document in documents} == {
-        linked_document_id,
-        new_document_id,
-    }
-    async with session_factory() as session:
-        links = list(
-            await session.scalars(
-                select(ProjectDocument).where(ProjectDocument.project_id == project_id)
-            )
-        )
-    assert {link.document_id for link in links} == {
-        linked_document_id,
-        new_document_id,
-    }
-
-
-async def test_link_existing_documents_does_not_commit_caller_session(
-    session_factory,
-) -> None:
-    async with session_factory() as session:
-        project = Project(name=f"Project {uuid4()}")
-        document = Document(
-            title="Uncommitted Link",
-            original_filename="uncommitted.pdf",
-            file_size=8,
-            checksum_sha256="9" * 64,
-            status=DocumentStatus.uploaded,
-        )
-        session.add_all([project, document])
-        await session.commit()
-        project_id = project.id
-        document_id = document.id
-
-    async with session_factory() as session:
-        await _ingest(session, session_factory).link_existing_documents(
-            project_id=project_id,
-            document_ids=[document_id],
-        )
-        await session.rollback()
-
-    async with session_factory() as session:
-        link = await session.get(
-            ProjectDocument,
-            {"project_id": project_id, "document_id": document_id},
-        )
-
-    assert link is None
-
-
 async def test_create_validated_document_uses_direct_new_membership_without_refresh(
     session_factory,
     app_factory,
@@ -134,14 +61,6 @@ async def test_create_validated_document_uses_direct_new_membership_without_refr
             with_ocr=False,
         )
 
-    async def reject_generic_membership_path(*_args, **_kwargs) -> None:
-        raise AssertionError("new documents must not scan existing memberships")
-
-    monkeypatch.setattr(
-        ProjectsRepository,
-        "add_documents",
-        reject_generic_membership_path,
-    )
     async with session_factory() as session:
 
         async def reject_refresh(*_args, **_kwargs) -> None:

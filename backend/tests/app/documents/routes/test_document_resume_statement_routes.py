@@ -27,9 +27,7 @@ async def test_resume_document_statements_enqueues_without_ocr(
     pdf_bytes: bytes,
     captured_document_tasks,
 ) -> None:
-    project_id, document_id = await _statement_failed_document_for_resume(
-        app_factory, pdf_bytes
-    )
+    _, document_id = await _statement_failed_document_for_resume(app_factory, pdf_bytes)
 
     response = await client.post(
         f"/api/v1/documents/{document_id}/statements/resume",
@@ -37,11 +35,8 @@ async def test_resume_document_statements_enqueues_without_ocr(
         json=_request_extraction_config("resume-key"),
     )
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["id"] == str(document_id)
-    assert payload["status"] == "statements_pending"
-    assert str(project_id) in payload["project_ids"]
+    assert response.status_code == 202
+    assert response.content == b""
     assert captured_document_tasks.ocr_calls == []
     assert len(captured_document_tasks.statement_calls) == 1
     config_id = captured_document_tasks.statement_calls[0].extraction_config_id
@@ -108,8 +103,8 @@ async def test_resume_document_statements_commits_pending_state_before_dispatch(
         json=_request_extraction_config("statement-commit-key"),
     )
 
-    assert response.status_code == 200
-    assert response.json()["status"] == "statements_pending"
+    assert response.status_code == 202
+    assert response.content == b""
     assert len(observed_dispatches) == 1
     dispatched_id, config_reference, parent_request_id = observed_dispatches[0]
     assert dispatched_id == str(document_id)
@@ -123,7 +118,7 @@ async def test_resume_document_statements_starts_from_ocr_ready(
     pdf_bytes: bytes,
     captured_document_tasks,
 ) -> None:
-    project_id, document_id = await app_factory.create_project_with_ocr_document(
+    _, document_id = await app_factory.create_project_with_ocr_document(
         source_pdf=pdf_bytes
     )
 
@@ -132,9 +127,8 @@ async def test_resume_document_statements_starts_from_ocr_ready(
         json=_request_extraction_config("start-key"),
     )
 
-    assert response.status_code == 200
-    assert response.json()["status"] == "statements_pending"
-    assert str(project_id) in response.json()["project_ids"]
+    assert response.status_code == 202
+    assert response.content == b""
     assert captured_document_tasks.ocr_calls == []
     assert captured_document_tasks.statement_payloads()[0][0] == str(document_id)
 
@@ -168,8 +162,8 @@ async def test_resume_document_statements_republishes_pending_work_without_clear
         json=_request_extraction_config("pending-key"),
     )
 
-    assert response.status_code == 200
-    assert response.json()["status"] == "statements_pending"
+    assert response.status_code == 202
+    assert response.content == b""
     assert len(captured_document_tasks.statement_calls) == 1
     async with session_factory() as session:
         remaining = await session.scalar(

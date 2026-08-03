@@ -41,9 +41,7 @@ async def test_retry_document_ocr_requeues_failed_document(
     pdf_bytes: bytes,
     captured_document_tasks,
 ) -> None:
-    project_id, document_id = await _failed_ocr_document_for_retry(
-        app_factory, pdf_bytes
-    )
+    _, document_id = await _failed_ocr_document_for_retry(app_factory, pdf_bytes)
 
     response = await client.post(
         f"/api/v1/documents/{document_id}/ocr/retry",
@@ -51,11 +49,8 @@ async def test_retry_document_ocr_requeues_failed_document(
         json=_request_extraction_config("retry-key"),
     )
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["id"] == str(document_id)
-    assert payload["status"] == "ocr_pending"
-    assert str(project_id) in payload["project_ids"]
+    assert response.status_code == 202
+    assert response.content == b""
     assert len(captured_document_tasks.ocr_calls) == 1
     config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
     assert config_id is not None
@@ -113,8 +108,8 @@ async def test_retry_document_ocr_commits_pending_state_before_dispatch(
         json=_request_extraction_config("retry-commit-key"),
     )
 
-    assert response.status_code == 200
-    assert response.json()["status"] == "ocr_pending"
+    assert response.status_code == 202
+    assert response.content == b""
     assert len(observed_dispatches) == 1
     dispatched_id, config_reference, parent_request_id = observed_dispatches[0]
     assert dispatched_id == str(document_id)
@@ -169,9 +164,8 @@ async def test_retry_document_ocr_pending_loser_does_not_publish_again(
         ),
     )
 
-    assert [first.status_code, second.status_code] == [200, 200]
-    assert first.json()["status"] == "ocr_pending"
-    assert second.json()["status"] == "ocr_pending"
+    assert [first.status_code, second.status_code] == [202, 202]
+    assert first.content == second.content == b""
     assert len(captured_document_tasks.ocr_calls) == 1
 
 
@@ -182,7 +176,7 @@ async def test_retry_document_ocr_repairs_legacy_settled_document(
     pdf_bytes: bytes,
     captured_document_tasks,
 ) -> None:
-    project_id, document_id = await _legacy_ocr_document_for_retry(
+    _, document_id = await _legacy_ocr_document_for_retry(
         app_factory,
         session_factory,
         pdf_bytes,
@@ -195,9 +189,8 @@ async def test_retry_document_ocr_repairs_legacy_settled_document(
         json=_request_extraction_config("legacy-repair-key"),
     )
 
-    assert response.status_code == 200
-    assert response.json()["status"] == "ocr_pending"
-    assert str(project_id) in response.json()["project_ids"]
+    assert response.status_code == 202
+    assert response.content == b""
     assert len(captured_document_tasks.ocr_calls) == 1
     call = captured_document_tasks.ocr_calls[0]
     assert call.extraction_config_id is not None
@@ -254,8 +247,8 @@ async def test_retry_document_ocr_repairs_complete_older_line_index_in_same_gene
         json=_request_extraction_config("old-line-index-key"),
     )
 
-    assert response.status_code == 200
-    assert response.json()["status"] == "ocr_pending"
+    assert response.status_code == 202
+    assert response.content == b""
     assert len(captured_document_tasks.ocr_calls) == 1
     call = captured_document_tasks.ocr_calls[0]
     assert call.expected_generation_id == str(generation_id)

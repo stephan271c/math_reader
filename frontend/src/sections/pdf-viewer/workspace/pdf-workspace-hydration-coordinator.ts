@@ -1,4 +1,4 @@
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import type { ViewerState } from "@/lib/pdf/viewer-state";
 import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
@@ -21,7 +21,7 @@ export function getPdfWorkspaceHydrationServerSnapshot(): PdfWorkspaceHydrationS
 }
 
 export type PdfWorkspaceHydrationDocument = Readonly<{
-  document: DocumentRead;
+  document: ProjectDocumentSummaryRead;
   options: Readonly<OpenDocumentOptions>;
 }>;
 
@@ -57,7 +57,7 @@ export type PdfWorkspaceHydrationPorts = Readonly<{
     backendDocumentId: string,
   ) => string | null;
   openDocument: (
-    document: DocumentRead,
+    document: ProjectDocumentSummaryRead,
     options?: OpenDocumentOptions,
     signal?: AbortSignal,
   ) => Promise<void>;

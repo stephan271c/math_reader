@@ -1,6 +1,6 @@
 import type { RefObject } from "react";
 
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import {
   backendDocumentIdForViewerId,
   isBackendDocumentOpen,
@@ -15,16 +15,11 @@ export function createRef<T>(current: T): RefObject<T> {
   return { current };
 }
 
-export function documentFixture(id: string): DocumentRead {
+export function documentFixture(id: string): ProjectDocumentSummaryRead {
   return {
-    created_at: "2026-01-01T00:00:00.000Z",
-    file_size: 1,
     id,
-    original_filename: `${id}.pdf`,
-    project_ids: ["project-1"],
     status: "indexed",
     title: `${id}.pdf`,
-    updated_at: "2026-01-01T00:00:00.000Z",
   };
 }
 

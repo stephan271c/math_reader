@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import type { ViewerState } from "@/lib/pdf/viewer-state";
 import { createThreadWorkspacePayloadFromViewerState } from "@/lib/workspace/thread-state";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
@@ -9,7 +9,7 @@ import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-v
 interface UseProjectWorkspacePersistenceOptions {
   currentPageByDocument: Readonly<Record<string, number>>;
   isWorkspaceHydrated: boolean;
-  projectDocuments: DocumentRead[];
+  projectDocuments: ProjectDocumentSummaryRead[];
   projectId: string;
   viewerIdentity: Pick<
     ViewerDocumentIdentityResolver,

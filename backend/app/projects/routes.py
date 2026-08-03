@@ -6,7 +6,7 @@ import logging
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
 from pydantic import StringConstraints
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,18 +27,30 @@ from app.chat.runs.retained import get_retained_chat_run_manager
 from app.core.config import PipelineDiagnosticDetail
 from app.core.error_responses import error_response_metadata
 from app.core.request_id import get_request_id
-from app.documents.exceptions import DocumentNotFoundError
 from app.documents.repositories.documents import DocumentsRepository
-from app.documents.schemas import DocumentRead
-from app.documents.serialization.documents import serialize_document
+from app.documents.progress import DocumentProcessingProgress
+from app.documents.models import Document
+from app.documents.schemas import (
+    ProjectDocumentProcessingProgress,
+    PROJECT_DOCUMENT_PAGE_DEFAULT,
+    PROJECT_DOCUMENT_PAGE_MAX,
+    ProjectDocumentStatusRead,
+    ProjectDocumentStatusRequest,
+    ProjectDocumentSummaryPageRead,
+    ProjectDocumentSummaryRead,
+    ProjectDocumentSummaryRequest,
+)
 from app.ingestion.ingest import DocumentIngestService
 from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDispatcher
 from app.observability.diagnostics import require_diagnostic_recorder
 from app.observability.contracts import CorrelationSnapshot
 from app.projects.exceptions import ProjectNameConflictError, ProjectNotFoundError
-from app.projects.repository import ProjectsRepository
+from app.projects.repository import (
+    ProjectDocumentStatusRow,
+    ProjectDocumentSummaryRow,
+    ProjectsRepository,
+)
 from app.projects.schemas import (
-    LinkExistingDocumentsRequest,
     ProjectCreate,
     ProjectRead,
     ProjectUpdate,
@@ -55,15 +67,34 @@ async def _require_project(repository: ProjectsRepository, project_id: UUID):
     return project
 
 
-async def _read_document_response(
-    session: AsyncSession,
-    document_id: UUID,
-) -> DocumentRead:
-    documents = DocumentsRepository(session)
-    document = await documents.get_for_read(document_id)
-    if document is None:
-        raise DocumentNotFoundError()
-    return serialize_document(document)
+def _compact_progress(value: object) -> ProjectDocumentProcessingProgress | None:
+    if value is None:
+        return None
+    progress = DocumentProcessingProgress.model_validate(value)
+    return ProjectDocumentProcessingProgress.model_validate(
+        progress.model_dump(exclude={"message"})
+    )
+
+
+def _document_summary(
+    source: Document | ProjectDocumentSummaryRow,
+) -> ProjectDocumentSummaryRead:
+    return ProjectDocumentSummaryRead(
+        id=source.id,
+        title=source.title,
+        status=source.status,
+        processing_progress=_compact_progress(source.processing_progress_json),
+        rag_indexing_state=source.rag_indexing_state,
+    )
+
+
+def _document_status(source: ProjectDocumentStatusRow) -> ProjectDocumentStatusRead:
+    return ProjectDocumentStatusRead(
+        id=source.id,
+        status=source.status,
+        processing_progress=_compact_progress(source.processing_progress_json),
+        rag_indexing_state=source.rag_indexing_state,
+    )
 
 
 @router.post(
@@ -99,18 +130,6 @@ async def list_projects(
         return [ProjectRead.model_validate(project)] if project else []
     projects = await ProjectsRepository(session).list()
     return [ProjectRead.model_validate(project) for project in projects]
-
-
-@router.get(
-    "/projects/{project_id}",
-    response_model=ProjectRead,
-    operation_id="getProject",
-)
-async def get_project(
-    project_id: UUID, session: AsyncSession = Depends(get_session)
-) -> ProjectRead:
-    project = await _require_project(ProjectsRepository(session), project_id)
-    return ProjectRead.model_validate(project)
 
 
 @router.patch(
@@ -188,22 +207,73 @@ async def delete_project(
 
 @router.get(
     "/projects/{project_id}/documents",
-    response_model=list[DocumentRead],
+    response_model=ProjectDocumentSummaryPageRead,
     operation_id="listProjectDocuments",
 )
 async def list_project_documents(
     project_id: UUID,
+    cursor: UUID | None = None,
+    limit: int = Query(
+        default=PROJECT_DOCUMENT_PAGE_DEFAULT,
+        ge=1,
+        le=PROJECT_DOCUMENT_PAGE_MAX,
+    ),
     session: AsyncSession = Depends(get_session),
-) -> list[DocumentRead]:
+) -> ProjectDocumentSummaryPageRead:
     repository = ProjectsRepository(session)
     await _require_project(repository, project_id)
-    documents = await repository.list_documents(project_id)
-    return [serialize_document(document) for document in documents]
+    documents, next_cursor = await repository.list_document_summaries(
+        project_id,
+        cursor=cursor,
+        limit=limit,
+    )
+    return ProjectDocumentSummaryPageRead(
+        items=[_document_summary(document) for document in documents],
+        next_cursor=next_cursor,
+    )
+
+
+@router.post(
+    "/projects/{project_id}/documents/status",
+    response_model=list[ProjectDocumentStatusRead],
+    operation_id="getProjectDocumentStatuses",
+)
+async def get_project_document_statuses(
+    project_id: UUID,
+    payload: ProjectDocumentStatusRequest,
+    session: AsyncSession = Depends(get_session),
+) -> list[ProjectDocumentStatusRead]:
+    repository = ProjectsRepository(session)
+    await _require_project(repository, project_id)
+    documents = await repository.get_document_statuses(
+        project_id,
+        payload.document_ids,
+    )
+    return [_document_status(document) for document in documents]
+
+
+@router.post(
+    "/projects/{project_id}/documents/summaries",
+    response_model=list[ProjectDocumentSummaryRead],
+    operation_id="getProjectDocumentSummaries",
+)
+async def get_project_document_summaries(
+    project_id: UUID,
+    payload: ProjectDocumentSummaryRequest,
+    session: AsyncSession = Depends(get_session),
+) -> list[ProjectDocumentSummaryRead]:
+    repository = ProjectsRepository(session)
+    await _require_project(repository, project_id)
+    documents = await repository.get_document_summaries(
+        project_id,
+        payload.document_ids,
+    )
+    return [_document_summary(document) for document in documents]
 
 
 @router.post(
     "/projects/{project_id}/documents/upload",
-    response_model=DocumentRead,
+    response_model=ProjectDocumentSummaryRead,
     status_code=status.HTTP_201_CREATED,
     operation_id="uploadProjectDocument",
 )
@@ -226,7 +296,7 @@ async def upload_project_document(
     handoff_dispatcher: ExtractionConfigHandoffDispatcher = Depends(
         get_extraction_handoff_dispatcher
     ),
-) -> DocumentRead:
+) -> ProjectDocumentSummaryRead:
     """Persist a project-linked upload and auto-enqueue OCR when configured."""
     repository = ProjectsRepository(session)
     await _require_project(repository, project_id)
@@ -269,12 +339,12 @@ async def upload_project_document(
                 expected_generation_id=document.pipeline_generation_id,
             )
             await session.commit()
-    return serialize_document(document, project_ids=[project_id])
+    return _document_summary(document)
 
 
 @router.post(
     "/projects/{project_id}/documents/arxiv",
-    response_model=DocumentRead,
+    response_model=ProjectDocumentSummaryRead,
     status_code=status.HTTP_201_CREATED,
     operation_id="importArxivProjectDocument",
     responses=error_response_metadata(status.HTTP_413_CONTENT_TOO_LARGE),
@@ -287,7 +357,7 @@ async def import_arxiv_project_document(
     handoff_dispatcher: ExtractionConfigHandoffDispatcher = Depends(
         get_extraction_handoff_dispatcher
     ),
-) -> DocumentRead:
+) -> ProjectDocumentSummaryRead:
     """Resolve one exact arXiv version, persist it, and optionally enqueue OCR."""
 
     await _require_project(ProjectsRepository(session), project_id)
@@ -341,50 +411,4 @@ async def import_arxiv_project_document(
                 expected_generation_id=document.pipeline_generation_id,
             )
             await session.commit()
-    return serialize_document(document, project_ids=[project_id])
-
-
-@router.post(
-    "/projects/{project_id}/documents/link-existing",
-    response_model=list[DocumentRead],
-    operation_id="linkExistingDocuments",
-)
-async def link_existing_documents(
-    project_id: UUID,
-    payload: LinkExistingDocumentsRequest,
-    session: AsyncSession = Depends(get_session),
-) -> list[DocumentRead]:
-    """Attach existing documents without transferring document ownership."""
-    repository = ProjectsRepository(session)
-    await _require_project(repository, project_id)
-
-    documents = await DocumentIngestService(session).link_existing_documents(
-        project_id=project_id,
-        document_ids=payload.document_ids,
-    )
-    await session.commit()
-
-    serialized: list[DocumentRead] = []
-    for document in documents:
-        serialized.append(await _read_document_response(session, document.id))
-    return serialized
-
-
-@router.delete(
-    "/projects/{project_id}/documents/{document_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    operation_id="removeProjectDocument",
-)
-async def remove_project_document(
-    project_id: UUID,
-    document_id: UUID,
-    session: AsyncSession = Depends(get_session),
-) -> None:
-    """Remove a project membership link while leaving the document record intact."""
-    projects = ProjectsRepository(session)
-    await _require_project(projects, project_id)
-    document = await DocumentsRepository(session).get_basic(document_id)
-    if document is None:
-        raise DocumentNotFoundError()
-    await projects.remove_document(project_id, document_id)
-    await session.commit()
+    return _document_summary(document)

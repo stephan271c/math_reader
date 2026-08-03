@@ -1,4 +1,4 @@
-import type { DocumentRead, ProjectRead } from "../../src/lib/api/backend";
+import type { ProjectDocumentSummaryRead, ProjectRead } from "../../src/lib/api/backend";
 import type {
   ChatThreadDetailRead,
   ChatThreadSummaryRead,
@@ -14,24 +14,14 @@ export function projectFixture(id: string, name: string): ProjectRead {
 export function documentFixture(
   id: string,
   title: string,
-  status: DocumentRead["status"],
-  options: {
-    fileSize?: number;
-    now?: string;
-    projectIds?: string[];
-  } = {},
-): DocumentRead {
-  const now = options.now ?? defaultMockNow;
+  status: ProjectDocumentSummaryRead["status"],
+  _options: { now?: string } = {},
+): ProjectDocumentSummaryRead {
   return {
-    created_at: now,
-    file_size: options.fileSize ?? 1234,
     id,
-    original_filename: `${title}.pdf`,
     processing_progress: null,
-    project_ids: options.projectIds ?? [],
     status,
     title,
-    updated_at: now,
   };
 }
 

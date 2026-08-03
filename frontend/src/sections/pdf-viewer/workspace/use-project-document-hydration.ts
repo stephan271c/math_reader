@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
+import { backendClient } from "@/lib/api/client";
+import { getProjectDocumentSummaries } from "@/lib/api-client/sdk.gen";
+import { queryKeys } from "@/lib/query-keys";
 import {
   filterProjectWorkspaceDocuments,
   type PersistedProjectWorkspaceState,
@@ -27,7 +31,7 @@ export function derivePdfWorkspaceHydrationDesiredState({
 }: {
   hasDocumentIdsQuery: boolean;
   persistedWorkspace: PersistedProjectWorkspaceState | undefined;
-  projectDocuments: DocumentRead[];
+  projectDocuments: ProjectDocumentSummaryRead[];
   projectDocumentsLoaded: boolean;
   scope: VisibleWorkspaceScope;
   selectedDocumentIds: string[];
@@ -94,12 +98,158 @@ export function derivePdfWorkspaceHydrationDesiredState({
   };
 }
 
+const PROJECT_DOCUMENT_SUMMARY_LOOKUP_MAX_IDS = 100;
+
+export function requiredWorkspaceDocumentIds({
+  hasDocumentIdsQuery,
+  persistedWorkspace,
+  selectedDocumentIds,
+}: {
+  hasDocumentIdsQuery: boolean;
+  persistedWorkspace: PersistedProjectWorkspaceState | undefined;
+  selectedDocumentIds: readonly string[];
+}): string[] {
+  const workspaceIds = hasDocumentIdsQuery
+    ? [
+        ...(selectedDocumentIds.length > 0
+          ? [selectedDocumentIds[selectedDocumentIds.length - 1]]
+          : []),
+        ...selectedDocumentIds,
+      ]
+    : [
+        ...(persistedWorkspace?.activeDocumentId
+          ? [persistedWorkspace.activeDocumentId]
+          : []),
+        ...(persistedWorkspace?.openDocumentIds ?? []),
+      ];
+  return [...new Set(workspaceIds)].slice(
+    0,
+    PROJECT_DOCUMENT_SUMMARY_LOOKUP_MAX_IDS,
+  );
+}
+
+export function missingWorkspaceDocumentIds(
+  requiredIds: readonly string[],
+  projectDocuments: readonly ProjectDocumentSummaryRead[],
+): string[] {
+  const loadedIds = new Set(projectDocuments.map((document) => document.id));
+  return requiredIds.filter((documentId) => !loadedIds.has(documentId));
+}
+
+export function useRequiredProjectDocumentSummaries({
+  enabled,
+  hasDocumentIdsQuery,
+  persistedWorkspace,
+  projectDocuments,
+  scope,
+  selectedDocumentIds,
+}: {
+  enabled: boolean;
+  hasDocumentIdsQuery: boolean;
+  persistedWorkspace: PersistedProjectWorkspaceState | undefined;
+  projectDocuments: ProjectDocumentSummaryRead[];
+  scope: VisibleWorkspaceScope;
+  selectedDocumentIds: readonly string[];
+}): {
+  failure: {
+    error: Error;
+    retry: () => void;
+    targetKey: string;
+    title: string;
+  } | null;
+  projectDocuments: ProjectDocumentSummaryRead[];
+  settled: boolean;
+} {
+  const queryClient = useQueryClient();
+  const requiredIds = useMemo(
+    () =>
+      requiredWorkspaceDocumentIds({
+        hasDocumentIdsQuery,
+        persistedWorkspace,
+        selectedDocumentIds,
+      }),
+    [hasDocumentIdsQuery, persistedWorkspace, selectedDocumentIds],
+  );
+  const missingIds = useMemo(
+    () => missingWorkspaceDocumentIds(requiredIds, projectDocuments),
+    [projectDocuments, requiredIds],
+  );
+  const summariesQuery = useQuery<ProjectDocumentSummaryRead[], Error>({
+    queryKey: queryKeys.projectDocumentSummaries(
+      scope.apiUrl,
+      scope.projectId,
+      missingIds,
+    ),
+    queryFn: ({ signal }) =>
+      getProjectDocumentSummaries({
+        client: backendClient(scope.apiUrl),
+        body: { document_ids: missingIds },
+        path: { project_id: scope.projectId },
+        signal,
+      }),
+    enabled: enabled && missingIds.length > 0,
+    staleTime: Infinity,
+  });
+  const fetchedSummaries = summariesQuery.data ?? [];
+  const effectiveDocuments = useMemo(() => {
+    if (fetchedSummaries.length === 0) return projectDocuments;
+    const loadedIds = new Set(projectDocuments.map((document) => document.id));
+    return [
+      ...projectDocuments,
+      ...fetchedSummaries.filter((document) => !loadedIds.has(document.id)),
+    ];
+  }, [fetchedSummaries, projectDocuments]);
+
+  useEffect(() => {
+    if (fetchedSummaries.length === 0) return;
+    let addedIds: string[] = [];
+    queryClient.setQueryData<ProjectDocumentSummaryRead[]>(
+      queryKeys.projectDocuments(scope.apiUrl, scope.projectId),
+      (current) => {
+        const documents = current ?? [];
+        const loadedIds = new Set(documents.map((document) => document.id));
+        const additions = fetchedSummaries.filter(
+          (document) => !loadedIds.has(document.id),
+        );
+        addedIds = additions.map((document) => document.id);
+        return additions.length > 0 ? [...documents, ...additions] : documents;
+      },
+    );
+    if (addedIds.length > 0) {
+      queryClient.setQueryData<string[]>(
+        queryKeys.projectDocumentHydrationIds(scope.apiUrl, scope.projectId),
+        (currentIds = []) => [...new Set([...currentIds, ...addedIds])],
+      );
+    }
+  }, [fetchedSummaries, queryClient, scope.apiUrl, scope.projectId]);
+
+  return {
+    failure: summariesQuery.isError
+      ? {
+          error: summariesQuery.error,
+          retry: () => {
+            void summariesQuery.refetch();
+          },
+          targetKey: JSON.stringify([
+            scope.apiUrl,
+            scope.projectId,
+            "required-document-summaries",
+            missingIds,
+          ]),
+          title: "Failed to load required project documents",
+        }
+      : null,
+    projectDocuments: effectiveDocuments,
+    settled: missingIds.length === 0 || summariesQuery.isSuccess,
+  };
+}
+
 interface UseProjectDocumentHydrationOptions {
   activateDocument: (documentId: string) => void;
   desiredState: PdfWorkspaceHydrationDesiredState;
   getViewerSnapshot: () => PdfWorkspaceHydrationViewerSnapshot;
   openDocument: (
-    document: DocumentRead,
+    document: ProjectDocumentSummaryRead,
     options?: OpenDocumentOptions,
     signal?: AbortSignal,
   ) => Promise<void>;

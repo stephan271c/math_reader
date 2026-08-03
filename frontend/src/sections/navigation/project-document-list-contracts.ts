@@ -1,4 +1,4 @@
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import { documentStatusLabelForDocument } from "@/lib/document-status";
 import type {
   ViewerDocumentSnapshot,
@@ -60,7 +60,7 @@ export interface NavigationViewerIdentity {
 }
 
 export function getLocalViewerDocuments(options: {
-  projectDocuments: DocumentRead[];
+  projectDocuments: ProjectDocumentSummaryRead[];
   viewerIdentity: NavigationViewerIdentity;
   viewerState: ViewerState;
 }): ViewerDocumentSnapshot[] {
@@ -86,7 +86,7 @@ export function getLocalViewerDocuments(options: {
 }
 
 function projectDocumentStatusLabel(
-  document: DocumentRead,
+  document: ProjectDocumentSummaryRead,
   viewerDocument: ViewerDocumentSnapshot | undefined,
 ) {
   if (
@@ -101,7 +101,7 @@ function projectDocumentStatusLabel(
 }
 
 function projectDocumentRetryActions(options: {
-  document: DocumentRead;
+  document: ProjectDocumentSummaryRead;
   retrying: boolean;
   onRetryProcessing: (intent: DocumentProcessingRetryIntent) => void;
 }): DocumentRetryAction[] {
@@ -153,8 +153,8 @@ export function buildProjectDocumentListItems(options: {
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => void;
   onRetryProcessing: (intent: DocumentProcessingRetryIntent) => void;
-  openDocument: (document: DocumentRead) => void;
-  projectDocuments: DocumentRead[];
+  openDocument: (document: ProjectDocumentSummaryRead) => void;
+  projectDocuments: ProjectDocumentSummaryRead[];
   retryingDocumentIds: Set<string>;
   viewerIdentity: NavigationViewerIdentity;
   viewerState: ViewerState;
@@ -203,7 +203,7 @@ export function buildLocalDocumentListItems(options: {
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => void;
   localUploadRowStateByViewerId?: LocalDocumentUploadListStateByViewerId;
-  projectDocuments: DocumentRead[];
+  projectDocuments: ProjectDocumentSummaryRead[];
   retryUpload: (viewerDocumentId: string) => void;
   viewerIdentity: NavigationViewerIdentity;
   viewerState: ViewerState;

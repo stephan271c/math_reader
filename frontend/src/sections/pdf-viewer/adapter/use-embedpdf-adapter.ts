@@ -12,7 +12,7 @@ import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import type { ViewportCapability } from "@embedpdf/plugin-viewport";
 import { toast } from "sonner";
 
-import { getDocumentPdfBuffer, type DocumentRead } from "@/lib/api/backend";
+import { getDocumentPdfBuffer, type ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import { logApiError } from "@/lib/frontend-logger";
 import type {
   OpenDocumentOptions,
@@ -135,7 +135,7 @@ function useBackendDocumentOpen({
 }) {
   const openBackendDocumentShared = useCallback(
     (
-      document: DocumentRead,
+      document: ProjectDocumentSummaryRead,
       token: number,
       signal?: AbortSignal,
       onPhase?: (phase: PdfHydrationTimeoutOperation) => void,
@@ -222,7 +222,7 @@ function useBackendDocumentOpen({
 
   const openBackendDocumentForRun = useCallback(
     async (
-      document: DocumentRead,
+      document: ProjectDocumentSummaryRead,
       options: OpenDocumentOptions,
       token: number,
       signal?: AbortSignal,
@@ -285,7 +285,7 @@ function useBackendDocumentOpen({
 
   const openBackendDocument = useCallback(
     (
-      document: DocumentRead,
+      document: ProjectDocumentSummaryRead,
       options: OpenDocumentOptions = {},
     ): Promise<void> =>
       openBackendDocumentForRun(document, options, runState.currentRunToken()),
@@ -294,7 +294,7 @@ function useBackendDocumentOpen({
 
   const openBackendDocumentForHydration = useCallback(
     (
-      document: DocumentRead,
+      document: ProjectDocumentSummaryRead,
       options: OpenDocumentOptions = {},
       externalSignal?: AbortSignal,
     ): Promise<void> => {
@@ -369,7 +369,7 @@ function useBackendDocumentOpen({
   );
 
   const openDocument = useCallback(
-    async (document: DocumentRead, options: OpenDocumentOptions = {}) => {
+    async (document: ProjectDocumentSummaryRead, options: OpenDocumentOptions = {}) => {
       try {
         await openBackendDocument(document, options);
       } catch (error) {

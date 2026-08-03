@@ -12,7 +12,6 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     expected = {
         ("post", "/api/v1/projects"): "createProject",
         ("get", "/api/v1/projects"): "listProjects",
-        ("get", "/api/v1/projects/{project_id}"): "getProject",
         ("patch", "/api/v1/projects/{project_id}"): "updateProject",
         ("delete", "/api/v1/projects/{project_id}"): "deleteProject",
         ("get", "/api/v1/projects/{project_id}/documents"): "listProjectDocuments",
@@ -26,14 +25,12 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ): "importArxivProjectDocument",
         (
             "post",
-            "/api/v1/projects/{project_id}/documents/link-existing",
-        ): "linkExistingDocuments",
+            "/api/v1/projects/{project_id}/documents/status",
+        ): "getProjectDocumentStatuses",
         (
-            "delete",
-            "/api/v1/projects/{project_id}/documents/{document_id}",
-        ): "removeProjectDocument",
-        ("get", "/api/v1/documents"): "listDocuments",
-        ("get", "/api/v1/documents/{document_id}"): "getDocument",
+            "post",
+            "/api/v1/projects/{project_id}/documents/summaries",
+        ): "getProjectDocumentSummaries",
         ("get", "/api/v1/documents/{document_id}/pdf"): "getDocumentPdf",
         (
             "get",
@@ -116,7 +113,22 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 38
+    assert len(actual) == 35
+
+
+def test_openapi_omits_dead_document_and_project_crud(openapi_schema: dict) -> None:
+    deleted_operations = {
+        ("get", "/api/v1/documents"),
+        ("get", "/api/v1/documents/{document_id}"),
+        ("get", "/api/v1/projects/{project_id}"),
+        ("post", "/api/v1/projects/{project_id}/documents/link-existing"),
+        ("delete", "/api/v1/projects/{project_id}/documents/{document_id}"),
+    }
+    actual = {
+        (method, path) for method, path, _operation in iter_operations(openapi_schema)
+    }
+    assert deleted_operations.isdisjoint(actual)
+    assert "DocumentRead" not in openapi_schema["components"]["schemas"]
 
 
 def test_openapi_discriminators_reference_their_declared_union_members(

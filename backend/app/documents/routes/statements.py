@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Request
+from fastapi import APIRouter, Body, Depends, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_extraction_handoff_dispatcher, get_session
@@ -18,10 +18,8 @@ from app.documents.exceptions import DocumentStatementNotFoundError
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.routes.helpers import require_basic_document
 from app.documents.schemas import (
-    DocumentRead,
     DocumentStatementCitationTargetRead,
 )
-from app.documents.serialization.documents import serialize_document
 from app.ingestion.exceptions import DocumentStatementExtractionEnqueueError
 from app.ingestion.ingest import DocumentIngestService
 from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDispatcher
@@ -36,7 +34,8 @@ router = APIRouter()
 
 @router.post(
     "/documents/{document_id}/statements/resume",
-    response_model=DocumentRead,
+    status_code=status.HTTP_202_ACCEPTED,
+    response_class=Response,
     operation_id="resumeDocumentStatements",
 )
 async def resume_document_statements(
@@ -47,7 +46,7 @@ async def resume_document_statements(
     handoff_dispatcher: ExtractionConfigHandoffDispatcher = Depends(
         get_extraction_handoff_dispatcher
     ),
-) -> DocumentRead:
+) -> Response:
     """Start or resume statement extraction with explicit current settings.
 
     OCR-ready, failed, and explicitly retried pending documents require current
@@ -78,14 +77,13 @@ async def resume_document_statements(
                 parent_request_id=get_request_id(request),
             )
         except DocumentPipelineDispatchError as exc:
-            document = await ingest.record_statement_extraction_enqueue_failure(
+            await ingest.record_statement_extraction_enqueue_failure(
                 document_id,
                 expected_generation_id=document.pipeline_generation_id,
             )
             await session.commit()
             raise DocumentStatementExtractionEnqueueError(document_id) from exc
-    project_ids = await DocumentsRepository(session).list_project_ids(document_id)
-    return serialize_document(document, project_ids)
+    return Response(status_code=status.HTTP_202_ACCEPTED)
 
 
 @router.get(

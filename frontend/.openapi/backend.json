@@ -1210,138 +1210,6 @@
         "title": "DocumentChatAnchorRead",
         "type": "object"
       },
-      "DocumentProcessingProgress": {
-        "description": "User-facing progress snapshot for one active pipeline phase.\n\n``total=None`` means the worker has not discovered the final amount of work\nyet.",
-        "properties": {
-          "completed": {
-            "minimum": 0.0,
-            "title": "Completed",
-            "type": "integer"
-          },
-          "message": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Message"
-          },
-          "phase": {
-            "enum": [
-              "statement_extraction",
-              "embedding",
-              "ocr"
-            ],
-            "title": "Phase",
-            "type": "string"
-          },
-          "total": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Total"
-          },
-          "unit": {
-            "enum": [
-              "parts",
-              "chunks",
-              "pages"
-            ],
-            "title": "Unit",
-            "type": "string"
-          }
-        },
-        "required": [
-          "phase",
-          "completed",
-          "unit"
-        ],
-        "title": "DocumentProcessingProgress",
-        "type": "object"
-      },
-      "DocumentRead": {
-        "description": "Document list/detail response with validated transient progress data.",
-        "properties": {
-          "created_at": {
-            "format": "date-time",
-            "title": "Created At",
-            "type": "string"
-          },
-          "file_size": {
-            "title": "File Size",
-            "type": "integer"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "original_filename": {
-            "title": "Original Filename",
-            "type": "string"
-          },
-          "processing_progress": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DocumentProcessingProgress"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "project_ids": {
-            "items": {
-              "format": "uuid",
-              "type": "string"
-            },
-            "title": "Project Ids",
-            "type": "array"
-          },
-          "rag_indexing_state": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/RAGIndexingState"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "status": {
-            "$ref": "#/components/schemas/DocumentStatus"
-          },
-          "title": {
-            "title": "Title",
-            "type": "string"
-          },
-          "updated_at": {
-            "format": "date-time",
-            "title": "Updated At",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "title",
-          "original_filename",
-          "file_size",
-          "status",
-          "created_at",
-          "updated_at"
-        ],
-        "title": "DocumentRead",
-        "type": "object"
-      },
       "DocumentStatementCitationTargetRead": {
         "description": "Minimal identity and navigation data for a statement citation.",
         "properties": {
@@ -1405,6 +1273,7 @@
             "items": {
               "$ref": "#/components/schemas/LineRegion"
             },
+            "maxItems": 64,
             "minItems": 1,
             "title": "Regions",
             "type": "array"
@@ -1429,6 +1298,7 @@
             "items": {
               "type": "integer"
             },
+            "maxItems": 64,
             "title": "Pageindices",
             "type": "array"
           },
@@ -1436,6 +1306,7 @@
             "items": {
               "$ref": "#/components/schemas/PdfRegion"
             },
+            "maxItems": 64,
             "title": "Regions",
             "type": "array"
           }
@@ -1667,25 +1538,6 @@
         "title": "LineRegion",
         "type": "object"
       },
-      "LinkExistingDocumentsRequest": {
-        "description": "Request to add project memberships for documents that already exist.",
-        "properties": {
-          "document_ids": {
-            "items": {
-              "format": "uuid",
-              "type": "string"
-            },
-            "minItems": 1,
-            "title": "Document Ids",
-            "type": "array"
-          }
-        },
-        "required": [
-          "document_ids"
-        ],
-        "title": "LinkExistingDocumentsRequest",
-        "type": "object"
-      },
       "MineruOcrPreference": {
         "additionalProperties": false,
         "description": "Select MinerU, optionally through one explicit POSIX executable path.",
@@ -1806,6 +1658,208 @@
           "name"
         ],
         "title": "ProjectCreate",
+        "type": "object"
+      },
+      "ProjectDocumentProcessingProgress": {
+        "description": "Compact pipeline progress consumed by project document navigation.",
+        "properties": {
+          "completed": {
+            "minimum": 0.0,
+            "title": "Completed",
+            "type": "integer"
+          },
+          "phase": {
+            "enum": [
+              "statement_extraction",
+              "embedding",
+              "ocr"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          },
+          "unit": {
+            "enum": [
+              "parts",
+              "chunks",
+              "pages"
+            ],
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "phase",
+          "completed",
+          "unit"
+        ],
+        "title": "ProjectDocumentProcessingProgress",
+        "type": "object"
+      },
+      "ProjectDocumentStatusRead": {
+        "description": "Mutable processing fields used to patch cached project summaries.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "processing_progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectDocumentProcessingProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rag_indexing_state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RAGIndexingState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/DocumentStatus"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "ProjectDocumentStatusRead",
+        "type": "object"
+      },
+      "ProjectDocumentStatusRequest": {
+        "additionalProperties": false,
+        "description": "Bounded document identities whose mutable processing state is requested.",
+        "properties": {
+          "document_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Document Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "document_ids"
+        ],
+        "title": "ProjectDocumentStatusRequest",
+        "type": "object"
+      },
+      "ProjectDocumentSummaryPageRead": {
+        "description": "One bounded keyset page of project document summaries.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectDocumentSummaryRead"
+            },
+            "maxItems": 100,
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ProjectDocumentSummaryPageRead",
+        "type": "object"
+      },
+      "ProjectDocumentSummaryRead": {
+        "description": "Stable identity and display state for one project-owned document.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "processing_progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectDocumentProcessingProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rag_indexing_state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RAGIndexingState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/DocumentStatus"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "status"
+        ],
+        "title": "ProjectDocumentSummaryRead",
+        "type": "object"
+      },
+      "ProjectDocumentSummaryRequest": {
+        "additionalProperties": false,
+        "description": "Bounded identities to hydrate with project-owned navigation summaries.",
+        "properties": {
+          "document_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Document Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "document_ids"
+        ],
+        "title": "ProjectDocumentSummaryRequest",
         "type": "object"
       },
       "ProjectRead": {
@@ -4153,204 +4207,6 @@
         ]
       }
     },
-    "/api/v1/documents": {
-      "get": {
-        "operationId": "listDocuments",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/DocumentRead"
-                  },
-                  "title": "Response Listdocuments",
-                  "type": "array"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "List Documents",
-        "tags": [
-          "documents"
-        ]
-      }
-    },
-    "/api/v1/documents/{document_id}": {
-      "get": {
-        "operationId": "getDocument",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "document_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Document Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DocumentRead"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "Get Document",
-        "tags": [
-          "documents"
-        ]
-      }
-    },
     "/api/v1/documents/{document_id}/chat-anchors": {
       "get": {
         "operationId": "listDocumentChatAnchors",
@@ -4709,14 +4565,7 @@
           }
         },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DocumentRead"
-                }
-              }
-            },
+          "202": {
             "description": "Successful Response"
           },
           "400": {
@@ -5239,14 +5088,7 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DocumentRead"
-                }
-              }
-            },
+          "202": {
             "description": "Successful Response"
           },
           "400": {
@@ -5474,14 +5316,7 @@
           }
         },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DocumentRead"
-                }
-              }
-            },
+          "202": {
             "description": "Successful Response"
           },
           "400": {
@@ -5982,107 +5817,6 @@
           "projects"
         ]
       },
-      "get": {
-        "operationId": "getProject",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProjectRead"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "Get Project",
-        "tags": [
-          "projects"
-        ]
-      },
       "patch": {
         "operationId": "updateProject",
         "parameters": [
@@ -6579,6 +6313,35 @@
               "title": "Project Id",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -6586,11 +6349,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/DocumentRead"
-                  },
-                  "title": "Response Listprojectdocuments",
-                  "type": "array"
+                  "$ref": "#/components/schemas/ProjectDocumentSummaryPageRead"
                 }
               }
             },
@@ -6704,7 +6463,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DocumentRead"
+                  "$ref": "#/components/schemas/ProjectDocumentSummaryRead"
                 }
               }
             },
@@ -6797,10 +6556,9 @@
         ]
       }
     },
-    "/api/v1/projects/{project_id}/documents/link-existing": {
+    "/api/v1/projects/{project_id}/documents/status": {
       "post": {
-        "description": "Attach existing documents without transferring document ownership.",
-        "operationId": "linkExistingDocuments",
+        "operationId": "getProjectDocumentStatuses",
         "parameters": [
           {
             "in": "path",
@@ -6817,7 +6575,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/LinkExistingDocumentsRequest"
+                "$ref": "#/components/schemas/ProjectDocumentStatusRequest"
               }
             }
           },
@@ -6829,9 +6587,9 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/DocumentRead"
+                    "$ref": "#/components/schemas/ProjectDocumentStatusRead"
                   },
-                  "title": "Response Linkexistingdocuments",
+                  "title": "Response Getprojectdocumentstatuses",
                   "type": "array"
                 }
               }
@@ -6909,7 +6667,124 @@
             "description": "Service Unavailable"
           }
         },
-        "summary": "Link Existing Documents",
+        "summary": "Get Project Document Statuses",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/documents/summaries": {
+      "post": {
+        "operationId": "getProjectDocumentSummaries",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectDocumentSummaryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ProjectDocumentSummaryRead"
+                  },
+                  "title": "Response Getprojectdocumentsummaries",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Project Document Summaries",
         "tags": [
           "projects"
         ]
@@ -6946,7 +6821,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DocumentRead"
+                  "$ref": "#/components/schemas/ProjectDocumentSummaryRead"
                 }
               }
             },
@@ -7024,113 +6899,6 @@
           }
         },
         "summary": "Upload Project Document",
-        "tags": [
-          "projects"
-        ]
-      }
-    },
-    "/api/v1/projects/{project_id}/documents/{document_id}": {
-      "delete": {
-        "description": "Remove a project membership link while leaving the document record intact.",
-        "operationId": "removeProjectDocument",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "document_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Document Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "Remove Project Document",
         "tags": [
           "projects"
         ]

@@ -48,12 +48,19 @@ export function ProjectDocumentsContent({
       <ImportArxivDocument
         apiUrl={apiUrl}
         extractionSettings={extractionSettings}
+        onImported={(document) => {
+          void openDocument(document);
+        }}
         projectId={projectId}
       />
 
       <ProjectDocumentList
         activateDocument={activateDocument}
         closeDocument={closeDocument}
+        hasMore={projectDocumentsQuery.hasMore}
+        isFetchingMore={projectDocumentsQuery.isFetchingMore}
+        loadMore={projectDocumentsQuery.loadMore}
+        loadMoreError={projectDocumentsQuery.loadMoreError}
         localUploadRowStateByViewerId={localUploadRowStateByViewerId}
         openDocument={openDocument}
         pendingArxivImports={pendingArxivImports}

@@ -6,7 +6,8 @@ import { createElement, useEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
+import type { ProjectDocumentStatusRead } from "@/lib/api-client/types.gen";
 import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
@@ -18,8 +19,11 @@ import { queryKeys } from "@/lib/query-keys";
 import { PROJECT_FOLDER_THREAD_PREVIEW_PROFILE } from "@/sections/navigation/thread-pagination-profile";
 import {
   fetchChatThreadDetail,
+  activeProjectDocumentIds,
   isSelectedThreadQueryAuthoritative,
+  mergeProjectDocumentPage,
   newestCanonicalHistory,
+  patchProjectDocumentStatuses,
   useChatThread,
   useProjectDocuments,
   useProjects,
@@ -81,6 +85,35 @@ function ProjectDocumentsProbe({
   projectId: string;
 }) {
   useProjectDocuments(apiUrl, projectId);
+  return null;
+}
+
+function ProjectDocumentStatusPollingProbe({
+  apiUrl,
+  projectId,
+}: {
+  apiUrl: string;
+  projectId: string;
+}) {
+  useProjectDocuments(apiUrl, projectId, { pollStatuses: true });
+  return null;
+}
+
+type ProjectDocumentsSnapshot = ReturnType<typeof useProjectDocuments>;
+
+function ProjectDocumentsPaginationProbe({
+  apiUrl,
+  onSnapshot,
+  projectId,
+}: {
+  apiUrl: string;
+  onSnapshot: (snapshot: ProjectDocumentsSnapshot) => void;
+  projectId: string;
+}) {
+  const snapshot = useProjectDocuments(apiUrl, projectId);
+  useEffect(() => {
+    onSnapshot(snapshot);
+  }, [onSnapshot, snapshot]);
   return null;
 }
 
@@ -648,25 +681,9 @@ test("shared workspace factories and hooks use browser defaults and cancellation
   );
 });
 
-test("shared workspace factories apply server cache mode and document polling", async (t) => {
+test("shared workspace factories apply server cache mode and bound the first document page", async (t) => {
   const originalFetch = globalThis.fetch;
   const requests: Request[] = [];
-  const statementProcessingDocument = {
-    status: "statements_pending",
-  } as DocumentRead;
-  const queuedIndexingDocument = {
-    status: "indexing_pending",
-    rag_indexing_state: "queued",
-  } as DocumentRead;
-  const activeIndexingDocument = {
-    status: "chunks_pending",
-    rag_indexing_state: "active",
-  } as DocumentRead;
-  const interruptedIndexingDocument = {
-    status: "indexing_pending",
-    rag_indexing_state: "interrupted",
-  } as DocumentRead;
-  const indexedDocument = { status: "indexed" } as DocumentRead;
 
   t.after(() => {
     globalThis.fetch = originalFetch;
@@ -674,7 +691,9 @@ test("shared workspace factories apply server cache mode and document polling", 
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     requests.push(request);
-    return Response.json([]);
+    return request.url.includes("/documents")
+      ? Response.json({ items: [], next_cursor: null })
+      : Response.json([]);
   };
 
   const queryClient = createTestQueryClient();
@@ -699,47 +718,279 @@ test("shared workspace factories apply server cache mode and document polling", 
     requests.map((request) => request.cache),
     ["no-store", "no-store", "no-store"],
   );
+  const documentRequest = requests.find((request) =>
+    request.url.includes("/documents"),
+  );
+  assert.ok(documentRequest);
+  assert.equal(new URL(documentRequest.url).searchParams.get("limit"), "50");
+  assert.equal(
+    projectDocumentsQueryOptions("http://api.test", "project-1")
+      .refetchInterval,
+    undefined,
+  );
+  queryClient.clear();
+});
 
-  const refetchInterval = projectDocumentsQueryOptions(
-    "http://api.test",
-    "project-1",
-  ).refetchInterval;
-  assert.equal(typeof refetchInterval, "function");
-  if (typeof refetchInterval !== "function") {
-    throw new Error("Expected document refetch interval callback");
-  }
-  assert.equal(
-    refetchInterval({
-      state: { data: [statementProcessingDocument] },
-    } as never),
-    5000,
+function summaryFixture(
+  id: string,
+  status: ProjectDocumentSummaryRead["status"] = "indexed",
+  ragIndexingState?: ProjectDocumentSummaryRead["rag_indexing_state"],
+): ProjectDocumentSummaryRead {
+  return {
+    id,
+    processing_progress: null,
+    ...(ragIndexingState === undefined
+      ? {}
+      : { rag_indexing_state: ragIndexingState }),
+    status,
+    title: id,
+  };
+}
+
+test("active document status polling IDs are deduplicated and capped at 100", () => {
+  const documents = Array.from({ length: 102 }, (_, index) =>
+    summaryFixture(`document-${index}`, "statements_pending"),
   );
-  assert.equal(
-    refetchInterval({ state: { data: [queuedIndexingDocument] } } as never),
-    5000,
+  documents.splice(4, 0, documents[3]);
+  documents.splice(5, 0, summaryFixture("stable", "indexed"));
+  assert.deepEqual(
+    activeProjectDocumentIds(documents),
+    Array.from({ length: 100 }, (_, index) => `document-${index}`),
   );
-  assert.equal(
-    refetchInterval({ state: { data: [activeIndexingDocument] } } as never),
-    5000,
+});
+
+test("status patches update only matching mutable summary fields", () => {
+  const first = summaryFixture("document-1", "statements_pending");
+  const second = summaryFixture("document-2", "indexed");
+  const status = {
+    id: first.id,
+    processing_progress: {
+      completed: 4,
+      phase: "statement_extraction",
+      total: 10,
+      unit: "chunks",
+    },
+    rag_indexing_state: null,
+    status: "statements_pending",
+  } satisfies ProjectDocumentStatusRead;
+  const patched = patchProjectDocumentStatuses([first, second], [status]);
+  assert.ok(patched);
+  assert.equal(patched[0].title, first.title);
+  assert.deepEqual(patched[0].processing_progress, status.processing_progress);
+  assert.equal(patched[1], second);
+});
+
+test("page merging updates duplicates and appends only new summaries", () => {
+  const first = summaryFixture("document-1");
+  const second = summaryFixture("document-2");
+  const updatedSecond = { ...second, title: "Updated second" };
+  const third = summaryFixture("document-3");
+  assert.deepEqual(
+    mergeProjectDocumentPage([first, second], [updatedSecond, third]),
+    [first, updatedSecond, third],
   );
-  assert.equal(
-    refetchInterval({ state: { data: [indexedDocument] } } as never),
-    false,
+});
+
+test("cursor pages stay ahead of hydration-only summary tails", () => {
+  const firstPage = summaryFixture("document-1");
+  const hydratedTarget = summaryFixture("document-target");
+  const secondPage = summaryFixture("document-2");
+  assert.deepEqual(
+    mergeProjectDocumentPage(
+      [firstPage, hydratedTarget],
+      [secondPage],
+      [hydratedTarget.id],
+    ),
+    [firstPage, secondPage, hydratedTarget],
   );
-  assert.equal(
-    refetchInterval({
-      state: { data: [interruptedIndexingDocument] },
-    } as never),
-    false,
+  assert.deepEqual(
+    mergeProjectDocumentPage(
+      [firstPage, secondPage, hydratedTarget],
+      [{ ...hydratedTarget, title: "Server page target" }],
+      [hydratedTarget.id],
+    ).map((document) => document.title),
+    [firstPage.title, secondPage.title, "Server page target"],
   );
-  assert.equal(
-    refetchInterval({
-      state: {
-        data: [interruptedIndexingDocument, activeIndexingDocument],
-      },
-    } as never),
-    5000,
+});
+
+test("refreshing the first document page preserves a loaded continuation tail", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const first = summaryFixture("document-1");
+  const tail = summaryFixture("document-tail");
+  const refreshed = { ...first, title: "Refreshed" };
+  let requestCount = 0;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async () => {
+    requestCount += 1;
+    return Response.json({
+      items: requestCount === 1 ? [first] : [refreshed],
+      next_cursor: "document-1",
+    });
+  };
+  const queryClient = createTestQueryClient();
+  const options = projectDocumentsQueryOptions("http://api.test", "project-1");
+  await queryClient.fetchQuery(options);
+  queryClient.setQueryData(options.queryKey, [first, tail]);
+  queryClient.setQueryData(
+    queryKeys.projectDocumentHydrationIds("http://api.test", "project-1"),
+    [first.id, tail.id],
   );
+  await queryClient.fetchQuery({ ...options, staleTime: 0 });
+  assert.deepEqual(queryClient.getQueryData(options.queryKey), [
+    refreshed,
+    tail,
+  ]);
+  assert.deepEqual(
+    queryClient.getQueryData(
+      queryKeys.projectDocumentHydrationIds("http://api.test", "project-1"),
+    ),
+    [tail.id],
+  );
+  queryClient.clear();
+});
+
+test("load more preserves its cursor across failure and advances after retry", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const first = summaryFixture("document-1");
+  const second = summaryFixture("document-2");
+  const cursors: Array<string | null> = [];
+  let continuationAttempts = 0;
+  let snapshot: ProjectDocumentsSnapshot | undefined;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const cursor = new URL(request.url).searchParams.get("cursor");
+    cursors.push(cursor);
+    if (!cursor) {
+      return Response.json({ items: [first], next_cursor: first.id });
+    }
+    continuationAttempts += 1;
+    if (continuationAttempts === 1) {
+      return Response.json({ detail: "temporary failure" }, { status: 503 });
+    }
+    return Response.json({ items: [second], next_cursor: null });
+  };
+  const queryClient = createTestQueryClient();
+  const onSnapshot = (nextSnapshot: ProjectDocumentsSnapshot) => {
+    snapshot = nextSnapshot;
+  };
+  const view = render(
+    createElement(
+      QueryHarness,
+      { queryClient },
+      createElement(ProjectDocumentsPaginationProbe, {
+        apiUrl: "http://api.test",
+        onSnapshot,
+        projectId: "project-1",
+      }),
+    ),
+  );
+  await waitFor(() => assert.equal(snapshot?.hasMore, true));
+  await act(async () => {
+    await snapshot?.loadMore();
+  });
+  await waitFor(() => assert.ok(snapshot?.loadMoreError));
+  assert.equal(snapshot?.hasMore, true);
+  await act(async () => {
+    await snapshot?.loadMore();
+  });
+  await waitFor(() => assert.equal(snapshot?.hasMore, false));
+  assert.equal(snapshot?.loadMoreError, null);
+  assert.deepEqual(
+    snapshot?.data?.map((document) => document.id),
+    [first.id, second.id],
+  );
+  assert.deepEqual(cursors, [null, first.id, first.id]);
+  view.unmount();
+  queryClient.clear();
+});
+
+test("the polling owner sends one status request with at most 100 active IDs", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const activeDocuments = Array.from({ length: 102 }, (_, index) =>
+    summaryFixture(`document-${index}`, "statements_pending"),
+  );
+  const statusBodies: unknown[] = [];
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (request.method === "POST") {
+      statusBodies.push(await request.json());
+      return Response.json([]);
+    }
+    return Response.json({ items: activeDocuments, next_cursor: null });
+  };
+  const queryClient = createTestQueryClient();
+  const view = render(
+    createElement(
+      QueryHarness,
+      { queryClient },
+      createElement(ProjectDocumentStatusPollingProbe, {
+        apiUrl: "http://api.test",
+        projectId: "project-1",
+      }),
+    ),
+  );
+  await waitFor(() => assert.equal(statusBodies.length, 1));
+  assert.deepEqual(statusBodies[0], {
+    document_ids: activeDocuments.slice(0, 100).map((document) => document.id),
+  });
+  view.unmount();
+  queryClient.clear();
+});
+
+test("status polling patches completion into the canonical cache and stops observing the ID", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const activeDocument = summaryFixture(
+    "document-active",
+    "statements_pending",
+  );
+  let statusRequests = 0;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (request.method === "POST") {
+      statusRequests += 1;
+      return Response.json([
+        {
+          id: activeDocument.id,
+          processing_progress: null,
+          rag_indexing_state: null,
+          status: "indexed",
+        },
+      ]);
+    }
+    return Response.json({ items: [activeDocument], next_cursor: null });
+  };
+  const queryClient = createTestQueryClient();
+  const view = render(
+    createElement(
+      QueryHarness,
+      { queryClient },
+      createElement(ProjectDocumentStatusPollingProbe, {
+        apiUrl: "http://api.test",
+        projectId: "project-1",
+      }),
+    ),
+  );
+  await waitFor(() => {
+    const cached = queryClient.getQueryData<ProjectDocumentSummaryRead[]>(
+      queryKeys.projectDocuments("http://api.test", "project-1"),
+    );
+    assert.ok(cached);
+    assert.equal(cached[0].status, "indexed");
+    assert.deepEqual(activeProjectDocumentIds(cached), []);
+  });
+  assert.equal(statusRequests, 1);
+  view.unmount();
   queryClient.clear();
 });
 

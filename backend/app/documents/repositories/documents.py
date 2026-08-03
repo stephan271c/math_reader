@@ -96,13 +96,6 @@ class DocumentsRepository:
     async def get_basic(self, document_id: UUID) -> Document | None:
         return await self.session.get(Document, document_id)
 
-    async def get_for_read(self, document_id: UUID) -> Document | None:
-        return await self.session.scalar(
-            select(Document)
-            .options(selectinload(Document.project_links))
-            .where(Document.id == document_id)
-        )
-
     async def get_for_ocr_source_load(self, document_id: UUID) -> Document | None:
         """Load source payloads and version metadata for the current generation."""
 
@@ -260,30 +253,6 @@ class DocumentsRepository:
             )
             .where(Document.id == document_id)
         )
-
-    async def list(self) -> list[Document]:
-        result = await self.session.scalars(
-            select(Document)
-            .options(selectinload(Document.project_links))
-            .order_by(Document.created_at.desc())
-        )
-        return list(result.all())
-
-    async def get_many(self, document_ids: Sequence[UUID]) -> list[Document]:
-        if not document_ids:
-            return []
-        result = await self.session.scalars(
-            select(Document).where(Document.id.in_(list(document_ids)))
-        )
-        return list(result.all())
-
-    async def list_project_ids(self, document_id: UUID) -> list[UUID]:
-        result = await self.session.scalars(
-            select(ProjectDocument.project_id).where(
-                ProjectDocument.document_id == document_id
-            )
-        )
-        return list(result.all())
 
     async def delete_orphaned_documents(
         self, document_ids: Sequence[UUID]

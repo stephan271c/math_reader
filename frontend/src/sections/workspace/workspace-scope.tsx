@@ -19,7 +19,10 @@ import {
   WorkspaceRouteStateProvider,
   useWorkspaceRouteState,
 } from "@/hooks/use-workspace-route-state";
-import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
+import type {
+  ProjectDocumentSummaryRead,
+  ProjectRead,
+} from "@/lib/api/backend";
 import type { ChatThreadWorkspaceStateForApi } from "@/lib/api/chat";
 import type { ChatThread } from "@/lib/chat/types";
 import {
@@ -50,7 +53,7 @@ export interface WorkspaceScope {
   documentIds: string[];
   hasDocumentIdsQuery: boolean;
   loading: boolean;
-  projectDocuments: DocumentRead[];
+  projectDocuments: ProjectDocumentSummaryRead[];
   projectDocumentsFailure: WorkspaceProjectDocumentsFailure | null;
   projectDocumentsReadyForWorkspaceSync: boolean;
   projects: ProjectRead[];
@@ -93,7 +96,9 @@ function WorkspaceScopeStateProvider({ children }: { children: ReactNode }) {
     retry: false,
     staleTime: 0,
   });
-  const projectDocumentsQuery = useProjectDocuments(apiUrl, activeProjectId);
+  const projectDocumentsQuery = useProjectDocuments(apiUrl, activeProjectId, {
+    pollStatuses: true,
+  });
   const { refetch: refetchProjectDocuments } = projectDocumentsQuery;
   const projectDocumentsScopeRef = useLatestRef({
     apiUrl,

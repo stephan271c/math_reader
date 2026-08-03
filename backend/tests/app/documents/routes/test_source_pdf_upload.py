@@ -13,7 +13,6 @@ from app.documents.models import Document, DocumentArtifact
 from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDispatcher
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import Project, ProjectDocument
-from app.projects.repository import ProjectsRepository
 
 
 _EXTRACTION_MODEL = "openrouter/owl-alpha"
@@ -82,7 +81,6 @@ async def test_upload_persists_document_and_artifact(
     app_factory,
     pdf_bytes: bytes,
     captured_document_tasks,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
     project_id = UUID(project["id"])
@@ -93,14 +91,6 @@ async def test_upload_persists_document_and_artifact(
             with_ocr=False,
         )
 
-    async def reject_generic_membership_path(*_args, **_kwargs) -> None:
-        raise AssertionError("new uploads must not scan existing memberships")
-
-    monkeypatch.setattr(
-        ProjectsRepository,
-        "add_documents",
-        reject_generic_membership_path,
-    )
     before_counts = await _document_persistence_counts(session_factory)
 
     response = await client.post(
@@ -112,15 +102,15 @@ async def test_upload_persists_document_and_artifact(
 
     assert response.status_code == 201
     document = response.json()
+    assert set(document) == {
+        "id",
+        "title",
+        "status",
+        "processing_progress",
+        "rag_indexing_state",
+    }
     assert document["title"] == "Paper Title"
-    assert document["original_filename"] == "paper.pdf"
-    assert "content_type" not in document
-    assert document["file_size"] == len(pdf_bytes)
-    assert "checksum_sha256" not in document
     assert document["status"] == "ocr_pending"
-    assert document["created_at"]
-    assert document["updated_at"]
-    assert document["project_ids"] == [project["id"]]
     assert len(captured_document_tasks.ocr_calls) == 1
     config_id = captured_document_tasks.ocr_calls[0].extraction_config_id
     assert config_id is not None
@@ -215,7 +205,13 @@ async def test_upload_request_uses_app_owned_settings_and_session_factory(
     document = successful_response.json()
     assert document["title"] == "Accepted by app settings"
     assert document["status"] == DocumentStatus.ocr_pending.value
-    assert document["project_ids"] == [project["id"]]
+    assert set(document) == {
+        "id",
+        "title",
+        "status",
+        "processing_progress",
+        "rag_indexing_state",
+    }
     assert session_calls == 3
     assert _count_delta(
         before_counts, await _document_persistence_counts(session_factory)
@@ -352,7 +348,13 @@ async def test_upload_queue_failure_returns_persisted_failed_document(
     assert response.status_code == 201
     body = response.json()
     assert body["status"] == DocumentStatus.failed.value
-    assert body["project_ids"] == [project["id"]]
+    assert set(body) == {
+        "id",
+        "title",
+        "status",
+        "processing_progress",
+        "rag_indexing_state",
+    }
     async with session_factory() as session:
         document = await session.get(Document, UUID(body["id"]))
     assert document is not None

@@ -1,4 +1,4 @@
-import type { DocumentRead, ProjectRead } from "../../../src/lib/api/backend";
+import type { ProjectDocumentSummaryRead, ProjectRead } from "../../../src/lib/api/backend";
 import type {
   ChatAssistantHistoryMessageRead,
   ChatHumanHistoryMessageRead,
@@ -76,7 +76,7 @@ export type SidebarWorkflowState = {
     >
   >;
   canonicalRevisionsByThread: Partial<Record<string, number>>;
-  documentsByProject: Partial<Record<string, DocumentRead[]>>;
+  documentsByProject: Partial<Record<string, ProjectDocumentSummaryRead[]>>;
   knownDocumentIds: Set<string>;
   log: SidebarWorkflowRequestLog;
   messagesByThread: Partial<
@@ -94,12 +94,9 @@ export type SidebarWorkflowState = {
 export function documentFixture(
   id: string,
   title: string,
-  status: DocumentRead["status"],
-): DocumentRead {
-  return baseDocumentFixture(id, title, status, {
-    now,
-    projectIds: [PROJECT_ALPHA_ID],
-  });
+  status: ProjectDocumentSummaryRead["status"],
+): ProjectDocumentSummaryRead {
+  return baseDocumentFixture(id, title, status);
 }
 
 export function threadFixture(
@@ -128,7 +125,7 @@ function alphaExtraThread(index: number): ChatThreadDetailRead {
 }
 
 export function createSidebarWorkflowState(): SidebarWorkflowState {
-  const documentsByProject: Partial<Record<string, DocumentRead[]>> = {
+  const documentsByProject: Partial<Record<string, ProjectDocumentSummaryRead[]>> = {
     [PROJECT_ALPHA_ID]: [
       documentFixture(DOC_INDEXED_ID, "Indexed Paper", "indexed"),
       documentFixture(DOC_SECOND_ID, "Second Indexed Paper", "indexed"),

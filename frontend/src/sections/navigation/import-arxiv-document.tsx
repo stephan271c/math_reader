@@ -16,7 +16,10 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import type { ExtractionPipelineSettings } from "@/lib/api/backend";
+import type {
+  ExtractionPipelineSettings,
+  ProjectDocumentSummaryRead,
+} from "@/lib/api/backend";
 import {
   arxivImportErrorMessage,
   useImportArxivDocument,
@@ -25,12 +28,14 @@ import {
 interface ImportArxivDocumentProps {
   apiUrl: string;
   extractionSettings: ExtractionPipelineSettings;
+  onImported?: (document: ProjectDocumentSummaryRead) => void;
   projectId: string;
 }
 
 export function ImportArxivDocument({
   apiUrl,
   extractionSettings,
+  onImported,
   projectId,
 }: ImportArxivDocumentProps) {
   const [open, setOpen] = useState(false);
@@ -39,7 +44,7 @@ export function ImportArxivDocument({
   const submissionInFlightRef = useRef(false);
   const inputId = useId();
   const errorId = useId();
-  const mutation = useImportArxivDocument(apiUrl);
+  const mutation = useImportArxivDocument(apiUrl, { onSuccess: onImported });
   const errorMessage = mutation.error
     ? arxivImportErrorMessage(mutation.error)
     : null;
@@ -59,14 +64,12 @@ export function ImportArxivDocument({
     }
     submissionInFlightRef.current = true;
     const submittedReference = reference;
-    mutation.mutate(
-      {
-        apiUrl,
-        arxivReference: submittedReference,
-        extractionSettings,
-        projectId,
-      },
-    );
+    mutation.mutate({
+      apiUrl,
+      arxivReference: submittedReference,
+      extractionSettings,
+      projectId,
+    });
     setReference("");
     setOpen(false);
   };

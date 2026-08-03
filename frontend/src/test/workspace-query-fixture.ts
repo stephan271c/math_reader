@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead, ProjectRead } from "@/lib/api/backend";
 import type { ChatThreadSummary } from "@/lib/chat/types";
 import {
   selectedProjectThreadHistoryInfiniteData,
@@ -11,7 +11,7 @@ import { queryKeys } from "@/lib/query-keys";
 export interface WorkspaceQueryFixture {
   activeProjectId?: string;
   apiUrl: string;
-  projectDocuments?: DocumentRead[];
+  projectDocuments?: ProjectDocumentSummaryRead[];
   projects: ProjectRead[];
   threads?: ChatThreadSummary[];
 }

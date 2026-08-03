@@ -18,7 +18,7 @@ import { act, render, waitFor } from "@testing-library/react";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import type { ChatThread } from "@/lib/chat/types";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { createProjectViewerDocumentSnapshot } from "@/lib/pdf/viewer-state";
@@ -109,7 +109,7 @@ function threadFixture(
 
 function replaceSnapshotDocument(
   current: PdfViewerRuntimeSnapshot,
-  document: DocumentRead,
+  document: ProjectDocumentSummaryRead,
   initialPageNumber: number | undefined,
 ): PdfViewerRuntimeSnapshot {
   return {
@@ -167,7 +167,7 @@ function FakePdfAdapterRuntime({
   );
   const openBackendDocument = useCallback(
     async (
-      document: DocumentRead,
+      document: ProjectDocumentSummaryRead,
       options?: { autoActivate?: boolean; initialPageNumber?: number },
     ) => {
       await onOpenDocument(document.id);

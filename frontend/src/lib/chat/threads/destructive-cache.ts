@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import { removeChatAnchorsForThreadFromCachedDocuments } from "@/lib/chat/threads/anchor-cache";
 import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
@@ -120,7 +120,7 @@ export function removeDeletedProjectFromCache(
   scope: DeletedProjectCacheScope,
 ): void {
   const documents =
-    queryClient.getQueryData<DocumentRead[]>(
+    queryClient.getQueryData<ProjectDocumentSummaryRead[]>(
       queryKeys.projectDocuments(scope.apiUrl, scope.projectId),
     ) ?? [];
   const threads = cachedProjectThreads(queryClient, scope);
@@ -134,7 +134,6 @@ export function removeDeletedProjectFromCache(
   }
 
   queryClient.removeQueries({
-    exact: true,
     queryKey: queryKeys.projectDocuments(scope.apiUrl, scope.projectId),
   });
   queryClient.removeQueries({

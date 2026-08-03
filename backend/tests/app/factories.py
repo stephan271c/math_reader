@@ -272,7 +272,7 @@ class AppTestFactory:
 
     async def link_document(self, project_id: UUID, document_id: UUID) -> None:
         async with self._session_factory() as session:
-            await ProjectsRepository(session).add_documents(project_id, [document_id])
+            await ProjectsRepository(session).add_new_document(project_id, document_id)
             await session.commit()
 
     async def create_project_with_document(
@@ -293,7 +293,7 @@ class AppTestFactory:
                 original_filename=original_filename,
                 status=status,
             )
-            await ProjectsRepository(session).add_documents(project_id, [document_id])
+            await ProjectsRepository(session).add_new_document(project_id, document_id)
             await session.commit()
             return project_id, document_id
 
@@ -318,7 +318,7 @@ class AppTestFactory:
                 original_filename=original_filename,
                 status=DocumentStatus.ocr_ready,
             )
-            await ProjectsRepository(session).add_documents(project_id, [document_id])
+            await ProjectsRepository(session).add_new_document(project_id, document_id)
             await self._update_artifact_in_session(
                 session,
                 document_id,
@@ -373,7 +373,7 @@ class AppTestFactory:
                     ocr_markdown=f"OCR text for {title}",
                     ocr_blocks_json=partial_non_alignment_ocr_blocks_json(),
                 )
-            await ProjectsRepository(session).add_documents(project_id, [document_id])
+            await ProjectsRepository(session).add_new_document(project_id, document_id)
             await session.commit()
             return document_id
 

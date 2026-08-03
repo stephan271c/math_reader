@@ -9,7 +9,7 @@ import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 
 import type {
-  DocumentRead,
+  ProjectDocumentSummaryRead,
   ExtractionPipelineSettings,
 } from "@/lib/api/backend";
 import { queryKeys } from "@/lib/query-keys";
@@ -36,20 +36,21 @@ function createQueryClient(): QueryClient {
   });
 }
 
-function documentFixture(id = "doc-arxiv"): DocumentRead {
+function documentFixture(id = "doc-arxiv"): ProjectDocumentSummaryRead {
   return {
-    created_at: "2026-07-21T12:00:00Z",
-    file_size: 1234,
     id,
-    original_filename: "2012.40013v1.pdf",
-    project_ids: ["project-original"],
     status: "ocr_pending",
     title: "Imported arXiv paper",
-    updated_at: "2026-07-21T12:00:00Z",
   };
 }
 
-function ImportHarness({ projectId }: { projectId: string }) {
+function ImportHarness({
+  onImported,
+  projectId,
+}: {
+  onImported?: (document: ProjectDocumentSummaryRead) => void;
+  projectId: string;
+}) {
   const pendingImports = usePendingArxivImports(API_URL, projectId);
 
   return (
@@ -57,6 +58,7 @@ function ImportHarness({ projectId }: { projectId: string }) {
       <ImportArxivDocument
         apiUrl={API_URL}
         extractionSettings={EXTRACTION_SETTINGS}
+        onImported={onImported}
         projectId={projectId}
       />
       {pendingImports.map((pendingImport) => (
@@ -69,12 +71,16 @@ function ImportHarness({ projectId }: { projectId: string }) {
   );
 }
 
-function renderImport(client: QueryClient, projectId = "project-original") {
+function renderImport(
+  client: QueryClient,
+  projectId = "project-original",
+  onImported?: (document: ProjectDocumentSummaryRead) => void,
+) {
   return render(
     createElement(
       QueryClientProvider,
       { client },
-      createElement(ImportHarness, { projectId }),
+      createElement(ImportHarness, { onImported, projectId }),
     ),
   );
 }
@@ -279,19 +285,23 @@ test("a successful PDF import tolerates source fallback and closes the dialog", 
     globalThis.fetch = originalFetch;
   });
   const user = userEvent.setup();
-  const view = renderImport(client);
+  const openedDocuments: ProjectDocumentSummaryRead[] = [];
+  const view = renderImport(client, "project-original", (document) => {
+    openedDocuments.push(document);
+  });
   await user.click(view.getByRole("button", { name: "Add from arXiv" }));
   await user.type(view.getByLabelText("arXiv ID or URL"), "2012.40013");
   await user.click(view.getByRole("button", { name: "Import paper" }));
 
   await waitFor(() => assert.equal(view.queryByRole("dialog"), null));
   assert.deepEqual(
-    client.getQueryData<DocumentRead[]>(
+    client.getQueryData<ProjectDocumentSummaryRead[]>(
       queryKeys.projectDocuments(API_URL, "project-original"),
     ),
     [imported],
   );
   assert.equal(toast.getToasts().length, toastCount);
+  assert.deepEqual(openedDocuments, [imported]);
 });
 
 test("pending import settles the exact submitted project after project changes", async (t) => {
@@ -339,14 +349,14 @@ test("pending import settles the exact submitted project after project changes",
 
   await waitFor(() => {
     assert.deepEqual(
-      client.getQueryData<DocumentRead[]>(
+      client.getQueryData<ProjectDocumentSummaryRead[]>(
         queryKeys.projectDocuments(API_URL, "project-original"),
       ),
       [imported, ...originalDocuments],
     );
   });
   assert.deepEqual(
-    client.getQueryData<DocumentRead[]>(
+    client.getQueryData<ProjectDocumentSummaryRead[]>(
       queryKeys.projectDocuments(API_URL, "project-active"),
     ),
     activeDocuments,

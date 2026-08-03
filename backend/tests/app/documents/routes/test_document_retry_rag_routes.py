@@ -57,7 +57,7 @@ async def test_retry_document_rag_requeues_failed_indexing_once(
     pdf_bytes: bytes,
     captured_document_tasks,
 ) -> None:
-    project_id, document_id = await _rag_failed_document_for_retry(
+    _, document_id = await _rag_failed_document_for_retry(
         app_factory, session_factory, pdf_bytes
     )
 
@@ -66,9 +66,8 @@ async def test_retry_document_rag_requeues_failed_indexing_once(
         headers={REQUEST_ID_HEADER: "req_rag_retry_parent"},
     )
 
-    assert response.status_code == 200
-    assert response.json()["status"] == "chunks_pending"
-    assert str(project_id) in response.json()["project_ids"]
+    assert response.status_code == 202
+    assert response.content == b""
     assert captured_document_tasks.rag_payloads() == [str(document_id)]
     assert captured_document_tasks.rag_calls[0].parent_request_id == (
         "req_rag_retry_parent"
@@ -108,8 +107,8 @@ async def test_retry_document_rag_explicitly_replaces_existing_admission(
         headers={REQUEST_ID_HEADER: "req-rag-joined"},
     )
 
-    assert first.status_code == second.status_code == 200
-    assert first.json()["status"] == second.json()["status"] == "chunks_pending"
+    assert first.status_code == second.status_code == 202
+    assert first.content == second.content == b""
     assert captured_document_tasks.rag_payloads() == [
         str(document_id),
         str(document_id),
@@ -183,7 +182,7 @@ async def test_concurrent_explicit_rag_resumes_each_publish_a_new_token(
 
     first, second = await asyncio.gather(first_request, second_request)
 
-    assert first.status_code == second.status_code == 200
+    assert first.status_code == second.status_code == 202
     assert len(admission_callers) == 2
     assert captured_document_tasks.rag_payloads() == [
         str(document_id),
@@ -237,7 +236,7 @@ async def test_retry_replaces_after_admission_commit_before_dispatch_publication
 
     first, second = await asyncio.gather(first_request, second_request)
 
-    assert first.status_code == second.status_code == 200
+    assert first.status_code == second.status_code == 202
     assert dispatch_arrivals == 2
     assert captured_document_tasks.rag_payloads() == [
         str(document_id),
@@ -306,9 +305,8 @@ async def test_retry_document_rag_resumes_interrupted_indexing_progress(
 
     response = await client.post(f"/api/v1/documents/{document_id}/rag/retry")
 
-    assert response.status_code == 200
-    assert response.json()["status"] == "chunks_pending"
-    assert response.json()["processing_progress"] == progress
+    assert response.status_code == 202
+    assert response.content == b""
     assert captured_document_tasks.rag_payloads() == [str(document_id)]
 
 
@@ -337,8 +335,8 @@ async def test_retry_document_rag_accepts_zero_statement_rows(
 
     response = await client.post(f"/api/v1/documents/{document_id}/rag/retry")
 
-    assert response.status_code == 200
-    assert response.json()["status"] == "chunks_pending"
+    assert response.status_code == 202
+    assert response.content == b""
     assert captured_document_tasks.rag_payloads() == [str(document_id)]
 
 

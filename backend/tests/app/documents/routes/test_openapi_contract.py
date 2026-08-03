@@ -43,6 +43,78 @@ def test_openapi_statement_resume_has_no_force_query(openapi_schema: dict) -> No
     ]
 
 
+def test_openapi_project_document_contracts_are_bounded_and_compact(
+    openapi_schema: dict,
+) -> None:
+    components = openapi_schema["components"]["schemas"]
+    summary = components["ProjectDocumentSummaryRead"]
+    status = components["ProjectDocumentStatusRead"]
+    progress = components["ProjectDocumentProcessingProgress"]
+    page = components["ProjectDocumentSummaryPageRead"]
+
+    assert set(summary["properties"]) == {
+        "id",
+        "title",
+        "status",
+        "processing_progress",
+        "rag_indexing_state",
+    }
+    assert set(status["properties"]) == {
+        "id",
+        "status",
+        "processing_progress",
+        "rag_indexing_state",
+    }
+    assert set(progress["properties"]) == {
+        "phase",
+        "completed",
+        "total",
+        "unit",
+    }
+    assert set(page["properties"]) == {"items", "next_cursor"}
+    assert page["properties"]["items"]["maxItems"] == 100
+
+    list_operation = get_operation(
+        openapi_schema,
+        "/api/v1/projects/{project_id}/documents",
+        "get",
+    )
+    parameters = {
+        parameter["name"]: parameter for parameter in list_operation["parameters"]
+    }
+    assert parameters["limit"]["schema"] == {
+        "type": "integer",
+        "maximum": 100,
+        "minimum": 1,
+        "default": 50,
+        "title": "Limit",
+    }
+    for request_name in (
+        "ProjectDocumentStatusRequest",
+        "ProjectDocumentSummaryRequest",
+    ):
+        request = components[request_name]
+        assert request["additionalProperties"] is False
+        assert request["properties"]["document_ids"]["maxItems"] == 100
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/v1/documents/{document_id}/ocr/retry",
+        "/api/v1/documents/{document_id}/statements/resume",
+        "/api/v1/documents/{document_id}/rag/retry",
+    ],
+)
+def test_openapi_processing_commands_are_empty_202(
+    openapi_schema: dict,
+    path: str,
+) -> None:
+    responses = get_operation(openapi_schema, path, "post")["responses"]
+    assert "200" not in responses
+    assert "content" not in responses["202"]
+
+
 @pytest.mark.parametrize(
     ("schema_name", "field_name"),
     [

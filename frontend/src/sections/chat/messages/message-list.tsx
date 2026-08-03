@@ -16,7 +16,7 @@ import {
   type SubmitEvent,
 } from "react";
 
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import { useStatementCitationTargetHydration } from "@/sections/chat/citations/statement-citation-target-hydration";
 import {
@@ -46,7 +46,7 @@ type MessageListContextValue = Readonly<{
   }>;
   createEditRunContext: () => MathReaderRunContext | null;
   onFork: (assistantMessageId: string) => void;
-  projectDocuments: DocumentRead[];
+  projectDocuments: ProjectDocumentSummaryRead[];
 }>;
 
 const MessageListContext = createContext<MessageListContextValue | null>(null);

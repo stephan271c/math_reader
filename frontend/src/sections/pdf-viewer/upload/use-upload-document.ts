@@ -3,7 +3,7 @@ import { toast } from "sonner";
 
 import {
   uploadProjectDocument,
-  type DocumentRead,
+  type ProjectDocumentSummaryRead,
   type ExtractionPipelineSettings,
 } from "@/lib/api/backend";
 import { logApiError } from "@/lib/frontend-logger";
@@ -18,9 +18,9 @@ export const LOCAL_UPLOAD_MUTATION_GC_TIME_MS =
   typeof window === "undefined" ? 100 : 10 * 60 * 1000;
 
 export function upsertDocumentInProjectDocuments(
-  documents: DocumentRead[] | undefined,
-  document: DocumentRead,
-): DocumentRead[] {
+  documents: ProjectDocumentSummaryRead[] | undefined,
+  document: ProjectDocumentSummaryRead,
+): ProjectDocumentSummaryRead[] {
   if (!documents) return [document];
   return [document, ...documents.filter((item) => item.id !== document.id)];
 }
@@ -29,7 +29,7 @@ export function useUploadDocument(options: {
   apiUrl: string;
   extractionSettings: ExtractionPipelineSettings;
   onSuccess?: (
-    document: DocumentRead,
+    document: ProjectDocumentSummaryRead,
     variables: UploadDocumentMutationVariables,
   ) => void;
   onError?: (error: Error, variables: UploadDocumentMutationVariables) => void;
@@ -40,7 +40,11 @@ export function useUploadDocument(options: {
 }) {
   const queryClient = useQueryClient();
 
-  return useMutation<DocumentRead, Error, UploadDocumentMutationVariables>({
+  return useMutation<
+    ProjectDocumentSummaryRead,
+    Error,
+    UploadDocumentMutationVariables
+  >({
     gcTime: LOCAL_UPLOAD_MUTATION_GC_TIME_MS,
     mutationKey: mutationKeys.uploadDocument(options.apiUrl),
     mutationFn: ({ file, projectId }) =>
@@ -56,8 +60,9 @@ export function useUploadDocument(options: {
         options.apiUrl,
         variables.projectId,
       );
-      queryClient.setQueryData<DocumentRead[]>(projectDocumentsKey, (current) =>
-        upsertDocumentInProjectDocuments(current, document),
+      queryClient.setQueryData<ProjectDocumentSummaryRead[]>(
+        projectDocumentsKey,
+        (current) => upsertDocumentInProjectDocuments(current, document),
       );
       void queryClient.invalidateQueries({
         exact: true,

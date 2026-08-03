@@ -4,7 +4,7 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { waitFor } from "@testing-library/react";
 import { toast, type ToastT } from "sonner";
 
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import { queryKeys } from "@/lib/query-keys";
 import {
   captureFetchRequest,
@@ -166,7 +166,7 @@ for (const acceptedPdf of [
       uploadRequests[0].formData?.get("title"),
       acceptedPdf.fileName,
     );
-    const cachedDocuments = harness.queryClient.getQueryData<DocumentRead[]>(
+    const cachedDocuments = harness.queryClient.getQueryData<ProjectDocumentSummaryRead[]>(
       queryKeys.projectDocuments("http://api.test", "project-resolved"),
     );
     assert.deepEqual(
@@ -451,7 +451,7 @@ test("overlapping local uploads from one hook resolve out of order independently
     uploadResponses.map((upload) => upload.request.formData?.get("title")),
     ["First Upload.pdf", "Second Upload.pdf"],
   );
-  const cachedDocuments = harness.queryClient.getQueryData<DocumentRead[]>(
+  const cachedDocuments = harness.queryClient.getQueryData<ProjectDocumentSummaryRead[]>(
     queryKeys.projectDocuments("http://api.test", "project-active"),
   );
   assert.deepEqual(
@@ -529,7 +529,7 @@ test("overlapping local uploads still invalidate when one preview is stale", asy
 
   assert.equal(harness.projectDocumentsInvalidated("project-active"), true);
   assertQueriesNotInvalidated(harness.queryClient, invalidationGuardKeys);
-  const cachedDocuments = harness.queryClient.getQueryData<DocumentRead[]>(
+  const cachedDocuments = harness.queryClient.getQueryData<ProjectDocumentSummaryRead[]>(
     queryKeys.projectDocuments("http://api.test", "project-active"),
   );
   assert.deepEqual(

@@ -15,6 +15,7 @@ import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import { documentFixture } from "@/sections/pdf-viewer/test-utils";
 import type { PdfWorkspaceHydrationDesiredState } from "./pdf-workspace-hydration-coordinator";
+import type { PdfWorkspaceHydrationFailureView } from "./pdf-workspace-hydration-failure-context";
 import {
   createQueryClient,
   HydrationDesiredStateHarness,
@@ -256,6 +257,84 @@ test("a selected thread derives only its saved workspace target", async (t) => {
       },
     ],
   );
+});
+
+test("a missing route document is fetched by bounded summary lookup before hydration", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const missingDocument = documentFixture("missing-route-doc");
+  const requestBodies: unknown[] = [];
+  let desiredState: PdfWorkspaceHydrationDesiredState | undefined;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    assert.equal(
+      new URL(request.url).pathname,
+      "/api/v1/projects/project-1/documents/summaries",
+    );
+    requestBodies.push(await request.json());
+    return Response.json([missingDocument]);
+  };
+
+  render(
+    createElement(HydrationDesiredStateHarness, {
+      hasDocumentIdsQuery: true,
+      onDesiredState: (state) => {
+        desiredState = state;
+      },
+      projectDocuments: [documentFixture("first-page-doc")],
+      selectedDocumentIds: [missingDocument.id, missingDocument.id],
+    }),
+  );
+
+  await waitFor(() => assert.equal(desiredState?.kind, "target"));
+  const target = requireHydrationTarget(desiredState);
+  assert.deepEqual(
+    target.documents.map(({ document }) => document.id),
+    [missingDocument.id],
+  );
+  assert.deepEqual(requestBodies, [{ document_ids: [missingDocument.id] }]);
+});
+
+test("a failed required-summary lookup exposes an exact retry", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const missingDocument = documentFixture("retry-route-doc");
+  let attempts = 0;
+  let desiredState: PdfWorkspaceHydrationDesiredState | undefined;
+  let failure: PdfWorkspaceHydrationFailureView | null = null;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async () => {
+    attempts += 1;
+    return attempts === 1
+      ? Response.json({ detail: "temporary failure" }, { status: 503 })
+      : Response.json([missingDocument]);
+  };
+
+  render(
+    createElement(HydrationDesiredStateHarness, {
+      hasDocumentIdsQuery: true,
+      onDesiredState: (state) => {
+        desiredState = state;
+      },
+      onSummaryLookupFailure: (nextFailure) => {
+        failure = nextFailure;
+      },
+      projectDocuments: [],
+      selectedDocumentIds: [missingDocument.id],
+    }),
+  );
+
+  await waitFor(() => assert.ok(failure));
+  assert.equal(desiredState?.kind, "pending");
+  await act(async () => {
+    failure?.retry();
+  });
+  await waitFor(() => assert.equal(desiredState?.kind, "target"));
+  assert.equal(attempts, 2);
+  assert.equal(failure, null);
 });
 
 test("selected-thread hydration waits for project documents and thread workspace", async () => {

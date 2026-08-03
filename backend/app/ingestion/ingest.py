@@ -268,22 +268,6 @@ class DocumentIngestService:
         )
         return document
 
-    async def link_existing_documents(
-        self, *, project_id: UUID, document_ids: list[UUID]
-    ) -> list[Document]:
-        documents = await self.documents.get_many(document_ids)
-        if len(documents) != len(set(document_ids)):
-            found_ids = {document.id for document in documents}
-            missing = [
-                str(document_id)
-                for document_id in document_ids
-                if document_id not in found_ids
-            ]
-            raise DocumentNotFoundError(details={"document_ids": missing})
-
-        await self.projects.add_documents(project_id, document_ids)
-        return documents
-
 
 async def record_rag_admission(
     session_factory: async_sessionmaker[AsyncSession],

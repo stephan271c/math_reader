@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
@@ -67,7 +67,7 @@ const DEFAULT_SCOPE: VisibleWorkspaceScope = {
 type CommandOverrides = {
   activate?: (documentId: string) => void;
   open?: (
-    document: DocumentRead,
+    document: ProjectDocumentSummaryRead,
     options?: OpenDocumentOptions,
     signal?: AbortSignal,
   ) => Promise<void>;
@@ -88,7 +88,7 @@ function createHarness(
   const failures: PdfWorkspaceHydrationFailure[] = [];
 
   const openDefault = async (
-    document: DocumentRead,
+    document: ProjectDocumentSummaryRead,
     options?: OpenDocumentOptions,
   ) => {
     viewerState = {
@@ -148,7 +148,7 @@ function createHarness(
     getPages: () => currentPageByDocument,
     getViewerState: () => viewerState,
     installProjectDocument: async (
-      document: DocumentRead,
+      document: ProjectDocumentSummaryRead,
       options?: OpenDocumentOptions,
     ) => openDefault(document, options),
   };

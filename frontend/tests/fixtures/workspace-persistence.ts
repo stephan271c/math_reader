@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 
-import type { DocumentRead, ProjectRead } from "../../src/lib/api/backend";
+import type { ProjectDocumentSummaryRead, ProjectRead } from "../../src/lib/api/backend";
 import type {
   ChatForkRequest,
   ChatAssistantHistoryMessageRead,
@@ -124,7 +124,7 @@ type WorkspacePersistenceState = {
     >
   >;
   canonicalRevisionsByThread: Partial<Record<string, number>>;
-  documents: Partial<Record<string, DocumentRead[]>>;
+  documents: Partial<Record<string, ProjectDocumentSummaryRead[]>>;
   log: WorkspacePersistenceRequestLog;
   messagesByThread: Partial<Record<string, HistoryMessage[]>>;
   pdfBuffer: Buffer;
@@ -139,15 +139,12 @@ function documentFixture(
   id: string,
   title: string,
   projectId: string,
-): DocumentRead {
-  return baseDocumentFixture(id, title, "indexed", {
-    fileSize: 2048,
-    now,
-    projectIds: [projectId],
-  });
+): ProjectDocumentSummaryRead {
+  void projectId;
+  return baseDocumentFixture(id, title, "indexed");
 }
 
-function documentsByProject(): Partial<Record<string, DocumentRead[]>> {
+function documentsByProject(): Partial<Record<string, ProjectDocumentSummaryRead[]>> {
   return {
     [PROJECT_ALPHA_ID]: [
       documentFixture(

@@ -1,9 +1,9 @@
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import { PdfAdapterUserVisibleError } from "@/sections/pdf-viewer/adapter/pdf-adapter-errors";
 import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 
 export type BackendDocumentOpenOperation = (
-  document: DocumentRead,
+  document: ProjectDocumentSummaryRead,
   options?: OpenDocumentOptions,
 ) => Promise<void>;
 
@@ -11,7 +11,7 @@ export async function ensureBackendDocumentOpen(options: {
   backendDocumentId: string;
   isBackendDocumentOpen: (backendDocumentId: string) => boolean;
   openBackendDocument: BackendDocumentOpenOperation;
-  projectDocuments: DocumentRead[];
+  projectDocuments: ProjectDocumentSummaryRead[];
 }): Promise<void> {
   const {
     backendDocumentId,

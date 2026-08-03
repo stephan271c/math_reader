@@ -8,7 +8,7 @@ import {
 } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 
-import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead, ProjectRead } from "@/lib/api/backend";
 import {
   createLocalUploadViewerDocumentSnapshot,
   createViewerState,
@@ -48,7 +48,7 @@ function seedProjectDocumentsQuery(
   queryClient: QueryClient,
   apiUrl: string,
   projectId: string,
-  documents: DocumentRead[] = [],
+  documents: ProjectDocumentSummaryRead[] = [],
 ): void {
   queryClient.setQueryData(
     queryKeys.projectDocuments(apiUrl, projectId),
@@ -62,7 +62,7 @@ function projectDocumentIds(
   projectId: string,
 ): string[] | undefined {
   return queryClient
-    .getQueryData<DocumentRead[]>(queryKeys.projectDocuments(apiUrl, projectId))
+    .getQueryData<ProjectDocumentSummaryRead[]>(queryKeys.projectDocuments(apiUrl, projectId))
     ?.map((document) => document.id);
 }
 
@@ -250,7 +250,7 @@ function renderLocalUploadRuntimeFlowHarness({
     seedProjectDocuments: (
       nextApiUrl: string,
       nextProjectId: string,
-      documents: DocumentRead[] = [],
+      documents: ProjectDocumentSummaryRead[] = [],
     ) => {
       seedProjectDocumentsQuery(
         queryClient,

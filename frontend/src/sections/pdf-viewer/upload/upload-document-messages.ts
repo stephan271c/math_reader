@@ -1,6 +1,6 @@
 import { toast } from "sonner";
 
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 
 export function uploadFinishedToastForDocument(
   fileName: string,
@@ -44,7 +44,7 @@ export function uploadFinishedToastForDocument(
 
 export function showUploadFinishedToast(
   fileName: string,
-  document: DocumentRead,
+  document: ProjectDocumentSummaryRead,
 ) {
   const uploadToast = uploadFinishedToastForDocument(fileName, document);
   if (uploadToast.level === "warning") {

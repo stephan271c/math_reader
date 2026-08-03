@@ -11,7 +11,7 @@ import { toast } from "sonner";
 import {
   resumeDocumentStatements,
   retryDocumentOcr,
-  type DocumentRead,
+  type ProjectDocumentSummaryRead,
   type ExtractionPipelineSettings,
 } from "@/lib/api/backend";
 import { retryDocumentRag } from "@/lib/api-client/sdk.gen";
@@ -39,8 +39,11 @@ interface DocumentProcessingRetryMutationVariables {
 }
 
 export function documentProcessingRetryIntentsForDocument(
-  document: Pick<DocumentRead, "id" | "status" | "processing_progress"> &
-    Pick<DocumentRead, "rag_indexing_state">,
+  document: Pick<
+    ProjectDocumentSummaryRead,
+    "id" | "status" | "processing_progress"
+  > &
+    Pick<ProjectDocumentSummaryRead, "rag_indexing_state">,
 ): DocumentProcessingRetryIntent[] {
   if (
     document.rag_indexing_state === "queued" ||

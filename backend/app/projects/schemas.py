@@ -22,9 +22,3 @@ class ProjectUpdate(BaseModel):
 class ProjectRead(ORMModel):
     id: UUID
     name: str
-
-
-class LinkExistingDocumentsRequest(BaseModel):
-    """Request to add project memberships for documents that already exist."""
-
-    document_ids: list[UUID] = Field(min_length=1)

@@ -6,15 +6,17 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.schemas import ORMModel
 from app.documents.enums import DocumentStatus, RAGIndexingState
-from app.documents.progress import DocumentProcessingProgress
 from app.documents.regions import MAX_CITATION_TARGET_REGIONS
 from app.selection.contracts import SelectionOffsetRange
 from app.selection.geometry import StrictSelectionRect
 from app.selection.sentence_indices import SentenceIndex
+
+PROJECT_DOCUMENT_PAGE_DEFAULT = 50
+PROJECT_DOCUMENT_PAGE_MAX = 100
 
 
 class PdfRegion(BaseModel):
@@ -86,19 +88,73 @@ class ResolvedSelectionResponse(BaseModel):
     source_offsets: SelectionOffsetRange
 
 
-class DocumentRead(ORMModel):
-    """Document list/detail response with validated transient progress data."""
+class ProjectDocumentProcessingProgress(BaseModel):
+    """Compact pipeline progress consumed by project document navigation."""
+
+    phase: Literal["statement_extraction", "embedding", "ocr"]
+    completed: int = Field(ge=0)
+    total: int | None = Field(default=None, ge=0)
+    unit: Literal["parts", "chunks", "pages"]
+
+
+class ProjectDocumentSummaryRead(BaseModel):
+    """Stable identity and display state for one project-owned document."""
 
     id: UUID
     title: str
-    original_filename: str
-    file_size: int
     status: DocumentStatus
-    processing_progress: DocumentProcessingProgress | None = None
+    processing_progress: ProjectDocumentProcessingProgress | None = None
     rag_indexing_state: RAGIndexingState | None = None
-    created_at: datetime
-    updated_at: datetime
-    project_ids: list[UUID] = Field(default_factory=list)
+
+
+class ProjectDocumentSummaryPageRead(BaseModel):
+    """One bounded keyset page of project document summaries."""
+
+    items: list[ProjectDocumentSummaryRead] = Field(
+        max_length=PROJECT_DOCUMENT_PAGE_MAX
+    )
+    next_cursor: UUID | None = None
+
+
+class ProjectDocumentStatusRequest(BaseModel):
+    """Bounded document identities whose mutable processing state is requested."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    document_ids: list[UUID] = Field(
+        min_length=1,
+        max_length=PROJECT_DOCUMENT_PAGE_MAX,
+    )
+
+    @model_validator(mode="after")
+    def deduplicate_document_ids(self) -> "ProjectDocumentStatusRequest":
+        self.document_ids = list(dict.fromkeys(self.document_ids))
+        return self
+
+
+class ProjectDocumentSummaryRequest(BaseModel):
+    """Bounded identities to hydrate with project-owned navigation summaries."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    document_ids: list[UUID] = Field(
+        min_length=1,
+        max_length=PROJECT_DOCUMENT_PAGE_MAX,
+    )
+
+    @model_validator(mode="after")
+    def deduplicate_document_ids(self) -> "ProjectDocumentSummaryRequest":
+        self.document_ids = list(dict.fromkeys(self.document_ids))
+        return self
+
+
+class ProjectDocumentStatusRead(BaseModel):
+    """Mutable processing fields used to patch cached project summaries."""
+
+    id: UUID
+    status: DocumentStatus
+    processing_progress: ProjectDocumentProcessingProgress | None = None
+    rag_indexing_state: RAGIndexingState | None = None
 
 
 class DocumentAnnotationMetadata(BaseModel):

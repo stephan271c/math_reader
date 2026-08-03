@@ -17,7 +17,7 @@ import {
   createProjectViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf/viewer-state";
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import {
   createViewerIdentityTestResolver,
@@ -27,9 +27,38 @@ import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facad
 import type { PdfWorkspaceHydrationFailure } from "./pdf-workspace-hydration-coordinator";
 import {
   derivePdfWorkspaceHydrationDesiredState,
+  requiredWorkspaceDocumentIds,
   type PdfWorkspaceHydrationController,
   useProjectDocumentHydration,
 } from "./use-project-document-hydration";
+
+test("required summary lookup prioritizes active route and persisted IDs within the cap", () => {
+  const routeIds = Array.from({ length: 101 }, (_, index) => `route-${index}`);
+  const routeRequired = requiredWorkspaceDocumentIds({
+    hasDocumentIdsQuery: true,
+    persistedWorkspace: undefined,
+    selectedDocumentIds: routeIds,
+  });
+  assert.equal(routeRequired.length, 100);
+  assert.equal(routeRequired[0], "route-100");
+  assert.equal(routeRequired.filter((id) => id === "route-100").length, 1);
+
+  const persistedRequired = requiredWorkspaceDocumentIds({
+    hasDocumentIdsQuery: false,
+    persistedWorkspace: {
+      activeDocumentId: "persisted-active",
+      openDocumentIds: Array.from(
+        { length: 101 },
+        (_, index) => `persisted-${index}`,
+      ),
+      pageByDocumentId: {},
+      updatedAt: "",
+    },
+    selectedDocumentIds: [],
+  });
+  assert.equal(persistedRequired.length, 100);
+  assert.equal(persistedRequired[0], "persisted-active");
+});
 
 function HydrationHarness({
   hasDocumentIdsQuery,
@@ -49,7 +78,7 @@ function HydrationHarness({
   onController?: (controller: PdfWorkspaceHydrationController) => void;
   onMarkHydrated: (scope: VisibleWorkspaceScope) => void;
   onOpenDocument: (
-    document: DocumentRead,
+    document: ProjectDocumentSummaryRead,
     options?: OpenDocumentOptions,
   ) => Promise<void>;
   onReportFailure?: (failure: PdfWorkspaceHydrationFailure) => void;
@@ -59,7 +88,7 @@ function HydrationHarness({
     pageByDocumentId: Record<string, number>;
     updatedAt: string;
   };
-  projectDocuments: DocumentRead[];
+  projectDocuments: ProjectDocumentSummaryRead[];
   selectedDocumentIds?: string[];
   threadId?: string | null;
   viewerState: ViewerState;

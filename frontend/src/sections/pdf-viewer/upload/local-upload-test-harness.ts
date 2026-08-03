@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 
 import type {
-  DocumentRead,
+  ProjectDocumentSummaryRead,
   ExtractionPipelineSettings,
 } from "@/lib/api/backend";
 import { mutationKeys, queryKeys } from "@/lib/query-keys";
@@ -43,7 +43,7 @@ export function seedProjectDocumentsQuery(
   queryClient: QueryClient,
   apiUrl: string,
   projectId: string,
-  documents: DocumentRead[] = [],
+  documents: ProjectDocumentSummaryRead[] = [],
 ): void {
   queryClient.setQueryData(
     queryKeys.projectDocuments(apiUrl, projectId),
@@ -68,7 +68,7 @@ export function projectDocumentIds(
   projectId: string,
 ): string[] | undefined {
   return queryClient
-    .getQueryData<DocumentRead[]>(queryKeys.projectDocuments(apiUrl, projectId))
+    .getQueryData<ProjectDocumentSummaryRead[]>(queryKeys.projectDocuments(apiUrl, projectId))
     ?.map((document) => document.id);
 }
 
@@ -302,7 +302,7 @@ export function renderRetryUploadHarness(options: {
   const queryClient = createUploadTestQueryClient();
   const seedProjectDocuments = (
     projectId = "project-1",
-    documents: DocumentRead[] = [],
+    documents: ProjectDocumentSummaryRead[] = [],
   ) => {
     seedProjectDocumentsQuery(queryClient, apiUrl, projectId, documents);
   };

@@ -2,7 +2,7 @@ import type {
   ChatThreadWorkspaceStateRead,
   ChatThreadWorkspaceStateUpdate,
 } from "@/lib/api-client/types.gen";
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import type { ViewerState } from "@/lib/pdf/viewer-state";
 import { isValidWorkspacePageNumber } from "@/lib/workspace/state-transitions";
 import type { PersistedProjectWorkspaceState } from "@/lib/workspace/state-types";
@@ -16,7 +16,7 @@ export type ThreadWorkspaceCapture = {
 
 export interface ViewerThreadWorkspacePayloadOptions {
   currentPageByDocument: Readonly<Record<string, number>>;
-  projectDocuments: Pick<DocumentRead, "id">[];
+  projectDocuments: Pick<ProjectDocumentSummaryRead, "id">[];
   viewerIdentity: {
     backendDocumentIdForViewerId: (viewerDocumentId: string) => string | null;
   };

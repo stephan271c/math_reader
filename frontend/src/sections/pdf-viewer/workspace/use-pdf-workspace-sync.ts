@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from "react";
 
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import type { ViewerState } from "@/lib/pdf/viewer-state";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import type { ChatThreadWorkspaceStateForApi } from "@/lib/api/chat";
@@ -18,6 +18,7 @@ import type { PdfWorkspaceHydrationFailureView } from "./pdf-workspace-hydration
 import {
   derivePdfWorkspaceHydrationDesiredState,
   useProjectDocumentHydration,
+  useRequiredProjectDocumentSummaries,
 } from "./use-project-document-hydration";
 import { useProjectWorkspacePersistence } from "./use-project-workspace-persistence";
 import { useSelectedDocumentIdsSync } from "./use-selected-document-ids-sync";
@@ -28,11 +29,11 @@ interface UsePdfWorkspaceSyncOptions {
   getViewerSnapshot: () => PdfWorkspaceHydrationViewerSnapshot;
   hasDocumentIdsQuery: boolean;
   openDocument: (
-    document: DocumentRead,
+    document: ProjectDocumentSummaryRead,
     options?: OpenDocumentOptions,
     signal?: AbortSignal,
   ) => Promise<void>;
-  projectDocuments: DocumentRead[];
+  projectDocuments: ProjectDocumentSummaryRead[];
   projectDocumentsReadyForWorkspaceSync: boolean;
   scope: VisibleWorkspaceScope;
   selectedDocumentIds: string[];
@@ -81,32 +82,46 @@ export function usePdfWorkspaceHydrationDesiredState({
   const selectedDocumentIdsForHydration = hasSelectedThread
     ? null
     : selectedDocumentIds;
-  const projectDocumentsLoadedForHydration =
+  const hydrationWorkspace = selectedThreadWorkspace
+    ? threadWorkspaceReadToProjectWorkspace(selectedThreadWorkspace)
+    : persistedWorkspace;
+  const baseDocumentsLoaded =
     projectDocumentsReadyForWorkspaceSync &&
     (!hasSelectedThread || threadWorkspaceLoaded);
+  const requiredSummaries = useRequiredProjectDocumentSummaries({
+    enabled: baseDocumentsLoaded,
+    hasDocumentIdsQuery: selectedHasDocumentIdsQuery,
+    persistedWorkspace: hydrationWorkspace,
+    projectDocuments,
+    scope,
+    selectedDocumentIds: selectedDocumentIdsForHydration ?? [],
+  });
+  const projectDocumentsLoadedForHydration =
+    baseDocumentsLoaded && requiredSummaries.settled;
 
-  return useMemo(
+  const desiredState = useMemo(
     () =>
       derivePdfWorkspaceHydrationDesiredState({
         hasDocumentIdsQuery: selectedHasDocumentIdsQuery,
-        persistedWorkspace: selectedThreadWorkspace
-          ? threadWorkspaceReadToProjectWorkspace(selectedThreadWorkspace)
-          : persistedWorkspace,
-        projectDocuments,
+        persistedWorkspace: hydrationWorkspace,
+        projectDocuments: requiredSummaries.projectDocuments,
         projectDocumentsLoaded: projectDocumentsLoadedForHydration,
         scope,
         selectedDocumentIds: selectedDocumentIdsForHydration ?? [],
       }),
     [
-      persistedWorkspace,
-      projectDocuments,
+      hydrationWorkspace,
       projectDocumentsLoadedForHydration,
+      requiredSummaries.projectDocuments,
       scope,
       selectedDocumentIdsForHydration,
       selectedHasDocumentIdsQuery,
-      selectedThreadWorkspace,
     ],
   );
+  return {
+    desiredState,
+    summaryLookupFailure: requiredSummaries.failure,
+  };
 }
 
 export function usePdfWorkspaceSync({
@@ -126,15 +141,16 @@ export function usePdfWorkspaceSync({
   viewerState,
 }: UsePdfWorkspaceSyncOptions): PdfWorkspaceSyncState {
   const { projectId, threadId } = scope;
-  const hydrationDesiredState = usePdfWorkspaceHydrationDesiredState({
-    hasDocumentIdsQuery,
-    projectDocuments,
-    projectDocumentsReadyForWorkspaceSync,
-    scope,
-    selectedDocumentIds,
-    threadWorkspace,
-    threadWorkspaceLoaded,
-  });
+  const { desiredState: hydrationDesiredState, summaryLookupFailure } =
+    usePdfWorkspaceHydrationDesiredState({
+      hasDocumentIdsQuery,
+      projectDocuments,
+      projectDocumentsReadyForWorkspaceSync,
+      scope,
+      selectedDocumentIds,
+      threadWorkspace,
+      threadWorkspaceLoaded,
+    });
   const setSelectedDocumentIdsForVisibleScope = useCallback(
     (documentIds: string[]) =>
       setSelectedDocumentIds({
@@ -198,7 +214,8 @@ export function usePdfWorkspaceSync({
 
   return useMemo(() => {
     const hydrationFailure =
-      hydrationDesiredState.kind === "target" &&
+      summaryLookupFailure ??
+      (hydrationDesiredState.kind === "target" &&
       hydrationStatus.status === "failed" &&
       hydrationStatus.targetKey === hydrationDesiredState.targetKey
         ? {
@@ -206,7 +223,7 @@ export function usePdfWorkspaceSync({
             retry: () => retryFailedTarget(hydrationStatus.targetKey),
             targetKey: hydrationStatus.targetKey,
           }
-        : null;
+        : null);
     return {
       hydratedScope,
       hydrationFailure,
@@ -216,5 +233,6 @@ export function usePdfWorkspaceSync({
     hydrationDesiredState,
     hydrationStatus,
     retryFailedTarget,
+    summaryLookupFailure,
   ]);
 }

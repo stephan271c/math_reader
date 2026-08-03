@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from uuid import uuid4
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
 
-from sqlalchemy import event, inspect
+from sqlalchemy import event
 
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
@@ -12,63 +13,43 @@ from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
-from tests.ocr_fixtures import canonical_ocr_payload
-from tests.ocr_source_fixtures import one_page_pdf_with_text
 
 
-async def test_get_document_returns_serialized_document(client, app_factory) -> None:
-    document_id = await app_factory.create_document(
-        title="Readable Document",
-        original_filename="readable.pdf",
-        status=DocumentStatus.uploaded,
-    )
-
-    response = await client.get(f"/api/v1/documents/{document_id}")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["id"] == str(document_id)
-    assert payload["title"] == "Readable Document"
-    assert payload["original_filename"] == "readable.pdf"
-    assert payload["file_size"] == 1
-    assert payload["status"] == "uploaded"
-    assert payload["project_ids"] == []
-
-
-async def test_get_document_returns_404_when_missing(client) -> None:
-    response = await client.get(f"/api/v1/documents/{uuid4()}")
-
-    assert response.status_code == 404
-    assert response.json()["error"]["code"] == "document_not_found"
-
-
-async def test_project_document_listing_does_not_load_large_artifact_fields(
+async def test_project_document_listing_selects_only_summary_scalars(
     session_factory,
     app_factory,
 ) -> None:
-    project_id = await app_factory.create_project()
-    document_id = await app_factory.create_ocr_ready_document(
-        title="Large Artifact",
-        original_filename="large.pdf",
-        source_pdf=one_page_pdf_with_text("Large artifact source."),
-        ocr_markdown="line 1\nline 2",
-        ocr_blocks_json=canonical_ocr_payload("line 1"),
+    project_id, _ = await app_factory.create_project_with_document(
+        title="Projected document",
     )
-    await app_factory.link_document(project_id, document_id)
 
-    async with session_factory() as session:
-        documents = await ProjectsRepository(session).list_documents(project_id)
+    statements: list[str] = []
+    engine = session_factory.kw["bind"]
 
-    assert len(documents) == 1
-    artifact = documents[0].artifact
-    assert artifact is not None
-    unloaded = inspect(artifact).unloaded
-    assert {
-        "source_pdf",
-        "annotated_pdf",
-        "ocr_markdown",
-        "ocr_blocks_json",
-    }.issubset(unloaded)
+    def capture_sql(conn, cursor, statement, parameters, context, executemany):
+        del conn, cursor, parameters, context, executemany
+        statements.append(" ".join(statement.lower().split()))
+
+    event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
+    try:
+        async with session_factory() as session:
+            rows, next_cursor = await ProjectsRepository(
+                session
+            ).list_document_summaries(project_id, cursor=None, limit=50)
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
+
+    assert len(rows) == 1
+    assert next_cursor is None
+    summary_select = next(
+        statement
+        for statement in statements
+        if "from documents join project_documents" in statement
+    )
+    assert "document_artifacts" not in summary_select
+    assert "source_pdf" not in summary_select
+    assert "original_filename" not in summary_select
+    assert "project_documents.created_at" in summary_select
 
 
 async def test_get_document_statement_citation_target_prefers_line_geometry(
@@ -347,54 +328,6 @@ async def test_get_document_statement_citation_target_returns_404_for_missing_st
     assert response.json()["error"]["code"] == "document_statement_not_found"
 
 
-async def test_link_existing_document_into_new_project(
-    client,
-    app_factory,
-) -> None:
-    _source_project_id, document_id = await app_factory.create_project_with_document()
-    target_project_id = await app_factory.create_project()
-
-    link_response = await client.post(
-        f"/api/v1/projects/{target_project_id}/documents/link-existing",
-        json={"document_ids": [str(document_id)]},
-    )
-    assert link_response.status_code == 200
-    assert link_response.json()[0]["id"] == str(document_id)
-
-    second_project_docs = await client.get(
-        f"/api/v1/projects/{target_project_id}/documents"
-    )
-    assert second_project_docs.status_code == 200
-    assert [item["id"] for item in second_project_docs.json()] == [str(document_id)]
-
-
-async def test_link_existing_documents_missing_id_does_not_commit_valid_link(
-    client,
-    session_factory,
-    app_factory,
-) -> None:
-    source_project_id, document_id = await app_factory.create_project_with_document()
-    target_project_id = await app_factory.create_project()
-    missing_document_id = uuid4()
-
-    response = await client.post(
-        f"/api/v1/projects/{target_project_id}/documents/link-existing",
-        json={"document_ids": [str(document_id), str(missing_document_id)]},
-    )
-
-    assert response.status_code == 404
-    assert response.json()["error"]["code"] == "document_not_found"
-    async with session_factory() as session:
-        assert await ProjectsRepository(session).has_document(
-            source_project_id,
-            document_id,
-        )
-        assert not await ProjectsRepository(session).has_document(
-            target_project_id,
-            document_id,
-        )
-
-
 async def test_project_document_listing_includes_processing_progress(
     client,
     session_factory,
@@ -426,13 +359,315 @@ async def test_project_document_listing_includes_processing_progress(
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload[0]["id"] == str(document_id)
-    assert payload[0]["processing_progress"] == {
+    assert payload["next_cursor"] is None
+    assert payload["items"] == [
+        {
+            "id": str(document_id),
+            "title": "Processing Document",
+            "status": "statements_pending",
+            "processing_progress": {
+                "phase": "statement_extraction",
+                "completed": 5,
+                "total": 15,
+                "unit": "parts",
+            },
+            "rag_indexing_state": None,
+        }
+    ]
+
+
+async def test_project_document_listing_default_max_and_stable_keyset_pages(
+    client,
+    session_factory,
+) -> None:
+    common_created_at = datetime(2026, 1, 2, tzinfo=UTC)
+    async with session_factory() as session:
+        project = Project(name=f"Project {uuid4()}")
+        session.add(project)
+        await session.flush()
+        documents = [
+            Document(
+                title=f"Document {index}",
+                original_filename=f"document-{index}.pdf",
+                file_size=1,
+                checksum_sha256=f"{index:064x}",
+                status=DocumentStatus.uploaded,
+            )
+            for index in range(102)
+        ]
+        session.add_all(documents)
+        await session.flush()
+        session.add_all(
+            ProjectDocument(
+                project_id=project.id,
+                document_id=document.id,
+                created_at=common_created_at,
+                updated_at=common_created_at,
+            )
+            for document in documents
+        )
+        await session.commit()
+        project_id = project.id
+        expected_ids = [str(document.id) for document in documents]
+
+    expected_ids.sort(reverse=True)
+    default_page = await client.get(f"/api/v1/projects/{project_id}/documents")
+    assert default_page.status_code == 200
+    assert len(default_page.json()["items"]) == 50
+    assert default_page.json()["next_cursor"] is not None
+
+    max_page = await client.get(
+        f"/api/v1/projects/{project_id}/documents",
+        params={"limit": 100},
+    )
+    assert max_page.status_code == 200
+    assert len(max_page.json()["items"]) == 100
+    assert max_page.json()["next_cursor"] is not None
+    too_large = await client.get(
+        f"/api/v1/projects/{project_id}/documents",
+        params={"limit": 101},
+    )
+    assert too_large.status_code == 422
+
+    first_response = await client.get(
+        f"/api/v1/projects/{project_id}/documents",
+        params={"limit": 17},
+    )
+    assert first_response.status_code == 200
+    first_page = first_response.json()
+    collected = [item["id"] for item in first_page["items"]]
+    cursor = first_page["next_cursor"]
+    assert cursor is not None
+
+    async with session_factory() as session:
+        seen = await session.get(Document, UUID(collected[0]))
+        unseen = await session.get(Document, UUID(expected_ids[-1]))
+        assert seen is not None and unseen is not None
+        seen.status = DocumentStatus.ocr_pending
+        unseen.status = DocumentStatus.statements_pending
+        unseen.processing_progress_json = {
+            "phase": "statement_extraction",
+            "completed": 1,
+            "total": 2,
+            "unit": "parts",
+            "message": None,
+        }
+        await session.commit()
+
+    while True:
+        response = await client.get(
+            f"/api/v1/projects/{project_id}/documents",
+            params={"limit": 17, "cursor": cursor},
+        )
+        assert response.status_code == 200
+        page = response.json()
+        collected.extend(item["id"] for item in page["items"])
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+
+    assert collected == expected_ids
+    assert len(collected) == len(set(collected))
+
+    invalid_cursor = await client.get(
+        f"/api/v1/projects/{project_id}/documents",
+        params={"cursor": str(uuid4())},
+    )
+    assert invalid_cursor.status_code == 200
+    assert invalid_cursor.json() == {"items": [], "next_cursor": None}
+
+
+async def test_project_document_statuses_are_owned_bounded_and_deduplicated(
+    client,
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        project = Project(name=f"Project {uuid4()}")
+        foreign_project = Project(name=f"Project {uuid4()}")
+        first = Document(
+            title="First",
+            original_filename="first.pdf",
+            file_size=1,
+            checksum_sha256="a" * 64,
+            status=DocumentStatus.statements_pending,
+            processing_progress_json={
+                "phase": "statement_extraction",
+                "completed": 2,
+                "total": 4,
+                "unit": "parts",
+                "message": "discarded",
+            },
+        )
+        second = Document(
+            title="Second",
+            original_filename="second.pdf",
+            file_size=1,
+            checksum_sha256="b" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        foreign = Document(
+            title="Foreign",
+            original_filename="foreign.pdf",
+            file_size=1,
+            checksum_sha256="c" * 64,
+            status=DocumentStatus.ocr_pending,
+        )
+        session.add_all([project, foreign_project, first, second, foreign])
+        await session.flush()
+        session.add_all(
+            [
+                ProjectDocument(project_id=project.id, document_id=first.id),
+                ProjectDocument(project_id=project.id, document_id=second.id),
+                ProjectDocument(
+                    project_id=foreign_project.id,
+                    document_id=foreign.id,
+                ),
+            ]
+        )
+        await session.commit()
+        project_id = project.id
+
+    statements: list[str] = []
+    engine = session_factory.kw["bind"]
+
+    def capture_sql(conn, cursor, statement, parameters, context, executemany):
+        del conn, cursor, parameters, context, executemany
+        statements.append(" ".join(statement.lower().split()))
+
+    event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
+    try:
+        response = await client.post(
+            f"/api/v1/projects/{project_id}/documents/status",
+            json={
+                "document_ids": [
+                    str(second.id),
+                    str(first.id),
+                    str(second.id),
+                    str(foreign.id),
+                ]
+            },
+        )
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {
+            "id": str(second.id),
+            "status": "ocr_ready",
+            "processing_progress": None,
+            "rag_indexing_state": None,
+        },
+        {
+            "id": str(first.id),
+            "status": "statements_pending",
+            "processing_progress": {
+                "phase": "statement_extraction",
+                "completed": 2,
+                "total": 4,
+                "unit": "parts",
+            },
+            "rag_indexing_state": None,
+        },
+    ]
+    status_select = next(
+        statement
+        for statement in statements
+        if "from documents join project_documents" in statement
+    )
+    assert "documents.title" not in status_select
+    assert "document_artifacts" not in status_select
+
+    too_many = await client.post(
+        f"/api/v1/projects/{project_id}/documents/status",
+        json={"document_ids": [str(uuid4()) for _ in range(101)]},
+    )
+    assert too_many.status_code == 422
+
+
+async def test_project_document_status_request_requires_known_project(client) -> None:
+    response = await client.post(
+        f"/api/v1/projects/{uuid4()}/documents/status",
+        json={"document_ids": [str(uuid4())]},
+    )
+    assert response.status_code == 404
+
+
+async def test_project_document_summaries_hydrate_owned_ids_in_request_order(
+    client,
+    app_factory,
+) -> None:
+    project_id, first_id = await app_factory.create_project_with_document(
+        title="First",
+    )
+    second_id = await app_factory.add_project_document(project_id, title="Second")
+    _, foreign_id = await app_factory.create_project_with_document(title="Foreign")
+
+    response = await client.post(
+        f"/api/v1/projects/{project_id}/documents/summaries",
+        json={
+            "document_ids": [
+                str(second_id),
+                str(first_id),
+                str(second_id),
+                str(foreign_id),
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()] == [
+        str(second_id),
+        str(first_id),
+    ]
+    assert [item["title"] for item in response.json()] == ["Second", "First"]
+    assert all(
+        set(item)
+        == {
+            "id",
+            "title",
+            "status",
+            "processing_progress",
+            "rag_indexing_state",
+        }
+        for item in response.json()
+    )
+
+
+async def test_project_document_listing_compact_progress_has_no_message(
+    client,
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        project = Project(name=f"Project {uuid4()}")
+        document = Document(
+            title="Compact Progress",
+            original_filename="compact.pdf",
+            file_size=8,
+            checksum_sha256="d" * 64,
+            status=DocumentStatus.statements_pending,
+            processing_progress_json={
+                "phase": "statement_extraction",
+                "completed": 5,
+                "total": 15,
+                "unit": "parts",
+                "message": "not exposed",
+            },
+        )
+        session.add_all([project, document])
+        await session.flush()
+        session.add(ProjectDocument(project_id=project.id, document_id=document.id))
+        await session.commit()
+        project_id = project.id
+
+    response = await client.get(f"/api/v1/projects/{project_id}/documents")
+    assert response.status_code == 200
+    progress = response.json()["items"][0]["processing_progress"]
+    assert progress == {
         "phase": "statement_extraction",
         "completed": 5,
         "total": 15,
         "unit": "parts",
-        "message": None,
     }
 
 
@@ -510,47 +745,12 @@ async def test_project_document_listing_uses_persisted_embedding_progress_withou
         event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
 
     assert response.status_code == 200
-    payload_by_id = {item["id"]: item for item in response.json()}
+    payload_by_id = {item["id"]: item for item in response.json()["items"]}
     assert payload_by_id[str(empty_document_id)]["processing_progress"] is None
     assert payload_by_id[str(partial_document_id)]["processing_progress"] == {
         "phase": "embedding",
         "completed": 1,
         "total": 2,
         "unit": "chunks",
-        "message": None,
     }
     assert not any("from document_chunks" in statement for statement in statements)
-
-
-async def test_remove_project_document_unlinks_only_from_target_project(
-    client,
-    app_factory,
-) -> None:
-    first_project_id, document_id = await app_factory.create_project_with_document(
-        title="paper.pdf",
-        original_filename="paper.pdf",
-    )
-    second_project_id = await app_factory.create_project(name="P2")
-
-    link_response = await client.post(
-        f"/api/v1/projects/{second_project_id}/documents/link-existing",
-        json={"document_ids": [str(document_id)]},
-    )
-    assert link_response.status_code == 200
-
-    remove_response = await client.delete(
-        f"/api/v1/projects/{first_project_id}/documents/{document_id}"
-    )
-    assert remove_response.status_code == 204
-
-    first_project_docs = await client.get(
-        f"/api/v1/projects/{first_project_id}/documents"
-    )
-    assert first_project_docs.status_code == 200
-    assert first_project_docs.json() == []
-
-    second_project_docs = await client.get(
-        f"/api/v1/projects/{second_project_id}/documents"
-    )
-    assert second_project_docs.status_code == 200
-    assert [item["id"] for item in second_project_docs.json()] == [str(document_id)]

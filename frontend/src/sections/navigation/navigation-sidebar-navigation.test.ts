@@ -133,7 +133,7 @@ test("cross-project thread click writes project and thread together and opens Ch
     { id: "project-2", name: "Project 2" },
   ];
   const selectedDocuments = [
-    documentFixture("doc-a", "Document A.pdf", ["project-1", "project-2"]),
+    documentFixture("doc-a", "Document A.pdf"),
   ];
   const data = initialData({
     projectDocuments: selectedDocuments,
@@ -396,8 +396,8 @@ test("cross-project project plus writes the target new-thread route atomically",
     { id: "project-2", name: "Project 2" },
   ];
   const selectedDocuments = [
-    documentFixture("doc-a", "Document A.pdf", ["project-1", "project-2"]),
-    documentFixture("doc-b", "Document B.pdf", ["project-1", "project-2"]),
+    documentFixture("doc-a", "Document A.pdf"),
+    documentFixture("doc-b", "Document B.pdf"),
   ];
   const data = initialData({
     projectDocuments: selectedDocuments,
@@ -469,7 +469,7 @@ test("rapid thread and project plus clicks leave detail on the latest action", a
     { id: "project-2", name: "Project 2" },
   ];
   const selectedDocuments = [
-    documentFixture("doc-a", "Document A.pdf", ["project-1", "project-2"]),
+    documentFixture("doc-a", "Document A.pdf"),
   ];
   const data = initialData({
     projectDocuments: selectedDocuments,

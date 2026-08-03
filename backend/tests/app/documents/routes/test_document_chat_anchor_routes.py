@@ -71,11 +71,7 @@ async def test_document_chat_anchor_create_list_delete_validates_scope(
     assert [item["id"] for item in listed.json()] == [anchor["id"]]
     assert "project_id" not in listed.json()[0]
 
-    link_response = await client.post(
-        f"/api/v1/projects/{second_project_id}/documents/link-existing",
-        json={"document_ids": [str(document_id)]},
-    )
-    assert link_response.status_code == 200
+    await app_factory.link_document(second_project_id, document_id)
 
     listed_after_link = await client.get(
         f"/api/v1/documents/{document_id}/chat-anchors"

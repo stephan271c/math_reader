@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Request
+from fastapi import APIRouter, Body, Depends, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import (
@@ -15,10 +15,6 @@ from app.api.dependencies import (
 from app.api.extraction_config import resolve_request_extraction_config
 from app.core.request_id import get_request_id
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
-from app.documents.exceptions import DocumentNotFoundError
-from app.documents.repositories.documents import DocumentsRepository
-from app.documents.schemas import DocumentRead
-from app.documents.serialization.documents import serialize_document
 from app.ingestion.exceptions import DocumentOcrEnqueueError, DocumentRagEnqueueError
 from app.ingestion.ingest import DocumentIngestService
 from app.ingestion.ingest import record_rag_admission
@@ -29,37 +25,10 @@ from app.rag.dispatch import AdmittedRAGPhasePublisher
 router = APIRouter()
 
 
-@router.get(
-    "/documents",
-    response_model=list[DocumentRead],
-    operation_id="listDocuments",
-)
-async def list_documents(
-    session: AsyncSession = Depends(get_session),
-) -> list[DocumentRead]:
-    repository = DocumentsRepository(session)
-    documents = await repository.list()
-    return [serialize_document(document) for document in documents]
-
-
-@router.get(
-    "/documents/{document_id}",
-    response_model=DocumentRead,
-    operation_id="getDocument",
-)
-async def get_document(
-    document_id: UUID, session: AsyncSession = Depends(get_session)
-) -> DocumentRead:
-    repository = DocumentsRepository(session)
-    document = await repository.get_for_read(document_id)
-    if document is None:
-        raise DocumentNotFoundError()
-    return serialize_document(document)
-
-
 @router.post(
     "/documents/{document_id}/ocr/retry",
-    response_model=DocumentRead,
+    status_code=status.HTTP_202_ACCEPTED,
+    response_class=Response,
     operation_id="retryDocumentOcr",
 )
 async def retry_document_ocr(
@@ -70,7 +39,7 @@ async def retry_document_ocr(
     handoff_dispatcher: ExtractionConfigHandoffDispatcher = Depends(
         get_extraction_handoff_dispatcher
     ),
-) -> DocumentRead:
+) -> Response:
     """Atomically admit one failed OCR retry or legacy repair and dispatch it.
 
     The pending state is committed before dispatch because OCR workers read
@@ -95,20 +64,20 @@ async def retry_document_ocr(
                 parent_request_id=get_request_id(request),
             )
         except DocumentPipelineDispatchError as exc:
-            document = await ingest.record_ocr_enqueue_failure(
+            await ingest.record_ocr_enqueue_failure(
                 document_id,
                 expected_generation_id=document.pipeline_generation_id,
             )
             await session.commit()
             raise DocumentOcrEnqueueError(document_id) from exc
 
-    project_ids = await DocumentsRepository(session).list_project_ids(document_id)
-    return serialize_document(document, project_ids)
+    return Response(status_code=status.HTTP_202_ACCEPTED)
 
 
 @router.post(
     "/documents/{document_id}/rag/retry",
-    response_model=DocumentRead,
+    status_code=status.HTTP_202_ACCEPTED,
+    response_class=Response,
     operation_id="retryDocumentRag",
 )
 async def retry_document_rag(
@@ -118,7 +87,7 @@ async def retry_document_rag(
     rag_dispatcher: AdmittedRAGPhasePublisher = Depends(
         get_admitted_rag_phase_dispatcher
     ),
-) -> DocumentRead:
+) -> Response:
     """Explicitly replace recoverable indexing and publish its new run token.
 
     Compatible completed embeddings and exact progress remain durable. A queued,
@@ -128,7 +97,6 @@ async def retry_document_rag(
     ingest = DocumentIngestService(session)
     request_id = get_request_id(request)
     admission = await ingest.mark_rag_pending_for_retry(document_id)
-    document = admission.document
     await session.commit()
     try:
         dispatch = await rag_dispatcher.dispatch(
@@ -136,7 +104,7 @@ async def retry_document_rag(
             parent_request_id=request_id,
         )
     except DocumentPipelineDispatchError as exc:
-        document = await ingest.record_rag_enqueue_failure(document_id)
+        await ingest.record_rag_enqueue_failure(document_id)
         await session.commit()
         raise DocumentRagEnqueueError(document_id) from exc
 
@@ -149,8 +117,4 @@ async def retry_document_rag(
         celery_task_id=dispatch.celery_task_id if dispatch is not None else None,
     )
 
-    # Admission updates server-maintained timestamps. Refresh after the commit
-    # and out-of-session enqueue diagnostics before synchronous serialization.
-    await session.refresh(document)
-    project_ids = await DocumentsRepository(session).list_project_ids(document_id)
-    return serialize_document(document, project_ids)
+    return Response(status_code=status.HTTP_202_ACCEPTED)

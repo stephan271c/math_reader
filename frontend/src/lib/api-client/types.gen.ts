@@ -659,76 +659,6 @@ export type DocumentChatAnchorRead = {
 };
 
 /**
- * DocumentProcessingProgress
- *
- * User-facing progress snapshot for one active pipeline phase.
- *
- * ``total=None`` means the worker has not discovered the final amount of work
- * yet.
- */
-export type DocumentProcessingProgress = {
-    /**
-     * Completed
-     */
-    completed: number;
-    /**
-     * Message
-     */
-    message?: string | null;
-    /**
-     * Phase
-     */
-    phase: 'statement_extraction' | 'embedding' | 'ocr';
-    /**
-     * Total
-     */
-    total?: number | null;
-    /**
-     * Unit
-     */
-    unit: 'parts' | 'chunks' | 'pages';
-};
-
-/**
- * DocumentRead
- *
- * Document list/detail response with validated transient progress data.
- */
-export type DocumentRead = {
-    /**
-     * Created At
-     */
-    created_at: string;
-    /**
-     * File Size
-     */
-    file_size: number;
-    /**
-     * Id
-     */
-    id: string;
-    /**
-     * Original Filename
-     */
-    original_filename: string;
-    processing_progress?: DocumentProcessingProgress | null;
-    /**
-     * Project Ids
-     */
-    project_ids?: Array<string>;
-    rag_indexing_state?: RagIndexingState | null;
-    status: DocumentStatus;
-    /**
-     * Title
-     */
-    title: string;
-    /**
-     * Updated At
-     */
-    updated_at: string;
-};
-
-/**
  * DocumentStatementCitationTargetRead
  *
  * Minimal identity and navigation data for a statement citation.
@@ -913,18 +843,6 @@ export type LineRegion = {
 };
 
 /**
- * LinkExistingDocumentsRequest
- *
- * Request to add project memberships for documents that already exist.
- */
-export type LinkExistingDocumentsRequest = {
-    /**
-     * Document Ids
-     */
-    document_ids: Array<string>;
-};
-
-/**
  * MineruOcrPreference
  *
  * Select MinerU, optionally through one explicit POSIX executable path.
@@ -997,6 +915,104 @@ export type ProjectCreate = {
      * Name
      */
     name: string;
+};
+
+/**
+ * ProjectDocumentProcessingProgress
+ *
+ * Compact pipeline progress consumed by project document navigation.
+ */
+export type ProjectDocumentProcessingProgress = {
+    /**
+     * Completed
+     */
+    completed: number;
+    /**
+     * Phase
+     */
+    phase: 'statement_extraction' | 'embedding' | 'ocr';
+    /**
+     * Total
+     */
+    total?: number | null;
+    /**
+     * Unit
+     */
+    unit: 'parts' | 'chunks' | 'pages';
+};
+
+/**
+ * ProjectDocumentStatusRead
+ *
+ * Mutable processing fields used to patch cached project summaries.
+ */
+export type ProjectDocumentStatusRead = {
+    /**
+     * Id
+     */
+    id: string;
+    processing_progress?: ProjectDocumentProcessingProgress | null;
+    rag_indexing_state?: RagIndexingState | null;
+    status: DocumentStatus;
+};
+
+/**
+ * ProjectDocumentStatusRequest
+ *
+ * Bounded document identities whose mutable processing state is requested.
+ */
+export type ProjectDocumentStatusRequest = {
+    /**
+     * Document Ids
+     */
+    document_ids: Array<string>;
+};
+
+/**
+ * ProjectDocumentSummaryPageRead
+ *
+ * One bounded keyset page of project document summaries.
+ */
+export type ProjectDocumentSummaryPageRead = {
+    /**
+     * Items
+     */
+    items: Array<ProjectDocumentSummaryRead>;
+    /**
+     * Next Cursor
+     */
+    next_cursor?: string | null;
+};
+
+/**
+ * ProjectDocumentSummaryRead
+ *
+ * Stable identity and display state for one project-owned document.
+ */
+export type ProjectDocumentSummaryRead = {
+    /**
+     * Id
+     */
+    id: string;
+    processing_progress?: ProjectDocumentProcessingProgress | null;
+    rag_indexing_state?: RagIndexingState | null;
+    status: DocumentStatus;
+    /**
+     * Title
+     */
+    title: string;
+};
+
+/**
+ * ProjectDocumentSummaryRequest
+ *
+ * Bounded identities to hydrate with project-owned navigation summaries.
+ */
+export type ProjectDocumentSummaryRequest = {
+    /**
+     * Document Ids
+     */
+    document_ids: Array<string>;
 };
 
 /**
@@ -2315,111 +2331,6 @@ export type ResumeChatResponseStreamResponses = {
 
 export type ResumeChatResponseStreamResponse = ResumeChatResponseStreamResponses[keyof ResumeChatResponseStreamResponses];
 
-export type ListDocumentsData = {
-    body?: never;
-    path?: never;
-    query?: never;
-    url: '/api/v1/documents';
-};
-
-export type ListDocumentsErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type ListDocumentsError = ListDocumentsErrors[keyof ListDocumentsErrors];
-
-export type ListDocumentsResponses = {
-    /**
-     * Response Listdocuments
-     *
-     * Successful Response
-     */
-    200: Array<DocumentRead>;
-};
-
-export type ListDocumentsResponse = ListDocumentsResponses[keyof ListDocumentsResponses];
-
-export type GetDocumentData = {
-    body?: never;
-    path: {
-        /**
-         * Document Id
-         */
-        document_id: string;
-    };
-    query?: never;
-    url: '/api/v1/documents/{document_id}';
-};
-
-export type GetDocumentErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type GetDocumentError = GetDocumentErrors[keyof GetDocumentErrors];
-
-export type GetDocumentResponses = {
-    /**
-     * Successful Response
-     */
-    200: DocumentRead;
-};
-
-export type GetDocumentResponse = GetDocumentResponses[keyof GetDocumentResponses];
-
 export type ListDocumentChatAnchorsData = {
     body?: never;
     path: {
@@ -2640,10 +2551,8 @@ export type RetryDocumentOcrResponses = {
     /**
      * Successful Response
      */
-    200: DocumentRead;
+    202: unknown;
 };
-
-export type RetryDocumentOcrResponse = RetryDocumentOcrResponses[keyof RetryDocumentOcrResponses];
 
 export type GetDocumentPdfData = {
     body?: never;
@@ -2910,10 +2819,8 @@ export type RetryDocumentRagResponses = {
     /**
      * Successful Response
      */
-    200: DocumentRead;
+    202: unknown;
 };
-
-export type RetryDocumentRagResponse = RetryDocumentRagResponses[keyof RetryDocumentRagResponses];
 
 export type ResolveDocumentSelectionData = {
     body: SelectionResolveRequest;
@@ -3021,10 +2928,8 @@ export type ResumeDocumentStatementsResponses = {
     /**
      * Successful Response
      */
-    200: DocumentRead;
+    202: unknown;
 };
-
-export type ResumeDocumentStatementsResponse = ResumeDocumentStatementsResponses[keyof ResumeDocumentStatementsResponses];
 
 export type GetDocumentStatementCitationTargetData = {
     body?: never;
@@ -3242,60 +3147,6 @@ export type DeleteProjectResponses = {
 };
 
 export type DeleteProjectResponse = DeleteProjectResponses[keyof DeleteProjectResponses];
-
-export type GetProjectData = {
-    body?: never;
-    path: {
-        /**
-         * Project Id
-         */
-        project_id: string;
-    };
-    query?: never;
-    url: '/api/v1/projects/{project_id}';
-};
-
-export type GetProjectErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type GetProjectError = GetProjectErrors[keyof GetProjectErrors];
-
-export type GetProjectResponses = {
-    /**
-     * Successful Response
-     */
-    200: ProjectRead;
-};
-
-export type GetProjectResponse = GetProjectResponses[keyof GetProjectResponses];
 
 export type UpdateProjectData = {
     body: ProjectUpdate;
@@ -3542,7 +3393,16 @@ export type ListProjectDocumentsData = {
          */
         project_id: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * Cursor
+         */
+        cursor?: string | null;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
     url: '/api/v1/projects/{project_id}/documents';
 };
 
@@ -3581,11 +3441,9 @@ export type ListProjectDocumentsError = ListProjectDocumentsErrors[keyof ListPro
 
 export type ListProjectDocumentsResponses = {
     /**
-     * Response Listprojectdocuments
-     *
      * Successful Response
      */
-    200: Array<DocumentRead>;
+    200: ProjectDocumentSummaryPageRead;
 };
 
 export type ListProjectDocumentsResponse = ListProjectDocumentsResponses[keyof ListProjectDocumentsResponses];
@@ -3643,13 +3501,13 @@ export type ImportArxivProjectDocumentResponses = {
     /**
      * Successful Response
      */
-    201: DocumentRead;
+    201: ProjectDocumentSummaryRead;
 };
 
 export type ImportArxivProjectDocumentResponse = ImportArxivProjectDocumentResponses[keyof ImportArxivProjectDocumentResponses];
 
-export type LinkExistingDocumentsData = {
-    body: LinkExistingDocumentsRequest;
+export type GetProjectDocumentStatusesData = {
+    body: ProjectDocumentStatusRequest;
     path: {
         /**
          * Project Id
@@ -3657,10 +3515,10 @@ export type LinkExistingDocumentsData = {
         project_id: string;
     };
     query?: never;
-    url: '/api/v1/projects/{project_id}/documents/link-existing';
+    url: '/api/v1/projects/{project_id}/documents/status';
 };
 
-export type LinkExistingDocumentsErrors = {
+export type GetProjectDocumentStatusesErrors = {
     /**
      * Bad Request
      */
@@ -3691,18 +3549,74 @@ export type LinkExistingDocumentsErrors = {
     503: ErrorResponse;
 };
 
-export type LinkExistingDocumentsError = LinkExistingDocumentsErrors[keyof LinkExistingDocumentsErrors];
+export type GetProjectDocumentStatusesError = GetProjectDocumentStatusesErrors[keyof GetProjectDocumentStatusesErrors];
 
-export type LinkExistingDocumentsResponses = {
+export type GetProjectDocumentStatusesResponses = {
     /**
-     * Response Linkexistingdocuments
+     * Response Getprojectdocumentstatuses
      *
      * Successful Response
      */
-    200: Array<DocumentRead>;
+    200: Array<ProjectDocumentStatusRead>;
 };
 
-export type LinkExistingDocumentsResponse = LinkExistingDocumentsResponses[keyof LinkExistingDocumentsResponses];
+export type GetProjectDocumentStatusesResponse = GetProjectDocumentStatusesResponses[keyof GetProjectDocumentStatusesResponses];
+
+export type GetProjectDocumentSummariesData = {
+    body: ProjectDocumentSummaryRequest;
+    path: {
+        /**
+         * Project Id
+         */
+        project_id: string;
+    };
+    query?: never;
+    url: '/api/v1/projects/{project_id}/documents/summaries';
+};
+
+export type GetProjectDocumentSummariesErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type GetProjectDocumentSummariesError = GetProjectDocumentSummariesErrors[keyof GetProjectDocumentSummariesErrors];
+
+export type GetProjectDocumentSummariesResponses = {
+    /**
+     * Response Getprojectdocumentsummaries
+     *
+     * Successful Response
+     */
+    200: Array<ProjectDocumentSummaryRead>;
+};
+
+export type GetProjectDocumentSummariesResponse = GetProjectDocumentSummariesResponses[keyof GetProjectDocumentSummariesResponses];
 
 export type UploadProjectDocumentData = {
     body: BodyUploadProjectDocument;
@@ -3753,68 +3667,10 @@ export type UploadProjectDocumentResponses = {
     /**
      * Successful Response
      */
-    201: DocumentRead;
+    201: ProjectDocumentSummaryRead;
 };
 
 export type UploadProjectDocumentResponse = UploadProjectDocumentResponses[keyof UploadProjectDocumentResponses];
-
-export type RemoveProjectDocumentData = {
-    body?: never;
-    path: {
-        /**
-         * Project Id
-         */
-        project_id: string;
-        /**
-         * Document Id
-         */
-        document_id: string;
-    };
-    query?: never;
-    url: '/api/v1/projects/{project_id}/documents/{document_id}';
-};
-
-export type RemoveProjectDocumentErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type RemoveProjectDocumentError = RemoveProjectDocumentErrors[keyof RemoveProjectDocumentErrors];
-
-export type RemoveProjectDocumentResponses = {
-    /**
-     * Successful Response
-     */
-    204: void;
-};
-
-export type RemoveProjectDocumentResponse = RemoveProjectDocumentResponses[keyof RemoveProjectDocumentResponses];
 
 export type GetOcrSettingsData = {
     body?: never;

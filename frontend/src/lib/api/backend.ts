@@ -9,7 +9,7 @@ import type {
   DocumentAnnotationMetadata,
   DocumentChatAnchorCreate,
   DocumentChatAnchorRead,
-  DocumentRead,
+  ProjectDocumentSummaryRead,
   DocumentStatus,
   ExtractionPipelineConfig,
   ProjectRead,
@@ -18,7 +18,7 @@ import type {
 import { backendClient } from "@/lib/api/client";
 import { toApiError } from "@/lib/api/errors";
 
-export type { DocumentRead, DocumentStatus, ProjectRead };
+export type { ProjectDocumentSummaryRead, DocumentStatus, ProjectRead };
 export type {
   DocumentAnnotationMetadata,
   DocumentChatAnchorCreate,
@@ -82,7 +82,7 @@ export async function uploadProjectDocument(
   file: File,
   title: string,
   extractionSettings?: ExtractionPipelineSettings,
-): Promise<DocumentRead> {
+): Promise<ProjectDocumentSummaryRead> {
   const extractionPayload = completeExtractionSettings(extractionSettings);
   return withRequestError("Upload failed", () =>
     uploadProjectDocumentRequest({
@@ -126,7 +126,7 @@ export async function importArxivProjectDocument(
   projectId: string,
   arxivReference: string,
   extractionSettings?: ExtractionPipelineSettings,
-): Promise<DocumentRead> {
+): Promise<ProjectDocumentSummaryRead> {
   const extractionPayload = completeExtractionSettings(extractionSettings);
   return withRequestError("arXiv import failed", () =>
     importArxivProjectDocumentRequest({
@@ -144,9 +144,9 @@ export async function retryDocumentOcr(
   apiUrl: string,
   documentId: string,
   extractionSettings?: ExtractionPipelineSettings,
-): Promise<DocumentRead> {
+): Promise<void> {
   const extractionPayload = completeExtractionSettings(extractionSettings);
-  return withRequestError("OCR retry failed", () =>
+  await withRequestError("OCR retry failed", () =>
     retryDocumentOcrRequest({
       client: backendClient(apiUrl),
       body: extractionPayload,
@@ -159,9 +159,9 @@ export async function resumeDocumentStatements(
   apiUrl: string,
   documentId: string,
   extractionSettings?: ExtractionPipelineSettings,
-): Promise<DocumentRead> {
+): Promise<void> {
   const extractionPayload = completeExtractionSettings(extractionSettings);
-  return withRequestError("Statement extraction resume failed", () =>
+  await withRequestError("Statement extraction resume failed", () =>
     resumeDocumentStatementsRequest({
       client: backendClient(apiUrl),
       body: extractionPayload,

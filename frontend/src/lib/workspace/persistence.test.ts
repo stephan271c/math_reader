@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
@@ -10,16 +10,11 @@ import {
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { createThreadWorkspacePayloadFromViewerState } from "@/lib/workspace/thread-state";
 
-function documentFixture(id: string, title: string): DocumentRead {
+function documentFixture(id: string, title: string): ProjectDocumentSummaryRead {
   return {
-    created_at: "2026-01-01T00:00:00.000Z",
-    file_size: 1,
     id,
-    original_filename: title,
-    project_ids: ["project-1"],
     status: "indexed",
     title,
-    updated_at: "2026-01-01T00:00:00.000Z",
   };
 }
 

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from math import isfinite
 from typing import Self
-from uuid import UUID
 
 from pydantic import BaseModel
 from pydantic import ConfigDict
@@ -20,13 +19,10 @@ from pydantic import model_validator
 from pydantic_core import ErrorDetails
 
 from app.documents.exceptions import DocumentSelectionInvariantError
-from app.documents.enums import RAGIndexingState
 from app.documents.schemas import (
     DocumentChatAnchorRead,
-    DocumentRead,
     SelectionPageRead,
 )
-from app.rag.ownership import RAGAuthorityInvariantError
 from app.selection.contracts import SelectionOffsetRange
 from app.selection.geometry import StrictSelectionRect
 from app.selection.sentence_indices import validate_optional_sentence_index_list
@@ -79,29 +75,6 @@ class _PersistedChatAnchorPage(BaseModel):
 
 
 _PERSISTED_CHAT_ANCHOR_PAGES = TypeAdapter(list[_PersistedChatAnchorPage])
-
-
-def serialize_document(
-    document,
-    project_ids: list[UUID] | None = None,
-) -> DocumentRead:
-    """Project a document ORM row into the API shape without changing provenance."""
-
-    if project_ids is None:
-        project_ids = [link.project_id for link in document.project_links]
-    if document.rag_indexing_state in {
-        RAGIndexingState.queued,
-        RAGIndexingState.active,
-    }:
-        if document.rag_indexing_run_token is None:
-            raise RAGAuthorityInvariantError(
-                f"Document {document.id} canonical {document.rag_indexing_state} "
-                "RAG state is missing "
-                "rag_indexing_run_token."
-            )
-    return DocumentRead.model_validate(document).model_copy(
-        update={"project_ids": project_ids}
-    )
 
 
 def serialize_chat_anchor(anchor) -> DocumentChatAnchorRead:

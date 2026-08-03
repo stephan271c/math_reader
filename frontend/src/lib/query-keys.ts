@@ -6,6 +6,33 @@ export const queryKeys = {
   projects: (apiUrl: string) => ["backend", apiUrl, "projects"] as const,
   projectDocuments: (apiUrl: string, projectId: string) =>
     ["backend", apiUrl, "projects", projectId, "documents"] as const,
+  projectDocumentsPagination: (apiUrl: string, projectId: string) =>
+    [...queryKeys.projectDocuments(apiUrl, projectId), "pagination"] as const,
+  projectDocumentStatuses: (
+    apiUrl: string,
+    projectId: string,
+    documentIds: readonly string[],
+  ) =>
+    [
+      ...queryKeys.projectDocuments(apiUrl, projectId),
+      "statuses",
+      ...documentIds,
+    ] as const,
+  projectDocumentSummaries: (
+    apiUrl: string,
+    projectId: string,
+    documentIds: readonly string[],
+  ) =>
+    [
+      ...queryKeys.projectDocuments(apiUrl, projectId),
+      "summaries",
+      ...documentIds,
+    ] as const,
+  projectDocumentHydrationIds: (apiUrl: string, projectId: string) =>
+    [
+      ...queryKeys.projectDocuments(apiUrl, projectId),
+      "hydration-only-ids",
+    ] as const,
   projectThreadsRoot: (apiUrl: string, projectId: string) =>
     ["backend", apiUrl, "projects", projectId, "threads"] as const,
   projectThreads: (apiUrl: string, projectId: string) =>

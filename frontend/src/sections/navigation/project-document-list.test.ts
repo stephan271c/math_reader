@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { createElement, type ComponentProps } from "react";
 import { renderToString } from "react-dom/server";
 
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
@@ -24,16 +24,11 @@ import {
 
 type ProjectDocumentListProps = ComponentProps<typeof ProjectDocumentList>;
 
-function documentFixture(id: string): DocumentRead {
+function documentFixture(id: string): ProjectDocumentSummaryRead {
   return {
-    created_at: "2026-01-01T00:00:00.000Z",
-    file_size: 1,
     id,
-    original_filename: `${id}.pdf`,
-    project_ids: ["project-1"],
     status: "indexed",
     title: `${id}.pdf`,
-    updated_at: "2026-01-01T00:00:00.000Z",
   };
 }
 
@@ -78,6 +73,10 @@ function projectDocumentListProps(
   return {
     activateDocument: () => {},
     closeDocument: async () => {},
+    hasMore: false,
+    isFetchingMore: false,
+    loadMore: async () => {},
+    loadMoreError: null,
     onRetryProcessing: async () => {},
     openDocument: async () => {},
     pendingArxivImports: [],
@@ -366,7 +365,7 @@ test("buildProjectDocumentListItems keeps viewer-local status labels separate fr
 });
 
 test("buildProjectDocumentListItems exposes statement extraction retry actions", () => {
-  const document: DocumentRead = {
+  const document: ProjectDocumentSummaryRead = {
     ...documentFixture("doc-1"),
     status: "statement_failed",
   };
@@ -410,7 +409,7 @@ test("buildProjectDocumentListItems exposes statement extraction retry actions",
 });
 
 test("buildProjectDocumentListItems exposes OCR retry action", () => {
-  const document: DocumentRead = {
+  const document: ProjectDocumentSummaryRead = {
     ...documentFixture("doc-1"),
     status: "failed",
   };
@@ -452,7 +451,7 @@ test("buildProjectDocumentListItems exposes OCR retry action", () => {
 });
 
 test("buildProjectDocumentListItems exposes interrupted indexing resume action", () => {
-  const document: DocumentRead = {
+  const document: ProjectDocumentSummaryRead = {
     ...documentFixture("doc-1"),
     status: "indexing_pending",
     rag_indexing_state: "interrupted",
@@ -461,7 +460,6 @@ test("buildProjectDocumentListItems exposes interrupted indexing resume action",
       completed: 5,
       total: 20,
       unit: "chunks",
-      message: null,
     },
   };
   const retryRequests: DocumentProcessingRetryIntent[] = [];
@@ -505,7 +503,7 @@ test("buildProjectDocumentListItems exposes interrupted indexing resume action",
 });
 
 test("buildProjectDocumentListItems routes OCR-complete stale progress to statements", () => {
-  const document: DocumentRead = {
+  const document: ProjectDocumentSummaryRead = {
     ...documentFixture("doc-1"),
     status: "ocr_ready",
     processing_progress: {
@@ -513,7 +511,6 @@ test("buildProjectDocumentListItems routes OCR-complete stale progress to statem
       completed: 1,
       total: 4,
       unit: "chunks",
-      message: null,
     },
   };
   const retryRequests: DocumentProcessingRetryIntent[] = [];
@@ -553,7 +550,7 @@ test("buildProjectDocumentListItems routes OCR-complete stale progress to statem
 });
 
 test("buildProjectDocumentListItems routes zero stale embedding progress to statements", () => {
-  const document: DocumentRead = {
+  const document: ProjectDocumentSummaryRead = {
     ...documentFixture("doc-1"),
     status: "ocr_ready",
     rag_indexing_state: null,
@@ -562,7 +559,6 @@ test("buildProjectDocumentListItems routes zero stale embedding progress to stat
       completed: 0,
       total: 0,
       unit: "chunks",
-      message: null,
     },
   };
   const retryRequests: DocumentProcessingRetryIntent[] = [];

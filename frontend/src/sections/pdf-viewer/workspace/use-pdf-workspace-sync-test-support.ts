@@ -1,10 +1,10 @@
 import "@/test/dom-test-setup";
 
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import assert from "node:assert/strict";
 import { createElement, useEffect, useRef, useState } from "react";
 
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import type { ChatThreadWorkspaceStateForApi } from "@/lib/api/chat";
 import {
   createLocalUploadViewerDocumentSnapshot,
@@ -111,7 +111,7 @@ function SyncHarness({
     options?: { autoActivate?: boolean; initialPageNumber?: number },
   ) => unknown;
   onViewerState?: (viewerState: ViewerState) => void;
-  projectDocuments?: DocumentRead[];
+  projectDocuments?: ProjectDocumentSummaryRead[];
   projectDocumentsReadyForWorkspaceSync?: boolean;
   scope?: VisibleWorkspaceScope;
   selectedDocumentIds?: string[];
@@ -225,40 +225,61 @@ function workspaceState(page: number): ChatThreadWorkspaceStateForApi {
   };
 }
 
-function HydrationDesiredStateHarness({
+type HydrationDesiredStateHarnessProps = {
+  hasDocumentIdsQuery?: boolean;
+  onDesiredState: (state: PdfWorkspaceHydrationDesiredState) => void;
+  onSummaryLookupFailure?: (
+    failure: PdfWorkspaceHydrationFailureView | null,
+  ) => void;
+  projectDocuments: ProjectDocumentSummaryRead[];
+  projectDocumentsReadyForWorkspaceSync?: boolean;
+  scope?: VisibleWorkspaceScope;
+  selectedDocumentIds?: string[];
+  threadWorkspace?: ChatThreadWorkspaceStateForApi | null;
+  threadWorkspaceLoaded?: boolean;
+};
+
+function HydrationDesiredStateProbe({
   hasDocumentIdsQuery = false,
   onDesiredState,
+  onSummaryLookupFailure,
   projectDocuments,
   projectDocumentsReadyForWorkspaceSync = true,
   scope = PROJECT_SCOPE,
   selectedDocumentIds = [],
   threadWorkspace = null,
   threadWorkspaceLoaded = true,
-}: {
-  hasDocumentIdsQuery?: boolean;
-  onDesiredState: (state: PdfWorkspaceHydrationDesiredState) => void;
-  projectDocuments: DocumentRead[];
-  projectDocumentsReadyForWorkspaceSync?: boolean;
-  scope?: VisibleWorkspaceScope;
-  selectedDocumentIds?: string[];
-  threadWorkspace?: ChatThreadWorkspaceStateForApi | null;
-  threadWorkspaceLoaded?: boolean;
-}) {
-  const desiredState = usePdfWorkspaceHydrationDesiredState({
-    hasDocumentIdsQuery,
-    projectDocuments,
-    projectDocumentsReadyForWorkspaceSync,
-    scope,
-    selectedDocumentIds,
-    threadWorkspace,
-    threadWorkspaceLoaded,
-  });
+}: HydrationDesiredStateHarnessProps) {
+  const { desiredState, summaryLookupFailure } =
+    usePdfWorkspaceHydrationDesiredState({
+      hasDocumentIdsQuery,
+      projectDocuments,
+      projectDocumentsReadyForWorkspaceSync,
+      scope,
+      selectedDocumentIds,
+      threadWorkspace,
+      threadWorkspaceLoaded,
+    });
 
   useEffect(() => {
     onDesiredState(desiredState);
   }, [desiredState, onDesiredState]);
+  useEffect(() => {
+    onSummaryLookupFailure?.(summaryLookupFailure);
+  }, [onSummaryLookupFailure, summaryLookupFailure]);
 
   return null;
+}
+
+function HydrationDesiredStateHarness(
+  props: HydrationDesiredStateHarnessProps,
+) {
+  const [queryClient] = useState(createQueryClient);
+  return createElement(
+    QueryClientProvider,
+    { client: queryClient },
+    createElement(HydrationDesiredStateProbe, props),
+  );
 }
 
 function requireHydrationTarget(

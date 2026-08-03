@@ -18,7 +18,7 @@ import { toast, type ToastT } from "sonner";
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
 import { ProjectActionsProvider } from "@/hooks/use-project-actions";
 import type { ChatThreadSummaryRead } from "@/lib/api-client/types.gen";
-import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead, ProjectRead } from "@/lib/api/backend";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ChatThread } from "@/lib/chat/types";
 import { SelectionProvider } from "@/providers/selection";
@@ -66,17 +66,11 @@ function threadFixture(projectId: string, index: number): ChatThread {
 function documentFixture(
   id: string,
   title: string,
-  projectIds = ["project-1"],
-): DocumentRead {
+): ProjectDocumentSummaryRead {
   return {
-    created_at: now,
-    file_size: 1,
     id,
-    original_filename: title,
-    project_ids: projectIds,
     status: "indexed",
     title,
-    updated_at: now,
   };
 }
 
@@ -97,7 +91,7 @@ function createDeferred<T>() {
 
 interface InitialDataOptions {
   activeProjectId?: string;
-  projectDocuments?: DocumentRead[];
+  projectDocuments?: ProjectDocumentSummaryRead[];
   projects?: ProjectRead[];
   threads?: ChatThread[];
 }
@@ -241,7 +235,7 @@ function installSidebarFetchMock({
   onRenameProject,
   onThreadRequest,
 }: {
-  documentsByProject?: Record<string, DocumentRead[]>;
+  documentsByProject?: Record<string, ProjectDocumentSummaryRead[]>;
   projects: ProjectRead[];
   threadsByProject: Record<string, ChatThread[]>;
   onCreateProject?: (name: string) => ProjectRead | void;

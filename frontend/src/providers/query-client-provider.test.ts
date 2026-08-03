@@ -12,7 +12,7 @@ import {
 } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 
-import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead, ProjectRead } from "@/lib/api/backend";
 import { DEFAULT_API_URL } from "@/lib/chat/config";
 import { useProjectDocuments, useProjects } from "@/hooks/use-server-state";
 import {
@@ -161,20 +161,15 @@ test("hydration and remount keep newer browser cache data", async () => {
 test("a failed server document prefetch is fetched by the ordinary client hook", async (t) => {
   const originalFetch = globalThis.fetch;
   const projects = [{ id: "project-1", name: "Project 1" }];
-  const clientDocuments: DocumentRead[] = [
+  const clientDocuments: ProjectDocumentSummaryRead[] = [
     {
-      created_at: "2026-07-11T00:00:00.000Z",
-      file_size: 1,
       id: "doc-1",
-      original_filename: "doc-1.pdf",
-      project_ids: ["project-1"],
       status: "indexed",
       title: "Document 1",
-      updated_at: "2026-07-11T00:00:00.000Z",
     },
   ];
   let documentRequests = 0;
-  let observedDocuments: DocumentRead[] | undefined;
+  let observedDocuments: ProjectDocumentSummaryRead[] | undefined;
 
   t.after(() => {
     globalThis.fetch = originalFetch;

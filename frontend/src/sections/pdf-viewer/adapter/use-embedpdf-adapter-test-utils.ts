@@ -3,7 +3,7 @@ import { createElement, useEffect, useLayoutEffect } from "react";
 import { act, render } from "@testing-library/react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import type {
   AnnotationCapability,
   DocumentManagerCapability,
@@ -152,9 +152,9 @@ function HydrationOpen({
   onOpen,
   openDocument,
 }: {
-  document: DocumentRead;
+  document: ProjectDocumentSummaryRead;
   onOpen: (open: Promise<void>) => void;
-  openDocument: (document: DocumentRead) => Promise<void>;
+  openDocument: (document: ProjectDocumentSummaryRead) => Promise<void>;
 }) {
   useEffect(() => {
     onOpen(openDocument(document));
@@ -166,7 +166,7 @@ export function renderLiveAdapterHarness(options: {
   annotation?: AnnotationCapability;
   apiUrl?: string;
   docManager: DocumentManagerCapability;
-  hydrationDocumentByProjectId?: Readonly<Record<string, DocumentRead>>;
+  hydrationDocumentByProjectId?: Readonly<Record<string, ProjectDocumentSummaryRead>>;
   onHydrationOpen?: (open: Promise<void>) => void;
   projectId?: string;
   selection?: EmbedPdfSelectionCapability;

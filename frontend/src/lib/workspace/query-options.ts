@@ -1,11 +1,13 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
-import type { DocumentRead, ProjectRead } from "@/lib/api/backend";
+import type {
+  ProjectDocumentSummaryRead,
+  ProjectRead,
+} from "@/lib/api/backend";
 import { listProjectDocuments, listProjects } from "@/lib/api-client/sdk.gen";
 import { backendClient } from "@/lib/api/client";
 import { listProjectChatThreadsForApi } from "@/lib/api/chat";
 import type { ChatThreadSummary } from "@/lib/chat/types";
-import { isDocumentProcessing } from "@/lib/document-status";
 import {
   appendProjectThreadPageParam,
   initialProjectThreadPageParam,
@@ -17,7 +19,7 @@ import {
 } from "@/lib/chat/threads/pagination";
 import { queryKeys } from "@/lib/query-keys";
 
-const DOCUMENT_STATUS_POLL_INTERVAL_MS = 5000;
+export const PROJECT_DOCUMENT_PAGE_SIZE = 50;
 
 export type WorkspaceQueryRequestOptions = Pick<RequestInit, "cache">;
 
@@ -41,19 +43,46 @@ export function projectDocumentsQueryOptions(
   projectId: string,
   requestOptions: WorkspaceQueryRequestOptions = {},
 ) {
-  return queryOptions<DocumentRead[], Error>({
+  return queryOptions<ProjectDocumentSummaryRead[], Error>({
     queryKey: queryKeys.projectDocuments(apiUrl, projectId),
-    queryFn: ({ signal }) =>
-      listProjectDocuments({
+    queryFn: async ({ client, signal }) => {
+      const page = await listProjectDocuments({
         client: backendClient(apiUrl),
         path: { project_id: projectId },
+        query: { limit: PROJECT_DOCUMENT_PAGE_SIZE },
         ...requestOptions,
         signal,
-      }),
-    refetchInterval: (query) =>
-      query.state.data?.some(isDocumentProcessing)
-        ? DOCUMENT_STATUS_POLL_INTERVAL_MS
-        : false,
+      });
+      client.setQueryData(
+        queryKeys.projectDocumentsPagination(apiUrl, projectId),
+        page.next_cursor ?? null,
+      );
+      const current = client.getQueryData<ProjectDocumentSummaryRead[]>(
+        queryKeys.projectDocuments(apiUrl, projectId),
+      );
+      if (!current) return page.items;
+      const incomingIds = new Set(page.items.map((document) => document.id));
+      const hydrationIds = new Set(
+        client.getQueryData<string[]>(
+          queryKeys.projectDocumentHydrationIds(apiUrl, projectId),
+        ) ?? [],
+      );
+      client.setQueryData(
+        queryKeys.projectDocumentHydrationIds(apiUrl, projectId),
+        [...hydrationIds].filter((documentId) => !incomingIds.has(documentId)),
+      );
+      return [
+        ...page.items,
+        ...current.filter(
+          (document) =>
+            !incomingIds.has(document.id) && !hydrationIds.has(document.id),
+        ),
+        ...current.filter(
+          (document) =>
+            !incomingIds.has(document.id) && hydrationIds.has(document.id),
+        ),
+      ];
+    },
   });
 }
 

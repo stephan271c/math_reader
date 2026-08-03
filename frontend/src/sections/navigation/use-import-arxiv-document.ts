@@ -9,7 +9,7 @@ import { toast } from "sonner";
 
 import {
   importArxivProjectDocument,
-  type DocumentRead,
+  type ProjectDocumentSummaryRead,
   type ExtractionPipelineSettings,
 } from "@/lib/api/backend";
 import { isApiErrorCode } from "@/lib/api/errors";
@@ -57,41 +57,49 @@ export function arxivImportErrorMessage(error: unknown): string {
   return "The arXiv import could not be completed. Try again.";
 }
 
-export function useImportArxivDocument(apiUrl: string) {
+export function useImportArxivDocument(
+  apiUrl: string,
+  options: {
+    onSuccess?: (document: ProjectDocumentSummaryRead) => void;
+  } = {},
+) {
   const queryClient = useQueryClient();
 
-  return useMutation<DocumentRead, Error, ImportArxivDocumentMutationVariables>(
-    {
-      mutationKey: mutationKeys.importArxivDocument(apiUrl),
-      mutationFn: (variables) =>
-        importArxivProjectDocument(
-          variables.apiUrl,
-          variables.projectId,
-          variables.arxivReference,
-          variables.extractionSettings,
-        ),
-      onError: (error) => {
-        logApiError("Failed to import arXiv document", error);
-        toast.error("arXiv import failed", {
-          description: arxivImportErrorMessage(error),
-        });
-      },
-      onSuccess: (document, variables) => {
-        const projectDocumentsKey = queryKeys.projectDocuments(
-          variables.apiUrl,
-          variables.projectId,
-        );
-        queryClient.setQueryData<DocumentRead[]>(
-          projectDocumentsKey,
-          (current) => upsertDocumentInProjectDocuments(current, document),
-        );
-        void queryClient.invalidateQueries({
-          exact: true,
-          queryKey: projectDocumentsKey,
-        });
-      },
+  return useMutation<
+    ProjectDocumentSummaryRead,
+    Error,
+    ImportArxivDocumentMutationVariables
+  >({
+    mutationKey: mutationKeys.importArxivDocument(apiUrl),
+    mutationFn: (variables) =>
+      importArxivProjectDocument(
+        variables.apiUrl,
+        variables.projectId,
+        variables.arxivReference,
+        variables.extractionSettings,
+      ),
+    onError: (error) => {
+      logApiError("Failed to import arXiv document", error);
+      toast.error("arXiv import failed", {
+        description: arxivImportErrorMessage(error),
+      });
     },
-  );
+    onSuccess: (document, variables) => {
+      const projectDocumentsKey = queryKeys.projectDocuments(
+        variables.apiUrl,
+        variables.projectId,
+      );
+      queryClient.setQueryData<ProjectDocumentSummaryRead[]>(
+        projectDocumentsKey,
+        (current) => upsertDocumentInProjectDocuments(current, document),
+      );
+      void queryClient.invalidateQueries({
+        exact: true,
+        queryKey: projectDocumentsKey,
+      });
+      options.onSuccess?.(document);
+    },
+  });
 }
 
 export function usePendingArxivImports(
@@ -106,8 +114,8 @@ export function usePendingArxivImports(
       status: "pending",
     },
     select: (mutation) => {
-      const variables =
-        mutation.state.variables as ImportArxivDocumentMutationVariables;
+      const variables = mutation.state
+        .variables as ImportArxivDocumentMutationVariables;
       return {
         arxivReference: variables.arxivReference,
         projectId: variables.projectId,

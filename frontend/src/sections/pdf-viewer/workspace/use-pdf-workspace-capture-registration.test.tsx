@@ -5,7 +5,7 @@ import test from "node:test";
 import { useLayoutEffect } from "react";
 import { render } from "@testing-library/react";
 
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
@@ -40,16 +40,11 @@ type Registration = Readonly<{
   options: RegistrationOptions;
 }>;
 
-function documentFixture(id: string): DocumentRead {
+function documentFixture(id: string): ProjectDocumentSummaryRead {
   return {
-    created_at: NOW,
-    file_size: 1,
     id,
-    original_filename: `${id}.pdf`,
-    project_ids: [PROJECT_ID],
     status: "indexed",
     title: `${id}.pdf`,
-    updated_at: NOW,
   };
 }
 
@@ -110,7 +105,7 @@ function registrationOptions({
   scope = DEFAULT_SCOPE,
 }: {
   hydratedScope?: VisibleWorkspaceScope | null;
-  projectDocuments?: DocumentRead[];
+  projectDocuments?: ProjectDocumentSummaryRead[];
   projectDocumentsReadyForWorkspaceSync?: boolean;
   runtime: ReturnType<typeof createViewerRuntime>;
   scope?: VisibleWorkspaceScope;

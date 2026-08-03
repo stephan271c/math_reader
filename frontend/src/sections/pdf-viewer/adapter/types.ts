@@ -1,4 +1,4 @@
-import type { DocumentRead } from "@/lib/api/backend";
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import type { ViewerState } from "@/lib/pdf/viewer-state";
 import type {
   OpenDocumentOptions,
@@ -112,16 +112,16 @@ export interface PdfAdapterActions {
   closeDocument: (viewerDocumentId: string) => Promise<void>;
   isDocumentOpen: (viewerDocumentId: string) => boolean;
   openBackendDocument: (
-    document: DocumentRead,
+    document: ProjectDocumentSummaryRead,
     options?: OpenDocumentOptions,
   ) => Promise<void>;
   openBackendDocumentForHydration: (
-    document: DocumentRead,
+    document: ProjectDocumentSummaryRead,
     options?: OpenDocumentOptions,
     signal?: AbortSignal,
   ) => Promise<void>;
   openDocument: (
-    document: DocumentRead,
+    document: ProjectDocumentSummaryRead,
     options?: OpenDocumentOptions,
   ) => Promise<void>;
   openLocalBuffer: (input: LocalBufferOpenInput) => Promise<string>;

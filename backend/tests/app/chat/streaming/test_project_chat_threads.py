@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import Request
 from langgraph.checkpoint.base import empty_checkpoint
-from sqlalchemy import event, select
+from sqlalchemy import delete, event, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -25,8 +25,7 @@ from app.chat.runs.service import PreparedChatRun
 from app.chat.routes import delete_project_chat_thread
 from app.chat.streaming.protocol import StartChunk
 from app.documents.models import DocumentChatAnchor
-from app.projects.models import Project
-from app.projects.repository import ProjectsRepository
+from app.projects.models import Project, ProjectDocument
 from tests.app.factories import AppTestFactory
 
 from tests.app.chat_streaming_helpers import (
@@ -687,9 +686,11 @@ async def test_get_chat_thread_reconciles_unlinked_workspace_without_writing_met
         original_metadata = deepcopy(thread.metadata_json)
 
     async with session_factory() as session:
-        await ProjectsRepository(session).remove_document(
-            project_id,
-            unlinked_document_id,
+        await session.execute(
+            delete(ProjectDocument).where(
+                ProjectDocument.project_id == project_id,
+                ProjectDocument.document_id == unlinked_document_id,
+            )
         )
         await session.commit()
 

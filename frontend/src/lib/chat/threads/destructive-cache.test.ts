@@ -170,6 +170,24 @@ test("project deletion removes list-discovered and direct-only thread details", 
   const directThread = threadFixture("thread-direct");
   const otherProjectThread = threadFixture("thread-other", "project-2");
   const projectDocumentsKey = queryKeys.projectDocuments(apiUrl, "project-1");
+  const projectDocumentsPaginationKey = queryKeys.projectDocumentsPagination(
+    apiUrl,
+    "project-1",
+  );
+  const projectDocumentStatusesKey = queryKeys.projectDocumentStatuses(
+    apiUrl,
+    "project-1",
+    ["document-1"],
+  );
+  const projectDocumentSummariesKey = queryKeys.projectDocumentSummaries(
+    apiUrl,
+    "project-1",
+    ["document-2"],
+  );
+  const projectDocumentHydrationIdsKey = queryKeys.projectDocumentHydrationIds(
+    apiUrl,
+    "project-1",
+  );
   const listKey = queryKeys.projectThreads(apiUrl, "project-1");
   const infiniteKey = queryKeys.projectThreadsInfinite(
     apiUrl,
@@ -181,6 +199,14 @@ test("project deletion removes list-discovered and direct-only thread details", 
   const removedThreads = [listedThread, infiniteThread, directThread];
 
   queryClient.setQueryData(projectDocumentsKey, [{ id: "document-1" }]);
+  queryClient.setQueryData(projectDocumentsPaginationKey, "document-1");
+  queryClient.setQueryData(projectDocumentStatusesKey, [
+    { id: "document-1", status: "indexed" },
+  ]);
+  queryClient.setQueryData(projectDocumentSummariesKey, [
+    { id: "document-2", status: "indexed", title: "Document 2" },
+  ]);
+  queryClient.setQueryData(projectDocumentHydrationIdsKey, ["document-2"]);
   queryClient.setQueryData(listKey, [listedThread]);
   queryClient.setQueryData(infiniteKey, {
     pageParams: [{ limit: 1, offset: 0 }],
@@ -218,6 +244,19 @@ test("project deletion removes list-discovered and direct-only thread details", 
   });
 
   assert.equal(queryClient.getQueryData(projectDocumentsKey), undefined);
+  assert.equal(
+    queryClient.getQueryData(projectDocumentsPaginationKey),
+    undefined,
+  );
+  assert.equal(queryClient.getQueryData(projectDocumentStatusesKey), undefined);
+  assert.equal(
+    queryClient.getQueryData(projectDocumentSummariesKey),
+    undefined,
+  );
+  assert.equal(
+    queryClient.getQueryData(projectDocumentHydrationIdsKey),
+    undefined,
+  );
   assert.equal(queryClient.getQueryData(listKey), undefined);
   assert.equal(queryClient.getQueryData(infiniteKey), undefined);
   for (const thread of removedThreads) {

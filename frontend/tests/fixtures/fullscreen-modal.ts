@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-import type { DocumentRead, ProjectRead } from "../../src/lib/api/backend";
+import type { ProjectDocumentSummaryRead, ProjectRead } from "../../src/lib/api/backend";
 import type { ChatThreadDetailRead } from "../../src/lib/api-client/types.gen";
 import {
   corsHeaders,
@@ -26,7 +26,7 @@ const DOC_INDEXED_ID = "22222222-2222-4222-8222-222222222221";
 const THREAD_FIRST_ID = "33333333-3333-4333-8333-333333333331";
 
 type FullscreenModalState = {
-  documentsByProject: Partial<Record<string, DocumentRead[]>>;
+  documentsByProject: Partial<Record<string, ProjectDocumentSummaryRead[]>>;
   projects: ProjectRead[];
   threadsByProject: Partial<Record<string, ChatThreadDetailRead[]>>;
 };
@@ -35,10 +35,7 @@ function createFullscreenModalState(): FullscreenModalState {
   return {
     documentsByProject: {
       [PROJECT_ALPHA_ID]: [
-        documentFixture(DOC_INDEXED_ID, "Indexed Paper", "indexed", {
-          now,
-          projectIds: [PROJECT_ALPHA_ID],
-        }),
+        documentFixture(DOC_INDEXED_ID, "Indexed Paper", "indexed"),
       ],
       [PROJECT_BETA_ID]: [],
     },

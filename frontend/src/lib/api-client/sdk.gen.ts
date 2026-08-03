@@ -2,7 +2,7 @@
 
 import { type Client, type ClientMeta, formDataBodySerializer, type Options as Options2, type RequestResult, type ServerSentEventsResult, type TDataShape } from './client';
 import { client } from './client.gen';
-import type { CreateDocumentChatAnchorData, CreateDocumentChatAnchorErrors, CreateDocumentChatAnchorResponses, CreateProjectChatThreadData, CreateProjectChatThreadErrors, CreateProjectChatThreadResponses, CreateProjectData, CreateProjectErrors, CreateProjectResponses, DeleteDocumentChatAnchorData, DeleteDocumentChatAnchorErrors, DeleteDocumentChatAnchorResponses, DeleteProjectChatThreadData, DeleteProjectChatThreadErrors, DeleteProjectChatThreadResponses, DeleteProjectData, DeleteProjectErrors, DeleteProjectResponses, ForkChatThreadAtMessageData, ForkChatThreadAtMessageErrors, ForkChatThreadAtMessageResponses, GetChatThreadData, GetChatThreadErrors, GetChatThreadResponses, GetDocumentData, GetDocumentErrors, GetDocumentPdfData, GetDocumentPdfErrors, GetDocumentPdfResponses, GetDocumentResponses, GetDocumentStatementCitationTargetData, GetDocumentStatementCitationTargetErrors, GetDocumentStatementCitationTargetResponses, GetOcrSettingsData, GetOcrSettingsErrors, GetOcrSettingsResponses, GetOriginalDocumentPdfData, GetOriginalDocumentPdfErrors, GetOriginalDocumentPdfResponses, GetProjectData, GetProjectErrors, GetProjectResponses, ImportArxivProjectDocumentData, ImportArxivProjectDocumentErrors, ImportArxivProjectDocumentResponses, LinkExistingDocumentsData, LinkExistingDocumentsErrors, LinkExistingDocumentsResponses, ListChatThreadMessagesData, ListChatThreadMessagesErrors, ListChatThreadMessagesResponses, ListDocumentChatAnchorsData, ListDocumentChatAnchorsErrors, ListDocumentChatAnchorsResponses, ListDocumentsData, ListDocumentsErrors, ListDocumentsResponses, ListProjectChatThreadsData, ListProjectChatThreadsErrors, ListProjectChatThreadsResponses, ListProjectDocumentsData, ListProjectDocumentsErrors, ListProjectDocumentsResponses, ListProjectsData, ListProjectsErrors, ListProjectsResponses, ObserveChatThreadData, ObserveChatThreadErrors, ObserveChatThreadResponse, ObserveChatThreadResponses, RemoveProjectDocumentData, RemoveProjectDocumentErrors, RemoveProjectDocumentResponses, ResetAnnotatedDocumentPdfData, ResetAnnotatedDocumentPdfErrors, ResetAnnotatedDocumentPdfResponses, ResolveDocumentSelectionData, ResolveDocumentSelectionErrors, ResolveDocumentSelectionResponses, ResumeChatResponseStreamData, ResumeChatResponseStreamErrors, ResumeChatResponseStreamResponse, ResumeChatResponseStreamResponses, ResumeDocumentStatementsData, ResumeDocumentStatementsErrors, ResumeDocumentStatementsResponses, RetryDocumentOcrData, RetryDocumentOcrErrors, RetryDocumentOcrResponses, RetryDocumentRagData, RetryDocumentRagErrors, RetryDocumentRagResponses, SaveAnnotatedDocumentPdfData, SaveAnnotatedDocumentPdfErrors, SaveAnnotatedDocumentPdfResponses, StopActiveChatResponseStreamData, StopActiveChatResponseStreamErrors, StopActiveChatResponseStreamResponses, StreamChatResponseData, StreamChatResponseErrors, StreamChatResponseResponses, SyncChatThreadMessagesData, SyncChatThreadMessagesErrors, SyncChatThreadMessagesResponses, UpdateChatThreadData, UpdateChatThreadErrors, UpdateChatThreadResponses, UpdateOcrSettingsData, UpdateOcrSettingsErrors, UpdateOcrSettingsResponses, UpdateProjectData, UpdateProjectErrors, UpdateProjectResponses, UploadProjectDocumentData, UploadProjectDocumentErrors, UploadProjectDocumentResponses } from './types.gen';
+import type { CreateDocumentChatAnchorData, CreateDocumentChatAnchorErrors, CreateDocumentChatAnchorResponses, CreateProjectChatThreadData, CreateProjectChatThreadErrors, CreateProjectChatThreadResponses, CreateProjectData, CreateProjectErrors, CreateProjectResponses, DeleteDocumentChatAnchorData, DeleteDocumentChatAnchorErrors, DeleteDocumentChatAnchorResponses, DeleteProjectChatThreadData, DeleteProjectChatThreadErrors, DeleteProjectChatThreadResponses, DeleteProjectData, DeleteProjectErrors, DeleteProjectResponses, ForkChatThreadAtMessageData, ForkChatThreadAtMessageErrors, ForkChatThreadAtMessageResponses, GetChatThreadData, GetChatThreadErrors, GetChatThreadResponses, GetDocumentPdfData, GetDocumentPdfErrors, GetDocumentPdfResponses, GetDocumentStatementCitationTargetData, GetDocumentStatementCitationTargetErrors, GetDocumentStatementCitationTargetResponses, GetOcrSettingsData, GetOcrSettingsErrors, GetOcrSettingsResponses, GetOriginalDocumentPdfData, GetOriginalDocumentPdfErrors, GetOriginalDocumentPdfResponses, GetProjectDocumentStatusesData, GetProjectDocumentStatusesErrors, GetProjectDocumentStatusesResponses, GetProjectDocumentSummariesData, GetProjectDocumentSummariesErrors, GetProjectDocumentSummariesResponses, ImportArxivProjectDocumentData, ImportArxivProjectDocumentErrors, ImportArxivProjectDocumentResponses, ListChatThreadMessagesData, ListChatThreadMessagesErrors, ListChatThreadMessagesResponses, ListDocumentChatAnchorsData, ListDocumentChatAnchorsErrors, ListDocumentChatAnchorsResponses, ListProjectChatThreadsData, ListProjectChatThreadsErrors, ListProjectChatThreadsResponses, ListProjectDocumentsData, ListProjectDocumentsErrors, ListProjectDocumentsResponses, ListProjectsData, ListProjectsErrors, ListProjectsResponses, ObserveChatThreadData, ObserveChatThreadErrors, ObserveChatThreadResponse, ObserveChatThreadResponses, ResetAnnotatedDocumentPdfData, ResetAnnotatedDocumentPdfErrors, ResetAnnotatedDocumentPdfResponses, ResolveDocumentSelectionData, ResolveDocumentSelectionErrors, ResolveDocumentSelectionResponses, ResumeChatResponseStreamData, ResumeChatResponseStreamErrors, ResumeChatResponseStreamResponse, ResumeChatResponseStreamResponses, ResumeDocumentStatementsData, ResumeDocumentStatementsErrors, ResumeDocumentStatementsResponses, RetryDocumentOcrData, RetryDocumentOcrErrors, RetryDocumentOcrResponses, RetryDocumentRagData, RetryDocumentRagErrors, RetryDocumentRagResponses, SaveAnnotatedDocumentPdfData, SaveAnnotatedDocumentPdfErrors, SaveAnnotatedDocumentPdfResponses, StopActiveChatResponseStreamData, StopActiveChatResponseStreamErrors, StopActiveChatResponseStreamResponses, StreamChatResponseData, StreamChatResponseErrors, StreamChatResponseResponses, SyncChatThreadMessagesData, SyncChatThreadMessagesErrors, SyncChatThreadMessagesResponses, UpdateChatThreadData, UpdateChatThreadErrors, UpdateChatThreadResponses, UpdateOcrSettingsData, UpdateOcrSettingsErrors, UpdateOcrSettingsResponses, UpdateProjectData, UpdateProjectErrors, UpdateProjectResponses, UploadProjectDocumentData, UploadProjectDocumentErrors, UploadProjectDocumentResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -116,24 +116,6 @@ export const streamChatResponse = <ThrowOnError extends boolean = true>(options:
 export const resumeChatResponseStream = <ThrowOnError extends boolean = true>(options: Options<ResumeChatResponseStreamData, ThrowOnError, ResumeChatResponseStreamResponse>): Promise<ServerSentEventsResult<ResumeChatResponseStreamResponses>> => (options.client ?? client).sse.get<ResumeChatResponseStreamResponses, ResumeChatResponseStreamErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
     url: '/api/v1/chat/threads/{thread_id}/streams/{stream_id}',
-    ...options
-});
-
-/**
- * List Documents
- */
-export const listDocuments = <ThrowOnError extends boolean = true>(options?: Options<ListDocumentsData, ThrowOnError>): RequestResult<ListDocumentsResponses, ListDocumentsErrors, ThrowOnError, 'data'> => (options?.client ?? client).get<ListDocumentsResponses, ListDocumentsErrors, ThrowOnError, 'data'>({
-    responseStyle: 'data',
-    url: '/api/v1/documents',
-    ...options
-});
-
-/**
- * Get Document
- */
-export const getDocument = <ThrowOnError extends boolean = true>(options: Options<GetDocumentData, ThrowOnError>): RequestResult<GetDocumentResponses, GetDocumentErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetDocumentResponses, GetDocumentErrors, ThrowOnError, 'data'>({
-    responseStyle: 'data',
-    url: '/api/v1/documents/{document_id}',
     ...options
 });
 
@@ -335,15 +317,6 @@ export const deleteProject = <ThrowOnError extends boolean = true>(options: Opti
 });
 
 /**
- * Get Project
- */
-export const getProject = <ThrowOnError extends boolean = true>(options: Options<GetProjectData, ThrowOnError>): RequestResult<GetProjectResponses, GetProjectErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetProjectResponses, GetProjectErrors, ThrowOnError, 'data'>({
-    responseStyle: 'data',
-    url: '/api/v1/projects/{project_id}',
-    ...options
-});
-
-/**
  * Update Project
  */
 export const updateProject = <ThrowOnError extends boolean = true>(options: Options<UpdateProjectData, ThrowOnError>): RequestResult<UpdateProjectResponses, UpdateProjectErrors, ThrowOnError, 'data'> => (options.client ?? client).patch<UpdateProjectResponses, UpdateProjectErrors, ThrowOnError, 'data'>({
@@ -412,13 +385,24 @@ export const importArxivProjectDocument = <ThrowOnError extends boolean = true>(
 });
 
 /**
- * Link Existing Documents
- *
- * Attach existing documents without transferring document ownership.
+ * Get Project Document Statuses
  */
-export const linkExistingDocuments = <ThrowOnError extends boolean = true>(options: Options<LinkExistingDocumentsData, ThrowOnError>): RequestResult<LinkExistingDocumentsResponses, LinkExistingDocumentsErrors, ThrowOnError, 'data'> => (options.client ?? client).post<LinkExistingDocumentsResponses, LinkExistingDocumentsErrors, ThrowOnError, 'data'>({
+export const getProjectDocumentStatuses = <ThrowOnError extends boolean = true>(options: Options<GetProjectDocumentStatusesData, ThrowOnError>): RequestResult<GetProjectDocumentStatusesResponses, GetProjectDocumentStatusesErrors, ThrowOnError, 'data'> => (options.client ?? client).post<GetProjectDocumentStatusesResponses, GetProjectDocumentStatusesErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
-    url: '/api/v1/projects/{project_id}/documents/link-existing',
+    url: '/api/v1/projects/{project_id}/documents/status',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Get Project Document Summaries
+ */
+export const getProjectDocumentSummaries = <ThrowOnError extends boolean = true>(options: Options<GetProjectDocumentSummariesData, ThrowOnError>): RequestResult<GetProjectDocumentSummariesResponses, GetProjectDocumentSummariesErrors, ThrowOnError, 'data'> => (options.client ?? client).post<GetProjectDocumentSummariesResponses, GetProjectDocumentSummariesErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/projects/{project_id}/documents/summaries',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -440,17 +424,6 @@ export const uploadProjectDocument = <ThrowOnError extends boolean = true>(optio
         'Content-Type': null,
         ...options.headers
     }
-});
-
-/**
- * Remove Project Document
- *
- * Remove a project membership link while leaving the document record intact.
- */
-export const removeProjectDocument = <ThrowOnError extends boolean = true>(options: Options<RemoveProjectDocumentData, ThrowOnError>): RequestResult<RemoveProjectDocumentResponses, RemoveProjectDocumentErrors, ThrowOnError, 'data'> => (options.client ?? client).delete<RemoveProjectDocumentResponses, RemoveProjectDocumentErrors, ThrowOnError, 'data'>({
-    responseStyle: 'data',
-    url: '/api/v1/projects/{project_id}/documents/{document_id}',
-    ...options
 });
 
 /**
