@@ -7,9 +7,6 @@ from typing import Any, Literal
 from uuid import UUID
 
 from app.documents.regions import AppLineRegion, AppPdfRegion
-from app.statement_index.identifier_presentations import (
-    StatementNameIdentifierPresentation,
-)
 from app.statement_index.location_evidence import StatementLocationEvidence
 
 
@@ -287,20 +284,6 @@ class RAGStatementSourceRecord:
     proof_markdown_end_offset: int | None
     proof_pdf_regions: list[AppPdfRegion]
     statement_text_origin: str = "llm"
-
-
-@dataclass(slots=True, frozen=True)
-class StatementCatalogRecord:
-    """Structured name projection with a legacy flat-alias adapter."""
-
-    document_id: UUID
-    statement_index: int
-    name: str
-    statement_type: str
-    author_label: str | None
-    system_number: str
-    identifiers: list[StatementNameIdentifierPresentation]
-    aliases: list[str]
 
 
 @dataclass(slots=True, frozen=True)

@@ -16,10 +16,7 @@ from app.documents.regions import (
     AppPdfRegion,
     RegionGeometryContractError,
 )
-from app.statement_index.context import (
-    statement_context,
-    statement_metadata_for_retrieval_results,
-)
+from app.statement_index.context import statement_metadata_for_retrieval_results
 from app.statement_index.contracts import (
     StatementIndexContractError,
     StatementIndexStorageInvariantError,
@@ -41,37 +38,11 @@ from app.statement_index.repository import (
 from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.schemas import (
     CanonicalStatementSpan,
-    StatementLineSpan,
     StatementPageCoverage,
 )
 from app.statement_index.service import StatementIndexService
 
 OCR_MARKDOWN = "Lemma 1. A.\nProof of Lemma 1.\n\nTheorem 2. By Lemma 1, B."
-
-
-def _context_statement(**overrides: Any) -> SimpleNamespace:
-    values: dict[str, Any] = {
-        "document_id": uuid4(),
-        "statement_index": 4,
-        "statement_type": None,
-        "author_label": None,
-        "system_number": None,
-        "statement_text": "Statement text.",
-        "proof_text": None,
-        "labels": [],
-        "references": [],
-        "used_by": [],
-        "source_span": None,
-        "page_coverage": None,
-        "pdf_regions": [],
-        "line_regions": [],
-        "proof_source_span": None,
-        "proof_page_coverage": None,
-        "proof_pdf_regions": [],
-        "proof_line_regions": [],
-    }
-    values.update(overrides)
-    return SimpleNamespace(**values)
 
 
 async def _seed_document(
@@ -1071,51 +1042,6 @@ async def test_statement_index_replacement_preserves_rows_when_validation_fails(
     ]
 
 
-def test_statement_context_name_requires_app_visible_statement_metadata() -> None:
-    metadata_backed = statement_context(
-        _context_statement(statement_type="Theorem", author_label="4.5")
-    )
-
-    assert metadata_backed["name"] == "Theorem 4.5"
-    with pytest.raises(ValueError, match="statement type and label"):
-        statement_context(_context_statement(statement_type="Theorem"))
-    with pytest.raises(ValueError, match="statement type and label"):
-        statement_context(_context_statement())
-
-
-def test_statement_context_does_not_fallback_to_proof_location() -> None:
-    context = statement_context(
-        _context_statement(
-            statement_type="Theorem",
-            author_label="4.5",
-            proof_text="Proof.",
-            proof_source_span=StatementLineSpan(start_line=12, end_line=14),
-            proof_page_coverage=StatementPageCoverage(indices=(2,)),
-            proof_pdf_regions=[
-                AppPdfRegion(page_index=2, bbox_2d=(5.0, 6.0, 7.0, 8.0))
-            ],
-            proof_line_regions=[
-                AppLineRegion(page_index=2, bbox_2d=(1.0, 2.0, 3.0, 4.0))
-            ],
-        )
-    )
-
-    assert context["markdown_start_line"] is None
-    assert context["markdown_end_line"] is None
-    assert context["page_indices"] == []
-    assert context["pdf_regions"] == []
-    assert context["line_regions"] == []
-    assert context["proof_markdown_start_line"] == 12
-    assert context["proof_markdown_end_line"] == 14
-    assert context["proof_page_indices"] == [2]
-    assert context["proof_pdf_regions"] == [
-        {"page_index": 2, "bbox_2d": [5.0, 6.0, 7.0, 8.0]}
-    ]
-    assert context["proof_line_regions"] == [
-        {"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
-    ]
-
-
 async def test_statement_metadata_for_retrieval_results_is_targeted_and_ordered(
     session_factory,
 ) -> None:
@@ -1520,74 +1446,6 @@ async def test_statement_index_replace_persists_locations_and_relationships(
     assert payload_statement.equations is not stored_lemma.equations
     assert payload_statement.references is not stored_lemma.references
     assert payload_statement.used_by is not stored_lemma.used_by
-
-
-async def test_statement_index_lists_catalog_names_and_labels(session_factory) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id=document_id)
-
-    async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
-            document_id=document_id,
-            app_resolved_statements=_app_resolved(_resolved_payload()),
-            ocr_markdown=OCR_MARKDOWN,
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        service = StatementIndexService(session)
-        by_label = await service.find_by_label(
-            document_id=document_id,
-            statement_type="lemma",
-            label="1",
-        )
-        listed = await service.list_by_document(document_id=document_id)
-        catalog = await service.list_catalog_by_document(document_id=document_id)
-
-    assert [item.statement_index for item in by_label] == [0]
-    assert [item.statement_index for item in listed] == [0, 1]
-    assert [item.statement_index for item in catalog] == [0, 1]
-    assert catalog[0].name == "Lemma 1"
-    assert [
-        (
-            identifier.kind,
-            identifier.normalized_type,
-            identifier.normalized_label,
-            identifier.display_value,
-        )
-        for identifier in catalog[0].identifiers
-    ] == [
-        ("author_label", "lemma", "1", "1"),
-        ("system_number", "lemma", "1", "1"),
-    ]
-    assert catalog[0].aliases == ["Lemma 1", "1"]
-
-
-async def test_statement_index_catalog_records_omit_heavy_detail_fields(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id=document_id)
-
-    async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
-            document_id=document_id,
-            app_resolved_statements=_app_resolved(_resolved_payload()),
-            ocr_markdown=OCR_MARKDOWN,
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        catalog = await StatementIndexService(session).list_catalog_by_document(
-            document_id=document_id
-        )
-
-    assert not hasattr(catalog[0], "references")
-    assert not hasattr(catalog[0], "used_by")
-    assert not hasattr(catalog[0], "pdf_regions")
-    assert not hasattr(catalog[0], "line_regions")
-    assert not hasattr(catalog[0], "page_indices")
-    assert not hasattr(catalog[0], "snippet")
 
 
 async def test_statement_index_find_overlapping_offsets_uses_half_open_boundaries(
@@ -2575,36 +2433,6 @@ async def test_statement_search_scopes_results_to_document(session_factory) -> N
     )
 
 
-async def test_statement_search_detail_exposes_categorical_resolution_evidence(
-    session_factory,
-) -> None:
-    first_document_id, _, _ = await _seed_statement_search_index(session_factory)
-
-    async with session_factory() as session:
-        detail = await StatementIndexService(session).search_document_statement_detail(
-            document_id=first_document_id,
-            query="thexxm 2",
-        )
-
-    assert detail is not None
-    assert "match_score" not in detail
-    assert detail["name_resolution"] == {
-        "target_statement_index": 1,
-        "method": "unique_label_fallback",
-        "matched_label_kind": "author_label",
-        "label_normalization_tier": "exact",
-        "canonical_type": "theorem",
-        "matched_alias": None,
-        "type_edit_distance": None,
-        "type_match_method": None,
-        "candidate_count": 1,
-        "tied_candidate_count": 1,
-        "ambiguous": False,
-        "tie_breaker": "none",
-        "alternatives": [],
-    }
-
-
 async def test_statement_search_distinguishes_parenthesized_labels(
     session_factory,
 ) -> None:
@@ -2710,7 +2538,7 @@ async def test_statement_search_rejects_dangling_relationship_pointers(
         with pytest.raises(
             StatementIndexContractError, match="target_statement_index=999"
         ):
-            await StatementIndexService(session).search_document_statement_detail(
+            await StatementIndexService(session).search_document_statement(
                 document_id=document_id,
                 query="Lemma 1",
             )

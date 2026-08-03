@@ -9,14 +9,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, NotRequired, Self, TypedDict
+from typing import Any, Self, TypedDict
 
 from app.documents.regions import (
-    AppLineRegionPayload,
-    AppPdfRegionPayload,
     CitationPreferredTarget,
 )
-from app.statement_index.location_evidence import StatementLocationEvidencePayload
 from app.statement_index.normalization import StatementTypeMatchMethod
 from app.statement_index.resolution import StatementNameResolutionMethod
 
@@ -113,43 +110,6 @@ class MentionedStatementSnapshot:
         }
 
 
-class StatementContextResult(TypedDict):
-    """Full app response for one statement and its source locations."""
-
-    document_id: str
-    document_title: str | None
-    statement_index: int
-    name: str
-    statement_type: str
-    author_label: str | None
-    system_number: str
-    labels: list[dict[str, str]]
-    aliases: list[str]
-    references: NotRequired[list[int]]
-    used_by: NotRequired[list[int]]
-    reference_names: NotRequired[list[str]]
-    used_by_names: NotRequired[list[str]]
-    statement: str
-    proof: str | None
-    markdown_start_offset: int | None
-    markdown_end_offset: int | None
-    markdown_start_line: int | None
-    markdown_end_line: int | None
-    page_indices: list[int]
-    pdf_regions: list[AppPdfRegionPayload]
-    line_regions: list[AppLineRegionPayload]
-    statement_location: StatementLocationEvidencePayload | None
-    proof_markdown_start_offset: int | None
-    proof_markdown_end_offset: int | None
-    proof_markdown_start_line: int | None
-    proof_markdown_end_line: int | None
-    proof_page_indices: list[int]
-    proof_pdf_regions: list[AppPdfRegionPayload]
-    proof_line_regions: list[AppLineRegionPayload]
-    proof_location: StatementLocationEvidencePayload | None
-    snippet: str | None
-
-
 class StatementRetrievalMetadataResult(TypedDict):
     """Lean graph metadata nested under an ordinary retrieved chunk."""
 
@@ -188,18 +148,6 @@ def statement_markdown_location(
         "start_offset": start_offset,
         "end_offset": end_offset,
     }
-
-
-class StatementRelationshipResult(TypedDict):
-    """Minimal relationship target exposed in detailed statement responses."""
-
-    document_id: str
-    statement_index: int
-    citation_id: str
-    name: str
-    statement_type: str
-    author_label: str | None
-    system_number: str
 
 
 class StatementSearchResult(TypedDict):

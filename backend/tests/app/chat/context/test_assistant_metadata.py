@@ -43,21 +43,6 @@ def _retrieve_output() -> dict[str, object]:
     }
 
 
-def _historical_retrieval_statement() -> dict[str, object]:
-    return {
-        "name": "Theorem 1",
-        "proof": None,
-        "statement": "Historical full statement",
-        "author_label": "1",
-        "system_number": "1",
-        "used_by_names": ["Corollary 2"],
-        "statement_type": "Theorem",
-        "reference_names": ["Lemma 0"],
-        "markdown_location": {"start_line": 1, "end_line": 2},
-        "proof_markdown_location": _location(),
-    }
-
-
 def _read_output() -> dict[str, object]:
     return {
         "document_id": "doc-1",

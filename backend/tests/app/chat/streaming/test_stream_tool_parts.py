@@ -310,7 +310,7 @@ def test_live_retrieval_output_rejects_historical_full_statement_shape() -> None
 
     with pytest.raises(
         ChatStreamArtifactContractError,
-        match="must use the current compact",
+        match="output is malformed",
     ):
         tool_output_result(
             ToolMessage(
@@ -366,18 +366,6 @@ def test_live_retrieval_output_rejects_historical_full_statement_shape() -> None
             {"sources": []},
             True,
             id="current-retrieval",
-        ),
-        pytest.param(
-            "retrieve_project_context",
-            [_retrieval_output(current=False)],
-            (
-                AssistantRetrievalResult.model_validate(
-                    _retrieval_output(current=False)
-                ),
-            ),
-            {"sources": []},
-            False,
-            id="historical-retrieval",
         ),
     ],
 )

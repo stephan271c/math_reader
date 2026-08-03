@@ -7,11 +7,6 @@ from typing import Any, cast
 
 import pytest
 
-from app.statement_index.identifier_presentations import (
-    StatementNameIdentifierPresentation,
-    StatementNameIdentifierProjection,
-    statement_name_identifier_presentations,
-)
 from app.statement_index.mentions import (
     parse_statement_name_mentions,
     python_span_to_utf16,
@@ -31,10 +26,6 @@ from doc_processing.latex_utils.statements.types import (
     STATEMENT_ENVIRONMENTS,
     TYPE_ALIASES,
 )
-
-
-class _IdentifierProjection(StatementNameIdentifierProjection):
-    """Concrete boundary used to exercise generic identifier projection."""
 
 
 FIXTURE_PATH = (
@@ -535,86 +526,6 @@ def test_statement_name_identifier_rejects_noncanonical_labels() -> None:
             kind="author_label",
             normalized_label=" 4.5 ",
         )
-
-
-def test_identifier_presentation_retains_validated_semantic_identity() -> None:
-    identifier = StatementNameIdentifier(
-        kind="declared_alias",
-        normalized_label="thm:main",
-    )
-    presentation = StatementNameIdentifierPresentation(
-        identifier,
-        normalized_type=None,
-        display_value="Thm:Main",
-    )
-
-    assert presentation.identifier is identifier
-    assert presentation.to_payload() == {
-        "kind": "declared_alias",
-        "normalized_type": None,
-        "normalized_label": "thm:main",
-        "display_value": "Thm:Main",
-    }
-    projection = presentation.to_projection(_IdentifierProjection)
-    assert isinstance(projection, _IdentifierProjection)
-    assert isinstance(projection, StatementNameIdentifierProjection)
-    assert projection.model_dump() == presentation.to_payload()
-
-
-def test_identifier_projection_keeps_default_extra_ignore_policy() -> None:
-    projection = _IdentifierProjection.model_validate(
-        {
-            "kind": "declared_alias",
-            "normalized_type": None,
-            "normalized_label": "thm:main",
-            "display_value": "Thm:Main",
-            "ignored_boundary_field": True,
-        }
-    )
-
-    assert projection.model_dump() == {
-        "kind": "declared_alias",
-        "normalized_type": None,
-        "normalized_label": "thm:main",
-        "display_value": "Thm:Main",
-    }
-
-
-def test_identifier_presentations_preserve_kind_order_deduplication_and_values() -> (
-    None
-):
-    presentations = statement_name_identifier_presentations(
-        labels=(
-            {"kind": "author_label", "type": None, "label": "4.5"},
-            {"kind": "author_label", "type": "theorem", "label": " 4.5 "},
-            {"kind": "system_number", "type": None, "label": "T4.5"},
-            {"kind": "latex", "type": None, "label": "Thm:Main"},
-        ),
-        statement_type=None,
-        author_label="4.5",
-        system_number="T4.5",
-    )
-
-    assert [presentation.to_payload() for presentation in presentations] == [
-        {
-            "kind": "author_label",
-            "normalized_type": None,
-            "normalized_label": "4.5",
-            "display_value": "4.5",
-        },
-        {
-            "kind": "system_number",
-            "normalized_type": None,
-            "normalized_label": "t4.5",
-            "display_value": "T4.5",
-        },
-        {
-            "kind": "declared_alias",
-            "normalized_type": None,
-            "normalized_label": "thm:main",
-            "display_value": "thm:main",
-        },
-    ]
 
 
 def test_legacy_flat_alias_adapter_retains_discoverable_identifiers() -> None:

@@ -33,9 +33,6 @@ from app.statement_index.contracts import (
     StatementIndexContractError,
     StatementIndexStorageInvariantError,
 )
-from app.statement_index.identifier_presentations import (
-    statement_name_identifier_presentations,
-)
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from app.statement_index.names import require_statement_display_name_from_parts
 from app.statement_index.sanitization import (
@@ -47,7 +44,6 @@ from app.statement_index.sanitization import (
 from app.statement_index.schemas import (
     DocumentStatementIndexRecord,
     RAGStatementSourceRecord,
-    StatementCatalogRecord,
     StatementDisplayNameRecord,
     StatementIndexRecord,
     StatementRetrievalGraphRecord,
@@ -58,17 +54,6 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
     normalize_type,
 )
-
-
-def _dedupe_names(values: list[str]) -> list[str]:
-    output: list[str] = []
-    seen: set[str] = set()
-    for value in values:
-        if value in seen:
-            continue
-        seen.add(value)
-        output.append(value)
-    return output
 
 
 def _labels_for_statement(statement: DocumentStatement) -> list[dict[str, str]]:
@@ -97,20 +82,6 @@ def _hydrate_canonical_list[T](value: list[T] | None) -> list[T]:
     if not isinstance(value, list):
         raise TypeError("Canonical stored collection must decode to a list.")
     return value.copy()
-
-
-def _aliases_from_parts(
-    *,
-    display_name: str,
-    author_label: str | None,
-    system_number: str | None,
-    labels: Sequence[str],
-) -> list[str]:
-    values: list[str] = []
-    for value in (display_name, author_label, system_number, *labels):
-        if isinstance(value, str) and value:
-            values.append(value)
-    return _dedupe_names(values)
 
 
 def _non_empty_text_column(column: Any):
@@ -437,98 +408,6 @@ class StatementIndexRepository:
                     proof_markdown_start_offset=row.proof_markdown_start_offset,
                     proof_markdown_end_offset=row.proof_markdown_end_offset,
                     proof_pdf_regions=proof_pdf_regions,
-                )
-            )
-        return output
-
-    async def list_catalog_by_document(
-        self,
-        *,
-        document_id: UUID,
-    ) -> list[StatementCatalogRecord]:
-        """Return canonical names and aliases for app-visible statements."""
-
-        result = await self.session.execute(
-            select(
-                DocumentStatement.id,
-                DocumentStatement.document_id,
-                DocumentStatement.statement_index,
-                DocumentStatement.statement_type,
-                DocumentStatement.author_label,
-                DocumentStatement.system_number,
-            )
-            .where(DocumentStatement.document_id == document_id)
-            .where(_app_named_statement_filter())
-            .order_by(DocumentStatement.statement_index.asc())
-        )
-        rows = list(result.all())
-        if not rows:
-            return []
-
-        statement_id_to_index = {row.id: row.statement_index for row in rows}
-        statement_ids = list(statement_id_to_index)
-        label_result = await self.session.execute(
-            select(
-                DocumentStatementLabel.document_statement_id,
-                DocumentStatementLabel.label_kind,
-                DocumentStatementLabel.normalized_type,
-                DocumentStatementLabel.normalized_label,
-            )
-            .where(DocumentStatementLabel.document_statement_id.in_(statement_ids))
-            .order_by(
-                DocumentStatementLabel.label_kind.asc(),
-                DocumentStatementLabel.normalized_type.asc(),
-                DocumentStatementLabel.normalized_label.asc(),
-            )
-        )
-        labels_by_statement_index: dict[int, list[dict[str, str | None]]] = {}
-        for (
-            statement_id,
-            label_kind,
-            normalized_type,
-            normalized_label,
-        ) in label_result.all():
-            if not isinstance(normalized_label, str):
-                continue
-            statement_index = statement_id_to_index.get(statement_id)
-            if statement_index is None:
-                continue
-            labels_by_statement_index.setdefault(statement_index, []).append(
-                {
-                    "kind": label_kind,
-                    "type": normalized_type,
-                    "label": normalized_label,
-                }
-            )
-
-        output: list[StatementCatalogRecord] = []
-        for row in rows:
-            name = require_statement_display_name_from_parts(
-                row.statement_type,
-                row.author_label,
-                row.system_number,
-            )
-            identifiers = statement_name_identifier_presentations(
-                labels=labels_by_statement_index.get(row.statement_index, []),
-                statement_type=row.statement_type,
-                author_label=row.author_label,
-                system_number=row.system_number,
-            )
-            output.append(
-                StatementCatalogRecord(
-                    document_id=row.document_id,
-                    statement_index=row.statement_index,
-                    name=name,
-                    statement_type=row.statement_type,
-                    author_label=row.author_label,
-                    system_number=row.system_number,
-                    identifiers=identifiers,
-                    aliases=_aliases_from_parts(
-                        display_name=name,
-                        author_label=row.author_label,
-                        system_number=row.system_number,
-                        labels=[identifier.display_value for identifier in identifiers],
-                    ),
                 )
             )
         return output

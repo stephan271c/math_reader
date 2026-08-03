@@ -92,10 +92,15 @@ async def test_get_document_statement_citation_target_prefers_line_geometry(
             line_regions_json=[
                 {
                     "page_index": 2,
+                    "bbox_2d": None,
+                    "global_line_index": 11,
+                },
+                {
+                    "page_index": 2,
                     "page_number": 3,
                     "bbox_2d": [2, 3, 4, 5],
                     "source": "alignment",
-                }
+                },
             ],
             proof_markdown_start_line=15,
             proof_markdown_end_line=18,
@@ -247,7 +252,13 @@ async def test_get_document_statement_citation_target_falls_back_to_pdf_geometry
                         "bbox_2d": [10, 20, 30, 40],
                     }
                 ],
-                line_regions_json=[],
+                line_regions_json=[
+                    {
+                        "page_index": 1,
+                        "bbox_2d": None,
+                        "global_line_index": 12,
+                    }
+                ],
             )
         )
         await session.commit()
@@ -266,6 +277,61 @@ async def test_get_document_statement_citation_target_falls_back_to_pdf_geometry
             "kind": "pdf",
             "pageIndices": [1],
             "regions": [{"page_index": 1, "bbox_2d": [10.0, 20.0, 30.0, 40.0]}],
+        },
+    }
+
+
+async def test_get_document_statement_citation_target_keeps_page_only_fallback_for_identity_only_lines(
+    client,
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Page-only Statement",
+            original_filename="page-only-statement.pdf",
+            file_size=8,
+            checksum_sha256="6" * 64,
+            status=DocumentStatus.statements_ready,
+        )
+        session.add(document)
+        await session.flush()
+        session.add(
+            DocumentStatement(
+                document_id=document.id,
+                statement_index=3,
+                statement_type="Lemma",
+                author_label="3",
+                system_number="L3",
+                statement_text="Lemma 3.",
+                page_start_index=4,
+                page_end_index=4,
+                page_indices_json=[4],
+                line_regions_json=[
+                    {
+                        "page_index": 4,
+                        "bbox_2d": None,
+                        "block_index": 2,
+                        "line_index": 1,
+                    }
+                ],
+            )
+        )
+        await session.commit()
+        document_id = document.id
+
+    response = await client.get(
+        f"/api/v1/documents/{document_id}/statements/3/citation-target"
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "document_id": str(document_id),
+        "statement_index": 3,
+        "name": "Lemma 3",
+        "target": {
+            "kind": "pdf",
+            "pageIndices": [4],
+            "regions": [],
         },
     }
 

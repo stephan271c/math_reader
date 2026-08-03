@@ -3,20 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from app.rag.retrieval_results import RetrievalResult
 from app.documents.regions import (
-    line_regions_to_payload,
-    pdf_regions_to_payload,
     preferred_citation_target,
 )
 from app.statement_index.contracts import StatementIndexContractError
-from app.statement_index.location_evidence import (
-    StatementLocationEvidence,
-    StatementLocationEvidencePayload,
-)
 from app.statement_index.names import require_statement_display_name_from_parts
 from app.statement_index.schemas import (
     StatementIndexRecord,
@@ -26,8 +20,6 @@ from app.statement_index.schemas import (
     statement_source_span_offsets,
 )
 from app.statement_index.types import (
-    StatementContextResult,
-    StatementRelationshipResult,
     StatementRetrievalMetadataResult,
     StatementSearchResult,
     StatementSearchSourceArtifact,
@@ -36,16 +28,6 @@ from app.statement_index.types import (
 
 if TYPE_CHECKING:
     from app.statement_index.service import StatementIndexService
-
-SNIPPET_MAX_CHARS = 320
-
-
-def _location_payload(
-    statement: StatementIndexRecord,
-    field_name: str,
-) -> StatementLocationEvidencePayload | None:
-    evidence: StatementLocationEvidence | None = getattr(statement, field_name, None)
-    return evidence.to_payload() if evidence is not None else None
 
 
 def statement_display_name(statement: StatementIndexRecord) -> str:
@@ -56,87 +38,6 @@ def statement_display_name(statement: StatementIndexRecord) -> str:
         statement.author_label,
         statement.system_number,
     )
-
-
-def _snippet(text: str | None) -> str | None:
-    if not text:
-        return None
-    normalized = " ".join(text.split())
-    if len(normalized) <= SNIPPET_MAX_CHARS:
-        return normalized
-    return f"{normalized[: SNIPPET_MAX_CHARS - 3].rstrip()}..."
-
-
-def _aliases(statement: StatementIndexRecord) -> list[str]:
-    aliases: list[str] = []
-    for value in (
-        statement_display_name(statement),
-        statement.author_label,
-        statement.system_number,
-        *[
-            label.get("label")
-            for label in statement.labels
-            if isinstance(label.get("label"), str)
-        ],
-    ):
-        if isinstance(value, str) and value and value not in aliases:
-            aliases.append(value)
-    return aliases
-
-
-def statement_context(
-    statement: StatementIndexRecord,
-    *,
-    document_title: str | None = None,
-) -> StatementContextResult:
-    """Build the full statement context payload exposed to app callers."""
-
-    display_name = statement_display_name(statement)
-    markdown_start_offset, markdown_end_offset = statement_source_span_offsets(
-        statement.source_span
-    )
-    markdown_start_line, markdown_end_line = statement_source_span_lines(
-        statement.source_span
-    )
-    proof_markdown_start_offset, proof_markdown_end_offset = (
-        statement_source_span_offsets(statement.proof_source_span)
-    )
-    proof_markdown_start_line, proof_markdown_end_line = statement_source_span_lines(
-        statement.proof_source_span
-    )
-    payload: StatementContextResult = {
-        "document_id": str(statement.document_id),
-        "document_title": document_title,
-        "statement_index": statement.statement_index,
-        "name": display_name,
-        "statement_type": statement.statement_type,
-        "author_label": statement.author_label,
-        "system_number": statement.system_number,
-        "labels": statement.labels,
-        "aliases": _aliases(statement),
-        "references": statement.references,
-        "used_by": statement.used_by,
-        "statement": statement.statement_text,
-        "proof": statement.proof_text,
-        "markdown_start_offset": markdown_start_offset,
-        "markdown_end_offset": markdown_end_offset,
-        "markdown_start_line": markdown_start_line,
-        "markdown_end_line": markdown_end_line,
-        "page_indices": statement_page_indices(statement.page_coverage),
-        "pdf_regions": pdf_regions_to_payload(statement.pdf_regions),
-        "line_regions": line_regions_to_payload(statement.line_regions),
-        "statement_location": _location_payload(statement, "statement_location"),
-        "proof_markdown_start_offset": proof_markdown_start_offset,
-        "proof_markdown_end_offset": proof_markdown_end_offset,
-        "proof_markdown_start_line": proof_markdown_start_line,
-        "proof_markdown_end_line": proof_markdown_end_line,
-        "proof_page_indices": statement_page_indices(statement.proof_page_coverage),
-        "proof_pdf_regions": pdf_regions_to_payload(statement.proof_pdf_regions),
-        "proof_line_regions": line_regions_to_payload(statement.proof_line_regions),
-        "proof_location": _location_payload(statement, "proof_location"),
-        "snippet": _snippet(statement.statement_text or statement.proof_text),
-    }
-    return payload
 
 
 async def statement_metadata_for_retrieval_results(
@@ -262,20 +163,6 @@ def _statement_citation_id(statement: StatementIndexRecord) -> str:
     return f"{statement.document_id}:statement:{statement.statement_index}"
 
 
-def _statement_relationship(
-    statement: StatementIndexRecord,
-) -> StatementRelationshipResult:
-    return {
-        "document_id": str(statement.document_id),
-        "statement_index": statement.statement_index,
-        "citation_id": _statement_citation_id(statement),
-        "name": statement_display_name(statement),
-        "statement_type": statement.statement_type,
-        "author_label": statement.author_label,
-        "system_number": statement.system_number,
-    }
-
-
 def _relationship_names(statements: list[StatementIndexRecord]) -> list[str]:
     return [statement_display_name(statement) for statement in statements]
 
@@ -345,79 +232,4 @@ def statement_search_source_artifact(
             line_regions=statement.line_regions,
             pdf_regions=statement.pdf_regions,
         ),
-    }
-
-
-def statement_search_result(record: StatementSearchRecord) -> dict[str, Any]:
-    """Build the detailed statement search response for app/UI callers."""
-
-    statement = record.statement
-    markdown_start_offset, markdown_end_offset = statement_source_span_offsets(
-        statement.source_span
-    )
-    markdown_start_line, markdown_end_line = statement_source_span_lines(
-        statement.source_span
-    )
-    proof_markdown_start_offset, proof_markdown_end_offset = (
-        statement_source_span_offsets(statement.proof_source_span)
-    )
-    proof_markdown_start_line, proof_markdown_end_line = statement_source_span_lines(
-        statement.proof_source_span
-    )
-    page_indices = statement_page_indices(statement.page_coverage)
-    proof_page_indices = statement_page_indices(statement.proof_page_coverage)
-    return {
-        "document_id": str(statement.document_id),
-        "document_title": record.document_title,
-        "statement_id": str(statement.id),
-        "statement_index": statement.statement_index,
-        "citation_id": _statement_citation_id(statement),
-        "name": statement_display_name(statement),
-        "statement_type": statement.statement_type,
-        "author_label": statement.author_label,
-        "system_number": statement.system_number,
-        "labels": statement.labels,
-        "aliases": _aliases(statement),
-        "statement": statement.statement_text,
-        "proof": statement.proof_text,
-        "markdown_start_offset": markdown_start_offset,
-        "markdown_end_offset": markdown_end_offset,
-        "markdown_start_line": markdown_start_line,
-        "markdown_end_line": markdown_end_line,
-        "page_start_index": (
-            statement.page_coverage.start_index
-            if statement.page_coverage is not None
-            else None
-        ),
-        "page_end_index": (
-            statement.page_coverage.end_index
-            if statement.page_coverage is not None
-            else None
-        ),
-        "page_indices": page_indices,
-        "pdf_regions": pdf_regions_to_payload(statement.pdf_regions),
-        "line_regions": line_regions_to_payload(statement.line_regions),
-        "proof_markdown_start_offset": proof_markdown_start_offset,
-        "proof_markdown_end_offset": proof_markdown_end_offset,
-        "proof_markdown_start_line": proof_markdown_start_line,
-        "proof_markdown_end_line": proof_markdown_end_line,
-        "proof_page_start_index": (
-            statement.proof_page_coverage.start_index
-            if statement.proof_page_coverage is not None
-            else None
-        ),
-        "proof_page_end_index": (
-            statement.proof_page_coverage.end_index
-            if statement.proof_page_coverage is not None
-            else None
-        ),
-        "proof_page_indices": proof_page_indices,
-        "proof_pdf_regions": pdf_regions_to_payload(statement.proof_pdf_regions),
-        "proof_line_regions": line_regions_to_payload(statement.proof_line_regions),
-        "equations": statement.equations,
-        "references": [
-            _statement_relationship(reference) for reference in record.references
-        ],
-        "used_by": [_statement_relationship(source) for source in record.used_by],
-        "name_resolution": record.name_resolution,
     }

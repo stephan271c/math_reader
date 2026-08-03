@@ -152,26 +152,6 @@ class AssistantRetrievalStatementContext(AssistantPayload):
     used_by: tuple[StrictStr, ...]
 
 
-class AssistantHistoricalRetrievalStatementLocation(AssistantPayload):
-    start_line: StrictInt | None
-    end_line: StrictInt | None
-
-
-class AssistantHistoricalRetrievalStatementContext(AssistantPayload):
-    """One observed pre-compact retrieval statement stored by schema v1."""
-
-    name: StrictStr
-    proof: StrictStr | None
-    statement: StrictStr
-    author_label: StrictStr | None
-    system_number: StrictStr | None
-    used_by_names: tuple[StrictStr, ...]
-    statement_type: StrictStr | None
-    reference_names: tuple[StrictStr, ...]
-    markdown_location: AssistantHistoricalRetrievalStatementLocation
-    proof_markdown_location: AssistantMarkdownLocation
-
-
 class AssistantRetrievalResult(AssistantPayload):
     document_id: StrictStr
     document_title: StrictStr
@@ -182,11 +162,7 @@ class AssistantRetrievalResult(AssistantPayload):
     score: StrictFloat
     text: StrictStr
     markdown_location: AssistantMarkdownLocation
-    statements: tuple[
-        AssistantRetrievalStatementContext
-        | AssistantHistoricalRetrievalStatementContext,
-        ...,
-    ]
+    statements: tuple[AssistantRetrievalStatementContext, ...]
 
 
 class AssistantDocumentMarkdownRead(AssistantPayload):

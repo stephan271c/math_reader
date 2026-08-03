@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.statement_index.context import (
     statement_search_model_result,
-    statement_search_result,
     statement_search_source_artifact,
 )
 from app.statement_index.contracts import StatementIndexContractError
@@ -30,7 +29,6 @@ from app.statement_index.repository import (
     serialize_statement_index_records,
 )
 from app.statement_index.schemas import (
-    StatementCatalogRecord,
     StatementDisplayNameRecord,
     StatementIndexRecord,
     StatementRetrievalGraphRecord,
@@ -76,13 +74,6 @@ class StatementIndexService:
         if statement is None:
             return None
         return serialize_statement_index_record(statement)
-
-    async def list_catalog_by_document(
-        self,
-        *,
-        document_id: UUID,
-    ) -> list[StatementCatalogRecord]:
-        return await self.repository.list_catalog_by_document(document_id=document_id)
 
     async def get_retrieval_graph_by_indices(
         self,
@@ -205,22 +196,6 @@ class StatementIndexService:
             statement_search_model_result(record),
             statement_search_source_artifact(record),
         )
-
-    async def search_document_statement_detail(
-        self,
-        *,
-        document_id: UUID,
-        query: str,
-    ) -> dict[str, Any] | None:
-        """Search by name and return the detailed app/UI response shape."""
-
-        record = await self._search_document_statement_record(
-            document_id=document_id,
-            query=query,
-        )
-        if record is None:
-            return None
-        return statement_search_result(record)
 
     async def _search_document_statement_record(
         self,

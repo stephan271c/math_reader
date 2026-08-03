@@ -17,7 +17,6 @@ from pydantic import TypeAdapter, ValidationError
 
 from app.chat.assistant_payloads import (
     AssistantDocumentMarkdownRead,
-    AssistantHistoricalRetrievalStatementContext,
     AssistantProjectDocumentSummary,
     AssistantRagSourcesPayload,
     AssistantRagSourcesData,
@@ -463,15 +462,7 @@ def _known_success_output_matches(tool_name: str, output: object) -> bool:
         )
     if tool_name == "retrieve_project_context":
         return isinstance(output, tuple) and all(
-            isinstance(item, AssistantRetrievalResult)
-            and all(
-                not isinstance(
-                    statement,
-                    AssistantHistoricalRetrievalStatementContext,
-                )
-                for statement in item.statements
-            )
-            for item in output
+            isinstance(item, AssistantRetrievalResult) for item in output
         )
     if tool_name == "read_file":
         return isinstance(output, AssistantDocumentMarkdownRead)

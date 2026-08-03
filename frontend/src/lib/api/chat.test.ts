@@ -195,6 +195,14 @@ test("full thread detail still requires workspace state", async () => {
 
 test("bounded canonical reads preserve stable message ids and ordered UI parts", async () => {
   let requestUrl = "";
+  const compactCompletedToolPart = {
+    type: "tool-list_project_documents",
+    toolCallId: "list-1",
+    state: "output-available",
+    title: "Listing documents",
+  };
+  assert.equal("input" in compactCompletedToolPart, false);
+  assert.equal("output" in compactCompletedToolPart, false);
   const page = await withMockFetch(
     async (input, init) => {
       requestUrl = (await captureFetchRequest(input, init)).url;
@@ -225,20 +233,7 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
             parts: [
               { type: "reasoning", text: "Plan.", state: "done" },
               { type: "step-start" },
-              {
-                type: "tool-list_project_documents",
-                toolCallId: "list-1",
-                state: "output-available",
-                input: {},
-                output: [
-                  {
-                    id: "document-1",
-                    title: "Notes",
-                    status: "fully_indexed",
-                  },
-                ],
-                title: "Listing documents",
-              },
+              compactCompletedToolPart,
               { type: "reasoning", text: "Checked.", state: "done" },
               { type: "text", text: "Answer", state: "done" },
             ],
@@ -285,8 +280,8 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
       type: "tool-list_project_documents",
       toolCallId: "list-1",
       state: "output-available",
-      input: {},
-      output: [{ id: "document-1", title: "Notes", status: "fully_indexed" }],
+      input: { summary: "Listing documents" },
+      output: null,
       title: "Listing documents",
     },
     { type: "reasoning", text: "Checked.", state: "done" },

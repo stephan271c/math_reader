@@ -271,8 +271,11 @@ def preferred_citation_target(
 ) -> CitationPreferredTarget | None:
     """Project one preferred citation geometry channel for browser navigation."""
 
+    drawable_line_regions = (
+        region for region in line_regions if region.bbox_2d is not None
+    )
     line_payloads = line_regions_to_payload(
-        islice(line_regions, MAX_CITATION_TARGET_REGIONS)
+        islice(drawable_line_regions, MAX_CITATION_TARGET_REGIONS)
     )
     if line_payloads:
         return {"kind": "lines", "regions": line_payloads}

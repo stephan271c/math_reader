@@ -15,6 +15,7 @@ from app.documents.regions import (
     normalize_pdf_regions_for_app,
     page_indices_from_app_regions,
     pdf_regions_to_payload,
+    preferred_citation_target,
 )
 
 
@@ -87,6 +88,48 @@ def test_canonical_region_payload_hydration_reconstructs_exact_runtime_values() 
 def test_app_region_normalizers_accept_explicit_empty_lists() -> None:
     assert normalize_pdf_regions_for_app([]) == []
     assert normalize_line_regions_for_app([]) == []
+
+
+def test_preferred_citation_target_uses_only_drawable_line_regions() -> None:
+    target = preferred_citation_target(
+        page_indices=[2],
+        line_regions=[
+            AppLineRegion(page_index=2, bbox_2d=None, global_line_index=11),
+            AppLineRegion(page_index=2, bbox_2d=(2.0, 3.0, 4.0, 5.0)),
+        ],
+        pdf_regions=[AppPdfRegion(page_index=2, bbox_2d=(1.0, 2.0, 3.0, 4.0))],
+    )
+
+    assert target == {
+        "kind": "lines",
+        "regions": [{"page_index": 2, "bbox_2d": [2.0, 3.0, 4.0, 5.0]}],
+    }
+
+
+def test_preferred_citation_target_falls_back_to_drawable_pdf_region() -> None:
+    target = preferred_citation_target(
+        page_indices=[1],
+        line_regions=[AppLineRegion(page_index=1, bbox_2d=None, global_line_index=12)],
+        pdf_regions=[AppPdfRegion(page_index=1, bbox_2d=(10.0, 20.0, 30.0, 40.0))],
+    )
+
+    assert target == {
+        "kind": "pdf",
+        "pageIndices": [1],
+        "regions": [{"page_index": 1, "bbox_2d": [10.0, 20.0, 30.0, 40.0]}],
+    }
+
+
+def test_preferred_citation_target_keeps_page_only_pdf_fallback() -> None:
+    target = preferred_citation_target(
+        page_indices=[4],
+        line_regions=[
+            AppLineRegion(page_index=4, bbox_2d=None, block_index=2, line_index=1)
+        ],
+        pdf_regions=[],
+    )
+
+    assert target == {"kind": "pdf", "pageIndices": [4], "regions": []}
 
 
 @pytest.mark.parametrize(

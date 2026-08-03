@@ -5,7 +5,6 @@ from uuid import uuid4
 
 import pytest
 
-from app.statement_index.context import statement_context
 from app.statement_index.schemas import (
     CanonicalStatementSpan,
     StatementIndexRecord,
@@ -78,33 +77,6 @@ def test_statement_index_record_supports_line_only_and_unlocated_states() -> Non
 
     assert line_only.source_span == StatementLineSpan(start_line=7, end_line=8)
     assert unlocated.source_span is None
-
-
-def test_statement_context_flattens_only_typed_location_state() -> None:
-    record = _record(
-        source_span=StatementLineSpan(start_line=7, end_line=8),
-        page_coverage=None,
-        proof_source_span=CanonicalStatementSpan(
-            start_offset=20,
-            end_offset=30,
-            start_line=9,
-            end_line=10,
-        ),
-        proof_page_coverage=StatementPageCoverage(indices=(2, 4)),
-    )
-
-    payload = statement_context(record)
-
-    assert payload["markdown_start_offset"] is None
-    assert payload["markdown_end_offset"] is None
-    assert payload["markdown_start_line"] == 7
-    assert payload["markdown_end_line"] == 8
-    assert payload["page_indices"] == []
-    assert payload["proof_markdown_start_offset"] == 20
-    assert payload["proof_markdown_end_offset"] == 30
-    assert payload["proof_markdown_start_line"] == 9
-    assert payload["proof_markdown_end_line"] == 10
-    assert payload["proof_page_indices"] == [2, 4]
 
 
 @pytest.mark.parametrize(
