@@ -6,6 +6,7 @@ import type { RetainedStreamConnection } from "./retained-stream-continuation";
 
 export type ChatThreadPresentation = Readonly<{
   activity: ChatThreadActivity;
+  canonicalHistoryPending: boolean;
   hasMoreOlderMessages: boolean;
   isLoadingOlderMessages: boolean;
   loadOlderMessages: () => Promise<void>;
@@ -17,6 +18,7 @@ const loadNoOlderMessages = () => Promise.resolve();
 
 const IDLE_PRESENTATION: ChatThreadPresentation = {
   activity: "idle",
+  canonicalHistoryPending: false,
   hasMoreOlderMessages: false,
   isLoadingOlderMessages: false,
   loadOlderMessages: loadNoOlderMessages,
@@ -36,6 +38,8 @@ export class ChatThreadPresentationStore {
     const current = this.get(localThreadId);
     if (
       current.activity === presentation.activity &&
+      current.canonicalHistoryPending ===
+        presentation.canonicalHistoryPending &&
       current.hasMoreOlderMessages === presentation.hasMoreOlderMessages &&
       current.isLoadingOlderMessages === presentation.isLoadingOlderMessages &&
       current.loadOlderMessages === presentation.loadOlderMessages &&

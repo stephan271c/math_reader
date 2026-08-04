@@ -13,6 +13,7 @@ export function createControlledStream(
   activeStreams: Set<ControlledStream>,
   onAbort: () => void,
   onFinish: (text: string) => void,
+  options: Readonly<{ messageMetadata?: unknown }> = {},
 ): Readonly<{ response: Response; stream: ControlledStream }> {
   const encoder = new TextEncoder();
   let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -49,6 +50,9 @@ export function createControlledStream(
       enqueue({
         type: "start",
         messageId,
+        ...(options.messageMetadata === undefined
+          ? {}
+          : { messageMetadata: options.messageMetadata }),
       });
       enqueue({ type: "text-start", id: textPartId });
     },

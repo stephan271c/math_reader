@@ -52,6 +52,7 @@ type MessageListContextValue = Readonly<{
 const MessageListContext = createContext<MessageListContextValue | null>(null);
 
 type ThreadRunPresentation = Readonly<{
+  canonicalHistoryPending: boolean;
   hasMoreOlderMessages: boolean;
   isRunning: boolean;
   isLoadingOlderMessages: boolean;
@@ -131,6 +132,9 @@ function RuntimeMessageList({
             if (message.role === "assistant") {
               return (
                 <RuntimeAssistantMessage
+                  canonicalHistoryPending={
+                    runPresentation.canonicalHistoryPending
+                  }
                   isRunning={runPresentation.isRunning}
                 />
               );
@@ -151,6 +155,7 @@ function useThreadRunPresentation(): ThreadRunPresentation {
   const presentation = useMathReaderChatThreadPresentation(localThreadId);
   return useMemo<ThreadRunPresentation>(
     () => ({
+      canonicalHistoryPending: presentation.canonicalHistoryPending,
       hasMoreOlderMessages: presentation.hasMoreOlderMessages,
       isRunning: parserIsRunning || presentation.activity === "running",
       isLoadingOlderMessages: presentation.isLoadingOlderMessages,
@@ -161,6 +166,7 @@ function useThreadRunPresentation(): ThreadRunPresentation {
     [
       parserIsRunning,
       presentation.activity,
+      presentation.canonicalHistoryPending,
       presentation.hasMoreOlderMessages,
       presentation.isLoadingOlderMessages,
       presentation.loadOlderMessages,
@@ -197,7 +203,13 @@ function RuntimeHumanMessage({ isRunning }: { isRunning: boolean }) {
   );
 }
 
-function RuntimeAssistantMessage({ isRunning }: { isRunning: boolean }) {
+function RuntimeAssistantMessage({
+  canonicalHistoryPending,
+  isRunning,
+}: {
+  canonicalHistoryPending: boolean;
+  isRunning: boolean;
+}) {
   const context = useMessageListContext();
   const aui = useAui();
   const message = usePdfChatMessage();
@@ -220,7 +232,7 @@ function RuntimeAssistantMessage({ isRunning }: { isRunning: boolean }) {
       }}
       messageId={message.id}
       message={message}
-      isLoading={isLast && isRunning}
+      isLoading={isLast && (isRunning || canonicalHistoryPending)}
       onFork={context.onFork}
       hideToolCalls={context.assistantRendering.hideToolCalls}
       showReasoning={context.assistantRendering.showReasoning}

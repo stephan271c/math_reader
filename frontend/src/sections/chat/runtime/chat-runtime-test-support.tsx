@@ -567,6 +567,7 @@ export function renderRuntimeHarness(
       headers?: HeadersInit;
       status: number;
     }>;
+    streamMessageMetadata?: PdfChatMessage["metadata"];
     streamError?: Readonly<{
       code: string;
       details: Record<string, unknown>;
@@ -1335,6 +1336,7 @@ export function renderRuntimeHarness(
           runningThreads.delete(threadId);
           emitObservation(threadId);
         },
+        { messageMetadata: options.streamMessageMetadata },
       );
       if (cleanupStarted) controlled.stream.abort();
       if (responseLoss === "after-admission") {
