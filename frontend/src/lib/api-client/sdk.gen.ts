@@ -225,10 +225,10 @@ export const resolveDocumentSelection = <ThrowOnError extends boolean = true>(op
  *
  * Start or resume statement extraction with explicit current settings.
  *
- * OCR-ready and failed documents require current persisted PDF-line-index
- * metadata. Pending state is committed before broker publication so workers can
- * load it from another session. Concurrent callers that observe pending work
- * join it without publishing another task.
+ * OCR-ready, failed, and explicitly retried pending documents require current
+ * persisted PDF-line-index metadata. Pending state is committed before broker
+ * publication so workers can load it from another session. If the process dies
+ * in that gap, the same endpoint republishes the pending resumable work.
  */
 export const resumeDocumentStatements = <ThrowOnError extends boolean = true>(options: Options<ResumeDocumentStatementsData, ThrowOnError>): RequestResult<ResumeDocumentStatementsResponses, ResumeDocumentStatementsErrors, ThrowOnError, 'data'> => (options.client ?? client).post<ResumeDocumentStatementsResponses, ResumeDocumentStatementsErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',

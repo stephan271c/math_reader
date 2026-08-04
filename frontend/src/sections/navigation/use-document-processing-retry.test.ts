@@ -363,7 +363,7 @@ test("useDocumentProcessingRetry exposes concurrent pending document ids and cle
   );
 });
 
-test("useDocumentProcessingRetry suppresses duplicate concurrent retries for one document", async () => {
+test("useDocumentProcessingRetry suppresses duplicate pending-statement resumes", async () => {
   const calls: RecordedFetchRequest[] = [];
   const deferredResponse = createDeferred<Response>();
   const { controls } = renderRetryHarness();
@@ -389,11 +389,11 @@ test("useDocumentProcessingRetry suppresses duplicate concurrent retries for one
     async () => {
       act(() => {
         firstRetry = controls.current.retryProcessing({
-          type: "resume-indexing",
+          type: "resume-statements",
           documentId: "doc-1",
         });
         duplicateRetry = controls.current.retryProcessing({
-          type: "resume-indexing",
+          type: "resume-statements",
           documentId: "doc-1",
         });
       });
@@ -415,7 +415,7 @@ test("useDocumentProcessingRetry suppresses duplicate concurrent retries for one
   assert.equal(calls.length, 2);
   assert.equal(
     calls[0].url,
-    `http://api.test${buildApiPath(apiRoutes.retryDocumentRag, {
+    `http://api.test${buildApiPath(apiRoutes.resumeDocumentStatements, {
       document_id: "doc-1",
     })}`,
   );

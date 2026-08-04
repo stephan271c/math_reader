@@ -133,7 +133,7 @@ async def test_resume_document_statements_starts_from_ocr_ready(
     assert captured_document_tasks.statement_payloads()[0][0] == str(document_id)
 
 
-async def test_repeated_resume_document_statements_publishes_once(
+async def test_repeated_resume_document_statements_republishes_pending_work(
     client,
     app_factory: AppTestFactory,
     pdf_bytes: bytes,
@@ -153,10 +153,10 @@ async def test_repeated_resume_document_statements_publishes_once(
 
     assert first_response.status_code == 202
     assert second_response.status_code == 202
-    assert len(captured_document_tasks.statement_calls) == 1
+    assert len(captured_document_tasks.statement_calls) == 2
 
 
-async def test_resume_document_statements_joins_pending_work_without_clearing_cache(
+async def test_resume_document_statements_republishes_pending_work_without_clearing_cache(
     client,
     app_factory: AppTestFactory,
     session_factory,
@@ -187,7 +187,7 @@ async def test_resume_document_statements_joins_pending_work_without_clearing_ca
 
     assert response.status_code == 202
     assert response.content == b""
-    assert captured_document_tasks.statement_calls == []
+    assert len(captured_document_tasks.statement_calls) == 1
     async with session_factory() as session:
         remaining = await session.scalar(
             select(func.count())

@@ -63,6 +63,9 @@ export function documentProcessingRetryIntentsForDocument(
   ) {
     return [];
   }
+  if (document.status === "statements_pending") {
+    return [{ type: "resume-statements", documentId: document.id }];
+  }
   if (document.status === "ocr_ready") {
     return [{ type: "resume-statements", documentId: document.id }];
   }

@@ -139,7 +139,7 @@ def _rag_result(document_id: UUID, *, ocr_revision: int):
     )
 
 
-async def test_postgres_concurrent_statement_retries_admit_one_publisher(
+async def test_postgres_concurrent_statement_retries_both_publish_repair_work(
     postgres_database,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -177,7 +177,7 @@ async def test_postgres_concurrent_statement_retries_admit_one_publisher(
 
     first, second = await asyncio.gather(retry(), retry())
 
-    assert {first.should_enqueue, second.should_enqueue} == {False, True}
+    assert first.should_enqueue is second.should_enqueue is True
     assert (
         first.document.status
         == second.document.status

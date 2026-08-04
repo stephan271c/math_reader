@@ -45,7 +45,7 @@ from .progress import (
 
 logger = logging.getLogger(__name__)
 
-EXTRACTION_CACHE_SCHEMA_VERSION = 1
+EXTRACTION_CACHE_SCHEMA_VERSION = 2
 
 
 class StatementExtractionCache(Protocol):

@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
+import doc_processing.extraction.extraction_runner as extraction_runner_module
 from app.core.config import Settings, get_settings
 from app.document_pipeline.state import (
     DocumentPipelineStateService,
@@ -36,9 +37,11 @@ from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.service import StatementIndexService
 from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import (
+    ExtractionConfig,
     NormalizedExtractionPayload,
     StatementPipelineConfig,
 )
+from doc_processing.extraction.extraction_runner import build_extraction_run_key
 from doc_processing.extraction.statement_pipeline import StatementPipelineResult
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
@@ -85,6 +88,22 @@ def _normalized_extraction_payload(
             }
         ],
     }
+
+
+async def _statement_extraction_cache(
+    session_factory,
+    *,
+    document_id,
+) -> DocumentStatementExtractionCache:
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        generation_id = document.pipeline_generation_id
+    return DocumentStatementExtractionCache(
+        session_factory,
+        document_id=document_id,
+        expected_generation_id=generation_id,
+    )
 
 
 def test_statement_extraction_cache_has_no_normalization_parser_dependency() -> None:
@@ -515,7 +534,10 @@ async def test_statement_extraction_cache_persists_and_loads_matching_parts(
         ocr_markdown="# Doc\n\nStatement text.",
         ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
-    cache = DocumentStatementExtractionCache(session_factory, document_id=document_id)
+    cache = await _statement_extraction_cache(
+        session_factory,
+        document_id=document_id,
+    )
     chunk = MarkdownChunk(
         chunk_id="chunk_001",
         source_text="Statement text.",
@@ -546,15 +568,19 @@ async def test_statement_extraction_cache_persists_and_loads_matching_parts(
     assert cached == {"chunk_001": updated_payload}
 
 
-async def test_statement_extraction_cache_uses_run_key_as_source_identity(
+async def test_statement_extraction_cache_keeps_version_one_row_unreachable(
     session_factory,
     app_factory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     document_id = await app_factory.create_ocr_ready_document(
         ocr_markdown="# Doc\n\nStatement text.",
         ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
-    cache = DocumentStatementExtractionCache(session_factory, document_id=document_id)
+    cache = await _statement_extraction_cache(
+        session_factory,
+        document_id=document_id,
+    )
     original_chunk = MarkdownChunk(
         chunk_id="chunk_001",
         source_text="Statement text.",
@@ -570,24 +596,37 @@ async def test_statement_extraction_cache_uses_run_key_as_source_identity(
         metadata={},
     )
 
+    run_key_inputs = {
+        "markdown_text": "# Doc\n\nStatement text.",
+        "chunk_limit": 30_000,
+        "system_prompt": "prompt",
+        "config": ExtractionConfig(),
+    }
+    monkeypatch.setattr(extraction_runner_module, "EXTRACTION_CACHE_SCHEMA_VERSION", 1)
+    version_one_key = build_extraction_run_key(**run_key_inputs)
+    monkeypatch.setattr(extraction_runner_module, "EXTRACTION_CACHE_SCHEMA_VERSION", 2)
+    current_key = build_extraction_run_key(**run_key_inputs)
+
     payload = _normalized_extraction_payload("Statement text.")
     await cache.store_part(
-        run_key="b" * 64,
+        run_key=version_one_key,
         chunk=original_chunk,
         payload=payload,
     )
 
-    matching_run = await cache.load_parts(
-        run_key="b" * 64,
+    current_run = await cache.load_parts(
+        run_key=current_key,
         chunks=[changed_chunk],
     )
-    changed_run = await cache.load_parts(
-        run_key="c" * 64,
-        chunks=[changed_chunk],
-    )
+    async with session_factory() as session:
+        version_one_row = await session.get(
+            DocumentStatementExtractionPart,
+            (document_id, version_one_key, "chunk_001"),
+        )
 
-    assert matching_run == {"chunk_001": payload}
-    assert changed_run == {}
+    assert current_key != version_one_key
+    assert current_run == {}
+    assert version_one_row is not None
 
 
 async def test_statement_extraction_cache_ignores_offset_mismatch_before_hydration(
@@ -598,7 +637,10 @@ async def test_statement_extraction_cache_ignores_offset_mismatch_before_hydrati
         ocr_markdown="# Doc\n\nStatement text.",
         ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
-    cache = DocumentStatementExtractionCache(session_factory, document_id=document_id)
+    cache = await _statement_extraction_cache(
+        session_factory,
+        document_id=document_id,
+    )
     original_chunk = MarkdownChunk(
         chunk_id="chunk_001",
         source_text="Statement text.",
@@ -641,7 +683,10 @@ async def test_statement_extraction_cache_rejects_non_object_matching_payload(
         ocr_markdown="# Doc\n\nStatement text.",
         ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
-    cache = DocumentStatementExtractionCache(session_factory, document_id=document_id)
+    cache = await _statement_extraction_cache(
+        session_factory,
+        document_id=document_id,
+    )
     chunk = MarkdownChunk(
         chunk_id="chunk_001",
         source_text="Statement text.",

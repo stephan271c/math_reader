@@ -188,7 +188,7 @@ class DocumentIngestService:
             raise DocumentOcrNotReadyError() from exc
 
         if document.status == DocumentStatus.statements_pending:
-            return DocumentWorkAdmission(document=document, should_enqueue=False)
+            return DocumentWorkAdmission(document=document, should_enqueue=True)
 
         document = (
             await self.document_state.mark_statement_extraction_pending_if_resumable(
@@ -205,7 +205,7 @@ class DocumentIngestService:
             ):
                 return DocumentWorkAdmission(
                     document=document,
-                    should_enqueue=False,
+                    should_enqueue=True,
                 )
             raise DocumentStatementExtractionNotResumableError(
                 details={

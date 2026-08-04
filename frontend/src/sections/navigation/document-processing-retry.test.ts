@@ -43,7 +43,7 @@ test("documentProcessingRetryIntentsForDocument resolves retryable statuses", ()
         unit: "parts",
       },
     }),
-    [],
+    [{ type: "resume-statements", documentId: "doc-statements-pending" }],
   );
   assert.deepEqual(
     documentProcessingRetryIntentsForDocument({

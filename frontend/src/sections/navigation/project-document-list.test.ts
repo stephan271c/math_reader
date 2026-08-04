@@ -408,7 +408,7 @@ test("buildProjectDocumentListItems exposes statement extraction retry actions",
   ]);
 });
 
-test("buildProjectDocumentListItems does not offer resume while extracting statements", () => {
+test("buildProjectDocumentListItems offers explicit pending-statement resume", () => {
   const document: ProjectDocumentSummaryRead = {
     ...documentFixture("doc-1"),
     status: "statements_pending",
@@ -420,12 +420,11 @@ test("buildProjectDocumentListItems does not offer resume while extracting state
     },
   };
 
+  const retryRequests: DocumentProcessingRetryIntent[] = [];
   const [item] = buildProjectDocumentListItems({
     activateDocument: () => {},
     closeDocument: () => {},
-    onRetryProcessing: () => {
-      throw new Error("active statement extraction must not be retryable");
-    },
+    onRetryProcessing: (intent) => retryRequests.push(intent),
     openDocument: () => {},
     projectDocuments: [document],
     retryingDocumentIds: new Set(),
@@ -442,7 +441,18 @@ test("buildProjectDocumentListItems does not offer resume while extracting state
   });
 
   assert.equal(item.statusLabel, "Extracting statements 1/17 parts");
-  assert.deepEqual(item.retryActions, []);
+  assert.deepEqual(
+    item.retryActions.map((action) => ({
+      disabled: action.disabled,
+      label: action.label,
+      loading: action.loading,
+    })),
+    [{ disabled: false, label: "Resume extraction", loading: false }],
+  );
+  item.retryActions[0]?.onClick();
+  assert.deepEqual(retryRequests, [
+    { type: "resume-statements", documentId: "doc-1" },
+  ]);
 });
 
 test("buildProjectDocumentListItems exposes OCR retry action", () => {

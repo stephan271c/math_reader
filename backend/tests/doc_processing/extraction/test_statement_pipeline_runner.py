@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import doc_processing.extraction.extraction_runner as extraction_runner_module
 import doc_processing.extraction.statement_location as statement_location_module
 from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import (
@@ -759,3 +760,22 @@ def test_extraction_run_key_changes_when_cache_inputs_change() -> None:
             )
             != base_key
         )
+
+
+def test_extraction_run_key_changes_when_cache_schema_version_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = ExtractionConfig()
+    inputs = {
+        "markdown_text": "OCR text",
+        "chunk_limit": 30_000,
+        "system_prompt": "prompt",
+        "config": config,
+    }
+    monkeypatch.setattr(extraction_runner_module, "EXTRACTION_CACHE_SCHEMA_VERSION", 1)
+    version_one_key = build_extraction_run_key(**inputs)
+    monkeypatch.setattr(extraction_runner_module, "EXTRACTION_CACHE_SCHEMA_VERSION", 2)
+    current_key = build_extraction_run_key(**inputs)
+
+    assert extraction_runner_module.EXTRACTION_CACHE_SCHEMA_VERSION == 2
+    assert current_key != version_one_key
