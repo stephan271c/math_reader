@@ -3,6 +3,7 @@ import "@/test/dom-test-setup";
 import assert from "node:assert/strict";
 
 import test from "node:test";
+import { isDeepStrictEqual } from "node:util";
 
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
 
@@ -34,7 +35,6 @@ function expectedObservationHandoffInvalidations(
   threadId: CanonicalThreadId,
 ): unknown[][] {
   return [
-    [...queryKeys.documentChatAnchorsRoot(targetApiUrl)],
     [...queryKeys.projectThreadsRoot(targetApiUrl, projectId)],
     [...queryKeys.threadMessages(targetApiUrl, threadId)],
   ];
@@ -825,7 +825,7 @@ test(
 );
 
 test(
-  "idle observation refreshes bounded history and the server-owned anchor cache",
+  "submission and idle observation refresh their server-owned caches",
   { timeout: 5_000 },
   async (t) => {
     const harness = renderRuntimeHarness(t, {
@@ -838,6 +838,7 @@ test(
       initialThreadId: threadA,
     });
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+    const invalidationsBeforeSubmission = harness.invalidatedQueryKeys.length;
 
     await act(async () => {
       runtime.actions.appendRunToSelected("Question with selections", {
@@ -889,6 +890,18 @@ test(
       request.selections.map(({ document_id }) => document_id),
       ["doc-1", "doc-2", "doc-1"],
     );
+    await waitFor(() => {
+      assert.ok(
+        harness.invalidatedQueryKeys
+          .slice(invalidationsBeforeSubmission)
+          .some((queryKey) =>
+            isDeepStrictEqual(
+              queryKey,
+              queryKeys.documentChatAnchorsRoot(apiUrl),
+            ),
+          ),
+      );
+    }, boundedWait);
     const invalidationsBeforeFinish = harness.invalidatedQueryKeys.length;
 
     await act(async () => harness.stream(threadA).finish());

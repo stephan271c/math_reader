@@ -280,6 +280,7 @@ export function PdfViewerSelectionControllerRuntime({
   selectionContext: SelectionResolutionContext;
   viewerState: ViewerState;
 }) {
+  const { activeDocumentId, openDocumentIds } = viewerState;
   const handleSelectionEvent = useCallback(
     (
       event: Parameters<
@@ -315,7 +316,7 @@ export function PdfViewerSelectionControllerRuntime({
 
   useEffect(() => {
     controllerRef.current?.reconcileOpenDocuments();
-  }, [controllerRef, viewerState]);
+  }, [activeDocumentId, controllerRef, openDocumentIds]);
 
   usePdfAdapterSelectionHandlerRegistration(
     registerSelectionEventHandler,
@@ -337,6 +338,8 @@ export function PdfViewerSelectionRuntime({
   const documentFacade = usePdfViewerDocument();
   const viewerIdentity = usePdfViewerIdentityRuntime();
   const highlightController = usePdfViewerHighlightRuntime();
+  const { clearTransientHighlightOwner, replaceTransientHighlightOwner } =
+    highlightController;
   const controllerRef = useRef<SelectionResolutionController | null>(null);
   const [viewerSelectionDraft, setViewerSelectionDraft] =
     useState<ViewerSelectionDraft | null>(null);
@@ -359,7 +362,7 @@ export function PdfViewerSelectionRuntime({
       projectId,
       clearNativeSelection: selectionAdapter.selectionPort.clearNativeSelection,
       clearTransientHighlightOwner: (viewerDocumentId, ownerKey) =>
-        highlightController.clearTransientHighlightOwner(
+        clearTransientHighlightOwner(
           { type: "viewer", viewerDocumentId },
           ownerKey,
         ),
@@ -368,23 +371,21 @@ export function PdfViewerSelectionRuntime({
       publishViewerSelectionDraft: setViewerSelectionDraft,
       removeCapturedPendingSelections,
       replaceTransientHighlightOwner: (viewerDocumentId, ownerKey, regions) =>
-        highlightController.replaceTransientHighlightOwner(
-          viewerDocumentId,
-          ownerKey,
-          regions,
-          { contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection },
-        ),
+        replaceTransientHighlightOwner(viewerDocumentId, ownerKey, regions, {
+          contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection,
+        }),
       reservePendingSelection,
       resolvePendingSelection,
       viewerIdentity,
     }),
     [
       apiUrl,
+      clearTransientHighlightOwner,
       completePendingSelectionWithRawFallback,
-      highlightController,
       pdfAdapter.getViewerState,
       projectId,
       removeCapturedPendingSelections,
+      replaceTransientHighlightOwner,
       reservePendingSelection,
       resolvePendingSelection,
       selectionAdapter.selectionPort.clearNativeSelection,

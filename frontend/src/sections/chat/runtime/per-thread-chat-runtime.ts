@@ -157,7 +157,7 @@ export function usePerThreadChatRuntime({
   const [[initialApiUrl, initialProjectId]] = useState(
     () => [apiUrl, projectId] as const,
   );
-  const readOwnership = useCallback(() => {
+  function readOwnership() {
     return (
       threadOwnerships.get(localThreadId) ??
       (remoteCanonicalId
@@ -170,15 +170,7 @@ export function usePerThreadChatRuntime({
           )
         : null)
     );
-  }, [
-    initialApiUrl,
-    initialProjectId,
-    localThreadId,
-    metadataProjectId,
-    ownershipForCanonical,
-    remoteCanonicalId,
-    threadOwnerships,
-  ]);
+  }
   const ownership = readOwnership();
   const ownsPromotedCanonicalRuntime =
     ownership?.lifecycle.state === "ready" &&
@@ -253,14 +245,14 @@ export function usePerThreadChatRuntime({
     Readonly<{ revision: number; sequence: number }> | undefined
   >(undefined);
 
-  const resolveCanonicalThreadId = useCallback((): CanonicalThreadId => {
+  function resolveCanonicalThreadId(): CanonicalThreadId {
     if (remoteCanonicalId) return remoteCanonicalId;
     const lifecycle = readOwnership()?.lifecycle;
     if (lifecycle?.state !== "ready") {
       throw new Error("Chat thread initialization did not settle.");
     }
     return lifecycle.canonicalThreadId;
-  }, [readOwnership, remoteCanonicalId]);
+  }
   const invalidateOwnedSelectionGeometry = useCallback(
     async (threadId: CanonicalThreadId) => {
       if (selectionGeometryFreshnessInvalidatedRef.current) return;

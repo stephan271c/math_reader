@@ -1,7 +1,5 @@
 "use client";
 
-import { useMemo } from "react";
-
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
@@ -32,10 +30,7 @@ export function ProjectFolderThreadList({
     PROJECT_FOLDER_THREAD_PREVIEW_PROFILE,
   );
   const threads = threadsQuery.threads;
-  const visibleThreads = useMemo(
-    () => threads.slice(0, visibleThreadCount),
-    [threads, visibleThreadCount],
-  );
+  const visibleThreads = threads.slice(0, visibleThreadCount);
   const hasCachedHiddenThreads = threads.length > visibleThreadCount;
   const canShowMore = hasCachedHiddenThreads || threadsQuery.hasMore;
 

@@ -51,15 +51,20 @@ const ProjectActionsContext = createContext<ProjectActions | undefined>(
 
 export function ProjectActionsProvider({ children }: { children: ReactNode }) {
   const { apiUrl } = useWorkspaceScope();
-  const navigation = useWorkspaceNavigation();
+  const {
+    afterProjectSelected,
+    captureProjectDelete,
+    captureProjectSelection,
+    completeProjectDelete,
+  } = useWorkspaceNavigation();
   const { detachProjectReaders } = useSessionCleanup();
   const removeProjectWorkspace = useWorkspaceStateStore(
     (state) => state.removeProjectWorkspace,
   );
   const mutations = useProjectMutations({
     apiUrl,
-    completeProjectDelete: navigation.completeProjectDelete,
-    completeProjectSelection: navigation.afterProjectSelected,
+    completeProjectDelete,
+    completeProjectSelection: afterProjectSelected,
     removeProjectWorkspace,
   });
   const {
@@ -77,14 +82,14 @@ export function ProjectActionsProvider({ children }: { children: ReactNode }) {
         apiUrl: requestApiUrl,
         captureSelection: shouldSelect
           ? () =>
-              navigation.captureProjectSelection({
+              captureProjectSelection({
                 requestApiUrl,
                 type: "select-created-project",
               })
           : undefined,
       });
     },
-    [apiUrl, mutateCreateProject, navigation],
+    [apiUrl, captureProjectSelection, mutateCreateProject],
   );
 
   const ensureProjectByName = useCallback(
@@ -97,14 +102,14 @@ export function ProjectActionsProvider({ children }: { children: ReactNode }) {
         apiUrl: requestApiUrl,
         captureSelection: options?.select
           ? () =>
-              navigation.captureProjectSelection({
+              captureProjectSelection({
                 requestApiUrl,
                 type: "select-ensured-project",
               })
           : undefined,
       });
     },
-    [apiUrl, mutateEnsureProjectByName, navigation],
+    [apiUrl, captureProjectSelection, mutateEnsureProjectByName],
   );
 
   const deleteProject = useCallback(
@@ -112,12 +117,12 @@ export function ProjectActionsProvider({ children }: { children: ReactNode }) {
       await mutateDeleteProject(projectId, {
         afterDeleteConfirmed: () => detachProjectReaders({ apiUrl, projectId }),
         captureDelete: () =>
-          navigation.captureProjectDelete({
+          captureProjectDelete({
             deletedProjectId: projectId,
           }),
       });
     },
-    [apiUrl, detachProjectReaders, mutateDeleteProject, navigation],
+    [apiUrl, captureProjectDelete, detachProjectReaders, mutateDeleteProject],
   );
 
   const actions = useMemo<ProjectActions>(

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -84,54 +84,45 @@ export function useThreadRename({
     },
   });
 
-  const resetRename = useCallback(() => {
+  const resetRename = () => {
     setRenameDraft(null);
-  }, []);
+  };
 
-  const cancelRename = useCallback(() => {
+  const cancelRename = () => {
     if (renameMutation.isPending) return;
     resetRename();
-  }, [renameMutation.isPending, resetRename]);
+  };
 
-  const startRename = useCallback(
-    (thread: ThreadRenameTarget) => {
-      if (renameMutation.isPending) return;
-      setRenameDraft({
-        name: thread.title,
-        scopeKey,
-        threadId: thread.id,
-      });
-    },
-    [renameMutation.isPending, scopeKey],
-  );
+  const startRename = (thread: ThreadRenameTarget) => {
+    if (renameMutation.isPending) return;
+    setRenameDraft({
+      name: thread.title,
+      scopeKey,
+      threadId: thread.id,
+    });
+  };
 
-  const setRenameName = useCallback(
-    (name: string) => {
-      setRenameDraft((current) =>
-        current?.scopeKey === scopeKey ? { ...current, name } : current,
-      );
-    },
-    [scopeKey],
-  );
+  const setRenameName = (name: string) => {
+    setRenameDraft((current) =>
+      current?.scopeKey === scopeKey ? { ...current, name } : current,
+    );
+  };
 
-  const submitRename = useCallback(
-    (thread: ThreadRenameTarget) => {
-      if (renameMutation.isPending || visibleDraft?.threadId !== thread.id)
-        return;
-      const title = normalizedThreadTitle(visibleDraft.name);
-      if (!title || title === thread.title) {
-        cancelRename();
-        return;
-      }
-      renameMutation.mutate({
-        apiUrl,
-        projectId,
-        threadId: thread.id,
-        title,
-      });
-    },
-    [apiUrl, cancelRename, projectId, renameMutation, visibleDraft],
-  );
+  const submitRename = (thread: ThreadRenameTarget) => {
+    if (renameMutation.isPending || visibleDraft?.threadId !== thread.id)
+      return;
+    const title = normalizedThreadTitle(visibleDraft.name);
+    if (!title || title === thread.title) {
+      cancelRename();
+      return;
+    }
+    renameMutation.mutate({
+      apiUrl,
+      projectId,
+      threadId: thread.id,
+      title,
+    });
+  };
 
   return {
     cancelRename,

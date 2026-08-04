@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
+import { useCallback } from "react";
 
 import type { ProjectActions } from "@/hooks/use-project-actions";
 import type { ProjectRead } from "@/lib/api/backend";
@@ -60,20 +60,12 @@ export function useProjectManagementActions({
     startDelete,
   } = rawDeleteDialog;
 
-  const deleteDialog = useMemo<ProjectDeleteDialogView>(
-    () => ({
-      confirmDelete,
-      deletePending,
-      handleDeleteDialogOpenChange,
-      pendingDeleteProject,
-    }),
-    [
-      confirmDelete,
-      deletePending,
-      handleDeleteDialogOpenChange,
-      pendingDeleteProject,
-    ],
-  );
+  const deleteDialog: ProjectDeleteDialogView = {
+    confirmDelete,
+    deletePending,
+    handleDeleteDialogOpenChange,
+    pendingDeleteProject,
+  };
 
   const requestDelete = useCallback(
     (project: ProjectActionTarget) => {
@@ -83,13 +75,10 @@ export function useProjectManagementActions({
     [cancelRename, startDelete],
   );
 
-  return useMemo(
-    () => ({
-      beginProjectAction: cancelRename,
-      deleteDialog,
-      renameAction,
-      requestDelete,
-    }),
-    [cancelRename, deleteDialog, renameAction, requestDelete],
-  );
+  return {
+    beginProjectAction: cancelRename,
+    deleteDialog,
+    renameAction,
+    requestDelete,
+  };
 }

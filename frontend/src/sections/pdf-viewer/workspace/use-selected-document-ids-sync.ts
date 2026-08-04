@@ -32,13 +32,15 @@ export function useSelectedDocumentIdsSync({
   >;
   viewerState: ViewerState;
 }) {
+  const { openDocumentIds } = viewerState;
+
   useEffect(() => {
     if (!isWorkspaceHydrated) {
       return;
     }
 
     const resolvedIds: string[] = [];
-    for (const viewerDocumentId of viewerState.openDocumentIds) {
+    for (const viewerDocumentId of openDocumentIds) {
       const backendDocumentId =
         viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
       if (backendDocumentId) {
@@ -51,9 +53,9 @@ export function useSelectedDocumentIdsSync({
     setSelectedDocumentIds(resolvedIds);
   }, [
     isWorkspaceHydrated,
+    openDocumentIds,
     selectedDocumentIds,
     setSelectedDocumentIds,
     viewerIdentity,
-    viewerState,
   ]);
 }

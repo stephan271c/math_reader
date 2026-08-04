@@ -153,26 +153,15 @@ function useThreadRunPresentation(): ThreadRunPresentation {
   const parserIsRunning = useAuiState((state) => state.thread.isRunning);
   const localThreadId = useAuiState((state) => state.threadListItem.id);
   const presentation = useMathReaderChatThreadPresentation(localThreadId);
-  return useMemo<ThreadRunPresentation>(
-    () => ({
-      canonicalHistoryPending: presentation.canonicalHistoryPending,
-      hasMoreOlderMessages: presentation.hasMoreOlderMessages,
-      isRunning: parserIsRunning || presentation.activity === "running",
-      isLoadingOlderMessages: presentation.isLoadingOlderMessages,
-      loadOlderMessages: presentation.loadOlderMessages,
-      reconnecting:
-        parserIsRunning && presentation.streamConnection === "reconnecting",
-    }),
-    [
-      parserIsRunning,
-      presentation.activity,
-      presentation.canonicalHistoryPending,
-      presentation.hasMoreOlderMessages,
-      presentation.isLoadingOlderMessages,
-      presentation.loadOlderMessages,
-      presentation.streamConnection,
-    ],
-  );
+  return {
+    canonicalHistoryPending: presentation.canonicalHistoryPending,
+    hasMoreOlderMessages: presentation.hasMoreOlderMessages,
+    isRunning: parserIsRunning || presentation.activity === "running",
+    isLoadingOlderMessages: presentation.isLoadingOlderMessages,
+    loadOlderMessages: presentation.loadOlderMessages,
+    reconnecting:
+      parserIsRunning && presentation.streamConnection === "reconnecting",
+  };
 }
 
 function RuntimeHumanMessage({ isRunning }: { isRunning: boolean }) {

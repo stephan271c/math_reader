@@ -116,28 +116,17 @@ export function useProjectRenameAction({
     ? isRenamePending(visibleDraft.projectId)
     : false;
 
-  return useMemo(
-    () => ({
-      cancelRename,
-      isRenamePending,
-      renameName: visibleDraft?.name ?? "",
-      renamePending,
-      renamingProjectId: visibleDraft?.projectId ?? null,
-      setRenameName: (name: string) =>
-        setDraft((current) =>
-          current?.scope === scope ? { ...current, name } : current,
-        ),
-      startRename,
-      submitRename,
-    }),
-    [
-      cancelRename,
-      isRenamePending,
-      renamePending,
-      scope,
-      startRename,
-      submitRename,
-      visibleDraft,
-    ],
-  );
+  return {
+    cancelRename,
+    isRenamePending,
+    renameName: visibleDraft?.name ?? "",
+    renamePending,
+    renamingProjectId: visibleDraft?.projectId ?? null,
+    setRenameName: (name: string) =>
+      setDraft((current) =>
+        current?.scope === scope ? { ...current, name } : current,
+      ),
+    startRename,
+    submitRename,
+  };
 }

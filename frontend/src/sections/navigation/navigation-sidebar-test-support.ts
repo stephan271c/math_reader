@@ -18,7 +18,10 @@ import { toast, type ToastT } from "sonner";
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
 import { ProjectActionsProvider } from "@/hooks/use-project-actions";
 import type { ChatThreadSummaryRead } from "@/lib/api-client/types.gen";
-import type { ProjectDocumentSummaryRead, ProjectRead } from "@/lib/api/backend";
+import type {
+  ProjectDocumentSummaryRead,
+  ProjectRead,
+} from "@/lib/api/backend";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ChatThread } from "@/lib/chat/types";
 import { SelectionProvider } from "@/providers/selection";
@@ -27,7 +30,9 @@ import {
   type SessionCleanupActions,
 } from "@/sections/chat/runtime/session-chat-runtime";
 import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
-import { PdfViewerProvider } from "@/sections/pdf-viewer/PdfViewerRuntime";
+import { PdfViewerAdapterRuntime } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-runtime";
+import { PdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
+import { PdfViewerUploadRuntime } from "@/sections/pdf-viewer/upload/pdf-viewer-upload-runtime";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
 import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import {
@@ -185,9 +190,17 @@ function SidebarHarness({
             ProjectActionsProvider,
             null,
             createElement(
-              PdfViewerProvider,
+              PdfViewerAdapterRuntime,
               null,
-              createElement(NavigationSidebar, { onCollapse: () => {} }),
+              createElement(
+                PdfViewerUploadRuntime,
+                null,
+                createElement(
+                  PdfViewerIdentityRuntime,
+                  null,
+                  createElement(NavigationSidebar, { onCollapse: () => {} }),
+                ),
+              ),
             ),
           ),
         ),

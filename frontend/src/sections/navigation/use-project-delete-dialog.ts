@@ -118,20 +118,11 @@ export function useProjectDeleteDialog({
     [closeDeleteDialog, deletePending],
   );
 
-  return useMemo(
-    () => ({
-      confirmDelete,
-      deletePending,
-      handleDeleteDialogOpenChange,
-      pendingDeleteProject,
-      startDelete,
-    }),
-    [
-      confirmDelete,
-      deletePending,
-      handleDeleteDialogOpenChange,
-      pendingDeleteProject,
-      startDelete,
-    ],
-  );
+  return {
+    confirmDelete,
+    deletePending,
+    handleDeleteDialogOpenChange,
+    pendingDeleteProject,
+    startDelete,
+  };
 }

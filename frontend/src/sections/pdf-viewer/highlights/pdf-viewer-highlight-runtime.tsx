@@ -46,6 +46,7 @@ export function PdfViewerHighlightRuntime({
   const pdfAdapter = usePdfAdapterHighlight();
   const documentFacade = usePdfViewerDocument();
   const viewerIdentity = usePdfViewerIdentityRuntime();
+  const { isBackendDocumentOpen } = viewerIdentity;
   const projectDocumentsQuery = useProjectDocuments(apiUrl, projectId);
   const projectDocuments = useMemo(
     () => projectDocumentsQuery.data ?? [],
@@ -61,11 +62,15 @@ export function PdfViewerHighlightRuntime({
     (backendDocumentId: string) =>
       ensureBackendDocumentOpenById({
         backendDocumentId,
-        isBackendDocumentOpen: viewerIdentity.isBackendDocumentOpen,
+        isBackendDocumentOpen,
         openBackendDocument: pdfAdapter.openBackendDocument,
         projectDocuments: projectDocumentsRef.current,
       }),
-    [pdfAdapter.openBackendDocument, projectDocumentsRef, viewerIdentity],
+    [
+      isBackendDocumentOpen,
+      pdfAdapter.openBackendDocument,
+      projectDocumentsRef,
+    ],
   );
   const { highlightBackendDocumentRegions, reserveDocumentHighlightFocus } =
     useDocumentHighlightActions({

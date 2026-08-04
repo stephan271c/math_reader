@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
   ArrowLeft,
   FileText,
@@ -76,17 +76,12 @@ export function SelectedProjectNavigationPane({
   } = useWorkspaceNavigation();
   const projectActions = useProjectActions();
   const selectedProjectId = requestedProjectId;
-  const selectedProject = useMemo(
-    () => projects.find((project) => project.id === selectedProjectId) ?? null,
-    [projects, selectedProjectId],
-  );
-  const handleDeleteSuccess = useCallback(() => {
-    onBack();
-  }, [onBack]);
+  const selectedProject =
+    projects.find((project) => project.id === selectedProjectId) ?? null;
   const { beginProjectAction, deleteDialog, renameAction, requestDelete } =
     useProjectManagementActions({
       apiUrl,
-      onDeleteSuccess: handleDeleteSuccess,
+      onDeleteSuccess: onBack,
       projectActions,
       projects,
       resetKey: selectedProjectId,
@@ -98,37 +93,33 @@ export function SelectedProjectNavigationPane({
     presentation.highlightedTab;
   const showingDocuments = presentation.content === "documents";
 
-  const selectDetailTab = useCallback(
-    (tab: Exclude<SelectedProjectHighlightedTab, null>) => {
-      if (!selectedProject) {
-        return;
-      }
-      if (tab === "documents") {
-        openProjectDocuments();
-      } else {
-        showProjectThreadHistory();
-      }
-    },
-    [openProjectDocuments, selectedProject, showProjectThreadHistory],
-  );
+  const selectDetailTab = (
+    tab: Exclude<SelectedProjectHighlightedTab, null>,
+  ) => {
+    if (!selectedProject) {
+      return;
+    }
+    if (tab === "documents") {
+      openProjectDocuments();
+    } else {
+      showProjectThreadHistory();
+    }
+  };
 
-  const startNewThread = useCallback(() => {
+  const startNewThread = () => {
     if (!selectedProject) {
       return;
     }
     startNewThreadInProject(selectedProject.id);
-  }, [selectedProject, startNewThreadInProject]);
+  };
 
-  const selectThread = useCallback(
-    (nextThreadId: string) => {
-      if (!selectedProject) {
-        return undefined;
-      }
-      selectProjectThread(selectedProject.id, nextThreadId);
+  const selectThread = (nextThreadId: string) => {
+    if (!selectedProject) {
       return undefined;
-    },
-    [selectProjectThread, selectedProject],
-  );
+    }
+    selectProjectThread(selectedProject.id, nextThreadId);
+    return undefined;
+  };
 
   return (
     <>

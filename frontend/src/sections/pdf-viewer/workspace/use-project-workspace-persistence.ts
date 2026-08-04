@@ -26,6 +26,7 @@ export function useProjectWorkspacePersistence({
   viewerIdentity,
   viewerState,
 }: UseProjectWorkspacePersistenceOptions) {
+  const { activeDocumentId, openDocumentIds } = viewerState;
   const syncProjectWorkspacePreferences = useWorkspaceStateStore(
     (state) => state.syncProjectWorkspacePreferences,
   );
@@ -41,16 +42,17 @@ export function useProjectWorkspacePersistence({
         currentPageByDocument,
         projectDocuments,
         viewerIdentity,
-        viewerState,
+        viewerState: { activeDocumentId, openDocumentIds },
       }),
     );
   }, [
+    activeDocumentId,
     currentPageByDocument,
     isWorkspaceHydrated,
+    openDocumentIds,
     projectDocuments,
     projectId,
     syncProjectWorkspacePreferences,
     viewerIdentity,
-    viewerState,
   ]);
 }

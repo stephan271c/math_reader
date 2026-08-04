@@ -132,9 +132,7 @@ test("cross-project thread click writes project and thread together and opens Ch
     { id: "project-1", name: "Project 1" },
     { id: "project-2", name: "Project 2" },
   ];
-  const selectedDocuments = [
-    documentFixture("doc-a", "Document A.pdf"),
-  ];
+  const selectedDocuments = [documentFixture("doc-a", "Document A.pdf")];
   const data = initialData({
     projectDocuments: selectedDocuments,
     projects,
@@ -468,9 +466,7 @@ test("rapid thread and project plus clicks leave detail on the latest action", a
     { id: "project-1", name: "Project 1" },
     { id: "project-2", name: "Project 2" },
   ];
-  const selectedDocuments = [
-    documentFixture("doc-a", "Document A.pdf"),
-  ];
+  const selectedDocuments = [documentFixture("doc-a", "Document A.pdf")];
   const data = initialData({
     projectDocuments: selectedDocuments,
     projects,
@@ -587,4 +583,7 @@ test("selected project tab click is not overwritten by thread route completion",
     "true",
   );
   assert.ok(view.getByRole("button", { name: "Upload PDF" }));
+  await act(async () => {
+    await Promise.resolve();
+  });
 });

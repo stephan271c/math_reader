@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef } from "react";
+import { useMemo, useRef } from "react";
 import {
   useMutation,
   useMutationState,
@@ -165,32 +165,29 @@ export function useDocumentProcessingRetry(
     },
   });
 
-  const retryProcessing = useCallback(
-    async (intent: DocumentProcessingRetryIntent) => {
-      const documentId = intent.documentId;
-      if (
-        inFlightDocumentIdsRef.current.has(documentId) ||
-        retryingDocumentIds.has(documentId)
-      ) {
-        return;
-      }
+  const retryProcessing = async (intent: DocumentProcessingRetryIntent) => {
+    const documentId = intent.documentId;
+    if (
+      inFlightDocumentIdsRef.current.has(documentId) ||
+      retryingDocumentIds.has(documentId)
+    ) {
+      return;
+    }
 
-      inFlightDocumentIdsRef.current.add(documentId);
-      try {
-        await mutateAsync({
-          apiUrl,
-          extractionSettings,
-          intent,
-          projectId,
-        });
-      } catch {
-        // onError owns user-visible failure handling.
-      } finally {
-        inFlightDocumentIdsRef.current.delete(documentId);
-      }
-    },
-    [apiUrl, extractionSettings, mutateAsync, projectId, retryingDocumentIds],
-  );
+    inFlightDocumentIdsRef.current.add(documentId);
+    try {
+      await mutateAsync({
+        apiUrl,
+        extractionSettings,
+        intent,
+        projectId,
+      });
+    } catch {
+      // onError owns user-visible failure handling.
+    } finally {
+      inFlightDocumentIdsRef.current.delete(documentId);
+    }
+  };
 
   return {
     retryingDocumentIds,

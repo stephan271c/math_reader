@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { FolderPlus, PanelLeftClose } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -45,15 +45,11 @@ export function ProjectFolderSidebar({
     });
   const requiresProject = !loading && projects.length === 0;
 
-  const createAndSelectProject = useCallback(
-    (name: string) =>
-      projectActions.createProject(name, {
-        preservePendingNewThreadSubmission:
-          !threadId && Boolean(activeProjectId),
-        select: true,
-      }),
-    [activeProjectId, projectActions, threadId],
-  );
+  const createAndSelectProject = (name: string) =>
+    projectActions.createProject(name, {
+      preservePendingNewThreadSubmission: !threadId && Boolean(activeProjectId),
+      select: true,
+    });
   const createDraft = useCreateProjectDraft({
     apiUrl,
     createAndSelectProject,
@@ -85,7 +81,7 @@ export function ProjectFolderSidebar({
     });
   }, [projects]);
 
-  const toggleProjectExpanded = useCallback((projectId: string) => {
+  const toggleProjectExpanded = (projectId: string) => {
     setExpandedProjectIds((currentProjectIds) => {
       const nextProjectIds = new Set(currentProjectIds);
       if (nextProjectIds.has(projectId)) {
@@ -95,31 +91,25 @@ export function ProjectFolderSidebar({
       }
       return nextProjectIds;
     });
-  }, []);
+  };
 
-  const setProjectVisibleThreadCount = useCallback(
-    (projectId: string, visibleThreadCount: number) => {
-      setVisibleThreadCountByProject((currentCounts) => ({
-        ...currentCounts,
-        [projectId]: visibleThreadCount,
-      }));
-    },
-    [],
-  );
+  const setProjectVisibleThreadCount = (
+    projectId: string,
+    visibleThreadCount: number,
+  ) => {
+    setVisibleThreadCountByProject((currentCounts) => ({
+      ...currentCounts,
+      [projectId]: visibleThreadCount,
+    }));
+  };
 
-  const selectThread = useCallback(
-    (project: ProjectRead, nextThreadId: string) => {
-      selectProjectThread(project.id, nextThreadId);
-    },
-    [selectProjectThread],
-  );
+  const selectThread = (project: ProjectRead, nextThreadId: string) => {
+    selectProjectThread(project.id, nextThreadId);
+  };
 
-  const startNewThread = useCallback(
-    (project: ProjectRead) => {
-      startNewThreadInProject(project.id);
-    },
-    [startNewThreadInProject],
-  );
+  const startNewThread = (project: ProjectRead) => {
+    startNewThreadInProject(project.id);
+  };
 
   return (
     <>

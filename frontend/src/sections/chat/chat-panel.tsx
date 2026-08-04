@@ -78,111 +78,93 @@ export function ChatPanel() {
     [apiUrl, hideToolCalls, showReasoning],
   );
 
-  const captureRunContext = useCallback(
-    (
-      selections: MathReaderRunContext["selections"],
-      expectedScope: VisibleWorkspaceScope,
-      acknowledgedWorkspaceState:
-        MathReaderRunContext["workspaceState"] | null = null,
-    ): MathReaderRunContext | null => {
-      if (!expectedScope.projectId) {
-        toast.error(MISSING_PROJECT_MESSAGE);
-        return null;
-      }
-      const workspaceCapture = captureWorkspaceRef.current?.() ?? null;
-      const workspaceState =
-        workspaceCapture &&
-        sameVisibleWorkspaceScope(workspaceCapture.scope, expectedScope)
-          ? workspaceCapture.payload
-          : // A queued navigation can replace A's live capture with B's before
-            // A's acknowledged submit resumes. Never attach B's workspace to
-            // A: use the snapshot accepted by A's initialization instead. The
-            // tradeoff is a normally millisecond-scale window in which a final
-            // A-only viewer change is not retained, without adding per-action
-            // state or navigation choreography for that rare race.
-            acknowledgedWorkspaceState;
-      if (!workspaceState) {
-        toast.error("The reader workspace is not ready for chat.");
-        return null;
-      }
-      return {
-        selections,
-        settings: agentSettingsRef.current,
-        workspaceState,
-      };
-    },
-    [agentSettingsRef, captureWorkspaceRef],
-  );
+  const captureRunContext = (
+    selections: MathReaderRunContext["selections"],
+    expectedScope: VisibleWorkspaceScope,
+    acknowledgedWorkspaceState:
+      MathReaderRunContext["workspaceState"] | null = null,
+  ): MathReaderRunContext | null => {
+    if (!expectedScope.projectId) {
+      toast.error(MISSING_PROJECT_MESSAGE);
+      return null;
+    }
+    const workspaceCapture = captureWorkspaceRef.current?.() ?? null;
+    const workspaceState =
+      workspaceCapture &&
+      sameVisibleWorkspaceScope(workspaceCapture.scope, expectedScope)
+        ? workspaceCapture.payload
+        : // A queued navigation can replace A's live capture with B's before
+          // A's acknowledged submit resumes. Never attach B's workspace to
+          // A: use the snapshot accepted by A's initialization instead. The
+          // tradeoff is a normally millisecond-scale window in which a final
+          // A-only viewer change is not retained, without adding per-action
+          // state or navigation choreography for that rare race.
+          acknowledgedWorkspaceState;
+    if (!workspaceState) {
+      toast.error("The reader workspace is not ready for chat.");
+      return null;
+    }
+    return {
+      selections,
+      settings: agentSettingsRef.current,
+      workspaceState,
+    };
+  };
   const captureRunContextRef = useLatestRef(captureRunContext);
   const pendingSelectionsRef = useLatestRef(pendingSelections);
   const workspaceCaptureReadinessRef = useLatestRef(workspaceCaptureReadiness);
 
-  const handleSubmit = useCallback(
-    (event: { preventDefault: () => void }) => {
-      event.preventDefault();
-      if (
-        hasResolvingSelection ||
-        workspaceCaptureReadinessRef.current !== "ready"
-      ) {
+  const handleSubmit = (event: { preventDefault: () => void }) => {
+    event.preventDefault();
+    if (
+      hasResolvingSelection ||
+      workspaceCaptureReadinessRef.current !== "ready"
+    ) {
+      return;
+    }
+    void (async () => {
+      const result = await submitToLocalThread({
+        localThreadId,
+        onPreparedSubmission: ({ entries, scope, submissionId }) =>
+          handoffPendingEntries(
+            {
+              ...scope,
+              localThreadId,
+              submissionId,
+            },
+            entries,
+          ),
+        readPendingSelections: () => pendingSelectionsRef.current,
+      });
+      if (result.type === "submitted") {
+        removePendingEntries(result.pendingEntryIds.map((id) => ({ id })));
         return;
       }
-      void (async () => {
-        const result = await submitToLocalThread({
-          localThreadId,
-          onPreparedSubmission: ({
-            entries,
-            scope,
-            submissionId,
-          }) =>
-            handoffPendingEntries(
-              {
-                ...scope,
-                localThreadId,
-                submissionId,
-              },
-              entries,
-            ),
-          readPendingSelections: () => pendingSelectionsRef.current,
-        });
-        if (result.type === "submitted") {
-          removePendingEntries(result.pendingEntryIds.map((id) => ({ id })));
-          return;
+      if (result.type === "blocked") {
+        if (result.reason === "opening") {
+          toast.error("Wait for the selected chat to finish opening.");
+        } else if (result.reason === "missing-project") {
+          toast.error(MISSING_PROJECT_MESSAGE);
+        } else if (workspaceCaptureReadinessRef.current === "ready") {
+          toast.error("The reader workspace is not ready for chat.");
         }
-        if (result.type === "blocked") {
-          if (result.reason === "opening") {
-            toast.error("Wait for the selected chat to finish opening.");
-          } else if (result.reason === "missing-project") {
-            toast.error(MISSING_PROJECT_MESSAGE);
-          } else if (workspaceCaptureReadinessRef.current === "ready") {
-            toast.error("The reader workspace is not ready for chat.");
-          }
-          return;
-        }
-        if (result.type === "failed") {
-          toast.error(
-            result.wasDraft
-              ? "Unable to start this chat."
-              : "Unable to send this message.",
-            {
-              description:
-                result.error instanceof Error
-                  ? result.error.message
-                  : "Please try again.",
-            },
-          );
-        }
-      })();
-    },
-    [
-      localThreadId,
-      hasResolvingSelection,
-      handoffPendingEntries,
-      pendingSelectionsRef,
-      removePendingEntries,
-      submitToLocalThread,
-      workspaceCaptureReadinessRef,
-    ],
-  );
+        return;
+      }
+      if (result.type === "failed") {
+        toast.error(
+          result.wasDraft
+            ? "Unable to start this chat."
+            : "Unable to send this message.",
+          {
+            description:
+              result.error instanceof Error
+                ? result.error.message
+                : "Please try again.",
+          },
+        );
+      }
+    })();
+  };
 
   const createEditRunContext = useCallback(
     () =>
@@ -248,7 +230,7 @@ export function ChatPanel() {
     [apiUrl, captureWorkspaceRef, navigation, projectId, queryClient, threadId],
   );
 
-  const handleNewThread = useCallback(() => {
+  const handleNewThread = () => {
     void (async () => {
       try {
         const outcome = await startNewDraft();
@@ -266,7 +248,7 @@ export function ChatPanel() {
         });
       }
     })();
-  }, [navigation, startNewDraft]);
+  };
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-transparent">

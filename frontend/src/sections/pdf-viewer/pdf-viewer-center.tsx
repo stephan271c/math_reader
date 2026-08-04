@@ -1,6 +1,5 @@
 "use client";
 
-import { useCallback } from "react";
 import { FileText, PanelsTopLeft } from "lucide-react";
 
 import { cn } from "@/lib/utils";
@@ -22,21 +21,18 @@ export function PdfViewerCenter() {
   const viewerInteractionDisabled =
     Boolean(hydrationFailure) || !hasOpenDocuments;
 
-  const handleDrop = useCallback(
-    (e: React.DragEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const file = e.dataTransfer.files[0];
-      if (!file) return;
-      void openLocalDocument(file);
-    },
-    [openLocalDocument],
-  );
-
-  const handleDragOver = useCallback((e: React.DragEvent) => {
+  const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
-  }, []);
+    const file = e.dataTransfer.files[0];
+    if (!file) return;
+    void openLocalDocument(file);
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
 
   return (
     <div className="relative flex h-full flex-col overflow-hidden rounded-[28px] border border-slate-200 bg-white shadow-[0_24px_60px_-30px_rgba(15,23,42,0.35)]">

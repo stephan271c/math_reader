@@ -15,9 +15,11 @@ export function usePendingSelectionDocumentCleanup({
   viewerIdentity: ViewerDocumentIdentityResolver;
   viewerState: ViewerState;
 }) {
+  const { openDocumentIds } = viewerState;
+
   useEffect(() => {
     const closedEntries = pendingSelections.filter((entry) => {
-      const viewerDocumentOpen = viewerState.openDocumentIds.includes(
+      const viewerDocumentOpen = openDocumentIds.includes(
         entry.viewerDocumentId,
       );
       const backendDocumentOpen =
@@ -29,5 +31,10 @@ export function usePendingSelectionDocumentCleanup({
     if (closedEntries.length > 0) {
       removePendingEntries(closedEntries);
     }
-  }, [pendingSelections, removePendingEntries, viewerIdentity, viewerState]);
+  }, [
+    openDocumentIds,
+    pendingSelections,
+    removePendingEntries,
+    viewerIdentity,
+  ]);
 }
