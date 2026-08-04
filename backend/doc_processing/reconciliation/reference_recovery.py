@@ -185,7 +185,7 @@ def _accepted_reference_proof_owners(
             continue
         candidate = location.accepted.candidate
         proof_span = TextSpan(candidate.start, candidate.end)
-        if proof_span.start < owner_span.end or statement_spans.overlaps(proof_span):
+        if statement_spans.overlaps(proof_span):
             continue
         accepted[proof.proof_id] = owner_index
         occupied_owners.add(owner_index)

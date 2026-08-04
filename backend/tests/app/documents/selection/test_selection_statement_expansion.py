@@ -360,12 +360,12 @@ def test_offset_scoring_handles_proof_only_span() -> None:
     assert scored.expanded_offsets == SelectionOffsets(start=10, end=30)
 
 
-def test_offset_scoring_computes_combined_record_coverage() -> None:
+def test_offset_scoring_combines_preceding_proof_and_statement() -> None:
     statement = _statement_record(
-        markdown_start_offset=0,
-        markdown_end_offset=20,
-        proof_markdown_start_offset=30,
-        proof_markdown_end_offset=50,
+        markdown_start_offset=30,
+        markdown_end_offset=50,
+        proof_markdown_start_offset=0,
+        proof_markdown_end_offset=20,
     )
 
     scored = _score_statement_by_offsets(statement, start=10, end=40)

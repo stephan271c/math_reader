@@ -9,11 +9,17 @@ from doc_processing.extraction.statement_location import (
     SHORT_MISMATCH_UNBOUNDED_ANOMALY,
     LocatedSpan,
     StatementLocationRequest,
+    StatementRowLocationResult,
+    StatementLocationWorkCounters,
     apply_statement_highlight_safety_guard,
     content_validation_payload,
     locate_statement_spans_joint,
     statement_location_audit_payload,
     statement_location_is_canonical,
+)
+from doc_processing.extraction.prepared_statement_search import (
+    PreparedStatementSearchContext,
+    StatementSearchPreparationCounters,
 )
 from doc_processing.text_spans import TextSpan
 from doc_processing.matching.evidence import collect_token_evidence
@@ -29,6 +35,26 @@ def _locate(markdown: str, *statements: str):
         [StatementLocationRequest(statement, None) for statement in statements],
         document_markdown=markdown,
     )
+
+
+def test_joint_location_prepares_shared_scope_and_query_once() -> None:
+    statement = "Lemma. Every compact metric space is complete."
+    markdown = f"{statement}\n\n{statement}"
+    counters = StatementSearchPreparationCounters()
+    context = PreparedStatementSearchContext(counters=counters)
+
+    located = locate_statement_spans_joint(
+        [
+            StatementLocationRequest(statement, None),
+            StatementLocationRequest(statement, None),
+        ],
+        document_markdown=markdown,
+        search_context=context,
+    )
+
+    assert all(item.document_span is not None for item in located)
+    assert counters.scope_preparations == 1
+    assert counters.query_preparations == 1
 
 
 def test_located_span_derives_prefix_state_and_rejects_contradictions() -> None:
@@ -152,6 +178,177 @@ def test_exact_document_span_rejects_geometry_outside_markdown() -> None:
         )
 
 
+def test_statement_row_location_result_retains_shared_location_evidence() -> None:
+    statement = "Lemma. Alpha is bounded."
+    source = f"{statement}\n\nProof. Immediate."
+    context = PreparedStatementSearchContext()
+    scope = context.prepare_scope(
+        scope_id="part:intro:0",
+        raw_text=source,
+        document_start=20,
+    )
+    location = LocatedSpan(
+        source_span=(0, len(statement)),
+        document_span=(20, 20 + len(statement)),
+        location_method="exact_raw",
+        start_evidence="raw_exact",
+        end_evidence="raw_exact",
+        structural_bounds=(20, 20 + len(source)),
+    )
+    validation = classify_statement_span_text(
+        ocr_slice=statement,
+        statement_text=statement,
+    )
+    canonical = CanonicalStatementLocation(location, validation)
+    proof_start = 20 + source.index("Proof.")
+
+    result = StatementRowLocationResult(
+        statement_text=statement,
+        location=location,
+        validation=validation,
+        canonical_location=canonical,
+        prepared_scope=scope,
+        proof_occurrence_starts=(proof_start,),
+    )
+
+    assert result.location is location
+    assert result.validation is validation
+    assert result.canonical_location is canonical
+    assert result.prepared_scope is scope
+    assert result.proof_occurrence_starts == (proof_start,)
+    assert result.abstention_reason is None
+    with pytest.raises(AttributeError):
+        result.abstention_reason = "late_abstention"  # type: ignore[misc]
+
+
+def test_statement_row_location_result_retains_bounded_abstention() -> None:
+    source = "Lemma. Alpha source-only ending."
+    statement = "Lemma. Alpha."
+    context = PreparedStatementSearchContext()
+    scope = context.prepare_scope(
+        scope_id="document",
+        raw_text=source,
+        document_start=0,
+    )
+    location = LocatedSpan(
+        source_span=(0, len(source)),
+        document_span=(0, len(source)),
+        location_method="bounded_one_sided",
+        start_evidence="prefix_anchor",
+        end_evidence="part_boundary",
+        structural_bounds=(0, len(source)),
+    )
+    validation = classify_statement_span_text(
+        ocr_slice=source,
+        statement_text=statement,
+    )
+
+    result = StatementRowLocationResult(
+        statement_text=statement,
+        location=location,
+        validation=validation,
+        canonical_location=None,
+        prepared_scope=scope,
+        proof_occurrence_starts=(),
+        abstention_reason="statement_content_mismatch",
+    )
+
+    assert result.location is location
+    assert result.canonical_location is None
+    assert result.abstention_reason == "statement_content_mismatch"
+
+
+def test_statement_row_location_result_rejects_inconsistent_canonical_projection() -> (
+    None
+):
+    statement = "Lemma. Alpha is bounded."
+    context = PreparedStatementSearchContext()
+    scope = context.prepare_scope(
+        scope_id="document",
+        raw_text=statement,
+        document_start=0,
+    )
+    location = LocatedSpan(
+        source_span=(0, len(statement)),
+        document_span=(0, len(statement)),
+        location_method="exact_raw",
+        start_evidence="raw_exact",
+        end_evidence="raw_exact",
+    )
+    validation = classify_statement_span_text(
+        ocr_slice=statement,
+        statement_text=statement,
+    )
+
+    with pytest.raises(ValueError, match="requires a canonical row projection"):
+        StatementRowLocationResult(
+            statement_text=statement,
+            location=location,
+            validation=validation,
+            canonical_location=None,
+            prepared_scope=scope,
+            proof_occurrence_starts=(),
+        )
+
+    equivalent_location = LocatedSpan(
+        source_span=(0, len(statement)),
+        document_span=(0, len(statement)),
+        location_method="exact_raw",
+        start_evidence="raw_exact",
+        end_evidence="raw_exact",
+    )
+    with pytest.raises(ValueError, match="must project the selected location"):
+        StatementRowLocationResult(
+            statement_text=statement,
+            location=location,
+            validation=validation,
+            canonical_location=CanonicalStatementLocation(
+                equivalent_location,
+                validation,
+            ),
+            prepared_scope=scope,
+            proof_occurrence_starts=(),
+        )
+
+
+@pytest.mark.parametrize(
+    "proof_starts",
+    [
+        (27, 24),
+        (24, 24),
+        (19,),
+        (41,),
+    ],
+)
+def test_statement_row_location_result_rejects_invalid_proof_occurrence_starts(
+    proof_starts: tuple[int, ...],
+) -> None:
+    context = PreparedStatementSearchContext()
+    scope = context.prepare_scope(
+        scope_id="part:intro:0",
+        raw_text="twenty characters....",
+        document_start=20,
+    )
+    location = LocatedSpan(source_span=None, document_span=None)
+    validation = classify_statement_span_offsets(
+        document_markdown=scope.raw_text,
+        statement_text="absent",
+        start=None,
+        end=None,
+    )
+
+    with pytest.raises(ValueError, match="proof occurrence starts"):
+        StatementRowLocationResult(
+            statement_text="absent",
+            location=location,
+            validation=validation,
+            canonical_location=None,
+            prepared_scope=scope,
+            proof_occurrence_starts=proof_starts,
+            abstention_reason="statement_unlocated",
+        )
+
+
 def test_joint_location_assigns_repeated_occurrences_in_source_order() -> None:
     statement = "Lemma. Every compact metric space is complete."
     markdown = f"{statement}\n\nInterlude.\n\n{statement}"
@@ -164,6 +361,92 @@ def test_joint_location_assigns_repeated_occurrences_in_source_order() -> None:
     ]
     assert located[0].tie_count == 2
     assert located[1].tie_count == 2
+
+
+def test_single_repeated_exact_surface_abstains_without_fuzzy_work() -> None:
+    statement = "Lemma. Every compact metric space is complete."
+    markdown = f"{statement}\n\nInterlude.\n\n{statement}"
+    counters = StatementLocationWorkCounters()
+
+    [located] = locate_statement_spans_joint(
+        [StatementLocationRequest(statement, None)],
+        document_markdown=markdown,
+        work_counters=counters,
+    )
+
+    assert located.document_span is None
+    assert located.tie_count == 2
+    assert len(located.alternatives) >= 2
+    assert sum(item.method == "exact_raw" for item in located.alternatives) == 2
+    assert counters.structural_queries == 0
+    assert counters.fuzzy_queries == 0
+
+
+def test_crossing_unique_exact_anchors_keep_order_independent_spans() -> None:
+    first = "Theorem A. Alpha body is unique."
+    second = "Theorem B. Beta body is unique."
+    markdown = f"{first}\n\n{second}"
+
+    located = _locate(markdown, second, first)
+
+    assert [item.document_span for item in located] == [
+        (len(first) + 2, len(markdown)),
+        (0, len(first)),
+    ]
+    assert all(item.location_method == "exact_raw" for item in located)
+
+
+def test_exact_hard_anchor_skips_structural_and_fuzzy_tiers() -> None:
+    statement = "Theorem. Exact source text resolves immediately."
+    counters = StatementLocationWorkCounters()
+
+    [located] = locate_statement_spans_joint(
+        [StatementLocationRequest(statement, None)],
+        document_markdown=statement,
+        work_counters=counters,
+    )
+
+    assert located.document_span == (0, len(statement))
+    assert counters.light_exact_queries == 1
+    assert counters.token_exact_queries == 0
+    assert counters.structural_queries == 0
+    assert counters.fuzzy_queries == 0
+    assert counters.semi_global_alignments == 0
+
+
+def test_competing_case_surfaces_do_not_both_claim_one_occurrence() -> None:
+    markdown = "THEOREM. ALPHA BETA GAMMA."
+
+    located = _locate(
+        markdown,
+        "Theorem. Alpha beta gamma.",
+        markdown,
+    )
+
+    assert located[0].document_span is None
+    assert located[1].document_span == (0, len(markdown))
+    assert located[1].location_method == "exact_raw"
+
+
+def test_fuzzy_tier_runs_only_for_the_unresolved_row() -> None:
+    exact = "Theorem. Exact alpha beta gamma."
+    source_fuzzy = "Lemma. alpha beta gamma source-only middle clause final omega."
+    query_fuzzy = "Lemma. alpha beta gamma final omega."
+    markdown = f"{exact}\n\n{source_fuzzy}"
+    counters = StatementLocationWorkCounters()
+
+    located = locate_statement_spans_joint(
+        [
+            StatementLocationRequest(exact, None),
+            StatementLocationRequest(query_fuzzy, None),
+        ],
+        document_markdown=markdown,
+        work_counters=counters,
+    )
+
+    assert located[0].document_span == (0, len(exact))
+    assert located[1].document_span is not None
+    assert counters.fuzzy_queries == 1
 
 
 def test_joint_location_assigns_repeated_prefix_openings_to_distinct_paragraphs() -> (
@@ -323,7 +606,9 @@ def test_candidate_work_limit_is_observable() -> None:
 
     [location] = _locate(markdown, "common anchor alpha beta changed delta")
 
-    assert location.document_span is not None
+    assert location.document_span is None
+    assert location.alternatives
+    assert location.tie_count > 1
     assert location.candidate_truncated
 
 

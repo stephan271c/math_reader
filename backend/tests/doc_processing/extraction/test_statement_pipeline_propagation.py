@@ -413,7 +413,7 @@ async def test_statement_pipeline_attaches_proof_offsets_from_same_part(
     assert statement["proof_markdown_end_offset"] == proof_start + len(proof_text)
     assert statement["pdf_regions"]
     assert statement["proof_pdf_regions"]
-    assert proof_location_calls == 1
+    assert proof_location_calls == 0
     assert "source_chunk" not in statement
     assert "source_offsets" not in statement
     assert "proof_source_offsets" not in statement
@@ -506,7 +506,12 @@ async def test_statement_pipeline_matches_aux_rendered_reference_body(
         extraction_payloads=[
             _normalized_payload(
                 source_file="chunk_001.md",
-                response=[_statement_payload(statement=rendered)],
+                response=[
+                    {
+                        **_statement_payload(statement=rendered),
+                        "author_label": "4.3",
+                    }
+                ],
             )
         ],
         tex_result=tex_result,

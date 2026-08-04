@@ -905,7 +905,6 @@ def _reconcile_statements(
         statements,
         locations=llm_locations,
     )
-    location_index = build_ocr_location_index(markdown_text)
     if tex_result is None or tex_result.status not in {"available", "partial"}:
         union, origins, _, statement_locations, _ = _build_union(
             [], llm_rows, markdown_text, False
@@ -921,6 +920,7 @@ def _reconcile_statements(
             statement_locations=tuple(sorted(statement_locations.items())),
         )
 
+    location_index = build_ocr_location_index(markdown_text)
     matching_projection = build_rendered_tex_matching_projection(tex_result)
     tex_rows: list[_TexRow] = []
     for index, statement in enumerate(tex_result.statements):

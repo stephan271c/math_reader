@@ -31,6 +31,7 @@ from .intervals import SpanIndex
 from .location import OcrLocationDecision, OcrLocationIndex, locate_ocr_content
 
 _PROOF_UNCERTAINTY_BUFFER_CHARS = 64
+_PRECEDING_PROOF_SEARCH_MAX_CHARS = 4096
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +63,6 @@ def _proof_owner_from_visible_claim(
     methods_by_candidate: dict[int, str] = {}
     conflicting_evidence = False
     wrong_type_evidence = False
-    forward_evidence = False
     llm_by_index = {row.position: row for row in llm_rows}
     for row in tex_rows:
         statement = row.statement
@@ -116,9 +116,6 @@ def _proof_owner_from_visible_claim(
 
         if not evidence_methods:
             continue
-        if not _source_precedes(statement, proof):
-            forward_evidence = True
-            continue
         methods_by_candidate[row.position] = (
             "tex_visible"
             if "tex_visible" in evidence_methods
@@ -138,8 +135,6 @@ def _proof_owner_from_visible_claim(
         failure = "ambiguous"
     elif conflicting_evidence:
         failure = "conflicting"
-    elif forward_evidence:
-        failure = "forward_owner"
     elif wrong_type_evidence:
         failure = "wrong_type"
     else:
@@ -246,6 +241,7 @@ def locate_proof_evidence(
             else None
         )
         search_start = 0
+        owner_span: TextSpan | None = None
         if owner_index is not None:
             owner = tex_rows[owner_index]
             owner_span = (
@@ -286,6 +282,39 @@ def locate_proof_evidence(
             policy=policy,
             location_index=location_index,
         )
+        if (
+            owner_index is not None
+            and owner_span is not None
+            and location.accepted is None
+        ):
+            preceding_boundaries = [
+                span.end
+                for span in (
+                    *(
+                        row.canonical_location.span
+                        if row.canonical_location is not None
+                        else row.recovery_span
+                        for row in tex_rows
+                        if row.position != owner_index
+                    ),
+                    *(row.span for row in llm_rows),
+                )
+                if span is not None and span.end <= owner_span.start
+            ]
+            preceding_start = max(
+                max(0, owner_span.start - _PRECEDING_PROOF_SEARCH_MAX_CHARS),
+                max(preceding_boundaries, default=0),
+            )
+            location = locate_ocr_content(
+                markdown_text,
+                proof_text,
+                start=preceding_start,
+                end=owner_span.start,
+                kind="proof",
+                display_number=tex_rows[owner_index].statement.display_number,
+                policy=policy,
+                location_index=location_index,
+            )
         evidence[proof.proof_id] = ProofLocationEvidence(
             ownership=ownership,
             owner_tex_index=owner_index,
@@ -342,11 +371,11 @@ def repair_proof_hazards(
                 document_length=len(markdown_text),
             )
         )
-    for row in llm_rows:
+    for row_index, row in enumerate(llm_rows):
         proof = row.payload.proof
         if not proof or not proof.strip():
             continue
-        location = locate_ocr_content(
+        following_location = locate_ocr_content(
             markdown_text,
             proof,
             start=row.span.end if row.span is not None else 0,
@@ -354,12 +383,39 @@ def repair_proof_hazards(
             policy=policy,
             location_index=location_index,
         )
-        spans.extend(
-            _proof_hazard_spans(
-                location,
-                document_length=len(markdown_text),
+        locations = [following_location]
+        if following_location.geometry_candidate is None and row.span is not None:
+            preceding_statement_end = max(
+                (
+                    prior.span.end
+                    for prior in llm_rows[:row_index]
+                    if prior.span is not None and prior.span.end <= row.span.start
+                ),
+                default=max(
+                    0,
+                    row.span.start - _PRECEDING_PROOF_SEARCH_MAX_CHARS,
+                ),
             )
-        )
+            preceding_location = locate_ocr_content(
+                markdown_text,
+                proof,
+                start=max(
+                    preceding_statement_end,
+                    row.span.start - _PRECEDING_PROOF_SEARCH_MAX_CHARS,
+                ),
+                end=row.span.start,
+                kind="proof",
+                policy=policy,
+                location_index=location_index,
+            )
+            locations.append(preceding_location)
+        for location in locations:
+            spans.extend(
+                _proof_hazard_spans(
+                    location,
+                    document_length=len(markdown_text),
+                )
+            )
     return tuple(sorted(set(spans), key=lambda span: (span.start, span.end)))
 
 
@@ -418,7 +474,6 @@ def reconcile_proofs(
             continue
         assert ownership.owner_statement_id is not None
         owner_index = owner_index_by_id[ownership.owner_statement_id]
-        owner = tex_rows[owner_index].statement
         final_index = mapping.get(owner_index)
         owner_location = (
             statement_locations.get(final_index) if final_index is not None else None
@@ -426,26 +481,6 @@ def reconcile_proofs(
         if owner_location is None:
             owner_location = tex_rows[owner_index].canonical_location
         owner_span = owner_location.span if owner_location is not None else None
-        if not _source_precedes(owner, proof):
-            failed_ownership = replace(
-                ownership,
-                status="failed",
-                owner_statement_id=None,
-                method=None,
-                failure="forward_owner",
-            )
-            decisions.append(
-                ProofDecision(
-                    proof_id=proof.proof_id,
-                    ownership=failed_ownership,
-                    owner_tex_index=None,
-                    decision="ambiguous",
-                    owner_final_index=None,
-                    location_method=None,
-                    reason="proof does not follow its owner in TeX source",
-                )
-            )
-            continue
         if final_index is not None and owner_index in occupied_proof_owners:
             decisions.append(
                 ProofDecision(
@@ -469,6 +504,24 @@ def reconcile_proofs(
                 PreparedStatementContent.from_text(existing),
             )
             compatible = policy.proof_gate.accepts(existing_score)
+            reusable_location = (
+                proof_evidence.location.geometry_candidate
+                if compatible and proof_evidence.location is not None
+                else None
+            )
+            reusable_span = (
+                TextSpan(
+                    reusable_location.candidate.start,
+                    reusable_location.candidate.end,
+                )
+                if reusable_location is not None
+                else None
+            )
+            if reusable_span is not None and finalized_span_index.overlaps(
+                reusable_span
+            ):
+                reusable_location = None
+                reusable_span = None
             occupied_proof_owners.add(owner_index)
             decisions.append(
                 ProofDecision(
@@ -479,7 +532,17 @@ def reconcile_proofs(
                         "already_complete" if compatible else "attachment_conflict"
                     ),
                     owner_final_index=final_index,
-                    location_method=None,
+                    location_method=(
+                        reusable_location.candidate.method
+                        if reusable_location is not None
+                        else None
+                    ),
+                    markdown_start_offset=(
+                        reusable_span.start if reusable_span is not None else None
+                    ),
+                    markdown_end_offset=(
+                        reusable_span.end if reusable_span is not None else None
+                    ),
                     score=existing_score.ordered_similarity,
                     reason=(
                         "existing LLM proof is complete"
@@ -542,10 +605,7 @@ def reconcile_proofs(
             continue
         candidate = location.accepted.candidate
         span = TextSpan(candidate.start, candidate.end)
-        if span.start < owner_span.end:
-            decision_kind = "before_owner"
-            reason = "proof OCR span is not strictly after its owner"
-        elif finalized_span_index.overlaps(span):
+        if finalized_span_index.overlaps(span):
             decision_kind = "statement_overlap"
             reason = "proof OCR span overlaps finalized statement content"
         elif final_index is None:

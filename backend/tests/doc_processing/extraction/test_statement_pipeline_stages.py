@@ -6,6 +6,7 @@ from typing import Any, cast
 
 import pytest
 
+import doc_processing.extraction.region_enrichment as region_enrichment_module
 from doc_processing.extraction.chunks import build_markdown_chunks
 from doc_processing.extraction.contracts import (
     ExtractionConfig,
@@ -104,6 +105,7 @@ def _base_stage(
         statements=cast(Any, reconciliation.statements),
         highlighted_statements=0,
         statement_span_counts={},
+        proof_span_counts={},
     )
     return BaseReferenceGraphStageResult(
         geometry=geometry,
@@ -152,9 +154,9 @@ def _install_stage_fakes(
     monkeypatch.setattr(
         "doc_processing.extraction.statement_pipeline."
         "run_structural_reconciliation_stage",
-        lambda *args, **kwargs: stage_result(
+        lambda extraction, *args, **kwargs: stage_result(
             "structural_reconciliation",
-            SimpleNamespace(statements=()),
+            SimpleNamespace(extraction=extraction, statements=()),
         ),
     )
     monkeypatch.setattr(
@@ -358,9 +360,9 @@ def test_mixed_valid_and_conflicting_edges_use_degraded_projection_copy() -> Non
     ] == [2]
 
 
-async def test_real_stage_functions_return_declared_types_and_restore_locations() -> (
-    None
-):
+async def test_real_stage_functions_return_declared_types_and_restore_locations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     first = "Theorem 1. Every compact metric space is complete."
     proof = "Proof. This follows from compactness."
     second = "Lemma 2. Every finite metric space is compact."
@@ -391,6 +393,19 @@ async def test_real_stage_functions_return_declared_types_and_restore_locations(
         extraction,
         markdown_text=markdown,
     )
+    prepared_counts = (
+        structural.statement_search_context.counters.scope_preparations,
+        structural.statement_search_context.counters.query_preparations,
+    )
+
+    def reject_repeated_proof_search(**_kwargs: object) -> None:
+        raise AssertionError("geometry repeated an already prepared proof search")
+
+    monkeypatch.setattr(
+        region_enrichment_module,
+        "locate_proof_span",
+        reject_repeated_proof_search,
+    )
     geometry = run_geometry_enrichment_stage(
         structural,
         markdown_text=markdown,
@@ -410,6 +425,12 @@ async def test_real_stage_functions_return_declared_types_and_restore_locations(
     assert isinstance(extraction.parts, tuple)
     assert isinstance(structural, StructuralReconciliationStageResult)
     assert structural.extraction is extraction
+    assert set(structural.statement_location_results) == {0, 1}
+    assert prepared_counts == (1, 3)
+    assert (
+        structural.statement_search_context.counters.scope_preparations,
+        structural.statement_search_context.counters.query_preparations,
+    ) == prepared_counts
     assert isinstance(geometry, GeometryEnrichmentStageResult)
     assert isinstance(base, BaseReferenceGraphStageResult)
     assert isinstance(projection, TexReferenceProjectionStageResult)

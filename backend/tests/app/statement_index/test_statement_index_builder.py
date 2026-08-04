@@ -479,6 +479,41 @@ def test_repository_hydrates_legacy_location_without_fabricating_missing_evidenc
     assert record.proof_location is None
 
 
+def test_build_statement_row_draft_accepts_proof_before_statement() -> None:
+    # Synthetic prose and numbering preserve the proof-before-statement and
+    # dotted-author-label shapes without depending on a published text.
+    proof = "An earlier synthetic calculation establishes the sample claim."
+    statement = "Corollary 8.4.3. Every sample widget has exactly one marker."
+    markdown = f"{proof}\n{statement}"
+    statement_start = markdown.index(statement)
+
+    [draft] = build_statement_row_drafts(
+        _statement_input(
+            {
+                "statements": [
+                    _valid_statement(
+                        index=0,
+                        type="Corollary",
+                        author_label="8.4.3",
+                        statement=statement,
+                        proof=proof,
+                        markdown_start_offset=statement_start,
+                        markdown_end_offset=statement_start + len(statement),
+                        proof_markdown_start_offset=0,
+                        proof_markdown_end_offset=len(proof),
+                    )
+                ]
+            },
+            ocr_markdown=markdown,
+        )
+    )
+
+    assert draft.proof_markdown_start_offset == 0
+    assert draft.proof_markdown_end_offset == len(proof)
+    assert draft.markdown_start_offset == statement_start
+    assert draft.proof_markdown_end_offset < draft.markdown_start_offset
+
+
 def test_build_statement_row_drafts_normalizes_offsets_regions_and_lines() -> None:
     lemma_statement = "Lemma 1. First line.\nSecond statement line."
     lemma_proof = "Proof of Lemma 1. First step.\nSecond proof step."

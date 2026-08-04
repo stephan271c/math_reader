@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import doc_processing.extraction.statement_spans as statement_spans_module
+import doc_processing.extraction.statement_location as statement_location_module
 from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import (
     ExtractionConfig,
@@ -31,6 +31,7 @@ from doc_processing.extraction.statement_pipeline import (
 from doc_processing.extraction.statement_spans import (
     LocatedSpan,
     build_next_statement_boundary_index,
+    build_previous_statement_boundary_index,
 )
 from doc_processing.reconciliation import ReconciliationPolicy
 from doc_processing.reconciliation.contracts import RECONCILIATION_POLICY_VERSION
@@ -114,26 +115,10 @@ def test_pipeline_result_serializes_one_typed_reconciliation_authority() -> None
         )
 
 
-def test_pre_reconciliation_rejects_bounded_location_as_canonical(
-    monkeypatch,
-) -> None:
+def test_pre_reconciliation_retains_bounded_noncanonical_location() -> None:
     statement_text = (
         "Every bounded sequence in this complete metric space has a convergent "
         "subsequence with the stated limiting property."
-    )
-    prefix_span = (0, len(statement_text) - 1)
-
-    monkeypatch.setattr(
-        "doc_processing.extraction.region_enrichment.locate_statement_spans_joint",
-        lambda *_args, **_kwargs: [
-            LocatedSpan(
-                source_span=prefix_span,
-                document_span=prefix_span,
-                location_method="bounded_one_sided",
-                start_evidence="prefix_anchor",
-                end_evidence="part_boundary",
-            )
-        ],
     )
     statement = FlattenedStatement.from_payload(
         {
@@ -147,10 +132,13 @@ def test_pre_reconciliation_rejects_bounded_location_as_canonical(
     locations = _pre_reconciliation_locations(
         [statement],
         statement_part_contexts={},
-        document_markdown=statement_text,
+        document_markdown=statement_text[:60],
     )
 
-    assert locations == {0: None}
+    result = locations[0]
+    assert result.canonical_location is None
+    assert result.location.document_span is not None
+    assert result.abstention_reason == "noncanonical_location"
 
 
 def test_indexed_next_statement_boundary_skips_unlocated_later_statement() -> None:
@@ -182,12 +170,39 @@ def test_indexed_next_statement_boundary_skips_unlocated_later_statement() -> No
     assert boundary.start is None
 
 
+def test_indexed_previous_statement_boundary_skips_unlocated_earlier_statement() -> (
+    None
+):
+    statements: list[Mapping[str, object]] = [
+        {"statement": "Earlier statement"},
+        {"statement": "Current statement"},
+    ]
+    spans = [
+        LocatedSpan(source_span=None, document_span=None),
+        LocatedSpan(
+            source_span=None,
+            document_span=(20, 37),
+            location_method="exact_raw",
+            start_evidence="raw_exact",
+            end_evidence="raw_exact",
+        ),
+    ]
+
+    boundary = build_previous_statement_boundary_index(
+        statements=statements,
+        statement_spans=spans,
+    ).before(1, start_at=20)
+
+    assert boundary.has_earlier_statement is False
+    assert boundary.end is None
+
+
 async def test_live_pipeline_classifies_admitted_statement_location_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     statement_text = "Theorem 1. Every compact metric space is complete."
     calls = 0
-    original = statement_spans_module.classify_statement_span_offsets
+    original = statement_location_module.classify_statement_span_offsets
 
     def counting_classification(**kwargs):  # type: ignore[no-untyped-def]
         nonlocal calls
@@ -195,7 +210,7 @@ async def test_live_pipeline_classifies_admitted_statement_location_once(
         return original(**kwargs)
 
     monkeypatch.setattr(
-        statement_spans_module,
+        statement_location_module,
         "classify_statement_span_offsets",
         counting_classification,
     )
@@ -349,10 +364,10 @@ async def test_fixture_and_provider_extraction_share_owned_stage_result(
     }
 
 
-async def test_malformed_provider_payload_fails_before_cache_insertion(
+async def test_all_invalid_provider_candidates_cache_an_empty_part(
     monkeypatch,
 ) -> None:
-    cache_writes: list[str] = []
+    cache_writes: list[tuple[str, dict]] = []
     malformed_statement = _statement_payload(statement="Theorem 1. Invalid.")
     del malformed_statement["inferred"]
 
@@ -364,7 +379,7 @@ async def test_malformed_provider_payload_fails_before_cache_insertion(
             return None
 
         async def store_part(self, *, run_key, chunk, payload):
-            cache_writes.append(chunk.chunk_id)
+            cache_writes.append((chunk.chunk_id, payload))
 
     class _FakeClient:
         async def close(self) -> None:
@@ -391,22 +406,23 @@ async def test_malformed_provider_payload_fails_before_cache_insertion(
         fake_send_llm_request,
     )
 
-    with pytest.raises(ValueError, match=r"Statement 0 keys mismatch"):
-        await _run_llm_extraction(
-            [MarkdownChunk("chunk_001", "Theorem 1. Invalid.", 0, 19, {})],
-            ExtractionConfig(
-                api_key="key",
-                base_url="https://example.test",
-                concurrency=1,
-                delay_seconds=0,
-                delay_after_request=0,
-            ),
-            markdown_text="Theorem 1. Invalid.",
-            chunk_limit=30_000,
-            extraction_cache=_FakeCache(),
-        )
+    parts = await _run_llm_extraction(
+        [MarkdownChunk("chunk_001", "Theorem 1. Invalid.", 0, 19, {})],
+        ExtractionConfig(
+            api_key="key",
+            base_url="https://example.test",
+            concurrency=1,
+            delay_seconds=0,
+            delay_after_request=0,
+        ),
+        markdown_text="Theorem 1. Invalid.",
+        chunk_limit=30_000,
+        extraction_cache=_FakeCache(),
+    )
 
-    assert cache_writes == []
+    assert [chunk_id for chunk_id, _payload in cache_writes] == ["chunk_001"]
+    assert cache_writes[0][1]["response"] == []
+    assert parts[0].payload["response"] == []
 
 
 @pytest.mark.parametrize(

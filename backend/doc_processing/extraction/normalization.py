@@ -1,13 +1,13 @@
-"""Validate normalized statement-extraction payloads at the pipeline boundary.
+"""Normalize provider candidates and validate cached extraction payloads.
 
-This module owns the accepted LLM/fixture statement schema. It fails loudly on
-legacy wrappers or extra keys so downstream enrichment can treat statement,
-proof, equation, and reference fields as distinct contracts.
+Provider candidate data is admitted best effort before statement identities are
+assigned. Cached payloads and fixtures remain strict pipeline-owned contracts.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+import logging
 from pathlib import Path
 from typing import Any, cast
 
@@ -32,6 +32,8 @@ NORMALIZED_EXTRACTION_PAYLOAD_KEYS = {
     "raw_response_chars",
     "response",
 }
+
+logger = logging.getLogger(__name__)
 
 
 def _is_optional_string(value: Any) -> bool:
@@ -108,8 +110,11 @@ def _validate_statement_item(item: Any, *, statement_index: int) -> None:
         )
     if not isinstance(item.get("inferred"), bool):
         raise ValueError(f"Statement {statement_index} inferred is not boolean")
-    if not isinstance(item.get("statement"), str):
+    statement = item.get("statement")
+    if not isinstance(statement, str):
         raise ValueError(f"Statement {statement_index} statement is not a string")
+    if not statement.strip():
+        raise ValueError(f"Statement {statement_index} statement is empty")
     if not _is_optional_string(item.get("proof")):
         raise ValueError(f"Statement {statement_index} proof is not string|null")
 
@@ -126,6 +131,74 @@ def _validate_statement_item(item: Any, *, statement_index: int) -> None:
         _validate_reference_item(
             reference, statement_index=statement_index, reference_index=reference_index
         )
+
+
+def _admit_provider_statement(
+    item: Any,
+    *,
+    statement_index: int,
+) -> ExtractedStatementPayload | None:
+    """Admit one untrusted provider candidate without weakening cached payloads."""
+
+    if type(item) is not dict:
+        return None
+
+    statement_type = item.get("type")
+    statement = item.get("statement")
+    inferred = item.get("inferred")
+    if (
+        not isinstance(statement_type, str)
+        or statement_type not in EXTRACTION_STATEMENT_TYPES
+        or not isinstance(statement, str)
+        or not statement.strip()
+        or not isinstance(inferred, bool)
+    ):
+        return None
+
+    def optional_string(field_name: str) -> str | None:
+        value = item.get(field_name)
+        return value if isinstance(value, str) else None
+
+    raw_equations = item.get("equations")
+    equations = (
+        list(raw_equations)
+        if isinstance(raw_equations, list)
+        and all(isinstance(equation, str) for equation in raw_equations)
+        else []
+    )
+
+    references: list[dict[str, str | None]] = []
+    raw_references = item.get("references")
+    if isinstance(raw_references, list):
+        references_valid = True
+        for reference_index, reference in enumerate(raw_references):
+            try:
+                _validate_reference_item(
+                    reference,
+                    statement_index=statement_index,
+                    reference_index=reference_index,
+                )
+            except ValueError:
+                references_valid = False
+                break
+            references.append(dict(reference))
+        if not references_valid:
+            references = []
+
+    admitted: dict[str, Any] = {
+        "type": statement_type,
+        "author_label": optional_string("author_label"),
+        "system_number": optional_string("system_number"),
+        "inferred": inferred,
+        "statement": statement,
+        "proof": optional_string("proof"),
+        "equations": equations,
+        "references": references,
+    }
+    return as_extracted_statement_payload(
+        admitted,
+        statement_index=statement_index,
+    )
 
 
 def as_extracted_statement_payload(
@@ -188,16 +261,32 @@ def _normalized_payload_from_completion(
 def normalize_extraction_completion(
     source_file: Path, completion: dict[str, Any]
 ) -> NormalizedExtractionPayload:
-    """Convert one provider completion into the cached per-chunk payload shape."""
+    """Convert one provider completion into a best-effort cached chunk payload."""
 
     normalized = _normalized_payload_from_completion(source_file, completion)
     raw_items = _normalize_response_data(
         normalized.get("response"), allow_response_object=True
     )
     response = [
-        as_extracted_statement_payload(item, statement_index=statement_index)
+        admitted
         for statement_index, item in enumerate(raw_items)
+        if (
+            admitted := _admit_provider_statement(
+                item,
+                statement_index=statement_index,
+            )
+        )
+        is not None
     ]
+    if len(response) != len(raw_items):
+        logger.warning(
+            "Discarded malformed statement extraction candidates.",
+            extra={
+                "source_file": str(source_file),
+                "candidate_count": len(raw_items),
+                "admitted_candidate_count": len(response),
+            },
+        )
     normalized["response"] = response
     return cast(NormalizedExtractionPayload, normalized)
 

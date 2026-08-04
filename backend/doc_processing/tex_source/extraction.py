@@ -340,6 +340,7 @@ def _ownership_from_title(
     label_index: Mapping[SourceLabelKey, list[TexStatement]],
     number_index: Mapping[str, list[TexStatement]],
 ) -> ProofOwnershipResolution:
+    del proof_position  # Exact title claims are authoritative in either orientation.
     if not title:
         return ProofOwnershipResolution(status="none", claim_kind="none")
     explicit_matches = list(_OWNER_REF_RE.finditer(title))
@@ -452,29 +453,6 @@ def _ownership_from_title(
                 claim_number=number,
             )
         owner = candidates[0]
-    owner_position = owner.document_position or TexDocumentPosition(
-        owner.source_order, owner.span.char_start
-    )
-    if proof_position <= owner_position:
-        if explicit is not None:
-            assert claim_label is not None
-            return ProofOwnershipResolution(
-                status="failed",
-                claim_kind="source_label",
-                failure="forward_owner",
-                raw_claim=raw_reference,
-                claim_labels=(claim_label,),
-                claim_type=requested_type,
-            )
-        assert owner_type is not None and number is not None
-        return ProofOwnershipResolution(
-            status="failed",
-            claim_kind="visible",
-            failure="forward_owner",
-            raw_claim=raw_reference,
-            claim_type=owner_type,
-            claim_number=number,
-        )
     if explicit is not None:
         assert claim_label is not None
         return ProofOwnershipResolution(

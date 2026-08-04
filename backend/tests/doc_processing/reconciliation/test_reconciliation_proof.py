@@ -81,7 +81,7 @@ def test_headingless_proof_stays_unmatched_across_recovery_toggle(
     assert result.proof_decisions[0].decision == "unmatched"
 
 
-def test_proof_before_typed_owner_is_rejected() -> None:
+def test_proof_before_typed_owner_is_attached_from_bounded_ocr_interval() -> None:
     owner = _statement(0, "Every compact metric space is complete.", display_number="1")
     proof_text = "The conclusion follows from sequential compactness."
     proof = replace(
@@ -98,16 +98,21 @@ def test_proof_before_typed_owner_is_rejected() -> None:
             claim_number="1",
         ),
     )
-    markdown = f"{owner.raw_tex}\n# Proof\n{proof_text}"
+    markdown = f"# Proof\n{proof_text}\n# Theorem 1\n{owner.raw_tex}"
+    owner_start = markdown.index(owner.raw_tex)
     result = reconcile_statements(
         [_llm(owner.raw_tex, 0)],
         markdown_text=markdown,
         tex_result=_tex((owner,), (proof,)),
-        llm_spans={0: (0, len(owner.raw_tex))},
+        llm_spans={0: (owner_start, owner_start + len(owner.raw_tex))},
     )
-    assert result.proof_decisions[0].decision == "ambiguous"
-    assert result.proof_decisions[0].ownership.failure == "forward_owner"
-    assert result.proof_decisions[0].owner_tex_index is None
+    decision = result.proof_decisions[0]
+    assert decision.decision == "attached"
+    assert decision.ownership.failure is None
+    assert decision.owner_tex_index == 0
+    assert decision.markdown_end_offset is not None
+    assert decision.markdown_end_offset < owner_start
+    assert result.statements[0]["proof"] == proof_text
 
 
 def test_proof_span_containing_llm_only_statement_is_rejected() -> None:
@@ -236,7 +241,7 @@ def test_complete_existing_llm_proof_is_retained_without_duplication() -> None:
     proof_text = (
         "The conclusion follows from sequential compactness and the Cauchy criterion."
     )
-    markdown = owner_text
+    markdown = f"{owner_text}\n# Proof\n{proof_text}"
 
     result = reconcile_statements(
         [_llm(owner_text, 0, proof=proof_text)],
@@ -249,8 +254,41 @@ def test_complete_existing_llm_proof_is_retained_without_duplication() -> None:
     )
 
     assert result.proof_decisions[0].decision == "already_complete"
-    assert result.proof_decisions[0].location_method is None
-    assert result.proof_decisions[0].markdown_start_offset is None
+    proof_start = markdown.index(proof_text)
+    assert result.proof_decisions[0].location_method == "heading"
+    assert result.proof_decisions[0].markdown_start_offset == proof_start
+    assert result.proof_decisions[0].markdown_end_offset == len(markdown)
+    assert result.statements[0]["proof"] == proof_text
+
+
+def test_complete_existing_llm_proof_drops_location_overlapping_a_statement() -> None:
+    owner_text = "Every compact metric space is complete."
+    embedded = "Every finite metric space is compact."
+    proof_text = f"First observe that {embedded} This completes the argument."
+    markdown = f"{owner_text}\n# Proof\n{proof_text}"
+    embedded_start = markdown.index(embedded)
+
+    result = reconcile_statements(
+        [
+            _llm(owner_text, 0, proof=proof_text),
+            _llm(embedded, 1, statement_type="Lemma"),
+        ],
+        markdown_text=markdown,
+        tex_result=_tex(
+            (_statement(0, owner_text),),
+            (_proof(0, proof_text, owner_id="s0"),),
+        ),
+        llm_spans={
+            0: (0, len(owner_text)),
+            1: (embedded_start, embedded_start + len(embedded)),
+        },
+    )
+
+    decision = result.proof_decisions[0]
+    assert decision.decision == "already_complete"
+    assert decision.location_method is None
+    assert decision.markdown_start_offset is None
+    assert decision.markdown_end_offset is None
     assert result.statements[0]["proof"] == proof_text
 
 
@@ -305,7 +343,7 @@ def test_only_one_tex_proof_is_accepted_per_final_owner() -> None:
     assert result.statements[0]["proof"] == first_proof
 
 
-def test_visible_claim_abstains_on_wrong_type_or_forward_owner() -> None:
+def test_visible_claim_selects_type_correct_later_owner() -> None:
     earlier = _statement(0, "An earlier lemma.", statement_type="lemma")
     later = _statement(1, "A later theorem.")
     proof = replace(
@@ -342,11 +380,12 @@ def test_visible_claim_abstains_on_wrong_type_or_forward_owner() -> None:
         },
     )
 
-    assert result.proof_decisions[0].decision == "ambiguous"
-    assert result.proof_decisions[0].owner_tex_index is None
-    assert result.proof_decisions[0].ownership.failure == "forward_owner"
-    assert result.proof_decisions[0].ownership.claim_type == "theorem"
-    assert result.proof_decisions[0].ownership.claim_number == "3"
+    decision = result.proof_decisions[0]
+    assert decision.decision == "attached"
+    assert decision.owner_tex_index == 1
+    assert decision.ownership.failure is None
+    assert decision.ownership.claim_type == "theorem"
+    assert decision.ownership.claim_number == "3"
 
 
 def test_visible_claim_abstains_when_final_author_label_is_ambiguous() -> None:
@@ -423,7 +462,7 @@ def test_explicit_numbered_proof_crosses_intervening_statement() -> None:
     assert result.proof_decisions[0].decision == "attached"
 
 
-def test_explicit_delayed_proof_reference_projects_from_decided_owner() -> None:
+def test_preceding_ocr_proof_reference_projects_from_decided_owner() -> None:
     first = _statement(0, "Every compact metric space is complete.", display_number="1")
     second = _statement(1, "Every finite metric space is compact.", display_number="2")
     proof_text = "By the second theorem, the required compactness implication follows."
@@ -463,9 +502,10 @@ def test_explicit_delayed_proof_reference_projects_from_decided_owner() -> None:
         reference_targets=(target,),
     )
     markdown = (
-        f"# Theorem 1\n{first.raw_tex}\n# Theorem 2\n{second.raw_tex}"
-        f"\n# Proof of Theorem 1\n{proof_text}"
+        f"# Proof of Theorem 1\n{proof_text}\n# Theorem 1\n{first.raw_tex}"
+        f"\n# Theorem 2\n{second.raw_tex}"
     )
+    first_start = markdown.index(first.raw_tex)
     second_start = markdown.index(second.raw_tex)
     reconciliation = reconcile_statements(
         [_llm(first.raw_tex, 0), _llm(second.raw_tex, 1)],
@@ -486,6 +526,7 @@ def test_explicit_delayed_proof_reference_projects_from_decided_owner() -> None:
     )
     decision = projection.decisions[0]
     assert reconciliation.proof_decisions[0].owner_tex_index == 0
+    assert reconciliation.proof_decisions[0].markdown_end_offset < first_start
     assert decision.source_tex_index == 0
     assert decision.target_tex_index == 1
     assert decision.decision == "projected"

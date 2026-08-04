@@ -46,6 +46,15 @@ class StatementOffsetsTests(unittest.TestCase):
         assert second is not None
         self.assertGreater(second.span[0], first.span[0])
 
+    def test_recovery_match_prefers_raw_exact_over_earlier_case_match(self) -> None:
+        markdown = "THEOREM alpha.\nTheorem alpha."
+
+        match = find_statement_recovery_span_match(markdown, "Theorem alpha.")
+
+        assert match is not None
+        self.assertEqual(match.strategy, "direct")
+        self.assertEqual(match.span, (15, len(markdown)))
+
     def test_find_statement_recovery_span_match_marks_direct_match_as_not_prefix(
         self,
     ) -> None:

@@ -360,7 +360,9 @@ Apply Lemma~\ref{helper} and conclude.
     assert legacy["source_files_rel"] == ["main.tex"]
 
 
-def test_explicit_proof_before_owner_is_ineligible(tmp_path: Path) -> None:
+def test_explicit_proof_before_owner_keeps_exact_label_ownership(
+    tmp_path: Path,
+) -> None:
     (tmp_path / "main.tex").write_text(
         r"""
 \documentclass{article}\begin{document}
@@ -374,13 +376,10 @@ def test_explicit_proof_before_owner_is_ineligible(tmp_path: Path) -> None:
     result = extract_tex_directory(tmp_path)
 
     proof = result.proof_candidates[0]
-    assert proof.ownership.status == "failed"
-    assert proof.ownership.failure == "forward_owner"
-    assert proof.ownership.owner_statement_id is None
-    assert not any(
-        candidate.ownership.owner_statement_id == result.statements[0].tex_id
-        for candidate in result.proof_candidates
-    )
+    assert proof.ownership.status == "resolved"
+    assert proof.ownership.failure is None
+    assert proof.ownership.method == "exact_source_label"
+    assert proof.ownership.owner_statement_id == result.statements[0].tex_id
 
 
 def test_proof_source_label_does_not_trim_a_subitem_locator(tmp_path: Path) -> None:
@@ -762,7 +761,9 @@ def test_statements_follow_nested_and_repeated_include_expansion(
     )
 
 
-def test_included_proof_before_later_owner_is_ineligible(tmp_path: Path) -> None:
+def test_included_proof_before_later_owner_keeps_exact_label_ownership(
+    tmp_path: Path,
+) -> None:
     (tmp_path / "main.tex").write_text(
         "\\documentclass{article}\\input{early}"
         "\\begin{theorem}\\label{later}Later.\\end{theorem}",
@@ -775,7 +776,24 @@ def test_included_proof_before_later_owner_is_ineligible(tmp_path: Path) -> None
 
     result = extract_tex_directory(tmp_path)
 
-    assert result.proof_candidates[0].ownership.failure == "forward_owner"
+    ownership = result.proof_candidates[0].ownership
+    assert ownership.status == "resolved"
+    assert ownership.failure is None
+    assert ownership.owner_statement_id == result.statements[0].tex_id
+
+
+def test_unlabeled_proof_before_theorem_remains_unowned(tmp_path: Path) -> None:
+    (tmp_path / "main.tex").write_text(
+        r"\begin{proof}No structural owner.\end{proof}"
+        r"\begin{theorem}Later theorem.\end{theorem}",
+        encoding="utf-8",
+    )
+
+    result = extract_tex_directory(tmp_path)
+
+    ownership = result.proof_candidates[0].ownership
+    assert ownership.status == "none"
+    assert ownership.owner_statement_id is None
 
 
 def test_alias_normalization_retains_exact_raw_spans(tmp_path: Path) -> None:

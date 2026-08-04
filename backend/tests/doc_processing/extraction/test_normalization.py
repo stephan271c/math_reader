@@ -154,6 +154,13 @@ def test_as_normalized_extraction_payload_rejects_incomplete_statement() -> None
         as_normalized_extraction_payload(_normalized_payload(response=[statement]))
 
 
+def test_as_normalized_extraction_payload_rejects_blank_statement() -> None:
+    with pytest.raises(ValueError, match="statement is empty"):
+        as_normalized_extraction_payload(
+            _normalized_payload(response=[_statement(statement="  ")])
+        )
+
+
 def test_as_normalized_extraction_payload_rejects_raw_completion() -> None:
     with pytest.raises(ValueError, match="Raw provider completions"):
         as_normalized_extraction_payload(
@@ -201,41 +208,73 @@ def test_normalized_extraction_completion_rejects_hybrid_legacy_wrappers(
         normalize_extraction_completion(Path("chunk.md"), _completion(response))
 
 
-@pytest.mark.parametrize(
-    "response",
-    [
-        {"response": "not a list"},
-        [_statement(type="Invalid")],
-        [
-            _statement(
-                references=[
-                    {
-                        "raw": "Lemma 1",
-                        "kind": "invalid",
-                        "citation": None,
-                        "target": "1",
-                    }
-                ]
-            )
-        ],
-        [
-            _statement(
-                references=[
-                    {
-                        "raw": "Lemma 1",
-                        "kind": "absolute",
-                        "citation": None,
-                        "target": "1",
-                        "extra": True,
-                    }
-                ]
-            )
-        ],
-    ],
-)
-def test_invalid_extraction_payloads_raise_value_error(response: Any) -> None:
+def test_invalid_response_envelope_remains_strict() -> None:
     with pytest.raises(ValueError):
-        normalize_extraction_completion(Path("chunk.md"), _completion(response))
+        normalize_extraction_completion(
+            Path("chunk.md"),
+            _completion({"response": "not a list"}),
+        )
+
+
+def test_malformed_candidate_is_discarded_without_reordering_valid_candidates() -> None:
+    first = _statement(system_number="1")
+    last = _statement(type="Lemma", system_number="3")
+
+    normalized = normalize_extraction_completion(
+        Path("chunk.md"),
+        _completion([first, _statement(type="Invalid"), last]),
+    )
+
+    assert normalized["response"] == [first, last]
+
+
+def test_malformed_optional_fields_are_emptied_locally() -> None:
+    valid_reference = {
+        "raw": "Lemma 1",
+        "kind": "absolute",
+        "citation": None,
+        "target": "1",
+    }
+
+    normalized = normalize_extraction_completion(
+        Path("chunk.md"),
+        _completion(
+            [
+                _statement(
+                    author_label={"unexpected": True},
+                    system_number=[],
+                    proof={"unexpected": True},
+                    equations=["x = 1", 2],
+                    references=[
+                        valid_reference,
+                        {**valid_reference, "kind": "invalid"},
+                    ],
+                )
+            ]
+        ),
+    )
+
+    statement = normalized["response"][0]
+    assert statement["author_label"] is None
+    assert statement["system_number"] is None
+    assert statement["proof"] is None
+    assert statement["equations"] == []
+    assert statement["references"] == []
+
+
+def test_all_invalid_candidates_normalize_to_empty_response() -> None:
+    normalized = normalize_extraction_completion(
+        Path("chunk.md"),
+        _completion(
+            [
+                _statement(type="Invalid"),
+                _statement(type=["Theorem"]),
+                "not an object",
+            ]
+        ),
+    )
+
+    assert normalized["response"] == []
 
 
 def test_statement_type_validation_uses_canonical_registry_adapter() -> None:
@@ -250,8 +289,8 @@ def test_statement_type_validation_uses_canonical_registry_adapter() -> None:
     )
     assert normalized["response"][0]["type"] == "Theorem"
 
-    with pytest.raises(ValueError):
-        normalize_extraction_completion(
-            Path("chunk.md"),
-            _completion([_statement(type="theorem")]),
-        )
+    invalid = normalize_extraction_completion(
+        Path("chunk.md"),
+        _completion([_statement(type="theorem")]),
+    )
+    assert invalid["response"] == []

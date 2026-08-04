@@ -11,14 +11,15 @@ from doc_processing.extraction.contracts import (
     EnrichmentConfig,
     StatementPipelineConfig,
 )
+from doc_processing.extraction.extraction_runner import ExtractionPart
 from doc_processing.extraction.region_enrichment import _attach_statement_regions
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
 from doc_processing.extraction.statement_spans import (
-    ExtractionSpanMismatchError,
     LocatedSpan,
     _exact_suffix_anchor_candidates,
     _NextStatementBoundary,
     _partial_statement_recovery_window,
+    locate_proof_span,
 )
 from doc_processing.layout.document_layout import build_document_layout_context
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
@@ -36,7 +37,31 @@ from tests.doc_processing.extraction.statement_pipeline_scenarios import (
 )
 
 
-async def test_statement_pipeline_rejects_statement_text_from_another_chunk() -> None:
+def _proof_location_part(markdown: str) -> ExtractionPart:
+    return ExtractionPart(
+        part_name="chunk_001.json",
+        source_chunk_id="chunk_001",
+        source_text=markdown,
+        source_start=0,
+        source_end=len(markdown),
+        payload=_normalized_payload(source_file="chunk_001.md", response=[]),
+    )
+
+
+def _exact_span(markdown: str, text: str) -> LocatedSpan:
+    start = markdown.index(text)
+    return LocatedSpan(
+        source_span=(start, start + len(text)),
+        document_span=(start, start + len(text)),
+        location_method="exact_raw",
+        start_evidence="raw_exact",
+        end_evidence="raw_exact",
+    )
+
+
+async def test_statement_pipeline_continues_when_statement_text_is_in_another_chunk() -> (
+    None
+):
     first_statement = "Lemma 1. The first chunk stays here."
     second_statement = "Theorem 2. This text belongs only to the second chunk."
     markdown = "\n\n".join(["# First", first_statement, "# Second", second_statement])
@@ -46,28 +71,29 @@ async def test_statement_pipeline_rejects_statement_text_from_another_chunk() ->
     assert second_statement not in chunks[0].source_text
     assert second_statement in chunks[1].source_text
 
-    with pytest.raises(
-        ExtractionSpanMismatchError,
-        match=r"chunk_001\.json.*chunk_001.*statement.*appears in the document",
-    ):
-        ocr_blocks = [[_ocr_block(1, markdown)]]
-        await run_statement_pipeline_async(
+    ocr_blocks = [[_ocr_block(1, markdown)]]
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=markdown,
-            layout_context=_pdf_backed_layout_context(
-                document_id="doc",
-                markdown_text=markdown,
-                ocr_blocks=ocr_blocks,
+            ocr_blocks=ocr_blocks,
+        ),
+        config=StatementPipelineConfig(extraction_chunk_limit=chunk_limit),
+        extraction_payloads=[
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[_statement_payload(statement=second_statement)],
             ),
-            config=StatementPipelineConfig(extraction_chunk_limit=chunk_limit),
-            extraction_payloads=[
-                _normalized_payload(
-                    source_file="chunk_001.md",
-                    response=[_statement_payload(statement=second_statement)],
-                ),
-                _normalized_payload(source_file="chunk_002.md", response=[]),
-            ],
-        )
+            _normalized_payload(source_file="chunk_002.md", response=[]),
+        ],
+    )
+
+    [statement] = result.to_payload()["resolved_statements"]["statements"]
+    assert statement["statement"] == second_statement
+    assert statement["markdown_start_offset"] is None
+    assert statement["markdown_end_offset"] is None
 
 
 async def test_statement_pipeline_rejects_proof_text_from_another_chunk() -> None:
@@ -80,33 +106,180 @@ async def test_statement_pipeline_rejects_proof_text_from_another_chunk() -> Non
     assert proof_text not in chunks[0].source_text
     assert proof_text in chunks[1].source_text
 
-    with pytest.raises(
-        ExtractionSpanMismatchError,
-        match=r"chunk_001\.json.*chunk_001.*proof.*appears in the document",
-    ):
-        ocr_blocks = [[_ocr_block(1, markdown)]]
-        await run_statement_pipeline_async(
+    ocr_blocks = [[_ocr_block(1, markdown)]]
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=markdown,
-            layout_context=_pdf_backed_layout_context(
-                document_id="doc",
-                markdown_text=markdown,
-                ocr_blocks=ocr_blocks,
-            ),
-            config=StatementPipelineConfig(extraction_chunk_limit=chunk_limit),
-            extraction_payloads=[
-                _normalized_payload(
-                    source_file="chunk_001.md",
-                    response=[
-                        _statement_payload(
+            ocr_blocks=ocr_blocks,
+        ),
+        config=StatementPipelineConfig(extraction_chunk_limit=chunk_limit),
+        extraction_payloads=[
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
+                    {
+                        **_statement_payload(
                             statement=statement_text,
                             proof=proof_text,
-                        )
-                    ],
-                ),
-                _normalized_payload(source_file="chunk_002.md", response=[]),
+                        ),
+                        "references": [
+                            {
+                                "raw": "Theorem 99",
+                                "kind": "absolute",
+                                "citation": None,
+                                "target": "99",
+                            }
+                        ],
+                    }
+                ],
+            ),
+            _normalized_payload(source_file="chunk_002.md", response=[]),
+        ],
+    )
+
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
+    assert statement["proof_markdown_start_offset"] is None
+    assert statement["proof_markdown_end_offset"] is None
+    assert statement["references"] == []
+    assert payload["enrichment"]["proof_span_counts"]["cross_part_mismatch"] == 1
+
+
+async def test_statement_pipeline_attaches_adjacent_proof_before_corollary() -> None:
+    proof_text = "From Proposition 8.2.4 and Lemma 5.7.3 we infer:"
+    statement_text = "Every violet tray has exactly one mirror glim."
+    heading = "Corollary 9.4.2"
+    markdown = "\n\n".join(
+        [
+            "where q_J: glow T -> T(J) are the synthetic probes.",
+            proof_text,
+            f"{heading} {statement_text}",
+            "The invented tray rule (9.4) suggests the next synthetic result.",
+        ]
+    )
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=[
+                [
+                    _ocr_block(1, proof_text, bbox_2d=[10, 10, 300, 30]),
+                    _ocr_block(2, statement_text, bbox_2d=[10, 40, 300, 60]),
+                ]
             ],
-        )
+        ),
+        config=StatementPipelineConfig(extraction_chunk_limit=1000),
+        extraction_payloads=[
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
+                    {
+                        **_statement_payload(
+                            statement=statement_text,
+                            proof=proof_text,
+                            statement_type="Corollary",
+                        ),
+                        "author_label": "9.4.2",
+                    }
+                ],
+            )
+        ],
+    )
+
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
+    proof_start = markdown.index(proof_text)
+    statement_start = markdown.index(statement_text)
+    assert statement["proof_markdown_start_offset"] == proof_start
+    assert statement["proof_markdown_end_offset"] == proof_start + len(proof_text)
+    assert statement["markdown_start_offset"] == statement_start
+    assert statement["proof_markdown_end_offset"] < statement["markdown_start_offset"]
+    assert statement["proof_pdf_regions"]
+    assert payload["enrichment"]["proof_span_counts"]["preceding"] == 1
+    assert statement["proof_location"]["located_span"]["anomalies"] == []
+
+
+@pytest.mark.parametrize(
+    ("proof_text", "markdown", "expected_anomaly"),
+    [
+        (
+            "The local derivation supplies all required identities.",
+            "The local derivation supplies all required identities.\n\n"
+            "The local derivation supplies all required identities.\n\n"
+            "Theorem 2 The conclusion holds.",
+            "proof_preceding_ambiguous",
+        ),
+        (
+            "Proof.",
+            "Proof.\n\nTheorem 2 The conclusion holds.",
+            "proof_preceding_generic",
+        ),
+        (
+            "The local derivation supplies all required identities.",
+            "The local derivation supplies all required identities."
+            + ("x" * 300)
+            + "Theorem 2 The conclusion holds.",
+            "proof_preceding_remote",
+        ),
+    ],
+)
+def test_preceding_proof_location_abstains_on_weak_evidence(
+    proof_text: str,
+    markdown: str,
+    expected_anomaly: str,
+) -> None:
+    statement_text = "The conclusion holds."
+
+    located = locate_proof_span(
+        extraction_part=_proof_location_part(markdown),
+        document_markdown=markdown,
+        proof_text=proof_text,
+        statement_span=_exact_span(markdown, statement_text),
+    )
+
+    assert located.document_span is None
+    assert expected_anomaly in located.anomalies
+
+
+def test_preceding_proof_does_not_cross_previous_statement_boundary() -> None:
+    proof_text = "The local derivation supplies all required identities."
+    previous = "Lemma 1 The earlier statement holds."
+    statement_text = "The conclusion holds."
+    markdown = "\n\n".join([proof_text, previous, f"Theorem 2 {statement_text}"])
+    previous_end = markdown.index(previous) + len(previous)
+
+    located = locate_proof_span(
+        extraction_part=_proof_location_part(markdown),
+        document_markdown=markdown,
+        proof_text=proof_text,
+        statement_span=_exact_span(markdown, statement_text),
+        preceding_statement_end=previous_end,
+    )
+
+    assert located.document_span is None
+    assert located.anomalies == ("proof_preceding_intervening_statement",)
+
+
+def test_following_proof_location_remains_preferred() -> None:
+    statement_text = "The conclusion holds."
+    proof_text = "The following derivation supplies all required identities."
+    markdown = "\n\n".join([f"Theorem 2 {statement_text}", proof_text, proof_text])
+
+    located = locate_proof_span(
+        extraction_part=_proof_location_part(markdown),
+        document_markdown=markdown,
+        proof_text=proof_text,
+        statement_span=_exact_span(markdown, statement_text),
+    )
+
+    assert located.document_span is not None
+    assert located.document_span[0] == markdown.index(proof_text)
+    assert located.document_span[0] > markdown.index(statement_text)
 
 
 async def test_statement_pipeline_does_not_recover_partial_statement_across_chunks() -> (

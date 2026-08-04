@@ -341,9 +341,9 @@ class TestRagStatementChunking(unittest.TestCase):
                 "",
                 "Introductory text before the theorem gives the splitter room to work.",
                 "",
-                statement,
-                "",
                 proof,
+                "",
+                statement,
                 "",
                 "Additional closing discussion after the proof creates another boundary.",
                 "",
@@ -351,6 +351,7 @@ class TestRagStatementChunking(unittest.TestCase):
         )
         statement_start = markdown.index(statement)
         proof_start = markdown.index(proof)
+        self.assertLess(proof_start, statement_start)
         pdf_region = AppPdfRegion(page_index=0, bbox_2d=(1.0, 2.0, 3.0, 4.0))
         line_region = AppLineRegion(
             page_index=0,
@@ -394,7 +395,11 @@ class TestRagStatementChunking(unittest.TestCase):
         )
 
         self.assertGreater(len(chunks), 1)
-        assert_span_is_atomic(chunks, statement_start, proof_start + len(proof))
+        assert_span_is_atomic(
+            chunks,
+            proof_start,
+            statement_start + len(statement),
+        )
         statement_chunk = next(
             chunk for chunk in chunks if 12 in chunk["statement_indices"]
         )

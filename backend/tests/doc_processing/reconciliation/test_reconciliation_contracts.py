@@ -146,6 +146,32 @@ def test_spanless_llm_rows_keep_order_and_block_uncertain_insertion() -> None:
     assert result.statement_locations == ()
 
 
+def test_no_tex_reconciliation_does_not_build_ocr_location_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = "Every compact metric space is complete."
+    index_builds = 0
+
+    def count_index_build(_markdown_text: str) -> None:
+        nonlocal index_builds
+        index_builds += 1
+
+    monkeypatch.setattr(
+        "doc_processing.reconciliation.reconciler.build_ocr_location_index",
+        count_index_build,
+    )
+
+    result = reconcile_statements(
+        [_llm(text, 0)],
+        markdown_text=text,
+        tex_result=None,
+        llm_spans={0: (0, len(text))},
+    )
+
+    assert index_builds == 0
+    assert [statement["statement"] for statement in result.statements] == [text]
+
+
 def test_post_link_phase_rejects_a_row_without_its_link_decision() -> None:
     statement = _statement(0, "Every compact metric space is complete.")
     normalized = PreparedStatementContent.from_text(statement.raw_tex)
