@@ -100,6 +100,26 @@ async function submitControlledQuestion(
   return run!;
 }
 
+async function submitDisclosureQuestion(
+  page: Page,
+  fixture: ResumableChatLifecycleFixture,
+  threadId: string,
+) {
+  await expect(page.getByText("What does Lemma 1 say?")).toBeVisible();
+  const composer = page.getByPlaceholder("Ask about the open PDFs...");
+  await composer.fill("Keyboard disclosure");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect
+    .poll(() =>
+      fixture.log.startRequests.find((item) => item.threadId === threadId),
+    )
+    .toEqual({
+      streamId: expect.any(String),
+      threadId,
+    });
+  expect(fixture.run(threadId)).toBeDefined();
+}
+
 test("hard refresh resumes the exact active stream and publishes one canonical completion", async ({
   page,
 }) => {
@@ -205,12 +225,7 @@ test("completed tool disclosure opens and closes with native keyboard activation
   const fixture = await setupResumableChatLifecycleMocks(page);
   try {
     await page.goto(workspaceUrl(fixture, THREAD_FIRST_ID));
-    await submitControlledQuestion(
-      page,
-      fixture,
-      THREAD_FIRST_ID,
-      "Keyboard disclosure",
-    );
+    await submitDisclosureQuestion(page, fixture, THREAD_FIRST_ID);
     fixture.complete(THREAD_FIRST_ID);
 
     const details = page.getByRole("status", {
