@@ -15,7 +15,10 @@ from doc_processing.markdown.parsing import (
 )
 
 from ..alignment.candidate_lines import candidate_line_groups
-from ..artifacts.bbox_index import DocumentBboxIndex, block_positions_for_page
+from ..artifacts.bbox_index import (
+    DocumentBboxIndex,
+    prepare_statement_bbox_windows,
+)
 from ..artifacts.pdf_line_index import PdfLineIndex, normalize_geometry_match_text
 from ..geometry import block_to_pdf_region
 from ..layout_region_config import (
@@ -505,47 +508,39 @@ def match_text_to_regions(
     blocks = bbox_index["blocks"]
     candidates: list[dict[str, Any]] = []
 
-    page_to_blocks = bbox_index["page_to_blocks"]
-    for page_index in page_to_blocks:
-        block_indices = block_positions_for_page(bbox_index, page_index)
-        size = len(block_indices)
-        for start in range(size):
-            for span_len in range(1, max_block_span + 1):
-                end = start + span_len
-                if end > size:
-                    break
+    for window in prepare_statement_bbox_windows(
+        bbox_index,
+        max_block_span=max_block_span,
+    ):
+        span = window.block_positions
+        candidate_norm = window.norm
+        if not candidate_norm:
+            continue
 
-                span = block_indices[start:end]
-                span_text = "\n".join(blocks[idx]["content"] for idx in span)
-                candidate_norm = normalize_statement_text(span_text)
-                if not candidate_norm:
-                    continue
+        accepted = accepted_score_match(
+            query_norm,
+            candidate_norm,
+            thresholds=HIGHLIGHT_THRESHOLDS,
+        )
+        if accepted is None:
+            continue
+        match_score, _composite = accepted
 
-                accepted = accepted_score_match(
-                    query_norm,
-                    candidate_norm,
-                    thresholds=HIGHLIGHT_THRESHOLDS,
-                )
-                if accepted is None:
-                    continue
-                match_score, _composite = accepted
+        regions = [
+            region
+            for idx in span
+            if (region := block_to_pdf_region(blocks[idx], page_meta)) is not None
+        ]
+        if len(regions) != len(span):
+            continue
 
-                regions = [
-                    region
-                    for idx in span
-                    if (region := block_to_pdf_region(blocks[idx], page_meta))
-                    is not None
-                ]
-                if len(regions) != len(span):
-                    continue
-
-                candidates.append(
-                    {
-                        "page_index": page_index,
-                        "match_score": match_score,
-                        "regions": regions,
-                    }
-                )
+        candidates.append(
+            {
+                "page_index": window.page_index,
+                "match_score": match_score,
+                "regions": regions,
+            }
+        )
 
     candidates.sort(
         key=lambda item: (

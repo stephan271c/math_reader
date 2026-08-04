@@ -1366,13 +1366,20 @@ def finalize_tex_analysis(
     from doc_processing.tex_source.display_projection import (
         build_tex_statement_display_projections,
     )
+    from doc_processing.tex_source.rendered_text import (
+        build_rendered_tex_matching_projection,
+    )
+
+    matching_projection = build_rendered_tex_matching_projection(result)
 
     return replace(
         result,
+        rendered_matching_projection=matching_projection,
         statement_display_projections=build_tex_statement_display_projections(
             result,
             source_texts=prepared.source_texts,
             source_graph=prepared.graph,
+            matching_projection=matching_projection,
         ),
     )
 

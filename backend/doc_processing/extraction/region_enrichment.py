@@ -25,6 +25,10 @@ from doc_processing.references.contracts import (
 )
 from doc_processing.references.resolver import resolve_reference_graph
 from doc_processing.references.resolved_graph import ResolvedReferenceGraph
+from doc_processing.references.prepared_tex_references import (
+    PreparedTexReferenceView,
+    prepare_tex_reference_view,
+)
 from doc_processing.references.stats import ResolutionStats
 from doc_processing.references.summary import build_reference_resolution_summary
 from doc_processing.references.tex_overlay import (
@@ -128,6 +132,11 @@ class BaseReferenceGraphStageResult:
     stats: ResolutionStats
     location_evidence_by_index: Mapping[int, StatementLocationEvidencePair]
     bbox_index_loaded: bool
+    tex_reference_view: PreparedTexReferenceView | None = field(
+        default=None,
+        compare=False,
+        repr=False,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -479,6 +488,7 @@ def _attach_statement_regions(
             proof_text=proof_text,
             statement_span=statement_span,
             preceding_statement_end=preceding_statement_end,
+            search_context=search_context,
         )
 
     joint_positions: list[int] = []
@@ -1061,12 +1071,18 @@ def run_base_reference_graph_stage(
 
     reconciliation_result = geometry.structural.reconciliation
     region_statements = list(deepcopy(geometry.statements))
+    tex_reference_view: PreparedTexReferenceView | None = None
 
     if tex_result is not None and tex_result.status in {"available", "partial"}:
+        tex_reference_view = prepare_tex_reference_view(
+            tex_result=tex_result,
+            reconciliation=reconciliation_result,
+        )
         project_reconciled_tex_equation_evidence(
             cast(list[dict[str, Any]], region_statements),
             tex_result=tex_result,
             reconciliation=reconciliation_result,
+            prepared_view=tex_reference_view,
         )
 
     # Location evidence is application/audit data, not a reference-resolution
@@ -1104,6 +1120,7 @@ def run_base_reference_graph_stage(
         stats=resolution_result.stats,
         location_evidence_by_index=location_evidence_by_index,
         bbox_index_loaded=bool(layout_context.bbox_index),
+        tex_reference_view=tex_reference_view,
     )
 
 
@@ -1120,6 +1137,7 @@ def run_tex_reference_projection_stage(
             publication_graph,
             tex_result=tex_result,
             reconciliation=base.geometry.structural.reconciliation,
+            prepared_view=base.tex_reference_view,
         )
         outcome = classify_tex_reference_projection_outcome(projection.decisions)
         return TexReferenceProjectionStageResult(

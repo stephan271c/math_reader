@@ -23,6 +23,7 @@ from doc_processing.reconciliation.statement_linker import (
     link_statements,
 )
 from doc_processing.references.identity import AbsoluteReferenceIdentity
+from doc_processing.references.prepared_tex_references import prepare_tex_reference_view
 from doc_processing.references.resolver import resolve_reference_graph
 from doc_processing.references.tex_overlay import (
     TexReferenceEdge,
@@ -1179,6 +1180,74 @@ def test_all_identity_conflicts_leave_live_base_graph_unchanged() -> None:
     assert graph.publish() == baseline
 
 
+def test_owned_projection_uses_one_graph_copy_and_retains_base_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = _target(0)
+    mention = _mention(source=1, target=target)
+    tex_result = _tex_result(mention, targets=(target,))
+    base_graph = resolved_graph.ResolvedReferenceGraph.from_payloads(
+        [_final_statement(0), _final_statement(1), _final_statement(2)]
+    )
+    baseline = base_graph.publish()
+    copy_calls = 0
+    original_owned_copy = resolved_graph.ResolvedReferenceGraph.owned_copy
+
+    def counted_owned_copy(
+        graph: resolved_graph.ResolvedReferenceGraph,
+    ) -> resolved_graph.ResolvedReferenceGraph:
+        nonlocal copy_calls
+        copy_calls += 1
+        return original_owned_copy(graph)
+
+    monkeypatch.setattr(
+        resolved_graph.ResolvedReferenceGraph,
+        "owned_copy",
+        counted_owned_copy,
+    )
+
+    working_graph = base_graph.owned_copy()
+    projection = project_reconciled_tex_statement_reference_graph(
+        working_graph,
+        tex_result=tex_result,
+        reconciliation=_reconciliation(tex_result),
+    )
+
+    assert copy_calls == 1
+    assert projection.decisions[0].decision == "projected"
+    assert base_graph.publish() == baseline
+    assert working_graph.publish()[1]["references"][0]["resolved_index"] == 0
+
+
+def test_overlay_cleanup_is_scoped_to_sources_with_valid_tex_edges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    graph = resolved_graph.ResolvedReferenceGraph.from_payloads(
+        [_final_statement(0), _final_statement(1), _final_statement(2)]
+    )
+    cleaned_sources: list[tuple[int, ...] | None] = []
+    original_cleanup = (
+        resolved_graph.ResolvedReferenceGraph.retain_unique_forward_targets
+    )
+
+    def tracked_cleanup(
+        owned_graph: resolved_graph.ResolvedReferenceGraph,
+        source_indices: tuple[int, ...] | None = None,
+    ) -> None:
+        cleaned_sources.append(source_indices)
+        original_cleanup(owned_graph, source_indices)
+
+    monkeypatch.setattr(
+        resolved_graph.ResolvedReferenceGraph,
+        "retain_unique_forward_targets",
+        tracked_cleanup,
+    )
+
+    tex_overlay.apply_reference_graph_edges(graph, [_entry_edge(0)])
+
+    assert cleaned_sources == [(1,)]
+
+
 def test_fatal_preflight_failure_does_not_mutate_live_base_graph() -> None:
     graph = resolved_graph.ResolvedReferenceGraph.from_payloads(
         [_final_statement(0), _final_statement(1), _final_statement(2)]
@@ -1603,6 +1672,99 @@ def test_non_statement_targets_do_not_enter_theorem_graph(
 
     assert result.decisions[0].decision == "non_statement_target"
     assert result.statements[1]["references"] == []
+
+
+def test_prepared_tex_reference_view_is_shared_across_equation_and_edge_passes() -> (
+    None
+):
+    theorem_target = _target(0)
+    equation_target_4 = replace(
+        _target(0, "equation"),
+        target_id="equation-4",
+        latex_label="eq:four",
+        display_number="4",
+        statement_id="tex-0",
+    )
+    equation_target_5 = replace(
+        equation_target_4,
+        target_id="equation-5",
+        latex_label="eq:five",
+        display_number="5",
+    )
+    mentions = (
+        replace(
+            _mention(source=1, target=equation_target_5),
+            command="eqref",
+            equation_labels=("5",),
+        ),
+        _mention(source=1, target=theorem_target),
+        replace(
+            _mention(source=1, target=equation_target_4),
+            command="eqref",
+            equation_labels=("4",),
+        ),
+    )
+    tex_result = _tex_result(
+        *mentions,
+        targets=(theorem_target, equation_target_4, equation_target_5),
+    )
+    reconciliation = _reconciliation(tex_result)
+    statements = [
+        _final_statement(0, references=[]),
+        _final_statement(
+            1,
+            references=[
+                {"raw": "(4)", "kind": "absolute", "citation": None},
+                {
+                    "raw": "Equation (5)",
+                    "kind": "absolute",
+                    "citation": None,
+                    "equation_reference": True,
+                },
+            ],
+        ),
+        _final_statement(2, references=[]),
+    ]
+    view = prepare_tex_reference_view(
+        tex_result=tex_result,
+        reconciliation=reconciliation,
+    )
+
+    equation_decisions = project_reconciled_tex_equation_evidence(
+        statements,
+        tex_result=tex_result,
+        reconciliation=reconciliation,
+        prepared_view=view,
+    )
+    built = build_tex_edges(
+        tex_result=tex_result,
+        reconciliation=reconciliation,
+        prepared_view=view,
+    )
+
+    assert len(equation_decisions) == 2
+    assert len(built) == 3
+    assert view.work.mention_sorts == 1
+    assert view.work.statement_map_builds == 1
+    assert view.work.proof_map_builds == 1
+    assert view.work.reconciliation_map_builds == 1
+    assert view.work.target_map_builds == 1
+    assert view.work.equation_reference_sources_prepared == 1
+    assert view.work.equation_references_normalized == 2
+
+    with pytest.raises(ValueError, match="different transaction"):
+        build_tex_edges(
+            tex_result=tex_result,
+            reconciliation=replace(reconciliation),
+            prepared_view=view,
+        )
+    with pytest.raises(ValueError, match="different payload"):
+        project_reconciled_tex_equation_evidence(
+            deepcopy(statements),
+            tex_result=tex_result,
+            reconciliation=reconciliation,
+            prepared_view=view,
+        )
 
 
 def test_statement_owned_equation_target_is_retained_and_wins_semantically() -> None:

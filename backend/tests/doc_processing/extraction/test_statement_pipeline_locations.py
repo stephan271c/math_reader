@@ -13,6 +13,10 @@ from doc_processing.extraction.contracts import (
 )
 from doc_processing.extraction.extraction_runner import ExtractionPart
 from doc_processing.extraction.region_enrichment import _attach_statement_regions
+from doc_processing.extraction.prepared_statement_search import (
+    PreparedStatementSearchContext,
+    StatementSearchPreparationCounters,
+)
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
 from doc_processing.extraction.statement_spans import (
     LocatedSpan,
@@ -280,6 +284,30 @@ def test_following_proof_location_remains_preferred() -> None:
     assert located.document_span is not None
     assert located.document_span[0] == markdown.index(proof_text)
     assert located.document_span[0] > markdown.index(statement_text)
+
+
+def test_proof_location_reuses_shared_prepared_scope_and_query() -> None:
+    proof_text = "The local derivation supplies all required identities."
+    statement_text = "The conclusion holds."
+    markdown = "\n\n".join([proof_text, f"Theorem 2 {statement_text}"])
+    part = _proof_location_part(markdown)
+    counters = StatementSearchPreparationCounters()
+    context = PreparedStatementSearchContext(counters=counters)
+
+    locations = [
+        locate_proof_span(
+            extraction_part=part,
+            document_markdown=markdown,
+            proof_text=proof_text,
+            statement_span=_exact_span(markdown, statement_text),
+            search_context=context,
+        )
+        for _ in range(2)
+    ]
+
+    assert all(location.document_span == (0, len(proof_text)) for location in locations)
+    assert counters.scope_preparations == 1
+    assert counters.query_preparations == 1
 
 
 async def test_statement_pipeline_does_not_recover_partial_statement_across_chunks() -> (

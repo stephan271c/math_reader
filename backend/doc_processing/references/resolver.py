@@ -323,7 +323,6 @@ def resolve_reference_graph(
             page: dict(meta) for page, meta in (bbox_page_meta or {}).items()
         },
     )
-
     entries_by_source: dict[int, list[ResolvedReferenceEntry]] = {}
     for statement in resolver_statements:
         updated_references = _resolve_statement_references(

@@ -4,38 +4,22 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 import re
 
 from doc_processing.latex_utils.references.commands import REF_COMMAND_RE
 from .contracts import (
     ReferenceOwnerKind,
+    RenderedTexMatchingProjection,
     TexExtractionResult,
-    TexProofCandidate,
     TexReferenceMention,
     TexReferenceTarget,
     TexSourceSpan,
-    TexStatement,
 )
 
 
 _OwnerKey = tuple[ReferenceOwnerKind, str]
 _SpanKey = tuple[str, int, int]
 _PLAIN_CITE_RE = re.compile(r"\\cite\*?\s*\{(?P<keys>[^{}]+)\}")
-
-
-@dataclass(frozen=True, slots=True)
-class RenderedTexMatchingProjection:
-    """One derived matching string for every canonical statement and proof."""
-
-    statement_text_by_id: Mapping[str, str]
-    proof_text_by_id: Mapping[str, str]
-
-    def statement_text(self, statement: TexStatement) -> str:
-        return self.statement_text_by_id[statement.tex_id]
-
-    def proof_text(self, proof: TexProofCandidate) -> str:
-        return self.proof_text_by_id[proof.proof_id]
 
 
 def _replacement_text(

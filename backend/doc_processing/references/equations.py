@@ -21,6 +21,7 @@ from doc_processing.layout.artifacts.bbox_index import (
     IndexedOcrBlock,
     build_document_statement_bbox_index,
     is_formula_classified_bbox_block,
+    prepare_statement_bbox_windows,
 )
 from doc_processing.layout.artifacts.ocr_blocks import parse_external_ocr_blocks_payload
 from doc_processing.layout.geometry import bbox_to_rect, scale_ocr_1000_bbox_to_page
@@ -116,66 +117,63 @@ def _build_anchor_candidates(
     statement_text: str,
     bbox_index: DocumentBboxIndex,
     topk: int,
+    *,
+    statement_norm: str | None = None,
 ) -> list[dict[str, Any]]:
-    statement_norm = normalize_statement_text(statement_text)
+    if statement_norm is None:
+        statement_norm = normalize_statement_text(statement_text)
     if not statement_norm:
         return []
 
     blocks = bbox_index["blocks"]
-    page_to_blocks = bbox_index["page_to_blocks"]
 
     accepted: list[dict[str, Any]] = []
     best_fallback: dict[str, Any] | None = None
 
-    for page_index, page_block_indices in page_to_blocks.items():
-        size = len(page_block_indices)
-        for start in range(size):
-            for length in (1, 2, 3):
-                if start + length > size:
-                    break
-                span_indices = page_block_indices[start : start + length]
-                span_blocks = [blocks[idx] for idx in span_indices]
-                window_text = "\n".join(block["content"] for block in span_blocks)
-                window_norm = normalize_statement_text(window_text)
-                if not window_norm:
-                    continue
+    for window in prepare_statement_bbox_windows(bbox_index, max_block_span=3):
+        page_index = window.page_index
+        span_indices = window.block_positions
+        span_blocks = [blocks[idx] for idx in span_indices]
+        window_norm = window.norm
+        if not window_norm:
+            continue
 
-                scores = score_statements(statement_norm, window_norm)
-                score_dict = scores.as_dict(precision=4)
-                candidate = {
-                    "page_index": page_index,
-                    "start_global_block_index": span_indices[0],
-                    "end_global_block_index": span_indices[-1],
-                    "anchor_global_block_index": span_indices[0],
-                    "match_score": score_dict,
-                    "bbox_refs": [
-                        _bbox_snapshot(
-                            block,
-                            matched_equation_label="anchor",
-                            distance_to_anchor=0,
-                            match_score=score_dict,
-                        )
-                        for block in span_blocks
-                    ],
-                }
-
-                passes = (
-                    scores.token_set_ratio >= ANCHOR_TOKEN_SET_MIN
-                    or scores.partial_ratio >= ANCHOR_PARTIAL_MIN
+        scores = score_statements(statement_norm, window_norm)
+        score_dict = scores.as_dict(precision=4)
+        candidate = {
+            "page_index": page_index,
+            "start_global_block_index": span_indices[0],
+            "end_global_block_index": span_indices[-1],
+            "anchor_global_block_index": span_indices[0],
+            "match_score": score_dict,
+            "bbox_refs": [
+                _bbox_snapshot(
+                    block,
+                    matched_equation_label="anchor",
+                    distance_to_anchor=0,
+                    match_score=score_dict,
                 )
-                if passes:
-                    accepted.append(candidate)
+                for block in span_blocks
+            ],
+        }
 
-                if best_fallback is None:
-                    best_fallback = candidate
-                else:
-                    current = best_fallback["match_score"]
-                    if candidate["match_score"]["composite"] > current["composite"] or (
-                        candidate["match_score"]["composite"] == current["composite"]
-                        and candidate["match_score"]["token_set_ratio"]
-                        > current["token_set_ratio"]
-                    ):
-                        best_fallback = candidate
+        passes = (
+            scores.token_set_ratio >= ANCHOR_TOKEN_SET_MIN
+            or scores.partial_ratio >= ANCHOR_PARTIAL_MIN
+        )
+        if passes:
+            accepted.append(candidate)
+
+        if best_fallback is None:
+            best_fallback = candidate
+        else:
+            current = best_fallback["match_score"]
+            if candidate["match_score"]["composite"] > current["composite"] or (
+                candidate["match_score"]["composite"] == current["composite"]
+                and candidate["match_score"]["token_set_ratio"]
+                > current["token_set_ratio"]
+            ):
+                best_fallback = candidate
 
     candidates = accepted
     if (
@@ -308,9 +306,13 @@ def _associate_bbox_to_statement(
 
     left = max(0, center_pos - 2)
     right = min(len(page_block_indices), center_pos + 3)
-    context_indices = page_block_indices[left:right]
-    context_text = "\n".join(blocks[idx]["content"] for idx in context_indices)
-    context_norm = normalize_statement_text(context_text)
+    context_indices = tuple(page_block_indices[left:right])
+    prepare_statement_bbox_windows(
+        bbox_index,
+        max_block_span=len(context_indices),
+    )
+    context_window = bbox_index["statement_window_by_positions"].get(context_indices)
+    context_norm = context_window.norm if context_window is not None else ""
     if not context_norm:
         return None, None
 
@@ -478,13 +480,13 @@ def _statement_owner_regions(statement: Mapping[str, Any]) -> list[dict[str, Any
     return regions
 
 
-def _trusted_statement_block_positions(
+def _compute_trusted_statement_block_positions(
     statement: Mapping[str, Any], context: ResolutionContext
-) -> set[int]:
+) -> frozenset[int]:
     positions: set[int] = set()
     bbox_index = context.bbox_index
     if bbox_index is None:
-        return positions
+        return frozenset()
     blocks = bbox_index["blocks"]
     for field_name in (
         "pdf_regions",
@@ -498,6 +500,7 @@ def _trusted_statement_block_positions(
         for region in regions:
             if not isinstance(region, Mapping):
                 continue
+            context.bbox_ownership_counts.regions_scanned += 1
             global_index = region.get("global_block_index")
             if (
                 isinstance(global_index, int)
@@ -514,10 +517,9 @@ def _trusted_statement_block_positions(
                 block_index = None
             if block_index is not None:
                 positions.update(
-                    block["global_block_index"]
-                    for block in blocks
-                    if block["page_index"] == page
-                    and block["block_index"] == block_index
+                    position
+                    for position in bbox_index["page_to_blocks"].get(page, [])
+                    if blocks[position]["block_index"] == block_index
                 )
 
             bbox = region.get("bbox_2d")
@@ -536,9 +538,9 @@ def _trusted_statement_block_positions(
                 )
             except ValueError:
                 continue
-            for block in blocks:
-                if block["page_index"] != page:
-                    continue
+            for position in bbox_index["page_to_blocks"].get(page, []):
+                context.bbox_ownership_counts.block_overlap_checks += 1
+                block = blocks[position]
                 block_rect = scale_ocr_1000_bbox_to_page(
                     block["bbox_2d"],
                     page_width=page_width,
@@ -554,7 +556,41 @@ def _trusted_statement_block_positions(
                 )
                 if overlap_width > 0 and overlap_height > 0:
                     positions.add(block["global_block_index"])
-    return positions
+    return frozenset(positions)
+
+
+def prepare_statement_ocr_ownership(context: ResolutionContext) -> None:
+    """Prepare both directions of statement/OCR-block ownership exactly once."""
+
+    if context.bbox_ownership_prepared:
+        return
+
+    positions_by_statement: dict[int, frozenset[int]] = {}
+    owners_by_position: dict[int, list[int]] = {}
+    for statement in context.statements:
+        context.bbox_ownership_counts.statements_scanned += 1
+        statement_index = statement["index"]
+        positions = _compute_trusted_statement_block_positions(statement, context)
+        positions_by_statement[statement_index] = positions
+        for position in sorted(positions):
+            owners_by_position.setdefault(position, []).append(statement_index)
+            context.bbox_ownership_counts.ownership_links += 1
+
+    context.statement_block_positions = positions_by_statement
+    context.block_statement_owners = {
+        position: tuple(owners) for position, owners in owners_by_position.items()
+    }
+    context.bbox_ownership_prepared = True
+
+
+def _trusted_statement_block_positions(
+    statement: Mapping[str, Any], context: ResolutionContext
+) -> set[int]:
+    prepare_statement_ocr_ownership(context)
+    statement_index = statement.get("index")
+    if not isinstance(statement_index, int) or isinstance(statement_index, bool):
+        return set()
+    return set(context.statement_block_positions.get(statement_index, ()))
 
 
 def _bbox_owner_candidates(
@@ -562,12 +598,17 @@ def _bbox_owner_candidates(
     *,
     context: ResolutionContext,
 ) -> list[int]:
-    candidates: list[int] = []
-    for statement in context.statements:
-        regions = _trusted_statement_block_positions(statement, context)
-        if any(ref.get("global_block_index") in regions for ref in bbox_refs):
-            candidates.append(statement["index"])
-    return candidates
+    prepare_statement_ocr_ownership(context)
+    return sorted(
+        {
+            owner
+            for ref in bbox_refs
+            if isinstance(ref.get("global_block_index"), int)
+            for owner in context.block_statement_owners.get(
+                int(ref["global_block_index"]), ()
+            )
+        }
+    )
 
 
 def _bbox_refs_at_positions(
@@ -681,23 +722,21 @@ def _geometry_for_known_owner(
         )
         body_matches: list[tuple[tuple[int, ...], dict[str, float]]] = []
         scoped_set = set(scoped_positions) - excluded_positions
-        for page_positions in bbox_index["page_to_blocks"].values():
-            for start in range(len(page_positions)):
-                for length in (1, 2, 3):
-                    positions = tuple(page_positions[start : start + length])
-                    if len(positions) != length or not set(positions) <= scoped_set:
-                        continue
-                    blocks = [bbox_index["blocks"][position] for position in positions]
-                    if any(block["label"] != "formula" for block in blocks):
-                        continue
-                    candidate_norm = normalize_statement_text(
-                        "\n".join(block["content"] for block in blocks)
-                    )
-                    scores = score_statements(body_norm, candidate_norm)
-                    if body_norm == candidate_norm or (
-                        scores.token_set_ratio >= 88.0 and scores.partial_ratio >= 92.0
-                    ):
-                        body_matches.append((positions, scores.as_dict(precision=4)))
+        for window in prepare_statement_bbox_windows(
+            bbox_index,
+            max_block_span=3,
+        ):
+            positions = window.block_positions
+            if not set(positions) <= scoped_set:
+                continue
+            blocks = [bbox_index["blocks"][position] for position in positions]
+            if any(block["label"] != "formula" for block in blocks):
+                continue
+            scores = score_statements(body_norm, window.norm)
+            if body_norm == window.norm or (
+                scores.token_set_ratio >= 88.0 and scores.partial_ratio >= 92.0
+            ):
+                body_matches.append((positions, scores.as_dict(precision=4)))
         if body_matches:
             body_matches.sort(
                 key=lambda item: (
@@ -935,6 +974,7 @@ def _link_equation_reference(
                 statement.get("statement", ""),
                 document_bbox_index,
                 topk=bbox_anchor_topk,
+                statement_norm=context.statement_norms.get(statement_index, ""),
             )
         anchors = context.anchor_cache.get(statement_index, [])
 
@@ -1051,6 +1091,7 @@ def _link_equation_reference(
                     owner_statement.get("statement", ""),
                     document_bbox_index,
                     topk=bbox_anchor_topk,
+                    statement_norm=context.statement_norms.get(owner_index, ""),
                 )
             owner_anchors = context.anchor_cache.get(owner_index, [])
             if owner_anchors:

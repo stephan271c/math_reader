@@ -5,6 +5,7 @@ import math
 
 import pytest
 
+import doc_processing.reconciliation.reconciler as reconciler_module
 from doc_processing.extraction.parts import FlattenedStatement
 from doc_processing.matching.content import (
     ContentGateThresholds,
@@ -24,6 +25,9 @@ from doc_processing.reconciliation._state import (
     _require_link_decision,
 )
 from doc_processing.tex_source import TexSourceDiagnostic
+from doc_processing.tex_source.rendered_text import (
+    build_rendered_tex_matching_projection,
+)
 from tests.doc_processing.reconciliation.scenarios import (
     llm_statement as _llm,
     tex_proof as _proof,
@@ -67,6 +71,41 @@ def _merged_decision(
         owner_start_offset=owner_offsets[0] if owner_offsets else None,
         owner_end_offset=owner_offsets[1] if owner_offsets else None,
     )
+
+
+def test_reconciliation_reuses_extraction_rendered_matching_projection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    statement_text = "Every compact metric space is complete."
+    markdown = f"# Theorem 1\n{statement_text}"
+    tex_result = _tex((_statement(0, statement_text, display_number="1"),))
+    tex_result = replace(
+        tex_result,
+        rendered_matching_projection=build_rendered_tex_matching_projection(tex_result),
+    )
+
+    def reject_rebuild(_tex_result: object) -> object:
+        raise AssertionError("reconciliation rebuilt prepared TeX matching text")
+
+    monkeypatch.setattr(
+        reconciler_module,
+        "build_rendered_tex_matching_projection",
+        reject_rebuild,
+    )
+
+    result = reconcile_statements(
+        [_llm(statement_text, 0, author_label="1")],
+        markdown_text=markdown,
+        tex_result=tex_result,
+        llm_spans={
+            0: (
+                markdown.index(statement_text),
+                markdown.index(statement_text) + len(statement_text),
+            )
+        },
+    )
+
+    assert result.tex_to_final_index == ((0, 0),)
 
 
 def test_recovery_insertion_renumbers_and_maps_every_final_row() -> None:

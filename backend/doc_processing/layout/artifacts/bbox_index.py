@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from dataclasses import dataclass
 from typing import Literal, TypedDict
 
 from doc_processing.latex_utils.references.parsing import TAG_RE
@@ -27,6 +28,26 @@ MATHY_CONTENT_RE = re.compile(
     r"(?:\\tag\*?\s*\{|\\begin\{|\\frac|\\sum|\\int|\\left|\\right|\$\$|[=+*/^_])",
     re.IGNORECASE,
 )
+
+DEFAULT_STATEMENT_WINDOW_MAX_SPAN = 6
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedOcrBlockWindow:
+    """One page-local OCR block window under statement-match normalization."""
+
+    page_index: int
+    block_positions: tuple[int, ...]
+    norm: str
+
+
+@dataclass(slots=True)
+class OcrWindowPreparationCounts:
+    """Deterministic work counts for the statement OCR matching profile."""
+
+    block_normalizations: int = 0
+    window_normalizations: int = 0
+    prepared_windows: int = 0
 
 
 class IndexedOcrBlock(TypedDict):
@@ -63,6 +84,10 @@ class _BboxIndexBase(TypedDict):
 
 class DocumentBboxIndex(_BboxIndexBase):
     mode: Literal["document"]
+    statement_windows_by_span: dict[int, tuple[PreparedOcrBlockWindow, ...]]
+    statement_window_by_positions: dict[tuple[int, ...], PreparedOcrBlockWindow]
+    statement_window_views: dict[int, tuple[PreparedOcrBlockWindow, ...]]
+    statement_window_counts: OcrWindowPreparationCounts
 
 
 class PageLocalBboxIndex(_BboxIndexBase):
@@ -140,6 +165,10 @@ def _empty_document_index(document_id: str) -> DocumentBboxIndex:
         "paren_eq_to_blocks": {},
         "page_to_blocks": {},
         "block_position_in_page": {},
+        "statement_windows_by_span": {},
+        "statement_window_by_positions": {},
+        "statement_window_views": {},
+        "statement_window_counts": OcrWindowPreparationCounts(),
         "mode": "document",
     }
 
@@ -176,6 +205,7 @@ def build_document_statement_bbox_index(
             global_block_index=global_block_index,
             norm=normalize_statement_text(page_block.content),
         )
+        index["statement_window_counts"].block_normalizations += 1
         blocks.append(block)
         page_to_blocks[page_block.page_index].append(global_block_index)
         block_position_in_page[global_block_index] = (
@@ -198,7 +228,82 @@ def build_document_statement_bbox_index(
     index["block_position_in_page"] = block_position_in_page
     index["tag_to_blocks"] = dict(tag_to_blocks)
     index["paren_eq_to_blocks"] = dict(paren_eq_to_blocks)
+    prepare_statement_bbox_windows(
+        index,
+        max_block_span=DEFAULT_STATEMENT_WINDOW_MAX_SPAN,
+    )
     return index
+
+
+def prepare_statement_bbox_windows(
+    index: DocumentBboxIndex,
+    *,
+    max_block_span: int,
+) -> tuple[PreparedOcrBlockWindow, ...]:
+    """Return prepared page-local block windows, building each span length once.
+
+    A one-block window owns the exact same statement normalization profile as the
+    indexed block, so it reuses ``IndexedOcrBlock.norm``. Longer windows preserve
+    the historical joined-content normalization semantics and are memoized on the
+    document index for all later statement, equation, and highlight queries.
+    """
+
+    if max_block_span <= 0:
+        return ()
+
+    windows_by_span = index["statement_windows_by_span"]
+    window_by_positions = index["statement_window_by_positions"]
+    ordered_views = index["statement_window_views"]
+    counts = index["statement_window_counts"]
+    blocks = index["blocks"]
+
+    cached_view = ordered_views.get(max_block_span)
+    if cached_view is not None:
+        return cached_view
+
+    for span_length in range(1, max_block_span + 1):
+        if span_length in windows_by_span:
+            continue
+        prepared: list[PreparedOcrBlockWindow] = []
+        for page_index, page_positions in index["page_to_blocks"].items():
+            for start in range(0, len(page_positions) - span_length + 1):
+                block_positions = tuple(page_positions[start : start + span_length])
+                if span_length == 1:
+                    norm = blocks[block_positions[0]]["norm"]
+                else:
+                    norm = normalize_statement_text(
+                        "\n".join(
+                            blocks[position]["content"] for position in block_positions
+                        )
+                    )
+                    counts.window_normalizations += 1
+                window = PreparedOcrBlockWindow(
+                    page_index=page_index,
+                    block_positions=block_positions,
+                    norm=norm,
+                )
+                prepared.append(window)
+                window_by_positions[block_positions] = window
+        counts.prepared_windows += len(prepared)
+        windows_by_span[span_length] = tuple(prepared)
+
+    page_position = index["block_position_in_page"]
+    ordered_view = tuple(
+        sorted(
+            (
+                window
+                for span_length in range(1, max_block_span + 1)
+                for window in windows_by_span[span_length]
+            ),
+            key=lambda window: (
+                window.page_index,
+                page_position[window.block_positions[0]],
+                len(window.block_positions),
+            ),
+        )
+    )
+    ordered_views[max_block_span] = ordered_view
+    return ordered_view
 
 
 def build_selection_page_geometry_bbox_index(

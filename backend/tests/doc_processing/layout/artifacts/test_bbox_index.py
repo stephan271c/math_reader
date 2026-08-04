@@ -11,6 +11,7 @@ from doc_processing.layout.artifacts.bbox_index import (
     build_selection_page_geometry_bbox_index,
     is_equation_like_bbox_block,
     is_formula_classified_bbox_block,
+    prepare_statement_bbox_windows,
 )
 from doc_processing.layout.artifacts.ocr_blocks import (
     iter_ocr_page_blocks,
@@ -19,6 +20,7 @@ from doc_processing.layout.artifacts.ocr_blocks import (
     retained_ocr_block_starts_by_page,
 )
 from doc_processing.layout.artifacts.pdf_line_index import normalize_geometry_match_text
+from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
 
 def _block(
@@ -62,6 +64,32 @@ def test_document_statement_bbox_index_uses_document_positions() -> None:
     assert index["page_to_blocks"] == {0: [0], 1: [1]}
     assert index["block_position_in_page"] == {0: 0, 1: 0}
     assert index["tag_to_blocks"] == {"2.1": [1]}
+
+
+def test_document_bbox_index_prepares_statement_windows_once() -> None:
+    payload = [
+        [_block(index=index, content=f"page zero block {index}") for index in range(4)],
+        [_block(index=index, content=f"page one block {index}") for index in range(2)],
+    ]
+
+    index = build_document_statement_bbox_index("doc-1", payload)
+    counts = index["statement_window_counts"]
+
+    assert counts.block_normalizations == 6
+    assert counts.prepared_windows == 13
+    assert counts.window_normalizations == 7
+    assert index["statement_windows_by_span"][1][0].norm == index["blocks"][0]["norm"]
+    assert index["statement_windows_by_span"][2][0].norm == normalize_statement_text(
+        "page zero block 0\npage zero block 1"
+    )
+
+    first = prepare_statement_bbox_windows(index, max_block_span=3)
+    second = prepare_statement_bbox_windows(index, max_block_span=3)
+
+    assert first is second
+    assert counts.block_normalizations == 6
+    assert counts.prepared_windows == 13
+    assert counts.window_normalizations == 7
 
 
 def test_selection_page_geometry_bbox_index_keeps_local_positions() -> None:

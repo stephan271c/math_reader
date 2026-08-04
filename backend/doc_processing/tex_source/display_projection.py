@@ -10,13 +10,16 @@ from the selected statement's source-visible TeX together with the diagnostic.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import NoReturn
 
 from doc_processing.latex_utils.syntax.text import SEMANTIC_LATEX_COMMAND_TOKEN_MAP
 from .contracts import (
+    RenderedTexMatchingProjection,
     SourceGraph,
     TexDisplayDiagnostic,
     TexExtractionResult,
@@ -47,6 +50,76 @@ class TexDisplayProjectionContextError(ValueError):
 class _ProjectionError(Exception):
     def __init__(self, code: str, detail: str) -> None:
         self.diagnostic = TexDisplayDiagnostic(code, detail)
+
+
+@dataclass(slots=True)
+class TexDisplayScopeWorkCounters:
+    """Deterministic work accounting for include-aware display preparation."""
+
+    scope_preparations: int = 0
+    definition_collection_scans: int = 0
+    source_structural_scans: int = 0
+    active_definition_queries: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedSourceSegment:
+    source_file: str
+    source_occurrence: int
+    char_start: int
+    char_end: int
+    expanded_start: int
+
+
+@dataclass(frozen=True, slots=True)
+class _DefinitionHistory:
+    offsets: tuple[int, ...]
+    definitions: tuple[LatexDefinition, ...]
+    approved: tuple[bool, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedTexDisplayScope:
+    """One include-expanded, source-ordered macro activation index."""
+
+    segments_by_order: Mapping[int, _PreparedSourceSegment]
+    definitions_by_name: Mapping[str, _DefinitionHistory]
+    invalid_from_order: int | None
+    counters: TexDisplayScopeWorkCounters = field(compare=False, repr=False)
+
+    def active_definitions(
+        self,
+        statement: TexStatement,
+    ) -> Mapping[str, LatexDefinition]:
+        position = statement.document_position
+        if position is None:
+            _raise(
+                "missing_document_position",
+                "include-expanded position is unavailable",
+            )
+        if (
+            self.invalid_from_order is not None
+            and position.segment_order >= self.invalid_from_order
+        ):
+            _raise("source_context_mismatch", "source graph content is unavailable")
+        segment = self.segments_by_order.get(position.segment_order)
+        if (
+            segment is None
+            or segment.source_file != statement.span.source_file
+            or segment.source_occurrence != position.source_occurrence
+            or not segment.char_start <= statement.span.char_start <= segment.char_end
+        ):
+            _raise("source_context_mismatch", "statement/graph position disagrees")
+        statement_offset = (
+            segment.expanded_start + statement.span.char_start - segment.char_start
+        )
+        active: dict[str, LatexDefinition] = {}
+        for name, history in self.definitions_by_name.items():
+            prior_count = bisect_left(history.offsets, statement_offset)
+            if prior_count == 1 and history.approved[0]:
+                active[name] = history.definitions[0]
+        self.counters.active_definition_queries += 1
+        return MappingProxyType(active)
 
 
 _COMMAND_RE = re.compile(r"\\(?P<name>[A-Za-z]+|.)", re.DOTALL)
@@ -589,33 +662,52 @@ def _list_items(body: str) -> list[tuple[str | None, str]]:
     ]
 
 
-def _definition_is_top_level(
-    document_prefix: str,
-    definition: LatexDefinition,
-    definitions_by_start: Mapping[int, LatexDefinition],
-) -> bool:
-    """Reject definitions whose TeX activation semantics require interpretation."""
-    text = _strip_comments(document_prefix)
+def _top_level_definition_starts(
+    text: str,
+    definitions: tuple[LatexDefinition, ...],
+) -> frozenset[int]:
+    """Classify definition scope in one source-order pass."""
+
+    masked = _strip_comments(text)
+    definitions_by_start = {item.start: item for item in definitions}
+    math_spans = tuple(_scan(text).math_spans)
+    math_index = 0
+    top_level: set[int] = set()
     group_depth = 0
     conditional_depth = 0
     environment_stack: list[str] = []
+    invalid_scope = False
     pos = 0
-    while pos < definition.start:
-        previous_definition = definitions_by_start.get(pos)
-        if previous_definition is not None:
-            pos = previous_definition.end
+    while pos < len(masked):
+        while math_index < len(math_spans) and math_spans[math_index][1] <= pos:
+            math_index += 1
+        definition = definitions_by_start.get(pos)
+        if definition is not None:
+            in_math = (
+                math_index < len(math_spans)
+                and math_spans[math_index][0] <= pos < math_spans[math_index][1]
+            )
+            if (
+                not invalid_scope
+                and group_depth == 0
+                and conditional_depth == 0
+                and not environment_stack
+                and not in_math
+            ):
+                top_level.add(pos)
+            pos = max(definition.end, pos + 1)
             continue
-        environment = _ENV_RE.match(text, pos)
+        environment = _ENV_RE.match(masked, pos)
         if environment is not None:
             name = environment.group("name").strip()
             if name != "document":
                 if environment.group("kind") == "begin":
                     environment_stack.append(name)
                 elif not environment_stack or environment_stack.pop() != name:
-                    return False
+                    invalid_scope = True
             pos = environment.end()
             continue
-        command = _COMMAND_RE.match(text, pos)
+        command = _COMMAND_RE.match(masked, pos)
         if command is not None:
             name = command.group("name")
             if name in {"begingroup", "bgroup"}:
@@ -632,91 +724,84 @@ def _definition_is_top_level(
             elif name.startswith("if") and name not in {"iff", "ifthenelse"}:
                 conditional_depth += 1
             if group_depth < 0 or conditional_depth < 0:
-                return False
+                invalid_scope = True
             pos = command.end()
             continue
-        if text[pos] == "{" and not is_escaped(text, pos):
+        if masked[pos] == "{" and not is_escaped(masked, pos):
             group_depth += 1
-        elif text[pos] == "}" and not is_escaped(text, pos):
+        elif masked[pos] == "}" and not is_escaped(masked, pos):
             group_depth -= 1
             if group_depth < 0:
-                return False
+                invalid_scope = True
         pos += 1
-    return group_depth == 0 and conditional_depth == 0 and not environment_stack
+    return frozenset(top_level)
 
 
-def _active_definitions(
-    statement: TexStatement,
+def _prepare_display_scope(
     source_texts: Mapping[str, str],
     graph: SourceGraph,
-) -> dict[str, LatexDefinition]:
-    position = statement.document_position
-    if position is None:
-        _raise("missing_document_position", "include-expanded position is unavailable")
-    prefix_parts: list[str] = []
-    found = False
+    counters: TexDisplayScopeWorkCounters,
+) -> _PreparedTexDisplayScope:
+    counters.scope_preparations += 1
+    expanded_parts: list[str] = []
+    segments_by_order: dict[int, _PreparedSourceSegment] = {}
+    expanded_offset = 0
+    invalid_from_order: int | None = None
     for segment in sorted(graph.source_segments, key=lambda item: item.document_order):
-        if segment.document_order > position.segment_order:
-            break
         source = source_texts.get(segment.source_file)
         if source is None or segment.char_end > len(source):
-            _raise("source_context_mismatch", "source graph content is unavailable")
-        end = segment.char_end
-        if segment.document_order == position.segment_order:
-            if (
-                segment.source_file != statement.span.source_file
-                or segment.source_occurrence != position.source_occurrence
-                or not segment.char_start
-                <= statement.span.char_start
-                <= segment.char_end
-            ):
-                _raise("source_context_mismatch", "statement/graph position disagrees")
-            end = statement.span.char_start
-            found = True
-        prefix_parts.extend((source[segment.char_start : end], "\n"))
-    if not found:
-        _raise("source_context_mismatch", "statement segment is absent")
+            invalid_from_order = segment.document_order
+            break
+        if segment.document_order in segments_by_order:
+            invalid_from_order = segment.document_order
+            break
+        segments_by_order[segment.document_order] = _PreparedSourceSegment(
+            source_file=segment.source_file,
+            source_occurrence=segment.source_occurrence,
+            char_start=segment.char_start,
+            char_end=segment.char_end,
+            expanded_start=expanded_offset,
+        )
+        text = source[segment.char_start : segment.char_end]
+        expanded_parts.extend((text, "\n"))
+        expanded_offset += len(text) + 1
 
-    document_prefix = "".join(prefix_parts)
-    collected = collect_latex_definitions(document_prefix)
-    definitions_by_start = {item.start: item for item in collected}
-    prefix_scan = _scan(document_prefix)
-    scoped_spans = [
-        *prefix_scan.math_spans,
-        *(
-            (environment.start, environment.end)
-            for environment in prefix_scan.environments
-            if environment.name != "document"
-        ),
-    ]
+    expanded_text = "".join(expanded_parts)
+    counters.definition_collection_scans += 1
+    collected = tuple(collect_latex_definitions(expanded_text))
+    counters.source_structural_scans += 1
+    top_level_starts = _top_level_definition_starts(expanded_text, collected)
     definitions_by_name: defaultdict[str, list[LatexDefinition]] = defaultdict(list)
     for definition in collected:
         if definition.macro_name is not None:
             definitions_by_name[definition.macro_name].append(definition)
 
-    active: dict[str, LatexDefinition] = {}
+    histories: dict[str, _DefinitionHistory] = {}
     for name, definitions in definitions_by_name.items():
-        if len(definitions) != 1:
-            continue
-        definition = definitions[0]
-        command = _COMMAND_RE.match(document_prefix, definition.start)
-        if (
-            command is not None
-            and command.group("name") in {"newcommand", "def"}
-            and not any(start <= definition.start < end for start, end in scoped_spans)
-            and _definition_is_top_level(
-                document_prefix, definition, definitions_by_start
-            )
-        ):
-            active[name] = definition
-    return active
+        ordered = tuple(definitions)
+        histories[name] = _DefinitionHistory(
+            offsets=tuple(item.start for item in ordered),
+            definitions=ordered,
+            approved=tuple(
+                (command := _COMMAND_RE.match(expanded_text, item.start)) is not None
+                and command.group("name") in {"newcommand", "def"}
+                and item.start in top_level_starts
+                for item in ordered
+            ),
+        )
+    return _PreparedTexDisplayScope(
+        segments_by_order=MappingProxyType(segments_by_order),
+        definitions_by_name=MappingProxyType(histories),
+        invalid_from_order=invalid_from_order,
+        counters=counters,
+    )
 
 
 def _project(
     statement: TexStatement,
     rendered_references: str,
     source_texts: Mapping[str, str],
-    graph: SourceGraph,
+    display_scope: _PreparedTexDisplayScope,
 ) -> TexStatementDisplayProjection:
     projector: _Projector | None = None
     try:
@@ -728,7 +813,7 @@ def _project(
             != statement.raw_tex
         ):
             _raise("source_span_mismatch", "statement source span disagrees")
-        projector = _Projector(_active_definitions(statement, source_texts, graph))
+        projector = _Projector(display_scope.active_definitions(statement))
         expanded = projector.expand_macros(_strip_comments(rendered_references))
         markdown = re.sub(
             r"\n{3,}",
@@ -770,6 +855,8 @@ def build_tex_statement_display_projections(
     *,
     source_texts: Mapping[str, str],
     source_graph: SourceGraph,
+    matching_projection: RenderedTexMatchingProjection | None = None,
+    work_counters: TexDisplayScopeWorkCounters | None = None,
 ) -> Mapping[str, TexStatementDisplayProjection]:
     """Build projections while include-ordered source and graph facts coexist."""
     if (
@@ -780,14 +867,18 @@ def build_tex_statement_display_projections(
         raise TexDisplayProjectionContextError(
             "TeX extraction result and source graph identities disagree"
         )
-    references = build_rendered_tex_matching_projection(tex_result)
+    counters = work_counters or TexDisplayScopeWorkCounters()
+    display_scope = _prepare_display_scope(source_texts, source_graph, counters)
+    references = matching_projection or build_rendered_tex_matching_projection(
+        tex_result
+    )
     return MappingProxyType(
         {
             statement.tex_id: _project(
                 statement,
                 references.statement_text(statement),
                 source_texts,
-                source_graph,
+                display_scope,
             )
             for statement in tex_result.statements
         }
@@ -797,6 +888,7 @@ def build_tex_statement_display_projections(
 __all__ = [
     "TEX_DISPLAY_PROJECTOR_VERSION",
     "TexDisplayProjectionContextError",
+    "TexDisplayScopeWorkCounters",
     "TexDisplayDiagnostic",
     "TexStatementDisplayProjection",
     "build_tex_statement_display_projections",

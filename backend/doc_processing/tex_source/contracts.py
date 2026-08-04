@@ -657,6 +657,34 @@ class TexStatementDisplayProjection:
 
 
 @dataclass(frozen=True, slots=True)
+class RenderedTexMatchingProjection:
+    """Prepared AUX-aware matching text for canonical statements and proofs."""
+
+    statement_text_by_id: Mapping[str, str]
+    proof_text_by_id: Mapping[str, str]
+
+    def __post_init__(self) -> None:
+        statement_texts = dict(self.statement_text_by_id)
+        proof_texts = dict(self.proof_text_by_id)
+        if any(
+            not isinstance(identity, str) or not identity or not isinstance(text, str)
+            for rows in (statement_texts, proof_texts)
+            for identity, text in rows.items()
+        ):
+            raise ValueError("rendered TeX matching projection entries must be typed")
+        object.__setattr__(
+            self, "statement_text_by_id", MappingProxyType(statement_texts)
+        )
+        object.__setattr__(self, "proof_text_by_id", MappingProxyType(proof_texts))
+
+    def statement_text(self, statement: TexStatement) -> str:
+        return self.statement_text_by_id[statement.tex_id]
+
+    def proof_text(self, proof: TexProofCandidate) -> str:
+        return self.proof_text_by_id[proof.proof_id]
+
+
+@dataclass(frozen=True, slots=True)
 class TexExtractionResult:
     schema_version: int
     status: Literal["available", "partial", "unavailable", "invalid"]
@@ -673,6 +701,7 @@ class TexExtractionResult:
         default_factory=dict
     )
     diagnostics: tuple[TexSourceDiagnostic, ...] = ()
+    rendered_matching_projection: RenderedTexMatchingProjection | None = None
 
     def __post_init__(self) -> None:
         """Validate the canonical semantic graph at its construction boundary."""
@@ -742,6 +771,19 @@ class TexExtractionResult:
         ):
             if len(identities) != len(set(identities)):
                 raise ValueError(f"TeX {name} identities must be unique")
+
+        matching_projection = self.rendered_matching_projection
+        if matching_projection is not None:
+            if not isinstance(matching_projection, RenderedTexMatchingProjection):
+                raise ValueError("TeX matching projection must use the typed contract")
+            if set(matching_projection.statement_text_by_id) != set(statement_ids):
+                raise ValueError(
+                    "TeX matching projection must cover every statement exactly once"
+                )
+            if set(matching_projection.proof_text_by_id) != set(proof_ids):
+                raise ValueError(
+                    "TeX matching projection must cover every proof exactly once"
+                )
 
         projections = dict(self.statement_display_projections)
         if projections and set(projections) != set(statement_ids):
@@ -896,6 +938,7 @@ __all__ = [
     "ProofOwnershipMethod",
     "ProofOwnershipResolution",
     "ProofOwnershipStatus",
+    "RenderedTexMatchingProjection",
     "proof_owner_type_is_compatible",
     "SourceGraph",
     "SourceSegment",

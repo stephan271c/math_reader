@@ -6,12 +6,18 @@ from typing import Any
 import pytest
 
 from doc_processing.references import resolved_graph, resolver as resolver_module
+from doc_processing.references.absolute import _collapse_semantic_candidates
+from doc_processing.references.context import (
+    ResolutionContext,
+    StatementIdentityIndexes,
+)
 from doc_processing.references.contracts import (
     RESOLVER_STATEMENT_FIELDS,
     ReferenceResolverStatementPayload,
 )
 from doc_processing.references.resolver import resolve_directory, resolve_references
 from doc_processing.references.stats import ResolutionStats
+from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
 
 def _resolver_statement(**overrides: Any) -> ReferenceResolverStatementPayload:
@@ -64,6 +70,59 @@ def test_live_resolver_builds_one_canonical_statement_index(
     assert calls == 1
     assert isinstance(result.stats, ResolutionStats)
     assert [statement["index"] for statement in result.graph.publish()] == [4, 9]
+
+
+def test_absolute_candidate_equivalence_reuses_pair_and_cluster_work() -> None:
+    repeated_body = (
+        "Let alpha be positive and suppose the structured hypothesis holds for "
+        "every admissible input, so the stated conclusion follows."
+    )
+    statements = [
+        _resolver_statement(index=0, statement=repeated_body, proof=None),
+        _resolver_statement(
+            index=1,
+            statement=repeated_body,
+            proof="Proof. Apply the preceding construction.",
+        ),
+        _resolver_statement(
+            index=2,
+            type="Theorem",
+            author_label="2",
+            statement="The first source statement.",
+        ),
+        _resolver_statement(
+            index=3,
+            type="Theorem",
+            author_label="3",
+            statement="The second source statement.",
+        ),
+    ]
+    indexed = {statement["index"]: statement for statement in statements}
+    context = ResolutionContext(
+        statements=statements,
+        statement_by_index=indexed,
+        statement_identities=StatementIdentityIndexes({}, {}),
+        equation_statement_registry={},
+        bbox_index=None,
+        statement_norms={
+            index: normalize_statement_text(statement["statement"])
+            for index, statement in indexed.items()
+        },
+    )
+
+    first = _collapse_semantic_candidates((0, 1, 2), context)
+    overlapping = _collapse_semantic_candidates((0, 1, 3), context)
+    repeated = _collapse_semantic_candidates((2, 1, 0), context)
+
+    assert [cluster.member_indices for cluster in first] == [(0, 1), (2,)]
+    assert [cluster.member_indices for cluster in overlapping] == [(0, 1), (3,)]
+    assert repeated == first
+    assert set(context.statement_content_cache) == {0, 1}
+    assert context.absolute_reference_work_counts.prepared_content_builds == 2
+    assert context.absolute_reference_work_counts.semantic_pair_evaluations == 5
+    assert context.absolute_reference_work_counts.semantic_pair_cache_hits == 1
+    assert context.absolute_reference_work_counts.semantic_cluster_builds == 2
+    assert context.absolute_reference_work_counts.semantic_cluster_cache_hits == 1
 
 
 def test_resolve_references_projects_raw_extraction_shape_at_entrypoint() -> None:

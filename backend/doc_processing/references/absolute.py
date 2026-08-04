@@ -17,7 +17,6 @@ from doc_processing.latex_utils.statements.normalization import normalize_statem
 from doc_processing.layout.artifacts.bbox_index import is_formula_classified_bbox_block
 from doc_processing.matching.content import (
     ContentGateThresholds,
-    PreparedStatementContent,
     score_content,
 )
 from doc_processing.references.identity import (
@@ -188,28 +187,46 @@ def _same_trustworthy_span(
 
 
 def _same_semantic_occurrence(
-    first: InternalReferenceResolverStatementPayload,
-    second: InternalReferenceResolverStatementPayload,
+    first_index: int,
+    second_index: int,
+    context: ResolutionContext,
 ) -> bool:
+    cache_key = (min(first_index, second_index), max(first_index, second_index))
+    cached = context.semantic_occurrence_cache.get(cache_key)
+    if cached is not None:
+        context.absolute_reference_work_counts.semantic_pair_cache_hits += 1
+        return cached
+
+    context.absolute_reference_work_counts.semantic_pair_evaluations += 1
+    first = context.statement_by_index[first_index]
+    second = context.statement_by_index[second_index]
     if _same_trustworthy_span(first, second):
-        return True
-    first_content = normalize_statement_text(first.get("statement", ""))
-    second_content = normalize_statement_text(second.get("statement", ""))
-    if bool(
-        first_content
-        and first_content == second_content
+        equivalent = True
+    elif bool(
+        (first_content := context.statement_norms.get(first_index, ""))
+        and first_content == context.statement_norms.get(second_index, "")
         and _locations_overlap(first, second)
     ):
-        return True
-    return _same_proven_statement_proof_identity(first, second)
+        equivalent = True
+    else:
+        equivalent = _same_proven_statement_proof_identity(
+            first_index,
+            second_index,
+            context,
+        )
+    context.semantic_occurrence_cache[cache_key] = equivalent
+    return equivalent
 
 
 def _same_proven_statement_proof_identity(
-    first: InternalReferenceResolverStatementPayload,
-    second: InternalReferenceResolverStatementPayload,
+    first_index: int,
+    second_index: int,
+    context: ResolutionContext,
 ) -> bool:
     """Recognize only structurally identified statement/proof projections."""
 
+    first = context.statement_by_index[first_index]
+    second = context.statement_by_index[second_index]
     first_type = normalize_type(first.get("type"))
     second_type = normalize_type(second.get("type"))
     first_label = normalize_label(first.get("author_label"))
@@ -226,16 +243,26 @@ def _same_proven_statement_proof_identity(
 
     first_has_proof = bool(str(first.get("proof") or "").strip())
     second_has_proof = bool(str(second.get("proof") or "").strip())
-    if _is_explicit_proof_projection(first, first_type, first_label):
+    if _is_explicit_proof_projection(
+        first,
+        first_type,
+        first_label,
+        normalized_content=context.statement_norms.get(first_index, ""),
+    ):
         return first_has_proof
-    if _is_explicit_proof_projection(second, second_type, second_label):
+    if _is_explicit_proof_projection(
+        second,
+        second_type,
+        second_label,
+        normalized_content=context.statement_norms.get(second_index, ""),
+    ):
         return second_has_proof
     if first_has_proof == second_has_proof:
         return False
 
     scores = score_content(
-        PreparedStatementContent.from_text(str(first.get("statement") or "")),
-        PreparedStatementContent.from_text(str(second.get("statement") or "")),
+        context.prepared_statement_content(first_index),
+        context.prepared_statement_content(second_index),
     )
     return _PROOF_DUPLICATE_GATE.accepts(scores)
 
@@ -244,23 +271,38 @@ def _is_explicit_proof_projection(
     statement: InternalReferenceResolverStatementPayload,
     statement_type: str,
     author_label: str,
+    *,
+    normalized_content: str,
 ) -> bool:
     if not str(statement.get("proof") or "").strip():
         return False
-    content = normalize_statement_text(statement.get("statement", ""))
     proof_heading = normalize_statement_text(
         f"Proof of {statement_type} {author_label}"
     )
-    return content == proof_heading or (
-        "stated in main text" in content and "proof provided here" in content
+    return normalized_content == proof_heading or (
+        "stated in main text" in normalized_content
+        and "proof provided here" in normalized_content
     )
 
 
 def _collapse_semantic_candidates(
     candidate_indices: tuple[int, ...],
-    statement_by_index: dict[int, InternalReferenceResolverStatementPayload],
+    context: ResolutionContext,
 ) -> tuple[_CandidateCluster, ...]:
-    parents = {index: index for index in candidate_indices}
+    cache_key = tuple(sorted(set(candidate_indices)))
+    cached = context.semantic_cluster_cache.get(cache_key)
+    if cached is not None:
+        context.absolute_reference_work_counts.semantic_cluster_cache_hits += 1
+        return tuple(
+            _CandidateCluster(
+                representative_index=min(members),
+                member_indices=members,
+            )
+            for members in cached
+        )
+
+    context.absolute_reference_work_counts.semantic_cluster_builds += 1
+    parents = {index: index for index in cache_key}
 
     def find(index: int) -> int:
         while parents[index] != index:
@@ -274,23 +316,25 @@ def _collapse_semantic_candidates(
         if first_root != second_root:
             parents[max(first_root, second_root)] = min(first_root, second_root)
 
-    for position, first_index in enumerate(candidate_indices):
-        for second_index in candidate_indices[position + 1 :]:
-            if _same_semantic_occurrence(
-                statement_by_index[first_index], statement_by_index[second_index]
-            ):
+    for position, first_index in enumerate(cache_key):
+        for second_index in cache_key[position + 1 :]:
+            if _same_semantic_occurrence(first_index, second_index, context):
                 union(first_index, second_index)
 
     members_by_root: dict[int, list[int]] = {}
-    for candidate_index in candidate_indices:
+    for candidate_index in cache_key:
         members_by_root.setdefault(find(candidate_index), []).append(candidate_index)
-    return tuple(
+    clusters = tuple(
         _CandidateCluster(
             representative_index=min(members),
             member_indices=tuple(sorted(members)),
         )
         for _, members in sorted(members_by_root.items())
     )
+    context.semantic_cluster_cache[cache_key] = tuple(
+        cluster.member_indices for cluster in clusters
+    )
+    return clusters
 
 
 def _unique_text_position(haystack: object, needle: object) -> int | None:
@@ -523,7 +567,7 @@ def _resolve_candidate_choice(
     *,
     reference: dict[str, Any],
     source_statement: InternalReferenceResolverStatementPayload,
-    statement_by_index: dict[int, InternalReferenceResolverStatementPayload],
+    context: ResolutionContext,
     candidate_indices: tuple[int, ...],
     namespace: str,
     matching_fields: tuple[str, ...],
@@ -531,6 +575,7 @@ def _resolve_candidate_choice(
     parsed_type: str | None,
     parsed_label: str | None,
 ) -> CandidateResolutionDecision:
+    statement_by_index = context.statement_by_index
     existing_candidates = tuple(
         sorted({index for index in candidate_indices if index in statement_by_index})
     )
@@ -559,7 +604,7 @@ def _resolve_candidate_choice(
     clustering_indices = tuple(
         sorted({*existing_candidates, source_statement["index"]})
     )
-    all_clusters = _collapse_semantic_candidates(clustering_indices, statement_by_index)
+    all_clusters = _collapse_semantic_candidates(clustering_indices, context)
     source_cluster = next(
         (
             cluster
@@ -823,7 +868,7 @@ def _resolve_primary_absolute_reference(
             decision = _resolve_candidate_choice(
                 reference=ref_copy,
                 source_statement=statement,
-                statement_by_index=context.statement_by_index,
+                context=context,
                 candidate_indices=candidates,
                 namespace="author_label",
                 matching_fields=("canonical_type", "author_label"),
@@ -865,7 +910,7 @@ def _resolve_primary_absolute_reference(
         target_decision = _resolve_candidate_choice(
             reference=ref_copy,
             source_statement=statement,
-            statement_by_index=context.statement_by_index,
+            context=context,
             candidate_indices=target_candidates,
             namespace="remapped_target",
             matching_fields=("target_identity.statement_index",),
@@ -908,7 +953,7 @@ def _resolve_primary_absolute_reference(
             decision = _resolve_candidate_choice(
                 reference=ref_copy,
                 source_statement=statement,
-                statement_by_index=context.statement_by_index,
+                context=context,
                 candidate_indices=candidates,
                 namespace="system_number",
                 matching_fields=("canonical_type", "system_number"),

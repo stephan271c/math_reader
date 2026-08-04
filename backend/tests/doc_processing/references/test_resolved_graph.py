@@ -335,13 +335,17 @@ def test_statement_target_disagreement_rejects_correction_atomically() -> None:
     original_identity = entry.identity
     assert source.target_matches(2) == (entry,)
 
-    with pytest.raises(ValueError, match="target type disagrees"):
+    with pytest.raises(
+        resolved_graph.StatementTargetIdentityConflictError
+    ) as error_info:
         _correct_entry(
             source,
             entry,
             edge=_edge(0),
             target_statement=_statement(0, statement_type="Proposition"),
         )
+
+    assert error_info.value.fields == ("statement_type",)
 
     assert entry.payload == original_payload
     assert entry.state == original_state
@@ -684,6 +688,58 @@ def test_unique_forward_cleanup_is_a_noop_for_canonical_owned_state() -> None:
     assert entry._owned_payload is owned_payload
     assert entry._owned_state is owned_state
     assert graph.publish() == before
+
+
+def test_unique_forward_cleanup_leaves_unaffected_sources_untouched() -> None:
+    duplicate = {"raw": "Theorem 1 again", "kind": "absolute", "resolved_index": 0}
+    graph = resolved_graph.ResolvedReferenceGraph.from_payloads(
+        [
+            _statement(0),
+            _statement(
+                1,
+                references=[
+                    {"raw": "Theorem 1", "kind": "absolute", "resolved_index": 0},
+                    duplicate,
+                ],
+            ),
+            _statement(
+                2,
+                references=[
+                    {"raw": "Theorem 1", "kind": "absolute", "resolved_index": 0},
+                    duplicate,
+                ],
+            ),
+        ]
+    )
+    unaffected_entries = graph.source(2).entries
+
+    graph.retain_unique_forward_targets(source_indices=(1,))
+
+    published = graph.publish()
+    assert len(published[1]["references"]) == 1
+    assert len(published[2]["references"]) == 2
+    assert graph.source(2).entries == unaffected_entries
+
+
+def test_unique_forward_cleanup_rejects_unknown_sources_before_mutation() -> None:
+    graph = resolved_graph.ResolvedReferenceGraph.from_payloads(
+        [
+            _statement(0),
+            _statement(
+                1,
+                references=[
+                    {"raw": "Theorem 1", "kind": "absolute", "resolved_index": 0},
+                    {"raw": "again", "kind": "absolute", "resolved_index": 0},
+                ],
+            ),
+        ]
+    )
+    baseline = graph.publish()
+
+    with pytest.raises(ValueError, match="outside graph ownership"):
+        graph.retain_unique_forward_targets(source_indices=(1, 99))
+
+    assert graph.publish() == baseline
 
 
 def test_duplicate_list_only_targets_are_deduplicated() -> None:

@@ -921,7 +921,10 @@ def _reconcile_statements(
         )
 
     location_index = build_ocr_location_index(markdown_text)
-    matching_projection = build_rendered_tex_matching_projection(tex_result)
+    matching_projection = (
+        tex_result.rendered_matching_projection
+        or build_rendered_tex_matching_projection(tex_result)
+    )
     tex_rows: list[_TexRow] = []
     for index, statement in enumerate(tex_result.statements):
         matching_text = matching_projection.statement_text(statement)

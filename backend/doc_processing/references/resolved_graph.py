@@ -683,10 +683,33 @@ class ResolvedReferenceGraph:
         self._statement_by_index = replacement._statement_by_index
         self._sources = replacement._sources
 
-    def retain_unique_forward_targets(self) -> None:
-        """Apply overlay self/duplicate cleanup while keeping indexes coherent."""
+    def retain_unique_forward_targets(
+        self,
+        source_indices: Sequence[int] | None = None,
+    ) -> None:
+        """Apply self/duplicate cleanup to explicitly affected graph sources.
 
-        for source_index in self._statement_by_index:
+        A TeX overlay can only introduce or correct forward targets in its source
+        statements. Scoping cleanup to those sources preserves the untouched base
+        graph exactly and avoids making an unrelated source depend on whether the
+        document happened to contain another TeX edge. The default remains a full
+        pass for standalone cleanup callers.
+        """
+
+        selected_sources = (
+            tuple(self._statement_by_index)
+            if source_indices is None
+            else tuple(dict.fromkeys(source_indices))
+        )
+        unknown_sources = tuple(
+            index for index in selected_sources if index not in self._statement_by_index
+        )
+        if unknown_sources:
+            raise ValueError(
+                "forward-target cleanup source indices are outside graph ownership"
+            )
+
+        for source_index in selected_sources:
             source = self._sources[source_index]
             seen_targets: set[int] = set()
             for entry in source.entries:

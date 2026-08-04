@@ -8,17 +8,12 @@ from dataclasses import dataclass
 from typing import Any, Literal, cast, get_args
 
 from doc_processing.latex_utils.references.normalization import (
-    normalize_label_canonical,
     normalize_reference_label_canonical,
-    normalize_source_label_key,
     normalize_type,
 )
-from doc_processing.references.equation_locator import canonical_equation_label
-from doc_processing.references.equation_locator import parse_equation_locator
 from doc_processing.reconciliation.contracts import ReconciliationResult
 from doc_processing.tex_source.contracts import (
     TexExtractionResult,
-    TexReferenceMention,
 )
 
 from .contracts import (
@@ -31,6 +26,12 @@ from .resolved_graph import (
     StatementTargetIdentity,
     StatementTargetIdentityConflictError,
     TargetIdentityConflictField,
+)
+from .prepared_tex_references import (
+    PreparedTexMentionFacts,
+    PreparedTexReferenceView,
+    PreparedTexTargetFacts,
+    prepare_tex_reference_view,
 )
 
 
@@ -407,18 +408,6 @@ _ReferenceEntry = ResolvedReferenceEntry
 _CanonicalStatementTarget = CanonicalStatementTarget
 
 
-def _mention_order_key(mention: TexReferenceMention) -> tuple[int, int, int, str]:
-    position = mention.document_position
-    if position is not None:
-        return (
-            position.segment_order,
-            position.char_offset,
-            position.source_occurrence,
-            mention.mention_id,
-        )
-    return (10**9, mention.span.char_start, 0, mention.mention_id)
-
-
 def _require_index(
     value: object,
     *,
@@ -434,16 +423,17 @@ def _require_index(
 
 def _tex_equation_target_payload(
     *,
-    mention: TexReferenceMention,
-    target: Any,
+    mention_id: str,
+    target_facts: PreparedTexTargetFacts,
     owner_final_index: int | None,
 ) -> dict[str, Any]:
+    target = target_facts.target
     return {
-        "mention_id": mention.mention_id,
+        "mention_id": mention_id,
         "target_id": target.target_id,
         "semantic_id": target.semantic_id,
-        "source_label": normalize_source_label_key(target.latex_label),
-        "display_label": canonical_equation_label(target.display_number),
+        "source_label": target_facts.source_label,
+        "display_label": target_facts.equation_label,
         "owner_statement_id": target.statement_id,
         "owner_statement_index": owner_final_index,
         "provenance": target.provenance or "tex_source",
@@ -452,39 +442,12 @@ def _tex_equation_target_payload(
     }
 
 
-def _reference_equation_labels(
-    reference: Mapping[str, Any],
-    *,
-    corroborating_labels: set[str] | None = None,
-) -> set[str]:
-    labels: set[str] = set()
-    raw_labels = reference.get("equation_labels")
-    if isinstance(raw_labels, list):
-        for raw_label in raw_labels:
-            canonical = canonical_equation_label(raw_label)
-            if canonical:
-                labels.add(canonical)
-    raw = reference.get("raw")
-    locator = parse_equation_locator(
-        raw,
-        equation_typed=reference.get("equation_reference") is True,
-    )
-    if locator is not None:
-        labels.add(locator.canonical_label)
-    elif corroborating_labels:
-        # A bare parenthetical becomes eligible only because this exact TeX/AUX
-        # target independently corroborates its equation identity.
-        canonical = canonical_equation_label(raw)
-        if canonical in corroborating_labels:
-            labels.add(canonical)
-    return labels
-
-
 def project_reconciled_tex_equation_evidence(
     statements: Sequence[dict[str, Any]],
     *,
     tex_result: TexExtractionResult,
     reconciliation: ReconciliationResult,
+    prepared_view: PreparedTexReferenceView | None = None,
 ) -> tuple[TexEdgeDecision, ...]:
     """Retain linked TeX equation identity/owner evidence before OCR resolution.
 
@@ -494,20 +457,30 @@ def project_reconciled_tex_equation_evidence(
     This pass intentionally does not create theorem edges.
     """
 
-    statement_index_by_id = {
-        statement.tex_id: index for index, statement in enumerate(tex_result.statements)
-    }
-    proof_decisions = {
-        decision.proof_id: decision for decision in reconciliation.proof_decisions
-    }
-    mapping = dict(reconciliation.tex_to_final_index)
-    target_by_id = {target.target_id: target for target in tex_result.reference_targets}
+    view = prepared_view or prepare_tex_reference_view(
+        tex_result=tex_result,
+        reconciliation=reconciliation,
+    )
+    view.require_context(tex_result=tex_result, reconciliation=reconciliation)
+    statement_index_by_id = view.statement_index_by_id
+    proof_decisions = view.proof_decision_by_id
+    mapping = view.final_index_by_tex_index
     decisions: list[TexEdgeDecision] = []
-
-    for mention in sorted(tex_result.reference_mentions, key=_mention_order_key):
+    projected_mentions: list[
+        tuple[
+            PreparedTexMentionFacts,
+            int,
+            int,
+            int | None,
+            PreparedTexTargetFacts,
+        ]
+    ] = []
+    for mention_facts in view.mentions:
+        mention = mention_facts.mention
         if mention.resolution_status != "linked" or not mention.target_ids:
             continue
-        target = target_by_id[mention.target_ids[0]]
+        target_facts = view.target_by_id[mention.target_ids[0]]
+        target = target_facts.target
         if target.target_kind != "equation":
             continue
 
@@ -527,35 +500,44 @@ def project_reconciled_tex_equation_evidence(
             owner_tex_index = statement_index_by_id.get(target.statement_id)
             if owner_tex_index is not None:
                 owner_final_index = mapping.get(owner_tex_index)
+        projected_mentions.append(
+            (
+                mention_facts,
+                source_tex_index,
+                source_final_index,
+                owner_final_index,
+                target_facts,
+            )
+        )
+
+    view.prepare_equation_reference_sources(
+        statements,
+        {source_final_index for _, _, source_final_index, _, _ in projected_mentions},
+    )
+    for (
+        mention_facts,
+        source_tex_index,
+        source_final_index,
+        owner_final_index,
+        target_facts,
+    ) in projected_mentions:
+        mention = mention_facts.mention
+        target = target_facts.target
 
         target_payload = _tex_equation_target_payload(
-            mention=mention,
-            target=target,
+            mention_id=mention.mention_id,
+            target_facts=target_facts,
             owner_final_index=owner_final_index,
         )
-        target_label = target_payload["display_label"]
-        mention_labels = {
-            label
-            for raw_label in mention.equation_labels
-            if (label := canonical_equation_label(raw_label)) is not None
-        }
-        if isinstance(target_label, str):
-            mention_labels.add(target_label)
+        mention_labels = set(mention_facts.equation_labels)
 
         references = statements[source_final_index].get("references")
         if not isinstance(references, list):
             raise ValueError("reconciled statement references must be a list")
-        candidates = [
-            reference
-            for reference in references
-            if isinstance(reference, dict)
-            and mention_labels.intersection(
-                _reference_equation_labels(
-                    reference,
-                    corroborating_labels=mention_labels,
-                )
-            )
-        ]
+        candidates = view.matching_equation_references(
+            source_final_index,
+            mention_labels,
+        )
         if len(candidates) == 1:
             reference = candidates[0]
         else:
@@ -572,8 +554,18 @@ def project_reconciled_tex_equation_evidence(
             references.append(reference)
         reference["equation_reference"] = True
         if mention_labels:
+            cached_reference_labels = view.equation_labels_for_reference(
+                source_final_index,
+                reference,
+                corroborating_labels=mention_labels,
+            )
             reference["equation_labels"] = sorted(
-                _reference_equation_labels(reference) | mention_labels
+                cached_reference_labels | mention_labels
+            )
+            view.register_equation_reference_labels(
+                source_final_index,
+                reference,
+                cached_reference_labels | mention_labels,
             )
         reference["_tex_equation_target"] = target_payload
         decisions.append(
@@ -597,6 +589,10 @@ def _authoritative_edge_locators(
     target_display_number: object,
     statement_label: object,
     statement_display_number: object,
+    target_source_label_key: str | None,
+    target_display_canonical: str | None,
+    statement_source_label_key: str | None,
+    statement_display_canonical: str | None,
 ) -> tuple[str | None, str | None]:
     """Project one deliberate locator pair from target and statement facts.
 
@@ -620,16 +616,8 @@ def _authoritative_edge_locators(
     target_display_number = typed_locators["target display number"]
     statement_label = typed_locators["linked statement label"]
     statement_display_number = typed_locators["linked statement display number"]
-    projected_label = (
-        normalize_source_label_key(target_label)
-        if target_label is not None and target_label.strip()
-        else None
-    )
-    authoritative_label = (
-        normalize_source_label_key(statement_label)
-        if statement_label is not None and statement_label.strip()
-        else None
-    )
+    projected_label = target_source_label_key
+    authoritative_label = statement_source_label_key
     conflict_fields: list[TargetIdentityConflictField] = []
     if (
         projected_label is not None
@@ -638,8 +626,8 @@ def _authoritative_edge_locators(
     ):
         conflict_fields.append("source_label")
 
-    projected_display = normalize_label_canonical(target_display_number)
-    authoritative_display = normalize_label_canonical(statement_display_number)
+    projected_display = target_display_canonical
+    authoritative_display = statement_display_canonical
     if (
         projected_display is not None
         and authoritative_display is not None
@@ -681,19 +669,21 @@ def build_tex_edges(
     *,
     tex_result: TexExtractionResult,
     reconciliation: ReconciliationResult,
+    prepared_view: PreparedTexReferenceView | None = None,
 ) -> tuple[TexEdgeBuildItem, ...]:
     """Map typed TeX mentions through the authoritative reconciliation result."""
 
-    statement_index_by_id = {
-        statement.tex_id: index for index, statement in enumerate(tex_result.statements)
-    }
-    proof_decisions = {
-        decision.proof_id: decision for decision in reconciliation.proof_decisions
-    }
-    mapping = dict(reconciliation.tex_to_final_index)
-    target_by_id = {target.target_id: target for target in tex_result.reference_targets}
+    view = prepared_view or prepare_tex_reference_view(
+        tex_result=tex_result,
+        reconciliation=reconciliation,
+    )
+    view.require_context(tex_result=tex_result, reconciliation=reconciliation)
+    statement_index_by_id = view.statement_index_by_id
+    proof_decisions = view.proof_decision_by_id
+    mapping = view.final_index_by_tex_index
     items: list[TexEdgeBuildItem] = []
-    for mention in sorted(tex_result.reference_mentions, key=_mention_order_key):
+    for mention_facts in view.mentions:
+        mention = mention_facts.mention
         if mention.owner_kind == "statement":
             source_tex_index = statement_index_by_id[mention.owner_id]
         else:
@@ -755,7 +745,8 @@ def build_tex_edges(
                 )
             )
             continue
-        target = target_by_id[mention.target_ids[0]]
+        target_facts = view.target_by_id[mention.target_ids[0]]
+        target = target_facts.target
         if target.target_kind == "equation":
             owner_final_index: int | None = None
             if target.statement_id is not None:
@@ -790,9 +781,9 @@ def build_tex_edges(
             continue
         target_tex_index = statement_index_by_id[cast(str, target.statement_id)]
         target_final_index = mapping.get(target_tex_index)
+        target_statement_facts = view.statement_facts[target_tex_index]
         if target_final_index is None:
-            linked_statement = tex_result.statements[target_tex_index]
-            linked_type = normalize_type(linked_statement.canonical_type)
+            linked_type = target_statement_facts.canonical_type
             if linked_type is None:
                 raise ValueError("TeX statement target has no canonical statement type")
             items.append(
@@ -808,12 +799,8 @@ def build_tex_edges(
                     identity_conflict_fields=("target_presence",),
                     expected_identity=StatementTargetIdentity(
                         statement_type=linked_type,
-                        source_label=normalize_source_label_key(
-                            linked_statement.latex_label
-                        ),
-                        display_number=normalize_label_canonical(
-                            linked_statement.display_number
-                        ),
+                        source_label=target_statement_facts.source_label,
+                        display_number=target_statement_facts.display_number,
                     ),
                     observed_identity=StatementTargetIdentity(),
                 )
@@ -835,8 +822,8 @@ def build_tex_edges(
             )
             continue
 
-        target_statement = tex_result.statements[target_tex_index]
-        target_type = normalize_type(target_statement.canonical_type)
+        target_statement = target_statement_facts.statement
+        target_type = target_statement_facts.canonical_type
         if target_type is None:
             raise ValueError("TeX statement target has no canonical statement type")
         try:
@@ -845,6 +832,10 @@ def build_tex_edges(
                 target_display_number=target.display_number,
                 statement_label=target_statement.latex_label,
                 statement_display_number=target_statement.display_number,
+                target_source_label_key=target_facts.source_label,
+                target_display_canonical=target_facts.display_number,
+                statement_source_label_key=target_statement_facts.source_label,
+                statement_display_canonical=target_statement_facts.display_number,
             )
         except StatementTargetIdentityConflictError as exc:
             items.append(
@@ -926,17 +917,29 @@ class _PreflightTexReferenceEdge:
     target_fact: CanonicalStatementTarget
 
 
-def merge_reference_graph_edges(
+@dataclass(frozen=True, slots=True)
+class _PreflightTexReferenceGraph:
+    built: tuple[TexEdgeBuildItem, ...]
+    settled_decisions: Mapping[str, TexEdgeDecision]
+    edges_by_source: Mapping[int, tuple[_PreflightTexReferenceEdge, ...]]
+
+    @property
+    def has_applications(self) -> bool:
+        return any(self.edges_by_source.values())
+
+
+def _preflight_reference_graph_edges(
     graph: ResolvedReferenceGraph,
     built: Sequence[TexEdgeBuildItem],
-) -> _TexReferenceGraphProjection:
-    """Merge built TeX edges into the owned graph without publishing it."""
+) -> _PreflightTexReferenceGraph:
+    """Validate a complete overlay transaction before graph mutation begins."""
 
     if graph.statement_indices != tuple(range(graph.statement_count)):
         raise ValueError("final statement indices must be contiguous and zero-based")
 
+    ordered_built = tuple(built)
     mention_ids: set[str] = set()
-    for item in built:
+    for item in ordered_built:
         if not isinstance(item, (TexReferenceEdge, TexEdgeDecision)):
             raise TypeError("TeX edge build items must use the typed edge contract")
         if (
@@ -953,7 +956,7 @@ def merge_reference_graph_edges(
 
     decisions_by_mention: dict[str, TexEdgeDecision] = {}
     edges_by_source: dict[int, list[_PreflightTexReferenceEdge]] = {}
-    for item in built:
+    for item in ordered_built:
         if isinstance(item, TexEdgeDecision):
             decisions_by_mention[item.mention_id] = item
             continue
@@ -984,18 +987,42 @@ def merge_reference_graph_edges(
             _PreflightTexReferenceEdge(edge=edge, target_fact=target_fact)
         )
 
-    valid_edge_count = sum(len(edges) for edges in edges_by_source.values())
-    if valid_edge_count == 0:
-        final_decisions = tuple(decisions_by_mention[item.mention_id] for item in built)
-        return _TexReferenceGraphProjection(
-            decisions=final_decisions,
-            totals=TexReferenceProjectionTotals.from_decisions(final_decisions),
-        )
+    return _PreflightTexReferenceGraph(
+        built=ordered_built,
+        settled_decisions=decisions_by_mention,
+        edges_by_source={
+            source_index: tuple(edges)
+            for source_index, edges in edges_by_source.items()
+        },
+    )
 
-    working_graph = graph.owned_copy()
-    for position in range(graph.statement_count):
-        source = working_graph.source(position)
-        for prepared in edges_by_source.get(position, ()):
+
+def _projection_from_decisions(
+    preflight: _PreflightTexReferenceGraph,
+    decisions_by_mention: Mapping[str, TexEdgeDecision],
+) -> _TexReferenceGraphProjection:
+    final_decisions = tuple(
+        decisions_by_mention[item.mention_id] for item in preflight.built
+    )
+    return _TexReferenceGraphProjection(
+        decisions=final_decisions,
+        totals=TexReferenceProjectionTotals.from_decisions(final_decisions),
+    )
+
+
+def _apply_preflight_reference_graph_edges(
+    graph: ResolvedReferenceGraph,
+    preflight: _PreflightTexReferenceGraph,
+) -> _TexReferenceGraphProjection:
+    """Apply a validated transaction to its single owned working graph."""
+
+    decisions_by_mention = dict(preflight.settled_decisions)
+    if not preflight.has_applications:
+        return _projection_from_decisions(preflight, decisions_by_mention)
+
+    for position in sorted(preflight.edges_by_source):
+        source = graph.source(position)
+        for prepared in preflight.edges_by_source[position]:
             edge = prepared.edge
             target_fact = prepared.target_fact
             if source.target_matches(edge.target_final_index):
@@ -1054,12 +1081,42 @@ def merge_reference_graph_edges(
                     edge, "projected"
                 )
 
-    working_graph.retain_unique_forward_targets()
-    final_decisions = tuple(decisions_by_mention[item.mention_id] for item in built)
-    projection = _TexReferenceGraphProjection(
-        decisions=final_decisions,
-        totals=TexReferenceProjectionTotals.from_decisions(final_decisions),
+    graph.retain_unique_forward_targets(source_indices=tuple(preflight.edges_by_source))
+    return _projection_from_decisions(preflight, decisions_by_mention)
+
+
+def apply_reference_graph_edges(
+    graph: ResolvedReferenceGraph,
+    built: Sequence[TexEdgeBuildItem],
+) -> _TexReferenceGraphProjection:
+    """Apply TeX edges to one caller-owned working graph without copying it.
+
+    The graph must be disposable until this call succeeds.  Pipeline projection
+    keeps the untouched base graph separately for fallback and supplies exactly
+    one owned copy here.
+    """
+
+    return _apply_preflight_reference_graph_edges(
+        graph,
+        _preflight_reference_graph_edges(graph, built),
     )
+
+
+def merge_reference_graph_edges(
+    graph: ResolvedReferenceGraph,
+    built: Sequence[TexEdgeBuildItem],
+) -> _TexReferenceGraphProjection:
+    """Transactionally merge edges into a retained standalone live graph.
+
+    Pipeline code should use :func:`apply_reference_graph_edges` on its already
+    owned working graph so a TeX projection transaction never clones twice.
+    """
+
+    preflight = _preflight_reference_graph_edges(graph, built)
+    if not preflight.has_applications:
+        return _apply_preflight_reference_graph_edges(graph, preflight)
+    working_graph = graph.owned_copy()
+    projection = _apply_preflight_reference_graph_edges(working_graph, preflight)
     graph.replace_with(working_graph)
     return projection
 
@@ -1071,7 +1128,7 @@ def merge_reference_edges(
     """Admit a standalone resolved payload, merge, and publish once."""
 
     graph = ResolvedReferenceGraph.from_payloads(statements)
-    projection = merge_reference_graph_edges(graph, built)
+    projection = apply_reference_graph_edges(graph, built)
     return TexReferenceProjectionResult(
         statements=tuple(graph.publish()),
         decisions=projection.decisions,
@@ -1084,12 +1141,17 @@ def project_reconciled_tex_statement_reference_graph(
     *,
     tex_result: TexExtractionResult,
     reconciliation: ReconciliationResult,
+    prepared_view: PreparedTexReferenceView | None = None,
 ) -> _TexReferenceGraphProjection:
     """Build canonical TeX edges and apply them to an owned resolver graph."""
 
-    return merge_reference_graph_edges(
+    return apply_reference_graph_edges(
         graph,
-        build_tex_edges(tex_result=tex_result, reconciliation=reconciliation),
+        build_tex_edges(
+            tex_result=tex_result,
+            reconciliation=reconciliation,
+            prepared_view=prepared_view,
+        ),
     )
 
 
@@ -1098,12 +1160,17 @@ def project_reconciled_tex_statement_reference_edges(
     *,
     tex_result: TexExtractionResult,
     reconciliation: ReconciliationResult,
+    prepared_view: PreparedTexReferenceView | None = None,
 ) -> TexReferenceProjectionResult:
     """Build canonical TeX edges and merge them into resolved LLM references."""
 
     return merge_reference_edges(
         statements,
-        build_tex_edges(tex_result=tex_result, reconciliation=reconciliation),
+        build_tex_edges(
+            tex_result=tex_result,
+            reconciliation=reconciliation,
+            prepared_view=prepared_view,
+        ),
     )
 
 
@@ -1117,6 +1184,7 @@ __all__ = [
     "TexReferenceProjectionOutcome",
     "TEX_REFERENCE_PROJECTION_OUTCOMES",
     "TexReferenceProjectionTotals",
+    "apply_reference_graph_edges",
     "build_tex_edges",
     "classify_tex_reference_projection_outcome",
     "merge_reference_edges",

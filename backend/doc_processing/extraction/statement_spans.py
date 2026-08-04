@@ -27,6 +27,11 @@ from doc_processing.statement_span_validation import (
 )
 
 from .extraction_runner import ExtractionPart
+from .prepared_statement_search import (
+    PreparedStatementSearchContext,
+    PreparedStatementSearchQuery,
+    PreparedStatementSearchScope,
+)
 from .statement_location import (
     ExtractionSpanMismatchError,
     LocatedSpan,
@@ -34,8 +39,8 @@ from .statement_location import (
 )
 from .statement_offsets import (
     StatementRecoverySpanMatch,
-    enumerate_statement_recovery_span_matches,
-    find_statement_recovery_span_match,
+    enumerate_prepared_statement_recovery_span_matches,
+    find_prepared_statement_recovery_span_match,
 )
 
 _PARTIAL_STATEMENT_TOKEN_COVERAGE = 0.70
@@ -155,6 +160,25 @@ def _match_location_fields(
     return "exact_normalized", evidence, evidence
 
 
+def _prepared_search_scope(
+    *,
+    extraction_part: ExtractionPart | None,
+    document_markdown: str,
+    context: PreparedStatementSearchContext,
+) -> PreparedStatementSearchScope:
+    if extraction_part is None:
+        return context.prepare_scope(
+            scope_id="document",
+            raw_text=document_markdown,
+            document_start=0,
+        )
+    return context.prepare_scope(
+        scope_id=f"part:{extraction_part.part_name}:{extraction_part.source_chunk_id}",
+        raw_text=extraction_part.source_text,
+        document_start=extraction_part.source_start,
+    )
+
+
 def _locate_text_span(
     *,
     extraction_part: ExtractionPart | None,
@@ -163,16 +187,28 @@ def _locate_text_span(
     text_kind: str,
     source_start_at: int = 0,
     document_start_at: int = 0,
+    search_context: PreparedStatementSearchContext | None = None,
+    prepared_scope: PreparedStatementSearchScope | None = None,
+    prepared_query: PreparedStatementSearchQuery | None = None,
 ) -> LocatedSpan:
     """Resolve text within its extraction chunk before falling back to document search."""
 
     if not text.strip():
         return LocatedSpan(source_span=None, document_span=None)
 
+    context = search_context or PreparedStatementSearchContext()
+    query = prepared_query or context.prepare_query(text)
+    source_scope = prepared_scope or _prepared_search_scope(
+        extraction_part=extraction_part,
+        document_markdown=document_markdown,
+        context=context,
+    )
+
     source_match = (
-        find_statement_recovery_span_match(
-            extraction_part.source_text,
-            text,
+        find_prepared_statement_recovery_span_match(
+            source_scope,
+            query,
+            context=context,
             start_at=source_start_at,
         )
         if extraction_part is not None
@@ -196,8 +232,18 @@ def _locate_text_span(
         )
 
     if extraction_part is not None:
+        document_scope = _prepared_search_scope(
+            extraction_part=None,
+            document_markdown=document_markdown,
+            context=context,
+        )
         document_match = (
-            find_statement_recovery_span_match(document_markdown, text, start_at=0)
+            find_prepared_statement_recovery_span_match(
+                document_scope,
+                query,
+                context=context,
+                start_at=0,
+            )
             if document_markdown
             else None
         )
@@ -215,9 +261,10 @@ def _locate_text_span(
         )
 
     document_match = (
-        find_statement_recovery_span_match(
-            document_markdown,
-            text,
+        find_prepared_statement_recovery_span_match(
+            source_scope,
+            query,
+            context=context,
             start_at=document_start_at,
         )
         if document_markdown
@@ -807,9 +854,18 @@ def locate_proof_span(
     proof_text: str,
     statement_span: LocatedSpan,
     preceding_statement_end: int | None = None,
+    search_context: PreparedStatementSearchContext | None = None,
+    prepared_scope: PreparedStatementSearchScope | None = None,
 ) -> LocatedSpan:
     if not proof_text.strip():
         return LocatedSpan(source_span=None, document_span=None)
+    context = search_context or PreparedStatementSearchContext()
+    query = context.prepare_query(proof_text)
+    scope = prepared_scope or _prepared_search_scope(
+        extraction_part=extraction_part,
+        document_markdown=document_markdown,
+        context=context,
+    )
     if extraction_part is None or statement_span.source_span is None:
         return _locate_text_span(
             extraction_part=extraction_part,
@@ -821,12 +877,16 @@ def locate_proof_span(
                 if statement_span.document_span is not None
                 else 0
             ),
+            search_context=context,
+            prepared_scope=scope,
+            prepared_query=query,
         )
 
     statement_source_start, statement_source_end = statement_span.source_span
-    following = find_statement_recovery_span_match(
-        extraction_part.source_text,
-        proof_text,
+    following = find_prepared_statement_recovery_span_match(
+        scope,
+        query,
+        context=context,
         start_at=statement_source_end,
     )
     if following is not None:
@@ -836,9 +896,10 @@ def locate_proof_span(
         )
 
     same_part_matches = _distinct_full_matches(
-        enumerate_statement_recovery_span_matches(
-            extraction_part.source_text,
-            proof_text,
+        enumerate_prepared_statement_recovery_span_matches(
+            scope,
+            query,
+            context=context,
         )
     )
     structural_bounds = (extraction_part.source_start, extraction_part.source_end)
@@ -851,10 +912,16 @@ def locate_proof_span(
                 tie_count=len(same_part_matches),
                 anomalies=("proof_preceding_ambiguous",),
             )
+        document_scope = _prepared_search_scope(
+            extraction_part=None,
+            document_markdown=document_markdown,
+            context=context,
+        )
         global_matches = _distinct_full_matches(
-            enumerate_statement_recovery_span_matches(
-                document_markdown,
-                proof_text,
+            enumerate_prepared_statement_recovery_span_matches(
+                document_scope,
+                query,
+                context=context,
             )
         )
         return LocatedSpan(

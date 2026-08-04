@@ -438,6 +438,34 @@ def test_shared_statement_parser_has_no_legacy_dictionary_api() -> None:
     assert not hasattr(fact, "legacy_payload")
 
 
+def test_statement_parser_uses_ordered_proof_and_blocked_span_indexes() -> None:
+    statement_count = 40
+    tex = "\n".join(
+        (
+            rf"\begin{{theorem}}Statement {index}.\end{{theorem}}"
+            "\n"
+            r"\def\shared{value}"
+            "\n"
+            rf"\begin{{proof}}Proof {index}.\end{{proof}}"
+        )
+        for index in range(statement_count)
+    )
+    counters = statement_extraction.StatementParserWorkCounters()
+
+    facts = statement_extraction.parse_statement_facts(
+        tex,
+        Path("main.tex"),
+        work_counters=counters,
+    )
+
+    assert len(facts) == statement_count
+    assert all(fact.proof is not None for fact in facts)
+    assert counters.proof_successor_queries == statement_count
+    assert counters.statement_successor_queries == statement_count
+    assert counters.blocked_spans_visited == statement_count
+    assert counters.blocked_overlap_queries == statement_count * 2
+
+
 def test_aux_bibliography_identity_is_independent_of_unrelated_targets(
     tmp_path: Path,
 ) -> None:

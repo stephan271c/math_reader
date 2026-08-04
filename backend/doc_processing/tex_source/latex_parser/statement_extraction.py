@@ -7,6 +7,7 @@ pipeline removes those fields before writing statements.json.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, replace
 import heapq
@@ -36,7 +37,6 @@ from ..latex_utils.syntax.environments import (
 )
 from ..latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
 from ..latex_utils.syntax.spans import (
-    is_position_in_spans,
     mask_spans,
     only_whitespace_or_comments,
 )
@@ -84,6 +84,17 @@ class ParsedStatementFact:
     contained_equations: tuple[ContainedEquationFact, ...]
     source_file_path: str
     document_position: TexDocumentPosition | None = None
+
+
+@dataclass(slots=True)
+class StatementParserWorkCounters:
+    """Deterministic operation counts for the ordered parser indexes."""
+
+    blocked_position_queries: int = 0
+    blocked_overlap_queries: int = 0
+    blocked_spans_visited: int = 0
+    proof_successor_queries: int = 0
+    statement_successor_queries: int = 0
 
 
 def _raw_equation_projection(
@@ -242,8 +253,10 @@ def parse_statement_facts(
     statement_env_to_type: dict[str, str] | None = None,
     raw_line_starts: tuple[int, ...] | None = None,
     structural_scan: LatexDocumentScan | None = None,
+    work_counters: StatementParserWorkCounters | None = None,
 ) -> list[ParsedStatementFact]:
     """Parse statement environments from raw TeX and normalized TeX aliases."""
+    counters = work_counters or StatementParserWorkCounters()
     statements: list[ParsedStatementFact] = []
     active_env_names = (
         statement_env_names if statement_env_names is not None else ALL_ENV_NAMES
@@ -284,52 +297,77 @@ def parse_statement_facts(
     scan = structural_scan or scan_latex_document(
         normalized, [*active_env_lookup, "proof", *EQUATION_ENV_NAMES]
     )
+    blocked_spans = tuple(sorted(scan.blocked_spans))
+    blocked_starts = tuple(start for start, _end in blocked_spans)
+    blocked_ends = tuple(end for _start, end in blocked_spans)
+
+    def position_is_blocked(position: int) -> bool:
+        counters.blocked_position_queries += 1
+        span_index = bisect_right(blocked_starts, position) - 1
+        return span_index >= 0 and position < blocked_ends[span_index]
+
+    def relative_ignored_spans(start: int, end: int) -> list[tuple[int, int]]:
+        counters.blocked_overlap_queries += 1
+        span_index = bisect_right(blocked_ends, start)
+        overlaps: list[tuple[int, int]] = []
+        while span_index < len(blocked_spans):
+            span_start, span_end = blocked_spans[span_index]
+            if span_start >= end:
+                break
+            counters.blocked_spans_visited += 1
+            overlaps.append(
+                (max(span_start, start) - start, min(span_end, end) - start)
+            )
+            span_index += 1
+        return overlaps
+
     matches: list[LatexEnvironmentSpan] = []
     for env in scan.environments:
         env_name = env.base_name
         if env_name not in active_env_lookup:
             continue
         content = env.body(normalized).strip()
-        if is_position_in_spans(scan.blocked_spans, env.start):
+        if position_is_blocked(env.start):
             continue
         if scan.is_commented(env.start):
             continue
         if is_commented_out(content):
             continue
         matches.append(env)
+    matches.sort(key=lambda env: (env.start, env.end))
 
     proof_envs = [
         env
         for env in scan.environments
         if env.base_name == "proof"
-        and not is_position_in_spans(scan.blocked_spans, env.start)
+        and not position_is_blocked(env.start)
         and not scan.is_commented(env.start)
     ]
-
-    def relative_ignored_spans(start: int, end: int) -> list[tuple[int, int]]:
-        return [
-            (max(span_start, start) - start, min(span_end, end) - start)
-            for span_start, span_end in scan.blocked_spans
-            if span_start < end and span_end > start
-        ]
+    proof_envs.sort(key=lambda env: (env.start, env.end))
+    proof_starts = tuple(env.start for env in proof_envs)
+    statement_starts = tuple(env.start for env in matches)
 
     def find_trailing_proof_env(start: int, end: int) -> LatexEnvironmentSpan | None:
-        for proof_env in proof_envs:
-            if proof_env.start < start:
-                continue
-            if proof_env.start >= end:
-                return None
-            if any(
-                start < candidate.start < proof_env.end
-                for candidate in matches
-                if candidate.start != start
-            ):
-                return None
-            prefix = normalized[start : proof_env.start]
-            ignored_spans = relative_ignored_spans(start, proof_env.start)
-            if only_whitespace_or_comments(mask_spans(prefix, ignored_spans)):
-                return proof_env
+        counters.proof_successor_queries += 1
+        proof_index = bisect_left(proof_starts, start)
+        if proof_index >= len(proof_envs):
             return None
+        proof_env = proof_envs[proof_index]
+        if proof_env.start >= end:
+            return None
+
+        counters.statement_successor_queries += 1
+        statement_index = bisect_right(statement_starts, start)
+        if (
+            statement_index < len(statement_starts)
+            and statement_starts[statement_index] < proof_env.end
+        ):
+            return None
+
+        prefix = normalized[start : proof_env.start]
+        ignored_spans = relative_ignored_spans(start, proof_env.start)
+        if only_whitespace_or_comments(mask_spans(prefix, ignored_spans)):
+            return proof_env
         return None
 
     canonical_source_file_rel = source_file_rel or tex_file.name
@@ -465,4 +503,9 @@ def _collect_blocked_spans(
     return blocked
 
 
-__all__ = ["ContainedEquationFact", "ParsedStatementFact", "parse_statement_facts"]
+__all__ = [
+    "ContainedEquationFact",
+    "ParsedStatementFact",
+    "StatementParserWorkCounters",
+    "parse_statement_facts",
+]

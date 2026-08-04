@@ -6,11 +6,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from doc_processing.references.equations import (
+    _bbox_owner_candidates,
     _build_anchor_candidates,
     _dedupe_bbox_refs,
     _link_equation_reference,
     _match_equation_label_to_bboxes,
     load_bbox_index,
+    prepare_statement_ocr_ownership,
 )
 from doc_processing.references.context import (
     ResolutionContext,
@@ -159,6 +161,54 @@ class ReferenceResolutionEquationsTests(unittest.TestCase):
 
         self.assertTrue(candidates)
         self.assertEqual(candidates[0]["anchor_global_block_index"], 0)
+
+    def test_statement_ocr_ownership_is_prepared_in_both_directions_once(
+        self,
+    ) -> None:
+        bbox_index = make_bbox_index()
+        statements = [
+            {
+                "index": 0,
+                "statement": "Theorem 1. Let x = y.",
+                "pdf_regions": [{"global_block_index": 0}],
+            },
+            {
+                "index": 1,
+                "statement": "Equation owner.",
+                "pdf_regions": [{"global_block_index": 1}],
+            },
+        ]
+        context = ResolutionContext(
+            statements=statements,  # type: ignore[arg-type]
+            statement_by_index={0: statements[0], 1: statements[1]},  # type: ignore[dict-item]
+            statement_identities=StatementIdentityIndexes(
+                author_labels={},
+                system_numbers={},
+            ),
+            equation_statement_registry={},
+            bbox_index=bbox_index,
+            statement_norms={0: "theorem 1 let x y", 1: "equation owner"},
+        )
+
+        prepare_statement_ocr_ownership(context)
+        prepare_statement_ocr_ownership(context)
+
+        self.assertEqual(
+            context.statement_block_positions,
+            {0: frozenset({0}), 1: frozenset({1})},
+        )
+        self.assertEqual(context.block_statement_owners, {0: (0,), 1: (1,)})
+        self.assertEqual(
+            _bbox_owner_candidates(
+                [{"global_block_index": 1}],
+                context=context,
+            ),
+            [1],
+        )
+        self.assertEqual(context.bbox_ownership_counts.statements_scanned, 2)
+        self.assertEqual(context.bbox_ownership_counts.regions_scanned, 2)
+        self.assertEqual(context.bbox_ownership_counts.block_overlap_checks, 0)
+        self.assertEqual(context.bbox_ownership_counts.ownership_links, 2)
 
     def test_match_equation_label_to_bboxes_prefers_near_then_global(self) -> None:
         bbox_index = make_bbox_index()

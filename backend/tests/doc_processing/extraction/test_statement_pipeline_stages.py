@@ -325,7 +325,9 @@ def test_all_conflicts_publish_untouched_base_graph_exactly_once(
     ] == [statement["references"] for statement in baseline]
 
 
-def test_mixed_valid_and_conflicting_edges_use_degraded_projection_copy() -> None:
+def test_mixed_valid_and_conflicting_edges_use_one_degraded_projection_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     conflicting_target = _target(0)
     valid_target = _target(2)
     tex_result = _overlay_tex_result(
@@ -344,9 +346,19 @@ def test_mixed_valid_and_conflicting_edges_use_degraded_projection_copy() -> Non
     )
     base = _base_stage(tex_result=tex_result, final_statements=final_statements)
     baseline = base.graph.publish()
+    copy_calls = 0
+    original_owned_copy = ResolvedReferenceGraph.owned_copy
+
+    def counted_owned_copy(graph: ResolvedReferenceGraph) -> ResolvedReferenceGraph:
+        nonlocal copy_calls
+        copy_calls += 1
+        return original_owned_copy(graph)
+
+    monkeypatch.setattr(ResolvedReferenceGraph, "owned_copy", counted_owned_copy)
 
     projection = run_tex_reference_projection_stage(base, tex_result=tex_result)
 
+    assert copy_calls == 1
     assert projection.outcome == "degraded_tex_projection"
     assert projection.publication_graph is not base.graph
     assert [decision.decision for decision in projection.decisions] == [
