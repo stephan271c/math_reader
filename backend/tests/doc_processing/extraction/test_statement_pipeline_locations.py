@@ -18,12 +18,17 @@ from doc_processing.extraction.prepared_statement_search import (
     StatementSearchPreparationCounters,
 )
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
+from doc_processing.extraction.statement_location import (
+    StatementLocationRequest,
+    locate_statement_rows_joint,
+)
 from doc_processing.extraction.statement_spans import (
     LocatedSpan,
     _exact_suffix_anchor_candidates,
     _NextStatementBoundary,
     _partial_statement_recovery_window,
     locate_proof_span,
+    locate_proof_span_from_occurrences,
 )
 from doc_processing.layout.document_layout import build_document_layout_context
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
@@ -269,7 +274,7 @@ def test_preceding_proof_does_not_cross_previous_statement_boundary() -> None:
     assert located.anomalies == ("proof_preceding_intervening_statement",)
 
 
-def test_following_proof_location_remains_preferred() -> None:
+def test_multiple_following_proof_occurrences_abstain() -> None:
     statement_text = "The conclusion holds."
     proof_text = "The following derivation supplies all required identities."
     markdown = "\n\n".join([f"Theorem 2 {statement_text}", proof_text, proof_text])
@@ -281,9 +286,147 @@ def test_following_proof_location_remains_preferred() -> None:
         statement_span=_exact_span(markdown, statement_text),
     )
 
-    assert located.document_span is not None
-    assert located.document_span[0] == markdown.index(proof_text)
-    assert located.document_span[0] > markdown.index(statement_text)
+    assert located.document_span is None
+    assert located.tie_count == 2
+    assert located.anomalies == ("proof_following_ambiguous",)
+
+
+def test_direct_and_carried_proof_occurrences_select_identically() -> None:
+    statement_text = "The conclusion holds."
+    proof_text = "The following derivation supplies all required identities."
+    markdown = "\n\n".join(
+        [proof_text, f"Theorem 2 {statement_text}", proof_text, proof_text]
+    )
+    part = _proof_location_part(markdown)
+    context = PreparedStatementSearchContext()
+    scope = context.prepare_scope(
+        scope_id="part:chunk_001.json:chunk_001",
+        raw_text=markdown,
+        document_start=0,
+    )
+    direct = locate_proof_span(
+        extraction_part=part,
+        document_markdown=markdown,
+        proof_text=proof_text,
+        statement_span=_exact_span(markdown, statement_text),
+        prepared_scope=scope,
+    )
+    starts = tuple(
+        index
+        for index in range(len(markdown))
+        if markdown.startswith(proof_text, index)
+    )
+    carried = locate_proof_span_from_occurrences(
+        prepared_scope=scope,
+        proof_text=proof_text,
+        statement_span=_exact_span(markdown, statement_text),
+        occurrence_spans=tuple((start, start + len(proof_text)) for start in starts),
+        global_occurrence_count=len(starts),
+    )
+
+    assert carried == direct
+    assert direct.tie_count == 2
+    assert direct.anomalies == ("proof_following_ambiguous",)
+
+
+def test_wrapped_proof_profiles_canonicalize_to_one_attachable_occurrence() -> None:
+    statement_text = "The conclusion holds."
+    proof_text = "**Proof. The complete local argument works.**"
+    markdown = f"Theorem 2 {statement_text}\n\n{proof_text}"
+
+    located = locate_proof_span(
+        extraction_part=_proof_location_part(markdown),
+        document_markdown=markdown,
+        proof_text=proof_text,
+        statement_span=_exact_span(markdown, statement_text),
+    )
+
+    proof_start = markdown.index(proof_text)
+    assert located.document_span == (proof_start, proof_start + len(proof_text))
+    assert located.tie_count == 1
+    assert located.location_method == "exact_raw"
+
+
+def test_geometry_preserves_empty_carried_proof_evidence_without_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    statement_text = "Theorem. Every compact metric space is complete."
+    proof_text = "Proof. This extracted proof is absent from the OCR text."
+    [carried] = locate_statement_rows_joint(
+        [StatementLocationRequest(statement_text, None, proof_text)],
+        document_markdown=statement_text,
+    )
+    assert carried.proof_occurrence_spans == ()
+    statements = [_statement_payload(statement=statement_text, proof=proof_text)]
+    statements[0]["index"] = 0
+    calls = 0
+
+    def counted_search(**kwargs):  # type: ignore[no-untyped-def]
+        nonlocal calls
+        calls += 1
+        return original_search(**kwargs)
+
+    original_search = region_enrichment_module.locate_proof_span
+    monkeypatch.setattr(
+        region_enrichment_module,
+        "locate_proof_span",
+        counted_search,
+    )
+    _attach_statement_regions(
+        statements,
+        document_markdown=statement_text,
+        statement_part_contexts={},
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=statement_text,
+            ocr_blocks=[[_ocr_block(0, statement_text)]],
+        ),
+        config=EnrichmentConfig(highlight_max_block_span=1),
+        carried_statement_locations={0: carried},
+    )
+
+    assert calls == 0
+    assert statements[0]["proof_markdown_start_offset"] is None
+    assert statements[0]["proof_markdown_end_offset"] is None
+
+
+def test_following_proof_stops_at_next_statement() -> None:
+    first = "The first conclusion holds."
+    second = "The second conclusion holds."
+    proof_text = "The following derivation supplies all required identities."
+    markdown = "\n\n".join([f"Theorem 1 {first}", f"Theorem 2 {second}", proof_text])
+    second_start = markdown.index(second)
+
+    located = locate_proof_span(
+        extraction_part=_proof_location_part(markdown),
+        document_markdown=markdown,
+        proof_text=proof_text,
+        statement_span=_exact_span(markdown, first),
+        next_statement_start=second_start,
+    )
+
+    assert located.document_span is None
+    assert located.anomalies == ("proof_following_intervening_statement",)
+
+
+def test_unique_following_proof_before_next_statement_remains_owned() -> None:
+    first = "The first conclusion holds."
+    proof_text = "The following derivation supplies all required identities."
+    second = "The second conclusion holds."
+    markdown = "\n\n".join([f"Theorem 1 {first}", proof_text, f"Theorem 2 {second}"])
+
+    located = locate_proof_span(
+        extraction_part=_proof_location_part(markdown),
+        document_markdown=markdown,
+        proof_text=proof_text,
+        statement_span=_exact_span(markdown, first),
+        next_statement_start=markdown.index(second),
+    )
+
+    assert located.document_span == (
+        markdown.index(proof_text),
+        markdown.index(proof_text) + len(proof_text),
+    )
 
 
 def test_proof_location_reuses_shared_prepared_scope_and_query() -> None:

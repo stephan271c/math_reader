@@ -47,6 +47,23 @@ def build_single_statement_chunks(
 
 
 class TestRagStatementChunking(unittest.TestCase):
+    def test_unlocated_llm_statement_keeps_ocr_chunks_without_ownership(self) -> None:
+        markdown = "OCR-backed introductory text remains searchable."
+        unlocated = make_rag_statement_source_record(
+            statement_index=41,
+            statement_text="Theorem 41. Extracted text without safe OCR offsets.",
+        )
+
+        result = run_rag_chunking(
+            markdown_text=markdown,
+            statement_records=[unlocated],
+            layout_context=build_layout_context(markdown),
+            config=RAGChunkingConfig(max_chars=200, min_chunk_chars=0),
+        )
+
+        self.assertEqual([chunk["text"] for chunk in result.chunks], [markdown])
+        self.assertEqual(result.chunks[0]["statement_indices"], [])
+
     def test_tex_statement_without_ocr_span_gets_searchable_standalone_chunk(
         self,
     ) -> None:

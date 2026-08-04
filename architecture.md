@@ -681,6 +681,16 @@ Manual recovery is phase-specific:
 - `POST /documents/{document_id}/rag/retry` explicitly replaces queued, active,
   or interrupted work with a new token and reuses matching non-null embeddings.
 
+For statement extraction, `statements_pending` cannot distinguish a live task
+from a process death before broker publication. Explicit resume therefore
+republishes best effort even when a current-generation task may already be
+running. If that broker publication fails synchronously, the API records
+`statement_failed`; the original attempt may then be rejected by the strict
+pending-state gate when it tries to publish the final statement index. Another
+explicit resume is the accepted manual recovery and reuses compatible committed
+normalized extraction parts. Those part rows bound repeat paid calls, while the
+resolved statement index remains one atomic complete-set publication.
+
 The local pipeline intentionally commits phase state before publishing the next
 Celery task, so workers using separate sessions see durable inputs. Statement
 and embedding tasks use late acknowledgement and worker-loss rejection; after a
@@ -696,6 +706,9 @@ locks and validates the document owner before touching chunks, then commits
 vectors and exact progress together. There is no deadline, heartbeat,
 task-identity ownership, dispatch reservation, or background reaper. Ordinary
 publish failures are written as the target phase's failure status.
+Generation and OCR-revision fences still exclude output from replaced source
+state; the accepted duplicate-publication race is only between attempts for the
+same current source.
 
 ### 4.2 Reader, PDF, Annotation, and Anchor Flow
 

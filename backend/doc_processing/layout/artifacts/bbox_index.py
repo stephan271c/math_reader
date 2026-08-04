@@ -28,8 +28,8 @@ MATHY_CONTENT_RE = re.compile(
     r"(?:\\tag\*?\s*\{|\\begin\{|\\frac|\\sum|\\int|\\left|\\right|\$\$|[=+*/^_])",
     re.IGNORECASE,
 )
-
-DEFAULT_STATEMENT_WINDOW_MAX_SPAN = 6
+STATEMENT_OCR_NORMALIZATION_PROFILE_ID = "statement-ocr-normalization-v1"
+GEOMETRY_OCR_NORMALIZATION_PROFILE_ID = "geometry-ocr-normalization-v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +39,7 @@ class PreparedOcrBlockWindow:
     page_index: int
     block_positions: tuple[int, ...]
     norm: str
+    normalization_profile_id: str = STATEMENT_OCR_NORMALIZATION_PROFILE_ID
 
 
 @dataclass(slots=True)
@@ -62,6 +63,7 @@ class IndexedOcrBlock(TypedDict):
     polygon: OcrPolygon
     content: str
     norm: str
+    normalization_profile_id: str
 
 
 class _BboxIndexBase(TypedDict):
@@ -139,6 +141,7 @@ def _indexed_block(
     page_block: OcrPageBlock,
     global_block_index: int,
     norm: str,
+    normalization_profile_id: str,
 ) -> IndexedOcrBlock:
     raw_block = page_block.raw_block
     return {
@@ -153,6 +156,7 @@ def _indexed_block(
         "polygon": raw_block["polygon"],
         "content": page_block.content,
         "norm": norm,
+        "normalization_profile_id": normalization_profile_id,
     }
 
 
@@ -204,6 +208,7 @@ def build_document_statement_bbox_index(
             page_block=page_block,
             global_block_index=global_block_index,
             norm=normalize_statement_text(page_block.content),
+            normalization_profile_id=STATEMENT_OCR_NORMALIZATION_PROFILE_ID,
         )
         index["statement_window_counts"].block_normalizations += 1
         blocks.append(block)
@@ -228,10 +233,6 @@ def build_document_statement_bbox_index(
     index["block_position_in_page"] = block_position_in_page
     index["tag_to_blocks"] = dict(tag_to_blocks)
     index["paren_eq_to_blocks"] = dict(paren_eq_to_blocks)
-    prepare_statement_bbox_windows(
-        index,
-        max_block_span=DEFAULT_STATEMENT_WINDOW_MAX_SPAN,
-    )
     return index
 
 
@@ -281,6 +282,7 @@ def prepare_statement_bbox_windows(
                     page_index=page_index,
                     block_positions=block_positions,
                     norm=norm,
+                    normalization_profile_id=STATEMENT_OCR_NORMALIZATION_PROFILE_ID,
                 )
                 prepared.append(window)
                 window_by_positions[block_positions] = window
@@ -340,6 +342,7 @@ def build_selection_page_geometry_bbox_index(
             page_block=page_block,
             global_block_index=global_block_index,
             norm=normalize_geometry_match_text(page_block.content),
+            normalization_profile_id=GEOMETRY_OCR_NORMALIZATION_PROFILE_ID,
         )
         page_to_blocks[page_index].append(local_position)
         block_position_in_page[global_block_index] = local_position

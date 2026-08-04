@@ -12,6 +12,7 @@ from doc_processing.extraction.parts import FlattenedStatement
 from doc_processing.extraction.statement_location import (
     CanonicalStatementLocation,
     LocatedSpan,
+    StatementRowLocationResult,
 )
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
@@ -150,6 +151,7 @@ def _llm_rows(
     statements: Sequence[FlattenedStatement],
     *,
     locations: Mapping[int, CanonicalStatementLocation | None],
+    location_results: Mapping[int, StatementRowLocationResult] | None = None,
 ) -> list[_LlmRow]:
     rows: list[_LlmRow] = []
     for position, source in enumerate(statements):
@@ -165,6 +167,11 @@ def _llm_rows(
                 normalized=PreparedStatementContent.from_text(text),
                 canonical_type=normalize_type(source.type),
                 location=location,
+                location_result=(
+                    location_results.get(source_index)
+                    if location_results is not None
+                    else None
+                ),
             )
         )
     return rows
@@ -862,6 +869,8 @@ def _build_union(
                 payload["index"] = len(statements)
                 if tex_row.canonical_location is not None:
                     locations[len(statements)] = tex_row.canonical_location
+                elif llm.location is not None:
+                    locations[len(statements)] = llm.location
                 origin = (
                     "ocr"
                     if repair.action == "replace_from_ocr"
@@ -895,6 +904,7 @@ def _reconcile_statements(
     tex_result: TexExtractionResult | None,
     llm_locations: Mapping[int, CanonicalStatementLocation | None],
     diagnostics: Sequence[str],
+    llm_location_results: Mapping[int, StatementRowLocationResult] | None = None,
     policy: ReconciliationPolicy | None = None,
     collect_matcher_diagnostics: bool = False,
 ) -> ReconciliationResult:
@@ -904,6 +914,7 @@ def _reconcile_statements(
     llm_rows = _llm_rows(
         statements,
         locations=llm_locations,
+        location_results=llm_location_results,
     )
     if tex_result is None or tex_result.status not in {"available", "partial"}:
         union, origins, _, statement_locations, _ = _build_union(
@@ -1087,6 +1098,7 @@ def _reconcile_admitted_statements(
     markdown_text: str,
     tex_result: TexExtractionResult | None,
     llm_locations: Mapping[int, CanonicalStatementLocation | None],
+    llm_location_results: Mapping[int, StatementRowLocationResult] | None = None,
     policy: ReconciliationPolicy | None = None,
     collect_matcher_diagnostics: bool = False,
 ) -> ReconciliationResult:
@@ -1097,6 +1109,7 @@ def _reconcile_admitted_statements(
         markdown_text=markdown_text,
         tex_result=tex_result,
         llm_locations=llm_locations,
+        llm_location_results=llm_location_results,
         diagnostics=(),
         policy=policy,
         collect_matcher_diagnostics=collect_matcher_diagnostics,

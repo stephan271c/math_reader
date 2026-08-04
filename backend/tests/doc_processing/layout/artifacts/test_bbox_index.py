@@ -7,6 +7,8 @@ from typing import Any
 import pytest
 
 from doc_processing.layout.artifacts.bbox_index import (
+    GEOMETRY_OCR_NORMALIZATION_PROFILE_ID,
+    STATEMENT_OCR_NORMALIZATION_PROFILE_ID,
     build_document_statement_bbox_index,
     build_selection_page_geometry_bbox_index,
     is_equation_like_bbox_block,
@@ -64,9 +66,12 @@ def test_document_statement_bbox_index_uses_document_positions() -> None:
     assert index["page_to_blocks"] == {0: [0], 1: [1]}
     assert index["block_position_in_page"] == {0: 0, 1: 0}
     assert index["tag_to_blocks"] == {"2.1": [1]}
+    assert {block["normalization_profile_id"] for block in index["blocks"]} == {
+        STATEMENT_OCR_NORMALIZATION_PROFILE_ID
+    }
 
 
-def test_document_bbox_index_prepares_statement_windows_once() -> None:
+def test_document_bbox_index_prepares_statement_windows_lazily_once() -> None:
     payload = [
         [_block(index=index, content=f"page zero block {index}") for index in range(4)],
         [_block(index=index, content=f"page one block {index}") for index in range(2)],
@@ -76,20 +81,30 @@ def test_document_bbox_index_prepares_statement_windows_once() -> None:
     counts = index["statement_window_counts"]
 
     assert counts.block_normalizations == 6
-    assert counts.prepared_windows == 13
-    assert counts.window_normalizations == 7
+    assert counts.prepared_windows == 0
+    assert counts.window_normalizations == 0
+    assert index["statement_windows_by_span"] == {}
+    assert index["statement_window_by_positions"] == {}
+    assert index["statement_window_views"] == {}
+
+    first = prepare_statement_bbox_windows(index, max_block_span=3)
+
+    assert counts.prepared_windows == 12
+    assert counts.window_normalizations == 6
+    assert {window.normalization_profile_id for window in first} == {
+        STATEMENT_OCR_NORMALIZATION_PROFILE_ID
+    }
     assert index["statement_windows_by_span"][1][0].norm == index["blocks"][0]["norm"]
     assert index["statement_windows_by_span"][2][0].norm == normalize_statement_text(
         "page zero block 0\npage zero block 1"
     )
 
-    first = prepare_statement_bbox_windows(index, max_block_span=3)
     second = prepare_statement_bbox_windows(index, max_block_span=3)
 
     assert first is second
     assert counts.block_normalizations == 6
-    assert counts.prepared_windows == 13
-    assert counts.window_normalizations == 7
+    assert counts.prepared_windows == 12
+    assert counts.window_normalizations == 6
 
 
 def test_selection_page_geometry_bbox_index_keeps_local_positions() -> None:
@@ -119,6 +134,9 @@ def test_selection_page_geometry_bbox_index_keeps_local_positions() -> None:
     assert index["page_to_blocks"] == {1: [0, 1]}
     assert index["block_position_in_page"] == {2: 0, 3: 1}
     assert index["blocks"][0]["norm"] == normalize_geometry_match_text("alpha + beta")
+    assert {block["normalization_profile_id"] for block in index["blocks"]} == {
+        GEOMETRY_OCR_NORMALIZATION_PROFILE_ID
+    }
 
 
 def test_selection_page_geometry_bbox_index_empty_for_out_of_range_page() -> None:

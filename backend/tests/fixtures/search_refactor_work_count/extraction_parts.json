@@ -1,0 +1,99 @@
+[
+  {
+    "source_file": "chunk_001.md",
+    "model": "fixture-model",
+    "usage": {},
+    "finish_reason": null,
+    "reasoning": [],
+    "raw_response_chars": 0,
+    "response": [
+      {
+        "type": "Theorem",
+        "author_label": "1",
+        "system_number": "1",
+        "inferred": false,
+        "statement": "The first exact statement has a stable source surface.",
+        "proof": "This delayed proof belongs to the first statement but occurs after the barrier.",
+        "references": [],
+        "equations": []
+      },
+      {
+        "type": "Lemma",
+        "author_label": "2",
+        "system_number": "2",
+        "inferred": false,
+        "statement": "The intervening lemma blocks proof ownership from crossing it.",
+        "proof": null,
+        "references": [],
+        "equations": []
+      },
+      {
+        "type": "Theorem",
+        "author_label": "3",
+        "system_number": "3",
+        "inferred": false,
+        "statement": "The early phase conclusion is owned by the bounded preceding proof.",
+        "proof": "The preceding proof establishes the early phase conclusion.",
+        "references": [],
+        "equations": []
+      },
+      {
+        "type": "Theorem",
+        "author_label": "4",
+        "system_number": "4",
+        "inferred": false,
+        "statement": "An identical extracted theorem remains ambiguous in this part.",
+        "proof": null,
+        "references": [],
+        "equations": []
+      },
+      {
+        "type": "Theorem",
+        "author_label": "5",
+        "system_number": "5",
+        "inferred": false,
+        "statement": "The cross-part theorem has its exact authoritative remote wording.",
+        "proof": null,
+        "references": [],
+        "equations": []
+      }
+    ]
+  },
+  {
+    "source_file": "chunk_002.md",
+    "model": "fixture-model",
+    "usage": {},
+    "finish_reason": null,
+    "reasoning": [],
+    "raw_response_chars": 0,
+    "response": [
+      {
+        "type": "Lemma",
+        "author_label": "6",
+        "system_number": "6",
+        "inferred": false,
+        "statement": "The late phase conclusion remains an ordinary exact statement.",
+        "proof": null,
+        "references": [],
+        "equations": []
+      },
+      {
+        "type": "Proposition",
+        "author_label": "7",
+        "system_number": "7",
+        "inferred": false,
+        "statement": "By Theorem~\\ref{thm:future} and again Theorem~\\ref{thm:future}, the\nequation~\\eqref{eq:energy} supplies the final reference conclusion.",
+        "proof": null,
+        "references": [
+          {
+            "raw": "Theorem 3",
+            "kind": "absolute",
+            "citation": null,
+            "target": "3"
+          }
+        ],
+        "equations": ["eq:energy"]
+      }
+    ]
+  }
+]

@@ -429,6 +429,46 @@ def test_line_candidate_modes_are_strict_and_interpolation_is_separate() -> None
         line_match_kind_from_candidate_mode("interpolated")  # type: ignore[arg-type]
 
 
+def test_line_resolution_reuses_aligned_pdf_region_without_ocr_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = "Aligned PDF geometry constrains the matching line."
+    line_index = _build_pdf(["Unrelated line", text])
+    target_line = line_index.lines[1]
+    resolver = LayoutRegionResolver(
+        document_markdown=text,
+        bbox_index=None,
+        pdf_line_index=line_index,
+    )
+    aligned_region: PdfRegion = {
+        "page_index": target_line.page_index,
+        "bbox_2d": target_line.bbox_2d.to_list(),
+        "coordinate_space": "pdf_page",
+    }
+    monkeypatch.setattr(
+        resolver,
+        "_aligned_regions_for_span",
+        lambda _start, _end: ((aligned_region,), ()),
+    )
+    monkeypatch.setattr(
+        resolver,
+        "_pdf_regions_from_fragments",
+        lambda *_args, **_kwargs: pytest.fail(
+            "aligned PDF evidence must bypass OCR-region fallback"
+        ),
+    )
+
+    regions = resolver.line_regions_for_span(
+        0,
+        len(text),
+        fallback_text=text,
+    )
+
+    assert [region["global_line_index"] for region in regions] == [
+        target_line.global_line_index
+    ]
+
+
 @pytest.mark.parametrize(
     (
         "expected_mode",
@@ -769,6 +809,10 @@ def test_persisted_alignment_skips_dynamic_builder_and_preserves_line_geometry(
         assert resolved.line_regions[0]["global_line_index"] == line.global_line_index
         assert resolved.line_regions[0]["bbox_2d"] == line.bbox_2d.to_list()
 
+    counts = bbox_index["statement_window_counts"]
+    assert counts.prepared_windows == 0
+    assert counts.window_normalizations == 0
+
     fallback_start = markdown.index(fallback_text)
     fallback = resolver.resolve_regions_for_span(
         fallback_start,
@@ -783,6 +827,8 @@ def test_persisted_alignment_skips_dynamic_builder_and_preserves_line_geometry(
     assert fallback.line_regions[0]["global_line_index"] == (
         target_fallback_line.global_line_index
     )
+    assert counts.prepared_windows == 1
+    assert counts.window_normalizations == 0
 
 
 @pytest.mark.parametrize(

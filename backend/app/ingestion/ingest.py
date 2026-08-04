@@ -188,6 +188,8 @@ class DocumentIngestService:
             raise DocumentOcrNotReadyError() from exc
 
         if document.status == DocumentStatus.statements_pending:
+            # Pending is not durable proof of a live Celery task. Explicit resume
+            # republishes best effort; see app/document_pipeline/README.md.
             return DocumentWorkAdmission(document=document, should_enqueue=True)
 
         document = (
@@ -203,6 +205,8 @@ class DocumentIngestService:
                 document is not None
                 and document.status == DocumentStatus.statements_pending
             ):
+                # A concurrent admission has the same best-effort republish
+                # contract documented in app/document_pipeline/README.md.
                 return DocumentWorkAdmission(
                     document=document,
                     should_enqueue=True,
@@ -256,6 +260,8 @@ class DocumentIngestService:
     ) -> Document:
         # Domain failure recording: update document state and write a normal log.
         # This does not create a diagnostic database row.
+        # The accepted pending-republish race can close the publication gate for
+        # another same-source attempt; see app/document_pipeline/README.md.
         document = await self.document_state.update_status(
             document_id,
             DocumentStatus.statement_failed,

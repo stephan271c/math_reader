@@ -6,8 +6,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
 import math
+import re
 from typing import Literal, Self, TypedDict
 
+from doc_processing.latex_utils.references.normalization import normalize_type
 from doc_processing.matching.evidence import TokenEvidence, collect_token_evidence
 from doc_processing.matching.normalization import STATEMENT_OFFSET_PROFILE_ID
 from doc_processing.matching.tokens import find_token_sequence_matches
@@ -34,10 +36,10 @@ from .prepared_statement_search import (
 )
 from .statement_offsets import (
     StatementRecoverySpanMatch,
+    enumerate_full_exact_span_matches,
     enumerate_light_exact_span_matches,
     enumerate_offset_token_exact_span_matches,
     enumerate_prefix_recovery_span_matches,
-    enumerate_prepared_statement_recovery_span_matches,
 )
 
 SHORT_MISMATCH_SOURCE_TOKEN_LIMIT = 20
@@ -333,9 +335,13 @@ class StatementRowLocationResult:
     validation: StatementSpanValidation
     canonical_location: CanonicalStatementLocation | None
     prepared_scope: PreparedStatementSearchScope
-    proof_occurrence_starts: tuple[int, ...]
     proof_occurrence_spans: tuple[tuple[int, int], ...] = ()
+    proof_global_occurrence_count: int = 0
     abstention_reason: str | None = None
+    proof_text: str | None = None
+    proof_location: LocatedSpan | None = None
+    preceding_statement_end: int | None = None
+    next_statement_start: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.statement_text, str):
@@ -364,25 +370,19 @@ class StatementRowLocationResult:
                 "canonical selected location requires a canonical row projection"
             )
 
-        if not isinstance(self.proof_occurrence_starts, tuple):
-            raise TypeError("proof occurrence starts must be a tuple")
+        if not isinstance(self.proof_occurrence_spans, tuple):
+            raise TypeError("proof occurrence spans must be a tuple")
         if any(
-            not isinstance(start, int) or isinstance(start, bool)
-            for start in self.proof_occurrence_starts
+            not isinstance(span, tuple) or len(span) != 2
+            for span in self.proof_occurrence_spans
         ):
-            raise ValueError("proof occurrence starts must be integer offsets")
-        if tuple(sorted(set(self.proof_occurrence_starts))) != (
-            self.proof_occurrence_starts
-        ):
-            raise ValueError("proof occurrence starts must be sorted and unique")
+            raise ValueError("proof occurrences must be two-endpoint spans")
         if any(
-            start < self.prepared_scope.document_start
-            or start >= self.prepared_scope.document_end
-            for start in self.proof_occurrence_starts
+            not isinstance(endpoint, int) or isinstance(endpoint, bool)
+            for span in self.proof_occurrence_spans
+            for endpoint in span
         ):
-            raise ValueError(
-                "proof occurrence starts must be inside the prepared scope"
-            )
+            raise ValueError("proof occurrence spans require integer endpoints")
         if (
             tuple(sorted(set(self.proof_occurrence_spans)))
             != self.proof_occurrence_spans
@@ -396,16 +396,29 @@ class StatementRowLocationResult:
         ):
             raise ValueError("proof occurrence spans must be inside the prepared scope")
         if (
-            self.proof_occurrence_spans
-            and tuple(start for start, _end in self.proof_occurrence_spans)
-            != self.proof_occurrence_starts
+            not isinstance(self.proof_global_occurrence_count, int)
+            or isinstance(self.proof_global_occurrence_count, bool)
+            or self.proof_global_occurrence_count < 0
         ):
-            raise ValueError("proof occurrence starts must project retained spans")
+            raise ValueError("global proof occurrence count must be non-negative")
         if self.abstention_reason is not None and (
             not isinstance(self.abstention_reason, str)
             or not self.abstention_reason.strip()
         ):
             raise ValueError("abstention reason must be a non-empty string")
+        if self.proof_text is not None and not isinstance(self.proof_text, str):
+            raise TypeError("proof text must be a string or None")
+        if self.proof_location is not None and not isinstance(
+            self.proof_location, LocatedSpan
+        ):
+            raise TypeError("proof location must use LocatedSpan")
+        for boundary in (self.preceding_statement_end, self.next_statement_start):
+            if boundary is not None and (
+                not isinstance(boundary, int)
+                or isinstance(boundary, bool)
+                or boundary < 0
+            ):
+                raise ValueError("proof boundaries must be non-negative integers")
 
 
 @dataclass(frozen=True, slots=True)
@@ -424,6 +437,36 @@ class StatementLocationWorkCounters:
     structural_queries: int = 0
     fuzzy_queries: int = 0
     semi_global_alignments: int = 0
+    proof_light_exact_queries: int = 0
+    proof_token_exact_queries: int = 0
+    evidence_computations: int = 0
+    evidence_cache_hits: int = 0
+
+
+_EvidenceCache = dict[tuple[int, int, str, int, int], TokenEvidence]
+
+
+def _cached_token_evidence(
+    scope: PreparedStatementSearchScope,
+    query: PreparedStatementSearchQuery,
+    *,
+    raw_start: int,
+    raw_end: int,
+    cache: _EvidenceCache,
+    counters: StatementLocationWorkCounters,
+) -> TokenEvidence:
+    key = (id(scope), id(query), query.profile_id, raw_start, raw_end)
+    cached = cache.get(key)
+    if cached is not None:
+        counters.evidence_cache_hits += 1
+        return cached
+    evidence = collect_token_evidence(
+        query.token_values,
+        scope.token_values_in(raw_start, raw_end),
+    )
+    cache[key] = evidence
+    counters.evidence_computations += 1
+    return evidence
 
 
 @dataclass(frozen=True, slots=True)
@@ -506,6 +549,8 @@ def _candidate_from_match(
     *,
     scope: PreparedStatementSearchScope,
     statement_query: PreparedStatementSearchQuery,
+    evidence_cache: _EvidenceCache,
+    counters: StatementLocationWorkCounters,
 ) -> _LocationCandidate:
     start, end = match.span
     start_evidence, end_evidence, method = _boundary_evidence_for_strategy(
@@ -517,9 +562,13 @@ def _candidate_from_match(
         method=method,
         start_evidence=start_evidence,
         end_evidence=end_evidence,
-        token_evidence=collect_token_evidence(
-            statement_query.token_values,
-            scope.token_values_in(start, end),
+        token_evidence=_cached_token_evidence(
+            scope,
+            statement_query,
+            raw_start=start,
+            raw_end=end,
+            cache=evidence_cache,
+            counters=counters,
         ),
         strategy=match.strategy,
     )
@@ -531,6 +580,8 @@ def _two_sided_candidates(
     statement_query: PreparedStatementSearchQuery,
     raw_start: int = 0,
     raw_end: int | None = None,
+    evidence_cache: _EvidenceCache,
+    counters: StatementLocationWorkCounters,
 ) -> list[_LocationCandidate]:
     source_values = scope.token_values
     statement_values = statement_query.token_values
@@ -567,9 +618,13 @@ def _two_sided_candidates(
                 raw_start, raw_end = scope.raw_span_for_token_range(
                     prefix_start, suffix_end
                 )
-                evidence = collect_token_evidence(
-                    statement_values,
-                    source_values[prefix_start:suffix_end],
+                evidence = _cached_token_evidence(
+                    scope,
+                    statement_query,
+                    raw_start=raw_start,
+                    raw_end=raw_end,
+                    cache=evidence_cache,
+                    counters=counters,
                 )
                 if evidence.ordered_match_count < max(
                     anchor_count * 2,
@@ -647,6 +702,7 @@ def _semi_global_candidates(
     raw_start: int = 0,
     raw_end: int | None = None,
     counters: StatementLocationWorkCounters | None = None,
+    evidence_cache: _EvidenceCache,
 ) -> tuple[list[_LocationCandidate], bool]:
     source_values = scope.token_values
     query = statement_query.token_values
@@ -701,13 +757,21 @@ def _semi_global_candidates(
         if token_span in seen_token_spans:
             continue
         seen_token_spans.add(token_span)
-        evidence = collect_token_evidence(query, source_values[token_start:token_end])
+        assert counters is not None
+        raw_start, raw_end = scope.raw_span_for_token_range(token_start, token_end)
+        evidence = _cached_token_evidence(
+            scope,
+            statement_query,
+            raw_start=raw_start,
+            raw_end=raw_end,
+            cache=evidence_cache,
+            counters=counters,
+        )
         if (
             evidence.ordered_match_count < max(3, math.ceil(len(query) * 0.45))
             or evidence.candidate_precision < 0.30
         ):
             continue
-        raw_start, raw_end = scope.raw_span_for_token_range(token_start, token_end)
         first_supported = query[0] in source_values[token_start:token_end]
         last_supported = query[-1] in source_values[token_start:token_end]
         method: StatementLocationMethod = (
@@ -757,23 +821,20 @@ def _proof_occurrence_spans(
     scope: PreparedStatementSearchScope,
     *,
     context: PreparedStatementSearchContext,
+    counters: StatementLocationWorkCounters,
 ) -> tuple[tuple[int, int], ...]:
     if not request.proof_text or not request.proof_text.strip():
         return ()
     proof_query = context.prepare_query(request.proof_text)
-    by_start: dict[int, tuple[int, int]] = {}
-    for match in enumerate_prepared_statement_recovery_span_matches(
-        scope,
-        proof_query,
-        context=context,
-        include_prefix_fallbacks=False,
-    ):
-        document_span = (
+    counters.proof_light_exact_queries += 1
+    counters.proof_token_exact_queries += 1
+    return tuple(
+        (
             scope.document_start + match.span[0],
             scope.document_start + match.span[1],
         )
-        by_start.setdefault(document_span[0], document_span)
-    return tuple(by_start[start] for start in sorted(by_start))
+        for match in enumerate_full_exact_span_matches(scope, proof_query)
+    )
 
 
 def _deduplicate_candidates(
@@ -807,10 +868,18 @@ def _candidates_from_matches(
     scope: PreparedStatementSearchScope,
     query: PreparedStatementSearchQuery,
     proof_starts: tuple[int, ...],
+    evidence_cache: _EvidenceCache,
+    counters: StatementLocationWorkCounters,
 ) -> list[_LocationCandidate]:
     return _deduplicate_candidates(
         [
-            _candidate_from_match(match, scope=scope, statement_query=query)
+            _candidate_from_match(
+                match,
+                scope=scope,
+                statement_query=query,
+                evidence_cache=evidence_cache,
+                counters=counters,
+            )
             for match in matches
         ],
         proof_starts=proof_starts,
@@ -883,6 +952,28 @@ def _select_monotonic(
     return solve(0, 0)
 
 
+def _select_monotonic_by_scope(
+    candidates_by_statement: list[list[_LocationCandidate]],
+    scopes: Sequence[PreparedStatementSearchScope],
+) -> tuple[_LocationCandidate | None, ...]:
+    """Select monotonically within each originating prepared source scope."""
+
+    selected: list[_LocationCandidate | None] = [
+        None for _candidates in candidates_by_statement
+    ]
+    indices_by_scope: dict[tuple[str, int, int], list[int]] = {}
+    for index, scope in enumerate(scopes):
+        key = (scope.scope_id, scope.document_start, scope.document_end)
+        indices_by_scope.setdefault(key, []).append(index)
+    for indices in indices_by_scope.values():
+        scoped = _select_monotonic(
+            [candidates_by_statement[index] for index in indices]
+        )
+        for index, candidate in zip(indices, scoped, strict=True):
+            selected[index] = candidate
+    return tuple(selected)
+
+
 def _spans_overlap(first: tuple[int, int], second: tuple[int, int]) -> bool:
     return first[0] < second[1] and second[0] < first[1]
 
@@ -919,16 +1010,22 @@ def _hard_anchors(
     requests: list[StatementLocationRequest],
     candidates_by_statement: list[list[_LocationCandidate]],
     *,
+    scopes: Sequence[PreparedStatementSearchScope],
     surfaces: Sequence[object],
     document_markdown: str,
     validation_cache: dict[tuple[int, tuple[int, int]], StatementSpanValidation],
     already_reserved: Mapping[int, _LocationCandidate] | None = None,
 ) -> dict[int, _LocationCandidate]:
-    """Return only complete-scope, mutually unique, canonical exact anchors."""
+    """Return complete-scope, mutually unique, canonical exact anchors.
+
+    Anchor admission is stricter than terminal exact evidence. A proposal can
+    remain audit-only when ordered neighbors prevent its admission while still
+    vetoing weaker-tier search for that row.
+    """
 
     reserved = dict(already_reserved or {})
     surface_counts = {surface: surfaces.count(surface) for surface in set(surfaces)}
-    proposals: dict[int, _LocationCandidate] = {}
+    proposals: list[list[_LocationCandidate]] = [[] for _request in requests]
     for index, (request, candidates) in enumerate(
         zip(requests, candidates_by_statement, strict=True)
     ):
@@ -945,119 +1042,94 @@ def _hard_anchors(
             validation_cache,
         ):
             continue
-        if any(
-            _spans_overlap(candidate.document_span, existing.document_span)
-            for existing in reserved.values()
-        ):
-            continue
-        if any(
-            other_index != index
-            and any(
-                _spans_overlap(candidate.document_span, other.document_span)
-                for other in other_candidates
-            )
-            for other_index, other_candidates in enumerate(candidates_by_statement)
-        ):
-            continue
-        proposals[index] = candidate
+        proposals[index] = [candidate]
 
-    unsafe = {
-        index
-        for index, candidate in proposals.items()
-        if any(
-            other_index != index
-            and _spans_overlap(candidate.document_span, other.document_span)
-            for other_index, other in proposals.items()
-        )
-    }
-    return {
-        index: candidate
-        for index, candidate in proposals.items()
-        if index not in unsafe
-    }
+    return _select_stage_candidates(
+        proposals,
+        selected=reserved,
+        scopes=scopes,
+    )
 
 
 def _select_stage_candidates(
     candidates_by_statement: list[list[_LocationCandidate]],
     *,
     selected: Mapping[int, _LocationCandidate],
-    surfaces: Sequence[object],
+    scopes: Sequence[PreparedStatementSearchScope],
 ) -> dict[int, _LocationCandidate]:
-    """Take independent unique rows, then the monotonic fast path for conflicts."""
-
+    """Progressively admit unique winners within accepted ordered neighbors."""
     output = dict(selected)
-    reserved = [candidate.document_span for candidate in output.values()]
-    available: list[list[_LocationCandidate]] = []
-    for index, candidates in enumerate(candidates_by_statement):
-        if index in output:
-            available.append([])
-            continue
-        available.append(
-            [
+    while True:
+        unique_winners: list[list[_LocationCandidate]] = []
+        for index, (scope, candidates) in enumerate(
+            zip(scopes, candidates_by_statement, strict=True)
+        ):
+            if index in output:
+                unique_winners.append([])
+                continue
+            interval = _permitted_local_interval(index, scope, output)
+            if interval is None:
+                unique_winners.append([])
+                continue
+            lower = scope.document_start + interval[0]
+            upper = scope.document_start + interval[1]
+            compatible = [
                 candidate
                 for candidate in candidates
-                if not any(
-                    _spans_overlap(candidate.document_span, span) for span in reserved
-                )
+                if lower
+                <= candidate.document_span[0]
+                < candidate.document_span[1]
+                <= upper
             ]
-        )
+            if not compatible:
+                unique_winners.append([])
+                continue
+            best_key = max(_candidate_key(candidate) for candidate in compatible)
+            winners = [
+                candidate
+                for candidate in compatible
+                if _candidate_key(candidate) == best_key
+            ]
+            unique_winners.append(winners if len(winners) == 1 else [])
 
-    unique_proposals: dict[int, _LocationCandidate] = {}
-    for index, candidates in enumerate(available):
-        if len(candidates) != 1:
-            continue
-        candidate = candidates[0]
-        if any(
-            other_index != index
-            and any(
-                _spans_overlap(candidate.document_span, other.document_span)
-                for other in other_candidates
+        proposed_span_owners: dict[tuple[int, int], list[int]] = {}
+        for index, winners in enumerate(unique_winners):
+            if winners:
+                span = winners[0].document_span
+                proposed_span_owners.setdefault(span, []).append(index)
+        for owners in proposed_span_owners.values():
+            if len(owners) <= 1:
+                continue
+            best_key = max(_candidate_key(unique_winners[index][0]) for index in owners)
+            best_owners = [
+                index
+                for index in owners
+                if _candidate_key(unique_winners[index][0]) == best_key
+            ]
+            for index in owners:
+                if len(best_owners) != 1 or index != best_owners[0]:
+                    unique_winners[index] = []
+
+        additions = {
+            index: candidate
+            for index, candidate in enumerate(
+                _select_monotonic_by_scope(unique_winners, scopes)
             )
-            for other_index, other_candidates in enumerate(available)
-        ):
-            continue
-        unique_proposals[index] = candidate
-    for index, candidate in unique_proposals.items():
-        if any(
-            other_index != index
-            and _spans_overlap(candidate.document_span, other.document_span)
-            for other_index, other in unique_proposals.items()
-        ):
-            continue
-        output[index] = candidate
-        available[index] = []
-
-    surface_rows: dict[object, list[int]] = {}
-    for index, surface in enumerate(surfaces):
-        if index not in output and available[index]:
-            surface_rows.setdefault(surface, []).append(index)
-    for indices in surface_rows.values():
-        if len(indices) != 1:
-            continue
-        index = indices[0]
-        best_key = max(_candidate_key(candidate) for candidate in available[index])
-        if (
-            sum(_candidate_key(candidate) == best_key for candidate in available[index])
-            > 1
-        ):
-            # One row with repeated equally strong occurrences has no ownership
-            # evidence; keep every occurrence as an alternative and abstain.
-            available[index] = []
-
-    for index, candidate in enumerate(_select_monotonic(available)):
-        if candidate is not None:
-            output[index] = candidate
-    return output
+            if candidate is not None
+        }
+        if not additions:
+            return output
+        output.update(additions)
 
 
 def _permitted_local_interval(
     statement_index: int,
     scope: PreparedStatementSearchScope,
-    hard_anchors: Mapping[int, _LocationCandidate],
+    accepted: Mapping[int, _LocationCandidate],
 ) -> tuple[int, int] | None:
     lower = scope.document_start
     upper = scope.document_end
-    for index, candidate in hard_anchors.items():
+    for index, candidate in accepted.items():
         start, end = candidate.document_span
         if not (scope.document_start <= start < end <= scope.document_end):
             continue
@@ -1092,28 +1164,14 @@ def _paragraph_bounds(
     return empty_offset, empty_offset
 
 
-def _proof_start(
-    request: StatementLocationRequest,
-    document_markdown: str,
-    *,
-    context: PreparedStatementSearchContext,
-    after: int,
-    before: int,
-) -> int | None:
-    if not request.proof_text or not request.proof_text.strip():
-        return None
-    scope = _prepared_scope(request, document_markdown, context)
-    query = context.prepare_query(request.proof_text)
-    local_after = max(0, after - scope.document_start)
-    local_before = max(local_after, before - scope.document_start)
-    matches = enumerate_prepared_statement_recovery_span_matches(
-        scope,
-        query,
-        context=context,
-        start_at=local_after,
-        end_at=local_before,
-    )
-    return scope.document_start + matches[0].span[0] if matches else None
+_VISIBLE_STATEMENT_HEADING_RE = re.compile(
+    r"^\s*(?P<type>[A-Za-z]+)\s+[A-Za-z]?\d+(?:\.\d+)*[.):]?\s*$"
+)
+
+
+def _is_visible_statement_heading(text: str) -> bool:
+    match = _VISIBLE_STATEMENT_HEADING_RE.fullmatch(text)
+    return match is not None and normalize_type(match.group("type")) is not None
 
 
 def _complete_structural_boundaries(
@@ -1124,15 +1182,19 @@ def _complete_structural_boundaries(
     context: PreparedStatementSearchContext,
     lower: int,
     upper: int,
+    proof_occurrence_spans: tuple[tuple[int, int], ...],
+    evidence_cache: _EvidenceCache,
+    counters: StatementLocationWorkCounters,
 ) -> _LocationCandidate:
     """Complete weak edges within proof, neighbor, paragraph, and part bounds."""
     start, end = candidate.document_span
-    proof_start = _proof_start(
-        request,
-        document_markdown,
-        context=context,
-        after=start,
-        before=upper,
+    proof_start = next(
+        (
+            proof_start
+            for proof_start, proof_end in proof_occurrence_spans
+            if start <= proof_start < proof_end <= upper
+        ),
+        None,
     )
     hard_upper = min(upper, proof_start) if proof_start is not None else upper
     if end > hard_upper:
@@ -1146,10 +1208,9 @@ def _complete_structural_boundaries(
         clipped_span = trimmed[0]
         clipped_start, clipped_end = clipped_span.start, clipped_span.end
         scope = _prepared_scope(request, document_markdown, context)
-        statement_values = context.prepare_query(request.statement_text).token_values
+        statement_query = context.prepare_query(request.statement_text)
         local_start = clipped_start - scope.document_start
         local_end = clipped_end - scope.document_start
-        clipped_values = scope.token_values_in(local_start, local_end)
         source_base = scope.document_start
         candidate = replace(
             candidate,
@@ -1159,10 +1220,17 @@ def _complete_structural_boundaries(
             end_evidence=(
                 "proof_boundary" if proof_start is not None else "next_statement"
             ),
-            token_evidence=collect_token_evidence(statement_values, clipped_values),
+            token_evidence=_cached_token_evidence(
+                scope,
+                statement_query,
+                raw_start=local_start,
+                raw_end=local_end,
+                cache=evidence_cache,
+                counters=counters,
+            ),
         )
         start, end = clipped_start, clipped_end
-    elif candidate.method == "aligned_two_sided":
+    elif candidate.method in {"aligned_two_sided", "exact_normalized"}:
         punctuated_end = end
         while (
             punctuated_end < hard_upper
@@ -1190,26 +1258,38 @@ def _complete_structural_boundaries(
 
     extend_start = candidate.is_prefix_fallback and paragraph_start < start
     extend_end = candidate.is_prefix_fallback and end < paragraph_end
-    # A full query can itself be a trailing/leading LLM omission. Only widen it
-    # inside its paragraph, never across a proof, neighbor, or part boundary.
     if not candidate.is_prefix_fallback and candidate.method in {
         "exact_raw",
         "exact_normalized",
     }:
-        extend_start = bool(document_markdown[paragraph_start:start].strip())
-        extend_end = bool(document_markdown[end:paragraph_end].strip())
+        leading_text = document_markdown[paragraph_start:start].rstrip()
+        trailing_text = document_markdown[end:paragraph_end].strip()
+        extend_start = (
+            bool(leading_text)
+            and leading_text[-1] in ".!?:"
+            and not _is_visible_statement_heading(leading_text)
+        )
+        extend_end = bool(trailing_text)
     proposed_start = paragraph_start if extend_start else start
     proposed_end = paragraph_end if extend_end else end
     if proposed_start == start and proposed_end == end:
         return candidate
 
     scope = _prepared_scope(request, document_markdown, context)
-    statement_values = context.prepare_query(request.statement_text).token_values
+    statement_query = context.prepare_query(request.statement_text)
+    statement_values = statement_query.token_values
     candidate_values = scope.token_values_in(
         proposed_start - scope.document_start,
         proposed_end - scope.document_start,
     )
-    evidence = collect_token_evidence(statement_values, candidate_values)
+    evidence = _cached_token_evidence(
+        scope,
+        statement_query,
+        raw_start=proposed_start - scope.document_start,
+        raw_end=proposed_end - scope.document_start,
+        cache=evidence_cache,
+        counters=counters,
+    )
     if (
         evidence.ordered_match_count < max(3, math.ceil(len(statement_values) * 0.55))
         or evidence.candidate_precision < 0.40
@@ -1308,6 +1388,7 @@ def _locate_statement_rows_and_spans(
     """Locate statements with exact-first locking and bounded fallback tiers."""
     context = search_context or PreparedStatementSearchContext()
     counters = work_counters or StatementLocationWorkCounters()
+    evidence_cache: _EvidenceCache = {}
     scopes = [
         _prepared_scope(request, document_markdown, context) for request in requests
     ]
@@ -1321,12 +1402,44 @@ def _locate_statement_rows_and_spans(
         for scope, query in zip(scopes, queries, strict=True)
     ]
     proof_spans_by_statement = [
-        _proof_occurrence_spans(request, scope, context=context)
+        _proof_occurrence_spans(
+            request,
+            scope,
+            context=context,
+            counters=counters,
+        )
         for request, scope in zip(requests, scopes, strict=True)
     ]
     proof_starts_by_statement = [
         tuple(start for start, _end in spans) for spans in proof_spans_by_statement
     ]
+    document_proof_scope: PreparedStatementSearchScope | None = None
+    proof_global_occurrence_counts: list[int] = []
+    for request, local_spans in zip(requests, proof_spans_by_statement, strict=True):
+        if (
+            request.extraction_part is None
+            or local_spans
+            or not request.proof_text
+            or not request.proof_text.strip()
+        ):
+            proof_global_occurrence_counts.append(len(local_spans))
+            continue
+        if document_proof_scope is None:
+            document_proof_scope = context.prepare_scope(
+                scope_id="document",
+                raw_text=document_markdown,
+                document_start=0,
+            )
+        proof_global_occurrence_counts.append(
+            len(
+                _proof_occurrence_spans(
+                    request,
+                    document_proof_scope,
+                    context=context,
+                    counters=counters,
+                )
+            )
+        )
     candidate_history: list[list[_LocationCandidate]] = [[] for _request in requests]
     truncated_by_statement = [False for _request in requests]
     validation_cache: dict[tuple[int, tuple[int, int]], StatementSpanValidation] = {}
@@ -1341,11 +1454,14 @@ def _locate_statement_rows_and_spans(
             scope=scope,
             query=query,
             proof_starts=proof_starts,
+            evidence_cache=evidence_cache,
+            counters=counters,
         )
         light_candidates.append(candidates)
     hard_anchors = _hard_anchors(
         requests,
         light_candidates,
+        scopes=scopes,
         surfaces=light_surfaces,
         document_markdown=document_markdown,
         validation_cache=validation_cache,
@@ -1353,11 +1469,19 @@ def _locate_statement_rows_and_spans(
     for index, candidates in enumerate(light_candidates):
         candidate_history[index].extend(candidates)
 
+    selected = _select_stage_candidates(
+        light_candidates,
+        selected=hard_anchors,
+        scopes=scopes,
+    )
+
     token_candidates: list[list[_LocationCandidate]] = [[] for _request in requests]
     for index, (scope, query, proof_starts) in enumerate(
         zip(scopes, queries, proof_starts_by_statement, strict=True)
     ):
-        if index in hard_anchors:
+        # Light candidate presence is terminal even when monotonic selection did
+        # not admit it; token equivalence must not manufacture a weaker substitute.
+        if index in selected or light_candidates[index]:
             continue
         counters.token_exact_queries += 1
         token_candidates[index] = _candidates_from_matches(
@@ -1365,6 +1489,8 @@ def _locate_statement_rows_and_spans(
             scope=scope,
             query=query,
             proof_starts=proof_starts,
+            evidence_cache=evidence_cache,
+            counters=counters,
         )
         candidate_history[index] = _deduplicate_candidates(
             [*candidate_history[index], *token_candidates[index]],
@@ -1394,119 +1520,201 @@ def _locate_statement_rows_and_spans(
         _hard_anchors(
             requests,
             token_anchor_candidates,
+            scopes=scopes,
             surfaces=token_surfaces,
             document_markdown=document_markdown,
             validation_cache=validation_cache,
-            already_reserved=hard_anchors,
+            already_reserved=selected,
         )
     )
-    light_surface_counts = {
-        surface: light_surfaces.count(surface) for surface in set(light_surfaces)
-    }
-    ambiguous_exact_rows: set[int] = set()
-    for index, candidates in enumerate(candidate_history):
-        if not candidates or light_surface_counts[light_surfaces[index]] != 1:
-            continue
-        best_key = max(_candidate_key(candidate) for candidate in candidates)
-        if sum(_candidate_key(candidate) == best_key for candidate in candidates) > 1:
-            ambiguous_exact_rows.add(index)
     selected = _select_stage_candidates(
-        candidate_history,
+        token_candidates,
         selected=hard_anchors,
-        surfaces=light_surfaces,
+        scopes=scopes,
     )
+
+    exact_rows = {
+        index for index, candidates in enumerate(candidate_history) if candidates
+    }
+    cross_part_exact_rows: set[int] = set()
+    document_scope: PreparedStatementSearchScope | None = None
+    for index, (request, scope, query) in enumerate(
+        zip(requests, scopes, queries, strict=True)
+    ):
+        if request.extraction_part is None or index in exact_rows:
+            continue
+        if document_scope is None:
+            document_scope = context.prepare_scope(
+                scope_id="document",
+                raw_text=document_markdown,
+                document_start=0,
+            )
+        counters.light_exact_queries += 1
+        outside_matches = enumerate_light_exact_span_matches(document_scope, query)
+        if not outside_matches:
+            counters.token_exact_queries += 1
+            outside_matches = enumerate_offset_token_exact_span_matches(
+                document_scope,
+                query,
+            )
+        outside_candidates = _candidates_from_matches(
+            outside_matches,
+            scope=document_scope,
+            query=query,
+            proof_starts=(),
+            evidence_cache=evidence_cache,
+            counters=counters,
+        )
+        outside_candidates = [
+            candidate
+            for candidate in outside_candidates
+            if not (
+                scope.document_start
+                <= candidate.document_span[0]
+                < candidate.document_span[1]
+                <= scope.document_end
+            )
+        ]
+        if not outside_candidates:
+            continue
+        cross_part_exact_rows.add(index)
+        candidate_history[index] = _deduplicate_candidates(
+            [*candidate_history[index], *outside_candidates],
+            proof_starts=(),
+        )
 
     structural_candidates: list[list[_LocationCandidate]] = [
         [] for _request in requests
     ]
-    for index, (scope, query, proof_starts) in enumerate(
-        zip(scopes, queries, proof_starts_by_statement, strict=True)
-    ):
-        if index in selected or index in ambiguous_exact_rows:
-            continue
-        interval = _permitted_local_interval(index, scope, hard_anchors)
-        if interval is None:
-            continue
-        counters.structural_queries += 1
-        structural_candidates[index] = _candidates_from_matches(
-            enumerate_prefix_recovery_span_matches(
-                scope,
-                query,
-                context=context,
-                start_at=interval[0],
-                end_at=interval[1],
-            ),
-            scope=scope,
-            query=query,
-            proof_starts=proof_starts,
+    while True:
+        before_count = len(selected)
+        for index, (scope, query, proof_starts) in enumerate(
+            zip(scopes, queries, proof_starts_by_statement, strict=True)
+        ):
+            # `exact_rows` includes rejected exact proposals by policy, so those
+            # rows remain unlocated instead of seeking a structural substitute.
+            if (
+                index in selected
+                or index in exact_rows
+                or index in cross_part_exact_rows
+            ):
+                continue
+            interval = _permitted_local_interval(index, scope, selected)
+            if interval is None:
+                continue
+            counters.structural_queries += 1
+            prefix_candidates = _candidates_from_matches(
+                enumerate_prefix_recovery_span_matches(
+                    scope,
+                    query,
+                    context=context,
+                    start_at=interval[0],
+                    end_at=interval[1],
+                ),
+                scope=scope,
+                query=query,
+                proof_starts=proof_starts,
+                evidence_cache=evidence_cache,
+                counters=counters,
+            )
+            candidates = _deduplicate_candidates(
+                [
+                    *prefix_candidates,
+                    *_two_sided_candidates(
+                        scope=scope,
+                        statement_query=query,
+                        raw_start=interval[0],
+                        raw_end=interval[1],
+                        evidence_cache=evidence_cache,
+                        counters=counters,
+                    ),
+                ],
+                proof_starts=proof_starts,
+            )
+            structural_candidates[index] = _deduplicate_candidates(
+                [*structural_candidates[index], *candidates],
+                proof_starts=proof_starts,
+            )
+            candidate_history[index] = _deduplicate_candidates(
+                [*candidate_history[index], *candidates],
+                proof_starts=proof_starts,
+            )
+        selected = _select_stage_candidates(
+            structural_candidates,
+            selected=selected,
+            scopes=scopes,
         )
-        candidate_history[index] = _deduplicate_candidates(
-            [*candidate_history[index], *structural_candidates[index]],
-            proof_starts=proof_starts,
-        )
-    structural_selected = _select_stage_candidates(
-        structural_candidates,
-        selected=selected,
-        surfaces=light_surfaces,
-    )
-    selected_for_fuzzy = {
+        if len(selected) == before_count:
+            break
+
+    structural_selected = dict(selected)
+    selected = {
         index: candidate
-        for index, candidate in structural_selected.items()
+        for index, candidate in selected.items()
         if candidate.method not in {"weak_interval", "bounded_one_sided"}
     }
 
     fuzzy_candidates: list[list[_LocationCandidate]] = [[] for _request in requests]
-    for index, (scope, query, proof_starts) in enumerate(
-        zip(scopes, queries, proof_starts_by_statement, strict=True)
-    ):
-        if index in selected_for_fuzzy or index in ambiguous_exact_rows:
-            continue
-        interval = _permitted_local_interval(index, scope, hard_anchors)
-        if interval is None:
-            continue
-        counters.fuzzy_queries += 1
-        semi_global, semi_global_truncated = _semi_global_candidates(
-            scope=scope,
-            statement_query=query,
-            raw_start=interval[0],
-            raw_end=interval[1],
-            counters=counters,
-        )
-        approximate = [
-            *_two_sided_candidates(
+    while True:
+        before_count = len(selected)
+        for index, (scope, query, proof_starts) in enumerate(
+            zip(scopes, queries, proof_starts_by_statement, strict=True)
+        ):
+            # Terminal exact evidence also vetoes fuzzy/semi-global alternatives
+            # when ordered admission rejected the stronger proposal.
+            if (
+                index in selected
+                or index in exact_rows
+                or index in cross_part_exact_rows
+            ):
+                continue
+            interval = _permitted_local_interval(index, scope, selected)
+            if interval is None:
+                continue
+            counters.fuzzy_queries += 1
+            semi_global, semi_global_truncated = _semi_global_candidates(
                 scope=scope,
                 statement_query=query,
                 raw_start=interval[0],
                 raw_end=interval[1],
-            ),
-            *semi_global,
-        ]
-        approximate.sort(key=_candidate_key, reverse=True)
-        truncated_by_statement[index] = (
-            semi_global_truncated or len(approximate) > _MAX_APPROXIMATE_CANDIDATES
+                counters=counters,
+                evidence_cache=evidence_cache,
+            )
+            approximate = list(semi_global)
+            approximate.sort(key=_candidate_key, reverse=True)
+            truncated_by_statement[index] = (
+                truncated_by_statement[index]
+                or semi_global_truncated
+                or len(approximate) > _MAX_APPROXIMATE_CANDIDATES
+            )
+            candidates = _deduplicate_candidates(
+                approximate[:_MAX_APPROXIMATE_CANDIDATES],
+                proof_starts=proof_starts,
+            )
+            fuzzy_candidates[index] = _deduplicate_candidates(
+                [*fuzzy_candidates[index], *candidates],
+                proof_starts=proof_starts,
+            )
+            candidate_history[index] = _deduplicate_candidates(
+                [*candidate_history[index], *candidates],
+                proof_starts=proof_starts,
+            )
+        selected = _select_stage_candidates(
+            fuzzy_candidates,
+            selected=selected,
+            scopes=scopes,
         )
-        fuzzy_candidates[index] = _deduplicate_candidates(
-            approximate[:_MAX_APPROXIMATE_CANDIDATES],
-            proof_starts=proof_starts,
-        )
-        candidate_history[index] = _deduplicate_candidates(
-            [*candidate_history[index], *fuzzy_candidates[index]],
-            proof_starts=proof_starts,
-        )
+        if len(selected) == before_count:
+            break
+    structural_fallbacks = [
+        candidates if index in structural_selected else []
+        for index, candidates in enumerate(structural_candidates)
+    ]
     selected = _select_stage_candidates(
-        fuzzy_candidates,
-        selected=selected_for_fuzzy,
-        surfaces=light_surfaces,
+        structural_fallbacks,
+        selected=selected,
+        scopes=scopes,
     )
-    for index, candidate in structural_selected.items():
-        if index in selected:
-            continue
-        if any(
-            _spans_overlap(candidate.document_span, other.document_span)
-            for other in selected.values()
-        ):
-            continue
-        selected[index] = candidate
 
     selected_list = [selected.get(index) for index in range(len(requests))]
     completed: list[_LocationCandidate | None] = list(selected_list)
@@ -1544,6 +1752,9 @@ def _locate_statement_rows_and_spans(
             context=context,
             lower=lower,
             upper=upper,
+            proof_occurrence_spans=proof_spans_by_statement[index],
+            evidence_cache=evidence_cache,
+            counters=counters,
         )
 
     output: list[LocatedSpan] = []
@@ -1584,15 +1795,15 @@ def _locate_statement_rows_and_spans(
         request,
         location,
         scope,
-        proof_occurrence_starts,
         proof_occurrence_spans,
+        proof_global_occurrence_count,
     ) in enumerate(
         zip(
             requests,
             output,
             scopes,
-            proof_starts_by_statement,
             proof_spans_by_statement,
+            proof_global_occurrence_counts,
             strict=True,
         )
     ):
@@ -1616,8 +1827,9 @@ def _locate_statement_rows_and_spans(
                 validation=validation,
                 canonical_location=canonical_location,
                 prepared_scope=scope,
-                proof_occurrence_starts=proof_occurrence_starts,
                 proof_occurrence_spans=proof_occurrence_spans,
+                proof_global_occurrence_count=proof_global_occurrence_count,
+                proof_text=request.proof_text,
                 abstention_reason=(
                     None
                     if canonical_location is not None

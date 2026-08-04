@@ -134,10 +134,15 @@ async def test_document_pipeline_service_stores_statement_outputs(
         ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
     async with session_factory() as session:
+        document = await session.get(Document, document_id)
         artifact = await session.get(DocumentArtifact, document_id)
+        assert document is not None
         assert artifact is not None
         assert artifact.source_pdf is not None
+        expected_generation_id = document.pipeline_generation_id
         expected_ocr_revision = artifact.ocr_revision
+        document.status = DocumentStatus.statements_pending
+        await session.commit()
 
     stored_statement_markdown: list[str] = []
     indexed_statement_markdown: list[str] = []
@@ -212,7 +217,7 @@ async def test_document_pipeline_service_stores_statement_outputs(
                             "part_file": "part_001.json",
                             "part_statement_index": 0,
                             "source_chunk": "chunk_001",
-                            "source_offsets": {"start": 0, "end": 15},
+                            "source_offsets": None,
                             "proof_source_offsets": None,
                             "debug_note": "drop me",
                         }
@@ -263,6 +268,7 @@ async def test_document_pipeline_service_stores_statement_outputs(
     )
     result = await service.run_statement_extraction(
         document_id=document_id,
+        expected_generation_id=expected_generation_id,
         config=StatementPipelineConfig(),
     )
 
@@ -308,6 +314,8 @@ async def test_document_pipeline_service_stores_statement_outputs(
         assert statement_row is not None
         assert statement_row.statement_index == 0
         assert statement_row.statement_text == "Statement text."
+        assert statement_row.markdown_start_offset is None
+        assert statement_row.markdown_end_offset is None
         stored_statements = await StatementIndexService(session).list_by_document(
             document_id=document_id
         )

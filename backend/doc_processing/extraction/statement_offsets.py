@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 
 from doc_processing.matching.tokens import find_token_sequence_matches
@@ -181,6 +182,77 @@ def enumerate_offset_token_exact_span_matches(
     return tuple(matches)
 
 
+def enumerate_full_exact_span_matches(
+    scope: PreparedStatementSearchScope,
+    query: PreparedStatementSearchQuery,
+    *,
+    start_at: int = 0,
+    end_at: int | None = None,
+) -> tuple[StatementRecoverySpanMatch, ...]:
+    """Enumerate every full occurrence admitted by either exact profile.
+
+    Light-exact evidence is stronger than token-only equivalence.  The two
+    projections can give the same raw occurrence slightly different punctuation
+    endpoints, so occurrences sharing a raw start retain one deterministic,
+    strongest canonical surface.
+    """
+
+    candidates = (
+        *enumerate_light_exact_span_matches(
+            scope,
+            query,
+            start_at=start_at,
+            end_at=end_at,
+        ),
+        *enumerate_offset_token_exact_span_matches(
+            scope,
+            query,
+            start_at=start_at,
+            end_at=end_at,
+        ),
+    )
+    by_span: dict[tuple[int, int], StatementRecoverySpanMatch] = {}
+    for candidate in candidates:
+        current = by_span.get(candidate.span)
+        if current is None or _strategy_rank(candidate.strategy) > _strategy_rank(
+            current.strategy
+        ):
+            by_span[candidate.span] = candidate
+
+    by_occurrence: dict[tuple[str, int, int], StatementRecoverySpanMatch] = {}
+    for candidate in by_span.values():
+        token_start = bisect_left(scope.token_starts, candidate.span[0])
+        token_end = bisect_right(scope.token_ends, candidate.span[1])
+        occurrence_key = (
+            ("tokens", token_start, token_end)
+            if token_start < token_end
+            else ("raw", *candidate.span)
+        )
+        current = by_occurrence.get(occurrence_key)
+        candidate_key = (
+            _strategy_rank(candidate.strategy),
+            candidate.span[1] - candidate.span[0],
+            -candidate.span[1],
+        )
+        current_key = (
+            (
+                _strategy_rank(current.strategy),
+                current.span[1] - current.span[0],
+                -current.span[1],
+            )
+            if current is not None
+            else None
+        )
+        if current_key is None or candidate_key > current_key:
+            by_occurrence[occurrence_key] = candidate
+    return tuple(
+        sorted(
+            by_occurrence.values(),
+            key=lambda candidate: (candidate.span[0], candidate.span[1]),
+        )
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _StatementRecoveryCandidate:
     text: str
@@ -321,29 +393,6 @@ def enumerate_prepared_statement_recovery_span_matches(
     )
 
 
-def enumerate_statement_recovery_span_matches(
-    markdown_text: str,
-    text: str,
-    *,
-    start_at: int = 0,
-    end_at: int | None = None,
-) -> tuple[StatementRecoverySpanMatch, ...]:
-    """Prepare one disposable scope for standalone compatibility callers."""
-
-    context = PreparedStatementSearchContext()
-    scope = context.prepare_scope(
-        scope_id="standalone", raw_text=markdown_text, document_start=0
-    )
-    query = context.prepare_query(text)
-    return enumerate_prepared_statement_recovery_span_matches(
-        scope,
-        query,
-        context=context,
-        start_at=start_at,
-        end_at=end_at,
-    )
-
-
 def find_prepared_statement_recovery_span_match(
     scope: PreparedStatementSearchScope,
     query: PreparedStatementSearchQuery,
@@ -354,49 +403,34 @@ def find_prepared_statement_recovery_span_match(
 ) -> StatementRecoverySpanMatch | None:
     """Return the best available tier without materializing approximate work."""
 
-    for matches in (
-        enumerate_light_exact_span_matches(
-            scope, query, start_at=start_at, end_at=end_at
-        ),
-        enumerate_offset_token_exact_span_matches(
-            scope, query, start_at=start_at, end_at=end_at
-        ),
-        enumerate_prefix_recovery_span_matches(
-            scope,
-            query,
-            context=context,
-            start_at=start_at,
-            end_at=end_at,
-        ),
-    ):
-        if matches:
-            return matches[0]
+    matches = enumerate_light_exact_span_matches(
+        scope, query, start_at=start_at, end_at=end_at
+    )
+    if matches:
+        return matches[0]
+    matches = enumerate_offset_token_exact_span_matches(
+        scope, query, start_at=start_at, end_at=end_at
+    )
+    if matches:
+        return matches[0]
+    matches = enumerate_prefix_recovery_span_matches(
+        scope,
+        query,
+        context=context,
+        start_at=start_at,
+        end_at=end_at,
+    )
+    if matches:
+        return matches[0]
     return None
-
-
-def find_statement_recovery_span_match(
-    markdown_text: str,
-    text: str,
-    *,
-    start_at: int = 0,
-) -> StatementRecoverySpanMatch | None:
-    context = PreparedStatementSearchContext()
-    scope = context.prepare_scope(
-        scope_id="standalone", raw_text=markdown_text, document_start=0
-    )
-    query = context.prepare_query(text)
-    return find_prepared_statement_recovery_span_match(
-        scope, query, context=context, start_at=start_at
-    )
 
 
 __all__ = [
     "StatementRecoverySpanMatch",
+    "enumerate_full_exact_span_matches",
     "enumerate_light_exact_span_matches",
     "enumerate_offset_token_exact_span_matches",
     "enumerate_prefix_recovery_span_matches",
     "enumerate_prepared_statement_recovery_span_matches",
-    "enumerate_statement_recovery_span_matches",
     "find_prepared_statement_recovery_span_match",
-    "find_statement_recovery_span_match",
 ]

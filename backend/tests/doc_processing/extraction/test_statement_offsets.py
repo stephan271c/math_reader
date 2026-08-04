@@ -1,18 +1,52 @@
 import unittest
 
+from doc_processing.extraction.prepared_statement_search import (
+    PreparedStatementSearchContext,
+)
 from doc_processing.extraction.statement_offsets import (
-    enumerate_statement_recovery_span_matches,
-    find_statement_recovery_span_match,
+    enumerate_prepared_statement_recovery_span_matches,
+    find_prepared_statement_recovery_span_match,
 )
 
 
 class StatementOffsetsTests(unittest.TestCase):
+    @staticmethod
+    def _prepared(markdown: str, text: str):
+        context = PreparedStatementSearchContext()
+        scope = context.prepare_scope(
+            scope_id="test", raw_text=markdown, document_start=0
+        )
+        return context, scope, context.prepare_query(text)
+
+    def _find(self, markdown: str, text: str, *, start_at: int = 0):
+        context, scope, query = self._prepared(markdown, text)
+        return find_prepared_statement_recovery_span_match(
+            scope, query, context=context, start_at=start_at
+        )
+
+    def _enumerate(
+        self,
+        markdown: str,
+        text: str,
+        *,
+        start_at: int = 0,
+        end_at: int | None = None,
+    ):
+        context, scope, query = self._prepared(markdown, text)
+        return enumerate_prepared_statement_recovery_span_matches(
+            scope,
+            query,
+            context=context,
+            start_at=start_at,
+            end_at=end_at,
+        )
+
     def test_recovery_match_preserves_raw_span_through_whitespace_variation(
         self,
     ) -> None:
         markdown = "Header\n\nIf f is smooth,\nthen f vanishes at 0.\n\nFooter"
         statement = "If f is smooth, then"
-        match = find_statement_recovery_span_match(markdown, statement)
+        match = self._find(markdown, statement)
 
         assert match is not None
         span = match.span
@@ -23,22 +57,22 @@ class StatementOffsetsTests(unittest.TestCase):
     def test_recovery_match_preserves_case_insensitive_raw_span(self) -> None:
         markdown = "Header\n\nIF F IS SMOOTH, THEN f vanishes at 0.\n\nFooter"
         statement = "If f is smooth, then"
-        match = find_statement_recovery_span_match(markdown, statement)
+        match = self._find(markdown, statement)
 
         assert match is not None
         span = match.span
         self.assertEqual(markdown[span[0] : span[0] + 2], "IF")
 
     def test_recovery_match_returns_none_for_blank_text(self) -> None:
-        self.assertIsNone(find_statement_recovery_span_match("content", "   "))
+        self.assertIsNone(self._find("content", "   "))
 
     def test_recovery_match_honors_start_at(self) -> None:
         markdown = "Header\n\nRepeat statement.\n\nMiddle\n\nRepeat statement.\n"
         statement = "Repeat statement."
-        first = find_statement_recovery_span_match(markdown, statement)
+        first = self._find(markdown, statement)
         assert first is not None
 
-        second = find_statement_recovery_span_match(
+        second = self._find(
             markdown,
             statement,
             start_at=first.span[0] + 1,
@@ -49,7 +83,7 @@ class StatementOffsetsTests(unittest.TestCase):
     def test_recovery_match_prefers_raw_exact_over_earlier_case_match(self) -> None:
         markdown = "THEOREM alpha.\nTheorem alpha."
 
-        match = find_statement_recovery_span_match(markdown, "Theorem alpha.")
+        match = self._find(markdown, "Theorem alpha.")
 
         assert match is not None
         self.assertEqual(match.strategy, "direct")
@@ -58,9 +92,7 @@ class StatementOffsetsTests(unittest.TestCase):
     def test_find_statement_recovery_span_match_marks_direct_match_as_not_prefix(
         self,
     ) -> None:
-        match = find_statement_recovery_span_match(
-            "Header\nExact statement.\nFooter", "Exact statement."
-        )
+        match = self._find("Header\nExact statement.\nFooter", "Exact statement.")
 
         self.assertIsNotNone(match)
         assert match is not None
@@ -71,7 +103,7 @@ class StatementOffsetsTests(unittest.TestCase):
     def test_find_statement_recovery_span_match_marks_compact_match_as_not_prefix(
         self,
     ) -> None:
-        match = find_statement_recovery_span_match(
+        match = self._find(
             "Header\nIf f is smooth,\nthen f vanishes.\nFooter",
             "If f is smooth, then f vanishes.",
         )
@@ -91,9 +123,7 @@ class StatementOffsetsTests(unittest.TestCase):
             *statement_words[25:],
         ]
 
-        match = find_statement_recovery_span_match(
-            " ".join(markdown_words), " ".join(statement_words)
-        )
+        match = self._find(" ".join(markdown_words), " ".join(statement_words))
 
         self.assertIsNotNone(match)
         assert match is not None
@@ -106,7 +136,7 @@ class StatementOffsetsTests(unittest.TestCase):
         statement = f"{'a' * 70} suffix"
         markdown = f"{'a' * 60} different"
 
-        match = find_statement_recovery_span_match(markdown, statement)
+        match = self._find(markdown, statement)
 
         self.assertIsNone(match)
 
@@ -115,7 +145,7 @@ class StatementOffsetsTests(unittest.TestCase):
     ) -> None:
         markdown = "Before. Target statement. After."
 
-        matches = enumerate_statement_recovery_span_matches(
+        matches = self._enumerate(
             markdown,
             "Target statement.",
             start_at=markdown.index("Target"),
@@ -130,7 +160,7 @@ class StatementOffsetsTests(unittest.TestCase):
         markdown = "Repeat statement. Middle. Repeat statement."
         second_start = markdown.rindex("Repeat")
 
-        matches = enumerate_statement_recovery_span_matches(
+        matches = self._enumerate(
             markdown,
             "Repeat statement.",
             start_at=second_start,
@@ -144,7 +174,7 @@ class StatementOffsetsTests(unittest.TestCase):
     ) -> None:
         markdown = "Before. Target statement."
 
-        matches = enumerate_statement_recovery_span_matches(
+        matches = self._enumerate(
             markdown,
             "Target statement.",
             start_at=0,
@@ -159,7 +189,7 @@ class StatementOffsetsTests(unittest.TestCase):
         statement_words = [f"word{idx}" for idx in range(1, 31)]
         markdown = " ".join(statement_words[:24])
 
-        matches = enumerate_statement_recovery_span_matches(
+        matches = self._enumerate(
             markdown,
             " ".join(statement_words),
             start_at=0,
@@ -180,7 +210,7 @@ class StatementOffsetsTests(unittest.TestCase):
         ]
         markdown = " ".join(markdown_words)
 
-        matches = enumerate_statement_recovery_span_matches(
+        matches = self._enumerate(
             markdown,
             " ".join(statement_words),
             start_at=0,

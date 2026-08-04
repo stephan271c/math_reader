@@ -315,7 +315,7 @@ class LayoutRegionResolver:
         bbox_regions: Sequence[PdfRegion] | None = None,
         topk: int = 1,
     ) -> list[LineRegion]:
-        _aligned_pdf_regions, aligned_line_regions = self._aligned_regions_for_span(
+        aligned_pdf_regions, aligned_line_regions = self._aligned_regions_for_span(
             start,
             end,
         )
@@ -337,14 +337,17 @@ class LayoutRegionResolver:
                 return overlapping_line_regions
 
         if bbox_regions is None:
-            bbox_regions, fallback_text = self._pdf_regions_from_fragments(
-                overlapping_fragments,
-                start=start,
-                end=end,
-                fallback_text=fallback_text,
-                max_block_span=1,
-                topk=1,
-            )
+            if aligned_pdf_regions:
+                bbox_regions = aligned_pdf_regions
+            else:
+                bbox_regions, fallback_text = self._pdf_regions_from_fragments(
+                    overlapping_fragments,
+                    start=start,
+                    end=end,
+                    fallback_text=fallback_text,
+                    max_block_span=1,
+                    topk=1,
+                )
 
         if not bbox_regions:
             return []

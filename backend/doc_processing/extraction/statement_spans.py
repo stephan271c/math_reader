@@ -29,18 +29,14 @@ from doc_processing.statement_span_validation import (
 from .extraction_runner import ExtractionPart
 from .prepared_statement_search import (
     PreparedStatementSearchContext,
-    PreparedStatementSearchQuery,
     PreparedStatementSearchScope,
 )
 from .statement_location import (
-    ExtractionSpanMismatchError,
     LocatedSpan,
     statement_location_is_canonical,
 )
 from .statement_offsets import (
-    StatementRecoverySpanMatch,
-    enumerate_prepared_statement_recovery_span_matches,
-    find_prepared_statement_recovery_span_match,
+    enumerate_full_exact_span_matches,
 )
 
 _PARTIAL_STATEMENT_TOKEN_COVERAGE = 0.70
@@ -176,118 +172,6 @@ def _prepared_search_scope(
         scope_id=f"part:{extraction_part.part_name}:{extraction_part.source_chunk_id}",
         raw_text=extraction_part.source_text,
         document_start=extraction_part.source_start,
-    )
-
-
-def _locate_text_span(
-    *,
-    extraction_part: ExtractionPart | None,
-    document_markdown: str,
-    text: str,
-    text_kind: str,
-    source_start_at: int = 0,
-    document_start_at: int = 0,
-    search_context: PreparedStatementSearchContext | None = None,
-    prepared_scope: PreparedStatementSearchScope | None = None,
-    prepared_query: PreparedStatementSearchQuery | None = None,
-) -> LocatedSpan:
-    """Resolve text within its extraction chunk before falling back to document search."""
-
-    if not text.strip():
-        return LocatedSpan(source_span=None, document_span=None)
-
-    context = search_context or PreparedStatementSearchContext()
-    query = prepared_query or context.prepare_query(text)
-    source_scope = prepared_scope or _prepared_search_scope(
-        extraction_part=extraction_part,
-        document_markdown=document_markdown,
-        context=context,
-    )
-
-    source_match = (
-        find_prepared_statement_recovery_span_match(
-            source_scope,
-            query,
-            context=context,
-            start_at=source_start_at,
-        )
-        if extraction_part is not None
-        else None
-    )
-    if extraction_part is not None and source_match is not None:
-        source_span = source_match.span
-        location_method, start_evidence, end_evidence = _match_location_fields(
-            source_match.strategy,
-            prefix=source_match.is_prefix_fallback,
-        )
-        return LocatedSpan(
-            source_span=source_span,
-            document_span=(
-                extraction_part.source_start + source_span[0],
-                extraction_part.source_start + source_span[1],
-            ),
-            location_method=location_method,
-            start_evidence=start_evidence,
-            end_evidence=end_evidence,
-        )
-
-    if extraction_part is not None:
-        document_scope = _prepared_search_scope(
-            extraction_part=None,
-            document_markdown=document_markdown,
-            context=context,
-        )
-        document_match = (
-            find_prepared_statement_recovery_span_match(
-                document_scope,
-                query,
-                context=context,
-                start_at=0,
-            )
-            if document_markdown
-            else None
-        )
-        if document_match is not None:
-            preview = " ".join(text.strip().split())[:120]
-            raise ExtractionSpanMismatchError(
-                f"Extraction part {extraction_part.part_name} "
-                f"({extraction_part.source_chunk_id}) {text_kind} text was not "
-                "found in its source chunk but appears in the document at "
-                f"{document_match.span}; preview={preview!r}"
-            )
-        return LocatedSpan(
-            source_span=None,
-            document_span=None,
-        )
-
-    document_match = (
-        find_prepared_statement_recovery_span_match(
-            source_scope,
-            query,
-            context=context,
-            start_at=document_start_at,
-        )
-        if document_markdown
-        else None
-    )
-    document_span = document_match.span if document_match is not None else None
-    if document_match is not None:
-        location_method, start_evidence, end_evidence = _match_location_fields(
-            document_match.strategy,
-            prefix=document_match.is_prefix_fallback,
-        )
-    else:
-        location_method, start_evidence, end_evidence = (
-            "unlocated",
-            "none",
-            "none",
-        )
-    return LocatedSpan(
-        source_span=_source_span_from_document_span(extraction_part, document_span),
-        document_span=document_span,
-        location_method=location_method,
-        start_evidence=start_evidence,
-        end_evidence=end_evidence,
     )
 
 
@@ -596,6 +480,18 @@ def build_next_statement_boundary_index(
 ) -> NextStatementBoundaryIndex:
     if len(statements) != len(statement_spans):
         raise ValueError("statement boundary inputs must have equal lengths")
+    accepted_spans = [
+        span.document_span
+        for statement, span in zip(statements, statement_spans, strict=True)
+        if isinstance(statement.get("statement"), str)
+        and bool(str(statement["statement"]).strip())
+        and span.document_span is not None
+    ]
+    if any(
+        left[1] > right[0]
+        for left, right in zip(accepted_spans, accepted_spans[1:], strict=False)
+    ):
+        raise ValueError("accepted statement spans must be monotonic and disjoint")
     boundaries = [
         _NextStatementBoundary(has_later_statement=False, start=None)
         for _ in statements
@@ -626,6 +522,18 @@ def build_previous_statement_boundary_index(
 ) -> PreviousStatementBoundaryIndex:
     if len(statements) != len(statement_spans):
         raise ValueError("statement boundary inputs must have equal lengths")
+    accepted_spans = [
+        span.document_span
+        for statement, span in zip(statements, statement_spans, strict=True)
+        if isinstance(statement.get("statement"), str)
+        and bool(str(statement["statement"]).strip())
+        and span.document_span is not None
+    ]
+    if any(
+        left[1] > right[0]
+        for left, right in zip(accepted_spans, accepted_spans[1:], strict=False)
+    ):
+        raise ValueError("accepted statement spans must be monotonic and disjoint")
     boundaries: list[_PreviousStatementBoundary] = []
     previous_boundary = _PreviousStatementBoundary(
         has_earlier_statement=False,
@@ -854,9 +762,12 @@ def locate_proof_span(
     proof_text: str,
     statement_span: LocatedSpan,
     preceding_statement_end: int | None = None,
+    next_statement_start: int | None = None,
     search_context: PreparedStatementSearchContext | None = None,
     prepared_scope: PreparedStatementSearchScope | None = None,
 ) -> LocatedSpan:
+    """Enumerate full exact proof evidence, then delegate ownership selection."""
+
     if not proof_text.strip():
         return LocatedSpan(source_span=None, document_span=None)
     context = search_context or PreparedStatementSearchContext()
@@ -866,252 +777,229 @@ def locate_proof_span(
         document_markdown=document_markdown,
         context=context,
     )
-    if extraction_part is None or statement_span.source_span is None:
-        return _locate_text_span(
-            extraction_part=extraction_part,
-            document_markdown=document_markdown,
-            text=proof_text,
-            text_kind="proof",
-            document_start_at=(
-                statement_span.document_span[1]
-                if statement_span.document_span is not None
-                else 0
-            ),
-            search_context=context,
-            prepared_scope=scope,
-            prepared_query=query,
+    matches = enumerate_full_exact_span_matches(scope, query)
+    occurrence_spans = tuple(
+        (
+            scope.document_start + match.span[0],
+            scope.document_start + match.span[1],
         )
-
-    statement_source_start, statement_source_end = statement_span.source_span
-    following = find_prepared_statement_recovery_span_match(
-        scope,
-        query,
-        context=context,
-        start_at=statement_source_end,
+        for match in matches
     )
-    if following is not None:
-        return _located_proof_match(
-            extraction_part,
-            following,
-        )
-
-    same_part_matches = _distinct_full_matches(
-        enumerate_prepared_statement_recovery_span_matches(
-            scope,
-            query,
-            context=context,
-        )
-    )
-    structural_bounds = (extraction_part.source_start, extraction_part.source_end)
-    if len(same_part_matches) != 1:
-        if same_part_matches:
-            return LocatedSpan(
-                source_span=None,
-                document_span=None,
-                structural_bounds=structural_bounds,
-                tie_count=len(same_part_matches),
-                anomalies=("proof_preceding_ambiguous",),
-            )
+    global_occurrence_count = len(occurrence_spans)
+    if extraction_part is not None and not occurrence_spans:
         document_scope = _prepared_search_scope(
             extraction_part=None,
             document_markdown=document_markdown,
             context=context,
         )
-        global_matches = _distinct_full_matches(
-            enumerate_prepared_statement_recovery_span_matches(
-                document_scope,
-                query,
-                context=context,
-            )
+        global_occurrence_count = len(
+            enumerate_full_exact_span_matches(document_scope, query)
         )
-        return LocatedSpan(
-            source_span=None,
-            document_span=None,
-            structural_bounds=structural_bounds,
-            tie_count=len(global_matches),
-            anomalies=(
-                "proof_cross_part_mismatch" if global_matches else "proof_unlocated",
-            ),
-        )
-
-    preceding = same_part_matches[0]
-    proof_source_start, proof_source_end = preceding.span
-    proof_document_start = extraction_part.source_start + proof_source_start
-    if (
-        preceding_statement_end is not None
-        and proof_document_start < preceding_statement_end
-    ):
-        return LocatedSpan(
-            source_span=None,
-            document_span=None,
-            structural_bounds=structural_bounds,
-            tie_count=1,
-            anomalies=("proof_preceding_intervening_statement",),
-        )
-    if proof_source_end > statement_source_start:
-        return LocatedSpan(
-            source_span=None,
-            document_span=None,
-            structural_bounds=structural_bounds,
-            tie_count=1,
-            anomalies=("proof_preceding_overlap",),
-        )
-    rejection = _preceding_proof_rejection(
-        extraction_part.source_text,
+    return _select_proof_span_from_occurrences(
+        prepared_scope=scope,
         proof_text=proof_text,
-        proof_end=proof_source_end,
-        statement_start=statement_source_start,
-    )
-    if rejection is not None:
-        return LocatedSpan(
-            source_span=None,
-            document_span=None,
-            structural_bounds=structural_bounds,
-            tie_count=1,
-            anomalies=(rejection,),
-        )
-    return _located_proof_match(
-        extraction_part,
-        preceding,
+        statement_span=statement_span,
+        occurrence_spans=occurrence_spans,
+        preceding_statement_end=preceding_statement_end,
+        next_statement_start=next_statement_start,
+        global_occurrence_count=global_occurrence_count,
     )
 
 
 def locate_proof_span_from_occurrences(
     *,
-    extraction_part: ExtractionPart,
+    prepared_scope: PreparedStatementSearchScope | None = None,
+    extraction_part: ExtractionPart | None = None,
     proof_text: str,
     statement_span: LocatedSpan,
     occurrence_spans: Sequence[tuple[int, int]],
     preceding_statement_end: int | None = None,
+    next_statement_start: int | None = None,
+    global_occurrence_count: int = 0,
 ) -> LocatedSpan:
-    """Apply proof ownership rules to occurrences enumerated by the locator."""
+    """Delegate carried occurrence evidence to the single ownership selector."""
 
-    if not proof_text.strip() or statement_span.source_span is None:
-        return LocatedSpan(source_span=None, document_span=None)
-    matches: list[StatementRecoverySpanMatch] = []
-    for document_start, document_end in occurrence_spans:
-        if not (
-            extraction_part.source_start
-            <= document_start
-            < document_end
-            <= extraction_part.source_end
-        ):
-            raise ValueError("prepared proof occurrence is outside its extraction part")
-        local_span = (
-            document_start - extraction_part.source_start,
-            document_end - extraction_part.source_start,
+    if prepared_scope is None:
+        if extraction_part is None:
+            raise ValueError("carried proof evidence requires its prepared scope")
+        context = PreparedStatementSearchContext()
+        prepared_scope = context.prepare_scope(
+            scope_id=(
+                f"part:{extraction_part.part_name}:{extraction_part.source_chunk_id}"
+            ),
+            raw_text=extraction_part.source_text,
+            document_start=extraction_part.source_start,
         )
-        raw_slice = extraction_part.source_text[local_span[0] : local_span[1]]
-        if raw_slice == proof_text:
-            strategy = "direct"
-        elif raw_slice.casefold() == proof_text.casefold():
-            strategy = "case_insensitive_direct"
-        elif (
-            _compact_whitespace(raw_slice).casefold()
-            == _compact_whitespace(proof_text).casefold()
-        ):
-            strategy = "compact_whitespace"
-        else:
-            strategy = "normalized_full"
-        matches.append(
-            StatementRecoverySpanMatch(
-                span=local_span,
-                strategy=strategy,
-                is_prefix_fallback=False,
-            )
-        )
-
-    statement_source_start, statement_source_end = statement_span.source_span
-    following = next(
-        (match for match in matches if match.span[0] >= statement_source_end),
-        None,
-    )
-    if following is not None:
-        return _located_proof_match(extraction_part, following)
-
-    structural_bounds = (extraction_part.source_start, extraction_part.source_end)
-    if len(matches) != 1:
-        return LocatedSpan(
-            source_span=None,
-            document_span=None,
-            structural_bounds=structural_bounds,
-            tie_count=len(matches),
-            anomalies=("proof_preceding_ambiguous" if matches else "proof_unlocated",),
-        )
-
-    preceding = matches[0]
-    proof_source_start, proof_source_end = preceding.span
-    proof_document_start = extraction_part.source_start + proof_source_start
-    if (
-        preceding_statement_end is not None
-        and proof_document_start < preceding_statement_end
-    ):
-        return LocatedSpan(
-            source_span=None,
-            document_span=None,
-            structural_bounds=structural_bounds,
-            tie_count=1,
-            anomalies=("proof_preceding_intervening_statement",),
-        )
-    if proof_source_end > statement_source_start:
-        return LocatedSpan(
-            source_span=None,
-            document_span=None,
-            structural_bounds=structural_bounds,
-            tie_count=1,
-            anomalies=("proof_preceding_overlap",),
-        )
-    rejection = _preceding_proof_rejection(
-        extraction_part.source_text,
+    return _select_proof_span_from_occurrences(
+        prepared_scope=prepared_scope,
         proof_text=proof_text,
-        proof_end=proof_source_end,
-        statement_start=statement_source_start,
+        statement_span=statement_span,
+        occurrence_spans=occurrence_spans,
+        preceding_statement_end=preceding_statement_end,
+        next_statement_start=next_statement_start,
+        global_occurrence_count=global_occurrence_count,
     )
-    if rejection is not None:
+
+
+def _select_proof_span_from_occurrences(
+    *,
+    prepared_scope: PreparedStatementSearchScope,
+    proof_text: str,
+    statement_span: LocatedSpan,
+    occurrence_spans: Sequence[tuple[int, int]],
+    preceding_statement_end: int | None,
+    next_statement_start: int | None,
+    global_occurrence_count: int,
+) -> LocatedSpan:
+    """Purely interpret complete exact evidence against accepted boundaries."""
+
+    if not proof_text.strip():
+        return LocatedSpan(source_span=None, document_span=None)
+    owner_span = statement_span.document_span
+    if owner_span is None:
+        return LocatedSpan(
+            source_span=None,
+            document_span=None,
+            anomalies=("proof_owner_unlocated",),
+        )
+    scope_start = prepared_scope.document_start
+    scope_end = prepared_scope.document_end
+    owner_start, owner_end = owner_span
+    if not scope_start <= owner_start < owner_end <= scope_end:
+        return LocatedSpan(
+            source_span=None,
+            document_span=None,
+            structural_bounds=(scope_start, scope_end),
+            anomalies=("proof_owner_unlocated",),
+        )
+    occurrences = tuple(sorted(set(occurrence_spans)))
+    if any(not scope_start <= start < end <= scope_end for start, end in occurrences):
+        raise ValueError("prepared proof occurrence is outside its originating scope")
+
+    following_end = min(
+        scope_end,
+        next_statement_start if next_statement_start is not None else scope_end,
+    )
+    preceding_start = max(
+        scope_start,
+        preceding_statement_end if preceding_statement_end is not None else scope_start,
+    )
+    following = tuple(
+        span
+        for span in occurrences
+        if owner_end <= span[0] and span[1] <= following_end
+    )
+    structural_bounds = (scope_start, scope_end)
+    if len(following) == 1:
+        return _located_proof_span(prepared_scope, proof_text, following[0])
+    if len(following) > 1:
         return LocatedSpan(
             source_span=None,
             document_span=None,
             structural_bounds=structural_bounds,
-            tie_count=1,
-            anomalies=(rejection,),
+            tie_count=len(following),
+            anomalies=("proof_following_ambiguous",),
         )
-    return _located_proof_match(extraction_part, preceding)
+
+    preceding = (
+        tuple(
+            span
+            for span in occurrences
+            if preceding_start <= span[0] and span[1] <= owner_start
+        )
+        if prepared_scope.scope_id != "document"
+        else ()
+    )
+    if len(preceding) > 1:
+        return LocatedSpan(
+            source_span=None,
+            document_span=None,
+            structural_bounds=structural_bounds,
+            tie_count=len(preceding),
+            anomalies=("proof_preceding_ambiguous",),
+        )
+    if len(preceding) == 1:
+        proof_start, proof_end = preceding[0]
+        rejection = _preceding_proof_rejection(
+            prepared_scope.raw_text,
+            proof_text=proof_text,
+            proof_end=proof_end - scope_start,
+            statement_start=owner_start - scope_start,
+        )
+        if rejection is not None:
+            return LocatedSpan(
+                source_span=None,
+                document_span=None,
+                structural_bounds=structural_bounds,
+                tie_count=1,
+                anomalies=(rejection,),
+            )
+        return _located_proof_span(prepared_scope, proof_text, preceding[0])
+
+    overlaps = tuple(
+        span for span in occurrences if span[0] < owner_end and owner_start < span[1]
+    )
+    following_intervening = tuple(span for span in occurrences if span[0] >= owner_end)
+    preceding_intervening = tuple(
+        span for span in occurrences if span[1] <= owner_start
+    )
+    if overlaps:
+        anomaly = "proof_statement_overlap"
+        tie_count = len(overlaps)
+    elif following_intervening:
+        anomaly = "proof_following_intervening_statement"
+        tie_count = len(following_intervening)
+    elif preceding_intervening:
+        anomaly = "proof_preceding_intervening_statement"
+        tie_count = len(preceding_intervening)
+    elif global_occurrence_count:
+        anomaly = "proof_cross_part_mismatch"
+        tie_count = global_occurrence_count
+    else:
+        anomaly = "proof_unlocated"
+        tie_count = 0
+    return LocatedSpan(
+        source_span=None,
+        document_span=None,
+        structural_bounds=structural_bounds,
+        tie_count=tie_count,
+        anomalies=(anomaly,),
+    )
 
 
-def _located_proof_match(
-    extraction_part: ExtractionPart,
-    match: StatementRecoverySpanMatch,
+def _located_proof_span(
+    scope: PreparedStatementSearchScope,
+    proof_text: str,
+    document_span: tuple[int, int],
 ) -> LocatedSpan:
-    source_span = match.span
+    source_span = (
+        document_span[0] - scope.document_start,
+        document_span[1] - scope.document_start,
+    )
+    raw_slice = scope.raw_text[source_span[0] : source_span[1]]
+    strategy = (
+        "direct"
+        if raw_slice == proof_text
+        else "case_insensitive_direct"
+        if raw_slice.casefold() == proof_text.casefold()
+        else "compact_whitespace"
+        if _compact_whitespace(raw_slice).casefold()
+        == _compact_whitespace(proof_text).casefold()
+        else "normalized_full"
+    )
     location_method, start_evidence, end_evidence = _match_location_fields(
-        match.strategy,
-        prefix=match.is_prefix_fallback,
+        strategy,
+        prefix=False,
     )
     return LocatedSpan(
         source_span=source_span,
-        document_span=(
-            extraction_part.source_start + source_span[0],
-            extraction_part.source_start + source_span[1],
-        ),
+        document_span=document_span,
         location_method=location_method,
         start_evidence=start_evidence,
         end_evidence=end_evidence,
-        structural_bounds=(extraction_part.source_start, extraction_part.source_end),
+        structural_bounds=(scope.document_start, scope.document_end),
         tie_count=1,
     )
-
-
-def _distinct_full_matches(
-    matches: Sequence[StatementRecoverySpanMatch],
-) -> tuple[StatementRecoverySpanMatch, ...]:
-    """Collapse strategy variants that identify the same source occurrence."""
-
-    by_start: dict[int, StatementRecoverySpanMatch] = {}
-    for match in matches:
-        if match.is_prefix_fallback:
-            continue
-        by_start.setdefault(match.span[0], match)
-    return tuple(by_start[start] for start in sorted(by_start))
 
 
 def _preceding_proof_rejection(

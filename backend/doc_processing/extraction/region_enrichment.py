@@ -250,63 +250,63 @@ def _pre_reconciliation_locations(
         search_context=search_context or PreparedStatementSearchContext(),
     )
     locations: dict[int, StatementRowLocationResult] = {}
-    for statement, row_result in zip(statement_list, row_results, strict=True):
-        source_index = statement.index
-        statement_text = statement.statement
-        validation = row_result.validation
-        canonical_location = row_result.location
-        if row_result.canonical_location is None:
-            extraction_part = statement_part_contexts.get(source_index)
-            for alternative in row_result.location.alternatives:
-                if alternative.method not in {"exact_raw", "exact_normalized"}:
-                    continue
-                source_span = (
-                    (
-                        alternative.start - extraction_part.source_start,
-                        alternative.end - extraction_part.source_start,
-                    )
-                    if extraction_part is not None
-                    else None
+    accepted_spans = [
+        result.canonical_location.location
+        if result.canonical_location is not None
+        else LocatedSpan(source_span=None, document_span=None)
+        for result in row_results
+    ]
+    boundary_payloads = [
+        {"statement": statement.statement} for statement in statement_list
+    ]
+    next_boundaries = build_next_statement_boundary_index(
+        statements=boundary_payloads,
+        statement_spans=accepted_spans,
+    )
+    previous_boundaries = build_previous_statement_boundary_index(
+        statements=boundary_payloads,
+        statement_spans=accepted_spans,
+    )
+    for position, (statement, row_result) in enumerate(
+        zip(statement_list, row_results, strict=True)
+    ):
+        statement_start = (
+            row_result.canonical_location.span.start
+            if row_result.canonical_location is not None
+            else None
+        )
+        previous_end = previous_boundaries.before(
+            position, start_at=statement_start
+        ).end
+        next_start = next_boundaries.after(position, start_at=statement_start).start
+        proof_location = None
+        part = statement_part_contexts.get(statement.index)
+        if (
+            part is not None
+            and row_result.proof_text is not None
+            and row_result.proof_text.strip()
+        ):
+            if row_result.canonical_location is None:
+                proof_location = LocatedSpan(
+                    source_span=None,
+                    document_span=None,
+                    anomalies=("proof_owner_unlocated",),
                 )
-                alternative_location = LocatedSpan(
-                    source_span=source_span,
-                    document_span=(alternative.start, alternative.end),
-                    location_method=alternative.method,
-                    start_evidence=(
-                        "raw_exact"
-                        if alternative.method == "exact_raw"
-                        else "normalized_token"
-                    ),
-                    end_evidence=(
-                        "raw_exact"
-                        if alternative.method == "exact_raw"
-                        else "normalized_token"
-                    ),
+            else:
+                proof_location = locate_proof_span_from_occurrences(
+                    prepared_scope=row_result.prepared_scope,
+                    proof_text=row_result.proof_text,
+                    statement_span=row_result.canonical_location.location,
+                    occurrence_spans=row_result.proof_occurrence_spans,
+                    preceding_statement_end=previous_end,
+                    next_statement_start=next_start,
+                    global_occurrence_count=row_result.proof_global_occurrence_count,
                 )
-                alternative_validation = validate_statement_span(
-                    document_markdown=document_markdown,
-                    statement_text=statement_text,
-                    statement_span=alternative_location,
-                )
-                if statement_location_is_canonical(
-                    alternative_location, alternative_validation
-                ):
-                    canonical_location = alternative_location
-                    validation = alternative_validation
-                    break
-        admitted = CanonicalStatementLocation.admit(canonical_location, validation)
-        locations[source_index] = replace(
+        locations[statement.index] = replace(
             row_result,
-            location=canonical_location,
-            validation=validation,
-            canonical_location=admitted,
-            abstention_reason=(
-                None
-                if admitted is not None
-                else "unlocated"
-                if canonical_location.document_span is None
-                else "noncanonical_location"
-            ),
+            proof_location=proof_location,
+            preceding_statement_end=previous_end,
+            next_statement_start=next_start,
         )
     return locations
 
@@ -468,19 +468,29 @@ def _attach_statement_regions(
         proof_text: str,
         statement_span: LocatedSpan,
         preceding_statement_end: int | None,
+        next_statement_start: int | None,
         carried: StatementRowLocationResult | None,
     ) -> LocatedSpan:
         if (
-            extraction_part is not None
-            and carried is not None
-            and carried.proof_occurrence_spans
+            carried is not None
+            and carried.proof_text == proof_text
+            and carried.proof_location is not None
+            and carried.canonical_location is not None
+            and carried.canonical_location.location.document_span
+            == statement_span.document_span
+            and carried.preceding_statement_end == preceding_statement_end
+            and carried.next_statement_start == next_statement_start
         ):
+            return carried.proof_location
+        if carried is not None and carried.proof_text == proof_text:
             return locate_proof_span_from_occurrences(
-                extraction_part=extraction_part,
+                prepared_scope=carried.prepared_scope,
                 proof_text=proof_text,
                 statement_span=statement_span,
                 occurrence_spans=carried.proof_occurrence_spans,
                 preceding_statement_end=preceding_statement_end,
+                next_statement_start=next_statement_start,
+                global_occurrence_count=carried.proof_global_occurrence_count,
             )
         return locate_proof_span(
             extraction_part=extraction_part,
@@ -488,6 +498,7 @@ def _attach_statement_regions(
             proof_text=proof_text,
             statement_span=statement_span,
             preceding_statement_end=preceding_statement_end,
+            next_statement_start=next_statement_start,
             search_context=search_context,
         )
 
@@ -709,6 +720,7 @@ def _attach_statement_regions(
                 proof_text=proof_text,
                 statement_span=statement_span,
                 preceding_statement_end=preceding_statement_end,
+                next_statement_start=next_statement_boundary.start,
                 carried=carried_statement_location,
             )
             if needs_statement_recovery
@@ -790,6 +802,7 @@ def _attach_statement_regions(
                     proof_text=proof_text,
                     statement_span=statement_span,
                     preceding_statement_end=preceding_statement_end,
+                    next_statement_start=next_statement_boundary.start,
                     carried=carried_statement_location,
                 )
             proof_start = (
@@ -969,6 +982,7 @@ def run_structural_reconciliation_stage(
             index: result.canonical_location
             for index, result in llm_location_results.items()
         },
+        llm_location_results=llm_location_results,
         policy=reconciliation_policy,
         collect_matcher_diagnostics=(collect_matcher_diagnostics),
     )

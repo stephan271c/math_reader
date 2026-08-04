@@ -392,6 +392,9 @@ class DocumentPipelineStateService:
             expected_generation_id=expected_generation_id,
             lock=True,
         )
+        # Keep final publication strict even though an accepted pending
+        # republish failure can make another same-source attempt lose this gate;
+        # manual recovery is documented in app/document_pipeline/README.md.
         if document.status != DocumentStatus.statements_pending:
             raise StatementPublicationStateStaleError(
                 f"Statement output for document {document_id} cannot publish from "

@@ -5,7 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from doc_processing.extraction.parts import FlattenedStatement
-from doc_processing.extraction.statement_location import CanonicalStatementLocation
+from doc_processing.extraction.statement_location import (
+    CanonicalStatementLocation,
+    StatementRowLocationResult,
+)
 from doc_processing.matching.content import ContentMatchScores, PreparedStatementContent
 from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import TexStatement
@@ -22,6 +25,7 @@ class _LlmRow:
     normalized: PreparedStatementContent
     canonical_type: str | None
     location: CanonicalStatementLocation | None
+    location_result: StatementRowLocationResult | None = None
     tex_index: int | None = None
 
     @property

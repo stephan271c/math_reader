@@ -142,6 +142,31 @@ def test_pre_reconciliation_retains_bounded_noncanonical_location() -> None:
     assert result.abstention_reason == "noncanonical_location"
 
 
+def test_pre_reconciliation_does_not_promote_ambiguous_exact_alternative() -> None:
+    statement_text = "Lemma. Every compact metric space is complete."
+    document_markdown = f"{statement_text}\n\n{statement_text}"
+    statement = FlattenedStatement.from_payload(
+        {
+            **_statement_payload(statement=statement_text),
+            "index": 0,
+            "part_file": "part.json",
+            "part_statement_index": 0,
+        }
+    )
+
+    locations = _pre_reconciliation_locations(
+        [statement],
+        statement_part_contexts={},
+        document_markdown=document_markdown,
+    )
+
+    result = locations[0]
+    assert result.location.document_span is None
+    assert result.canonical_location is None
+    assert result.location.tie_count == 2
+    assert len(result.location.alternatives) == 2
+
+
 def test_indexed_next_statement_boundary_skips_unlocated_later_statement() -> None:
     statements: list[Mapping[str, object]] = [
         {"statement": "First statement"},

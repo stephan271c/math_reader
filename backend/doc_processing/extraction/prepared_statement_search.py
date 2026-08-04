@@ -133,7 +133,6 @@ class PreparedStatementSearchScope:
     postings: Mapping[str, tuple[int, ...]]
     token_starts: tuple[int, ...]
     token_ends: tuple[int, ...]
-    paragraph_spans: tuple[tuple[int, int], ...]
     profile_id: str
     _counters: StatementSearchPreparationCounters = field(
         compare=False, repr=False, hash=False
@@ -192,19 +191,6 @@ class PreparedStatementSearchScope:
         return positions[first:last]
 
 
-def _paragraph_spans(text: str) -> tuple[tuple[int, int], ...]:
-    spans: list[tuple[int, int]] = []
-    start = 0
-    while start <= len(text):
-        boundary = text.find("\n\n", start)
-        end = len(text) if boundary < 0 else boundary
-        spans.append((start, end))
-        if boundary < 0:
-            break
-        start = boundary + 2
-    return tuple(spans)
-
-
 class PreparedStatementSearchContext:
     """Request-local owner for prepared source scopes and query profiles."""
 
@@ -243,7 +229,6 @@ class PreparedStatementSearchContext:
             ),
             token_starts=tuple(token.raw_start for token in offset_tokens.tokens),
             token_ends=tuple(token.raw_end for token in offset_tokens.tokens),
-            paragraph_spans=_paragraph_spans(raw_text),
             profile_id=(f"{LIGHT_EXACT_PROFILE_ID}+{STATEMENT_OFFSET_PROFILE_ID}"),
             _counters=self.counters,
         )

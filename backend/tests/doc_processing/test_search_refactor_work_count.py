@@ -1,80 +1,63 @@
 from __future__ import annotations
 
-from dataclasses import asdict
+import json
+from copy import deepcopy
+from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import pytest
 
+import doc_processing.extraction.region_enrichment as region_enrichment_module
+import doc_processing.extraction.statement_pipeline as statement_pipeline_module
+import doc_processing.references.resolver as reference_resolver_module
 import doc_processing.tex_source.display_projection as display_projection_module
 import doc_processing.tex_source.extraction as tex_extraction_module
 import doc_processing.tex_source.rendered_text as rendered_text_module
-from doc_processing.extraction.prepared_statement_search import (
-    PreparedStatementSearchContext,
+from app.statement_index.builder import (
+    StatementIndexInput,
+    build_statement_row_drafts,
+    link_statement_graph,
 )
-from doc_processing.extraction.statement_location import (
-    StatementLocationRequest,
-    StatementLocationWorkCounters,
-    locate_statement_rows_joint,
-)
-from doc_processing.layout.artifacts.bbox_index import (
-    build_document_statement_bbox_index,
-    prepare_statement_bbox_windows,
-)
-from doc_processing.layout.resolution.matching import match_text_to_regions
-from doc_processing.reconciliation.contracts import ReconciliationResult
-from doc_processing.references.prepared_tex_references import prepare_tex_reference_view
-from doc_processing.references.tex_overlay import (
-    project_reconciled_tex_equation_evidence,
+from app.statement_index.sanitization import AppResolvedStatements
+from doc_processing.extraction.contracts import StatementPipelineConfig
+from doc_processing.extraction.statement_location import StatementLocationWorkCounters
+from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
+from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
+from doc_processing.layout.document_layout import build_document_layout_context
+from doc_processing.retrieval.contracts import RAGChunkingConfig
+from doc_processing.retrieval.rag_chunking import run_rag_chunking
+from doc_processing.selection.shards import (
+    AlignmentFragmentReadModel,
+    AlignmentLineReadModel,
+    SelectionAlignmentIndex,
 )
 from doc_processing.tex_source import extract_tex_directory
 from doc_processing.tex_source.display_projection import TexDisplayScopeWorkCounters
 from doc_processing.tex_source.latex_parser.statement_extraction import (
     StatementParserWorkCounters,
 )
-
-
-FIXTURE_ROOT = (
-    Path(__file__).resolve().parents[1]
-    / "fixtures"
-    / "search_refactor_work_count"
-    / "source"
+from tests.doc_processing.extraction.statement_pipeline_scenarios import (
+    _build_pdf,
+    _ocr_block,
 )
 
 
-def _result_snapshot(result: Any) -> tuple[object, ...]:
-    return (
-        result.reachable_files,
-        tuple(
-            (
-                statement.tex_id,
-                statement.canonical_type,
-                statement.latex_label,
-                result.statement_display_projections[statement.tex_id].status,
-                result.statement_display_projections[statement.tex_id].markdown,
-            )
-            for statement in result.statements
-        ),
-        tuple(
-            (
-                proof.proof_id,
-                proof.ownership.status,
-                proof.ownership.method,
-                proof.ownership.owner_statement_id,
-            )
-            for proof in result.proof_candidates
-        ),
-        tuple(
-            (
-                mention.owner_kind,
-                mention.command,
-                mention.labels,
-                mention.resolution_status,
-                mention.target_ids,
-            )
-            for mention in result.reference_mentions
-        ),
+FIXTURE_ROOT = (
+    Path(__file__).resolve().parents[1] / "fixtures" / "search_refactor_work_count"
+)
+SOURCE_ROOT = FIXTURE_ROOT / "source"
+GOLDEN_PATH = FIXTURE_ROOT / "golden.json"
+CHUNK_LIMIT = 600
+
+
+def _load_fixture() -> tuple[str, list[dict[str, Any]]]:
+    markdown = (FIXTURE_ROOT / "document.md").read_text(encoding="utf-8")
+    extraction_parts = json.loads(
+        (FIXTURE_ROOT / "extraction_parts.json").read_text(encoding="utf-8")
     )
+    assert isinstance(extraction_parts, list)
+    return markdown, extraction_parts
 
 
 def _instrumented_tex_extraction(
@@ -121,7 +104,7 @@ def _instrumented_tex_extraction(
         counted_rendered,
     )
 
-    result = extract_tex_directory(FIXTURE_ROOT)
+    result = extract_tex_directory(SOURCE_ROOT)
     return result, {
         "tex_source_structural_scans": source_structural_scans,
         "rendered_projection_builds": rendered_projection_builds,
@@ -130,171 +113,554 @@ def _instrumented_tex_extraction(
     }
 
 
-def _ocr_block(index: int, content: str) -> dict[str, object]:
-    top = 10 + index * 75
-    bottom = top + 60
+def _layout_context(markdown: str) -> Any:
+    first = "The first exact statement has a stable source surface."
+    barrier = "The intervening lemma blocks proof ownership from crossing it."
+    proof = "The preceding proof establishes the early phase conclusion."
+    future = "The early phase conclusion is owned by the bounded preceding proof."
+    late = "The late phase conclusion remains an ordinary exact statement."
+    reference = (
+        "By Theorem~\\ref{thm:future} and again Theorem~\\ref{thm:future}, the\n"
+        "equation~\\eqref{eq:energy} supplies the final reference conclusion."
+    )
+    block_texts = [
+        late[:34],
+        late[34:],
+        "(1) E = m c^2",
+    ]
+    aligned_texts = [first, barrier, proof, future, reference]
+    source_pdf = _build_pdf(
+        [f"layout line {index}" for index in range(len(aligned_texts))]
+    )
+    pdf_line_index = build_pdf_line_index(source_pdf)
+    alignment = SelectionAlignmentIndex(
+        lines=tuple(
+            AlignmentLineReadModel(
+                global_line_index=line.global_line_index,
+                page_index=line.page_index,
+                block_index=line.block_index,
+                line_index=line.line_index,
+                bbox_2d=tuple(line.bbox_2d.to_list()),
+                text=text,
+                text_excerpt=text,
+                markdown_fragments=(
+                    AlignmentFragmentReadModel(
+                        text=None,
+                        markdown_start=markdown.index(text),
+                        markdown_end=markdown.index(text) + len(text),
+                        sentence_indices=(),
+                    ),
+                ),
+                match_modes=("direct",),
+            )
+            for text, line in zip(aligned_texts, pdf_line_index.lines, strict=True)
+        )
+    )
+    blocks = [
+        _ocr_block(
+            index,
+            text,
+            bbox_2d=[20, 20 + index * 65, 980, 70 + index * 65],
+        )
+        for index, text in enumerate(block_texts)
+    ]
+    return build_document_layout_context(
+        document_id="search-refactor-parity",
+        markdown_text=markdown,
+        ocr_blocks=[blocks],
+        pdf_line_index=pdf_line_index,
+        alignment_index=alignment,
+    )
+
+
+def _rag_records(
+    app_statements: AppResolvedStatements,
+    *,
+    markdown: str,
+) -> list[Any]:
+    from app.statement_index.schemas import RAGStatementSourceRecord
+
+    drafts = link_statement_graph(
+        build_statement_row_drafts(
+            StatementIndexInput(
+                app_resolved_statements=app_statements,
+                ocr_markdown=markdown,
+            )
+        )
+    )
+    return [
+        RAGStatementSourceRecord(
+            statement_index=row.statement_index,
+            statement_type=row.statement_type,
+            author_label=row.author_label,
+            system_number=row.system_number,
+            statement_text=row.statement_text,
+            statement_text_origin=row.statement_text_origin,
+            markdown_start_offset=row.markdown_start_offset,
+            markdown_end_offset=row.markdown_end_offset,
+            pdf_regions=row.pdf_regions,
+            proof_markdown_start_offset=row.proof_markdown_start_offset,
+            proof_markdown_end_offset=row.proof_markdown_end_offset,
+            proof_pdf_regions=row.proof_pdf_regions,
+        )
+        for row in drafts
+    ]
+
+
+def _region_snapshot(regions: object) -> list[dict[str, object]]:
+    if not isinstance(regions, list):
+        return []
+    output: list[dict[str, object]] = []
+    for region in regions:
+        if not isinstance(region, dict):
+            continue
+        item: dict[str, object] = {}
+        for key in (
+            "page_index",
+            "block_index",
+            "global_block_index",
+            "line_index",
+            "global_line_index",
+            "coordinate_space",
+            "match_mode",
+        ):
+            if key in region:
+                item[key] = region[key]
+        bbox = region.get("bbox_2d")
+        if isinstance(bbox, list):
+            item["bbox_2d"] = [round(float(value), 3) for value in bbox]
+        output.append(item)
+    return output
+
+
+def _reference_snapshot(references: object) -> list[dict[str, object]]:
+    if not isinstance(references, list):
+        return []
+    keys = (
+        "raw",
+        "kind",
+        "target",
+        "resolved_index",
+        "resolved_type",
+        "resolution_method",
+        "analysis_status",
+        "equation_reference",
+        "equation_labels",
+        "tex_mention_id",
+        "equation_target_id",
+        "equation_target_label",
+    )
+    output: list[dict[str, object]] = []
+    for reference in references:
+        if not isinstance(reference, dict):
+            continue
+        item = {key: reference[key] for key in keys if key in reference}
+        equation_link = reference.get("equation_link")
+        if isinstance(equation_link, dict):
+            semantic = equation_link.get("semantic_resolution")
+            geometry = equation_link.get("geometry_resolution")
+            item["equation_link"] = {
+                "status": equation_link.get("status"),
+                "semantic": (
+                    {
+                        "status": semantic.get("status"),
+                        "method": semantic.get("method"),
+                        "target_identity": semantic.get("target_identity"),
+                    }
+                    if isinstance(semantic, dict)
+                    else None
+                ),
+                "geometry": (
+                    {
+                        "status": geometry.get("status"),
+                        "method": geometry.get("method"),
+                        "exactness": geometry.get("exactness"),
+                    }
+                    if isinstance(geometry, dict)
+                    else None
+                ),
+            }
+        output.append(item)
+    return output
+
+
+def _reconciliation_snapshot(summary: object) -> object:
+    if not isinstance(summary, dict):
+        return None
+    keys = (
+        "link_counts",
+        "proof_counts",
+        "body_repair_counts",
+        "merged_row_recovery_counts",
+        "reference_projection_totals",
+        "reference_projection_outcome",
+    )
+    return {key: summary[key] for key in keys if key in summary}
+
+
+def _location_snapshot(location: object) -> object:
+    if not isinstance(location, dict):
+        return None
+    located = location.get("located_span")
+    eligibility = location.get("consumer_eligibility")
+    if not isinstance(located, dict) or not isinstance(eligibility, dict):
+        return None
     return {
-        "index": index,
-        "label": "text",
-        "native_label": "paragraph",
-        "bbox_2d": [20, top, 980, bottom],
-        "polygon": [[20, top], [980, top], [980, bottom], [20, bottom]],
-        "content": content,
+        "canonical_offsets": eligibility.get("canonical_offsets"),
+        "best_effort_highlight": eligibility.get("best_effort_highlight"),
+        "method": located.get("location_method"),
+        "start": located.get("start"),
+        "end": located.get("end"),
+        "tie_count": located.get("tie_count"),
+        "anomalies": located.get("anomalies"),
     }
 
 
-def test_representative_search_refactor_work_counts_are_deterministic(
+def _semantic_snapshot(run: dict[str, Any]) -> dict[str, object]:
+    tex_result = run["tex_result"]
+    structural = run["structural"]
+    payload = run["payload"]
+    statements = payload["resolved_statements"]["statements"]
+    rag = run["rag"]
+    return {
+        "tex": {
+            "reachable_files": list(tex_result.reachable_files),
+            "statements": [
+                {
+                    "tex_id": statement.tex_id,
+                    "type": statement.canonical_type,
+                    "label": statement.latex_label,
+                    "projection_status": tex_result.statement_display_projections[
+                        statement.tex_id
+                    ].status,
+                    "markdown": tex_result.statement_display_projections[
+                        statement.tex_id
+                    ].markdown,
+                }
+                for statement in tex_result.statements
+            ],
+            "mentions": [
+                {
+                    "mention_id": mention.mention_id,
+                    "owner_kind": mention.owner_kind,
+                    "owner_id": mention.owner_id,
+                    "command": mention.command,
+                    "labels": list(mention.labels),
+                    "status": mention.resolution_status,
+                    "target_ids": list(mention.target_ids),
+                }
+                for mention in tex_result.reference_mentions
+            ],
+        },
+        "statements": [
+            {
+                "index": statement.get("index"),
+                "type": statement.get("type"),
+                "author_label": statement.get("author_label"),
+                "system_number": statement.get("system_number"),
+                "statement": statement.get("statement"),
+                "origin": statement.get("statement_text_origin"),
+                "proof": statement.get("proof"),
+                "statement_offsets": [
+                    statement.get("markdown_start_offset"),
+                    statement.get("markdown_end_offset"),
+                ],
+                "proof_offsets": [
+                    statement.get("proof_markdown_start_offset"),
+                    statement.get("proof_markdown_end_offset"),
+                ],
+                "statement_regions": _region_snapshot(statement.get("pdf_regions")),
+                "statement_lines": _region_snapshot(statement.get("line_regions")),
+                "proof_regions": _region_snapshot(statement.get("proof_pdf_regions")),
+                "statement_location": _location_snapshot(
+                    statement.get("statement_location")
+                ),
+                "proof_location": _location_snapshot(statement.get("proof_location")),
+                "equations": statement.get("equations"),
+                "references": _reference_snapshot(statement.get("references")),
+                "used_by": statement.get("used_by"),
+            }
+            for statement in statements
+        ],
+        "proof_decisions": [
+            {
+                "proof_id": decision.proof_id,
+                "owner_tex_id": decision.owner_tex_id,
+                "ownership_method": decision.ownership_method,
+                "decision": decision.decision,
+                "owner_final_index": decision.owner_final_index,
+                "location_method": decision.location_method,
+                "offsets": [
+                    decision.markdown_start_offset,
+                    decision.markdown_end_offset,
+                ],
+                "reason": decision.reason,
+            }
+            for decision in structural.reconciliation.proof_decisions
+        ],
+        "row_location_evidence": [
+            {
+                "final_index": index,
+                "abstention_reason": result.abstention_reason,
+                "method": result.location.location_method,
+                "tie_count": result.location.tie_count,
+                "alternatives": [
+                    [item.start, item.end, item.method]
+                    for item in result.location.alternatives
+                ],
+                "proof_occurrences": [
+                    list(span) for span in result.proof_occurrence_spans
+                ],
+            }
+            for index, result in sorted(structural.statement_location_results.items())
+        ],
+        "rag": [
+            {
+                "chunk_id": chunk["chunk_id"],
+                "source_offsets": chunk["source_offsets"],
+                "statement_indices": chunk["statement_indices"],
+                "page_indices": chunk["page_indices"],
+            }
+            for chunk in rag.chunks
+        ],
+        "summary": {
+            "publication_outcome": payload["enrichment"]["publication_outcome"],
+            "statement_span_counts": payload["enrichment"]["statement_span_counts"],
+            "proof_span_counts": payload["enrichment"]["proof_span_counts"],
+            "reconciliation": _reconciliation_snapshot(
+                payload["resolved_statements"]["summary"]["reconciliation"]
+            ),
+            "rag_statement_span_validation": (
+                rag.statement_span_validation.to_manifest_metadata()
+            ),
+        },
+    }
+
+
+async def _run_fixture(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    publication_mutator: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    markdown, extraction_parts = _load_fixture()
+    tex_result, tex_work = _instrumented_tex_extraction(monkeypatch)
+    layout_context = _layout_context(markdown)
+    bbox_after_construction = asdict(
+        layout_context.bbox_index["statement_window_counts"]
+    )
+    aligned_text = "The first exact statement has a stable source surface."
+    aligned_start = markdown.index(aligned_text)
+    aligned_probe = layout_context.region_resolver.resolve_regions_for_span(
+        aligned_start,
+        aligned_start + len(aligned_text),
+        fallback_text=aligned_text,
+        max_block_span=6,
+        topk=1,
+    )
+    assert aligned_probe.pdf_region_source == "alignment"
+    bbox_after_alignment_probe = asdict(
+        layout_context.bbox_index["statement_window_counts"]
+    )
+    location_work = StatementLocationWorkCounters()
+    captured: dict[str, Any] = {}
+    graph_copies = 0
+    resolution_contexts: list[Any] = []
+
+    original_locator = region_enrichment_module.locate_statement_rows_joint
+    original_structural = statement_pipeline_module.run_structural_reconciliation_stage
+    original_base = statement_pipeline_module.run_base_reference_graph_stage
+    original_publication = statement_pipeline_module.run_statement_publication_stage
+    original_context = reference_resolver_module.ResolutionContext
+
+    def counted_locator(*args: Any, **kwargs: Any) -> Any:
+        kwargs["work_counters"] = location_work
+        return original_locator(*args, **kwargs)
+
+    def capture_structural(*args: Any, **kwargs: Any) -> Any:
+        result = original_structural(*args, **kwargs)
+        captured["structural"] = result
+        return result
+
+    def capture_base(*args: Any, **kwargs: Any) -> Any:
+        result = original_base(*args, **kwargs)
+        captured["base"] = result
+        return result
+
+    def capture_publication(*args: Any, **kwargs: Any) -> Any:
+        result = original_publication(*args, **kwargs)
+        if publication_mutator is None:
+            return result
+        mutated = deepcopy(result.resolved_statements)
+        publication_mutator(mutated)
+        return replace(result, resolved_statements=mutated)
+
+    def capture_context(*args: Any, **kwargs: Any) -> Any:
+        result = original_context(*args, **kwargs)
+        resolution_contexts.append(result)
+        return result
+
+    monkeypatch.setattr(
+        region_enrichment_module, "locate_statement_rows_joint", counted_locator
+    )
+    monkeypatch.setattr(
+        statement_pipeline_module,
+        "run_structural_reconciliation_stage",
+        capture_structural,
+    )
+    monkeypatch.setattr(
+        statement_pipeline_module, "run_base_reference_graph_stage", capture_base
+    )
+    monkeypatch.setattr(
+        statement_pipeline_module,
+        "run_statement_publication_stage",
+        capture_publication,
+    )
+    monkeypatch.setattr(reference_resolver_module, "ResolutionContext", capture_context)
+
+    from doc_processing.references.resolved_graph import ResolvedReferenceGraph
+
+    original_owned_copy = ResolvedReferenceGraph.owned_copy
+
+    def counted_owned_copy(self: Any) -> Any:
+        nonlocal graph_copies
+        graph_copies += 1
+        return original_owned_copy(self)
+
+    monkeypatch.setattr(ResolvedReferenceGraph, "owned_copy", counted_owned_copy)
+
+    pipeline_result = await run_statement_pipeline_async(
+        document_id="search-refactor-parity",
+        markdown_text=markdown,
+        layout_context=layout_context,
+        config=StatementPipelineConfig(extraction_chunk_limit=CHUNK_LIMIT),
+        extraction_payloads=extraction_parts,
+        tex_result=tex_result,
+    )
+    payload = pipeline_result.to_payload()
+    app_statements = AppResolvedStatements.from_pipeline_payload(
+        payload["resolved_statements"]
+    )
+    before_rag_windows = asdict(layout_context.bbox_index["statement_window_counts"])
+    rag = run_rag_chunking(
+        markdown_text=markdown,
+        statement_records=_rag_records(app_statements, markdown=markdown),
+        layout_context=layout_context,
+        config=RAGChunkingConfig(max_chars=260, min_chunk_chars=0),
+    )
+    after_rag_windows = asdict(layout_context.bbox_index["statement_window_counts"])
+    base = captured["base"]
+    search_context = captured["structural"].statement_search_context
+    resolution_work = (
+        {
+            "absolute": asdict(resolution_contexts[0].absolute_reference_work_counts),
+            "ocr_ownership": asdict(resolution_contexts[0].bbox_ownership_counts),
+        }
+        if resolution_contexts
+        else {}
+    )
+    return {
+        "payload": payload,
+        "tex_result": tex_result,
+        "structural": captured["structural"],
+        "rag": rag,
+        "work": {
+            "tex": tex_work,
+            "statement_preparation": asdict(search_context.counters),
+            "statement_location": asdict(location_work),
+            "tex_references": asdict(base.tex_reference_view.work),
+            "reference_resolution": resolution_work,
+            "graph_copies": graph_copies,
+            "bbox_after_construction": bbox_after_construction,
+            "bbox_after_alignment_probe": bbox_after_alignment_probe,
+            "bbox_before_rag": before_rag_windows,
+            "bbox_after_rag": after_rag_windows,
+        },
+    }
+
+
+async def test_representative_production_pipeline_matches_reviewed_golden_twice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Lock output parity and prepare-once work without wall-clock assertions."""
+    golden = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
+    with monkeypatch.context() as first_patch:
+        first = await _run_fixture(first_patch)
+    with monkeypatch.context() as second_patch:
+        second = await _run_fixture(second_patch)
 
-    with monkeypatch.context() as instrumentation:
-        result, tex_counts = _instrumented_tex_extraction(instrumentation)
-    repeated_result = extract_tex_directory(FIXTURE_ROOT)
+    first_snapshot = _semantic_snapshot(first)
+    assert first_snapshot == golden
+    assert _semantic_snapshot(second) == golden
 
-    assert _result_snapshot(result) == _result_snapshot(repeated_result)
-    assert result.reachable_files == ("main.tex", "part-a.tex", "part-b.tex")
-    assert len(result.statements) == 12
-    assert len(result.proof_candidates) == 1
-    assert result.proof_candidates[0].ownership.status == "resolved"
-    assert result.proof_candidates[0].ownership.method == "exact_source_label"
-    assert result.proof_candidates[0].ownership.owner_statement_id == "tex-statement-8"
-    assert [mention.command for mention in result.reference_mentions].count(
-        "eqref"
-    ) == 3
+    statements = first_snapshot["statements"]
+    assert sum(row["statement_offsets"] == [None, None] for row in statements) == 2
+    assert first_snapshot["tex"]["reachable_files"] == [
+        "main.tex",
+        "part-a.tex",
+        "part-b.tex",
+    ]
+    assert [row["markdown"] for row in first_snapshot["tex"]["statements"]][2:4] == [
+        "The early phase conclusion is owned by the bounded preceding proof.",
+        "The late phase conclusion remains an ordinary exact statement.",
+    ]
     assert (
-        sum(statement.latex_label == "thm:duplicate" for statement in result.statements)
+        sum(
+            row["label"] == "thm:duplicate"
+            for row in first_snapshot["tex"]["statements"]
+        )
         == 2
     )
-
-    assert tex_counts == {
-        "tex_source_structural_scans": 3,
-        "rendered_projection_builds": 1,
-        "parser": {
-            "blocked_position_queries": 13,
-            "blocked_overlap_queries": 24,
-            "blocked_spans_visited": 1,
-            "proof_successor_queries": 12,
-            "statement_successor_queries": 0,
-        },
-        "display_scope": {
-            "scope_preparations": 1,
-            "definition_collection_scans": 1,
-            "source_structural_scans": 1,
-            "active_definition_queries": 12,
-        },
+    assert statements[2]["proof_offsets"][1] < statements[2]["statement_offsets"][0]
+    assert statements[0]["proof_offsets"] == [None, None]
+    assert statements[3]["statement_location"]["tie_count"] == 2
+    assert statements[4]["statement_location"]["tie_count"] == 1
+    totals = first_snapshot["summary"]["reconciliation"]["reference_projection_totals"]
+    assert totals["corroborated_existing_edges"] == 2
+    assert totals["equation_targets_retained"] == 1
+    owned_indices = {
+        index for chunk in first_snapshot["rag"] for index in chunk["statement_indices"]
     }
+    assert owned_indices.isdisjoint({3, 4})
 
-    reconciled_statements = [
-        {
-            "index": index,
-            "type": statement.canonical_type,
-            "author_label": statement.display_number or statement.latex_label,
-            "system_number": str(index + 1),
-            "inferred": False,
-            "statement": result.statement_display_projections[
-                statement.tex_id
-            ].markdown,
-            "proof": None,
-            "equations": [],
-            "references": (
-                [
-                    {
-                        "raw": "eq:energy",
-                        "kind": "equation",
-                        "equation_reference": True,
-                        "equation_labels": ["eq:energy"],
-                    }
-                ]
-                if index in {2, 9}
-                else []
-            ),
-        }
-        for index, statement in enumerate(result.statements)
-    ]
-    reconciliation = ReconciliationResult(
-        statements=tuple(reconciled_statements),  # type: ignore[arg-type]
-        statement_text_origins=("tex",) * len(reconciled_statements),
-        tex_to_final_index=tuple(
-            (index, index) for index in range(len(reconciled_statements))
-        ),
-        link_decisions=(),
-        body_repair_decisions=(),
-        proof_decisions=(),
-    )
-    reference_view = prepare_tex_reference_view(
-        tex_result=result,
-        reconciliation=reconciliation,
-    )
-    equation_decisions = project_reconciled_tex_equation_evidence(
-        reconciled_statements,
-        tex_result=result,
-        reconciliation=reconciliation,
-        prepared_view=reference_view,
-    )
-    assert len(equation_decisions) == 3
-    assert asdict(reference_view.work) == {
-        "mention_sorts": 1,
-        "statement_map_builds": 1,
-        "proof_map_builds": 1,
-        "reconciliation_map_builds": 1,
-        "target_map_builds": 1,
-        "equation_reference_sources_prepared": 2,
-        "equation_references_normalized": 2,
-    }
 
-    statement_texts = [
-        result.statement_display_projections[statement.tex_id].markdown
-        for statement in result.statements
-    ]
-    assert all(isinstance(text, str) and text for text in statement_texts)
-    exact_texts = [text for text in statement_texts if isinstance(text, str)]
-    markdown = "\n\n".join(exact_texts)
-    search_context = PreparedStatementSearchContext()
-    location_counts = StatementLocationWorkCounters()
-    located = locate_statement_rows_joint(
-        [StatementLocationRequest(text, None) for text in exact_texts],
-        document_markdown=markdown,
-        search_context=search_context,
-        work_counters=location_counts,
-    )
+def _mutate_reference(payload: dict[str, Any]) -> None:
+    statements = payload["statements"]
+    source = next(row for row in statements if row.get("references"))
+    source["references"][0]["resolved_index"] = 1
 
-    assert all(row.canonical_location is not None for row in located)
-    assert asdict(search_context.counters) == {
-        "scope_preparations": 1,
-        "query_preparations": 12,
-        "bounded_projection_queries": 12,
-        "bounded_token_queries": 12,
-    }
-    assert asdict(location_counts) == {
-        "light_exact_queries": 12,
-        "token_exact_queries": 0,
-        "structural_queries": 0,
-        "fuzzy_queries": 0,
-        "semi_global_alignments": 0,
-    }
 
-    bbox_index = build_document_statement_bbox_index(
-        "search-refactor-work-count",
-        [[_ocr_block(index, text) for index, text in enumerate(exact_texts)]],
-    )
-    preparation_snapshot = asdict(bbox_index["statement_window_counts"])
-    assert preparation_snapshot == {
-        "block_normalizations": 12,
-        "window_normalizations": 45,
-        "prepared_windows": 57,
-    }
+def _mutate_geometry(payload: dict[str, Any]) -> None:
+    statements = payload["statements"]
+    source = next(row for row in statements if row.get("pdf_regions"))
+    source["pdf_regions"][0]["page_index"] = 999
 
-    page_meta = {0: {"width": 612.0, "height": 792.0}}
-    for index, text in enumerate(exact_texts):
-        regions = match_text_to_regions(
-            text,
-            bbox_index,
-            max_block_span=6,
-            topk=1,
-            page_meta=page_meta,
-        )
-        assert any(region["global_block_index"] == index for region in regions)
 
-    prepare_statement_bbox_windows(bbox_index, max_block_span=6)
-    assert asdict(bbox_index["statement_window_counts"]) == preparation_snapshot
+@pytest.mark.parametrize("mutator", [_mutate_reference, _mutate_geometry])
+async def test_reviewed_golden_detects_reference_and_geometry_mutations(
+    monkeypatch: pytest.MonkeyPatch,
+    mutator: Callable[[dict[str, Any]], None],
+) -> None:
+    golden = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
+    run = await _run_fixture(monkeypatch, publication_mutator=mutator)
+    assert _semantic_snapshot(run) != golden
+
+
+async def test_representative_search_work_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = await _run_fixture(monkeypatch)
+    work = run["work"]
+
+    assert work["tex"]["tex_source_structural_scans"] == 3
+    assert work["tex"]["rendered_projection_builds"] == 1
+    assert work["tex"]["display_scope"]["scope_preparations"] == 1
+    assert work["tex"]["display_scope"]["definition_collection_scans"] == 1
+    assert work["statement_location"]["semi_global_alignments"] == 0
+    assert work["tex_references"]["mention_sorts"] == 1
+    assert work["tex_references"]["target_map_builds"] == 1
+    assert work["graph_copies"] == 1
+    assert work["bbox_after_construction"] == work["bbox_after_alignment_probe"]
+    assert work["bbox_after_construction"]["window_normalizations"] == 0
+    assert work["bbox_after_construction"]["prepared_windows"] == 0
+    assert work["bbox_before_rag"] == work["bbox_after_rag"]
+    assert work["bbox_before_rag"]["window_normalizations"] > 0
+    assert work["bbox_before_rag"]["prepared_windows"] > 0

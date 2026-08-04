@@ -1,11 +1,12 @@
-# Search-refactor work-count fixture
+# Search-refactor production parity fixture
 
-This deterministic synthetic paper exercises the prepared-search boundaries from
-TODO 1665 without depending on a wall-clock threshold. It contains three reachable
-TeX files, two definitions of `\phase`, twelve statement environments, a duplicate
-statement label, repeated equation references, and an explicit proof claim that appears
-before its owning statement in include order.
+This compact synthetic document is consumed by the real statement pipeline. It
+has two extraction parts, three TeX files in include order, active early/late
+macro definitions, duplicate labels, repeated theorem and equation references,
+an accepted proof before its statement, an intervening statement that blocks a
+different proof, two conservatively unlocated rows, persisted alignment for one
+statement, and OCR-window fallback geometry for another.
 
-The benchmark test renders the extracted statement bodies into one OCR markdown
-chunk and one page of OCR geometry. Geometry deliberately has no persisted
-statement alignment, so its matching work is the prepared bounded fallback.
+`golden.json` is a reviewed semantic projection. It deliberately excludes
+timings, temporary paths, generated identifiers, and incidental dictionary
+representation. There is no automatic golden-update command.

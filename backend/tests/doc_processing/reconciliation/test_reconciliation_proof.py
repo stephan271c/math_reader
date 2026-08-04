@@ -4,10 +4,18 @@ from dataclasses import replace
 
 import pytest
 
+import doc_processing.reconciliation.proof_reconciliation as proof_reconciliation_module
+from doc_processing.extraction.extraction_runner import ExtractionPart
+from doc_processing.extraction.prepared_statement_search import (
+    PreparedStatementSearchContext,
+)
+from doc_processing.extraction.region_enrichment import _pre_reconciliation_locations
 from doc_processing.latex_utils.references.normalization import SourceLabelKey
 from doc_processing.matching.content import (
     ContentGateThresholds,
 )
+from doc_processing.reconciliation.location import build_ocr_location_index
+from doc_processing.reconciliation.reconciler import _reconcile_admitted_statements
 from doc_processing.references.tex_overlay import (
     project_reconciled_tex_statement_reference_edges,
 )
@@ -21,6 +29,7 @@ from doc_processing.tex_source.contracts import (
     TexReferenceMention,
     TexReferenceTarget,
 )
+from doc_processing.text_spans import TextSpan
 from tests.doc_processing.reconciliation.scenarios import (
     llm_statement as _llm,
     source_span as _span,
@@ -28,6 +37,164 @@ from tests.doc_processing.reconciliation.scenarios import (
     tex_result as _tex,
     tex_statement as _statement,
 )
+
+
+def _part(markdown: str) -> ExtractionPart:
+    return ExtractionPart(
+        part_name="part.json",
+        source_chunk_id="part",
+        source_text=markdown,
+        source_start=0,
+        source_end=len(markdown),
+        payload={"response": []},
+    )
+
+
+def test_recovered_statement_boundary_invalidates_carried_proof() -> None:
+    first = "Every compact metric space is complete."
+    recovered = "Every finite metric space is compact."
+    proof_text = "The conclusion follows from sequential compactness."
+    markdown = f"{first}\n\n{recovered}\n\n{proof_text}"
+    llm = _llm(first, 0, proof=proof_text)
+    carried = _pre_reconciliation_locations(
+        [llm],
+        statement_part_contexts={0: _part(markdown)},
+        document_markdown=markdown,
+        search_context=PreparedStatementSearchContext(),
+    )[0]
+    assert carried.proof_location is not None
+    assert carried.proof_location.document_span is not None
+
+    result = _reconcile_admitted_statements(
+        [llm],
+        markdown_text=markdown,
+        tex_result=_tex(
+            (_statement(0, first), _statement(1, recovered)),
+            (_proof(0, proof_text, owner_id="s0"),),
+        ),
+        llm_locations={0: carried.canonical_location},
+        llm_location_results={0: carried},
+        policy=ReconciliationPolicy(automatic_recovery_enabled=True),
+    )
+
+    assert len(result.statements) == 2
+    assert result.proof_decisions[0].decision == "already_complete"
+    assert result.proof_decisions[0].markdown_start_offset is None
+    assert result.proof_decisions[0].markdown_end_offset is None
+
+
+def test_empty_carried_proof_evidence_skips_reconciliation_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    statement = "Every compact metric space is complete."
+    proof_text = "This extracted proof is absent from unchanged OCR text."
+    llm = _llm(statement, 0, proof=proof_text)
+    carried = _pre_reconciliation_locations(
+        [llm],
+        statement_part_contexts={0: _part(statement)},
+        document_markdown=statement,
+        search_context=PreparedStatementSearchContext(),
+    )[0]
+    assert carried.proof_occurrence_spans == ()
+
+    calls = 0
+
+    def counted_search(*args, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal calls
+        calls += 1
+        return original_search(*args, **kwargs)
+
+    original_search = proof_reconciliation_module.locate_ocr_content
+    monkeypatch.setattr(
+        proof_reconciliation_module,
+        "locate_ocr_content",
+        counted_search,
+    )
+    _reconcile_admitted_statements(
+        [llm],
+        markdown_text=statement,
+        tex_result=_tex(
+            (_statement(0, statement),),
+            (_proof(0, proof_text, owner_id="s0"),),
+        ),
+        llm_locations={0: carried.canonical_location},
+        llm_location_results={0: carried},
+    )
+
+    assert calls == 0
+
+
+def test_mixed_profile_ambiguity_preserves_every_carried_hazard() -> None:
+    statement = "Every compact metric space is complete."
+    proof_text = r"Proof. x \in A."
+    unicode_proof = "Proof. x ∈ A."
+    markdown = f"{statement}\n{proof_text}\n{unicode_proof}"
+    llm = _llm(statement, 0, proof=proof_text)
+    carried = _pre_reconciliation_locations(
+        [llm],
+        statement_part_contexts={0: _part(markdown)},
+        document_markdown=markdown,
+        search_context=PreparedStatementSearchContext(),
+    )[0]
+    assert carried.proof_location is not None
+    assert carried.proof_location.document_span is None
+    assert carried.proof_location.tie_count == 2
+    assert carried.proof_location.anomalies == ("proof_following_ambiguous",)
+    llm_rows = proof_reconciliation_module._LlmRow(
+        position=0,
+        payload=llm,
+        normalized=proof_reconciliation_module.PreparedStatementContent.from_text(
+            statement
+        ),
+        canonical_type="theorem",
+        location=carried.canonical_location,
+        location_result=carried,
+    )
+
+    hazards = proof_reconciliation_module.repair_proof_hazards(
+        tex_proof_locations={},
+        llm_rows=[llm_rows],
+        markdown_text=markdown,
+        policy=ReconciliationPolicy(),
+        location_index=build_ocr_location_index(markdown),
+    )
+
+    assert hazards == tuple(TextSpan(*span) for span in carried.proof_occurrence_spans)
+
+
+def test_document_scope_lazy_ambiguity_preserves_every_carried_hazard() -> None:
+    statement = "Every compact metric space is complete."
+    proof_text = "The complete local proof uses sequential compactness."
+    markdown = f"{statement}\n{proof_text}\n{proof_text}"
+    llm = _llm(statement, 0, proof=proof_text)
+    carried = _pre_reconciliation_locations(
+        [llm],
+        statement_part_contexts={},
+        document_markdown=markdown,
+        search_context=PreparedStatementSearchContext(),
+    )[0]
+    assert carried.proof_location is None
+    assert len(carried.proof_occurrence_spans) == 2
+    llm_row = proof_reconciliation_module._LlmRow(
+        position=0,
+        payload=llm,
+        normalized=proof_reconciliation_module.PreparedStatementContent.from_text(
+            statement
+        ),
+        canonical_type="theorem",
+        location=carried.canonical_location,
+        location_result=carried,
+    )
+
+    hazards = proof_reconciliation_module.repair_proof_hazards(
+        tex_proof_locations={},
+        llm_rows=[llm_row],
+        markdown_text=markdown,
+        policy=ReconciliationPolicy(),
+        location_index=build_ocr_location_index(markdown),
+    )
+
+    assert hazards == tuple(TextSpan(*span) for span in carried.proof_occurrence_spans)
 
 
 def test_headingless_proof_without_proven_owner_is_dropped() -> None:
@@ -131,7 +298,8 @@ def test_proof_span_containing_llm_only_statement_is_rejected() -> None:
             1: (embedded_start, embedded_start + len(embedded)),
         },
     )
-    assert result.proof_decisions[0].decision == "statement_overlap"
+    assert result.proof_decisions[0].decision == "unmatched"
+    assert "abstained" in (result.proof_decisions[0].reason or "")
 
 
 @pytest.mark.parametrize("recovery_enabled", [False, True])
@@ -423,7 +591,7 @@ def test_visible_claim_abstains_when_final_author_label_is_ambiguous() -> None:
     assert "ambiguous" in (result.proof_decisions[0].reason or "")
 
 
-def test_explicit_numbered_proof_crosses_intervening_statement() -> None:
+def test_explicit_numbered_proof_cannot_cross_intervening_statement() -> None:
     first = _statement(0, "Every compact metric space is complete.", display_number="1")
     second = _statement(1, "Every finite metric space is compact.", display_number="2")
     proof_text = "Sequential compactness supplies the required Cauchy subsequence."
@@ -459,7 +627,8 @@ def test_explicit_numbered_proof_crosses_intervening_statement() -> None:
         },
     )
     assert result.proof_decisions[0].owner_tex_index == 0
-    assert result.proof_decisions[0].decision == "attached"
+    assert result.proof_decisions[0].decision == "unmatched"
+    assert "abstained" in (result.proof_decisions[0].reason or "")
 
 
 def test_preceding_ocr_proof_reference_projects_from_decided_owner() -> None:
