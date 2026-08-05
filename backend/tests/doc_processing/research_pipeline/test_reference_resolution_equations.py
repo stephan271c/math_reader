@@ -11,6 +11,7 @@ from doc_processing.references.equations import (
     _dedupe_bbox_refs,
     _link_equation_reference,
     _match_equation_label_to_bboxes,
+    _statement_anchor_candidates,
     load_bbox_index,
     prepare_statement_ocr_ownership,
 )
@@ -161,6 +162,81 @@ class ReferenceResolutionEquationsTests(unittest.TestCase):
 
         self.assertTrue(candidates)
         self.assertEqual(candidates[0]["anchor_global_block_index"], 0)
+
+    def test_statement_markdown_span_bypasses_fuzzy_anchor_search(self) -> None:
+        first = "Theorem 1. Let x = y."
+        second = "This is its conclusion."
+        markdown = f"{first}\n\n{second}\n\n\\tag{{2.1}} x = y"
+        bbox_index = build_document_statement_bbox_index(
+            "paper-1",
+            [
+                [
+                    canonical_ocr_block(first, index=0),
+                    canonical_ocr_block(second, index=1),
+                    canonical_ocr_block(
+                        r"\tag{2.1} x = y",
+                        index=2,
+                        label="formula",
+                        native_label="equation",
+                    ),
+                ]
+            ],
+            markdown_text=markdown,
+        )
+        statement = {
+            "index": 0,
+            "statement": "TeX-enriched text that is not in the OCR blocks.",
+            "markdown_start_offset": 0,
+            "markdown_end_offset": len(first) + 2 + len(second),
+        }
+        context = ResolutionContext(
+            statements=[statement],  # type: ignore[arg-type]
+            statement_by_index={0: statement},  # type: ignore[dict-item]
+            statement_identities=StatementIdentityIndexes({}, {}),
+            equation_statement_registry={},
+            bbox_index=bbox_index,
+            statement_norms={0: "tex enriched text that is not in the ocr blocks"},
+        )
+
+        with patch(
+            "doc_processing.references.equations._build_anchor_candidates",
+            side_effect=AssertionError("fuzzy search must not run"),
+        ):
+            candidates = _statement_anchor_candidates(statement, context, topk=3)
+
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["anchor_source"], "markdown_block_span")
+        self.assertEqual(candidates[0]["start_global_block_index"], 0)
+        self.assertEqual(candidates[0]["end_global_block_index"], 1)
+        self.assertIsNone(candidates[0]["match_score"])
+
+    def test_unlocated_statement_fuzzy_anchor_is_scoped_to_known_page(self) -> None:
+        statement_text = "Theorem 1. Let x = y."
+        bbox_index = build_document_statement_bbox_index(
+            "paper-1",
+            [
+                [canonical_ocr_block(statement_text, index=0)],
+                [canonical_ocr_block(statement_text, index=0)],
+            ],
+        )
+        statement = {
+            "index": 0,
+            "statement": statement_text,
+            "pdf_regions": [{"page_index": 1}],
+        }
+        context = ResolutionContext(
+            statements=[statement],  # type: ignore[arg-type]
+            statement_by_index={0: statement},  # type: ignore[dict-item]
+            statement_identities=StatementIdentityIndexes({}, {}),
+            equation_statement_registry={},
+            bbox_index=bbox_index,
+            statement_norms={0: "theorem 1 let x y"},
+        )
+
+        candidates = _statement_anchor_candidates(statement, context, topk=3)
+
+        self.assertTrue(candidates)
+        self.assertEqual({candidate["page_index"] for candidate in candidates}, {1})
 
     def test_statement_ocr_ownership_is_prepared_in_both_directions_once(
         self,

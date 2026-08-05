@@ -10,7 +10,7 @@ import re
 from typing import Self
 
 from doc_processing.latex_utils.references.normalization import normalize_type
-from doc_processing.matching.evidence import TokenEvidence, collect_token_evidence
+from doc_processing.matching.evidence import TokenEvidence
 from doc_processing.matching.tokens import find_token_sequence_matches
 from doc_processing.statement_location_contracts import (
     BOUNDARY_EVIDENCE_VALUES,
@@ -42,6 +42,7 @@ from .statement_offsets import (
     StatementRecoveryCandidate,
     StatementRecoveryCandidateResult,
     enumerate_prefix_recovery_span_matches,
+    enumerate_proof_recovery_candidates,
     enumerate_statement_recovery_candidates,
     statement_recovery_candidate_from_match,
 )
@@ -435,13 +436,14 @@ def _cached_token_evidence(
     raw_end: int,
     cache: _EvidenceCache,
     counters: StatementLocationWorkCounters,
+    search_context: PreparedStatementSearchContext,
 ) -> TokenEvidence:
     key = (id(scope), id(query), query.profile_id, raw_start, raw_end)
     cached = cache.get(key)
     if cached is not None:
         counters.evidence_cache_hits += 1
         return cached
-    evidence = collect_token_evidence(
+    evidence = search_context.token_evidence.collect(
         query.token_values,
         scope.token_values_in(raw_start, raw_end),
     )
@@ -530,7 +532,11 @@ def _proof_candidates(
     proof_query = context.prepare_query(request.proof_text)
     counters.proof_light_exact_queries += 1
     counters.proof_token_exact_queries += 1
-    return enumerate_statement_recovery_candidates(scope, proof_query)
+    return enumerate_proof_recovery_candidates(
+        scope,
+        proof_query,
+        search_context=context,
+    )
 
 
 def _strongest_proof_candidate_spans(
@@ -1035,6 +1041,7 @@ def _complete_structural_boundaries(
                 raw_end=local_end,
                 cache=evidence_cache,
                 counters=counters,
+                search_context=context,
             ),
         )
         start, end = clipped_start, clipped_end
@@ -1096,6 +1103,7 @@ def _complete_structural_boundaries(
         raw_end=proposed_end - scope.document_start,
         cache=evidence_cache,
         counters=counters,
+        search_context=context,
     )
     if (
         evidence.ordered_match_count < max(3, math.ceil(len(statement_values) * 0.55))
@@ -1267,6 +1275,7 @@ def _locate_statement_rows_and_spans(
                     scope,
                     query,
                     tiers=frozenset({"light_exact"}),
+                    search_context=context,
                 ).candidates
             ),
             proof_starts=proof_starts,
@@ -1304,6 +1313,7 @@ def _locate_statement_rows_and_spans(
                     scope,
                     query,
                     tiers=frozenset({"token_exact"}),
+                    search_context=context,
                 ).candidates
             ),
             proof_starts=proof_starts,
@@ -1371,6 +1381,7 @@ def _locate_statement_rows_and_spans(
                 document_scope,
                 query,
                 tiers=frozenset({"light_exact"}),
+                search_context=context,
             ).candidates
         )
         if not outside_candidates:
@@ -1380,6 +1391,7 @@ def _locate_statement_rows_and_spans(
                     document_scope,
                     query,
                     tiers=frozenset({"token_exact"}),
+                    search_context=context,
                 ).candidates
             )
         counters.evidence_computations += len(outside_candidates)
@@ -1436,6 +1448,7 @@ def _locate_statement_rows_and_spans(
                 start_at=interval[0],
                 end_at=interval[1],
                 tiers=frozenset({"exact_fragment", "two_sided"}),
+                search_context=context,
             )
             exact_fragment_candidates = [
                 candidate
@@ -1461,7 +1474,9 @@ def _locate_statement_rows_and_spans(
                             raw_end=match.span[1],
                             cache=evidence_cache,
                             counters=counters,
+                            search_context=context,
                         ),
+                        search_context=context,
                     )
                     for match in enumerate_prefix_recovery_span_matches(
                         scope,
@@ -1537,6 +1552,7 @@ def _locate_statement_rows_and_spans(
                 end_at=interval[1],
                 max_approximate_candidates=_MAX_APPROXIMATE_CANDIDATES,
                 tiers=frozenset({"semi_global", "fuzzy_fragment"}),
+                search_context=context,
             )
             approximate = list(shared_approximate.candidates)
             if approximate:
@@ -1707,6 +1723,7 @@ def _locate_statement_rows_and_spans(
             canonical=canonical_location is not None,
             scope=scope,
             query=queries[index],
+            search_context=context,
         )
         row_results.append(
             StatementRowLocationResult(
@@ -1780,6 +1797,7 @@ def _locate_statement_rows_and_spans(
                 ),
                 scope=proof_request.prepared_scope,
                 query=context.prepare_query(proof_request.proof_text),
+                search_context=context,
             )
             by_index[proof_request.owner_index] = (proof_location, proof_atoms)
             proof_decisions_by_index[proof_request.owner_index] = decision

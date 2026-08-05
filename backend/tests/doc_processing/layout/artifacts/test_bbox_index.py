@@ -9,6 +9,7 @@ import pytest
 from doc_processing.layout.artifacts.bbox_index import (
     GEOMETRY_OCR_NORMALIZATION_PROFILE_ID,
     STATEMENT_OCR_NORMALIZATION_PROFILE_ID,
+    block_positions_for_markdown_span,
     build_document_statement_bbox_index,
     build_selection_page_geometry_bbox_index,
     is_equation_like_bbox_block,
@@ -69,6 +70,48 @@ def test_document_statement_bbox_index_uses_document_positions() -> None:
     assert {block["normalization_profile_id"] for block in index["blocks"]} == {
         STATEMENT_OCR_NORMALIZATION_PROFILE_ID
     }
+
+
+def test_document_bbox_index_maps_markdown_offsets_across_provider_gaps() -> None:
+    first = "Theorem 1."
+    second = "Its conclusion."
+    third = "Next page."
+    image_gap = "![Image 0-0](imgs/cropped_page0_idx0.jpg)"
+    markdown = f"{first}\n\n{image_gap}\n\n{second}\n\n{third}"
+    payload = [
+        [
+            _block(index=0, content=first),
+            _block(index=1, label="image", native_label="figure", content=None),
+            _block(index=2, content=second),
+        ],
+        [_block(index=0, content=third)],
+    ]
+
+    index = build_document_statement_bbox_index(
+        "doc-1",
+        payload,
+        markdown_text=markdown,
+    )
+
+    assert [
+        (span.global_block_index, span.page_index, span.start, span.end)
+        for span in index["markdown_block_spans"]
+    ] == [
+        (0, 0, markdown.index(first), markdown.index(first) + len(first)),
+        (1, 0, markdown.index(second), markdown.index(second) + len(second)),
+        (2, 1, markdown.index(third), markdown.index(third) + len(third)),
+    ]
+    assert {span.match_strategy for span in index["markdown_block_spans"]} == {"direct"}
+    assert block_positions_for_markdown_span(
+        index,
+        start=markdown.index(first),
+        end=markdown.index(second) + len(second),
+    ) == (0, 1)
+    assert block_positions_for_markdown_span(
+        index,
+        start=markdown.index(third),
+        end=len(markdown),
+    ) == (2,)
 
 
 def test_document_bbox_index_prepares_statement_windows_lazily_once() -> None:

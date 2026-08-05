@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import random
+
 import pytest
 
 from doc_processing.latex_utils.references.normalization import (
@@ -8,6 +10,9 @@ from doc_processing.latex_utils.references.normalization import (
 )
 from doc_processing.latex_utils.statements.normalization import analyze_statement_text
 from doc_processing.matching.evidence import (
+    TokenEvidenceMemo,
+    _ordered_match_and_edit_counts,
+    _ordered_match_and_edit_counts_python,
     collect_token_evidence,
 )
 from doc_processing.matching.normalization import (
@@ -173,6 +178,38 @@ def test_collect_token_evidence_handles_empty_sequences() -> None:
         evidence.edits.deletions,
         evidence.edits.substitutions,
     ) == (0, 0, 0)
+
+
+def test_numba_token_evidence_matches_tie_stable_python_reference() -> None:
+    random_source = random.Random(20260805)
+
+    for _case_index in range(2_000):
+        source = tuple(
+            random_source.choice("abcd")
+            for _index in range(random_source.randint(0, 20))
+        )
+        candidate = tuple(
+            random_source.choice("abcd")
+            for _index in range(random_source.randint(0, 28))
+        )
+
+        assert _ordered_match_and_edit_counts(
+            source,
+            candidate,
+        ) == _ordered_match_and_edit_counts_python(source, candidate)
+
+
+def test_token_evidence_memo_reuses_equal_prepared_sequence_pairs() -> None:
+    memo = TokenEvidenceMemo()
+    source = ("alpha", "beta", "gamma")
+    candidate = ("alpha", "extra", "gamma")
+
+    first = memo.collect(source, candidate)
+    second = memo.collect(tuple(list(source)), tuple(list(candidate)))
+
+    assert second is first
+    assert memo.computations == 1
+    assert memo.cache_hits == 1
 
 
 @pytest.mark.parametrize(

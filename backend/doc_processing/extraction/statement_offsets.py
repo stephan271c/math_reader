@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 import math
 from typing import Literal
 
 from doc_processing.matching.evidence import TokenEvidence, collect_token_evidence
+from doc_processing.matching.numba_dp import align_token_sequences_numba
 from doc_processing.matching.tokens import find_token_sequence_matches
 from doc_processing.statement_location_contracts import (
     BoundaryEvidence,
@@ -49,6 +51,7 @@ class StatementSemiGlobalAlignment:
 StatementRecoveryCandidateTier = Literal[
     "light_exact",
     "token_exact",
+    "boundary_exact",
     "two_sided",
     "semi_global",
     "exact_fragment",
@@ -140,6 +143,13 @@ class StatementRecoveryCandidateResult:
     @property
     def candidate_truncated(self) -> bool:
         return bool(self.truncated_tiers)
+
+
+_LONG_PROOF_ENDPOINT_MIN_TOKENS = 128
+_PROOF_ENDPOINT_TOKEN_COUNTS = (16, 24)
+_PROOF_ENDPOINT_MIN_SUPPORT_RATIO = 0.50
+_PROOF_ENDPOINT_MIN_LENGTH_RATIO = 0.50
+_PROOF_ENDPOINT_MAX_LENGTH_RATIO = 1.50
 
 
 _STRATEGY_RANK = {
@@ -481,78 +491,91 @@ def enumerate_exact_fragment_span_matches(
     )
 
 
-def align_token_sequences_semi_global(
+def _align_token_sequences_semi_global_python(
     query: tuple[str, ...],
     candidate: tuple[str, ...],
 ) -> StatementSemiGlobalAlignment | None:
-    """Align a whole query into one candidate substring with free outer edges."""
+    """Reference implementation retained for exact differential tests."""
 
     if not query or not candidate:
         return None
-    rows: list[list[tuple[int, int, int]]] = [
-        [(0, 0, index) for index in range(len(candidate) + 1)]
-    ]
-    operations: list[list[Literal["diagonal", "deletion", "insertion"] | None]] = [
-        [None for _candidate_index in range(len(candidate) + 1)]
-    ]
+    columns = len(candidate) + 1
+    diagonal_operation = 0
+    deletion_operation = 1
+    insertion_operation = 2
+    previous_costs = [0] * columns
+    previous_matches = [0] * columns
+    previous_starts = list(range(columns))
+    operations = [bytearray(columns)]
     for query_index, query_value in enumerate(query, start=1):
-        previous = rows[-1]
-        current: list[tuple[int, int, int]] = [(query_index * 2, 0, 0)]
-        current_operations: list[
-            Literal["diagonal", "deletion", "insertion"] | None
-        ] = ["deletion"]
+        current_costs = [query_index * 2] + [0] * (columns - 1)
+        current_matches = [0] * columns
+        current_starts = [0] * columns
+        current_operations = bytearray(columns)
+        current_operations[0] = deletion_operation
         for candidate_index, candidate_value in enumerate(candidate, start=1):
             substitution_cost = int(query_value != candidate_value) * 2
-            options: tuple[
-                tuple[
-                    tuple[int, int, int],
-                    Literal["diagonal", "deletion", "insertion"],
-                ],
-                ...,
-            ] = (
-                (
-                    (
-                        previous[candidate_index - 1][0] + substitution_cost,
-                        previous[candidate_index - 1][1] - int(substitution_cost == 0),
-                        previous[candidate_index - 1][2],
-                    ),
-                    "diagonal",
-                ),
-                (
-                    (
-                        previous[candidate_index][0] + 2,
-                        previous[candidate_index][1],
-                        previous[candidate_index][2],
-                    ),
-                    "deletion",
-                ),
-                (
-                    (
-                        current[candidate_index - 1][0] + 1,
-                        current[candidate_index - 1][1],
-                        current[candidate_index - 1][2],
-                    ),
-                    "insertion",
-                ),
+            best_cost = previous_costs[candidate_index - 1] + substitution_cost
+            best_matches = previous_matches[candidate_index - 1] - int(
+                substitution_cost == 0
             )
-            chosen, operation = min(options, key=lambda item: item[0])
-            current.append(chosen)
-            current_operations.append(operation)
-        rows.append(current)
+            best_start = previous_starts[candidate_index - 1]
+            operation = diagonal_operation
+
+            deletion_cost = previous_costs[candidate_index] + 2
+            deletion_matches = previous_matches[candidate_index]
+            deletion_start = previous_starts[candidate_index]
+            if (
+                deletion_cost < best_cost
+                or deletion_cost == best_cost
+                and (
+                    deletion_matches < best_matches
+                    or deletion_matches == best_matches
+                    and deletion_start < best_start
+                )
+            ):
+                best_cost = deletion_cost
+                best_matches = deletion_matches
+                best_start = deletion_start
+                operation = deletion_operation
+
+            insertion_cost = current_costs[candidate_index - 1] + 1
+            insertion_matches = current_matches[candidate_index - 1]
+            insertion_start = current_starts[candidate_index - 1]
+            if (
+                insertion_cost < best_cost
+                or insertion_cost == best_cost
+                and (
+                    insertion_matches < best_matches
+                    or insertion_matches == best_matches
+                    and insertion_start < best_start
+                )
+            ):
+                best_cost = insertion_cost
+                best_matches = insertion_matches
+                best_start = insertion_start
+                operation = insertion_operation
+
+            current_costs[candidate_index] = best_cost
+            current_matches[candidate_index] = best_matches
+            current_starts[candidate_index] = best_start
+            current_operations[candidate_index] = operation
+        previous_costs = current_costs
+        previous_matches = current_matches
+        previous_starts = current_starts
         operations.append(current_operations)
 
-    final = rows[-1]
     best_end = min(
-        range(1, len(final)),
+        range(1, columns),
         key=lambda end: (
-            final[end][0],
-            final[end][1],
-            abs((end - final[end][2]) - len(query)),
-            final[end][2],
+            previous_costs[end],
+            previous_matches[end],
+            abs((end - previous_starts[end]) - len(query)),
+            previous_starts[end],
             end,
         ),
     )
-    start = final[best_end][2]
+    start = previous_starts[best_end]
     if start >= best_end:
         return None
 
@@ -561,14 +584,14 @@ def align_token_sequences_semi_global(
     candidate_index = best_end
     while query_index > 0:
         operation = operations[query_index][candidate_index]
-        if operation == "diagonal":
+        if operation == diagonal_operation:
             if query[query_index - 1] == candidate[candidate_index - 1]:
                 supported.append((query_index - 1, candidate_index - 1))
             query_index -= 1
             candidate_index -= 1
-        elif operation == "deletion":
+        elif operation == deletion_operation:
             query_index -= 1
-        elif operation == "insertion":
+        elif operation == insertion_operation:
             candidate_index -= 1
         else:  # pragma: no cover - every non-origin cell has one operation.
             raise AssertionError("semi-global traceback lost its operation")
@@ -577,6 +600,23 @@ def align_token_sequences_semi_global(
         token_start=start,
         token_end=best_end,
         supported_pairs=tuple(supported),
+    )
+
+
+def align_token_sequences_semi_global(
+    query: tuple[str, ...],
+    candidate: tuple[str, ...],
+) -> StatementSemiGlobalAlignment | None:
+    """Align a whole query into one candidate substring with free outer edges."""
+
+    alignment = align_token_sequences_numba(query, candidate)
+    if alignment is None:
+        return None
+    start, end, supported_pairs = alignment
+    return StatementSemiGlobalAlignment(
+        token_start=start,
+        token_end=end,
+        supported_pairs=supported_pairs,
     )
 
 
@@ -630,6 +670,7 @@ def statement_recovery_candidate_from_match(
     tier_truncated: bool = False,
     alignment_group: StatementRecoveryAlignmentGroup | None = None,
     supported_island_index: int | None = None,
+    search_context: PreparedStatementSearchContext | None = None,
 ) -> StatementRecoveryCandidate:
     start_evidence, end_evidence, method = _boundary_evidence_for_strategy(
         match.strategy
@@ -642,9 +683,16 @@ def statement_recovery_candidate_from_match(
         token_evidence=(
             token_evidence
             if token_evidence is not None
-            else collect_token_evidence(
-                query.token_values,
-                scope.token_values_in(*match.span),
+            else (
+                search_context.token_evidence.collect(
+                    query.token_values,
+                    scope.token_values_in(*match.span),
+                )
+                if search_context is not None
+                else collect_token_evidence(
+                    query.token_values,
+                    scope.token_values_in(*match.span),
+                )
             )
         ),
         strategy=match.strategy,
@@ -695,6 +743,109 @@ def _alignment_group(
     )
 
 
+def _converged_proof_endpoint_alignment(
+    query: tuple[str, ...],
+    candidate: tuple[str, ...],
+) -> StatementSemiGlobalAlignment | None:
+    """Locate a long proof by convergent prefix/suffix alignments."""
+
+    if len(query) < _LONG_PROOF_ENDPOINT_MIN_TOKENS:
+        return None
+    alignments: list[
+        tuple[StatementSemiGlobalAlignment, StatementSemiGlobalAlignment]
+    ] = []
+    spans: list[tuple[int, int]] = []
+    for token_count in _PROOF_ENDPOINT_TOKEN_COUNTS:
+        prefix = align_token_sequences_semi_global(
+            query[:token_count],
+            candidate,
+        )
+        suffix = align_token_sequences_semi_global(
+            query[-token_count:],
+            candidate,
+        )
+        minimum_support = math.ceil(token_count * _PROOF_ENDPOINT_MIN_SUPPORT_RATIO)
+        if (
+            prefix is None
+            or suffix is None
+            or prefix.token_start >= suffix.token_end
+            or len(prefix.supported_pairs) < minimum_support
+            or len(suffix.supported_pairs) < minimum_support
+        ):
+            return None
+        alignments.append((prefix, suffix))
+        spans.append((prefix.token_start, suffix.token_end))
+
+    if spans[0] != spans[1]:
+        return None
+    token_start, token_end = spans[0]
+    span_length = token_end - token_start
+    if not (
+        math.ceil(len(query) * _PROOF_ENDPOINT_MIN_LENGTH_RATIO)
+        <= span_length
+        <= math.floor(len(query) * _PROOF_ENDPOINT_MAX_LENGTH_RATIO)
+    ):
+        return None
+
+    prefix, suffix = alignments[-1]
+    suffix_query_start = len(query) - _PROOF_ENDPOINT_TOKEN_COUNTS[-1]
+    supported_pairs = (
+        *prefix.supported_pairs,
+        *(
+            (suffix_query_start + query_index, candidate_index)
+            for query_index, candidate_index in suffix.supported_pairs
+        ),
+    )
+    return StatementSemiGlobalAlignment(
+        token_start=token_start,
+        token_end=token_end,
+        supported_pairs=tuple(supported_pairs),
+    )
+
+
+def _proof_endpoint_candidate(
+    scope: PreparedStatementSearchScope,
+    query: PreparedStatementSearchQuery,
+    *,
+    window_start: int,
+    window_values: tuple[str, ...],
+    minimum_group_support: int,
+    truncated: bool,
+    search_context: PreparedStatementSearchContext | None,
+) -> StatementRecoveryCandidate | None:
+    alignment = _converged_proof_endpoint_alignment(
+        query.token_values,
+        window_values,
+    )
+    if alignment is None:
+        return None
+    group = _alignment_group(scope, alignment, window_start=window_start)
+    group_values = scope.token_values[
+        group.source_token_span[0] : group.source_token_span[1]
+    ]
+    evidence = (
+        search_context.token_evidence.collect(query.token_values, group_values)
+        if search_context is not None
+        else collect_token_evidence(query.token_values, group_values)
+    )
+    if evidence.ordered_match_count < minimum_group_support:
+        return None
+    return StatementRecoveryCandidate(
+        span=group.span,
+        method="aligned_two_sided",
+        start_evidence="prefix_anchor",
+        end_evidence="suffix_anchor",
+        token_evidence=evidence,
+        strategy="proof_endpoints_16_24",
+        tier="semi_global",
+        document_start=scope.document_start,
+        supported_token_count=evidence.ordered_match_count,
+        candidate_precision=evidence.candidate_precision,
+        alignment_group=group,
+        tier_truncated=truncated,
+    )
+
+
 def _enumerate_approximate_candidates(
     scope: PreparedStatementSearchScope,
     query: PreparedStatementSearchQuery,
@@ -702,6 +853,9 @@ def _enumerate_approximate_candidates(
     start_at: int,
     end_at: int | None,
     max_candidates: int,
+    search_context: PreparedStatementSearchContext | None,
+    selected_tiers: frozenset[StatementRecoveryCandidateTier],
+    require_proof_endpoints: bool,
 ) -> StatementRecoveryCandidateResult:
     query_values = query.token_values
     if len(query_values) < 3 or not scope.token_values or max_candidates < 1:
@@ -731,13 +885,22 @@ def _enumerate_approximate_candidates(
     _count, query_anchor_index, _anchor_value, anchor_indices = min(anchor_options)
     truncated = len(anchor_indices) > max_candidates
     truncated_tiers: frozenset[StatementRecoveryCandidateTier] = (
-        frozenset({"semi_global", "fuzzy_fragment"}) if truncated else frozenset()
+        selected_tiers & frozenset({"semi_global", "fuzzy_fragment"})
+        if truncated
+        else frozenset()
     )
     slack = max(8, len(query_values) // 2)
     seen_windows: set[tuple[int, int]] = set()
     seen_groups: set[tuple[int, int]] = set()
     candidates: list[StatementRecoveryCandidate] = []
+    query_counts = Counter(query_values)
+    minimum_group_support = max(3, math.ceil(len(query_values) * 0.45))
     minimum_fragment_support = min(8, max(6, math.ceil(len(query_values) * 0.20)))
+    minimum_alignment_support = (
+        min(minimum_group_support, minimum_fragment_support)
+        if len(query_values) >= _MIN_EXACT_FRAGMENT_TOKENS
+        else minimum_group_support
+    )
     for anchor_index in anchor_indices[:max_candidates]:
         window_start = max(
             token_start,
@@ -750,9 +913,31 @@ def _enumerate_approximate_candidates(
         if (window_start, window_end) in seen_windows:
             continue
         seen_windows.add((window_start, window_end))
+        window_values = scope.token_values[window_start:window_end]
+        window_overlap = sum((query_counts & Counter(window_values)).values())
+        if window_overlap < minimum_alignment_support:
+            continue
+        if require_proof_endpoints:
+            endpoint_candidate = _proof_endpoint_candidate(
+                scope,
+                query,
+                window_start=window_start,
+                window_values=window_values,
+                minimum_group_support=minimum_group_support,
+                truncated=truncated,
+                search_context=search_context,
+            )
+            if endpoint_candidate is not None:
+                if endpoint_candidate.alignment_group_id not in seen_groups:
+                    assert endpoint_candidate.alignment_group_id is not None
+                    seen_groups.add(endpoint_candidate.alignment_group_id)
+                    candidates.append(endpoint_candidate)
+                if search_context is not None:
+                    search_context.counters.proof_endpoint_fast_paths += 1
+            continue
         alignment = align_token_sequences_semi_global(
             query_values,
-            scope.token_values[window_start:window_end],
+            window_values,
         )
         if alignment is None:
             continue
@@ -760,13 +945,25 @@ def _enumerate_approximate_candidates(
         if group.identity in seen_groups:
             continue
         seen_groups.add(group.identity)
-        evidence = collect_token_evidence(
-            query_values,
-            scope.token_values[group.source_token_span[0] : group.source_token_span[1]],
-        )
+        group_values = scope.token_values[
+            group.source_token_span[0] : group.source_token_span[1]
+        ]
+        group_overlap = sum((query_counts & Counter(group_values)).values())
         if (
-            evidence.ordered_match_count >= max(3, math.ceil(len(query_values) * 0.45))
-            and evidence.candidate_precision >= 0.30
+            group_overlap >= minimum_group_support
+            and group_overlap / len(group_values) >= 0.30
+        ):
+            evidence = (
+                search_context.token_evidence.collect(query_values, group_values)
+                if search_context is not None
+                else collect_token_evidence(query_values, group_values)
+            )
+        else:
+            evidence = None
+        if (
+            "semi_global" in selected_tiers
+            and evidence is not None
+            and evidence.ordered_match_count >= minimum_group_support
         ):
             supported_query_indices = {
                 query_index
@@ -800,7 +997,10 @@ def _enumerate_approximate_candidates(
                 )
             )
 
-        if len(query_values) < _MIN_EXACT_FRAGMENT_TOKENS:
+        if (
+            "fuzzy_fragment" not in selected_tiers
+            or len(query_values) < _MIN_EXACT_FRAGMENT_TOKENS
+        ):
             continue
         for island_index, island in enumerate(group.supported_islands):
             if len(island.supported_pairs) < minimum_fragment_support:
@@ -808,10 +1008,20 @@ def _enumerate_approximate_candidates(
             island_values = scope.token_values[
                 island.source_token_span[0] : island.source_token_span[1]
             ]
-            island_evidence = collect_token_evidence(query_values, island_values)
             # Contiguous equality belongs to the cheaper exact-fragment tier.
-            if island_evidence.candidate_token_count == len(island.supported_pairs):
+            if len(island_values) == len(island.supported_pairs):
                 continue
+            island_overlap = sum((query_counts & Counter(island_values)).values())
+            if (
+                island_overlap < minimum_fragment_support
+                or island_overlap / len(island_values) < 0.85
+            ):
+                continue
+            island_evidence = (
+                search_context.token_evidence.collect(query_values, island_values)
+                if search_context is not None
+                else collect_token_evidence(query_values, island_values)
+            )
             if (
                 island_evidence.candidate_precision < 0.85
                 or island_evidence.ordered_match_count < minimum_fragment_support
@@ -862,6 +1072,7 @@ def enumerate_two_sided_recovery_candidates(
     *,
     start_at: int = 0,
     end_at: int | None = None,
+    search_context: PreparedStatementSearchContext | None = None,
 ) -> tuple[StatementRecoveryCandidate, ...]:
     """Enumerate complete candidates bounded by exact prefix/suffix anchors."""
 
@@ -872,6 +1083,7 @@ def enumerate_two_sided_recovery_candidates(
     token_start, token_end = scope.token_range(raw_start, raw_end)
     candidates: list[StatementRecoveryCandidate] = []
     seen_token_spans: set[tuple[int, int]] = set()
+    query_counts = Counter(query_values)
     for anchor_count in (8, 6, 4, 3):
         if len(query_values) < anchor_count * 2 + 1:
             continue
@@ -898,14 +1110,23 @@ def enumerate_two_sided_recovery_candidates(
                     continue
                 seen_token_spans.add(token_span)
                 span = scope.raw_span_for_token_range(*token_span)
-                evidence = collect_token_evidence(
-                    query_values,
-                    scope.token_values[prefix_start:suffix_end],
-                )
-                if evidence.ordered_match_count < max(
+                candidate_values = scope.token_values[prefix_start:suffix_end]
+                minimum_support = max(
                     anchor_count * 2,
                     math.ceil(len(query_values) * 0.55),
-                ):
+                )
+                overlap = sum((query_counts & Counter(candidate_values)).values())
+                if overlap < minimum_support:
+                    continue
+                evidence = (
+                    search_context.token_evidence.collect(
+                        query_values,
+                        candidate_values,
+                    )
+                    if search_context is not None
+                    else collect_token_evidence(query_values, candidate_values)
+                )
+                if evidence.ordered_match_count < minimum_support:
                     continue
                 prefix_pairs = tuple(
                     (index, prefix_start + index) for index in range(anchor_count)
@@ -959,10 +1180,11 @@ def enumerate_two_sided_recovery_candidates(
 _CANDIDATE_TIER_ORDER: dict[StatementRecoveryCandidateTier, int] = {
     "light_exact": 0,
     "token_exact": 1,
-    "two_sided": 2,
-    "semi_global": 3,
-    "exact_fragment": 4,
-    "fuzzy_fragment": 5,
+    "boundary_exact": 2,
+    "two_sided": 3,
+    "semi_global": 4,
+    "exact_fragment": 5,
+    "fuzzy_fragment": 6,
 }
 
 
@@ -974,6 +1196,7 @@ def enumerate_statement_recovery_candidates(
     end_at: int | None = None,
     max_approximate_candidates: int = 256,
     tiers: frozenset[StatementRecoveryCandidateTier] | None = None,
+    search_context: PreparedStatementSearchContext | None = None,
 ) -> StatementRecoveryCandidateResult:
     """Prepare every shared evidence tier without applying consumer policy.
 
@@ -995,6 +1218,7 @@ def enumerate_statement_recovery_candidates(
                     if match.strategy == "normalized_full"
                     else "light_exact"
                 ),
+                search_context=search_context,
             )
             for match in enumerate_full_exact_span_matches(
                 scope,
@@ -1006,7 +1230,11 @@ def enumerate_statement_recovery_candidates(
     elif "light_exact" in selected_tiers:
         candidates.extend(
             statement_recovery_candidate_from_match(
-                scope, query, match, tier="light_exact"
+                scope,
+                query,
+                match,
+                tier="light_exact",
+                search_context=search_context,
             )
             for match in enumerate_light_exact_span_matches(
                 scope,
@@ -1018,7 +1246,11 @@ def enumerate_statement_recovery_candidates(
     if "token_exact" in selected_tiers and not both_exact_profiles:
         candidates.extend(
             statement_recovery_candidate_from_match(
-                scope, query, match, tier="token_exact"
+                scope,
+                query,
+                match,
+                tier="token_exact",
+                search_context=search_context,
             )
             for match in enumerate_offset_token_exact_span_matches(
                 scope,
@@ -1034,12 +1266,17 @@ def enumerate_statement_recovery_candidates(
                 query,
                 start_at=start_at,
                 end_at=end_at,
+                search_context=search_context,
             )
         )
     if "exact_fragment" in selected_tiers:
         candidates.extend(
             statement_recovery_candidate_from_match(
-                scope, query, match, tier="exact_fragment"
+                scope,
+                query,
+                match,
+                tier="exact_fragment",
+                search_context=search_context,
             )
             for match in enumerate_exact_fragment_span_matches(
                 scope,
@@ -1057,6 +1294,9 @@ def enumerate_statement_recovery_candidates(
             start_at=start_at,
             end_at=end_at,
             max_candidates=max_approximate_candidates,
+            search_context=search_context,
+            selected_tiers=approximate_tiers,
+            require_proof_endpoints=False,
         )
         candidates.extend(
             candidate
@@ -1074,6 +1314,97 @@ def enumerate_statement_recovery_candidates(
     return StatementRecoveryCandidateResult(
         candidates=tuple(candidates),
         truncated_tiers=approximate.truncated_tiers & approximate_tiers,
+    )
+
+
+def enumerate_proof_recovery_candidates(
+    scope: PreparedStatementSearchScope,
+    query: PreparedStatementSearchQuery,
+    *,
+    start_at: int = 0,
+    end_at: int | None = None,
+    max_approximate_candidates: int = 256,
+    search_context: PreparedStatementSearchContext | None = None,
+) -> StatementRecoveryCandidateResult:
+    """Recover proofs with exact boundaries before content-wide fallback work."""
+
+    if len(query.token_values) < _LONG_PROOF_ENDPOINT_MIN_TOKENS:
+        return enumerate_statement_recovery_candidates(
+            scope,
+            query,
+            start_at=start_at,
+            end_at=end_at,
+            max_approximate_candidates=max_approximate_candidates,
+            search_context=search_context,
+        )
+
+    exact = enumerate_statement_recovery_candidates(
+        scope,
+        query,
+        start_at=start_at,
+        end_at=end_at,
+        tiers=frozenset({"light_exact", "token_exact"}),
+        search_context=search_context,
+    )
+    if exact.candidates:
+        if search_context is not None:
+            search_context.counters.proof_full_exact_short_circuits += 1
+        return exact
+
+    boundary_candidates = tuple(
+        replace(
+            candidate,
+            tier="boundary_exact",
+            strategy=candidate.strategy.replace("two_sided_", "boundary_exact_"),
+        )
+        for candidate in enumerate_two_sided_recovery_candidates(
+            scope,
+            query,
+            start_at=start_at,
+            end_at=end_at,
+            search_context=search_context,
+        )
+    )
+    if boundary_candidates:
+        if search_context is not None:
+            search_context.counters.proof_boundary_exact_short_circuits += 1
+        return StatementRecoveryCandidateResult(boundary_candidates)
+
+    endpoint_candidates = _enumerate_approximate_candidates(
+        scope,
+        query,
+        start_at=start_at,
+        end_at=end_at,
+        max_candidates=max_approximate_candidates,
+        search_context=search_context,
+        selected_tiers=frozenset({"semi_global"}),
+        require_proof_endpoints=True,
+    )
+    if endpoint_candidates.candidates:
+        return endpoint_candidates
+    if search_context is not None:
+        search_context.counters.proof_endpoint_full_fallbacks += 1
+
+    complete = enumerate_statement_recovery_candidates(
+        scope,
+        query,
+        start_at=start_at,
+        end_at=end_at,
+        max_approximate_candidates=max_approximate_candidates,
+        tiers=frozenset({"semi_global"}),
+        search_context=search_context,
+    )
+    if complete.candidates:
+        return complete
+
+    return enumerate_statement_recovery_candidates(
+        scope,
+        query,
+        start_at=start_at,
+        end_at=end_at,
+        max_approximate_candidates=max_approximate_candidates,
+        tiers=frozenset({"exact_fragment", "fuzzy_fragment"}),
+        search_context=search_context,
     )
 
 
@@ -1180,6 +1511,7 @@ __all__ = [
     "enumerate_light_exact_span_matches",
     "enumerate_offset_token_exact_span_matches",
     "enumerate_prefix_recovery_span_matches",
+    "enumerate_proof_recovery_candidates",
     "enumerate_statement_recovery_candidates",
     "enumerate_two_sided_recovery_candidates",
     "statement_recovery_candidate_from_match",

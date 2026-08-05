@@ -282,9 +282,7 @@ async def test_preceding_and_ambiguous_following_proofs_reuse_one_enumeration(
     )
     enumeration_count = 0
     captured_hazards: tuple[TextSpan, ...] = ()
-    original_enumerator = (
-        statement_location_module.enumerate_statement_recovery_candidates
-    )
+    original_enumerator = statement_location_module.enumerate_proof_recovery_candidates
     original_hazard_repair = reconciler_module.repair_proof_hazards
 
     def counted_enumerator(scope, query, **kwargs):  # type: ignore[no-untyped-def]
@@ -300,12 +298,12 @@ async def test_preceding_and_ambiguous_following_proofs_reuse_one_enumeration(
 
     monkeypatch.setattr(
         statement_location_module,
-        "enumerate_statement_recovery_candidates",
+        "enumerate_proof_recovery_candidates",
         counted_enumerator,
     )
     monkeypatch.setattr(
         statement_spans_module,
-        "enumerate_statement_recovery_candidates",
+        "enumerate_proof_recovery_candidates",
         counted_enumerator,
     )
     monkeypatch.setattr(reconciler_module, "repair_proof_hazards", capture_hazards)

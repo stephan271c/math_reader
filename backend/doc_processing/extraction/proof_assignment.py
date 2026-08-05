@@ -28,6 +28,7 @@ _TIER_STRENGTH = {
     # token-normalized occurrence must remain a real ambiguity peer of a raw
     # occurrence at a different span.
     "token_exact": 6,
+    "boundary_exact": 5,
     "two_sided": 4,
     "semi_global": 3,
     "exact_fragment": 2,

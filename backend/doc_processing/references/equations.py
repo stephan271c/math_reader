@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -19,6 +19,7 @@ from doc_processing.latex_utils.statements.normalization import normalize_statem
 from doc_processing.layout.artifacts.bbox_index import (
     DocumentBboxIndex,
     IndexedOcrBlock,
+    block_positions_for_markdown_span,
     build_document_statement_bbox_index,
     is_formula_classified_bbox_block,
     prepare_statement_bbox_windows,
@@ -119,6 +120,7 @@ def _build_anchor_candidates(
     topk: int,
     *,
     statement_norm: str | None = None,
+    page_indices: Collection[int] | None = None,
 ) -> list[dict[str, Any]]:
     if statement_norm is None:
         statement_norm = normalize_statement_text(statement_text)
@@ -132,6 +134,8 @@ def _build_anchor_candidates(
 
     for window in prepare_statement_bbox_windows(bbox_index, max_block_span=3):
         page_index = window.page_index
+        if page_indices is not None and page_index not in page_indices:
+            continue
         span_indices = window.block_positions
         span_blocks = [blocks[idx] for idx in span_indices]
         window_norm = window.norm
@@ -196,6 +200,79 @@ def _build_anchor_candidates(
         )
     )
     return candidates[: max(1, topk)]
+
+
+def _direct_anchor_candidates(
+    statement: Mapping[str, Any],
+    bbox_index: DocumentBboxIndex,
+) -> list[dict[str, Any]]:
+    start = statement.get("markdown_start_offset")
+    end = statement.get("markdown_end_offset")
+    if (
+        not isinstance(start, int)
+        or isinstance(start, bool)
+        or not isinstance(end, int)
+        or isinstance(end, bool)
+    ):
+        return []
+
+    positions = block_positions_for_markdown_span(
+        bbox_index,
+        start=start,
+        end=end,
+    )
+    if not positions:
+        return []
+    blocks = bbox_index["blocks"]
+    span_blocks = [blocks[position] for position in positions]
+    return [
+        {
+            "page_index": span_blocks[0]["page_index"],
+            "start_global_block_index": positions[0],
+            "end_global_block_index": positions[-1],
+            "anchor_global_block_index": positions[0],
+            "anchor_source": "markdown_block_span",
+            "match_score": None,
+            "bbox_refs": [
+                _bbox_snapshot(
+                    block,
+                    matched_equation_label="anchor",
+                    distance_to_anchor=0,
+                )
+                for block in span_blocks
+            ],
+        }
+    ]
+
+
+def _statement_anchor_candidates(
+    statement: Mapping[str, Any],
+    context: ResolutionContext,
+    *,
+    topk: int,
+) -> list[dict[str, Any]]:
+    bbox_index = context.bbox_index
+    if bbox_index is None:
+        return []
+
+    direct = _direct_anchor_candidates(statement, bbox_index)
+    if direct:
+        return direct
+
+    pages = _statement_pages(statement)
+    statement_index = statement.get("index")
+    return _build_anchor_candidates(
+        str(statement.get("statement") or ""),
+        bbox_index,
+        topk=topk,
+        statement_norm=(
+            context.statement_norms.get(statement_index, "")
+            if isinstance(statement_index, int)
+            and not isinstance(statement_index, bool)
+            else ""
+        ),
+        page_indices=pages or None,
+    )
 
 
 def _match_equation_label_to_bboxes(
@@ -970,11 +1047,10 @@ def _link_equation_reference(
     anchors: list[dict[str, Any]] = []
     if document_bbox_index is not None:
         if statement_index not in context.anchor_cache:
-            context.anchor_cache[statement_index] = _build_anchor_candidates(
-                statement.get("statement", ""),
-                document_bbox_index,
+            context.anchor_cache[statement_index] = _statement_anchor_candidates(
+                statement,
+                context,
                 topk=bbox_anchor_topk,
-                statement_norm=context.statement_norms.get(statement_index, ""),
             )
         anchors = context.anchor_cache.get(statement_index, [])
 
@@ -1087,11 +1163,10 @@ def _link_equation_reference(
             owner_anchor_index: int | None = None
             owner_statement = context.statement_by_index.get(owner_index)
             if owner_statement is not None and owner_index not in context.anchor_cache:
-                context.anchor_cache[owner_index] = _build_anchor_candidates(
-                    owner_statement.get("statement", ""),
-                    document_bbox_index,
+                context.anchor_cache[owner_index] = _statement_anchor_candidates(
+                    owner_statement,
+                    context,
                     topk=bbox_anchor_topk,
-                    statement_norm=context.statement_norms.get(owner_index, ""),
                 )
             owner_anchors = context.anchor_cache.get(owner_index, [])
             if owner_anchors:
