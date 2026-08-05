@@ -15,6 +15,81 @@ _INSERTION = np.uint8(2)
 
 
 @njit(cache=True)
+def _token_evidence_kernel(
+    source: NDArray[np.int32],
+    candidate: NDArray[np.int32],
+) -> tuple[int, int, int, int]:
+    """Return exact LCS and deterministic unit-edit decomposition counts."""
+
+    rows = len(source) + 1
+    columns = len(candidate) + 1
+    previous_distance = np.arange(columns, dtype=np.int64)
+    previous_lcs = np.zeros(columns, dtype=np.int64)
+    operations = np.zeros((rows, columns), dtype=np.uint8)
+
+    for source_index in range(1, rows):
+        current_distance = np.empty(columns, dtype=np.int64)
+        current_lcs = np.empty(columns, dtype=np.int64)
+        current_distance[0] = source_index
+        current_lcs[0] = 0
+        operations[source_index, 0] = _DELETION
+        source_value = source[source_index - 1]
+
+        for candidate_index in range(1, columns):
+            equal = source_value == candidate[candidate_index - 1]
+            if equal:
+                current_lcs[candidate_index] = previous_lcs[candidate_index - 1] + 1
+            else:
+                current_lcs[candidate_index] = max(
+                    previous_lcs[candidate_index],
+                    current_lcs[candidate_index - 1],
+                )
+
+            diagonal = previous_distance[candidate_index - 1] + int(not equal)
+            deletion = previous_distance[candidate_index] + 1
+            insertion = current_distance[candidate_index - 1] + 1
+            if diagonal <= deletion and diagonal <= insertion:
+                current_distance[candidate_index] = diagonal
+                operations[source_index, candidate_index] = _DIAGONAL
+            elif deletion <= insertion:
+                current_distance[candidate_index] = deletion
+                operations[source_index, candidate_index] = _DELETION
+            else:
+                current_distance[candidate_index] = insertion
+                operations[source_index, candidate_index] = _INSERTION
+
+        previous_distance = current_distance
+        previous_lcs = current_lcs
+
+    insertions = 0
+    deletions = 0
+    substitutions = 0
+    source_index = len(source)
+    candidate_index = len(candidate)
+    while source_index or candidate_index:
+        if source_index and candidate_index:
+            operation = operations[source_index, candidate_index]
+        elif source_index:
+            operation = _DELETION
+        else:
+            operation = _INSERTION
+        if operation == _DIAGONAL:
+            substitutions += int(
+                source[source_index - 1] != candidate[candidate_index - 1]
+            )
+            source_index -= 1
+            candidate_index -= 1
+        elif operation == _DELETION:
+            deletions += 1
+            source_index -= 1
+        else:
+            insertions += 1
+            candidate_index -= 1
+
+    return int(previous_lcs[-1]), insertions, deletions, substitutions
+
+
+@njit(cache=True)
 def _semi_global_alignment_kernel(
     query: NDArray[np.int32],
     candidate: NDArray[np.int32],
@@ -198,4 +273,17 @@ def align_token_sequences_numba(
     return start, end, supported_pairs
 
 
-__all__ = ["align_token_sequences_numba"]
+def ordered_match_and_edit_counts_numba(
+    source: Sequence[str],
+    candidate: Sequence[str],
+) -> tuple[int, int, int, int]:
+    """Return exact production token-evidence facts from the compiled kernel."""
+
+    source_ids, candidate_ids = _encode_token_sequences(source, candidate)
+    return _token_evidence_kernel(source_ids, candidate_ids)
+
+
+__all__ = [
+    "align_token_sequences_numba",
+    "ordered_match_and_edit_counts_numba",
+]

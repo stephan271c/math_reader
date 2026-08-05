@@ -22,6 +22,13 @@ windows; 97 used endpoint matching and four used full fallback. All 101 final
 spans matched full DP, while alignment time fell from 0.409s to 0.076s (5.34x)
 on top of the Numba improvement.
 
+The same 1,000 selected spans were replayed through the deterministic
+token-evidence recurrence. The Numba implementation preserved LCS length and
+the exact insertion/deletion/substitution decomposition in 1,000/1,000 cases,
+while warm evidence time fell from 14.25s to 0.13s (110.9x). On the archived
+1612 replay, evidence time fell from 5.94s to 0.76s including cold compilation,
+and the complete location stage fell from 13.93s to 8.59s.
+
 The archived `2012.40013v2` replay retained its complete statement-index and
 RAG oracle after bypassing only its stale extraction-prompt run-key assertion.
 Under `cProfile`, total replay time fell from 35.73s to 32.56s, statement/proof

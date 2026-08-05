@@ -6,6 +6,8 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from doc_processing.matching.numba_dp import ordered_match_and_edit_counts_numba
+
 
 @dataclass(frozen=True, slots=True)
 class TokenEditCounts:
@@ -48,7 +50,7 @@ _EDIT_DELETION = 1
 _EDIT_INSERTION = 2
 
 
-def _ordered_match_and_edit_counts(
+def _ordered_match_and_edit_counts_python(
     source: Sequence[str],
     candidate: Sequence[str],
 ) -> tuple[int, TokenEditCounts]:
@@ -121,6 +123,18 @@ def _ordered_match_and_edit_counts(
             insertions += 1
             candidate_index -= 1
     return previous_lcs[-1], TokenEditCounts(insertions, deletions, substitutions)
+
+
+def _ordered_match_and_edit_counts(
+    source: Sequence[str],
+    candidate: Sequence[str],
+) -> tuple[int, TokenEditCounts]:
+    """Return exact evidence from the compiled production recurrence."""
+
+    ordered, insertions, deletions, substitutions = ordered_match_and_edit_counts_numba(
+        source, candidate
+    )
+    return ordered, TokenEditCounts(insertions, deletions, substitutions)
 
 
 def collect_token_evidence(

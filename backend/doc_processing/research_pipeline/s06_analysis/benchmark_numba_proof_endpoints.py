@@ -13,6 +13,10 @@ from doc_processing.extraction.statement_offsets import (
     _converged_proof_endpoint_alignment,
     align_token_sequences_semi_global,
 )
+from doc_processing.matching.evidence import (
+    _ordered_match_and_edit_counts,
+    _ordered_match_and_edit_counts_python,
+)
 
 from .benchmark_statement_alignment_dp import AlignmentCase, load_alignment_cases
 
@@ -44,6 +48,28 @@ def benchmark_numba_and_proof_endpoints(
         align_token_sequences_semi_global(case.query, case.candidate) for case in cases
     ]
     numba_seconds = perf_counter() - started
+
+    evidence_pairs = [
+        (
+            case.query,
+            case.candidate[alignment.token_start : alignment.token_end],
+        )
+        for case, alignment in zip(cases, numba_results, strict=True)
+        if alignment is not None
+    ]
+    _ordered_match_and_edit_counts(("warm",), ("warm",))
+    started = perf_counter()
+    python_evidence = [
+        _ordered_match_and_edit_counts_python(source, candidate)
+        for source, candidate in evidence_pairs
+    ]
+    python_evidence_seconds = perf_counter() - started
+    started = perf_counter()
+    numba_evidence = [
+        _ordered_match_and_edit_counts(source, candidate)
+        for source, candidate in evidence_pairs
+    ]
+    numba_evidence_seconds = perf_counter() - started
 
     proof_cases = [
         case for case in cases if case.source_kind == "proof" and len(case.query) >= 128
@@ -82,6 +108,22 @@ def benchmark_numba_and_proof_endpoints(
         "python_seconds": python_seconds,
         "numba_seconds": numba_seconds,
         "numba_speedup": (python_seconds / numba_seconds if numba_seconds else None),
+        "evidence_pairs": len(evidence_pairs),
+        "numba_evidence_exact_matches": sum(
+            python == numba
+            for python, numba in zip(
+                python_evidence,
+                numba_evidence,
+                strict=True,
+            )
+        ),
+        "python_evidence_seconds": python_evidence_seconds,
+        "numba_evidence_seconds": numba_evidence_seconds,
+        "numba_evidence_speedup": (
+            python_evidence_seconds / numba_evidence_seconds
+            if numba_evidence_seconds
+            else None
+        ),
         "long_proof_cases": len(proof_cases),
         "proof_endpoint_fast_paths": endpoint_fast_paths,
         "proof_full_fallbacks": len(proof_cases) - endpoint_fast_paths,

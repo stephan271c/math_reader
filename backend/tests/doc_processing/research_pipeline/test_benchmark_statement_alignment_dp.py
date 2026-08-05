@@ -155,6 +155,7 @@ def test_numba_and_proof_endpoint_benchmark_reports_exact_spans() -> None:
     report = benchmark_numba_and_proof_endpoints(cases)
 
     assert report["numba_exact_matches"] == 2
+    assert report["numba_evidence_exact_matches"] == 2
     assert report["long_proof_cases"] == 1
     assert report["proof_endpoint_fast_paths"] == 1
     assert report["proof_full_fallbacks"] == 0
