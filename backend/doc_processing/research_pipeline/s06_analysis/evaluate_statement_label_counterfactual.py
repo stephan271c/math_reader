@@ -713,6 +713,9 @@ def evaluate_paper_counterfactual(
         decision.outcome == "linked" and decision.link_method == "definitive_alignment"
         for decision in baseline_reconciliation.link_decisions
     )
+    counts["qualified_definitive_links"] = 0
+    counts["qualified_policy_rejections_exact"] = 0
+    counts["qualified_policy_rejections_fuzzy"] = 0
     examples: list[dict[str, object]] = []
     for tex_index, decision in enumerate(counterfactual_reconciliation.link_decisions):
         if (
@@ -913,28 +916,32 @@ def _sum_nested_counts(
     return total
 
 
-def _sum_versioned_count(
-    papers: Sequence[Mapping[str, object]],
-    *,
-    current_key: str,
-    legacy_key: str,
-) -> int:
-    """Normalize one renamed counter per paper before corpus aggregation."""
-
+def _sum_required_count(papers: Sequence[Mapping[str, object]], key: str) -> int:
     total = 0
     for paper in papers:
         values = paper.get("counts")
         if not isinstance(values, Mapping):
             raise ValueError("counterfactual paper counts must be an object")
-        value = (
-            values.get(current_key)
-            if current_key in values
-            else values.get(legacy_key, 0)
-        )
+        value = values.get(key)
         if not isinstance(value, int) or isinstance(value, bool):
-            raise ValueError(f"counterfactual count {current_key!r} must be an integer")
+            raise ValueError(
+                f"current v2 counterfactual count {key!r} must be an integer"
+            )
         total += value
     return total
+
+
+def _require_current_v2_paper(paper: Mapping[str, object]) -> None:
+    if paper.get("schema_version") != COUNTERFACTUAL_SCHEMA_VERSION:
+        raise ValueError(
+            "counterfactual paper schema_version must identify the current v2 shape"
+        )
+    policy = paper.get("authority_policy")
+    if not isinstance(policy, Mapping):
+        raise ValueError("current v2 authority_policy must be an object")
+    for section in ("previous_strict_veto", "qualified_production", "deltas"):
+        if not isinstance(policy.get(section), Mapping):
+            raise ValueError(f"current v2 authority_policy.{section} must be an object")
 
 
 def _sum_section_counts(
@@ -979,9 +986,7 @@ def _aggregate_policy_side(
     for paper in papers:
         policy = paper.get("authority_policy")
         if not isinstance(policy, Mapping) or not isinstance(policy.get(side), Mapping):
-            # Permit archived v1 paper fixtures to pass through aggregation while
-            # all live v2 evaluations supply the complete typed policy payload.
-            continue
+            raise ValueError(f"current v2 authority_policy.{side} must be an object")
         _add_numeric_tree(aggregated, policy[side])  # type: ignore[arg-type]
     return aggregated
 
@@ -1085,12 +1090,15 @@ def aggregate_counterfactual(
     requested_paper_count: int,
     include_details: bool = True,
 ) -> dict[str, object]:
-    papers = [
-        result["paper"]
-        for result in results
-        if result.get("status") == "evaluated"
-        and isinstance(result.get("paper"), Mapping)
-    ]
+    papers: list[Mapping[str, object]] = []
+    for result in results:
+        if result.get("status") != "evaluated":
+            continue
+        paper = result.get("paper")
+        if not isinstance(paper, Mapping):
+            raise ValueError("evaluated counterfactual result requires a paper object")
+        _require_current_v2_paper(paper)
+        papers.append(paper)
     skipped = [dict(result) for result in results if result.get("status") == "skipped"]
     counts = _sum_nested_counts(papers, "counts")
     baseline_mapping = _sum_section_counts(
@@ -1103,32 +1111,12 @@ def aggregate_counterfactual(
     current_repairs = _sum_section_counts(
         papers, "counterfactual", "body_repair_actions"
     )
-    baseline_links = _sum_versioned_count(
-        papers,
-        current_key="baseline_definitive_links",
-        legacy_key="definitive_links",
-    )
-    qualified_links = _sum_versioned_count(
-        papers,
-        current_key="qualified_definitive_links",
-        legacy_key="definitive_links",
-    )
+    baseline_links = _sum_required_count(papers, "baseline_definitive_links")
+    qualified_links = _sum_required_count(papers, "qualified_definitive_links")
     label_available = counts["label_relation:equal"] + counts["label_relation:unequal"]
-    rejected = _sum_versioned_count(
-        papers,
-        current_key="qualified_policy_rejections",
-        legacy_key="counterfactual_rejections",
-    )
-    rejected_exact = _sum_versioned_count(
-        papers,
-        current_key="qualified_policy_rejections_exact",
-        legacy_key="counterfactual_rejections_exact",
-    )
-    rejected_fuzzy = _sum_versioned_count(
-        papers,
-        current_key="qualified_policy_rejections_fuzzy",
-        legacy_key="counterfactual_rejections_fuzzy",
-    )
+    rejected = _sum_required_count(papers, "qualified_policy_rejections")
+    rejected_exact = _sum_required_count(papers, "qualified_policy_rejections_exact")
+    rejected_fuzzy = _sum_required_count(papers, "qualified_policy_rejections_fuzzy")
     examples = sorted(
         (
             example

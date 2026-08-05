@@ -34,7 +34,6 @@ from .resolution_diagnostics import ABSOLUTE_RESOLUTION_DIAGNOSTIC_VERSION
 from .stats import ResolutionStats
 
 Direction = Literal["preceding", "following"]
-LocalityBasis = Literal["index"]
 
 _PRECEDING_CUE = re.compile(
     r"\b(?:previous|previously|preceding|above|earlier|prior|former)\b",
@@ -52,13 +51,6 @@ class CandidateResolutionDecision:
     chosen_index: int | None
     reason: str
     diagnostics: tuple[dict[str, Any], ...]
-
-
-@dataclass(frozen=True, slots=True)
-class CandidateLocality:
-    basis: LocalityBasis
-    source_coordinate: int
-    source_coordinate_origin: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,28 +228,6 @@ def _collapse_semantic_candidates(
     return clusters
 
 
-def _common_locality(
-    *,
-    reference: dict[str, Any],
-    source_statement: InternalReferenceResolverStatementPayload,
-    clusters: tuple[_CandidateCluster, ...],
-    statement_by_index: dict[int, InternalReferenceResolverStatementPayload],
-) -> CandidateLocality:
-    del reference, clusters, statement_by_index
-    return CandidateLocality("index", source_statement["index"], "statement_index")
-
-
-def _candidate_coordinate(
-    statement: InternalReferenceResolverStatementPayload,
-    basis: LocalityBasis,
-) -> int:
-    if basis != "index":
-        raise ValueError(
-            f"statement reference locality must use indices, got {basis!r}"
-        )
-    return statement["index"]
-
-
 def _direction_cue(raw: object) -> Direction | None:
     if not isinstance(raw, str):
         return None
@@ -278,7 +248,7 @@ def _resolution_diagnostic_envelope(
     reason: str,
     namespace: str,
     matching_fields: tuple[str, ...],
-    locality: CandidateLocality | None,
+    locality_source_index: int | None,
     direction: Direction | None,
     self_removed_indices: tuple[int, ...],
     statement_by_index: dict[int, InternalReferenceResolverStatementPayload],
@@ -290,12 +260,10 @@ def _resolution_diagnostic_envelope(
         for rank, cluster in enumerate(ranked_clusters, start=1)
     }
     distances: dict[int, int] = {}
-    if locality is not None:
+    if locality_source_index is not None:
         distances = {
-            cluster.representative_index: _candidate_coordinate(
-                statement_by_index[cluster.representative_index], locality.basis
-            )
-            - locality.source_coordinate
+            cluster.representative_index: cluster.representative_index
+            - locality_source_index
             for cluster in clusters
         }
     ordered_distances = [
@@ -364,15 +332,15 @@ def _resolution_diagnostic_envelope(
             "parsed_label": parsed_label,
         },
         "mention_context": {
-            "locality_basis": locality.basis if locality is not None else None,
+            "locality_basis": ("index" if locality_source_index is not None else None),
             "locality_origin": (
-                locality.source_coordinate_origin if locality is not None else None
+                "statement_index" if locality_source_index is not None else None
             ),
             "direction": direction,
         },
         "guards": {
             "self_removed_indices": list(self_removed_indices),
-            "uniform_locality": locality is not None or len(clusters) <= 1,
+            "uniform_locality": locality_source_index is not None or len(clusters) <= 1,
         },
         "outcome": {
             "selected_index": chosen_index,
@@ -410,7 +378,7 @@ def _resolve_candidate_choice(
             reason="not_found",
             namespace=namespace,
             matching_fields=matching_fields,
-            locality=None,
+            locality_source_index=None,
             direction=_direction_cue(reference.get("raw")),
             self_removed_indices=(),
             statement_by_index=statement_by_index,
@@ -457,7 +425,7 @@ def _resolve_candidate_choice(
             reason=reason,
             namespace=namespace,
             matching_fields=matching_fields,
-            locality=None,
+            locality_source_index=None,
             direction=_direction_cue(reference.get("raw")),
             self_removed_indices=self_removed,
             statement_by_index=statement_by_index,
@@ -479,7 +447,7 @@ def _resolve_candidate_choice(
             reason=unique_reason,
             namespace=namespace,
             matching_fields=matching_fields,
-            locality=None,
+            locality_source_index=None,
             direction=_direction_cue(reference.get("raw")),
             self_removed_indices=self_removed,
             statement_by_index=statement_by_index,
@@ -491,17 +459,9 @@ def _resolve_candidate_choice(
             diagnostics=(diagnostic,),
         )
 
-    locality = _common_locality(
-        reference=reference,
-        source_statement=source_statement,
-        clusters=clusters,
-        statement_by_index=statement_by_index,
-    )
+    source_index = source_statement["index"]
     signed_distances = {
-        cluster.representative_index: _candidate_coordinate(
-            statement_by_index[cluster.representative_index], locality.basis
-        )
-        - locality.source_coordinate
+        cluster.representative_index: cluster.representative_index - source_index
         for cluster in clusters
     }
     direction = _direction_cue(reference.get("raw"))
@@ -527,9 +487,6 @@ def _resolve_candidate_choice(
             key=lambda cluster: (
                 abs(signed_distances[cluster.representative_index]),
                 0 if signed_distances[cluster.representative_index] < 0 else 1,
-                _candidate_coordinate(
-                    statement_by_index[cluster.representative_index], locality.basis
-                ),
                 cluster.representative_index,
             ),
         )
@@ -566,7 +523,7 @@ def _resolve_candidate_choice(
         reason = "deterministic_tie_break"
         tie_breaker = "stable_document_order"
     else:
-        reason = f"duplicate_nearest_{locality.basis}"
+        reason = "duplicate_nearest_index"
 
     diagnostic = _resolution_diagnostic_envelope(
         parsed_type=parsed_type,
@@ -577,7 +534,7 @@ def _resolve_candidate_choice(
         reason=reason,
         namespace=namespace,
         matching_fields=matching_fields,
-        locality=locality,
+        locality_source_index=source_index,
         direction=direction,
         self_removed_indices=self_removed,
         statement_by_index=statement_by_index,

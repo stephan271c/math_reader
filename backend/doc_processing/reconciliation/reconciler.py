@@ -1202,17 +1202,9 @@ def _reconcile_statements(
         proof_locations=proof_locations,
     )
     reference_recovery_decisions = finalize_reference_recoveries(
-        tex_result=tex_result,
         tex_rows=tex_rows,
-        llm_rows=llm_rows,
-        statements=union,
         mapping=mapping,
         plan=pending_reference_recoveries,
-        resolved_proof_owners={
-            row.proof_id: cast(int, row.owner_tex_index)
-            for row in proof_decisions
-            if row.semantic_owner_resolved
-        },
     )
     return ReconciliationResult(
         statements=tuple(union),

@@ -33,30 +33,22 @@ from doc_processing.statement_location_contracts import (
     STATEMENT_LOCATION_POLICY_ID,
     STATEMENT_LOCATION_SCHEMA_VERSION,
     BoundaryEvidence,
+    LocationAtomSourceKind,
     StatementLocationMethod,
     StatementLocationPolicyId,
     is_atomic_chunk_protection_eligible,
     is_best_effort_highlight_eligible,
+    location_atom_dedup_key,
+    location_atom_document_order_key,
+    location_atom_strength_key,
 )
 from doc_processing.text_spans import TextSpan
 
 
 MAX_LOCATION_ATOM_ANOMALIES = 16
 
-LocationEvidenceSourceKind = Literal["statement", "proof"]
+LocationEvidenceSourceKind = LocationAtomSourceKind
 LocationEvidenceFragmentShape = Literal["prefix", "suffix", "internal"]
-_SOURCE_KIND_ORDER: dict[LocationEvidenceSourceKind, int] = {
-    "statement": 0,
-    "proof": 1,
-}
-_METHOD_STRENGTH: dict[StatementLocationMethod, int] = {
-    "exact_raw": 0,
-    "exact_normalized": 1,
-    "aligned_two_sided": 2,
-    "bounded_one_sided": 3,
-    "weak_interval": 4,
-    "unlocated": 5,
-}
 
 
 class StatementLocationSpanPayload(TypedDict):
@@ -131,7 +123,7 @@ class LocationEvidenceAtom:
     line_regions: tuple[AppLineRegion, ...] = ()
 
     def __post_init__(self) -> None:
-        if self.source_kind not in _SOURCE_KIND_ORDER:
+        if self.source_kind not in {"statement", "proof"}:
             raise ValueError("unknown location atom source kind")
         if (
             not isinstance(self.span, TextSpan)
@@ -304,7 +296,7 @@ class LocationEvidenceAtom:
         method = value.get("method")
         boundaries = value.get("boundary_evidence")
         fragment_shape = value.get("fragment_shape")
-        if source_kind not in _SOURCE_KIND_ORDER:
+        if source_kind not in {"statement", "proof"}:
             raise _contract_error(
                 "source kind is invalid",
                 statement_index=statement_index,
@@ -454,8 +446,7 @@ class LocationEvidenceAtom:
 
 def _atom_strength_key(atom: LocationEvidenceAtom) -> tuple[int, ...]:
     return (
-        0 if atom.canonical else 1,
-        _METHOD_STRENGTH[atom.method],
+        *location_atom_strength_key(canonical=atom.canonical, method=atom.method),
         0 if atom.atomic_chunk_protection else 1,
         atom.tie_count,
         1 if atom.candidate_truncated else 0,
@@ -478,7 +469,11 @@ def _normalize_atoms(
         tuple[LocationEvidenceSourceKind, int, int], LocationEvidenceAtom
     ] = {}
     for atom in values:
-        key = (atom.source_kind, atom.span.start, atom.span.end)
+        key = location_atom_dedup_key(
+            source_kind=atom.source_kind,
+            start=atom.span.start,
+            end=atom.span.end,
+        )
         previous = strongest.get(key)
         if previous is None or _atom_strength_key(atom) < _atom_strength_key(previous):
             strongest[key] = atom
@@ -486,9 +481,11 @@ def _normalize_atoms(
         sorted(
             strongest.values(),
             key=lambda atom: (
-                _SOURCE_KIND_ORDER[atom.source_kind],
-                atom.span.start,
-                atom.span.end,
+                *location_atom_document_order_key(
+                    source_kind=atom.source_kind,
+                    start=atom.span.start,
+                    end=atom.span.end,
+                ),
                 *_atom_strength_key(atom),
             ),
         )

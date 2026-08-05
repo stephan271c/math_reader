@@ -421,6 +421,7 @@ def test_reviewed_proof_policy_reader_rejects_non_bounded_fixtures(
 def test_aggregate_requires_current_v2_counter_names_and_policy_sections() -> None:
     def paper(paper_id: str, counts: dict[str, int]) -> dict[str, object]:
         return {
+            "schema_version": COUNTERFACTUAL_SCHEMA_VERSION,
             "paper_id": paper_id,
             "aux_status": "available",
             "aux_mapping_count": 0,
@@ -437,34 +438,43 @@ def test_aggregate_requires_current_v2_counter_names_and_policy_sections() -> No
                 "statement_recoveries": 0,
                 "final_statement_count": 0,
             },
+            "authority_policy": {
+                "previous_strict_veto": {},
+                "qualified_production": {},
+                "deltas": {},
+            },
+            "policy_examples": [],
             "rejection_examples": [],
         }
 
-    legacy = paper(
-        "legacy",
+    first = paper(
+        "first",
         {
-            "definitive_links": 2,
-            "counterfactual_rejections": 1,
-            "counterfactual_rejections_exact": 1,
+            "baseline_definitive_links": 2,
+            "qualified_definitive_links": 2,
+            "qualified_policy_rejections": 1,
+            "qualified_policy_rejections_exact": 1,
+            "qualified_policy_rejections_fuzzy": 0,
         },
     )
-    current = paper(
-        "current",
+    second = paper(
+        "second",
         {
             "baseline_definitive_links": 3,
             "qualified_definitive_links": 4,
             "qualified_policy_rejections": 0,
+            "qualified_policy_rejections_exact": 0,
             "qualified_policy_rejections_fuzzy": 0,
         },
     )
-    current_counterfactual = cast(dict[str, object], current["counterfactual"])
+    current_counterfactual = cast(dict[str, object], second["counterfactual"])
     current_counterfactual["admitted_links"] = 1
     current_counterfactual["strict_veto_rejections_recovered"] = 1
 
     report = aggregate_counterfactual(
         (
-            {"status": "evaluated", "paper": legacy},
-            {"status": "evaluated", "paper": current},
+            {"status": "evaluated", "paper": first},
+            {"status": "evaluated", "paper": second},
         ),
         compile_aux=False,
         requested_paper_count=2,
@@ -476,6 +486,101 @@ def test_aggregate_requires_current_v2_counter_names_and_policy_sections() -> No
     assert report["counterfactual"]["rejected_exact_links"] == 1
     assert report["policy"]["production_changed"] is True
     assert report["policy"]["reassignment_performed"] is True
+
+    old_counter_names = paper(
+        "old-counters",
+        {
+            "definitive_links": 2,
+            "counterfactual_rejections": 1,
+            "counterfactual_rejections_exact": 1,
+        },
+    )
+    with pytest.raises(ValueError, match="baseline_definitive_links"):
+        aggregate_counterfactual(
+            ({"status": "evaluated", "paper": old_counter_names},),
+            compile_aux=False,
+            requested_paper_count=1,
+        )
+
+
+def test_aggregate_rejects_v1_paper_schema_explicitly() -> None:
+    paper = {
+        "schema_version": "statement-authority-counterfactual-v1",
+        "counts": {},
+    }
+
+    with pytest.raises(ValueError, match="current v2 shape"):
+        aggregate_counterfactual(
+            ({"status": "evaluated", "paper": paper},),
+            compile_aux=False,
+            requested_paper_count=1,
+        )
+
+
+@pytest.mark.parametrize(
+    ("authority_policy", "error"),
+    [
+        pytest.param(None, "authority_policy must be an object", id="missing-policy"),
+        pytest.param([], "authority_policy must be an object", id="non-object-policy"),
+        pytest.param(
+            {"qualified_production": {}, "deltas": {}},
+            "authority_policy.previous_strict_veto",
+            id="missing-previous",
+        ),
+        pytest.param(
+            {
+                "previous_strict_veto": [],
+                "qualified_production": {},
+                "deltas": {},
+            },
+            "authority_policy.previous_strict_veto",
+            id="non-object-previous",
+        ),
+        pytest.param(
+            {"previous_strict_veto": {}, "deltas": {}},
+            "authority_policy.qualified_production",
+            id="missing-qualified",
+        ),
+        pytest.param(
+            {
+                "previous_strict_veto": {},
+                "qualified_production": [],
+                "deltas": {},
+            },
+            "authority_policy.qualified_production",
+            id="non-object-qualified",
+        ),
+        pytest.param(
+            {"previous_strict_veto": {}, "qualified_production": {}},
+            "authority_policy.deltas",
+            id="missing-deltas",
+        ),
+        pytest.param(
+            {
+                "previous_strict_veto": {},
+                "qualified_production": {},
+                "deltas": [],
+            },
+            "authority_policy.deltas",
+            id="non-object-deltas",
+        ),
+    ],
+)
+def test_aggregate_requires_current_v2_authority_policy_sections(
+    authority_policy: object,
+    error: str,
+) -> None:
+    paper = {
+        "schema_version": COUNTERFACTUAL_SCHEMA_VERSION,
+        "authority_policy": authority_policy,
+    }
+
+    with pytest.raises(ValueError, match=error):
+        aggregate_counterfactual(
+            ({"status": "evaluated", "paper": paper},),
+            compile_aux=False,
+            requested_paper_count=1,
+        )
 
 
 def test_mapping_classification_separates_aliases_from_real_recoveries() -> None:

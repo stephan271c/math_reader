@@ -24,6 +24,7 @@ StatementLocationMethod = Literal[
     "weak_interval",
     "unlocated",
 ]
+LocationAtomSourceKind = Literal["statement", "proof"]
 BoundaryEvidence = Literal[
     "raw_exact",
     "case_insensitive_exact",
@@ -46,6 +47,50 @@ BOUNDARY_EVIDENCE_VALUES: Final = frozenset(get_args(BoundaryEvidence))
 BEST_EFFORT_HIGHLIGHT_BLOCKING_ANOMALIES: Final = frozenset(
     {STRUCTURAL_PAGE_GAP_ANOMALY, SHORT_MISMATCH_UNBOUNDED_ANOMALY}
 )
+_LOCATION_ATOM_SOURCE_KIND_ORDER: Final[dict[LocationAtomSourceKind, int]] = {
+    "statement": 0,
+    "proof": 1,
+}
+_LOCATION_METHOD_STRENGTH: Final[dict[StatementLocationMethod, int]] = {
+    "exact_raw": 0,
+    "exact_normalized": 1,
+    "aligned_two_sided": 2,
+    "bounded_one_sided": 3,
+    "weak_interval": 4,
+    "unlocated": 5,
+}
+
+
+def location_atom_strength_key(
+    *,
+    canonical: bool,
+    method: StatementLocationMethod,
+) -> tuple[int, int]:
+    """Return the shared strongest-first key for one location atom."""
+
+    return 0 if canonical else 1, _LOCATION_METHOD_STRENGTH[method]
+
+
+def location_atom_dedup_key(
+    *,
+    source_kind: LocationAtomSourceKind,
+    start: int,
+    end: int,
+) -> tuple[LocationAtomSourceKind, int, int]:
+    """Identify duplicate atoms without consulting consumer-owned geometry."""
+
+    return source_kind, start, end
+
+
+def location_atom_document_order_key(
+    *,
+    source_kind: LocationAtomSourceKind,
+    start: int,
+    end: int,
+) -> tuple[int, int, int]:
+    """Return the shared statement-first, document-order atom key."""
+
+    return _LOCATION_ATOM_SOURCE_KIND_ORDER[source_kind], start, end
 
 
 def is_best_effort_highlight_eligible(
@@ -89,6 +134,7 @@ __all__ = [
     "BOUNDARY_EVIDENCE_VALUES",
     "MAX_LOCATION_ATOM_REGIONS",
     "MAX_LOCATION_EVIDENCE_ATOMS",
+    "LocationAtomSourceKind",
     "SHORT_MISMATCH_UNBOUNDED_ANOMALY",
     "STATEMENT_LOCATION_METHODS",
     "STATEMENT_LOCATION_POLICY_ID",
@@ -100,4 +146,7 @@ __all__ = [
     "StatementLocationSchemaVersion",
     "is_atomic_chunk_protection_eligible",
     "is_best_effort_highlight_eligible",
+    "location_atom_dedup_key",
+    "location_atom_document_order_key",
+    "location_atom_strength_key",
 ]

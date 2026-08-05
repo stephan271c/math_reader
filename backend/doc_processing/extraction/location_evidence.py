@@ -19,8 +19,12 @@ from doc_processing.statement_location_contracts import (
     STATEMENT_LOCATION_POLICY_ID,
     STATEMENT_LOCATION_SCHEMA_VERSION,
     BoundaryEvidence,
+    LocationAtomSourceKind,
     StatementLocationMethod,
     is_atomic_chunk_protection_eligible,
+    location_atom_dedup_key,
+    location_atom_document_order_key,
+    location_atom_strength_key,
 )
 from doc_processing.statement_span_validation import StatementSpanValidation
 from doc_processing.text_spans import TextSpan
@@ -37,7 +41,6 @@ if TYPE_CHECKING:
 
 
 SHORT_MISMATCH_SOURCE_TOKEN_LIMIT = 20
-LocationAtomSourceKind = Literal["statement", "proof"]
 LocationAtomFragmentShape = Literal["prefix", "suffix", "internal"]
 logger = logging.getLogger(__name__)
 
@@ -50,14 +53,6 @@ _STRUCTURAL_BOUNDARY_EVIDENCE = frozenset(
         "part_boundary",
     }
 )
-_METHOD_RANK = {
-    "exact_raw": 5,
-    "exact_normalized": 4,
-    "aligned_two_sided": 3,
-    "bounded_one_sided": 2,
-    "weak_interval": 1,
-    "unlocated": 0,
-}
 
 
 class StatementLocationPayload(TypedDict):
@@ -157,8 +152,11 @@ class PartLocalAtomProjection:
     proof_atoms: tuple[StatementLocationAtom, ...]
 
 
-def _atom_strength(atom: StatementLocationAtom) -> tuple[int, int]:
-    return int(atom.canonical), _METHOD_RANK[atom.method]
+def _atom_strength_key(atom: StatementLocationAtom) -> tuple[int, int, int]:
+    return (
+        *location_atom_strength_key(canonical=atom.canonical, method=atom.method),
+        atom.source_order,
+    )
 
 
 def normalize_statement_location_atoms(
@@ -170,22 +168,23 @@ def normalize_statement_location_atoms(
 
     by_span: dict[tuple[LocationAtomSourceKind, int, int], StatementLocationAtom] = {}
     for atom in atoms:
-        key = (atom.source_kind, atom.span.start, atom.span.end)
+        key = location_atom_dedup_key(
+            source_kind=atom.source_kind,
+            start=atom.span.start,
+            end=atom.span.end,
+        )
         current = by_span.get(key)
-        if current is None or (_atom_strength(atom), -atom.source_order) > (
-            _atom_strength(current),
-            -current.source_order,
-        ):
+        if current is None or _atom_strength_key(atom) < _atom_strength_key(current):
             by_span[key] = atom
     retained = sorted(
         by_span.values(),
         key=lambda atom: (
-            -int(atom.canonical),
-            -_METHOD_RANK[atom.method],
-            atom.source_order,
-            0 if atom.source_kind == "statement" else 1,
-            atom.span.start,
-            atom.span.end,
+            *_atom_strength_key(atom),
+            *location_atom_document_order_key(
+                source_kind=atom.source_kind,
+                start=atom.span.start,
+                end=atom.span.end,
+            ),
         ),
     )[:MAX_LOCATION_EVIDENCE_ATOMS]
     overflow_count = len(by_span) - len(retained)
@@ -202,12 +201,12 @@ def normalize_statement_location_atoms(
         sorted(
             retained,
             key=lambda atom: (
-                0 if atom.source_kind == "statement" else 1,
-                atom.span.start,
-                atom.span.end,
-                -int(atom.canonical),
-                -_METHOD_RANK[atom.method],
-                atom.source_order,
+                *location_atom_document_order_key(
+                    source_kind=atom.source_kind,
+                    start=atom.span.start,
+                    end=atom.span.end,
+                ),
+                *_atom_strength_key(atom),
             ),
         )
     )

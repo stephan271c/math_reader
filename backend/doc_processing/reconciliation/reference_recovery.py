@@ -34,7 +34,6 @@ from ._state import (
 from .contracts import (
     ReferenceRecoveryDecision,
     ReconciliationPolicy,
-    ReconciledStatementPayload,
 )
 from .intervals import SpanIndex, conflicting_span_indices
 from .location import OcrLocationIndex, structured_location_candidates
@@ -745,20 +744,14 @@ def _finalize_reference_recovery_decisions(
 
 def finalize_reference_recoveries(
     *,
-    tex_result: TexExtractionResult,
     tex_rows: Sequence[_TexRow],
-    llm_rows: Sequence[_LlmRow],
-    statements: list[ReconciledStatementPayload],
     mapping: Mapping[int, int],
     plan: _ReferenceRecoveryPlan,
-    resolved_proof_owners: Mapping[str, int],
 ) -> tuple[ReferenceRecoveryDecision, ...]:
     """Publish reference recovery decisions after identity was finalized once."""
 
-    pending = list(plan.pending)
-    del tex_result, llm_rows, statements, resolved_proof_owners
     return _finalize_reference_recovery_decisions(
-        pending=pending,
+        pending=plan.pending,
         tex_rows=tex_rows,
         mapping=mapping,
     )
