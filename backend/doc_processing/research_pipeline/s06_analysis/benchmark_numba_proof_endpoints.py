@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
+import math
 from pathlib import Path
 from time import perf_counter
 
@@ -17,6 +19,7 @@ from doc_processing.matching.evidence import (
     _ordered_match_and_edit_counts,
     _ordered_match_and_edit_counts_python,
 )
+from doc_processing.matching.tokens import find_token_sequence_matches
 
 from .benchmark_statement_alignment_dp import AlignmentCase, load_alignment_cases
 
@@ -27,6 +30,39 @@ def _span(
     if alignment is None:
         return None
     return alignment.token_start, alignment.token_end
+
+
+def _long_proof_search_tier(case: AlignmentCase) -> str:
+    if find_token_sequence_matches(case.candidate, case.query):
+        return "full_exact"
+    for token_count in (8, 6, 4, 3):
+        prefixes = find_token_sequence_matches(
+            case.candidate,
+            case.query[:token_count],
+        )
+        suffixes = find_token_sequence_matches(
+            case.candidate,
+            case.query[-token_count:],
+        )
+        for prefix_start, prefix_end in prefixes:
+            for suffix_start, suffix_end in suffixes:
+                if (
+                    suffix_start < prefix_end
+                    or suffix_end - prefix_start > len(case.query) * 3 + 24
+                ):
+                    continue
+                evidence = _ordered_match_and_edit_counts(
+                    case.query,
+                    case.candidate[prefix_start:suffix_end],
+                )
+                if evidence[0] >= max(
+                    token_count * 2,
+                    math.ceil(len(case.query) * 0.55),
+                ):
+                    return "boundary_exact"
+    if _converged_proof_endpoint_alignment(case.query, case.candidate) is not None:
+        return "fuzzy_endpoints"
+    return "full_fallback"
 
 
 def benchmark_numba_and_proof_endpoints(
@@ -74,6 +110,7 @@ def benchmark_numba_and_proof_endpoints(
     proof_cases = [
         case for case in cases if case.source_kind == "proof" and len(case.query) >= 128
     ]
+    proof_search_tiers = Counter(_long_proof_search_tier(case) for case in proof_cases)
     started = perf_counter()
     proof_exact = [
         align_token_sequences_semi_global(case.query, case.candidate)
@@ -125,6 +162,7 @@ def benchmark_numba_and_proof_endpoints(
             else None
         ),
         "long_proof_cases": len(proof_cases),
+        "proof_search_tiers": dict(sorted(proof_search_tiers.items())),
         "proof_endpoint_fast_paths": endpoint_fast_paths,
         "proof_full_fallbacks": len(proof_cases) - endpoint_fast_paths,
         "proof_span_matches": sum(

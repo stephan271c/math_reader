@@ -8,6 +8,7 @@ from doc_processing.extraction.statement_offsets import (
     _align_token_sequences_semi_global_python,
     align_token_sequences_semi_global,
     enumerate_exact_fragment_span_matches,
+    enumerate_proof_recovery_candidates,
     enumerate_statement_recovery_candidates,
 )
 
@@ -126,46 +127,87 @@ class StatementOffsetsTests(unittest.TestCase):
                 _align_token_sequences_semi_global_python(query, candidate),
             )
 
-    def test_long_proof_uses_converged_endpoint_alignment(self) -> None:
+    def test_long_proof_short_circuits_on_full_exact_match(self) -> None:
+        proof_tokens = tuple(f"proof{index}" for index in range(160))
+        markdown = " ".join(proof_tokens)
+        context, scope, query = self._prepared(markdown, markdown)
+
+        result = enumerate_proof_recovery_candidates(
+            scope,
+            query,
+            search_context=context,
+        )
+
+        self.assertTrue(result.candidates)
+        self.assertTrue(
+            all(
+                candidate.tier in {"light_exact", "token_exact"}
+                for candidate in result.candidates
+            )
+        )
+        self.assertEqual(context.counters.proof_full_exact_short_circuits, 1)
+        self.assertEqual(context.counters.proof_boundary_exact_short_circuits, 0)
+
+    def test_long_proof_uses_exact_boundary_short_circuit(self) -> None:
         proof_tokens = tuple(f"proof{index}" for index in range(160))
         markdown_tokens = (*proof_tokens[:80], "ocrnoise", *proof_tokens[80:])
         markdown = " ".join(markdown_tokens)
         context, scope, query = self._prepared(markdown, " ".join(proof_tokens))
 
-        result = enumerate_statement_recovery_candidates(
+        result = enumerate_proof_recovery_candidates(
             scope,
             query,
-            tiers=frozenset({"semi_global"}),
             search_context=context,
-            use_proof_endpoint_fast_path=True,
+        )
+
+        [candidate] = result.candidates
+        self.assertEqual(candidate.strategy, "boundary_exact_8")
+        self.assertEqual(candidate.tier, "boundary_exact")
+        self.assertEqual(candidate.span, (0, len(markdown)))
+        self.assertEqual(context.counters.proof_boundary_exact_short_circuits, 1)
+        self.assertEqual(context.counters.proof_endpoint_fast_paths, 0)
+        self.assertEqual(context.counters.proof_endpoint_full_fallbacks, 0)
+
+    def test_long_proof_uses_converged_fuzzy_endpoints_after_boundary_misses(
+        self,
+    ) -> None:
+        proof_tokens = tuple(f"proof{index}" for index in range(160))
+        markdown_tokens = ("ocrstart", *proof_tokens[1:-1], "ocrend")
+        markdown = " ".join(markdown_tokens)
+        context, scope, query = self._prepared(markdown, " ".join(proof_tokens))
+
+        result = enumerate_proof_recovery_candidates(
+            scope,
+            query,
+            search_context=context,
         )
 
         [candidate] = result.candidates
         self.assertEqual(candidate.strategy, "proof_endpoints_16_24")
         self.assertEqual(candidate.span, (0, len(markdown)))
+        self.assertEqual(context.counters.proof_boundary_exact_short_circuits, 0)
         self.assertEqual(context.counters.proof_endpoint_fast_paths, 1)
         self.assertEqual(context.counters.proof_endpoint_full_fallbacks, 0)
 
     def test_long_proof_falls_back_when_endpoint_lengths_disagree(self) -> None:
         proof_tokens = tuple(f"proof{index}" for index in range(128))
+        fuzzy_proof = ("ocrstart", *proof_tokens[1:-1], "ocrend")
         markdown_tokens = (
             *proof_tokens[:16],
             *(f"noise{index}" for index in range(34)),
-            *proof_tokens,
+            *fuzzy_proof,
         )
         markdown = " ".join(markdown_tokens)
         context, scope, query = self._prepared(markdown, " ".join(proof_tokens))
 
-        result = enumerate_statement_recovery_candidates(
+        result = enumerate_proof_recovery_candidates(
             scope,
             query,
-            tiers=frozenset({"semi_global"}),
             search_context=context,
-            use_proof_endpoint_fast_path=True,
         )
 
         [candidate] = result.candidates
-        expected_start = markdown.index("proof0", 1)
+        expected_start = markdown.index("ocrstart")
         self.assertEqual(candidate.strategy, "semi_global")
         self.assertEqual(candidate.span, (expected_start, len(markdown)))
         self.assertEqual(context.counters.proof_endpoint_fast_paths, 0)

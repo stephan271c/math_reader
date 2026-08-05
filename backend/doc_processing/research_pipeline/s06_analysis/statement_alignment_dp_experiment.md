@@ -29,6 +29,16 @@ while warm evidence time fell from 14.25s to 0.13s (110.9x). On the archived
 1612 replay, evidence time fell from 5.94s to 0.76s including cold compilation,
 and the complete location stage fell from 13.93s to 8.59s.
 
+Long-proof candidate recovery now stops at the first sufficiently strong tier:
+complete exact, exact prefix/suffix boundaries, convergent fuzzy endpoints,
+complete Numba alignment, then fragments. In the same 101 long-proof windows,
+81 stopped at complete token exact, 18 stopped at exact boundaries, and two
+required full alignment; none needed the fuzzy endpoint tier after the stronger
+tiers ran first. On the 1612 replay this reduced proof candidate recovery from
+1.86s to 1.10s, exact-fragment enumeration from 0.97s to 0.32s, evidence
+computations from 972 to 743, and complete location from 8.59s to 7.97s while
+preserving the statement-index and RAG oracle.
+
 The archived `2012.40013v2` replay retained its complete statement-index and
 RAG oracle after bypassing only its stale extraction-prompt run-key assertion.
 Under `cProfile`, total replay time fell from 35.73s to 32.56s, statement/proof

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from typing import Literal
 
@@ -51,6 +51,7 @@ class StatementSemiGlobalAlignment:
 StatementRecoveryCandidateTier = Literal[
     "light_exact",
     "token_exact",
+    "boundary_exact",
     "two_sided",
     "semi_global",
     "exact_fragment",
@@ -853,7 +854,8 @@ def _enumerate_approximate_candidates(
     end_at: int | None,
     max_candidates: int,
     search_context: PreparedStatementSearchContext | None,
-    use_proof_endpoint_fast_path: bool,
+    selected_tiers: frozenset[StatementRecoveryCandidateTier],
+    require_proof_endpoints: bool,
 ) -> StatementRecoveryCandidateResult:
     query_values = query.token_values
     if len(query_values) < 3 or not scope.token_values or max_candidates < 1:
@@ -883,7 +885,9 @@ def _enumerate_approximate_candidates(
     _count, query_anchor_index, _anchor_value, anchor_indices = min(anchor_options)
     truncated = len(anchor_indices) > max_candidates
     truncated_tiers: frozenset[StatementRecoveryCandidateTier] = (
-        frozenset({"semi_global", "fuzzy_fragment"}) if truncated else frozenset()
+        selected_tiers & frozenset({"semi_global", "fuzzy_fragment"})
+        if truncated
+        else frozenset()
     )
     slack = max(8, len(query_values) // 2)
     seen_windows: set[tuple[int, int]] = set()
@@ -913,10 +917,7 @@ def _enumerate_approximate_candidates(
         window_overlap = sum((query_counts & Counter(window_values)).values())
         if window_overlap < minimum_alignment_support:
             continue
-        if (
-            use_proof_endpoint_fast_path
-            and len(query_values) >= _LONG_PROOF_ENDPOINT_MIN_TOKENS
-        ):
+        if require_proof_endpoints:
             endpoint_candidate = _proof_endpoint_candidate(
                 scope,
                 query,
@@ -933,9 +934,7 @@ def _enumerate_approximate_candidates(
                     candidates.append(endpoint_candidate)
                 if search_context is not None:
                     search_context.counters.proof_endpoint_fast_paths += 1
-                continue
-            if search_context is not None:
-                search_context.counters.proof_endpoint_full_fallbacks += 1
+            continue
         alignment = align_token_sequences_semi_global(
             query_values,
             window_values,
@@ -962,7 +961,8 @@ def _enumerate_approximate_candidates(
         else:
             evidence = None
         if (
-            evidence is not None
+            "semi_global" in selected_tiers
+            and evidence is not None
             and evidence.ordered_match_count >= minimum_group_support
         ):
             supported_query_indices = {
@@ -997,7 +997,10 @@ def _enumerate_approximate_candidates(
                 )
             )
 
-        if len(query_values) < _MIN_EXACT_FRAGMENT_TOKENS:
+        if (
+            "fuzzy_fragment" not in selected_tiers
+            or len(query_values) < _MIN_EXACT_FRAGMENT_TOKENS
+        ):
             continue
         for island_index, island in enumerate(group.supported_islands):
             if len(island.supported_pairs) < minimum_fragment_support:
@@ -1177,10 +1180,11 @@ def enumerate_two_sided_recovery_candidates(
 _CANDIDATE_TIER_ORDER: dict[StatementRecoveryCandidateTier, int] = {
     "light_exact": 0,
     "token_exact": 1,
-    "two_sided": 2,
-    "semi_global": 3,
-    "exact_fragment": 4,
-    "fuzzy_fragment": 5,
+    "boundary_exact": 2,
+    "two_sided": 3,
+    "semi_global": 4,
+    "exact_fragment": 5,
+    "fuzzy_fragment": 6,
 }
 
 
@@ -1193,7 +1197,6 @@ def enumerate_statement_recovery_candidates(
     max_approximate_candidates: int = 256,
     tiers: frozenset[StatementRecoveryCandidateTier] | None = None,
     search_context: PreparedStatementSearchContext | None = None,
-    use_proof_endpoint_fast_path: bool = False,
 ) -> StatementRecoveryCandidateResult:
     """Prepare every shared evidence tier without applying consumer policy.
 
@@ -1292,7 +1295,8 @@ def enumerate_statement_recovery_candidates(
             end_at=end_at,
             max_candidates=max_approximate_candidates,
             search_context=search_context,
-            use_proof_endpoint_fast_path=use_proof_endpoint_fast_path,
+            selected_tiers=approximate_tiers,
+            require_proof_endpoints=False,
         )
         candidates.extend(
             candidate
@@ -1310,6 +1314,97 @@ def enumerate_statement_recovery_candidates(
     return StatementRecoveryCandidateResult(
         candidates=tuple(candidates),
         truncated_tiers=approximate.truncated_tiers & approximate_tiers,
+    )
+
+
+def enumerate_proof_recovery_candidates(
+    scope: PreparedStatementSearchScope,
+    query: PreparedStatementSearchQuery,
+    *,
+    start_at: int = 0,
+    end_at: int | None = None,
+    max_approximate_candidates: int = 256,
+    search_context: PreparedStatementSearchContext | None = None,
+) -> StatementRecoveryCandidateResult:
+    """Recover proofs with exact boundaries before content-wide fallback work."""
+
+    if len(query.token_values) < _LONG_PROOF_ENDPOINT_MIN_TOKENS:
+        return enumerate_statement_recovery_candidates(
+            scope,
+            query,
+            start_at=start_at,
+            end_at=end_at,
+            max_approximate_candidates=max_approximate_candidates,
+            search_context=search_context,
+        )
+
+    exact = enumerate_statement_recovery_candidates(
+        scope,
+        query,
+        start_at=start_at,
+        end_at=end_at,
+        tiers=frozenset({"light_exact", "token_exact"}),
+        search_context=search_context,
+    )
+    if exact.candidates:
+        if search_context is not None:
+            search_context.counters.proof_full_exact_short_circuits += 1
+        return exact
+
+    boundary_candidates = tuple(
+        replace(
+            candidate,
+            tier="boundary_exact",
+            strategy=candidate.strategy.replace("two_sided_", "boundary_exact_"),
+        )
+        for candidate in enumerate_two_sided_recovery_candidates(
+            scope,
+            query,
+            start_at=start_at,
+            end_at=end_at,
+            search_context=search_context,
+        )
+    )
+    if boundary_candidates:
+        if search_context is not None:
+            search_context.counters.proof_boundary_exact_short_circuits += 1
+        return StatementRecoveryCandidateResult(boundary_candidates)
+
+    endpoint_candidates = _enumerate_approximate_candidates(
+        scope,
+        query,
+        start_at=start_at,
+        end_at=end_at,
+        max_candidates=max_approximate_candidates,
+        search_context=search_context,
+        selected_tiers=frozenset({"semi_global"}),
+        require_proof_endpoints=True,
+    )
+    if endpoint_candidates.candidates:
+        return endpoint_candidates
+    if search_context is not None:
+        search_context.counters.proof_endpoint_full_fallbacks += 1
+
+    complete = enumerate_statement_recovery_candidates(
+        scope,
+        query,
+        start_at=start_at,
+        end_at=end_at,
+        max_approximate_candidates=max_approximate_candidates,
+        tiers=frozenset({"semi_global"}),
+        search_context=search_context,
+    )
+    if complete.candidates:
+        return complete
+
+    return enumerate_statement_recovery_candidates(
+        scope,
+        query,
+        start_at=start_at,
+        end_at=end_at,
+        max_approximate_candidates=max_approximate_candidates,
+        tiers=frozenset({"exact_fragment", "fuzzy_fragment"}),
+        search_context=search_context,
     )
 
 
@@ -1416,6 +1511,7 @@ __all__ = [
     "enumerate_light_exact_span_matches",
     "enumerate_offset_token_exact_span_matches",
     "enumerate_prefix_recovery_span_matches",
+    "enumerate_proof_recovery_candidates",
     "enumerate_statement_recovery_candidates",
     "enumerate_two_sided_recovery_candidates",
     "statement_recovery_candidate_from_match",

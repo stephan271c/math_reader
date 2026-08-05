@@ -42,6 +42,7 @@ from .statement_offsets import (
     StatementRecoveryCandidate,
     StatementRecoveryCandidateResult,
     enumerate_prefix_recovery_span_matches,
+    enumerate_proof_recovery_candidates,
     enumerate_statement_recovery_candidates,
     statement_recovery_candidate_from_match,
 )
@@ -539,11 +540,10 @@ def _proof_candidates(
     proof_query = context.prepare_query(request.proof_text)
     counters.proof_light_exact_queries += 1
     counters.proof_token_exact_queries += 1
-    return enumerate_statement_recovery_candidates(
+    return enumerate_proof_recovery_candidates(
         scope,
         proof_query,
         search_context=context,
-        use_proof_endpoint_fast_path=True,
     )
 
 

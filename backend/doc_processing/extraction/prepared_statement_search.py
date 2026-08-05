@@ -31,6 +31,8 @@ class StatementSearchPreparationCounters:
     query_preparations: int = 0
     bounded_projection_queries: int = 0
     bounded_token_queries: int = 0
+    proof_full_exact_short_circuits: int = 0
+    proof_boundary_exact_short_circuits: int = 0
     proof_endpoint_fast_paths: int = 0
     proof_endpoint_full_fallbacks: int = 0
 

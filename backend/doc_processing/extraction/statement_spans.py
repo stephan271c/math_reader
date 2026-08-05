@@ -40,7 +40,10 @@ from .proof_assignment import (
     ProofOwnerRequest,
     assign_part_local_proofs,
 )
-from .statement_offsets import enumerate_statement_recovery_candidates
+from .statement_offsets import (
+    enumerate_proof_recovery_candidates,
+    enumerate_statement_recovery_candidates,
+)
 
 _PARTIAL_STATEMENT_TOKEN_COVERAGE = 0.70
 _SUFFIX_ANCHOR_TOKEN_COUNTS = (16, 12, 8)
@@ -712,11 +715,10 @@ def locate_standalone_proof_span(
         document_markdown=document_markdown,
         context=context,
     )
-    candidate_result = enumerate_statement_recovery_candidates(
+    candidate_result = enumerate_proof_recovery_candidates(
         scope,
         query,
         search_context=context,
-        use_proof_endpoint_fast_path=True,
     )
     global_occurrence_count = len(candidate_result.candidates)
     if extraction_part is not None and not candidate_result.candidates:
