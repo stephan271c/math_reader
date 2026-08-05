@@ -7,6 +7,7 @@ import math
 from typing import TYPE_CHECKING, Literal, TypedDict
 
 from doc_processing.matching.content import ContentGateThresholds
+from doc_processing.latex_utils.references.normalization import normalize_type
 from doc_processing.tex_source.contracts import ProofOwnershipResolution
 
 from .statement_body_repair import StatementBodyRepairDecision
@@ -15,14 +16,15 @@ from .statement_linker import (
     StatementLinkDiagnostics,
     StatementLinkIdentityConflict,
 )
+from .statement_identity import StatementIdentityDecision
 
 if TYPE_CHECKING:
     from doc_processing.extraction.contracts import ExtractedReferencePayload
     from doc_processing.extraction.statement_location import CanonicalStatementLocation
 
 
-RECONCILIATION_SCHEMA_VERSION = 5
-RECONCILIATION_POLICY_VERSION = "merged-row-recovery-v1"
+RECONCILIATION_SCHEMA_VERSION = 6
+RECONCILIATION_POLICY_VERSION = "statement-identity-v1"
 
 ProofDecisionKind = Literal[
     "attached",
@@ -357,6 +359,7 @@ class ProofDecision:
     decision: ProofDecisionKind
     owner_final_index: int | None
     location_method: str | None
+    proof_text_origin: StatementTextOrigin | None = None
     markdown_start_offset: int | None = None
     markdown_end_offset: int | None = None
     score: float | None = None
@@ -402,13 +405,23 @@ class ProofDecision:
                 raise ValueError("proof span offsets must be integers")
             if start < 0 or start >= end:
                 raise ValueError("proof span must be ordered")
-        if self.decision == "attached" and (
-            self.owner_tex_id is None
-            or self.owner_tex_index is None
-            or self.owner_final_index is None
-            or self.markdown_start_offset is None
-        ):
-            raise ValueError("attached proof requires an admitted owner and OCR span")
+        if self.decision == "attached":
+            if (
+                self.owner_tex_id is None
+                or self.owner_tex_index is None
+                or self.owner_final_index is None
+                or self.proof_text_origin not in {"ocr", "tex"}
+            ):
+                raise ValueError("attached proof requires an admitted owner and origin")
+            if self.proof_text_origin == "ocr" and self.markdown_start_offset is None:
+                raise ValueError("OCR proof attachment requires a Markdown span")
+            if self.proof_text_origin == "tex" and (
+                self.markdown_start_offset is not None
+                or self.location_method is not None
+            ):
+                raise ValueError("TeX proof attachment cannot claim OCR location")
+        if self.decision == "already_complete" and self.proof_text_origin != "llm":
+            raise ValueError("existing complete proof must retain its LLM origin")
         if (self.ownership.status == "resolved") != (self.owner_tex_index is not None):
             raise ValueError("resolved proof ownership requires its TeX owner index")
 
@@ -423,6 +436,9 @@ class ReconciliationResult:
     link_decisions: tuple[StatementLinkDecision, ...]
     body_repair_decisions: tuple[StatementBodyRepairDecision, ...]
     proof_decisions: tuple[ProofDecision, ...]
+    statement_identity_decisions: tuple[StatementIdentityDecision, ...] = field(
+        default_factory=tuple
+    )
     statement_link_identity_conflicts: tuple[StatementLinkIdentityConflict, ...] = (
         field(default_factory=tuple)
     )
@@ -466,6 +482,27 @@ class ReconciliationResult:
             raise ValueError(
                 "final statement text origins must cover the union exactly once"
             )
+        if self.statement_identity_decisions and (
+            len(self.statement_identity_decisions) != len(self.statements)
+            or any(
+                not isinstance(row, StatementIdentityDecision)
+                for row in self.statement_identity_decisions
+            )
+        ):
+            raise ValueError(
+                "reconciled statement identities must cover the union exactly once"
+            )
+        if self.statement_identity_decisions:
+            for statement, identity in zip(
+                self.statements, self.statement_identity_decisions, strict=True
+            ):
+                if (
+                    normalize_type(statement.get("type")) != identity.canonical_type
+                    or statement.get("author_label") != identity.canonical_author_label
+                ):
+                    raise ValueError(
+                        "published statement identity disagrees with its decision"
+                    )
         if len({row.tex_id for row in self.link_decisions}) != len(self.link_decisions):
             raise ValueError("statement link TeX identities must be unique")
         conflict_pairs = tuple(
@@ -644,4 +681,5 @@ __all__ = [
     "ReconciliationPolicy",
     "ReconciliationResult",
     "StatementTextOrigin",
+    "StatementIdentityDecision",
 ]

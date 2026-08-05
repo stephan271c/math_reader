@@ -127,12 +127,31 @@ def test_observability_counts_only_production_link_and_body_decisions() -> None:
             "ambiguous": 0,
             "unowned": 0,
             "before_owner": 0,
+            "structural_owned": 0,
+            "exact_label_owned": 0,
+            "ocr_text": 0,
+            "tex_text": 0,
+            "llm_text": 0,
+            "location_abstained": 0,
         },
         "body_repair_counts": {
             "total": 1,
             "kept": 1,
             "replaced_from_ocr": 0,
             "replaced_from_tex": 0,
+        },
+        "identity_counts": {
+            "total": 0,
+            "unchanged": 0,
+            "corrected_type": 0,
+            "corrected_label": 0,
+            "corrected_type_and_label": 0,
+            "recovered": 0,
+            "untrusted_aux": 0,
+            "non_primary_label": 0,
+            "duplicate_label": 0,
+            "ocr_contradiction": 0,
+            "ambiguous_conflict": 0,
         },
         "merged_row_recovery_counts": {
             "detected": 0,
@@ -200,7 +219,9 @@ def test_observability_reports_split_abstention_and_label_conflict_examples() ->
         (
             StatementLinkLlmRow(
                 "part.json#0",
-                body,
+                PreparedStatementContent.from_text(
+                    "Every compact alpha space admits one finite cover."
+                ),
                 author_label="7.7",
                 canonical_type="remark",
                 start_offset=10,

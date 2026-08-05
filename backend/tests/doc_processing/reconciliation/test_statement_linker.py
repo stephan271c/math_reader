@@ -22,6 +22,11 @@ from doc_processing.reconciliation.statement_linker import (
     StatementLinkTexRow,
     link_statements as _link_statements,
 )
+from doc_processing.tex_source.contracts import (
+    TexSourceSpan,
+    TexStatementNumberAuthority,
+)
+from doc_processing.latex_utils.references.normalization import SourceLabelKey
 
 
 def _tex(tex_id: str, text: str) -> StatementLinkTexRow:
@@ -30,6 +35,25 @@ def _tex(tex_id: str, text: str) -> StatementLinkTexRow:
 
 def _llm(llm_id: str, text: str) -> StatementLinkLlmRow:
     return StatementLinkLlmRow(llm_id, PreparedStatementContent.from_text(text))
+
+
+def _authoritative_number(number: str) -> TexStatementNumberAuthority:
+    return TexStatementNumberAuthority(
+        authoritative=True,
+        reason="authoritative",
+        label_role="primary",
+        source_label=SourceLabelKey("thm:test"),
+        source_span=TexSourceSpan("paper.tex", 0, 10, 1, 1),
+        display_number=number,
+        canonical_display_number=number,
+        active_definition_count=1,
+        mapping_origin="fresh_success",
+        aux_file="paper.aux",
+        compile_target="paper.tex",
+        engine="pdflatex",
+        attempt_ordinal=1,
+        selected_root="paper.tex",
+    )
 
 
 def link_statements(
@@ -70,7 +94,7 @@ def test_exact_unique_statement_links_without_a_second_match_class() -> None:
     assert decision.linker_version == STATEMENT_LINKER_VERSION
 
 
-def test_canonical_unequal_author_labels_veto_selected_identity() -> None:
+def test_unique_exact_identity_can_link_despite_unequal_author_labels() -> None:
     body = "Every compact alpha space admits one finite beta cover."
     content = PreparedStatementContent.from_text(body)
 
@@ -81,6 +105,7 @@ def test_canonical_unequal_author_labels_veto_selected_identity() -> None:
                 content,
                 author_label="7.8",
                 canonical_type="example",
+                number_authority=_authoritative_number("7.8"),
             )
         ],
         [
@@ -95,28 +120,11 @@ def test_canonical_unequal_author_labels_veto_selected_identity() -> None:
         ],
     )
 
-    assert decision.outcome == "unlinked"
-    assert decision.reason == "label_identity_conflict"
-    assert decision.identity_conflict is not None
-    assert decision.identity_conflict.to_payload() == {
-        "evidence": "canonical_unequal_author_labels",
-        "tex_id": "tex-7.8",
-        "llm_stable_id": "part.json#77",
-        "tex_label": "7.8",
-        "llm_label": "7.7",
-        "tex_type": "example",
-        "llm_type": "remark",
-        "llm_start_offset": 100,
-        "llm_end_offset": 200,
-        "exact_safe": True,
-        "scores": {
-            "overlap_count": 9,
-            "tex_recall": 1.0,
-            "llm_precision": 1.0,
-            "ordered_similarity": 1.0,
-        },
-        "command_evidence_category": "exact_semantic_agreement",
-    }
+    assert decision.outcome == "linked"
+    assert decision.reason is None
+    assert decision.identity_conflict is None
+    assert decision.assignment_method == "exact_anchor"
+    assert decision.correction_margin == 1.0
 
 
 @pytest.mark.parametrize(
@@ -159,7 +167,7 @@ def test_label_veto_preserves_equal_missing_and_noncanonical_label_pairs(
     assert decision.identity_conflict is None
 
 
-def test_label_conflict_is_excluded_before_reassignment_to_valid_alternative() -> None:
+def test_unique_exact_identity_owns_link_over_weaker_equal_label_alternative() -> None:
     complete = PreparedStatementContent.from_text(
         "Every compact alpha space admits one finite beta cover with stable data."
     )
@@ -174,6 +182,7 @@ def test_label_conflict_is_excluded_before_reassignment_to_valid_alternative() -
                 complete,
                 author_label="7.8",
                 canonical_type="example",
+                number_authority=_authoritative_number("7.8"),
             )
         ],
         [
@@ -196,10 +205,67 @@ def test_label_conflict_is_excluded_before_reassignment_to_valid_alternative() -
 
     [decision] = run.decisions
     assert decision.outcome == "linked"
-    assert decision.llm_stable_id == "part.json#valid"
+    assert decision.llm_stable_id == "part.json#bad"
     assert decision.identity_conflict is None
-    [rejected] = run.identity_conflicts
-    assert rejected.llm_stable_id == "part.json#bad"
+    assert run.identity_conflicts == ()
+
+
+def test_unique_near_identity_passes_the_label_correction_gate() -> None:
+    tex_body = " ".join(f"token{index}" for index in range(30))
+    llm_body = tex_body.replace("token29", "replacement29")
+
+    [decision] = link_statements(
+        [
+            StatementLinkTexRow(
+                "tex-near",
+                PreparedStatementContent.from_text(tex_body),
+                author_label="4.5",
+                number_authority=_authoritative_number("4.5"),
+            )
+        ],
+        [
+            StatementLinkLlmRow(
+                "part#near",
+                PreparedStatementContent.from_text(llm_body),
+                author_label="4.6",
+            )
+        ],
+    )
+
+    assert decision.outcome == "linked"
+    assert decision.exact_safe is False
+    assert decision.assignment_method == "monotonic_assignment"
+    assert decision.correction_margin is not None
+    assert decision.correction_margin >= 0.08
+
+
+def test_untrusted_number_keeps_the_unequal_label_veto() -> None:
+    body = "Every compact alpha space admits one finite beta cover."
+    content = PreparedStatementContent.from_text(body)
+
+    [decision] = link_statements(
+        [StatementLinkTexRow("tex", content, author_label="4.5")],
+        [StatementLinkLlmRow("llm", content, author_label="4.6")],
+    )
+
+    assert decision.outcome == "unlinked"
+    assert decision.reason == "label_identity_conflict"
+
+
+def test_duplicate_equal_bodies_have_no_safe_label_correction_margin() -> None:
+    body = "Every compact alpha space admits one finite beta cover."
+    content = PreparedStatementContent.from_text(body)
+
+    decisions = link_statements(
+        [
+            StatementLinkTexRow("tex-a", content, author_label="4.5"),
+            StatementLinkTexRow("tex-b", content, author_label="4.7"),
+        ],
+        [StatementLinkLlmRow("part#0", content, author_label="4.6")],
+    )
+
+    assert all(decision.outcome == "unlinked" for decision in decisions)
+    assert all(decision.reason == "label_identity_conflict" for decision in decisions)
 
 
 def test_production_diagnostics_expose_bounded_work_and_order_disposition() -> None:

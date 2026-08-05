@@ -329,8 +329,6 @@ class StatementRowLocationResult:
     proof_text: str | None = None
     proof_location: LocatedSpan | None = None
     proof_decision: ProofOwnerDecision | None = None
-    owner_type: str | None = None
-    owner_label: str | None = None
     statement_atoms: tuple[location_evidence.StatementLocationAtom, ...] = ()
     proof_atoms: tuple[location_evidence.StatementLocationAtom, ...] = ()
 
@@ -382,10 +380,6 @@ class StatementRowLocationResult:
             raise ValueError("abstention reason must be a non-empty string")
         if self.proof_text is not None and not isinstance(self.proof_text, str):
             raise TypeError("proof text must be a string or None")
-        if self.owner_type is not None and not isinstance(self.owner_type, str):
-            raise TypeError("proof owner type must be a string or None")
-        if self.owner_label is not None and not isinstance(self.owner_label, str):
-            raise TypeError("proof owner label must be a string or None")
         if self.proof_location is not None and not isinstance(
             self.proof_location, LocatedSpan
         ):
@@ -413,8 +407,6 @@ class StatementLocationRequest:
     statement_text: str
     extraction_part: ExtractionPart | None
     proof_text: str | None = None
-    owner_type: str | None = None
-    owner_label: str | None = None
 
 
 @dataclass(slots=True)
@@ -1726,8 +1718,6 @@ def _locate_statement_rows_and_spans(
                 proof_candidate_result=proof_candidate_result,
                 proof_global_occurrence_count=proof_global_occurrence_count,
                 proof_text=request.proof_text,
-                owner_type=request.owner_type,
-                owner_label=request.owner_label,
                 statement_atoms=statement_atoms,
                 abstention_reason=(
                     None
@@ -1747,8 +1737,6 @@ def _locate_statement_rows_and_spans(
             prepared_scope=result.prepared_scope,
             proof_text=request.proof_text or "",
             owner_span=result.location.document_span,
-            owner_type=request.owner_type,
-            owner_label=request.owner_label,
             candidate_result=result.proof_candidate_result,
             outside_part_occurrence_count=result.proof_global_occurrence_count,
         )

@@ -16,6 +16,7 @@ from doc_processing.tex_source.contracts import TexStatement
 from .location import OcrLocationDecision
 from .statement_body_repair import StatementBodyRepairDecision
 from .statement_linker import StatementLinkDecision, StatementLinkIdentityConflict
+from .statement_identity import StatementIdentityDecision
 
 
 @dataclass(slots=True)
@@ -59,6 +60,9 @@ class _TexRow:
     recovery_uses_tex: bool = False
     merged_recovery_llm_id: str | None = None
     location_decision: OcrLocationDecision | None = None
+    identity_decision: StatementIdentityDecision | None = None
+    ocr_heading_type: str | None = None
+    ocr_heading_label: str | None = None
 
 
 def _require_link_decision(

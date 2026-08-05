@@ -27,6 +27,7 @@ from .statement_linker import (
     _bounded_command_evidence,
     canonical_author_label,
 )
+from .statement_identity import resolve_statement_identity
 
 
 _MERGED_SEGMENT_GATE = ContentGateThresholds(6, 0.97, 0.97, 0.95)
@@ -48,7 +49,6 @@ def _segment_span(row: _TexRow, llm_span: TextSpan) -> TextSpan | None:
     if (
         evidence is None
         or evidence.approximate
-        or evidence.heading_kind == "proof"
         or decision is None
         or decision.accepted is None
         or decision.evidence_grade != "complete"
@@ -187,6 +187,13 @@ def _apply_split(
     llm.location = location
     llm.tex_index = owner.position
     owner.link_decision = link
+    owner.identity_decision = resolve_statement_identity(
+        statement=owner.statement,
+        link=link,
+        llm_stable_id=llm.stable_id,
+        original_llm_type=shortened.type,
+        original_llm_author_label=shortened.author_label,
+    )
     owner.canonical_location = location
     owner.decision = replace(
         owner.decision,

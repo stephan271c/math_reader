@@ -30,6 +30,7 @@ from .resolved_graph import (
 from .prepared_tex_references import (
     PreparedTexMentionFacts,
     PreparedTexReferenceView,
+    PreparedTexStatementFacts,
     PreparedTexTargetFacts,
     prepare_tex_reference_view,
 )
@@ -41,6 +42,7 @@ TexEdgeDecisionKind = Literal[
     "projected",
     "ambiguous_locator_appended",
     "self_target",
+    "custom_target_unrepresented",
     "non_statement_target",
     "equation_target_retained",
     "source_absent",
@@ -93,6 +95,7 @@ _APPLICATION_TEX_EDGE_DECISIONS: frozenset[TexEdgeDecisionKind] = frozenset(
 _BOUNDED_TEX_CONFLICT_DECISIONS = {
     "target_identity_conflict",
     "target_absent",
+    "custom_target_unrepresented",
 }
 
 
@@ -122,6 +125,10 @@ class TexReferenceEdge:
     target_type: str
     target_label: str | None
     target_display_number: str | None
+    target_source_environment: str | None = None
+    target_source_title: str | None = None
+    target_display_type: str | None = None
+    target_type_mapping: str | None = None
 
     def __post_init__(self) -> None:
         _require_non_empty_string(self.mention_id, field="TeX edge mention_id")
@@ -161,6 +168,21 @@ class TexReferenceEdge:
             or normalize_reference_label_canonical(self.target_display_number)
         ):
             raise ValueError("TeX reference edge target requires a usable locator")
+        if self.target_type_mapping not in {
+            None,
+            "exact",
+            "alias",
+            "neutral",
+            "legacy_unknown",
+        }:
+            raise ValueError("TeX reference edge has unknown source-type mapping")
+        for field_name, value in (
+            ("target_source_environment", self.target_source_environment),
+            ("target_source_title", self.target_source_title),
+            ("target_display_type", self.target_display_type),
+        ):
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"TeX reference edge {field_name} must be non-empty")
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,6 +201,11 @@ class TexEdgeDecision:
     identity_conflict_fields: tuple[TargetIdentityConflictField, ...] = ()
     expected_identity: StatementTargetIdentity | None = None
     observed_identity: StatementTargetIdentity | None = None
+    target_source_environment: str | None = None
+    target_source_title: str | None = None
+    target_display_type: str | None = None
+    target_canonical_type: str | None = None
+    target_type_mapping: str | None = None
 
     def __post_init__(self) -> None:
         _require_non_empty_string(self.mention_id, field="TeX decision mention_id")
@@ -248,6 +275,26 @@ class TexEdgeDecision:
             )
         if target_absent and self.identity_conflict_fields != ("target_presence",):
             raise ValueError("target-absent decisions require target_presence conflict")
+        if self.target_canonical_type is not None and (
+            normalize_type(self.target_canonical_type) != self.target_canonical_type
+        ):
+            raise ValueError("TeX decision canonical target type is invalid")
+        if self.target_type_mapping not in {
+            None,
+            "exact",
+            "alias",
+            "neutral",
+            "legacy_unknown",
+        }:
+            raise ValueError("TeX decision source-type mapping is invalid")
+        for field_name in (
+            "target_source_environment",
+            "target_source_title",
+            "target_display_type",
+        ):
+            value = getattr(self, field_name)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"TeX decision {field_name} must be non-empty")
 
 
 TexEdgeBuildItem = TexReferenceEdge | TexEdgeDecision
@@ -335,6 +382,19 @@ class TexReferenceProjectionTotals:
     valid_statement_edges: int = 0
     corrected_existing_edges: int = 0
     skipped_conflicts: int = 0
+    custom_references_retained: int = 0
+    custom_references_skipped: int = 0
+    represented_custom_targets: int = 0
+    unrepresented_custom_targets: int = 0
+    neutral_type_projections: int = 0
+    genuine_non_statement_targets: int = 0
+    bibliography_targets: int = 0
+    section_targets: int = 0
+    figure_targets: int = 0
+    table_targets: int = 0
+    item_targets: int = 0
+    label_targets: int = 0
+    non_math_targets: int = 0
 
     def __post_init__(self) -> None:
         for field_name, value in self.to_payload().items():
@@ -358,6 +418,19 @@ class TexReferenceProjectionTotals:
             "valid_statement_edges": self.valid_statement_edges,
             "corrected_existing_edges": self.corrected_existing_edges,
             "skipped_conflicts": self.skipped_conflicts,
+            "custom_references_retained": self.custom_references_retained,
+            "custom_references_skipped": self.custom_references_skipped,
+            "represented_custom_targets": self.represented_custom_targets,
+            "unrepresented_custom_targets": self.unrepresented_custom_targets,
+            "neutral_type_projections": self.neutral_type_projections,
+            "genuine_non_statement_targets": self.genuine_non_statement_targets,
+            "bibliography_targets": self.bibliography_targets,
+            "section_targets": self.section_targets,
+            "figure_targets": self.figure_targets,
+            "table_targets": self.table_targets,
+            "item_targets": self.item_targets,
+            "label_targets": self.label_targets,
+            "non_math_targets": self.non_math_targets,
         }
 
     @classmethod
@@ -368,9 +441,35 @@ class TexReferenceProjectionTotals:
         skipped_conflicts = {
             "target_identity_conflict",
             "target_absent",
+            "custom_target_unrepresented",
         }
         valid_count = sum(counts[kind] for kind in _APPLICATION_TEX_EDGE_DECISIONS)
         skipped_count = sum(counts[kind] for kind in skipped_conflicts)
+        custom = [
+            decision
+            for decision in decisions
+            if decision.target_type_mapping == "neutral"
+        ]
+        retained_custom = sum(
+            decision.decision in _APPLICATION_TEX_EDGE_DECISIONS for decision in custom
+        )
+        represented_custom_target_indices = {
+            decision.target_tex_index
+            for decision in custom
+            if decision.target_tex_index is not None
+            and decision.target_final_index is not None
+        }
+        unrepresented_custom_target_indices = {
+            decision.target_tex_index
+            for decision in custom
+            if decision.target_tex_index is not None
+            and decision.decision == "custom_target_unrepresented"
+        } - represented_custom_target_indices
+        non_statement = [
+            decision
+            for decision in decisions
+            if decision.decision == "non_statement_target"
+        ]
         return cls(
             mentions_considered=len(decisions),
             eligible_statement_edges=valid_count + skipped_count,
@@ -388,6 +487,33 @@ class TexReferenceProjectionTotals:
             valid_statement_edges=valid_count,
             corrected_existing_edges=counts["corrected"],
             skipped_conflicts=skipped_count,
+            custom_references_retained=retained_custom,
+            custom_references_skipped=len(custom) - retained_custom,
+            represented_custom_targets=len(represented_custom_target_indices),
+            unrepresented_custom_targets=len(unrepresented_custom_target_indices),
+            neutral_type_projections=retained_custom,
+            genuine_non_statement_targets=len(non_statement),
+            bibliography_targets=sum(
+                decision.target_kind == "bibliography" for decision in non_statement
+            ),
+            section_targets=sum(
+                decision.target_kind == "section" for decision in non_statement
+            ),
+            figure_targets=sum(
+                decision.target_kind == "figure" for decision in non_statement
+            ),
+            table_targets=sum(
+                decision.target_kind == "table" for decision in non_statement
+            ),
+            item_targets=sum(
+                decision.target_kind == "item" for decision in non_statement
+            ),
+            label_targets=sum(
+                decision.target_kind == "label" for decision in non_statement
+            ),
+            non_math_targets=sum(
+                decision.target_kind == "non_math" for decision in non_statement
+            ),
         )
 
 
@@ -406,6 +532,18 @@ class _TexReferenceGraphProjection:
 
 _ReferenceEntry = ResolvedReferenceEntry
 _CanonicalStatementTarget = CanonicalStatementTarget
+
+
+def _source_type_decision_fields(
+    facts: PreparedTexStatementFacts,
+) -> dict[str, Any]:
+    return {
+        "target_source_environment": facts.source_environment,
+        "target_source_title": facts.source_title,
+        "target_display_type": facts.display_type,
+        "target_canonical_type": facts.canonical_type,
+        "target_type_mapping": facts.type_mapping,
+    }
 
 
 def _require_index(
@@ -781,24 +919,22 @@ def build_tex_edges(
         target_tex_index = statement_index_by_id[cast(str, target.statement_id)]
         target_statement_facts = view.statement_facts[target_tex_index]
         target_final_index = mapping.get(target_tex_index)
-        if target_statement_facts.canonical_type is None:
-            items.append(
-                TexEdgeDecision(
-                    mention_id=mention.mention_id,
-                    owner_kind=mention.owner_kind,
-                    decision="non_statement_target",
-                    source_tex_index=source_tex_index,
-                    target_tex_index=target_tex_index,
-                    source_final_index=source_final_index,
-                    target_final_index=target_final_index,
-                    target_kind="statement",
-                    reason=(
-                        "linked TeX target has no supported canonical statement type"
-                    ),
-                )
-            )
-            continue
         if target_final_index is None:
+            if target_statement_facts.type_mapping == "neutral":
+                items.append(
+                    TexEdgeDecision(
+                        mention_id=mention.mention_id,
+                        owner_kind=mention.owner_kind,
+                        decision="custom_target_unrepresented",
+                        source_tex_index=source_tex_index,
+                        target_tex_index=target_tex_index,
+                        source_final_index=source_final_index,
+                        target_kind="statement",
+                        reason="custom statement target is absent from the final union",
+                        **_source_type_decision_fields(target_statement_facts),
+                    )
+                )
+                continue
             items.append(
                 TexEdgeDecision(
                     mention_id=mention.mention_id,
@@ -816,6 +952,31 @@ def build_tex_edges(
                         display_number=target_statement_facts.display_number,
                     ),
                     observed_identity=StatementTargetIdentity(),
+                    **_source_type_decision_fields(target_statement_facts),
+                )
+            )
+            continue
+        final_identity = view.identity_by_final_index.get(target_final_index)
+        if (
+            target_statement_facts.type_mapping == "neutral"
+            and final_identity is not None
+            and final_identity.canonical_type != target_statement_facts.canonical_type
+        ):
+            items.append(
+                TexEdgeDecision(
+                    mention_id=mention.mention_id,
+                    owner_kind=mention.owner_kind,
+                    decision="custom_target_unrepresented",
+                    source_tex_index=source_tex_index,
+                    target_tex_index=target_tex_index,
+                    source_final_index=source_final_index,
+                    target_final_index=target_final_index,
+                    target_kind="statement",
+                    reason=(
+                        "custom target mapping does not own the reconciled final "
+                        "identity"
+                    ),
+                    **_source_type_decision_fields(target_statement_facts),
                 )
             )
             continue
@@ -831,6 +992,7 @@ def build_tex_edges(
                     target_final_index=target_final_index,
                     target_kind=target.target_kind,
                     reason="source and target map to the same final statement",
+                    **_source_type_decision_fields(target_statement_facts),
                 )
             )
             continue
@@ -863,6 +1025,7 @@ def build_tex_edges(
                     identity_conflict_fields=exc.fields,
                     expected_identity=exc.expected,
                     observed_identity=exc.observed,
+                    **_source_type_decision_fields(target_statement_facts),
                 )
             )
             continue
@@ -878,6 +1041,10 @@ def build_tex_edges(
                 target_type=target_type,
                 target_label=target_label,
                 target_display_number=target_display_number,
+                target_source_environment=target_statement_facts.source_environment,
+                target_source_title=target_statement_facts.source_title,
+                target_display_type=target_statement_facts.display_type,
+                target_type_mapping=target_statement_facts.type_mapping,
             )
         )
     return tuple(items)
@@ -899,6 +1066,11 @@ def _edge_decision(
         target_final_index=edge.target_final_index,
         target_kind="statement",
         reason=reason,
+        target_source_environment=edge.target_source_environment,
+        target_source_title=edge.target_source_title,
+        target_display_type=edge.target_display_type,
+        target_canonical_type=edge.target_type,
+        target_type_mapping=edge.target_type_mapping,
     )
 
 
@@ -919,6 +1091,11 @@ def _identity_conflict_decision(
         identity_conflict_fields=conflict.fields,
         expected_identity=conflict.expected,
         observed_identity=conflict.observed,
+        target_source_environment=edge.target_source_environment,
+        target_source_title=edge.target_source_title,
+        target_display_type=edge.target_display_type,
+        target_canonical_type=edge.target_type,
+        target_type_mapping=edge.target_type_mapping,
     )
 
 

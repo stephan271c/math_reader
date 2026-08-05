@@ -462,6 +462,9 @@ def test_builds_one_typed_edge_from_reconciliation_mapping() -> None:
             target_type="theorem",
             target_label="statement:0",
             target_display_number="1",
+            target_source_environment="theorem",
+            target_display_type="theorem",
+            target_type_mapping="legacy_unknown",
         ),
     )
 
@@ -1674,16 +1677,45 @@ def test_non_statement_targets_do_not_enter_theorem_graph(
     assert result.statements[1]["references"] == []
 
 
-@pytest.mark.parametrize("mapping", [None, {1: 1}])
-def test_unsupported_statement_target_types_do_not_abort_projection(
-    mapping: dict[int, int] | None,
-) -> None:
+def test_non_statement_target_totals_remain_distinct_by_kind() -> None:
+    kinds: tuple[ReferenceTargetKind, ...] = (
+        "bibliography",
+        "label",
+        "non_math",
+        "figure",
+        "table",
+        "section",
+        "item",
+    )
+    targets = tuple(_target(index, kind) for index, kind in enumerate(kinds))
+    mentions = tuple(
+        _mention(source=1, target=target, mention_id=f"mention-{index}")
+        for index, target in enumerate(targets)
+    )
+
+    result = _project(_tex_result(*mentions, targets=targets))
+
+    assert result.totals.genuine_non_statement_targets == len(kinds)
+    assert result.totals.bibliography_targets == 1
+    assert result.totals.label_targets == 1
+    assert result.totals.non_math_targets == 1
+    assert result.totals.figure_targets == 1
+    assert result.totals.table_targets == 1
+    assert result.totals.section_targets == 1
+    assert result.totals.item_targets == 1
+
+
+def test_exact_construction_target_projects_source_identity_and_inverse_edge() -> None:
     target = _target(0)
     statements = (
         replace(
             _tex_statement(0),
             canonical_type="construction",
             environment_name="construction",
+            source_environment="construction",
+            source_title="Construction",
+            display_type="Construction",
+            type_mapping="exact",
         ),
         _tex_statement(1),
         _tex_statement(2),
@@ -1693,17 +1725,206 @@ def test_unsupported_statement_target_types_do_not_abort_projection(
         targets=(target,),
         statements=statements,
     )
+    final = (
+        _final_statement(0, statement_type="Construction"),
+        _final_statement(1),
+        _final_statement(2),
+    )
 
     result = _project(
         tex_result,
-        reconciliation=_reconciliation(tex_result, mapping=mapping),
+        statements=list(final),
+        reconciliation=_reconciliation(tex_result, final_statements=final),
     )
 
     decision = result.decisions[0]
-    assert decision.decision == "non_statement_target"
-    assert decision.target_kind == "statement"
-    assert decision.target_tex_index == 0
-    assert decision.target_final_index == (0 if mapping is None else None)
+    assert decision.decision == "projected"
+    assert decision.target_canonical_type == "construction"
+    assert decision.target_display_type == "Construction"
+    reference = result.statements[1]["references"][0]
+    assert reference["resolved_type"] == "construction"
+    assert reference["tex_canonical_type"] == "construction"
+    assert reference["tex_display_type"] == "Construction"
+    assert result.statements[0]["used_by"][0]["statement_index"] == 1
+    assert (
+        result.statements[0]["used_by"][0]["references"][0]["tex_edge_identity"]
+        == reference["tex_edge_identity"]
+    )
+
+
+def test_inverse_tex_edge_identity_is_shared_and_bounded() -> None:
+    target = _target(0)
+    mention_id = "mention-" + "x" * 256
+    result = _project(
+        _tex_result(
+            _mention(source=1, target=target, mention_id=mention_id),
+            targets=(target,),
+        )
+    )
+
+    forward = result.statements[1]["references"][0]
+    inverse = result.statements[0]["used_by"][0]["references"][0]
+    assert forward["tex_mention_id"] == mention_id
+    assert forward["tex_edge_identity"] == inverse["tex_edge_identity"]
+    assert len(forward["tex_edge_identity"]) <= 128
+
+
+def test_unrepresented_neutral_custom_target_is_bounded_and_nonfatal() -> None:
+    target = _target(0)
+    statements = (
+        replace(
+            _tex_statement(0),
+            canonical_type="other",
+            environment_name="widget",
+            source_environment="widget",
+            source_title="Widget",
+            display_type="Widget",
+            type_mapping="neutral",
+        ),
+        _tex_statement(1),
+        _tex_statement(2),
+    )
+    tex_result = _tex_result(
+        _mention(source=1, target=target), targets=(target,), statements=statements
+    )
+
+    result = _project(
+        tex_result,
+        reconciliation=_reconciliation(tex_result, mapping={1: 1}),
+    )
+
+    decision = result.decisions[0]
+    assert decision.decision == "custom_target_unrepresented"
+    assert decision.target_source_environment == "widget"
+    assert decision.target_display_type == "Widget"
+    assert decision.target_canonical_type == "other"
+    assert decision.target_type_mapping == "neutral"
+    assert decision.target_final_index is None
+    assert result.statements[1]["references"] == []
+    assert result.totals.unrepresented_custom_targets == 1
+    assert result.totals.custom_references_skipped == 1
+
+
+def test_custom_target_totals_dedupe_targets_and_keep_mentions_independent() -> None:
+    totals = tex_overlay.TexReferenceProjectionTotals.from_decisions(
+        (
+            tex_overlay.TexEdgeDecision(
+                mention_id="represented",
+                owner_kind="statement",
+                decision="projected",
+                target_tex_index=3,
+                target_final_index=7,
+                target_type_mapping="neutral",
+            ),
+            tex_overlay.TexEdgeDecision(
+                mention_id="same-target-unrepresented-mention",
+                owner_kind="statement",
+                decision="custom_target_unrepresented",
+                target_tex_index=3,
+                target_type_mapping="neutral",
+            ),
+            tex_overlay.TexEdgeDecision(
+                mention_id="unrepresented-first",
+                owner_kind="statement",
+                decision="custom_target_unrepresented",
+                target_tex_index=4,
+                target_type_mapping="neutral",
+            ),
+            tex_overlay.TexEdgeDecision(
+                mention_id="unrepresented-second",
+                owner_kind="statement",
+                decision="custom_target_unrepresented",
+                target_tex_index=4,
+                target_type_mapping="neutral",
+            ),
+        )
+    )
+
+    assert totals.custom_references_retained == 1
+    assert totals.custom_references_skipped == 3
+    assert totals.represented_custom_targets == 1
+    assert totals.unrepresented_custom_targets == 1
+
+
+def test_represented_neutral_custom_target_projects_other_without_llm_fallback() -> (
+    None
+):
+    target = _target(0)
+    statements = (
+        replace(
+            _tex_statement(0),
+            canonical_type="other",
+            environment_name="widget",
+            source_environment="widget",
+            source_title="Widget",
+            display_type="Widget",
+            type_mapping="neutral",
+        ),
+        _tex_statement(1),
+        _tex_statement(2),
+    )
+    tex_result = _tex_result(
+        _mention(source=1, target=target), targets=(target,), statements=statements
+    )
+    final = (
+        _final_statement(0, statement_type="Other"),
+        _final_statement(1),
+        _final_statement(2),
+    )
+
+    result = _project(
+        tex_result,
+        statements=list(final),
+        reconciliation=_reconciliation(tex_result, final_statements=final),
+    )
+
+    decision = result.decisions[0]
+    assert decision.decision == "projected"
+    assert decision.target_canonical_type == "other"
+    assert decision.target_display_type == "Widget"
+    assert decision.target_type_mapping == "neutral"
+    reference = result.statements[1]["references"][0]
+    assert reference["resolved_type"] == "other"
+    assert reference["tex_display_type"] == "Widget"
+    assert result.totals.custom_references_retained == 1
+    assert result.totals.neutral_type_projections == 1
+
+
+def test_neutral_custom_target_preserves_source_label_conflict_behavior() -> None:
+    target = replace(_target(0), latex_label="widget:other")
+    statements = (
+        replace(
+            _tex_statement(0),
+            canonical_type="other",
+            environment_name="widget",
+            latex_label="widget:one",
+            source_environment="widget",
+            source_title="Widget",
+            display_type="Widget",
+            type_mapping="neutral",
+        ),
+        _tex_statement(1),
+        _tex_statement(2),
+    )
+    tex_result = _tex_result(
+        _mention(source=1, target=target), targets=(target,), statements=statements
+    )
+    final = (
+        _final_statement(0, statement_type="Other"),
+        _final_statement(1),
+        _final_statement(2),
+    )
+
+    result = _project(
+        tex_result,
+        statements=list(final),
+        reconciliation=_reconciliation(tex_result, final_statements=final),
+    )
+
+    decision = result.decisions[0]
+    assert decision.decision == "target_identity_conflict"
+    assert decision.identity_conflict_fields == ("source_label",)
+    assert decision.target_display_type == "Widget"
     assert result.statements[1]["references"] == []
 
 
@@ -1926,7 +2147,8 @@ def test_proof_edge_uses_reconciliation_owner_not_extraction_owner() -> None:
         owner_tex_index=1,
         decision="attached",
         owner_final_index=1,
-        location_method="heading",
+        location_method="exact_tokens",
+        proof_text_origin="ocr",
         markdown_start_offset=10,
         markdown_end_offset=20,
     )
@@ -1996,16 +2218,9 @@ def test_unresolved_proof_ownership_contributes_no_edge() -> None:
     tex_result = _tex_result(mention, targets=(target,), proofs=(proof,))
     proof_decision = ProofDecision(
         proof_id=proof.proof_id,
-        ownership=ProofOwnershipResolution(
-            status="failed",
-            claim_kind="visible",
-            failure="ambiguous",
-            raw_claim="Theorem 2",
-            claim_type="theorem",
-            claim_number="2",
-        ),
+        ownership=ProofOwnershipResolution(status="none", claim_kind="none"),
         owner_tex_index=None,
-        decision="ambiguous",
+        decision="unmatched",
         owner_final_index=None,
         location_method=None,
     )

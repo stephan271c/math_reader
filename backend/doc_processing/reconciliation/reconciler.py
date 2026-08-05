@@ -79,6 +79,10 @@ from .statement_linker import (
     StatementLinkTexRow,
     link_statements,
 )
+from .statement_identity import (
+    StatementIdentityDecision,
+    resolve_statement_identity,
+)
 
 
 def _canonical_llm_location(
@@ -252,6 +256,7 @@ def _claim_links(
                 sequence_index=row.position,
                 author_label=row.statement.display_number,
                 canonical_type=row.statement.canonical_type,
+                number_authority=row.statement.number_authority,
             )
             for row in tex_rows
         ),
@@ -374,8 +379,8 @@ def _locate_statement_ocr_evidence(
             start=search_start,
             end=search_end,
             kind="statement",
-            canonical_type=row.statement.canonical_type,
-            display_number=row.statement.display_number,
+            canonical_type=None,
+            display_number=None,
             policy=policy,
             location_index=location_index,
         )
@@ -414,10 +419,6 @@ def _locate_statement_ocr_evidence(
                     policy.approximate_tex_recovery_enabled
                     and decision.evidence_grade == "partial"
                     and structurally_bounded
-                    and not (
-                        preceding_heading is not None
-                        and preceding_heading.kind == "proof"
-                    )
                     and not _incompatible_recovery_heading(
                         span=span,
                         canonical_type=row.statement.canonical_type,
@@ -464,17 +465,6 @@ def _locate_statement_ocr_evidence(
             preceding_heading.kind if preceding_heading is not None else None,
         )
         row.complete_ocr_evidence = complete_evidence
-        if preceding_heading is not None and preceding_heading.kind == "proof":
-            row.recovery_location_reason = "OCR recovery is under a proof heading"
-            if not linked:
-                row.decision = replace(
-                    row.decision,
-                    method="recovery",
-                    scores=decision.accepted.scores,
-                    score=decision.accepted.scores.ordered_similarity,
-                    reason="OCR recovery is under a proof heading",
-                )
-            continue
         if _incompatible_recovery_heading(
             span=span,
             canonical_type=row.statement.canonical_type,
@@ -493,6 +483,65 @@ def _locate_statement_ocr_evidence(
                 )
             continue
         row.accepted_recovery_evidence = complete_evidence
+
+
+def _localized_statement_heading(
+    row: _TexRow,
+    location_index: OcrLocationIndex | None = None,
+) -> tuple[str | None, str | None]:
+    if location_index is None:
+        return row.ocr_heading_type, row.ocr_heading_label
+    decision = row.location_decision
+    accepted = decision.accepted if decision is not None else None
+    if accepted is None:
+        return None, None
+    candidate = accepted.candidate
+    heading = location_index.enclosing_statement_heading(candidate.start, candidate.end)
+    if heading is None:
+        return None, None
+    return heading.statement_type, heading.label
+
+
+def _resolve_linked_identities(
+    tex_rows: Sequence[_TexRow],
+    llm_rows: Sequence[_LlmRow],
+    location_index: OcrLocationIndex,
+) -> None:
+    llm_by_position = {row.position: row for row in llm_rows}
+    for row in tex_rows:
+        link = _require_link_decision(row, phase="statement identity resolution")
+        if link.outcome != "linked":
+            heading_type, heading_label = _localized_statement_heading(
+                row, location_index
+            )
+            row.ocr_heading_type = heading_type
+            row.ocr_heading_label = heading_label
+            row.identity_decision = resolve_statement_identity(
+                statement=row.statement,
+                link=None,
+                llm_stable_id=None,
+                original_llm_type=None,
+                original_llm_author_label=None,
+                ocr_heading_type=heading_type,
+                ocr_heading_label=heading_label,
+            )
+            continue
+        llm_index = row.decision.llm_index
+        if llm_index is None:
+            raise RuntimeError("linked statement identity has no LLM owner")
+        llm = llm_by_position[llm_index]
+        heading_type, heading_label = _localized_statement_heading(row, location_index)
+        row.ocr_heading_type = heading_type
+        row.ocr_heading_label = heading_label
+        row.identity_decision = resolve_statement_identity(
+            statement=row.statement,
+            link=link,
+            llm_stable_id=llm.stable_id,
+            original_llm_type=llm.payload.type,
+            original_llm_author_label=llm.payload.author_label,
+            ocr_heading_type=heading_type,
+            ocr_heading_label=heading_label,
+        )
 
 
 def _plan_recoveries(
@@ -734,9 +783,20 @@ def _recovery_payload(row: _TexRow, markdown_text: str) -> FlattenedStatementPay
         if row.recovery_uses_tex and row.display_text is not None
         else markdown_text[row.recovery_span.start : row.recovery_span.end]
     )
+    heading_type, heading_label = _localized_statement_heading(row)
+    identity = row.identity_decision or resolve_statement_identity(
+        statement=row.statement,
+        link=None,
+        llm_stable_id=None,
+        original_llm_type=None,
+        original_llm_author_label=None,
+        ocr_heading_type=heading_type,
+        ocr_heading_label=heading_label,
+    )
+    row.identity_decision = identity
     return FlattenedStatementPayload(
-        type=row.statement.canonical_type.title(),
-        author_label=row.statement.display_number,
+        type=identity.canonical_type.title(),
+        author_label=identity.canonical_author_label,
         system_number=None,
         inferred=False,
         statement=statement_text,
@@ -824,6 +884,7 @@ def _build_union(
 ) -> tuple[
     list[ReconciledStatementPayload],
     list[StatementTextOrigin],
+    list[StatementIdentityDecision],
     dict[int, int],
     dict[int, CanonicalStatementLocation],
     dict[int, int],
@@ -835,6 +896,7 @@ def _build_union(
                 by_slot[row.insertion_slot].append(row)
     statements: list[FlattenedStatementPayload] = []
     origins: list[StatementTextOrigin] = []
+    identities: list[StatementIdentityDecision] = []
     mapping: dict[int, int] = {}
     llm_to_final: dict[int, int] = {}
     locations: dict[int, CanonicalStatementLocation] = {}
@@ -854,6 +916,9 @@ def _build_union(
                 locations[len(statements)] = row.canonical_location
             statements.append(payload)
             origins.append("tex" if row.recovery_uses_tex else "ocr")
+            if row.identity_decision is None:
+                raise RuntimeError("recovered statement has no reconciled identity")
+            identities.append(row.identity_decision)
         if slot < len(llm_rows):
             llm = llm_rows[slot]
             payload = llm.payload.to_payload()
@@ -867,6 +932,23 @@ def _build_union(
                     raise ValueError("linked statement has no body repair decision")
                 payload = apply_statement_body_repair(llm.payload, repair)
                 payload["index"] = len(statements)
+                identity = tex_row.identity_decision
+                if identity is None:
+                    heading_type, heading_label = _localized_statement_heading(tex_row)
+                    identity = resolve_statement_identity(
+                        statement=tex_row.statement,
+                        link=_require_link_decision(
+                            tex_row, phase="statement union identity"
+                        ),
+                        llm_stable_id=llm.stable_id,
+                        original_llm_type=llm.payload.type,
+                        original_llm_author_label=llm.payload.author_label,
+                        ocr_heading_type=heading_type,
+                        ocr_heading_label=heading_label,
+                    )
+                    tex_row.identity_decision = identity
+                payload["type"] = identity.canonical_type.title()
+                payload["author_label"] = identity.canonical_author_label
                 if tex_row.canonical_location is not None:
                     locations[len(statements)] = tex_row.canonical_location
                 elif llm.location is not None:
@@ -881,10 +963,25 @@ def _build_union(
             elif llm.location is not None:
                 locations[len(statements)] = llm.location
                 origin = "llm"
+                identity = resolve_statement_identity(
+                    statement=None,
+                    link=None,
+                    llm_stable_id=llm.stable_id,
+                    original_llm_type=llm.payload.type,
+                    original_llm_author_label=llm.payload.author_label,
+                )
             else:
                 origin = "llm"
+                identity = resolve_statement_identity(
+                    statement=None,
+                    link=None,
+                    llm_stable_id=llm.stable_id,
+                    original_llm_type=llm.payload.type,
+                    original_llm_author_label=llm.payload.author_label,
+                )
             statements.append(payload)
             origins.append(origin)
+            identities.append(identity)
     for final_index, payload in enumerate(statements):
         payload["index"] = final_index
         payload["system_number"] = str(final_index + 1)
@@ -894,7 +991,7 @@ def _build_union(
         llm_rows=llm_rows,
         llm_to_final=llm_to_final,
     )
-    return finalized, origins, mapping, locations, llm_to_final
+    return finalized, origins, identities, mapping, locations, llm_to_final
 
 
 def _reconcile_statements(
@@ -917,12 +1014,13 @@ def _reconcile_statements(
         location_results=llm_location_results,
     )
     if tex_result is None or tex_result.status not in {"available", "partial"}:
-        union, origins, _, statement_locations, _ = _build_union(
+        union, origins, identities, _, statement_locations, _ = _build_union(
             [], llm_rows, markdown_text, False
         )
         return ReconciliationResult(
             statements=tuple(union),
             statement_text_origins=tuple(origins),
+            statement_identity_decisions=tuple(identities),
             tex_to_final_index=(),
             link_decisions=(),
             body_repair_decisions=(),
@@ -969,6 +1067,7 @@ def _reconcile_statements(
         selected_policy,
         location_index,
     )
+    _resolve_linked_identities(tex_rows, llm_rows, location_index)
     proof_locations = locate_proof_evidence(
         tex_result=tex_result,
         tex_rows=tex_rows,
@@ -1018,7 +1117,7 @@ def _reconcile_statements(
         proof_spans=proof_spans,
         policy=selected_policy,
     )
-    union, origins, mapping, statement_locations, _ = _build_union(
+    union, origins, identities, mapping, statement_locations, _ = _build_union(
         tex_rows,
         llm_rows,
         markdown_text,
@@ -1051,6 +1150,7 @@ def _reconcile_statements(
     return ReconciliationResult(
         statements=tuple(union),
         statement_text_origins=tuple(origins),
+        statement_identity_decisions=tuple(identities),
         tex_to_final_index=tuple(sorted(mapping.items())),
         link_decisions=link_decisions,
         statement_link_identity_conflicts=statement_link_identity_conflicts,

@@ -200,6 +200,53 @@ def test_typed_reference_uses_number_before_label_suffix() -> None:
     assert result.target.statement_id == "statement-0"
 
 
+def test_neutral_source_types_with_same_number_remain_distinct() -> None:
+    statements = [_statement(0, "widget:1"), _statement(1, "gadget:1")]
+    targets = build_statement_reference_target_index_from_facts(
+        statements,
+        [
+            StatementReferenceFacts(
+                statement_index=0,
+                statement_type="other",
+                source_type="Widget",
+                locator="1",
+            ),
+            StatementReferenceFacts(
+                statement_index=1,
+                statement_type="other",
+                source_type="Gadget",
+                locator="1",
+            ),
+        ],
+    )
+
+    widget = resolve_reference_mention(
+        ReferenceMention(
+            raw_text="Widget 1",
+            kind="absolute",
+            ref_type="widget",
+            locator="1",
+            metadata={"_source_type_discriminator": True},
+        ),
+        targets,
+    )
+    gadget = resolve_reference_mention(
+        ReferenceMention(
+            raw_text="Gadget 1",
+            kind="absolute",
+            ref_type="gadget",
+            locator="1",
+            metadata={"_source_type_discriminator": True},
+        ),
+        targets,
+    )
+
+    assert widget.target is not None
+    assert widget.target.statement_id == "statement-0"
+    assert gadget.target is not None
+    assert gadget.target.statement_id == "statement-1"
+
+
 def test_resolver_links_source_and_aux_bibliography() -> None:
     source_result = resolve_reference_mention(
         ReferenceMention(

@@ -23,6 +23,7 @@ from .contracts import (
     SourceGraph,
     TexDisplayDiagnostic,
     TexExtractionResult,
+    TexProofCandidate,
     TexStatement,
     TexStatementDisplayProjection,
 )
@@ -89,9 +90,9 @@ class _PreparedTexDisplayScope:
 
     def active_definitions(
         self,
-        statement: TexStatement,
+        owner: TexStatement | TexProofCandidate,
     ) -> Mapping[str, LatexDefinition]:
-        position = statement.document_position
+        position = owner.document_position
         if position is None:
             _raise(
                 "missing_document_position",
@@ -105,17 +106,17 @@ class _PreparedTexDisplayScope:
         segment = self.segments_by_order.get(position.segment_order)
         if (
             segment is None
-            or segment.source_file != statement.span.source_file
+            or segment.source_file != owner.span.source_file
             or segment.source_occurrence != position.source_occurrence
-            or not segment.char_start <= statement.span.char_start <= segment.char_end
+            or not segment.char_start <= owner.span.char_start <= segment.char_end
         ):
-            _raise("source_context_mismatch", "statement/graph position disagrees")
-        statement_offset = (
-            segment.expanded_start + statement.span.char_start - segment.char_start
+            _raise("source_context_mismatch", "owner/graph position disagrees")
+        owner_offset = (
+            segment.expanded_start + owner.span.char_start - segment.char_start
         )
         active: dict[str, LatexDefinition] = {}
         for name, history in self.definitions_by_name.items():
-            prior_count = bisect_left(history.offsets, statement_offset)
+            prior_count = bisect_left(history.offsets, owner_offset)
             if prior_count == 1 and history.approved[0]:
                 active[name] = history.definitions[0]
         self.counters.active_definition_queries += 1
@@ -798,22 +799,19 @@ def _prepare_display_scope(
 
 
 def _project(
-    statement: TexStatement,
+    owner: TexStatement | TexProofCandidate,
     rendered_references: str,
     source_texts: Mapping[str, str],
     display_scope: _PreparedTexDisplayScope,
 ) -> TexStatementDisplayProjection:
     projector: _Projector | None = None
     try:
-        source = source_texts.get(statement.span.source_file)
+        source = source_texts.get(owner.span.source_file)
         if source is None:
-            _raise("source_context_mismatch", "statement source is unavailable")
-        if (
-            source[statement.span.char_start : statement.span.char_end]
-            != statement.raw_tex
-        ):
-            _raise("source_span_mismatch", "statement source span disagrees")
-        projector = _Projector(display_scope.active_definitions(statement))
+            _raise("source_context_mismatch", "owner source is unavailable")
+        if source[owner.span.char_start : owner.span.char_end] != owner.raw_tex:
+            _raise("source_span_mismatch", "owner source span disagrees")
+        projector = _Projector(display_scope.active_definitions(owner))
         expanded = projector.expand_macros(_strip_comments(rendered_references))
         markdown = re.sub(
             r"\n{3,}",
@@ -829,7 +827,7 @@ def _project(
         )
     except _ProjectionError as error:
         expanded = () if projector is None else tuple(sorted(projector.expanded))
-        fallback = _best_effort_markdown(rendered_references or statement.raw_tex)
+        fallback = _best_effort_markdown(rendered_references or owner.raw_tex)
         if fallback:
             return TexStatementDisplayProjection(
                 "best_effort", fallback, (error.diagnostic,), expanded
@@ -842,7 +840,7 @@ def _project(
         diagnostic = TexDisplayDiagnostic(
             "macro_expansion_limit", "macro expansion exceeded the runtime depth limit"
         )
-        fallback = _best_effort_markdown(rendered_references or statement.raw_tex)
+        fallback = _best_effort_markdown(rendered_references or owner.raw_tex)
         if fallback:
             return TexStatementDisplayProjection(
                 "best_effort", fallback, (diagnostic,), expanded
@@ -885,6 +883,42 @@ def build_tex_statement_display_projections(
     )
 
 
+def build_tex_proof_display_projections(
+    tex_result: TexExtractionResult,
+    *,
+    source_texts: Mapping[str, str],
+    source_graph: SourceGraph,
+    matching_projection: RenderedTexMatchingProjection | None = None,
+    work_counters: TexDisplayScopeWorkCounters | None = None,
+) -> Mapping[str, TexStatementDisplayProjection]:
+    """Build proof projections with the same bounded renderer as statements."""
+
+    if (
+        tex_result.selected_root != source_graph.selected_root
+        or tex_result.source_tree_hash != source_graph.source_tree_hash
+        or tex_result.reachable_files != source_graph.reachable_files
+    ):
+        raise TexDisplayProjectionContextError(
+            "TeX extraction result and source graph identities disagree"
+        )
+    counters = work_counters or TexDisplayScopeWorkCounters()
+    display_scope = _prepare_display_scope(source_texts, source_graph, counters)
+    references = matching_projection or build_rendered_tex_matching_projection(
+        tex_result
+    )
+    return MappingProxyType(
+        {
+            proof.proof_id: _project(
+                proof,
+                references.proof_text(proof),
+                source_texts,
+                display_scope,
+            )
+            for proof in tex_result.proof_candidates
+        }
+    )
+
+
 __all__ = [
     "TEX_DISPLAY_PROJECTOR_VERSION",
     "TexDisplayProjectionContextError",
@@ -892,4 +926,5 @@ __all__ = [
     "TexDisplayDiagnostic",
     "TexStatementDisplayProjection",
     "build_tex_statement_display_projections",
+    "build_tex_proof_display_projections",
 ]

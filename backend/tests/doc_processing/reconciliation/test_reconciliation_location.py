@@ -46,7 +46,7 @@ def test_ocr_location_index_queries_match_range_edge_semantics() -> None:
         (markdown.index("Alpha body."), markdown.index("Alpha body.") + 11)
     ]
     theorem_start, proof_start, section_start = index.heading_starts
-    assert index.preceding_heading(proof_start).kind == "proof"
+    assert index.preceding_heading(proof_start).kind == "section"
     assert index.crosses_heading(theorem_start, proof_start) is False
     assert index.crosses_heading(theorem_start, section_start) is True
 
@@ -112,7 +112,7 @@ def test_plain_statement_label_cannot_be_a_prefix_of_a_larger_token() -> None:
     ("markdown", "kind"),
     [
         ("# Theorem 1st ordinary prose", "statement"),
-        ("# Proof of Theorem 4.2x", "proof"),
+        ("# Proof of Theorem 4.2x", "section"),
     ],
 )
 def test_explicit_heading_labels_cannot_be_prefixes_of_larger_tokens(
@@ -124,7 +124,6 @@ def test_explicit_heading_labels_cannot_be_prefixes_of_larger_tokens(
     assert len(index.headings) == 1
     assert index.headings[0].kind == kind
     assert index.headings[0].label is None
-    assert index.headings[0].owner_label is None
 
 
 @pytest.mark.parametrize(
@@ -175,10 +174,13 @@ def test_bold_outer_separator_is_not_part_of_the_candidate_body(
         location_index=index,
     )
 
-    body_start = markdown.index(body)
-    assert [(candidate.start, candidate.end) for candidate in candidates] == [
-        (body_start, body_start + len(body))
-    ]
+    if kind == "proof":
+        assert candidates == []
+    else:
+        body_start = markdown.index(body)
+        assert [(candidate.start, candidate.end) for candidate in candidates] == [
+            (body_start, body_start + len(body))
+        ]
 
 
 def test_ocr_heading_scan_excludes_front_matter_fences_and_indented_code() -> None:
@@ -251,7 +253,7 @@ def test_indented_setext_text_is_not_a_structured_heading(indent: str) -> None:
         ("# Proof of Theorem 4.2. Work", "Work"),
     ],
 )
-def test_dotted_proof_owner_heading_preserves_the_complete_label_boundary(
+def test_dotted_proof_owner_text_has_no_structured_candidate(
     heading: str,
     body: str,
 ) -> None:
@@ -268,10 +270,8 @@ def test_dotted_proof_owner_heading_preserves_the_complete_label_boundary(
         location_index=index,
     )
 
-    expected_start = markdown.rindex(body)
-    assert [(item.start, item.end) for item in candidates] == [
-        (expected_start, expected_start + len(body))
-    ]
+    assert candidates == []
+    assert all(item.kind != "proof" for item in index.headings)
 
 
 def test_structured_heading_label_comparison_is_canonicalized() -> None:
@@ -322,10 +322,13 @@ def test_existing_plain_bold_atx_and_inline_ocr_forms_remain_supported(
         location_index=index,
     )
 
-    expected_start = markdown.index(body)
-    assert [(item.start, item.end) for item in candidates] == [
-        (expected_start, expected_start + len(body))
-    ]
+    if kind == "proof":
+        assert candidates == []
+    else:
+        expected_start = markdown.index(body)
+        assert [(item.start, item.end) for item in candidates] == [
+            (expected_start, expected_start + len(body))
+        ]
 
 
 @pytest.mark.parametrize(
@@ -350,9 +353,12 @@ def test_bold_body_inside_markers_keeps_its_inline_start(
 ) -> None:
     index = build_ocr_location_index(markdown)
 
-    assert [(heading.kind, heading.body_start) for heading in index.headings] == [
-        (kind, markdown.index(body))
-    ]
+    if kind == "proof":
+        assert index.headings == ()
+    else:
+        assert [(heading.kind, heading.body_start) for heading in index.headings] == [
+            (kind, markdown.index(body))
+        ]
 
 
 @pytest.mark.parametrize(

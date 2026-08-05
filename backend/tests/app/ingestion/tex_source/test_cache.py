@@ -8,7 +8,11 @@ import app.ingestion.tex_source as tex_source_module
 import doc_processing.tex_source.extraction as tex_extraction_module
 from app.arxiv.repository import ArxivDocumentSourceRepository
 from app.ingestion.tex_source import load_document_tex_result
-from doc_processing.tex_source import AuxCompilationResult
+from doc_processing.tex_source import (
+    AuxCompilationResult,
+    AuxLabelMappingEvidence,
+    extract_tex_directory,
+)
 from tests.app.ingestion.tex_source.scenarios import (
     _seed_arxiv_source,
     _tex_result,
@@ -56,6 +60,62 @@ async def test_explicit_tex_rerun_reuses_stable_process_result(
 
     assert calls == 1
     assert source_reads == 1
+
+
+async def test_stable_cache_preserves_statement_number_authority_evidence(
+    session_factory,
+    app_factory,
+    monkeypatch,
+    tmp_path,
+) -> None:
+    source_root = tmp_path / "qualified-source"
+    source_root.mkdir()
+    (source_root / "main.tex").write_text(
+        r"\begin{theorem}\label{main}True.\end{theorem}",
+        encoding="utf-8",
+    )
+    aux = AuxCompilationResult(
+        status="available",
+        attempt_count=1,
+        engine="pdflatex",
+        label_to_display_number={"main": "4.2"},
+        label_mapping_evidence={
+            "main": AuxLabelMappingEvidence(
+                source_label="main",
+                display_number="4.2",
+                origin="fresh_success",
+                aux_file="main.aux",
+                compile_target="main.tex",
+                engine="pdflatex",
+                attempt_ordinal=1,
+            )
+        },
+    )
+    qualified = extract_tex_directory(
+        source_root,
+        aux_compiler=lambda _root: aux,
+    )
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="True.",
+        ocr_blocks_json=canonical_ocr_payload("True.", index=1),
+    )
+    await _seed_arxiv_source(session_factory, document_id, payload=b"source")
+
+    monkeypatch.setattr(
+        "app.ingestion.tex_source._extract_source_archive",
+        lambda *args, **kwargs: qualified,
+    )
+
+    first = await load_document_tex_result(session_factory, document_id=document_id)
+    second = await load_document_tex_result(session_factory, document_id=document_id)
+
+    assert second is first
+    assert second is not None
+    authority = second.statements[0].number_authority
+    assert authority.authoritative is True
+    assert authority.label_role == "primary"
+    assert authority.active_definition_count == 1
+    assert authority.mapping_origin == "fresh_success"
 
 
 @pytest.mark.parametrize(

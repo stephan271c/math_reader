@@ -10,13 +10,13 @@ from typing import Any
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
     normalize_source_label_key,
-    normalize_type,
 )
 from doc_processing.references.equation_locator import (
     canonical_equation_label,
     parse_equation_locator,
 )
 from doc_processing.reconciliation.contracts import ProofDecision, ReconciliationResult
+from doc_processing.reconciliation.statement_identity import StatementIdentityDecision
 from doc_processing.tex_source.contracts import (
     TexExtractionResult,
     TexReferenceMention,
@@ -74,9 +74,13 @@ class PreparedTexStatementFacts:
     """Canonical theorem identity facts for one TeX statement."""
 
     statement: TexStatement
-    canonical_type: str | None
+    canonical_type: str
     source_label: str | None
     display_number: str | None
+    source_environment: str
+    source_title: str | None
+    display_type: str
+    type_mapping: str
 
 
 @dataclass(slots=True)
@@ -113,6 +117,7 @@ class PreparedTexReferenceView:
     statement_index_by_id: Mapping[str, int]
     proof_decision_by_id: Mapping[str, ProofDecision]
     final_index_by_tex_index: Mapping[int, int]
+    identity_by_final_index: Mapping[int, StatementIdentityDecision]
     target_by_id: Mapping[str, PreparedTexTargetFacts]
     work: TexReferencePreparationWork
     _equation_sources: dict[int, _EquationReferenceSourceIndex] = field(
@@ -290,9 +295,14 @@ def prepare_tex_reference_view(
     statement_facts = tuple(
         PreparedTexStatementFacts(
             statement=statement,
-            canonical_type=normalize_type(statement.canonical_type),
+            canonical_type=statement.canonical_type,
             source_label=_canonical_source_label(statement.latex_label),
             display_number=_canonical_display_number(statement.display_number),
+            source_environment=statement.source_environment
+            or statement.environment_name,
+            source_title=statement.source_title,
+            display_type=statement.display_type or statement.environment_name,
+            type_mapping=statement.type_mapping,
         )
         for statement in tex_result.statements
     )
@@ -330,6 +340,14 @@ def prepare_tex_reference_view(
         ),
         final_index_by_tex_index=MappingProxyType(
             dict(reconciliation.tex_to_final_index)
+        ),
+        identity_by_final_index=MappingProxyType(
+            {
+                index: identity
+                for index, identity in enumerate(
+                    reconciliation.statement_identity_decisions
+                )
+            }
         ),
         target_by_id=MappingProxyType(target_facts),
         work=TexReferencePreparationWork(),

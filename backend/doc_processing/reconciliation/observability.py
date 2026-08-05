@@ -178,6 +178,36 @@ class StatementBodyRepairCounts:
 
 
 @dataclass(frozen=True, slots=True)
+class StatementIdentityCounts:
+    total: int = 0
+    unchanged: int = 0
+    corrected_type: int = 0
+    corrected_label: int = 0
+    corrected_type_and_label: int = 0
+    recovered: int = 0
+    untrusted_aux: int = 0
+    non_primary_label: int = 0
+    duplicate_label: int = 0
+    ocr_contradiction: int = 0
+    ambiguous_conflict: int = 0
+
+    def __post_init__(self) -> None:
+        _validate_counts(self, context="statement identity count")
+        if (
+            self.unchanged
+            + self.corrected_type
+            + self.corrected_label
+            + self.corrected_type_and_label
+            + self.recovered
+            != self.total
+        ):
+            raise ValueError("statement identity actions must reconcile to total")
+
+    def to_payload(self) -> dict[str, int]:
+        return {item.name: getattr(self, item.name) for item in fields(self)}
+
+
+@dataclass(frozen=True, slots=True)
 class MergedRowRecoveryCounts:
     detected: int = 0
     split_recovered: int = 0
@@ -202,6 +232,12 @@ class ProofDecisionCounts:
     ambiguous: int
     unowned: int
     before_owner: int
+    structural_owned: int = 0
+    exact_label_owned: int = 0
+    ocr_text: int = 0
+    tex_text: int = 0
+    llm_text: int = 0
+    location_abstained: int = 0
 
     def __post_init__(self) -> None:
         _validate_counts(self, context="proof count")
@@ -219,6 +255,9 @@ class ReconciliationObservabilitySummary:
     proof_counts: ProofDecisionCounts
     body_repair_counts: StatementBodyRepairCounts = field(
         default_factory=StatementBodyRepairCounts
+    )
+    identity_counts: StatementIdentityCounts = field(
+        default_factory=StatementIdentityCounts
     )
     merged_row_recovery_counts: MergedRowRecoveryCounts = field(
         default_factory=MergedRowRecoveryCounts
@@ -244,6 +283,8 @@ class ReconciliationObservabilitySummary:
             raise ValueError("proof counts must use the typed count contract")
         if not isinstance(self.body_repair_counts, StatementBodyRepairCounts):
             raise ValueError("body repair counts must use the typed count contract")
+        if not isinstance(self.identity_counts, StatementIdentityCounts):
+            raise ValueError("identity counts must use the typed count contract")
         if not isinstance(self.merged_row_recovery_counts, MergedRowRecoveryCounts):
             raise ValueError("merged-row counts must use the typed count contract")
         if len(self.label_identity_conflict_examples) > 5 or any(
@@ -324,6 +365,20 @@ class ReconciliationObservabilitySummary:
                 ambiguous=sum(proof.decision == "ambiguous" for proof in proofs),
                 unowned=sum(proof.owner_tex_id is None for proof in proofs),
                 before_owner=sum(proof.decision == "before_owner" for proof in proofs),
+                structural_owned=sum(
+                    proof.ownership_method == "structural" for proof in proofs
+                ),
+                exact_label_owned=sum(
+                    proof.ownership_method == "exact_source_label" for proof in proofs
+                ),
+                ocr_text=sum(proof.proof_text_origin == "ocr" for proof in proofs),
+                tex_text=sum(proof.proof_text_origin == "tex" for proof in proofs),
+                llm_text=sum(proof.proof_text_origin == "llm" for proof in proofs),
+                location_abstained=sum(
+                    proof.markdown_start_offset is None
+                    and proof.markdown_end_offset is None
+                    for proof in proofs
+                ),
             ),
             body_repair_counts=StatementBodyRepairCounts(
                 total=len(repairs),
@@ -333,6 +388,49 @@ class ReconciliationObservabilitySummary:
                 ),
                 replaced_from_tex=sum(
                     row.action == "replace_from_tex" for row in repairs
+                ),
+            ),
+            identity_counts=StatementIdentityCounts(
+                total=len(reconciliation.statement_identity_decisions),
+                unchanged=sum(
+                    row.action == "unchanged"
+                    for row in reconciliation.statement_identity_decisions
+                ),
+                corrected_type=sum(
+                    row.action == "corrected_type"
+                    for row in reconciliation.statement_identity_decisions
+                ),
+                corrected_label=sum(
+                    row.action == "corrected_label"
+                    for row in reconciliation.statement_identity_decisions
+                ),
+                corrected_type_and_label=sum(
+                    row.action == "corrected_type_and_label"
+                    for row in reconciliation.statement_identity_decisions
+                ),
+                recovered=sum(
+                    row.action == "recovered"
+                    for row in reconciliation.statement_identity_decisions
+                ),
+                untrusted_aux=sum(
+                    row.reason == "untrusted_aux"
+                    for row in reconciliation.statement_identity_decisions
+                ),
+                non_primary_label=sum(
+                    row.reason == "non_primary_label"
+                    for row in reconciliation.statement_identity_decisions
+                ),
+                duplicate_label=sum(
+                    row.reason == "duplicate_label"
+                    for row in reconciliation.statement_identity_decisions
+                ),
+                ocr_contradiction=sum(
+                    row.reason == "ocr_contradiction"
+                    for row in reconciliation.statement_identity_decisions
+                ),
+                ambiguous_conflict=sum(
+                    row.reason == "ambiguous_conflict"
+                    for row in reconciliation.statement_identity_decisions
                 ),
             ),
             merged_row_recovery_counts=MergedRowRecoveryCounts(
@@ -384,6 +482,7 @@ class ReconciliationObservabilitySummary:
             "link_counts": self.link_counts.to_payload(),
             "proof_counts": self.proof_counts.to_payload(),
             "body_repair_counts": self.body_repair_counts.to_payload(),
+            "identity_counts": self.identity_counts.to_payload(),
             "merged_row_recovery_counts": (
                 self.merged_row_recovery_counts.to_payload()
             ),
@@ -421,6 +520,7 @@ class ReconciliationObservabilitySummary:
         repairs = self.body_repair_counts
         proofs = self.proof_counts
         merged = self.merged_row_recovery_counts
+        identities = self.identity_counts
         payload: dict[str, JsonValue] = {
             "reconciliation_version": self.policy_version,
             "statement_linker_version": self.statement_link_provenance.linker_version,
@@ -440,6 +540,7 @@ class ReconciliationObservabilitySummary:
             "merged_row_split_recovered_count": merged.split_recovered,
             "merged_row_abstained_count": merged.abstained,
             "statement_body_repair_count": repairs.total,
+            "statement_identity_counts": identities.to_payload(),
             "statement_body_kept_count": repairs.kept,
             "statement_body_ocr_replacement_count": repairs.replaced_from_ocr,
             "proof_owned_count": proofs.owned,
@@ -490,6 +591,21 @@ class ReconciliationObservabilitySummary:
             "reference_self_target_count": totals.self_targets_dropped,
             "non_statement_target_count": totals.non_statement_targets_dropped,
             "missing_or_excluded_target_count": totals.missing_or_excluded_targets,
+            "custom_reference_retained_count": totals.custom_references_retained,
+            "custom_reference_skipped_count": totals.custom_references_skipped,
+            "represented_custom_target_count": totals.represented_custom_targets,
+            "unrepresented_custom_target_count": totals.unrepresented_custom_targets,
+            "neutral_type_projection_count": totals.neutral_type_projections,
+            "genuine_non_statement_target_count": (
+                totals.genuine_non_statement_targets
+            ),
+            "bibliography_target_count": totals.bibliography_targets,
+            "section_target_count": totals.section_targets,
+            "figure_target_count": totals.figure_targets,
+            "table_target_count": totals.table_targets,
+            "item_target_count": totals.item_targets,
+            "label_target_count": totals.label_targets,
+            "non_math_target_count": totals.non_math_targets,
         }
         if include_details:
             payload["reference_conflict_examples"] = [

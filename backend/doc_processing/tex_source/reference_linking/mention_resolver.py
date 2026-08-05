@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from doc_processing.latex_utils.references.normalization import (
     SourceLabelKey,
     normalize_reference_label_canonical,
+    normalize_source_statement_type,
     normalize_source_label_key,
 )
 from doc_processing.references.equation_locator import canonical_equation_label
@@ -227,6 +228,15 @@ def resolve_reference_mention(
     """Resolve one mention without mutating the target index or mention payload."""
     effective_policy = policy if policy is not None else ReferenceResolutionPolicy()
 
+    if mention.metadata.get("unsupported_dynamic_label") is True:
+        return ReferenceResolutionResult.unlinked(
+            mention, reason="unsupported_dynamic_label"
+        )
+    if mention.metadata.get("unsupported_reference_wrapper") is True:
+        return ReferenceResolutionResult.unlinked(
+            mention, reason="unsupported_reference_wrapper"
+        )
+
     if mention.kind == "semantic":
         return _resolve_semantic(mention, targets)
     if mention.kind != "absolute":
@@ -278,8 +288,16 @@ def resolve_reference_mention(
 
     parsed_type = mention.ref_type
     parsed_label_key = normalize_reference_label_canonical(mention.locator)
+    source_type = (
+        normalize_source_statement_type(parsed_type)
+        if mention.metadata.get("_source_type_discriminator") is True
+        else None
+    )
     if parsed_type and parsed_label_key:
         typed_candidate_sets = (
+            targets.by_source_type_number.get((source_type, parsed_label_key), [])
+            if source_type is not None
+            else [],
             targets.by_type_number.get((parsed_type, parsed_label_key), []),
             targets.by_type_label_suffix.get((parsed_type, parsed_label_key), []),
         )

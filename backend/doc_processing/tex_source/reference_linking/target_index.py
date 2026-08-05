@@ -12,6 +12,7 @@ from doc_processing.latex_utils.references.labels import parse_typed_label_suffi
 from doc_processing.latex_utils.references.normalization import (
     SourceLabelKey,
     normalize_reference_label_canonical,
+    normalize_source_statement_type,
     normalize_source_label_key,
     normalize_type,
 )
@@ -27,6 +28,7 @@ class StatementReferenceFacts:
     statement_index: int
     statement_type: str
     locator: str | None
+    source_type: str | None = None
     labels: tuple[str, ...] = ()
     equation_labels: tuple[str, ...] = ()
     equation_numbers: tuple[str, ...] = ()
@@ -171,6 +173,7 @@ class ReferenceTargetIndex:
     _targets: tuple[TexReferenceTarget, ...]
     by_label: dict[SourceLabelKey, list[TexReferenceTarget]]
     by_type_number: dict[tuple[str, str], list[TexReferenceTarget]]
+    by_source_type_number: dict[tuple[str, str], list[TexReferenceTarget]]
     by_type_label_suffix: dict[tuple[str, str], list[TexReferenceTarget]]
     by_equation_number: dict[str, list[TexReferenceTarget]]
     by_equation_label: dict[SourceLabelKey, list[TexReferenceTarget]]
@@ -362,6 +365,9 @@ def build_statement_reference_target_index_from_facts(
     targets: list[TexReferenceTarget] = []
     by_label: dict[SourceLabelKey, list[TexReferenceTarget]] = defaultdict(list)
     by_type_number: dict[tuple[str, str], list[TexReferenceTarget]] = defaultdict(list)
+    by_source_type_number: dict[tuple[str, str], list[TexReferenceTarget]] = (
+        defaultdict(list)
+    )
     by_type_label_suffix: dict[tuple[str, str], list[TexReferenceTarget]] = defaultdict(
         list
     )
@@ -381,6 +387,7 @@ def build_statement_reference_target_index_from_facts(
         ]
         locator = normalize_reference_label_canonical(facts.locator)
         normalized_type = normalize_type(facts.statement_type)
+        source_type = normalize_source_statement_type(facts.source_type)
         statement_target = TexReferenceTarget(
             target_id=f"tex-target-statement-{index}",
             target_kind="statement",
@@ -401,6 +408,10 @@ def build_statement_reference_target_index_from_facts(
                 by_type_number[(normalized_type, resolved_number)].append(
                     statement_target
                 )
+            if source_type and resolved_number:
+                by_source_type_number[(source_type, resolved_number)].append(
+                    statement_target
+                )
             typed_suffix = parse_typed_label_suffix(str(label))
             if normalized_type and typed_suffix and typed_suffix[0] == normalized_type:
                 by_type_label_suffix[typed_suffix].append(statement_target)
@@ -408,6 +419,10 @@ def build_statement_reference_target_index_from_facts(
             key = (normalized_type, locator)
             if statement_target not in by_type_number[key]:
                 by_type_number[key].append(statement_target)
+        if source_type and locator:
+            source_key = (source_type, locator)
+            if statement_target not in by_source_type_number[source_key]:
+                by_source_type_number[source_key].append(statement_target)
 
         equation_numbers = _dedupe_normalized(facts.equation_numbers)
         claimed_numbers: set[str] = set()
@@ -453,6 +468,7 @@ def build_statement_reference_target_index_from_facts(
         _targets=tuple(targets),
         by_label=dict(by_label),
         by_type_number=dict(by_type_number),
+        by_source_type_number=dict(by_source_type_number),
         by_type_label_suffix=dict(by_type_label_suffix),
         by_equation_number=dict(by_equation_number),
         by_equation_label=dict(by_equation_label),
@@ -471,6 +487,9 @@ def build_statement_reference_target_index(
         StatementReferenceFacts(
             statement_index=index,
             statement_type=statement.canonical_type,
+            source_type=(
+                statement.display_type if statement.type_mapping == "neutral" else None
+            ),
             locator=statement.display_number,
             labels=(
                 statement.source_labels

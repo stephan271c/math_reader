@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+import hashlib
 import math
 import os
 from pathlib import Path
@@ -40,6 +41,8 @@ from doc_processing.latex_utils.references.normalization import (
 
 from .contracts import (
     AuxCompilationResult,
+    AuxLabelMappingEvidence,
+    AuxMappingOrigin,
     AuxStatus,
     DiagnosticSeverity,
     TexSourceDiagnostic,
@@ -123,6 +126,21 @@ class AuxProcessRunner(Protocol):
 
 class AuxOutputError(ValueError):
     """AUX output was malformed or exceeded a parser limit."""
+
+
+@dataclass(frozen=True, slots=True)
+class _AuxLabelDefinition:
+    source_label: SourceLabelKey
+    display_number: str
+    aux_file: str
+
+
+@dataclass(frozen=True, slots=True)
+class _AuxFileOrigin:
+    origin: AuxMappingOrigin
+    compile_target: str | None = None
+    engine: str | None = None
+    attempt_ordinal: int | None = None
 
 
 def _validate_source_tree(source_root: Path) -> Path:
@@ -478,14 +496,28 @@ def _parse_aux_files(
     workspace: Path,
     limits: AuxCompilationLimits,
 ) -> tuple[dict[SourceLabelKey, str], dict[str, str]]:
+    labels, bibliography, _ = _parse_aux_files_with_definitions(workspace, limits)
+    return labels, bibliography
+
+
+def _parse_aux_files_with_definitions(
+    workspace: Path,
+    limits: AuxCompilationLimits,
+) -> tuple[
+    dict[SourceLabelKey, str],
+    dict[str, str],
+    dict[SourceLabelKey, tuple[_AuxLabelDefinition, ...]],
+]:
     labels: dict[SourceLabelKey, str] = {}
     bibliography: dict[str, str] = {}
+    definitions: dict[SourceLabelKey, list[_AuxLabelDefinition]] = {}
 
     def check_mapping_limit() -> None:
         if len(labels) + len(bibliography) > limits.max_recovered_mappings:
             raise AuxOutputError("AUX output exceeds the mapping-count limit")
 
     for aux_file in _bounded_aux_paths(workspace, limits):
+        relative = aux_file.relative_to(workspace).as_posix()
         with aux_file.open("rb") as handle:
             payload = handle.read(limits.max_aux_file_bytes + 1)
         if len(payload) > limits.max_aux_file_bytes:
@@ -500,14 +532,13 @@ def _parse_aux_files(
                 raise AuxOutputError("AUX output contains an invalid mapping")
             if kind == "newlabel":
                 label = normalize_source_label_key(key)
-                if not label:
+                if label is None:
                     raise AuxOutputError("AUX output contains an invalid label mapping")
-                # An ordinary TeX run may emit a balanced newlabel whose first
-                # field is empty (for example a figure with no printable number).
-                # It contributes no display evidence but does not invalidate
-                # independent mappings elsewhere in the bounded AUX tree.
                 if not value:
                     continue
+                definitions.setdefault(label, []).append(
+                    _AuxLabelDefinition(label, value, relative)
+                )
                 if label not in labels:
                     labels[label] = value
                     check_mapping_limit()
@@ -516,7 +547,52 @@ def _parse_aux_files(
             elif key not in bibliography:
                 bibliography[key] = value
                 check_mapping_limit()
-    return labels, bibliography
+    return (
+        labels,
+        bibliography,
+        {label: tuple(rows) for label, rows in definitions.items()},
+    )
+
+
+def _aux_file_fingerprints(
+    workspace: Path, limits: AuxCompilationLimits
+) -> dict[str, tuple[int, int, str]]:
+    fingerprints: dict[str, tuple[int, int, str]] = {}
+    for aux_file in _bounded_aux_paths(workspace, limits):
+        payload = aux_file.read_bytes()
+        stat = aux_file.stat()
+        fingerprints[aux_file.relative_to(workspace).as_posix()] = (
+            stat.st_mtime_ns,
+            stat.st_size,
+            hashlib.sha256(payload).hexdigest(),
+        )
+    return fingerprints
+
+
+def _label_evidence(
+    labels: Mapping[SourceLabelKey, str],
+    definitions: Mapping[SourceLabelKey, tuple[_AuxLabelDefinition, ...]],
+    file_origins: Mapping[str, _AuxFileOrigin],
+) -> dict[SourceLabelKey, AuxLabelMappingEvidence]:
+    evidence: dict[SourceLabelKey, AuxLabelMappingEvidence] = {}
+    for label, display_number in labels.items():
+        rows = definitions.get(label, ())
+        if not rows:
+            continue
+        first = rows[0]
+        origin = file_origins.get(first.aux_file, _AuxFileOrigin("retained_source"))
+        evidence[label] = AuxLabelMappingEvidence(
+            source_label=label,
+            display_number=display_number,
+            origin=origin.origin,
+            aux_file=first.aux_file,
+            compile_target=origin.compile_target,
+            engine=origin.engine,
+            attempt_ordinal=origin.attempt_ordinal,
+            definition_count=len(rows),
+            internally_consistent=len({row.display_number for row in rows}) == 1,
+        )
+    return evidence
 
 
 def _sanitize_diagnostic(text: str, workspace: Path, limit: int) -> str:
@@ -667,12 +743,14 @@ def compile_aux(
         engine: str | None = None,
         labels: Mapping[SourceLabelKey, str] | None = None,
         bibliography: Mapping[str, str] | None = None,
+        label_evidence: Mapping[SourceLabelKey, AuxLabelMappingEvidence] | None = None,
     ) -> AuxCompilationResult:
         return AuxCompilationResult(
             status=status,
             attempt_count=attempt_count,
             engine=engine,
             label_to_display_number=labels or {},
+            label_mapping_evidence=label_evidence or {},
             bibliography_key_to_marker=bibliography or {},
             had_errors=had_errors,
             diagnostics=tuple(diagnostics),
@@ -686,6 +764,19 @@ def compile_aux(
         # but every parse remains subject to the same explicit AUX bounds.
         shutil.copytree(resolved_root, source_workspace)
         environment = _safe_environment(workspace)
+        try:
+            previous_fingerprints = _aux_file_fingerprints(
+                source_workspace, selected_limits
+            )
+        except (OSError, ValueError):
+            previous_fingerprints = {}
+            provenance_snapshot_valid = False
+        else:
+            provenance_snapshot_valid = True
+        file_origins = {
+            relative: _AuxFileOrigin("retained_source")
+            for relative in previous_fingerprints
+        }
         for relative_target in targets:
             target = source_workspace / relative_target
             for engine in _HISTORICAL_ENGINES:
@@ -726,6 +817,40 @@ def compile_aux(
                     max_output_bytes=selected_limits.max_process_output_bytes,
                     cancellation_event=cancellation_event,
                 )
+
+                try:
+                    current_fingerprints = _aux_file_fingerprints(
+                        source_workspace, selected_limits
+                    )
+                except (OSError, ValueError):
+                    current_fingerprints = previous_fingerprints
+                    provenance_snapshot_valid = False
+                changed_aux_files = {
+                    relative
+                    for relative, fingerprint in current_fingerprints.items()
+                    if previous_fingerprints.get(relative) != fingerprint
+                }
+                origin: AuxMappingOrigin = (
+                    "fresh_success"
+                    if provenance_snapshot_valid
+                    and outcome.return_code == 0
+                    and not outcome.runtime_unavailable
+                    and not outcome.timed_out
+                    and not outcome.cancelled
+                    and outcome.resource_limit is None
+                    else "degraded_attempt"
+                )
+                current_origin = _AuxFileOrigin(
+                    origin,
+                    compile_target=relative_target.as_posix(),
+                    engine=engine,
+                    attempt_ordinal=attempt_count,
+                )
+                for relative in changed_aux_files:
+                    file_origins[relative] = current_origin
+                for relative in set(file_origins) - set(current_fingerprints):
+                    del file_origins[relative]
+                previous_fingerprints = current_fingerprints
 
                 diagnostic = _sanitize_diagnostic(
                     outcome.diagnostic,
@@ -783,8 +908,10 @@ def compile_aux(
                         attempt_message(diagnostic or "AUX compiler exited nonzero"),
                     )
                 try:
-                    labels, bibliography = _parse_aux_files(
-                        source_workspace, selected_limits
+                    labels, bibliography, definitions = (
+                        _parse_aux_files_with_definitions(
+                            source_workspace, selected_limits
+                        )
                     )
                 except (OSError, ValueError) as exc:
                     had_errors = True
@@ -806,13 +933,18 @@ def compile_aux(
                         engine=engine,
                         labels=labels,
                         bibliography=bibliography,
+                        label_evidence=_label_evidence(
+                            labels, definitions, file_origins
+                        ),
                     )
 
         # The historical implementation performed one last parse after all
         # process attempts. This can recover bounded source-supplied AUX facts
         # without inventing a successful engine.
         try:
-            labels, bibliography = _parse_aux_files(source_workspace, selected_limits)
+            labels, bibliography, definitions = _parse_aux_files_with_definitions(
+                source_workspace, selected_limits
+            )
         except (OSError, ValueError) as exc:
             had_errors = True
             error_kinds.append("output")
@@ -828,7 +960,12 @@ def compile_aux(
             )
             return result("failed")
         if labels or bibliography:
-            return result("available", labels=labels, bibliography=bibliography)
+            return result(
+                "available",
+                labels=labels,
+                bibliography=bibliography,
+                label_evidence=_label_evidence(labels, definitions, file_origins),
+            )
         if not diagnostics:
             record(
                 "aux_compilation_failed",

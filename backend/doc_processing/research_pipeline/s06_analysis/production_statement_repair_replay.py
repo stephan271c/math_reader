@@ -209,7 +209,6 @@ def _proof_ownership_from_payload(value: object) -> ProofOwnershipResolution:
         "raw_claim",
         "claim_labels",
         "claim_type",
-        "claim_number",
     }
     if set(payload) != expected:
         raise ValueError("proof ownership has an invalid vocabulary")
@@ -239,9 +238,6 @@ def _proof_ownership_from_payload(value: object) -> ProofOwnershipResolution:
         ),
         claim_type=_optional_string(
             payload["claim_type"], description="proof claim type"
-        ),
-        claim_number=_optional_string(
-            payload["claim_number"], description="proof claim number"
         ),
     )
 

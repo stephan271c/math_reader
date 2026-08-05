@@ -209,10 +209,10 @@ def test_proof_ownership_rejects_contradictory_shapes() -> None:
             failure="unresolved",
             raw_claim=r"\ref{x}",
         )
-    with pytest.raises(ValueError, match="typed number evidence"):
+    with pytest.raises(ValueError, match="unknown proof ownership claim"):
         ProofOwnershipResolution(
             status="failed",
-            claim_kind="visible",
+            claim_kind="visible",  # type: ignore[arg-type]
             failure="unresolved",
             raw_claim="Theorem 1",
             claim_type="theorem",

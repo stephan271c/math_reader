@@ -6,6 +6,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Any, Literal, Protocol, TypeAlias, TypeVar, cast
 
 from doc_processing.latex_utils.references.normalization import (
@@ -30,6 +31,7 @@ ResolvedReferencePair: TypeAlias = tuple[
     ResolverReferencePayload, ReferenceResolutionState | None
 ]
 _StatementPayloadT = TypeVar("_StatementPayloadT", bound=Mapping[str, Any])
+_TEX_EDGE_IDENTITY_LIMIT = 128
 
 
 class StatementTargetEdge(Protocol):
@@ -50,6 +52,30 @@ class StatementTargetEdge(Protocol):
 
     @property
     def target_display_number(self) -> str | None: ...
+
+    @property
+    def target_source_environment(self) -> str | None: ...
+
+    @property
+    def target_source_title(self) -> str | None: ...
+
+    @property
+    def target_display_type(self) -> str | None: ...
+
+    @property
+    def target_type_mapping(self) -> str | None: ...
+
+
+def _bounded_tex_edge_identity(mention_id: str) -> str:
+    """Return a stable, bounded identity shared by forward and inverse edges."""
+
+    if not mention_id:
+        raise ValueError("TeX edge mention identity must be non-empty")
+    if len(mention_id) <= _TEX_EDGE_IDENTITY_LIMIT:
+        return mention_id
+    digest = sha256(mention_id.encode("utf-8")).hexdigest()[:16]
+    prefix_limit = _TEX_EDGE_IDENTITY_LIMIT - len(digest) - 1
+    return f"{mention_id[:prefix_limit]}:{digest}"
 
 
 TargetIdentityConflictField = Literal[
@@ -387,6 +413,18 @@ class ResolvedReferenceEntry:
         updated_payload["_parsed_type"] = target_fact.statement_type
         updated_payload["_parsed_label"] = target_fact.parsed_label
         updated_payload["tex_mention_id"] = edge.mention_id
+        updated_payload["tex_edge_identity"] = _bounded_tex_edge_identity(
+            edge.mention_id
+        )
+        updated_payload["tex_canonical_type"] = target_fact.statement_type
+        for key, value in (
+            ("tex_source_environment", edge.target_source_environment),
+            ("tex_source_title", edge.target_source_title),
+            ("tex_display_type", edge.target_display_type),
+            ("tex_type_mapping", edge.target_type_mapping),
+        ):
+            if value is not None:
+                updated_payload[key] = value
         updated_payload["analysis_status"] = "success"
         if (
             state.indices != (target_fact.index,)
@@ -769,11 +807,50 @@ def compact_used_by_reference(ref: Mapping[str, Any]) -> UsedByReferencePayload:
         "resolved_system_number",
         "resolution_method",
         "resolution_confidence",
+        "tex_edge_identity",
     ):
         value = ref.get(field_name)
         if value is not None:
             compact[field_name] = value
     return compact
+
+
+def _compact_reference_key(
+    reference: Mapping[str, Any],
+) -> tuple[tuple[str, object], ...]:
+    return tuple(sorted(compact_used_by_reference(reference).items()))
+
+
+def _validate_forward_inverse_coherence(
+    statement_by_index: Mapping[int, InternalReferenceResolverStatementPayload],
+    references_by_source: Mapping[int, Sequence[ResolvedReferencePair]],
+) -> None:
+    """Require every published forward edge to have one exact compact inverse."""
+
+    expected: dict[tuple[int, int, tuple[tuple[str, object], ...]], int] = defaultdict(
+        int
+    )
+    for source_index, pairs in references_by_source.items():
+        for reference, state in pairs:
+            if state is None:
+                continue
+            compact_key = _compact_reference_key(reference)
+            for target_index in state.indices:
+                if target_index != source_index:
+                    expected[(source_index, target_index, compact_key)] += 1
+
+    observed: dict[tuple[int, int, tuple[tuple[str, object], ...]], int] = defaultdict(
+        int
+    )
+    for target_index, statement in statement_by_index.items():
+        for source_entry in statement.get("used_by", []):
+            source_index = source_entry["statement_index"]
+            for reference in source_entry["references"]:
+                observed[
+                    (source_index, target_index, tuple(sorted(reference.items())))
+                ] += 1
+    if expected != observed:
+        raise ValueError("published forward and inverse reference edges are incoherent")
 
 
 def require_statement_index(
@@ -845,6 +922,7 @@ def attach_used_by_resolved_links(
             source_entries.values(),
             key=lambda entry: entry["statement_index"],
         )
+    _validate_forward_inverse_coherence(statement_by_index, references_by_source)
 
 
 def require_index(

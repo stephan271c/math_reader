@@ -16,6 +16,7 @@ from doc_processing.tex_source import (
     AuxCompilationResult,
     AuxCompilationLimits,
     AuxCompilationSummary,
+    AuxLabelMappingEvidence,
     AuxOutputError,
     AuxProcessOutcome,
     TRUSTED_ARXIV_LOCAL_PROFILE,
@@ -137,6 +138,12 @@ def test_first_pdflatex_attempt_recovers_exact_mappings(tmp_path: Path) -> None:
         "Thm(a)": "A.2",
     }
     assert result.bibliography_key_to_marker == {"Smith24": "7"}
+    evidence = result.label_mapping_evidence["Main:Result"]
+    assert evidence.origin == "fresh_success"
+    assert evidence.aux_file == "main.aux"
+    assert evidence.compile_target == "main.tex"
+    assert evidence.engine == "pdflatex"
+    assert evidence.attempt_ordinal == 1
     assert result.had_errors is False
     assert _call_sequence(runner) == [("pdflatex", "main.tex")]
     assert runner.calls[0]["args"] == (
@@ -326,10 +333,66 @@ def test_nonzero_completed_process_can_recover_partial_mappings(tmp_path: Path) 
     assert result.attempt_count == 1
     assert result.engine == "pdflatex"
     assert result.had_errors is True
+    assert result.label_mapping_evidence["result"].origin == "degraded_attempt"
     assert len(result.diagnostics) == 1
     assert result.diagnostics[0].message == (
         "attempt 1 (engine=pdflatex, target=main.tex): partial"
     )
+
+
+def test_failed_fingerprint_scan_cannot_later_reestablish_freshness(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = FakeRunner(
+        [
+            AuxProcessOutcome(
+                return_code=None,
+                timed_out=False,
+                runtime_unavailable=True,
+            ),
+            AuxProcessOutcome(return_code=0, timed_out=False),
+        ],
+        {0: b"\\newlabel{result}{{1}{1}}"},
+    )
+    original = aux_compiler_module._aux_file_fingerprints
+    call_count = 0
+
+    def intermittently_unavailable(*args, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 2:
+            raise OSError("snapshot unavailable")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        aux_compiler_module,
+        "_aux_file_fingerprints",
+        intermittently_unavailable,
+    )
+
+    result = compile_aux(_source_tree(tmp_path), runner=runner)
+
+    assert result.status == "available"
+    assert result.engine == "lualatex"
+    assert result.label_mapping_evidence["result"].origin == "degraded_attempt"
+
+
+def test_conflicting_aux_definitions_preserve_mapping_but_reject_consistency(
+    tmp_path: Path,
+) -> None:
+    runner = FakeRunner(
+        [AuxProcessOutcome(return_code=0, timed_out=False)],
+        {0: b"\\newlabel{shared}{{1}{1}}\n\\newlabel{shared}{{2}{2}}"},
+    )
+
+    result = compile_aux(_source_tree(tmp_path), runner=runner)
+
+    assert result.status == "available"
+    assert result.label_to_display_number == {"shared": "1"}
+    evidence = result.label_mapping_evidence["shared"]
+    assert evidence.definition_count == 2
+    assert evidence.internally_consistent is False
 
 
 def test_attempt_diagnostic_sanitizes_workspace_and_bounds_compiler_text(
@@ -523,6 +586,10 @@ def test_source_supplied_aux_is_recovered_by_final_parse_without_engine(
     assert result.attempt_count == 2
     assert result.engine is None
     assert result.label_to_display_number == {"stale": "9.9"}
+    evidence = result.label_mapping_evidence["stale"]
+    assert evidence.origin == "retained_source"
+    assert evidence.engine is None
+    assert evidence.attempt_ordinal is None
     assert result.had_errors is True
 
 
@@ -740,29 +807,44 @@ def test_aux_result_rejects_mapping_entries_without_usable_values(
 
 def test_aux_result_owns_immutable_mapping_and_metadata_snapshots() -> None:
     labels = {"result": "1"}
+    label_evidence = {
+        "result": AuxLabelMappingEvidence(
+            source_label="result",
+            display_number="1",
+            origin="fresh_success",
+            aux_file="main.aux",
+            compile_target="main.tex",
+            engine="pdflatex",
+            attempt_ordinal=1,
+        )
+    }
     bibliography = {"source": "7"}
     metadata: dict[str, object] = {"profile": "original"}
     result = AuxCompilationResult(
         status="available",
         attempt_count=1,
         label_to_display_number=labels,
+        label_mapping_evidence=label_evidence,
         bibliography_key_to_marker=bibliography,
         metadata=metadata,
     )
 
     labels["result"] = "changed"
     labels["later"] = "2"
+    label_evidence.clear()
     bibliography.clear()
     metadata["profile"] = "changed"
     metadata["later"] = True
 
     assert dict(result.label_to_display_number) == {"result": "1"}
+    assert set(result.label_mapping_evidence) == {"result"}
     assert dict(result.bibliography_key_to_marker) == {"source": "7"}
     assert dict(result.metadata) == {"profile": "original"}
     assert result.mappings_available is True
     assert AuxCompilationSummary.from_result(result).available is True
     for mapping in (
         result.label_to_display_number,
+        result.label_mapping_evidence,
         result.bibliography_key_to_marker,
         result.metadata,
     ):

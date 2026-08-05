@@ -11,6 +11,7 @@ from .contracts import (
     ArchiveMaterializationResult,
     AuxCompilationResult,
     AuxCompilationSummary,
+    AuxLabelMappingEvidence,
     AuxCompiler,
     ProofOwnershipClaimKind,
     ProofOwnershipFailure,
@@ -30,6 +31,7 @@ from .contracts import (
     TexSourceDiagnostic,
     TexSourceSpan,
     TexStatement,
+    TexStatementNumberAuthority,
     TexStatementDisplayProjection,
 )
 from .aux_compiler import (
@@ -43,6 +45,7 @@ from .aux_compiler import (
 from .display_projection import (
     TEX_DISPLAY_PROJECTOR_VERSION,
     TexDisplayProjectionContextError,
+    build_tex_proof_display_projections,
     build_tex_statement_display_projections,
 )
 from .extraction import (
@@ -62,6 +65,7 @@ __all__ = [
     "AuxCompilationLimits",
     "AuxCompilationResult",
     "AuxCompilationSummary",
+    "AuxLabelMappingEvidence",
     "AuxCompiler",
     "AuxOutputError",
     "AuxProcessOutcome",
@@ -87,9 +91,11 @@ __all__ = [
     "TexSourceDiagnostic",
     "TexSourceSpan",
     "TexStatement",
+    "TexStatementNumberAuthority",
     "TexStatementDisplayProjection",
     "TRUSTED_ARXIV_LOCAL_PROFILE",
     "compile_aux",
+    "build_tex_proof_display_projections",
     "build_tex_statement_display_projections",
     "extract_tex_directory",
     "extract_tex_source",

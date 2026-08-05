@@ -696,8 +696,6 @@ def locate_standalone_proof_span(
     document_markdown: str,
     proof_text: str,
     statement_span: LocatedSpan,
-    owner_type: str | None = None,
-    owner_label: str | None = None,
     search_context: PreparedStatementSearchContext | None = None,
     prepared_scope: PreparedStatementSearchScope | None = None,
 ) -> LocatedSpan:
@@ -735,8 +733,6 @@ def locate_standalone_proof_span(
         prepared_scope=scope,
         proof_text=proof_text,
         owner_span=statement_span.document_span,
-        owner_type=owner_type,
-        owner_label=owner_label,
         candidate_result=candidate_result,
         outside_part_occurrence_count=global_occurrence_count,
     )

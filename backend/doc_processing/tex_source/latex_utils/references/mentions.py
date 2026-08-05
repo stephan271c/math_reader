@@ -9,13 +9,15 @@ look like ordinary prose.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any, Callable
 
 from doc_processing.latex_utils.references.commands import (
     CITE_COMMAND_RE,
     LABEL_RE,
-    REF_COMMAND_RE,
+    ReferenceCommandSpan,
+    scan_reference_commands,
 )
 from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
@@ -87,6 +89,18 @@ def _split_source_label_list(raw_labels: str) -> list[str]:
     return [token for token in raw_labels.split(",") if token]
 
 
+def _is_dynamic_reference_argument(
+    argument: str,
+    *,
+    command: ReferenceCommandSpan,
+) -> bool:
+    """Return whether a label requires expansion or has incomplete syntax."""
+
+    return (
+        not command.complete or "\\" in argument or "{" in argument or "}" in argument
+    )
+
+
 def _textual_confidence_tier(raw_match: str, parsed_label: str) -> str:
     """Classify prose references by locator shape rather than parser success."""
     raw = raw_match.strip()
@@ -110,7 +124,10 @@ def _textual_confidence_tier(raw_match: str, parsed_label: str) -> str:
 
 def _mask_textual_commands(text: str) -> str:
     chars = list(text)
-    for pattern in (REF_COMMAND_RE, CITE_COMMAND_RE):
+    for command in scan_reference_commands(text):
+        for idx in range(command.start, command.end):
+            chars[idx] = " "
+    for pattern in (CITE_COMMAND_RE,):
         for match in pattern.finditer(text):
             for idx in range(match.start(), match.end()):
                 chars[idx] = " "
@@ -119,7 +136,10 @@ def _mask_textual_commands(text: str) -> str:
 
 def _mask_structured_reference_commands(text: str) -> str:
     chars = list(text)
-    for pattern in (LABEL_RE, REF_COMMAND_RE, CITE_COMMAND_RE):
+    for command in scan_reference_commands(text):
+        for idx in range(command.start, command.end):
+            chars[idx] = " "
+    for pattern in (LABEL_RE, CITE_COMMAND_RE):
         for match in pattern.finditer(text):
             for idx in range(match.start(), match.end()):
                 chars[idx] = " "
@@ -247,6 +267,59 @@ def _find_grouped_textual_reference_mentions(
             )
         )
     return refs
+
+
+def _find_source_typed_reference_mentions(
+    text: str,
+    *,
+    mode: str,
+    source_type_names: Mapping[str, str],
+) -> list[ReferenceMention]:
+    """Find bounded typed prose for source-declared neutral statement types."""
+
+    if mode == "off" or not source_type_names:
+        return []
+    alternatives = []
+    key_by_surface: dict[str, str] = {}
+    for surface, discriminator in source_type_names.items():
+        cleaned = " ".join(surface.split())
+        if not cleaned or not discriminator:
+            continue
+        key_by_surface[cleaned.casefold()] = discriminator
+        alternatives.append(re.escape(cleaned).replace(r"\ ", r"\s+"))
+    if not alternatives:
+        return []
+    pattern = re.compile(
+        rf"\b(?P<type>{'|'.join(sorted(alternatives, key=len, reverse=True))})"
+        rf"(?:s)?\b\.?\s*[:#]?\s*(?P<label>{TEXTUAL_LABEL_TOKEN})",
+        re.IGNORECASE,
+    )
+    scan_text = _mask_textual_commands(text) if mode == "guarded" else text
+    mentions: list[ReferenceMention] = []
+    for match in pattern.finditer(scan_text):
+        raw_type = " ".join(match.group("type").split())
+        discriminator = key_by_surface.get(raw_type.casefold())
+        locator = normalize_reference_label_verbatim(match.group("label"))
+        if discriminator is None or locator is None:
+            continue
+        raw = text[match.start() : match.end()]
+        mentions.append(
+            ReferenceMention(
+                raw_text=raw,
+                kind="absolute",
+                ref_type=discriminator,
+                locator=locator,
+                confidence_tier=_textual_confidence_tier(raw, locator),
+                char_start=match.start(),
+                char_end=match.end(),
+                metadata={
+                    "target": locator,
+                    "_textual_absolute": True,
+                    "_source_type_discriminator": True,
+                },
+            )
+        )
+    return mentions
 
 
 def _drop_truncated_group_members(
@@ -438,22 +511,31 @@ def parse_reference_mention(
     effective_policy = reference_policy or ReferencePolicy()
     text = raw_text.strip()
 
-    ref_match = REF_COMMAND_RE.fullmatch(text)
-    if ref_match:
-        labels = _split_source_label_list(ref_match.group("labels"))
+    scanned_commands = scan_reference_commands(text)
+    scanned = scanned_commands[0] if len(scanned_commands) == 1 else None
+    if (
+        scanned is not None
+        and scanned.start == 0
+        and scanned.end == len(text)
+        and scanned.kind == "label"
+    ):
+        raw_labels = scanned.arguments[0] if scanned.arguments else ""
+        dynamic = _is_dynamic_reference_argument(raw_labels, command=scanned)
+        labels = [raw_labels] if dynamic else _split_source_label_list(raw_labels)
         if not labels:
             return None
         label = labels[0]
-        raw_command = ref_match.group("cmd")
-        command = raw_command.lower()
         return ReferenceMention(
             raw_text=text,
             kind="absolute",
             label=normalize_source_label_key(label),
-            command=command,
+            command=scanned.command.lower(),
             char_start=0,
             char_end=len(text),
-            metadata={"target": None},
+            metadata={
+                "target": None,
+                **({"unsupported_dynamic_label": True} if dynamic else {}),
+            },
         )
 
     cite_match = CITE_COMMAND_RE.fullmatch(text)
@@ -529,6 +611,7 @@ def extract_reference_mentions_from_text(
     text: str,
     *,
     reference_policy: ReferencePolicy,
+    source_type_names: Mapping[str, str] | None = None,
 ) -> list[ReferenceMention]:
     """Extract mentions from free text and deduplicate by visible mention key."""
     mentions: list[ReferenceMention] = []
@@ -548,25 +631,58 @@ def extract_reference_mentions_from_text(
             )
     mentions.extend(semantic_group_mentions)
 
-    for match in REF_COMMAND_RE.finditer(text):
-        cmd = match.group("cmd")
-        raw_command = match.group(0)
-        for label in _split_source_label_list(match.group("labels")):
-            mention = ReferenceMention(
-                raw_text=raw_command,
-                kind="absolute",
-                label=normalize_source_label_key(label),
-                command=cmd.lower(),
-                char_start=match.start(),
-                char_end=match.end(),
-                metadata={"target": None},
+    for command in scan_reference_commands(text):
+        raw_command = text[command.start : command.end]
+        if command.kind == "wrapper":
+            mentions.append(
+                ReferenceMention(
+                    raw_text=raw_command,
+                    kind="unknown",
+                    command=command.command.lower(),
+                    char_start=command.start,
+                    char_end=command.end,
+                    metadata={"unsupported_reference_wrapper": True},
+                )
             )
-            mentions.append(mention)
+            continue
+
+        for argument in command.arguments:
+            dynamic = _is_dynamic_reference_argument(argument, command=command)
+            labels = [argument] if dynamic else _split_source_label_list(argument)
+            if not labels and not command.complete:
+                labels = [""]
+            for label in labels:
+                mentions.append(
+                    ReferenceMention(
+                        raw_text=raw_command,
+                        kind="absolute",
+                        label=normalize_source_label_key(label),
+                        command=command.command.lower(),
+                        char_start=command.start,
+                        char_end=command.end,
+                        metadata={
+                            "target": None,
+                            **(
+                                {"range_endpoint": True}
+                                if command.kind == "range"
+                                else {}
+                            ),
+                            **({"unsupported_dynamic_label": True} if dynamic else {}),
+                        },
+                    )
+                )
 
     mentions.extend(
         _find_grouped_textual_reference_mentions(
             text,
             mode=reference_policy.textual_absolute_mode,
+        )
+    )
+    mentions.extend(
+        _find_source_typed_reference_mentions(
+            text,
+            mode=reference_policy.textual_absolute_mode,
+            source_type_names=source_type_names or {},
         )
     )
 

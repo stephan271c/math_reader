@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from doc_processing.extraction.location_evidence import statement_location_is_canonical
 from doc_processing.extraction.statement_location import (
@@ -13,22 +13,11 @@ from doc_processing.extraction.statement_location import (
 )
 from doc_processing.extraction.proof_assignment import proof_candidate_hazard_spans
 from doc_processing.extraction.statement_spans import validate_statement_span
-from doc_processing.latex_utils.references.normalization import (
-    normalize_label_canonical,
-    normalize_type,
-)
-from doc_processing.matching.content import (
-    ContentMatchScores,
-    PreparedStatementContent,
-    score_content,
-)
+from doc_processing.matching.content import PreparedStatementContent, score_content
 from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import (
     ProofOwnershipResolution,
     TexExtractionResult,
-    TexProofCandidate,
-    TexStatement,
-    proof_owner_type_is_compatible,
 )
 from doc_processing.tex_source.rendered_text import RenderedTexMatchingProjection
 
@@ -52,6 +41,8 @@ class ProofLocationEvidence:
     owner_tex_index: int | None
     location: OcrLocationDecision | None
     carried_result: StatementRowLocationResult | None = None
+    preserved_llm_location: OcrLocationDecision | None = None
+    location_reason: str | None = None
 
 
 def _proof_location_decision(
@@ -153,174 +144,6 @@ def _carried_proof_location(
     )
 
 
-def _source_precedes(statement: TexStatement, proof: TexProofCandidate) -> bool:
-    if statement.document_position is not None and proof.document_position is not None:
-        return statement.document_position < proof.document_position
-    return statement.source_order < proof.source_order
-
-
-def _proof_owner_from_visible_claim(
-    proof: TexProofCandidate,
-    tex_rows: Sequence[_TexRow],
-    llm_rows: Sequence[_LlmRow],
-) -> ProofOwnershipResolution:
-    ownership = proof.ownership
-    if ownership.status != "failed" or ownership.claim_kind != "visible":
-        return ownership
-
-    claim_type = normalize_type(ownership.claim_type)
-    claim_number = normalize_label_canonical(ownership.claim_number)
-    if claim_type is None or claim_number is None:
-        return replace(ownership, failure="unresolved")
-    methods_by_candidate: dict[int, str] = {}
-    conflicting_evidence = False
-    wrong_type_evidence = False
-    llm_by_index = {row.position: row for row in llm_rows}
-    for row in tex_rows:
-        statement = row.statement
-        evidence_methods: list[str] = []
-        display_number = normalize_label_canonical(statement.display_number)
-        if display_number == claim_number:
-            statement_type = normalize_type(statement.canonical_type)
-            if statement_type is not None and proof_owner_type_is_compatible(
-                claim_type=claim_type,
-                owner_type=statement_type,
-            ):
-                evidence_methods.append("tex_visible")
-            else:
-                wrong_type_evidence = True
-
-        identity_conflict = (
-            row.link_decision.identity_conflict
-            if row.link_decision is not None
-            else None
-        )
-        if (
-            identity_conflict is not None
-            and identity_conflict.llm_label == claim_number
-            and display_number is not None
-            and display_number != claim_number
-        ):
-            conflicting_evidence = True
-
-        if row.decision.llm_index is not None:
-            llm = llm_by_index[row.decision.llm_index]
-            llm_number = normalize_label_canonical(llm.payload.author_label)
-            if llm_number == claim_number:
-                if display_number is not None and display_number != claim_number:
-                    conflicting_evidence = True
-                elif (
-                    (statement_type := normalize_type(statement.canonical_type))
-                    is not None
-                    and llm.canonical_type is not None
-                    and proof_owner_type_is_compatible(
-                        claim_type=claim_type,
-                        owner_type=statement_type,
-                    )
-                    and proof_owner_type_is_compatible(
-                        claim_type=claim_type,
-                        owner_type=llm.canonical_type,
-                    )
-                ):
-                    evidence_methods.append("matched_llm_author_label")
-                else:
-                    wrong_type_evidence = True
-
-        if not evidence_methods:
-            continue
-        methods_by_candidate[row.position] = (
-            "tex_visible"
-            if "tex_visible" in evidence_methods
-            else "matched_llm_author_label"
-        )
-
-    if len(methods_by_candidate) == 1:
-        owner_index, method = next(iter(methods_by_candidate.items()))
-        return replace(
-            ownership,
-            status="resolved",
-            owner_statement_id=tex_rows[owner_index].statement.tex_id,
-            method=method,
-            failure=None,
-        )
-    if len(methods_by_candidate) > 1:
-        failure = "ambiguous"
-    elif conflicting_evidence:
-        failure = "conflicting"
-    elif wrong_type_evidence:
-        failure = "wrong_type"
-    else:
-        failure = ownership.failure or "unresolved"
-    return replace(ownership, failure=failure)
-
-
-def _proof_owner(
-    proof: TexProofCandidate,
-    tex_rows: Sequence[_TexRow],
-    llm_rows: Sequence[_LlmRow],
-    *,
-    proof_text: str,
-    policy: ReconciliationPolicy,
-) -> ProofOwnershipResolution:
-    """Resolve structure/title first, then use a strong proof-body fallback."""
-
-    ownership = _proof_owner_from_visible_claim(proof, tex_rows, llm_rows)
-    if ownership.status == "resolved" or ownership.claim_labels:
-        return ownership
-
-    source = PreparedStatementContent.from_text(proof_text)
-    if len(source.tokens) < policy.fuzzy_proof_owner_min_tokens:
-        return ownership
-    llm_by_index = {row.position: row for row in llm_rows}
-    preceding = [
-        row
-        for row in tex_rows
-        if row.decision.llm_index is not None and _source_precedes(row.statement, proof)
-    ]
-    nearest_position = preceding[-1].position if preceding else None
-    candidates: list[tuple[float, ContentMatchScores, _TexRow]] = []
-    for row in preceding:
-        assert row.decision.llm_index is not None
-        llm = llm_by_index[row.decision.llm_index]
-        if not llm.payload.proof or not llm.payload.proof.strip():
-            continue
-        candidate = PreparedStatementContent.from_text(llm.payload.proof)
-        scores = score_content(source, candidate)
-        if not policy.fuzzy_proof_owner_gate.accepts(scores):
-            continue
-        position_bonus = 0.03 if row.position == nearest_position else 0.0
-        candidates.append((scores.ordered_similarity + position_bonus, scores, row))
-    candidates.sort(
-        key=lambda item: (
-            -item[0],
-            -item[1].multiset_recall,
-            -item[1].multiset_precision,
-            item[2].position,
-        )
-    )
-    if not candidates:
-        return ownership
-    best = candidates[0]
-    runner_up = candidates[1] if len(candidates) > 1 else None
-    margin = best[0] - runner_up[0] if runner_up is not None else 1.0
-    if margin < policy.fuzzy_proof_owner_min_margin:
-        return replace(ownership, failure="ambiguous")
-    return replace(
-        ownership,
-        status="resolved",
-        claim_kind=(
-            "fuzzy_body" if ownership.claim_kind == "none" else ownership.claim_kind
-        ),
-        owner_statement_id=best[2].statement.tex_id,
-        method=(
-            "fuzzy_llm_proof_monotonic"
-            if best[2].position == nearest_position
-            else "fuzzy_llm_proof"
-        ),
-        failure=None,
-    )
-
-
 def locate_proof_evidence(
     *,
     tex_result: TexExtractionResult,
@@ -340,13 +163,7 @@ def locate_proof_evidence(
         tex_result.proof_candidates, key=lambda item: item.source_order
     ):
         proof_text = matching_projection.proof_text(proof)
-        ownership = _proof_owner(
-            proof,
-            tex_rows,
-            llm_rows,
-            proof_text=proof_text,
-            policy=policy,
-        )
+        ownership = proof.ownership
         owner_index = (
             owner_index_by_id[ownership.owner_statement_id]
             if ownership.status == "resolved"
@@ -354,7 +171,10 @@ def locate_proof_evidence(
             else None
         )
         search_start = 0
+        search_end = 0
         owner_span: TextSpan | None = None
+        preserved_llm_location: OcrLocationDecision | None = None
+        safe_scope = None
         if owner_index is not None:
             owner = tex_rows[owner_index]
             owner_span = (
@@ -374,7 +194,36 @@ def locate_proof_evidence(
             carried_result = (
                 linked_llm.location_result if linked_llm is not None else None
             )
-            if carried_result is not None and carried_result.proof_text == proof_text:
+            if (
+                carried_result is not None
+                and carried_result.prepared_scope.scope_id.startswith("part:")
+            ):
+                safe_scope = carried_result.prepared_scope
+                if linked_llm is not None and linked_llm.payload.proof:
+                    candidate_location = _carried_proof_location(
+                        linked_llm,
+                        proof_text=linked_llm.payload.proof,
+                        markdown_text=markdown_text,
+                    )
+                    accepted = (
+                        candidate_location.accepted
+                        if candidate_location is not None
+                        and candidate_location.evidence_grade == "complete"
+                        else None
+                    )
+                    if (
+                        accepted is not None
+                        and markdown_text[
+                            accepted.candidate.start : accepted.candidate.end
+                        ]
+                        == linked_llm.payload.proof
+                    ):
+                        preserved_llm_location = candidate_location
+            if (
+                safe_scope is not None
+                and carried_result is not None
+                and carried_result.proof_text == proof_text
+            ):
                 carried_location = _carried_result_proof_location(
                     carried_result,
                     proof_text=proof_text,
@@ -386,25 +235,32 @@ def locate_proof_evidence(
                         owner_tex_index=owner_index,
                         location=carried_location,
                         carried_result=carried_result,
+                        preserved_llm_location=preserved_llm_location,
                     )
                     continue
-            if owner_span is not None:
+            if safe_scope is not None:
+                search_start = safe_scope.document_start
+                search_end = safe_scope.document_end
+            if owner_span is not None and safe_scope is not None:
                 search_start = max(
-                    0,
+                    safe_scope.document_start,
                     owner_span.start - _OWNER_RELATIVE_PROOF_LOOKBACK_CHARS,
                 )
-        search_end = len(markdown_text)
+        if safe_scope is None:
+            evidence[proof.proof_id] = ProofLocationEvidence(
+                ownership=ownership,
+                owner_tex_index=owner_index,
+                location=None,
+                preserved_llm_location=preserved_llm_location,
+                location_reason="owner_part_scope_unavailable",
+            )
+            continue
         location = locate_ocr_content(
             markdown_text,
             proof_text,
             start=search_start,
             end=search_end,
             kind="proof",
-            display_number=(
-                tex_rows[owner_index].statement.display_number
-                if owner_index is not None
-                else None
-            ),
             policy=policy,
             location_index=location_index,
         )
@@ -412,6 +268,10 @@ def locate_proof_evidence(
             ownership=ownership,
             owner_tex_index=owner_index,
             location=location,
+            preserved_llm_location=preserved_llm_location,
+            location_reason=(
+                None if location.accepted is not None else location.reason
+            ),
         )
     return evidence
 
@@ -536,6 +396,14 @@ def reconcile_proofs(
         tex_result.proof_candidates, key=lambda item: item.source_order
     ):
         proof_matching_text = matching_projection.proof_text(proof)
+        proof_projection = tex_result.proof_display_projections.get(proof.proof_id)
+        safe_tex_proof = (
+            proof_projection.markdown
+            if proof_projection is not None
+            and proof_projection.status == "rendered"
+            and proof_projection.markdown is not None
+            else None
+        )
         proof_evidence = proof_locations[proof.proof_id]
         ownership = proof_evidence.ownership
         if ownership.status != "resolved":
@@ -584,11 +452,12 @@ def reconcile_proofs(
                 PreparedStatementContent.from_text(existing),
             )
             compatible = policy.proof_gate.accepts(existing_score)
+            preserved_location = proof_evidence.preserved_llm_location
             reusable_location = (
-                location.accepted
+                preserved_location.accepted
                 if compatible
-                and location is not None
-                and location.evidence_grade == "complete"
+                and preserved_location is not None
+                and preserved_location.evidence_grade == "complete"
                 else None
             )
             reusable_span = (
@@ -614,6 +483,7 @@ def reconcile_proofs(
                         if reusable_location is not None
                         else None
                     ),
+                    proof_text_origin="llm",
                     markdown_start_offset=(
                         reusable_span.start if reusable_span is not None else None
                     ),
@@ -629,6 +499,30 @@ def reconcile_proofs(
                 )
             )
             continue
+        if (
+            final_index is not None
+            and safe_tex_proof is not None
+            and (location is None or location.accepted is None)
+        ):
+            statements[final_index]["proof"] = safe_tex_proof
+            occupied_proof_owners.add(owner_index)
+            decisions.append(
+                ProofDecision(
+                    proof_id=proof.proof_id,
+                    ownership=ownership,
+                    owner_tex_index=owner_index,
+                    decision="attached",
+                    owner_final_index=final_index,
+                    location_method=None,
+                    proof_text_origin="tex",
+                    reason=(
+                        "proof attached from safe rendered TeX projection; "
+                        "OCR location abstained: "
+                        f"{proof_evidence.location_reason or 'owner_not_located'}"
+                    ),
+                )
+            )
+            continue
         if location is None:
             decisions.append(
                 ProofDecision(
@@ -638,7 +532,10 @@ def reconcile_proofs(
                     decision="unmatched",
                     owner_final_index=final_index,
                     location_method=None,
-                    reason="proof OCR location abstained: owner_not_located",
+                    reason=(
+                        "proof OCR location abstained: "
+                        f"{proof_evidence.location_reason or 'owner_not_located'}"
+                    ),
                 )
             )
             continue
@@ -684,6 +581,7 @@ def reconcile_proofs(
                 decision=decision_kind,
                 owner_final_index=final_index,
                 location_method=candidate.method,
+                proof_text_origin=("ocr" if decision_kind == "attached" else None),
                 markdown_start_offset=span.start,
                 markdown_end_offset=span.end,
                 score=location.accepted.scores.ordered_similarity,

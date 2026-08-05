@@ -210,3 +210,90 @@ def test_extract_reference_mentions_keeps_legacy_extractor_payloads() -> None:
     ]
     assert any(payload.get("_textual_grouped") for payload in payloads)
     assert any(payload.get("_equation_labels") == ["3.4"] for payload in payloads)
+
+
+def test_common_label_commands_retain_exact_spans_and_range_endpoints() -> None:
+    text = (
+        r"See \crefrange{first}{last}, \Crefrange{Upper.A}{Upper.B}, "
+        r"\cpageref{page:key}, and \nameref{name:key}."
+    )
+
+    mentions = extract_reference_mentions_from_text(
+        text, reference_policy=ReferencePolicy()
+    )
+    command_mentions = [mention for mention in mentions if mention.command]
+
+    assert [(mention.command, mention.label) for mention in command_mentions] == [
+        ("crefrange", "first"),
+        ("crefrange", "last"),
+        ("crefrange", "Upper.A"),
+        ("crefrange", "Upper.B"),
+        ("cpageref", "page:key"),
+        ("nameref", "name:key"),
+    ]
+    assert all(
+        mention.char_start is not None
+        and mention.char_end is not None
+        and text[mention.char_start : mention.char_end] == mention.raw_text
+        for mention in command_mentions
+    )
+
+
+def test_dynamic_labels_and_unsupported_wrappers_are_bounded_abstentions() -> None:
+    text = r"See \ref{\dynamiclabel} and \hyperref[target]{dynamic text}."
+
+    mentions = extract_reference_mentions_from_text(
+        text, reference_policy=ReferencePolicy()
+    )
+
+    assert [mention.metadata for mention in mentions if mention.command] == [
+        {"target": None, "unsupported_dynamic_label": True},
+        {"unsupported_reference_wrapper": True},
+    ]
+
+
+def test_nested_dynamic_commands_keep_full_spans_and_are_masked_from_prose() -> None:
+    text = (
+        r"See \ref{\lookup{thm:one}}, \crefrange{first}{\last{key}}, "
+        r"and \hyperref[target]{Theorem {2}}."
+    )
+
+    mentions = extract_reference_mentions_from_text(
+        text, reference_policy=ReferencePolicy()
+    )
+    command_mentions = [mention for mention in mentions if mention.command]
+
+    assert [mention.raw_text for mention in command_mentions] == [
+        r"\ref{\lookup{thm:one}}",
+        r"\crefrange{first}{\last{key}}",
+        r"\crefrange{first}{\last{key}}",
+        r"\hyperref[target]{Theorem {2}}",
+    ]
+    assert [
+        mention.metadata.get("unsupported_dynamic_label")
+        for mention in command_mentions
+    ] == [True, None, True, None]
+    assert command_mentions[-1].metadata == {"unsupported_reference_wrapper": True}
+    assert all(
+        text[mention.char_start : mention.char_end] == mention.raw_text
+        for mention in command_mentions
+        if mention.char_start is not None and mention.char_end is not None
+    )
+    assert not any(mention.metadata.get("_textual_absolute") for mention in mentions)
+
+
+def test_custom_typed_prose_preserves_source_discriminator() -> None:
+    mentions = extract_reference_mentions_from_text(
+        "Widget 2 and Gadget 2",
+        reference_policy=ReferencePolicy(),
+        source_type_names={"Widget": "widget", "Gadget": "gadget"},
+    )
+
+    assert [(mention.ref_type, mention.locator) for mention in mentions] == [
+        ("widget", "2"),
+        ("gadget", "2"),
+    ]
+    assert all(
+        mention.metadata.get("_source_type_discriminator") is True
+        for mention in mentions
+    )

@@ -2,9 +2,18 @@
 
 from dataclasses import replace
 from pathlib import Path
+from collections.abc import Sequence
 
+from doc_processing.extraction.contracts import ExtractionPart
 from doc_processing.extraction.parts import FlattenedStatement
-from doc_processing.latex_utils.references.normalization import SourceLabelKey
+from doc_processing.extraction.prepared_statement_search import (
+    PreparedStatementSearchContext,
+)
+from doc_processing.extraction.region_enrichment import _pre_reconciliation_locations
+from doc_processing.latex_utils.references.normalization import (
+    SourceLabelKey,
+    normalize_label_canonical,
+)
 from doc_processing.tex_source.contracts import (
     AuxCompilationResult,
     ProofOwnershipResolution,
@@ -13,9 +22,15 @@ from doc_processing.tex_source.contracts import (
     TexProofCandidate,
     TexSourceSpan,
     TexStatement,
+    TexStatementNumberAuthority,
     TexStatementDisplayProjection,
 )
 from doc_processing.tex_source.extraction import extract_tex_directory
+from doc_processing.reconciliation.contracts import (
+    ReconciliationPolicy,
+    ReconciliationResult,
+)
+from doc_processing.reconciliation.reconciler import _reconcile_admitted_statements
 
 
 def llm_statement(
@@ -45,6 +60,42 @@ def llm_statement(
     )
 
 
+def reconcile_with_part_scope(
+    statements: Sequence[FlattenedStatement],
+    *,
+    markdown_text: str,
+    tex_result: TexExtractionResult,
+    policy: ReconciliationPolicy | None = None,
+) -> ReconciliationResult:
+    """Reconcile with the prepared originating-part evidence used in production."""
+
+    rows = list(statements)
+    part = ExtractionPart(
+        part_name="part.json",
+        source_chunk_id="part",
+        source_text=markdown_text,
+        source_start=0,
+        source_end=len(markdown_text),
+        payload={"response": []},
+    )
+    carried = _pre_reconciliation_locations(
+        rows,
+        statement_part_contexts={row.index: part for row in rows},
+        document_markdown=markdown_text,
+        search_context=PreparedStatementSearchContext(),
+    )
+    return _reconcile_admitted_statements(
+        rows,
+        markdown_text=markdown_text,
+        tex_result=tex_result,
+        llm_locations={
+            index: result.canonical_location for index, result in carried.items()
+        },
+        llm_location_results=carried,
+        policy=policy,
+    )
+
+
 def source_span(index: int, *, source_file: str = "paper.tex") -> TexSourceSpan:
     return TexSourceSpan(
         source_file,
@@ -63,16 +114,54 @@ def tex_statement(
     display_number: str | None = None,
     source_file: str = "paper.tex",
 ) -> TexStatement:
+    span = source_span(index, source_file=source_file)
+    label = SourceLabelKey(f"thm:{index}")
+    canonical_display = normalize_label_canonical(display_number)
+    canonical_display = (
+        canonical_display
+        if canonical_display is not None
+        and "{" not in canonical_display
+        and "}" not in canonical_display
+        else None
+    )
     return TexStatement(
         tex_id=f"s{index}",
         canonical_type=statement_type,
         environment_name=statement_type,
-        latex_label=f"thm:{index}",
+        latex_label=label,
         display_number=display_number,
         raw_tex=text,
-        span=source_span(index, source_file=source_file),
+        span=span,
         source_order=index * 2,
         document_position=TexDocumentPosition(index, 0),
+        number_authority=(
+            TexStatementNumberAuthority(
+                authoritative=canonical_display is not None,
+                reason=(
+                    "authoritative"
+                    if canonical_display is not None
+                    else "noncanonical_number"
+                ),
+                label_role="primary",
+                source_label=label,
+                source_span=span,
+                display_number=display_number,
+                canonical_display_number=canonical_display,
+                active_definition_count=1,
+                mapping_origin="fresh_success",
+                aux_file="paper.aux",
+                compile_target="paper.tex",
+                engine="fixture",
+                attempt_ordinal=1,
+                selected_root="paper.tex",
+            )
+            if display_number is not None
+            else TexStatementNumberAuthority(
+                authoritative=False,
+                reason="unlabeled",
+                label_role="none",
+            )
+        ),
     )
 
 

@@ -27,6 +27,7 @@ from doc_processing.tex_source.contracts import TexStatementDisplayProjection
 
 from .scenarios import (
     llm_statement,
+    reconcile_with_part_scope,
     tex_proof,
     tex_result,
     tex_statement,
@@ -687,11 +688,10 @@ def test_shared_body_repair_application_rejects_a_different_linked_row() -> None
 def test_proofless_document_can_authorize_production_replacement() -> None:
     complete = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu"
     partial = "alpha beta gamma delta epsilon zeta eta theta iota kappa"
-    result = reconcile_statements(
+    result = reconcile_with_part_scope(
         [llm_statement(partial, 0)],
         markdown_text=complete,
         tex_result=tex_with_display(tex_statement(0, complete), complete),
-        llm_spans={0: (0, len(partial))},
     )
 
     assert result.link_decisions[0].outcome == "linked"
@@ -714,11 +714,10 @@ def test_unresolved_reference_annotation_does_not_reduce_ocr_body_coverage() -> 
         },
     )
 
-    result = reconcile_statements(
+    result = reconcile_with_part_scope(
         [llm_statement(partial, 0)],
         markdown_text=complete,
         tex_result=source,
-        llm_spans={0: (0, len(partial))},
     )
 
     assert result.body_repair_decisions[0].action == "replace_from_ocr"
@@ -759,7 +758,7 @@ def test_each_proof_evidence_source_inside_statement_vetoes_replacement(
             proof_candidates=(tex_proof(0, tex_proof_text, owner_id=statement.tex_id),),
         )
 
-    result = reconcile_statements(
+    result = reconcile_with_part_scope(
         [
             llm_statement(
                 partial,
@@ -769,7 +768,6 @@ def test_each_proof_evidence_source_inside_statement_vetoes_replacement(
         ],
         markdown_text=complete,
         tex_result=source,
-        llm_spans={0: (0, len(partial))},
     )
 
     assert result.body_repair_decisions[0].action == "keep"

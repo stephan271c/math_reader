@@ -35,19 +35,25 @@ AuxStatus = Literal[
     "cancelled",
     "resource_limited",
 ]
+AuxMappingOrigin = Literal["fresh_success", "degraded_attempt", "retained_source"]
+StatementLabelRole = Literal["none", "primary", "ambiguous_leading", "non_primary"]
+StatementNumberAuthorityReason = Literal[
+    "authoritative",
+    "unlabeled",
+    "non_primary_label",
+    "ambiguous_primary_labels",
+    "duplicate_or_colliding_label",
+    "retained_source",
+    "degraded_compile",
+    "missing_mapping",
+    "noncanonical_number",
+    "inconsistent_mapping",
+]
+_CANONICAL_STATEMENT_NUMBER_RE = re.compile(r"^(?:[A-Za-z]?\d+(?:\.\d+)*|[A-Za-z]+)$")
 DiagnosticSeverity = Literal["warning", "error"]
 ProofOwnershipStatus = Literal["none", "resolved", "failed"]
-ProofOwnershipClaimKind = Literal[
-    "none", "source_label", "visible", "structural", "fuzzy_body"
-]
-ProofOwnershipMethod = Literal[
-    "exact_source_label",
-    "tex_visible",
-    "matched_llm_author_label",
-    "structural",
-    "fuzzy_llm_proof",
-    "fuzzy_llm_proof_monotonic",
-]
+ProofOwnershipClaimKind = Literal["none", "source_label", "structural"]
+ProofOwnershipMethod = Literal["exact_source_label", "structural"]
 ProofOwnershipFailure = Literal[
     "unresolved",
     "ambiguous",
@@ -253,6 +259,66 @@ class AuxCompilationSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class AuxLabelMappingEvidence:
+    """Bounded lineage for one first-win AUX label mapping."""
+
+    source_label: SourceLabelKey
+    display_number: str
+    origin: AuxMappingOrigin
+    aux_file: str
+    compile_target: str | None = None
+    engine: str | None = None
+    attempt_ordinal: int | None = None
+    definition_count: int = 1
+    internally_consistent: bool = True
+
+    def __post_init__(self) -> None:
+        if normalize_source_label_key(self.source_label) != self.source_label:
+            raise ValueError("AUX evidence requires an exact source-label key")
+        if not self.display_number.strip():
+            raise ValueError("AUX evidence requires a non-empty display number")
+        if self.origin not in {
+            "fresh_success",
+            "degraded_attempt",
+            "retained_source",
+        }:
+            raise ValueError("unknown AUX mapping origin")
+        if not _is_canonical_relative_posix_path(self.aux_file):
+            raise ValueError("AUX evidence file must be canonical and relative")
+        if self.compile_target is not None and not _is_canonical_relative_posix_path(
+            self.compile_target
+        ):
+            raise ValueError("AUX compile target must be canonical and relative")
+        if isinstance(self.attempt_ordinal, bool) or (
+            self.attempt_ordinal is not None
+            and (not isinstance(self.attempt_ordinal, int) or self.attempt_ordinal <= 0)
+        ):
+            raise ValueError("AUX evidence attempt ordinal must be positive")
+        if (
+            isinstance(self.definition_count, bool)
+            or not isinstance(self.definition_count, int)
+            or self.definition_count <= 0
+        ):
+            raise ValueError("AUX evidence definition count must be positive")
+        if not isinstance(self.internally_consistent, bool):
+            raise TypeError("AUX evidence consistency must be a boolean")
+        if self.engine is not None and not self.engine.strip():
+            raise ValueError("AUX evidence engine must be non-empty")
+        if self.origin == "retained_source":
+            if any(
+                value is not None
+                for value in (self.compile_target, self.engine, self.attempt_ordinal)
+            ):
+                raise ValueError("retained AUX evidence cannot name an attempt")
+        elif (
+            self.compile_target is None
+            or self.engine is None
+            or self.attempt_ordinal is None
+        ):
+            raise ValueError("current-attempt AUX evidence requires attempt details")
+
+
+@dataclass(frozen=True, slots=True)
 class AuxCompilationResult:
     """Typed mapping evidence recovered by the current AUX compilation only."""
 
@@ -260,6 +326,9 @@ class AuxCompilationResult:
     attempt_count: int = 0
     engine: str | None = None
     label_to_display_number: Mapping[SourceLabelKey, str] = field(default_factory=dict)
+    label_mapping_evidence: Mapping[SourceLabelKey, AuxLabelMappingEvidence] = field(
+        default_factory=dict
+    )
     bibliography_key_to_marker: Mapping[str, str] = field(default_factory=dict)
     had_errors: bool = False
     diagnostics: tuple[TexSourceDiagnostic, ...] = ()
@@ -275,6 +344,11 @@ class AuxCompilationResult:
             self,
             "bibliography_key_to_marker",
             MappingProxyType(dict(self.bibliography_key_to_marker)),
+        )
+        object.__setattr__(
+            self,
+            "label_mapping_evidence",
+            MappingProxyType(dict(self.label_mapping_evidence)),
         )
         object.__setattr__(self, "metadata", MappingProxyType(dict(self.metadata)))
         if isinstance(self.attempt_count, bool) or not isinstance(
@@ -322,6 +396,15 @@ class AuxCompilationResult:
             raise ValueError(
                 "AUX bibliography mappings require non-empty keys and markers"
             )
+        if set(self.label_mapping_evidence) - set(self.label_to_display_number):
+            raise ValueError("AUX evidence must correspond to a usable label mapping")
+        for label, evidence in self.label_mapping_evidence.items():
+            if (
+                not isinstance(evidence, AuxLabelMappingEvidence)
+                or evidence.source_label != label
+                or evidence.display_number != self.label_to_display_number[label]
+            ):
+                raise ValueError("AUX label evidence disagrees with its mapping")
 
     @property
     def mappings_available(self) -> bool:
@@ -354,7 +437,6 @@ class ProofOwnershipResolution:
     raw_claim: str | None = None
     claim_labels: tuple[SourceLabelKey, ...] = ()
     claim_type: str | None = None
-    claim_number: str | None = None
 
     def __post_init__(self) -> None:
         if self.status not in {"none", "resolved", "failed"}:
@@ -362,19 +444,13 @@ class ProofOwnershipResolution:
         if self.claim_kind not in {
             "none",
             "source_label",
-            "visible",
             "structural",
-            "fuzzy_body",
         }:
             raise ValueError(f"unknown proof ownership claim: {self.claim_kind!r}")
         if self.method not in {
             None,
             "exact_source_label",
-            "tex_visible",
-            "matched_llm_author_label",
             "structural",
-            "fuzzy_llm_proof",
-            "fuzzy_llm_proof_monotonic",
         }:
             raise ValueError(f"unknown proof ownership method: {self.method!r}")
         if self.failure not in {
@@ -398,7 +474,6 @@ class ProofOwnershipResolution:
                         self.failure,
                         self.raw_claim,
                         self.claim_type,
-                        self.claim_number,
                     )
                 )
                 or self.claim_labels
@@ -430,47 +505,8 @@ class ProofOwnershipResolution:
                 for label in self.claim_labels
             ):
                 raise ValueError("source-label ownership requires normalized labels")
-            if self.claim_number is not None:
-                raise ValueError("source-label ownership cannot carry a visible number")
             if self.status == "resolved" and self.method != "exact_source_label":
                 raise ValueError("source-label ownership requires its exact method")
-            return
-
-        if self.claim_kind == "visible":
-            if (
-                self.claim_type is None
-                or self.claim_number is None
-                or self.raw_claim is None
-            ):
-                raise ValueError("visible ownership requires typed number evidence")
-            if self.claim_labels:
-                raise ValueError("visible ownership cannot carry source labels")
-            if normalize_label_canonical(self.claim_number) != self.claim_number:
-                raise ValueError("visible ownership requires a normalized number")
-            if self.status == "resolved" and self.method not in {
-                "tex_visible",
-                "matched_llm_author_label",
-                "fuzzy_llm_proof",
-                "fuzzy_llm_proof_monotonic",
-            }:
-                raise ValueError(
-                    "visible ownership requires a visible resolution method"
-                )
-            return
-
-        if self.claim_kind == "fuzzy_body":
-            if self.status != "resolved" or self.method not in {
-                "fuzzy_llm_proof",
-                "fuzzy_llm_proof_monotonic",
-            }:
-                raise ValueError("fuzzy-body ownership must be resolved fuzzily")
-            if (
-                self.raw_claim is not None
-                or self.claim_labels
-                or self.claim_type is not None
-                or self.claim_number is not None
-            ):
-                raise ValueError("fuzzy-body ownership cannot carry title evidence")
             return
 
         if self.claim_kind == "structural":
@@ -480,7 +516,6 @@ class ProofOwnershipResolution:
                 self.raw_claim is not None
                 or self.claim_labels
                 or self.claim_type is not None
-                or self.claim_number is not None
             ):
                 raise ValueError("structural ownership cannot carry explicit evidence")
             return
@@ -497,6 +532,154 @@ class TexProofCandidate:
     title: str | None
     ownership: ProofOwnershipResolution
     document_position: TexDocumentPosition | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TexStatementNumberAuthority:
+    """Qualified author-facing number evidence for one TeX statement."""
+
+    authoritative: bool
+    reason: StatementNumberAuthorityReason
+    label_role: StatementLabelRole
+    source_label: SourceLabelKey | None = None
+    source_span: TexSourceSpan | None = None
+    display_number: str | None = None
+    canonical_display_number: str | None = None
+    active_definition_count: int = 0
+    mapping_origin: AuxMappingOrigin | None = None
+    aux_file: str | None = None
+    compile_target: str | None = None
+    engine: str | None = None
+    attempt_ordinal: int | None = None
+    selected_root: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.reason not in {
+            "authoritative",
+            "unlabeled",
+            "non_primary_label",
+            "ambiguous_primary_labels",
+            "duplicate_or_colliding_label",
+            "retained_source",
+            "degraded_compile",
+            "missing_mapping",
+            "noncanonical_number",
+            "inconsistent_mapping",
+        }:
+            raise ValueError("unknown statement-number authority reason")
+        if self.label_role not in {
+            "none",
+            "primary",
+            "ambiguous_leading",
+            "non_primary",
+        }:
+            raise ValueError("unknown statement label role")
+        has_label = self.source_label is not None
+        if has_label != (self.source_span is not None):
+            raise ValueError("statement number label and span must occur together")
+        if (
+            has_label
+            and normalize_source_label_key(self.source_label) != self.source_label
+        ):
+            raise ValueError("statement number source labels must remain exact")
+        if (self.label_role == "none") == has_label:
+            raise ValueError("statement label role disagrees with label evidence")
+        if isinstance(self.active_definition_count, bool) or (
+            not isinstance(self.active_definition_count, int)
+            or self.active_definition_count < 0
+        ):
+            raise ValueError("statement label multiplicity must be non-negative")
+        if self.authoritative != (self.reason == "authoritative"):
+            raise ValueError("statement authority flag and reason disagree")
+        if not has_label and self.active_definition_count != 0:
+            raise ValueError("unlabeled statements cannot have label definitions")
+        if self.display_number is not None and not self.display_number.strip():
+            raise ValueError("statement display numbers must be non-empty")
+        canonical = normalize_label_canonical(self.display_number)
+        if (
+            canonical is not None
+            and _CANONICAL_STATEMENT_NUMBER_RE.fullmatch(canonical) is None
+        ):
+            canonical = None
+        if self.canonical_display_number != canonical:
+            raise ValueError("statement canonical display number is inconsistent")
+
+        attempt_fields = (self.compile_target, self.engine, self.attempt_ordinal)
+        if self.mapping_origin is None:
+            if self.aux_file is not None or any(
+                value is not None for value in attempt_fields
+            ):
+                raise ValueError("statement AUX details require a mapping origin")
+        else:
+            if self.aux_file is None or not _is_canonical_relative_posix_path(
+                self.aux_file
+            ):
+                raise ValueError("statement mapping origin requires an AUX file")
+            if self.mapping_origin == "retained_source":
+                if any(value is not None for value in attempt_fields):
+                    raise ValueError(
+                        "retained statement mappings cannot name an attempt"
+                    )
+            elif (
+                self.compile_target is None
+                or self.engine is None
+                or self.attempt_ordinal is None
+                or not _is_canonical_relative_posix_path(self.compile_target)
+                or not self.engine.strip()
+                or isinstance(self.attempt_ordinal, bool)
+                or self.attempt_ordinal <= 0
+            ):
+                raise ValueError(
+                    "current statement mappings require exact attempt evidence"
+                )
+
+        expected_role = {
+            "unlabeled": "none",
+            "non_primary_label": "non_primary",
+            "ambiguous_primary_labels": "ambiguous_leading",
+        }.get(self.reason)
+        if expected_role is not None and self.label_role != expected_role:
+            raise ValueError("statement authority reason disagrees with label role")
+        if self.reason == "duplicate_or_colliding_label" and (
+            self.label_role != "primary" or self.active_definition_count == 1
+        ):
+            raise ValueError(
+                "duplicate statement authority requires a primary collision"
+            )
+        if (
+            self.reason == "retained_source"
+            and self.mapping_origin != "retained_source"
+        ):
+            raise ValueError("retained statement authority requires retained evidence")
+        if (
+            self.reason == "degraded_compile"
+            and self.mapping_origin != "degraded_attempt"
+        ):
+            raise ValueError("degraded statement authority requires degraded evidence")
+        if self.reason == "noncanonical_number" and (
+            self.display_number is None or self.mapping_origin is None
+        ):
+            raise ValueError("noncanonical authority requires mapped display evidence")
+        if self.reason == "inconsistent_mapping" and self.mapping_origin is None:
+            raise ValueError("inconsistent authority requires mapping evidence")
+        if self.authoritative and (
+            self.label_role != "primary"
+            or self.source_label is None
+            or self.display_number is None
+            or self.canonical_display_number is None
+            or self.mapping_origin != "fresh_success"
+            or self.active_definition_count != 1
+            or self.aux_file is None
+            or self.compile_target is None
+            or self.engine is None
+            or self.attempt_ordinal is None
+            or self.selected_root is None
+        ):
+            raise ValueError("authoritative statement number lacks trusted evidence")
+        if self.selected_root is not None and not _is_canonical_relative_posix_path(
+            self.selected_root
+        ):
+            raise ValueError("statement authority root must be canonical and relative")
 
 
 @dataclass(frozen=True, slots=True)
@@ -517,6 +700,13 @@ class TexStatement:
     display_type: str | None = None
     type_mapping: Literal["exact", "alias", "neutral", "legacy_unknown"] = (
         "legacy_unknown"
+    )
+    number_authority: TexStatementNumberAuthority = field(
+        default_factory=lambda: TexStatementNumberAuthority(
+            authoritative=False,
+            reason="unlabeled",
+            label_role="none",
+        )
     )
 
     def __post_init__(self) -> None:
@@ -738,6 +928,9 @@ class TexExtractionResult:
     statement_display_projections: Mapping[str, TexStatementDisplayProjection] = field(
         default_factory=dict
     )
+    proof_display_projections: Mapping[str, TexStatementDisplayProjection] = field(
+        default_factory=dict
+    )
     diagnostics: tuple[TexSourceDiagnostic, ...] = ()
     rendered_matching_projection: RenderedTexMatchingProjection | None = None
 
@@ -836,6 +1029,21 @@ class TexExtractionResult:
         object.__setattr__(
             self, "statement_display_projections", MappingProxyType(projections)
         )
+        proof_projections = dict(self.proof_display_projections)
+        if proof_projections and set(proof_projections) != set(proof_ids):
+            raise ValueError(
+                "TeX proof display projections must cover every proof exactly once"
+            )
+        if any(
+            not isinstance(projection, TexStatementDisplayProjection)
+            for projection in proof_projections.values()
+        ):
+            raise ValueError(
+                "TeX proof display projections must use the typed contract"
+            )
+        object.__setattr__(
+            self, "proof_display_projections", MappingProxyType(proof_projections)
+        )
 
         known_statements = set(statement_ids)
         statements_by_id = {
@@ -883,24 +1091,6 @@ class TexExtractionResult:
                         raise ValueError(
                             f"TeX proof {proof.proof_id!r} type claim disagrees with owner"
                         )
-            if owner is not None and ownership.claim_kind == "visible":
-                owner_type = normalize_type(owner.canonical_type)
-                claim_type = normalize_type(ownership.claim_type)
-                owner_number = normalize_label_canonical(owner.display_number)
-                claim_number = normalize_label_canonical(ownership.claim_number)
-                if (
-                    claim_type is None
-                    or owner_type is None
-                    or not proof_owner_type_is_compatible(
-                        claim_type=claim_type,
-                        owner_type=owner_type,
-                    )
-                    or owner_number != claim_number
-                ):
-                    raise ValueError(
-                        f"TeX proof {proof.proof_id!r} visible claim disagrees with owner"
-                    )
-
         for target in self.reference_targets:
             if (
                 target.statement_id is not None
@@ -970,6 +1160,7 @@ __all__ = [
     "ArchiveMaterializationResult",
     "AuxCompilationResult",
     "AuxCompilationSummary",
+    "AuxLabelMappingEvidence",
     "AuxCompiler",
     "ProofOwnershipClaimKind",
     "ProofOwnershipFailure",
@@ -989,4 +1180,5 @@ __all__ = [
     "TexSourceDiagnostic",
     "TexSourceSpan",
     "TexStatement",
+    "TexStatementNumberAuthority",
 ]

@@ -1,22 +1,16 @@
 """Pure part-local ownership for prepared proof-location candidates.
 
 Candidate preparation is shared with statement location.  This module adds only
-proof-specific scope, explicit-heading, ambiguity, and overlap policy; it does
-not publish offsets or geometry.
+proof-specific scope, ambiguity, and overlap policy; it does not publish offsets
+or geometry.  OCR text is location evidence only: headings never establish or
+rank semantic proof ownership.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-import re
 from typing import Literal
-
-from doc_processing.latex_utils.references.normalization import (
-    normalize_label_canonical,
-    normalize_type,
-)
-from doc_processing.latex_utils.statements.types import STATEMENT_ENVIRONMENTS
 
 from .prepared_statement_search import PreparedStatementSearchScope
 from .statement_offsets import (
@@ -28,23 +22,6 @@ from .statement_offsets import (
 ProofCandidateDirection = Literal["preceding", "following", "overlap", "unanchored"]
 
 _OWNER_LOOKBACK_CHARS = 20_000
-_TYPE_PATTERN = "|".join(
-    re.escape(name)
-    for name in sorted(
-        {
-            variant
-            for variants in STATEMENT_ENVIRONMENTS.values()
-            for variant in variants
-        },
-        key=len,
-        reverse=True,
-    )
-)
-_PROOF_OWNER_RE = re.compile(
-    rf"^proof[ \t]+of[ \t]+(?P<type>{_TYPE_PATTERN})(?!\w)"
-    rf"[ \t]+(?P<label>.+?)$",
-    re.IGNORECASE,
-)
 _TIER_STRENGTH = {
     "light_exact": 6,
     # Both complete exact profiles participate in one occurrence union.  A
@@ -71,8 +48,6 @@ class ProofOwnerRequest:
     prepared_scope: PreparedStatementSearchScope
     proof_text: str
     owner_span: tuple[int, int] | None
-    owner_type: str | None
-    owner_label: str | None
     candidate_result: StatementRecoveryCandidateResult
     outside_part_occurrence_count: int = 0
     fixed_decision: ProofOwnerDecision | None = None
@@ -105,17 +80,10 @@ class ProofOwnerDecision:
 
 
 @dataclass(frozen=True, slots=True)
-class _HeadingOwner:
-    canonical_type: str
-    canonical_label: str
-
-
-@dataclass(frozen=True, slots=True)
 class _Proposal:
     request: ProofOwnerRequest
     candidate: StatementRecoveryCandidate
     evidence_key: tuple[int, int, int, float, float, int]
-    heading_match: bool
     direction: ProofCandidateDirection
     distance: int | None
 
@@ -130,61 +98,6 @@ def _scope_key(
     scope: PreparedStatementSearchScope,
 ) -> tuple[str, int, int]:
     return scope.scope_id, scope.document_start, scope.document_end
-
-
-def _canonical_owner(
-    raw_type: str | None, raw_label: str | None
-) -> _HeadingOwner | None:
-    canonical_type = normalize_type(raw_type)
-    canonical_label = normalize_label_canonical(raw_label)
-    if canonical_type is None or canonical_label is None:
-        return None
-    return _HeadingOwner(canonical_type, canonical_label)
-
-
-def _strip_heading_markup(line: str) -> str:
-    content = line.strip()
-    if content.startswith("#"):
-        content = content.lstrip("#").strip()
-    if content.endswith("#"):
-        content = content.rstrip("#").rstrip()
-    for marker in ("**", "__"):
-        if content.startswith(marker) and content.endswith(marker):
-            content = content[len(marker) : -len(marker)].strip()
-            break
-    return content
-
-
-def _parse_heading_owner(line: str) -> _HeadingOwner | None:
-    match = _PROOF_OWNER_RE.match(_strip_heading_markup(line))
-    if match is None:
-        return None
-    # A colon is structural heading punctuation.  Periods, parentheses, dots,
-    # and other locator punctuation remain label content.
-    label = match.group("label").strip().rstrip(".,;:").strip()
-    return _canonical_owner(match.group("type"), label)
-
-
-def _heading_owner_before(
-    scope: PreparedStatementSearchScope, candidate_start: int
-) -> _HeadingOwner | None:
-    text = scope.raw_text
-    line_start = text.rfind("\n", 0, candidate_start) + 1
-    same_line_prefix = text[line_start:candidate_start].strip()
-    if same_line_prefix:
-        parsed = _parse_heading_owner(same_line_prefix)
-        if parsed is not None:
-            return parsed
-
-    cursor = line_start
-    while cursor > 0:
-        previous_end = cursor - 1
-        previous_start = text.rfind("\n", 0, previous_end) + 1
-        line = text[previous_start:previous_end].strip()
-        if line:
-            return _parse_heading_owner(line)
-        cursor = previous_start
-    return None
 
 
 def _evidence_key(
@@ -255,8 +168,6 @@ def _eligible_candidates(
 
 def _initial_proposals(
     request: ProofOwnerRequest,
-    *,
-    known_owners: dict[_HeadingOwner, tuple[int, ...]],
 ) -> tuple[_OwnerProposals | None, ProofOwnerDecision | None]:
     eligible = _eligible_candidates(request)
     if request.owner_span is not None and not (
@@ -285,59 +196,29 @@ def _initial_proposals(
             request.owner_index, None, reason, tie_count=tie_count
         )
 
-    canonical_owner = _canonical_owner(request.owner_type, request.owner_label)
-    by_span: dict[tuple[int, int], tuple[StatementRecoveryCandidate, bool]] = {}
-    ambiguous_heading_count = 0
+    by_span: dict[tuple[int, int], StatementRecoveryCandidate] = {}
     for candidate in eligible:
-        heading_owner = _heading_owner_before(request.prepared_scope, candidate.span[0])
-        heading_match = False
-        if heading_owner is not None:
-            identified = known_owners.get(heading_owner, ())
-            # A parsed heading is ownership evidence even when its named owner
-            # has no proof payload.  It is therefore always negative evidence
-            # for a nonmatching owner, rather than only when that other owner
-            # happens to be another proof request.
-            if canonical_owner != heading_owner:
-                continue
-            # Duplicate canonical identities make the explicit heading
-            # insufficient to identify one owner.  Do not silently fall back to
-            # weaker direction or distance evidence for that candidate.
-            if len(identified) != 1 or request.owner_index not in identified:
-                ambiguous_heading_count += 1
-                continue
-            heading_match = True
         current = by_span.get(candidate.span)
-        if current is None or _evidence_key(candidate) > _evidence_key(current[0]):
-            by_span[candidate.span] = (candidate, heading_match)
-        elif (
-            current is not None
-            and _evidence_key(candidate) == _evidence_key(current[0])
-            and heading_match
-            and not current[1]
-        ):
-            by_span[candidate.span] = (candidate, True)
+        if current is None or _evidence_key(candidate) > _evidence_key(current):
+            by_span[candidate.span] = candidate
 
     if not by_span:
         return None, ProofOwnerDecision(
             request.owner_index,
             None,
-            (
-                "proof_heading_ambiguous"
-                if ambiguous_heading_count
-                else "proof_heading_mismatch"
-            ),
+            "proof_unlocated",
             tie_count=len(eligible),
         )
-    strongest = max(_evidence_key(candidate) for candidate, _match in by_span.values())
+    strongest = max(_evidence_key(candidate) for candidate in by_span.values())
     best = [
-        (candidate, heading_match)
-        for candidate, heading_match in by_span.values()
+        candidate
+        for candidate in by_span.values()
         if _evidence_key(candidate) == strongest
     ]
     truncated = any(
         candidate.tier_truncated
         or candidate.tier in request.candidate_result.truncated_tiers
-        for candidate, _heading_match in best
+        for candidate in best
     )
     if truncated:
         return None, ProofOwnerDecision(
@@ -348,14 +229,13 @@ def _initial_proposals(
             candidate_truncated=True,
         )
     proposals: list[_Proposal] = []
-    for candidate, heading_match in sorted(best, key=lambda item: item[0].span):
+    for candidate in sorted(best, key=lambda item: item.span):
         direction, distance = _direction(request, candidate)
         proposals.append(
             _Proposal(
                 request=request,
                 candidate=candidate,
                 evidence_key=strongest,
-                heading_match=heading_match,
                 direction=direction,
                 distance=distance,
             )
@@ -368,13 +248,6 @@ def _assign_scope(
     *,
     fixed_claims: Sequence[ProofOwnerRequest] = (),
 ) -> tuple[ProofOwnerDecision, ...]:
-    owners: dict[_HeadingOwner, list[int]] = {}
-    for request in requests:
-        owner = _canonical_owner(request.owner_type, request.owner_label)
-        if owner is not None:
-            owners.setdefault(owner, []).append(request.owner_index)
-    known_owners = {owner: tuple(indices) for owner, indices in owners.items()}
-
     decisions: dict[int, ProofOwnerDecision] = {}
     proposal_sets: list[_OwnerProposals] = []
     accepted: list[_Proposal] = []
@@ -391,7 +264,6 @@ def _assign_scope(
                 request=fixed_request,
                 candidate=fixed.selected_candidate,
                 evidence_key=_evidence_key(fixed.selected_candidate),
-                heading_match=False,
                 direction=direction,
                 distance=distance,
             )
@@ -401,7 +273,7 @@ def _assign_scope(
         if fixed is not None:
             decisions[request.owner_index] = fixed
             continue
-        proposals, decision = _initial_proposals(request, known_owners=known_owners)
+        proposals, decision = _initial_proposals(request)
         if proposals is not None:
             proposal_sets.append(proposals)
         elif decision is not None:
@@ -429,17 +301,13 @@ def _assign_scope(
                     for winner in accepted
                 )
             ]
-            headed = [proposal for proposal in available if proposal.heading_match]
-            if headed:
-                available = headed
             available_by_owner[owner_proposals.request.owner_index] = available
             rejected_by_stronger[owner_proposals.request.owner_index] = len(
                 owner_proposals.proposals
             ) - len(available)
 
         # Resolve equal-strength overlaps from the candidates that survived
-        # stronger winners.  A headed candidate may decisively reject an
-        # unheaded peer.  Otherwise both peers are removed conservatively.
+        # stronger winners. Both peers are removed conservatively.
         equal_group = [
             proposal
             for proposals in available_by_owner.values()
@@ -449,8 +317,6 @@ def _assign_scope(
         contention_by_owner: dict[int, int] = {
             owner.request.owner_index: 0 for owner in grouped_owners
         }
-        # Settle decisive headings first.  Candidates rejected here must not
-        # eliminate a third compatible proposal later in this strength group.
         for left_index, left in enumerate(equal_group):
             for right_index in range(left_index + 1, len(equal_group)):
                 right = equal_group[right_index]
@@ -461,10 +327,6 @@ def _assign_scope(
                     continue
                 contention_by_owner[left.request.owner_index] += 1
                 contention_by_owner[right.request.owner_index] += 1
-                if left.heading_match and not right.heading_match:
-                    rejected_equal.add(right_index)
-                elif right.heading_match and not left.heading_match:
-                    rejected_equal.add(left_index)
 
         for left_index, left in enumerate(equal_group):
             if left_index in rejected_equal:

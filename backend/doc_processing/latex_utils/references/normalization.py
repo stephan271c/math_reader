@@ -28,6 +28,7 @@ VisibleLocatorKind: TypeAlias = Literal[
 
 VISIBLE_STATEMENT_NAME_PROFILE_ID = "visible-statement-name-v1"
 SOURCE_LABEL_PROFILE_ID = "source-label-v1"
+SOURCE_STATEMENT_TYPE_PROFILE_ID = "source-statement-type-v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +86,20 @@ def normalize_type(raw_type: Any) -> str | None:
     if compact.endswith("s") and compact[:-1] in TYPE_ALIASES:
         return TYPE_ALIASES[compact[:-1]]
     return None
+
+
+def normalize_source_statement_type(raw_type: Any) -> str | None:
+    """Normalize a source-facing statement type without semantic aliasing.
+
+    This key is deliberately distinct from :func:`normalize_type`: two custom
+    theorem titles may both map to canonical ``other`` while remaining
+    different typed-prose lookup namespaces.
+    """
+
+    if not isinstance(raw_type, str):
+        return None
+    compact = re.sub(r"[^a-z0-9]", "", raw_type.casefold())
+    return compact or None
 
 
 def _strip_balanced_outer_delimiters(text: str) -> str:

@@ -13,7 +13,6 @@ from doc_processing.latex_utils.references.parsing import (
     parse_assumption_labels,
     parse_sub_locator,
 )
-from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 from doc_processing.layout.artifacts.bbox_index import is_formula_classified_bbox_block
 from doc_processing.matching.content import (
     ContentGateThresholds,
@@ -173,25 +172,8 @@ def _same_proven_statement_proof_identity(
         or first_label != second_label
     ):
         return False
-    assert second_type is not None
-    assert second_label is not None
-
     first_has_proof = bool(str(first.get("proof") or "").strip())
     second_has_proof = bool(str(second.get("proof") or "").strip())
-    if _is_explicit_proof_projection(
-        first,
-        first_type,
-        first_label,
-        normalized_content=context.statement_norms.get(first_index, ""),
-    ):
-        return first_has_proof
-    if _is_explicit_proof_projection(
-        second,
-        second_type,
-        second_label,
-        normalized_content=context.statement_norms.get(second_index, ""),
-    ):
-        return second_has_proof
     if first_has_proof == second_has_proof:
         return False
 
@@ -200,24 +182,6 @@ def _same_proven_statement_proof_identity(
         context.prepared_statement_content(second_index),
     )
     return _PROOF_DUPLICATE_GATE.accepts(scores)
-
-
-def _is_explicit_proof_projection(
-    statement: InternalReferenceResolverStatementPayload,
-    statement_type: str,
-    author_label: str,
-    *,
-    normalized_content: str,
-) -> bool:
-    if not str(statement.get("proof") or "").strip():
-        return False
-    proof_heading = normalize_statement_text(
-        f"Proof of {statement_type} {author_label}"
-    )
-    return normalized_content == proof_heading or (
-        "stated in main text" in normalized_content
-        and "proof provided here" in normalized_content
-    )
 
 
 def _collapse_semantic_candidates(

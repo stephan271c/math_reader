@@ -32,6 +32,7 @@ class UsedByReferencePayload(TypedDict, total=False):
     resolution_confidence: str
     resolved_author_label: str
     resolved_system_number: str
+    tex_edge_identity: str
 
 
 class UsedByStatementPayload(TypedDict):

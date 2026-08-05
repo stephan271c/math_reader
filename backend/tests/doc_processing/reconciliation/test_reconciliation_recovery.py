@@ -33,10 +33,12 @@ from doc_processing.tex_source.contracts import (
     TexReferenceTarget,
     TexDisplayDiagnostic,
     TexStatementDisplayProjection,
+    TexStatementNumberAuthority,
 )
 from doc_processing.tex_source.extraction import extract_tex_directory
 from tests.doc_processing.reconciliation.scenarios import (
     llm_statement as _llm,
+    reconcile_with_part_scope as _reconcile_part,
     source_span as _span,
     tex_proof as _proof,
     tex_result as _tex,
@@ -72,7 +74,7 @@ def test_recovery_classifies_the_final_ocr_payload() -> None:
     ocr_body = "Every continuous function on a compact set is\nuniformly continuous."
     markdown = f"# Theorem 1\n{ocr_body}"
 
-    result = reconcile_statements(
+    result = _reconcile_part(
         [],
         markdown_text=markdown,
         tex_result=_tex((_statement(0, tex_body, display_number="1"),)),
@@ -188,7 +190,7 @@ def test_recovery_rejects_body_beneath_incompatible_heading() -> None:
     assert result.statement_locations == ()
 
 
-def test_proof_heading_never_publishes_shared_recovery_evidence() -> None:
+def test_proof_text_is_not_a_recovery_boundary() -> None:
     body = "Every continuous function on a compact set is uniformly continuous."
 
     result = reconcile_statements(
@@ -200,10 +202,10 @@ def test_proof_heading_never_publishes_shared_recovery_evidence() -> None:
 
     [decision] = result.link_decisions
     assert decision.outcome == "unlinked"
-    assert result.statements == ()
-    assert result.statement_text_origins == ()
-    assert result.tex_to_final_index == ()
-    assert result.statement_locations == ()
+    assert len(result.statements) == 1
+    assert result.statement_text_origins == ("ocr",)
+    assert result.tex_to_final_index == ((0, 0),)
+    assert len(result.statement_locations) == 1
 
 
 def test_recovery_rejects_truncated_ocr_body() -> None:
@@ -506,7 +508,7 @@ def test_missing_tex_statement_recovers_from_monotone_internal_fragment() -> Non
     assert "approximate_tex_ocr_geometry" in middle_location.location.anomalies
 
 
-def test_fuzzy_proof_body_resolves_owner_after_structural_checks_fail() -> None:
+def test_proof_body_similarity_does_not_resolve_owner() -> None:
     statement = _statement(0, "Every compact metric space is complete.")
     proof_text = (
         "Choose a Cauchy sequence and pass to a convergent subsequence. "
@@ -524,13 +526,13 @@ def test_fuzzy_proof_body_resolves_owner_after_structural_checks_fail() -> None:
     )
 
     [decision] = result.proof_decisions
-    assert decision.owner_tex_index == 0
-    assert decision.ownership.claim_kind == "fuzzy_body"
-    assert decision.ownership.method == "fuzzy_llm_proof_monotonic"
-    assert decision.decision in {"attached", "already_complete"}
+    assert decision.owner_tex_index is None
+    assert decision.ownership.claim_kind == "none"
+    assert decision.ownership.method is None
+    assert decision.decision == "unmatched"
 
 
-def test_fuzzy_proof_body_can_recover_an_unresolved_visible_owner_claim() -> None:
+def test_visible_title_and_proof_body_cannot_recover_owner() -> None:
     statement = _statement(0, "Every compact metric space is complete.")
     proof_text = (
         "Choose a Cauchy sequence and pass to a convergent subsequence. "
@@ -539,14 +541,7 @@ def test_fuzzy_proof_body_can_recover_an_unresolved_visible_owner_claim() -> Non
     )
     proof = replace(
         _proof(0, proof_text, owner_id=None, status="unassociated"),
-        ownership=ProofOwnershipResolution(
-            status="failed",
-            claim_kind="visible",
-            failure="unresolved",
-            raw_claim="Theorem 4.5",
-            claim_type="theorem",
-            claim_number="4.5",
-        ),
+        ownership=ProofOwnershipResolution(status="none", claim_kind="none"),
     )
     markdown = f"{statement.raw_tex}\n{proof_text}"
 
@@ -558,10 +553,10 @@ def test_fuzzy_proof_body_can_recover_an_unresolved_visible_owner_claim() -> Non
     )
 
     [decision] = result.proof_decisions
-    assert decision.owner_tex_index == 0
-    assert decision.ownership.claim_kind == "visible"
-    assert decision.ownership.claim_number == "4.5"
-    assert decision.ownership.method == "fuzzy_llm_proof_monotonic"
+    assert decision.owner_tex_index is None
+    assert decision.ownership.claim_kind == "none"
+    assert decision.ownership.method is None
+    assert decision.decision == "unmatched"
 
 
 def test_recovery_rejects_repeated_and_unanchored_tex_content() -> None:
@@ -655,14 +650,7 @@ def test_explicit_unresolved_proof_does_not_fall_back() -> None:
             title="Theorem 9",
             status="unassociated",
         ),
-        ownership=ProofOwnershipResolution(
-            status="failed",
-            claim_kind="visible",
-            failure="unresolved",
-            raw_claim="Theorem 9",
-            claim_type="theorem",
-            claim_number="9",
-        ),
+        ownership=ProofOwnershipResolution(status="none", claim_kind="none"),
     )
     result = reconcile_statements(
         [_llm(statement.raw_tex, 0)],
@@ -670,13 +658,13 @@ def test_explicit_unresolved_proof_does_not_fall_back() -> None:
         tex_result=_tex((statement,), (proof,)),
         llm_spans={0: (0, len(statement.raw_tex))},
     )
-    assert result.proof_decisions[0].decision == "ambiguous"
+    assert result.proof_decisions[0].decision == "unmatched"
     assert result.proof_decisions[0].owner_tex_index is None
-    assert result.proof_decisions[0].ownership.failure == "unresolved"
+    assert result.proof_decisions[0].ownership.status == "none"
 
 
 @pytest.mark.parametrize("recovery_enabled", [False, True])
-def test_2101_10467_unlabeled_number_pattern_resolves_from_matched_author_label(
+def test_2101_10467_unlabeled_number_pattern_uses_structural_owner(
     tmp_path: Path, recovery_enabled: bool
 ) -> None:
     (tmp_path / "paper.tex").write_text(
@@ -697,38 +685,30 @@ This proof explicitly names an unavailable visible number.
     proof = tex_result.proof_candidates[0]
     first, adjacent = tex_result.statements
 
-    assert proof.ownership.raw_claim == "Theorem 3"
-    assert proof.ownership.status == "failed"
-    assert proof.ownership.claim_kind == "visible"
-    assert proof.ownership.failure == "unresolved"
-    assert proof.ownership.claim_type == "theorem"
-    assert proof.ownership.claim_number == "3"
-    assert proof.ownership.owner_statement_id is None
-    assert proof.ownership.owner_statement_id != adjacent.tex_id
+    assert proof.ownership.raw_claim is None
+    assert proof.ownership.status == "resolved"
+    assert proof.ownership.claim_kind == "structural"
+    assert proof.ownership.failure is None
+    assert proof.ownership.owner_statement_id == adjacent.tex_id
 
     markdown = f"{first.raw_tex}\n{adjacent.raw_tex}\n{proof.raw_tex}"
-    adjacent_start = markdown.index(adjacent.raw_tex)
-    result = reconcile_statements(
+    result = _reconcile_part(
         [
             _llm(first.raw_tex, 0, author_label="3"),
             _llm(adjacent.raw_tex, 1, author_label="8"),
         ],
         markdown_text=markdown,
         tex_result=tex_result,
-        llm_spans={
-            0: (0, len(first.raw_tex)),
-            1: (adjacent_start, adjacent_start + len(adjacent.raw_tex)),
-        },
         policy=ReconciliationPolicy(automatic_recovery_enabled=recovery_enabled),
     )
 
     assert result.proof_decisions[0].decision == "attached"
-    assert result.proof_decisions[0].owner_tex_index == 0
-    assert result.proof_decisions[0].ownership.method == "matched_llm_author_label"
+    assert result.proof_decisions[0].owner_tex_index == 1
+    assert result.proof_decisions[0].ownership.method == "structural"
 
 
 @pytest.mark.parametrize("recovery_enabled", [False, True])
-def test_synthetic_proof_source_resolves_fixed_pdf_proof_end_to_end(
+def test_synthetic_visible_title_does_not_resolve_proof_owner(
     recovery_enabled: bool,
 ) -> None:
     fixture_root = Path(__file__).parents[2] / "fixtures" / "reconciliation"
@@ -753,13 +733,11 @@ def test_synthetic_proof_source_resolves_fixed_pdf_proof_end_to_end(
         if candidate.title == "Proof of Theorem 3"
     )
     assert "prime tray $P$" in owner.raw_tex
-    assert proof.ownership.status == "failed"
-    assert proof.ownership.claim_kind == "visible"
-    assert proof.ownership.claim_number == "3"
+    assert proof.ownership.status == "none"
+    assert proof.ownership.claim_kind == "none"
 
     markdown = fixture["markdown"]
     llm_span = tuple(fixture["llm_span"])
-    proof_span = tuple(fixture["proof_span"])
 
     result = reconcile_statements(
         [FlattenedStatement.from_payload(fixture["llm_statement"])],
@@ -772,15 +750,13 @@ def test_synthetic_proof_source_resolves_fixed_pdf_proof_end_to_end(
     decision = next(
         item for item in result.proof_decisions if item.proof_id == proof.proof_id
     )
-    assert decision.decision == "attached"
-    assert decision.owner_tex_index == owner_tex_index
-    assert decision.ownership.status == "resolved"
-    assert decision.ownership.method == "matched_llm_author_label"
-    assert decision.ownership.claim_type == "theorem"
-    assert decision.ownership.claim_number == "3"
-    assert (decision.markdown_start_offset, decision.markdown_end_offset) == proof_span
-    assert result.statements[0]["proof"] == markdown[slice(*proof_span)]
-    assert sum(item.decision == "attached" for item in result.proof_decisions) == 1
+    assert decision.decision == "unmatched"
+    assert decision.owner_tex_index is None
+    assert decision.ownership.status == "none"
+    assert decision.ownership.method is None
+    assert decision.markdown_start_offset is None
+    assert result.statements[0]["proof"] is None
+    assert sum(item.decision == "attached" for item in result.proof_decisions) == 0
 
 
 @pytest.mark.parametrize("distinct_key", ["thm.owner", "Thm-Owner"])
@@ -848,14 +824,7 @@ def test_recovered_latex_label_is_not_visible_owner_evidence() -> None:
     )
     proof = replace(
         _proof(1, "An independently unavailable proof.", owner_id=None),
-        ownership=ProofOwnershipResolution(
-            status="failed",
-            claim_kind="visible",
-            failure="unresolved",
-            raw_claim="Theorem 3",
-            claim_type="theorem",
-            claim_number="3",
-        ),
+        ownership=ProofOwnershipResolution(status="none", claim_kind="none"),
     )
     markdown = statement.raw_tex
 
@@ -872,14 +841,14 @@ def test_recovered_latex_label_is_not_visible_owner_evidence() -> None:
         policy=ReconciliationPolicy(automatic_recovery_enabled=True),
     )
 
-    assert disabled.proof_decisions[0].ownership.failure == "unresolved"
-    assert enabled.proof_decisions[0].ownership.failure == "unresolved"
+    assert disabled.proof_decisions[0].ownership.status == "none"
+    assert enabled.proof_decisions[0].ownership.status == "none"
     assert disabled.proof_decisions[0].owner_tex_index is None
     assert enabled.proof_decisions[0].owner_tex_index is None
     assert enabled.statements[0]["author_label"] is None
 
 
-def test_linked_tex_display_number_does_not_fill_missing_llm_author_label() -> None:
+def test_linked_authoritative_tex_number_fills_missing_llm_author_label() -> None:
     statement = _statement(
         0,
         "An algorithm whose explicit caption number is two.",
@@ -895,8 +864,7 @@ def test_linked_tex_display_number_does_not_fill_missing_llm_author_label() -> N
     )
 
     assert result.statements[0]["type"] == "Algorithm"
-    # Link identity cannot enrich non-body LLM metadata.
-    assert result.statements[0]["author_label"] is None
+    assert result.statements[0]["author_label"] == "2"
     assert result.statements[0]["system_number"] == "1"
 
 
@@ -1010,22 +978,26 @@ def test_incidental_ocr_mention_does_not_infer_an_author_label() -> None:
     assert result.statements[0]["system_number"] == "1"
 
 
-def test_matched_llm_number_cannot_override_conflicting_tex_display_number() -> None:
+def test_untrusted_tex_number_does_not_compete_with_reconciled_llm_identity() -> None:
     statement = _statement(
         0,
         "A theorem whose canonical display number is four.",
         display_number="4",
     )
+    statement = replace(
+        statement,
+        number_authority=TexStatementNumberAuthority(
+            authoritative=False,
+            reason="missing_mapping",
+            label_role="primary",
+            source_label=statement.latex_label,
+            source_span=statement.span,
+            active_definition_count=1,
+        ),
+    )
     proof = replace(
         _proof(1, "A proof explicitly naming theorem three.", owner_id=None),
-        ownership=ProofOwnershipResolution(
-            status="failed",
-            claim_kind="visible",
-            failure="unresolved",
-            raw_claim="Theorem 3",
-            claim_type="theorem",
-            claim_number="3",
-        ),
+        ownership=ProofOwnershipResolution(status="none", claim_kind="none"),
     )
     markdown = f"{statement.raw_tex}\n{proof.raw_tex}"
 
@@ -1037,11 +1009,9 @@ def test_matched_llm_number_cannot_override_conflicting_tex_display_number() -> 
     )
 
     decision = result.proof_decisions[0]
-    assert decision.decision == "ambiguous"
+    assert decision.decision == "unmatched"
     assert decision.owner_tex_index is None
-    assert decision.ownership.status == "failed"
-    assert decision.ownership.failure == "conflicting"
-    assert decision.ownership.claim_number == "3"
+    assert decision.ownership.status == "none"
     assert result.statements[0]["author_label"] == "3"
     assert result.statements[0]["system_number"] == "1"
 
@@ -1074,7 +1044,7 @@ def test_partial_or_type_conflicting_explicit_claim_abstains(
     assert proof.ownership.owner_statement_id is None
 
 
-def test_extracted_visible_aux_number_resolves_across_intervening_statement(
+def test_visible_aux_number_cannot_override_structural_owner(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "paper.tex").write_text(
@@ -1104,23 +1074,17 @@ This proof belongs to the named earlier theorem despite the intervening theorem.
     proof = tex_result.proof_candidates[0]
     first, adjacent = tex_result.statements
 
-    assert proof.ownership.owner_statement_id == first.tex_id
+    assert proof.ownership.owner_statement_id == adjacent.tex_id
     assert proof.ownership.status == "resolved"
-    assert proof.ownership.claim_kind == "visible"
-    assert proof.ownership.method == "tex_visible"
-    assert proof.ownership.claim_number == "3"
+    assert proof.ownership.claim_kind == "structural"
+    assert proof.ownership.method == "structural"
 
     markdown = f"{first.raw_tex}\n{adjacent.raw_tex}\n{proof.raw_tex}"
-    adjacent_start = markdown.index(adjacent.raw_tex)
-    result = reconcile_statements(
+    result = _reconcile_part(
         [_llm(first.raw_tex, 0), _llm(adjacent.raw_tex, 1)],
         markdown_text=markdown,
         tex_result=tex_result,
-        llm_spans={
-            0: (0, len(first.raw_tex)),
-            1: (adjacent_start, adjacent_start + len(adjacent.raw_tex)),
-        },
     )
 
-    assert result.proof_decisions[0].owner_tex_index == 0
+    assert result.proof_decisions[0].owner_tex_index == 1
     assert result.proof_decisions[0].decision == "attached"

@@ -495,12 +495,13 @@ def test_geometry_joint_fallback_carries_exact_owner_identity_and_one_decision(
         statement["index"] = index
         statement["author_label"] = label
 
-    captured: list[tuple[str | None, str | None]] = []
+    captured_owner_fields: list[bool] = []
     original_locate_rows = region_enrichment_module.locate_statement_rows_joint
 
     def capture_requests(requests, **kwargs):  # type: ignore[no-untyped-def]
-        captured.extend(
-            (request.owner_type, request.owner_label) for request in requests
+        captured_owner_fields.extend(
+            hasattr(request, "owner_type") or hasattr(request, "owner_label")
+            for request in requests
         )
         return original_locate_rows(requests, **kwargs)
 
@@ -521,9 +522,8 @@ def test_geometry_joint_fallback_carries_exact_owner_identity_and_one_decision(
         config=EnrichmentConfig(highlight_max_block_span=1),
     )
 
-    proof_start = markdown.index(proof_text)
-    assert captured == [("Theorem", "4.5(a)"), ("Theorem", "5")]
-    assert statements[0]["proof_markdown_start_offset"] == proof_start
+    assert captured_owner_fields == [False, False]
+    assert statements[0]["proof_markdown_start_offset"] is None
     assert statements[1]["proof_markdown_start_offset"] is None
 
 
@@ -536,7 +536,7 @@ def test_geometry_fallback_cannot_reuse_carried_fixed_proof_claim(
     markdown = "\n\n".join([first_text, second_text, proof_text])
     part = _proof_location_part(markdown)
     [carried] = locate_statement_rows_joint(
-        [StatementLocationRequest(first_text, part, proof_text, "Theorem", "1")],
+        [StatementLocationRequest(first_text, part, proof_text)],
         document_markdown=markdown,
     )
     assert carried.proof_location is not None
@@ -897,7 +897,7 @@ async def test_duplicate_proof_text_abstains_for_all_contending_owners() -> None
     assert all(row["proof_markdown_start_offset"] is None for row in statements)
 
 
-async def test_explicit_proof_heading_resolves_shared_text_contention() -> None:
+async def test_proof_heading_does_not_resolve_shared_text_contention() -> None:
     first = "Theorem 1. The first conclusion holds."
     second = "Theorem 2. The second conclusion holds."
     proof_heading = "# Proof of Theorem 2"
@@ -934,10 +934,9 @@ async def test_explicit_proof_heading_resolves_shared_text_contention() -> None:
     )
 
     statements = result.to_payload()["resolved_statements"]["statements"]
-    proof_start = markdown.index(proof_text)
     assert statements[0]["proof_markdown_start_offset"] is None
-    assert statements[1]["proof_markdown_start_offset"] == proof_start
-    assert statements[1]["proof_markdown_end_offset"] == proof_start + len(proof_text)
+    assert statements[1]["proof_markdown_start_offset"] is None
+    assert statements[1]["proof_markdown_end_offset"] is None
 
 
 def test_unique_following_proof_before_next_statement_remains_owned() -> None:

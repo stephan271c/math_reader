@@ -39,12 +39,6 @@ _STATEMENT_PREFIX_RE = re.compile(
     rf"(?:[ \t]+(?P<label>{_LABEL_PATTERN}))?",
     re.IGNORECASE,
 )
-_PROOF_PREFIX_RE = re.compile(r"^Proof(?!\w)", re.IGNORECASE)
-_PROOF_OWNER_RE = re.compile(
-    rf"^[ \t]+of[ \t]+(?P<type>{_TYPE_PATTERN})(?!\w)"
-    rf"[ \t]+(?P<label>{_LABEL_PATTERN})",
-    re.IGNORECASE,
-)
 
 CandidateKind = (
     Literal[
@@ -102,11 +96,9 @@ class _Heading:
     start: int
     line_end: int
     body_start: int
-    kind: Literal["statement", "proof", "section"]
+    kind: Literal["statement", "section"]
     statement_type: str | None = None
     label: str | None = None
-    owner_type: str | None = None
-    owner_label: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +132,21 @@ class OcrLocationIndex:
     def preceding_heading(self, offset: int) -> _Heading | None:
         index = bisect_right(self.heading_starts, offset) - 1
         return self.headings[index] if index >= 0 else None
+
+    def enclosing_statement_heading(self, start: int, end: int) -> _Heading | None:
+        """Return the statement heading whose bounded body contains this span."""
+
+        index = bisect_right(self.heading_starts, start) - 1
+        if index < 0:
+            return None
+        heading = self.headings[index]
+        if (
+            heading.kind != "statement"
+            or start < heading.body_start
+            or end > self.next_heading_starts[index]
+        ):
+            return None
+        return heading
 
     def crosses_heading(self, start: int, end: int) -> bool:
         index = bisect_right(self.heading_starts, start)
@@ -263,47 +270,6 @@ def _parse_statement_heading(
     )
 
 
-def _parse_proof_heading(
-    content: _HeadingContent,
-    *,
-    heading_start: int,
-    line_end: int,
-    force_next_line: bool,
-) -> _Heading | None:
-    proof = _PROOF_PREFIX_RE.match(content.text)
-    if proof is None:
-        return None
-    prefix_end = proof.end()
-    owner_type: str | None = None
-    owner_label: str | None = None
-    owner = _PROOF_OWNER_RE.match(content.text[prefix_end:])
-    if owner is not None:
-        prefix_end += owner.end()
-        owner_type = normalize_type(owner.group("type"))
-        owner_label = owner.group("label")
-    body_start = _inline_body_start(
-        content,
-        prefix_end=prefix_end,
-        line_end=line_end,
-        plain_numbered=False,
-        force_next_line=force_next_line,
-    )
-    remainder = content.text[prefix_end:].strip()
-    has_separator = bool(remainder and remainder[0] in ".:)-")
-    if body_start is None or (
-        not content.explicit and owner is None and remainder and not has_separator
-    ):
-        return None
-    return _Heading(
-        start=heading_start,
-        line_end=line_end,
-        body_start=body_start,
-        kind="proof",
-        owner_type=owner_type,
-        owner_label=owner_label,
-    )
-
-
 def _scan_headings(markdown_text: str) -> tuple[_Heading, ...]:
     scan = scan_markdown(markdown_text)
     headings: list[_Heading] = []
@@ -338,11 +304,6 @@ def _scan_headings(markdown_text: str) -> tuple[_Heading, ...]:
                 heading_start=record.line.start,
                 line_end=line_end,
                 force_next_line=force_next_line,
-            ) or _parse_proof_heading(
-                content,
-                heading_start=record.line.start,
-                line_end=line_end,
-                force_next_line=force_next_line,
             )
             headings.append(
                 heading
@@ -366,11 +327,6 @@ def _scan_headings(markdown_text: str) -> tuple[_Heading, ...]:
                     explicit=False,
                 )
                 heading = _parse_statement_heading(
-                    content,
-                    heading_start=record.line.start,
-                    line_end=record.line.end,
-                    force_next_line=False,
-                ) or _parse_proof_heading(
                     content,
                     heading_start=record.line.start,
                     line_end=record.line.end,
@@ -415,6 +371,10 @@ def structured_location_candidates(
     display_number: str | None,
     location_index: OcrLocationIndex,
 ) -> list[OcrLocationCandidate]:
+    if kind == "proof":
+        # TeX has already established proof ownership. OCR contributes only a
+        # content match, never a heading-derived candidate or boundary.
+        return []
     candidates: list[OcrLocationCandidate] = []
     for index in location_index.heading_range(start, end):
         heading = location_index.headings[index]
@@ -433,8 +393,8 @@ def structured_location_candidates(
             != normalize_label_canonical(display_number)
         ):
             continue
-        # Proof and statement bodies both stop at the next indexed structural
-        # heading, bounded by the caller's search interval.
+        # Statement bodies stop at the next indexed structural heading,
+        # bounded by the caller's search interval.
         boundary = min(end, location_index.next_heading_starts[index])
         trimmed = trim_text_span(
             markdown_text, max(start, heading.body_start), boundary

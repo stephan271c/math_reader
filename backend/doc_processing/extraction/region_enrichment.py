@@ -250,8 +250,6 @@ def _pre_reconciliation_locations(
                 statement_text=statement.statement,
                 extraction_part=statement_part_contexts.get(statement.index),
                 proof_text=statement.proof,
-                owner_type=statement.type,
-                owner_label=statement.author_label or statement.system_number,
             )
             for statement in statement_list
         ],
@@ -532,6 +530,7 @@ def _attach_statement_regions(
     trusted_statement_locations: Mapping[int, CanonicalStatementLocation] | None = None,
     trusted_proof_spans: Mapping[int, TextSpan] | None = None,
     carried_statement_locations: Mapping[int, StatementRowLocationResult] | None = None,
+    suppressed_proof_locations: frozenset[int] = frozenset(),
     search_context: PreparedStatementSearchContext | None = None,
 ) -> tuple[int, StatementSpanCounts, StatementSpanCounts]:
     highlighted_count = 0
@@ -578,9 +577,11 @@ def _attach_statement_regions(
                 carried_statement_location,
             )
         )
-        proof_text = statement.get("proof")
-        owner_type = statement.get("type")
-        owner_label = statement.get("author_label") or statement.get("system_number")
+        proof_text = (
+            None
+            if source_index in suppressed_proof_locations
+            else statement.get("proof")
+        )
         if (
             carried_statement_location is not None
             and carried_statement_location.proof_text
@@ -593,8 +594,6 @@ def _attach_statement_regions(
                     prepared_scope=carried_statement_location.prepared_scope,
                     proof_text=carried_statement_location.proof_text or "",
                     owner_span=carried_statement_location.location.document_span,
-                    owner_type=carried_statement_location.owner_type,
-                    owner_label=carried_statement_location.owner_label,
                     candidate_result=(
                         carried_statement_location.proof_candidate_result
                     ),
@@ -643,8 +642,6 @@ def _attach_statement_regions(
                         if trusted_statement_location is not None
                         else None
                     ),
-                    owner_type=(owner_type if isinstance(owner_type, str) else None),
-                    owner_label=(owner_label if isinstance(owner_label, str) else None),
                     candidate_result=StatementRecoveryCandidateResult(()),
                 )
             )
@@ -655,8 +652,6 @@ def _attach_statement_regions(
                 statement_text=statement_text,
                 extraction_part=extraction_part,
                 proof_text=proof_text if isinstance(proof_text, str) else None,
-                owner_type=owner_type if isinstance(owner_type, str) else None,
-                owner_label=owner_label if isinstance(owner_label, str) else None,
             )
         )
     if any(request.extraction_part is None for request in joint_requests):
@@ -830,7 +825,11 @@ def _attach_statement_regions(
                     end_evidence="next_statement",
                 )
 
-        proof_text = statement.get("proof")
+        proof_text = (
+            None
+            if source_index in suppressed_proof_locations
+            else statement.get("proof")
+        )
         trusted_proof_span = (trusted_proof_spans or {}).get(source_index)
         needs_statement_recovery = (
             trusted_statement_location is None
@@ -1281,6 +1280,13 @@ def run_geometry_enrichment_stage(
         and proof.markdown_end_offset is not None
         and proof.decision in {"attached", "already_complete"}
     }
+    tex_origin_proof_indices = frozenset(
+        proof.owner_final_index
+        for proof in reconciliation_result.proof_decisions
+        if proof.owner_final_index is not None
+        and proof.decision == "attached"
+        and proof.proof_text_origin == "tex"
+    )
     region_statements = cast(list[RegionEnrichmentStatement], statements)
     (
         highlighted_statements,
@@ -1295,6 +1301,7 @@ def run_geometry_enrichment_stage(
         trusted_statement_locations=trusted_statement_locations,
         trusted_proof_spans=trusted_proof_spans,
         carried_statement_locations=structural.statement_location_results,
+        suppressed_proof_locations=tex_origin_proof_indices,
         search_context=structural.statement_search_context,
     )
 

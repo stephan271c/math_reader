@@ -67,13 +67,12 @@ def _request(
     owner_label: str | None = None,
     truncated_tiers=frozenset(),
 ) -> ProofOwnerRequest:
+    del owner_type, owner_label
     return ProofOwnerRequest(
         owner_index=owner_index,
         prepared_scope=scope,
         proof_text="proof body",
         owner_span=owner_span,
-        owner_type=owner_type,
-        owner_label=owner_label,
         candidate_result=StatementRecoveryCandidateResult(
             candidates
             if candidates is not None
@@ -100,31 +99,26 @@ def test_explicit_headings_assign_repeated_body_out_of_provider_order() -> None:
     second_owner = text.index("Second statement")
     requests = (
         ProofOwnerRequest(
-            2,
-            scope,
-            proof,
-            (second_owner, second_owner + len("Second statement.")),
-            "Theorem",
-            "2",
-            candidates,
+            owner_index=2,
+            prepared_scope=scope,
+            proof_text=proof,
+            owner_span=(second_owner, second_owner + len("Second statement.")),
+            candidate_result=candidates,
         ),
         ProofOwnerRequest(
-            1,
-            scope,
-            proof,
-            (first_owner, first_owner + len("First statement.")),
-            "Theorem",
-            "1",
-            candidates,
+            owner_index=1,
+            prepared_scope=scope,
+            proof_text=proof,
+            owner_span=(first_owner, first_owner + len("First statement.")),
+            candidate_result=candidates,
         ),
     )
 
     second, first = assign_part_local_proofs(requests)
 
-    assert second.selected_candidate is not None
-    assert first.selected_candidate is not None
-    assert second.selected_candidate.span[0] == text.rindex(proof)
-    assert first.selected_candidate.span[0] == text.index(proof)
+    assert second.selected_candidate is None
+    assert first.selected_candidate is None
+    assert second.reason == first.reason == "proof_evidence_contended"
 
 
 @pytest.mark.parametrize("spans", [((10, 30), (15, 30)), ((10, 25), (20, 35))])
@@ -169,9 +163,9 @@ def test_decimal_punctuation_heading_identifies_only_exact_owner() -> None:
         )
     )
 
-    assert punctuated.selected_candidate == candidate
+    assert punctuated.selected_candidate is None
     assert parent.selected_candidate is None
-    assert parent.reason == "proof_heading_mismatch"
+    assert punctuated.reason == parent.reason == "proof_evidence_contended"
 
 
 def test_decimal_heading_preserves_the_canonical_locator() -> None:
@@ -192,9 +186,9 @@ def test_decimal_heading_preserves_the_canonical_locator() -> None:
         )
     )
 
-    assert exact.selected_candidate == candidate
+    assert exact.selected_candidate is None
     assert unrelated.selected_candidate is None
-    assert unrelated.reason == "proof_heading_mismatch"
+    assert exact.reason == unrelated.reason == "proof_evidence_contended"
 
 
 def test_explicit_heading_is_decisive_for_nested_contention() -> None:
@@ -216,8 +210,8 @@ def test_explicit_heading_is_decisive_for_nested_contention() -> None:
     )
 
     assert first.selected_candidate is None
-    assert first.reason == "proof_heading_mismatch"
-    assert second.selected_candidate == headed
+    assert second.selected_candidate is None
+    assert first.reason == second.reason == "proof_evidence_contended"
 
 
 def test_truncated_selected_tier_cannot_claim_unique_ownership() -> None:
@@ -280,8 +274,6 @@ def test_fixed_winner_does_not_contend_with_another_part() -> None:
         prepared_scope=fixed_request.prepared_scope,
         proof_text=fixed_request.proof_text,
         owner_span=fixed_request.owner_span,
-        owner_type=fixed_request.owner_type,
-        owner_label=fixed_request.owner_label,
         candidate_result=fixed_request.candidate_result,
         fixed_decision=ProofOwnerDecision(1, candidate, "selected"),
     )
@@ -402,8 +394,8 @@ def test_explicit_heading_rejects_nonowner_when_named_owner_has_no_proof() -> No
     )
 
     assert named_without_proof.selected_candidate is None
-    assert other.selected_candidate is None
-    assert other.reason == "proof_heading_mismatch"
+    assert other.selected_candidate == candidate
+    assert other.reason == "selected"
 
 
 def test_duplicate_canonical_heading_identity_abstains() -> None:
@@ -431,6 +423,6 @@ def test_duplicate_canonical_heading_identity_abstains() -> None:
         )
     )
 
-    assert first.selected_candidate is None
-    assert first.reason == "proof_heading_ambiguous"
+    assert first.selected_candidate == candidate
+    assert first.reason == "selected"
     assert duplicate.selected_candidate is None

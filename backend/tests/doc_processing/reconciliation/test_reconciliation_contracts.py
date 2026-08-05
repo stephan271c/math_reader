@@ -609,7 +609,7 @@ def test_result_rejects_statement_and_proof_owner_mutations() -> None:
                 ),
             ),
         )
-    with pytest.raises(ValueError, match="admitted owner"):
+    with pytest.raises(ValueError, match="owner final index"):
         replace(
             result,
             proof_decisions=(

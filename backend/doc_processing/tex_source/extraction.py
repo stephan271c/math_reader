@@ -16,6 +16,7 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
     normalize_reference_label_canonical,
     normalize_source_label_key,
+    normalize_source_statement_type,
     normalize_type,
 )
 from doc_processing.latex_utils.references.commands import LABEL_RE
@@ -31,6 +32,7 @@ from .contracts import (
     ReferenceOwnerKind,
     ReferenceResolutionStatus,
     SourceGraph,
+    StatementNumberAuthorityReason,
     TEX_EXTRACTION_SCHEMA_VERSION,
     TexDocumentPosition,
     TexExtractionResult,
@@ -40,11 +42,15 @@ from .contracts import (
     TexSourceDiagnostic,
     TexSourceSpan,
     TexStatement,
+    TexStatementNumberAuthority,
     proof_owner_type_is_compatible,
 )
 from .latex_parser.equation_candidates import extract_equation_candidates
 from .latex_parser.label_index import build_global_label_index
-from .latex_parser.label_occurrences import collect_raw_label_occurrences
+from .latex_parser.label_occurrences import (
+    RawLabelOccurrence,
+    collect_raw_label_occurrences,
+)
 from .latex_parser.non_math_labels import (
     collect_non_math_label_objects,
     collect_non_math_label_scopes,
@@ -64,7 +70,13 @@ from .latex_utils.statements.aliases import (
 )
 from .latex_utils.statements.discovery import discover_statement_environment_types
 from .latex_utils.syntax.environments import LatexDocumentScan, scan_latex_document
-from .latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
+from .latex_utils.syntax.comments import CommentIndex
+from .latex_utils.syntax.definitions import collect_latex_definition_spans
+from .latex_utils.syntax.math_spans import (
+    EQUATION_ENV_NAMES,
+    collect_latex_protected_spans,
+)
+from .latex_utils.syntax.spans import is_position_in_spans, merge_spans
 from .reference_linking.mention_resolver import (
     ReferenceResolutionPolicy,
     resolve_reference_mention,
@@ -90,11 +102,14 @@ _OWNER_TYPE_REF_RE = re.compile(
     r"\\(?:ref|autoref|cref|Cref)\*?\s*\{",
     re.I,
 )
-_VISIBLE_OWNER_RE = re.compile(
-    rf"\b(?P<type>{_OWNER_TYPE_PATTERN})(?!\w)\s*[~ ]+"
-    r"(?P<number>[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)",
-    re.I,
-)
+_CANONICAL_STATEMENT_NUMBER_RE = re.compile(r"^(?:[A-Za-z]?\d+(?:\.\d+)*|[A-Za-z]+)$")
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedStatementNumberLabel:
+    role: Literal["none", "primary", "ambiguous_leading", "non_primary"]
+    source_label: SourceLabelKey | None = None
+    raw_span: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +134,8 @@ class PreparedTexAnalysis:
     bibliography_source_keys: frozenset[str]
     bibliography_source_key_by_casefold: Mapping[str, str | None]
     non_math_label_scopes: Mapping[str, str]
+    statement_number_labels: tuple[_PreparedStatementNumberLabel, ...]
+    active_label_definition_counts: Mapping[SourceLabelKey, int]
     reference_policy: ReferencePolicy
     diagnostics: tuple[TexSourceDiagnostic, ...]
 
@@ -132,6 +149,7 @@ class PreparedTexAnalysis:
             "bibliography_source_line_starts",
             "bibliography_source_key_by_casefold",
             "non_math_label_scopes",
+            "active_label_definition_counts",
         ):
             object.__setattr__(
                 self,
@@ -215,11 +233,208 @@ def _display_number(
     return aux.label_to_display_number.get(normalized)
 
 
+def _skip_tex_space_and_comments(text: str, cursor: int) -> int:
+    while cursor < len(text):
+        if text[cursor].isspace():
+            cursor += 1
+            continue
+        if text[cursor] != "%":
+            break
+        backslashes = 0
+        scan = cursor - 1
+        while scan >= 0 and text[scan] == "\\":
+            backslashes += 1
+            scan -= 1
+        if backslashes % 2:
+            break
+        newline = text.find("\n", cursor)
+        cursor = len(text) if newline < 0 else newline + 1
+    return cursor
+
+
+def _skip_optional_statement_title(text: str, cursor: int) -> int:
+    cursor = _skip_tex_space_and_comments(text, cursor)
+    if cursor >= len(text) or text[cursor] != "[":
+        return cursor
+    depth = 1
+    cursor += 1
+    while cursor < len(text) and depth:
+        if text[cursor] == "\\":
+            cursor += 2
+            continue
+        if text[cursor] == "[":
+            depth += 1
+        elif text[cursor] == "]":
+            depth -= 1
+        cursor += 1
+    return cursor if depth == 0 else 0
+
+
+def _prepared_statement_number_label(
+    fact: ParsedStatementFact,
+    source_text: str,
+) -> _PreparedStatementNumberLabel:
+    statement_text = source_text[fact.statement_span[0] : fact.statement_span[1]]
+    cursor = _skip_optional_statement_title(statement_text, 0)
+    leading: list[re.Match[str]] = []
+    while True:
+        cursor = _skip_tex_space_and_comments(statement_text, cursor)
+        match = LABEL_RE.match(statement_text, cursor)
+        if match is None:
+            break
+        if normalize_source_label_key(match.group(1)) is not None:
+            leading.append(match)
+        cursor = match.end()
+    if leading:
+        first = leading[0]
+        label = normalize_source_label_key(first.group(1))
+        assert label is not None
+        return _PreparedStatementNumberLabel(
+            role="primary" if len(leading) == 1 else "ambiguous_leading",
+            source_label=label,
+            raw_span=(
+                fact.statement_span[0] + first.start(),
+                fact.statement_span[0] + first.end(),
+            ),
+        )
+    first_any = next(LABEL_RE.finditer(statement_text), None)
+    if first_any is not None:
+        label = normalize_source_label_key(first_any.group(1))
+        if label is not None:
+            return _PreparedStatementNumberLabel(
+                role="non_primary",
+                source_label=label,
+                raw_span=(
+                    fact.statement_span[0] + first_any.start(),
+                    fact.statement_span[0] + first_any.end(),
+                ),
+            )
+    return _PreparedStatementNumberLabel(role="none")
+
+
+def _canonical_statement_number(raw: str | None) -> str | None:
+    normalized = normalize_label_canonical(raw)
+    if (
+        normalized is None
+        or _CANONICAL_STATEMENT_NUMBER_RE.fullmatch(normalized) is None
+    ):
+        return None
+    return normalized
+
+
+def _active_label_definition_counts(
+    *,
+    graph: SourceGraph,
+    source_texts: Mapping[str, str],
+    label_occurrences: tuple[RawLabelOccurrence, ...],
+) -> dict[SourceLabelKey, int]:
+    """Count executable label definitions in include-expanded source order."""
+
+    blocked_by_source: dict[str, list[tuple[int, int]]] = {}
+    for source_file, source_text in source_texts.items():
+        comments = CommentIndex.from_text(source_text)
+        blocked_by_source[source_file] = merge_spans(
+            collect_latex_definition_spans(
+                source_text,
+                is_commented=comments.contains,
+            )
+            + collect_latex_protected_spans(
+                source_text,
+                is_commented=comments.contains,
+            )
+        )
+
+    counts: dict[SourceLabelKey, int] = defaultdict(int)
+    for occurrence in label_occurrences:
+        raw_offset = occurrence.char_span[0]
+        if is_position_in_spans(
+            blocked_by_source.get(occurrence.source_file_rel, ()),
+            raw_offset,
+        ):
+            continue
+        occurrence_count = sum(
+            segment.source_file == occurrence.source_file_rel
+            and segment.char_start <= raw_offset < segment.char_end
+            for segment in graph.source_segments
+        )
+        counts[occurrence.source_label] += occurrence_count
+    return counts
+
+
+def _statement_number_authority(
+    *,
+    prepared_label: _PreparedStatementNumberLabel,
+    source_texts: Mapping[str, str],
+    source_line_starts: Mapping[str, tuple[int, ...]],
+    source_file: str,
+    selected_root: str,
+    definition_counts: Mapping[SourceLabelKey, int],
+    aux: AuxCompilationResult,
+) -> TexStatementNumberAuthority:
+    label = prepared_label.source_label
+    span = (
+        _source_span(
+            source_file,
+            source_texts[source_file],
+            source_line_starts[source_file],
+            *prepared_label.raw_span,
+        )
+        if prepared_label.raw_span is not None
+        else None
+    )
+    multiplicity = definition_counts.get(label, 0) if label is not None else 0
+    display_number = (
+        aux.label_to_display_number.get(label) if label is not None else None
+    )
+    canonical = _canonical_statement_number(display_number)
+    evidence = aux.label_mapping_evidence.get(label) if label is not None else None
+    reason: StatementNumberAuthorityReason
+    if prepared_label.role == "none":
+        reason = "unlabeled"
+    elif prepared_label.role == "non_primary":
+        reason = "non_primary_label"
+    elif prepared_label.role == "ambiguous_leading":
+        reason = "ambiguous_primary_labels"
+    elif multiplicity != 1:
+        reason = "duplicate_or_colliding_label"
+    elif display_number is None or evidence is None:
+        reason = "missing_mapping"
+    elif canonical is None:
+        reason = "noncanonical_number"
+    elif not evidence.internally_consistent:
+        reason = "inconsistent_mapping"
+    elif evidence.origin == "retained_source":
+        reason = "retained_source"
+    elif evidence.origin == "degraded_attempt":
+        reason = "degraded_compile"
+    else:
+        reason = "authoritative"
+    return TexStatementNumberAuthority(
+        authoritative=reason == "authoritative",
+        reason=reason,
+        label_role=prepared_label.role,
+        source_label=label,
+        source_span=span,
+        display_number=display_number,
+        canonical_display_number=canonical,
+        active_definition_count=multiplicity,
+        mapping_origin=evidence.origin if evidence is not None else None,
+        aux_file=evidence.aux_file if evidence is not None else None,
+        compile_target=evidence.compile_target if evidence is not None else None,
+        engine=evidence.engine if evidence is not None else None,
+        attempt_ordinal=evidence.attempt_ordinal if evidence is not None else None,
+        selected_root=selected_root,
+    )
+
+
 def _canonical_statements(
     facts: list[ParsedStatementFact],
     source_texts: Mapping[str, str],
     source_line_starts: Mapping[str, tuple[int, ...]],
     aux: AuxCompilationResult,
+    number_labels: tuple[_PreparedStatementNumberLabel, ...] | None = None,
+    active_label_definition_counts: Mapping[SourceLabelKey, int] | None = None,
+    selected_root: str | None = None,
 ) -> tuple[TexStatement, ...]:
     statements: list[TexStatement] = []
     for index, fact in enumerate(facts):
@@ -270,6 +485,23 @@ def _canonical_statements(
                 source_title=fact.source_title,
                 display_type=fact.display_type,
                 type_mapping=fact.type_mapping,
+                number_authority=(
+                    _statement_number_authority(
+                        prepared_label=number_labels[index],
+                        source_texts=source_texts,
+                        source_line_starts=source_line_starts,
+                        source_file=source_file,
+                        selected_root=selected_root,
+                        definition_counts=active_label_definition_counts or {},
+                        aux=aux,
+                    )
+                    if number_labels is not None and selected_root is not None
+                    else TexStatementNumberAuthority(
+                        authoritative=False,
+                        reason="unlabeled",
+                        label_role="none",
+                    )
+                ),
             )
         )
     return tuple(statements)
@@ -307,6 +539,11 @@ def _statement_reference_facts(
                 statement_index=index,
                 statement_type=statement.canonical_type,
                 locator=statement.display_number,
+                source_type=(
+                    statement.display_type
+                    if statement.type_mapping == "neutral"
+                    else None
+                ),
                 labels=fact.all_labels,
                 equation_labels=tuple(labels),
                 equation_numbers=tuple(equation_numbers),
@@ -326,23 +563,11 @@ def _owner_label_index(
     return index
 
 
-def _owner_number_index(
-    statements: tuple[TexStatement, ...],
-) -> dict[str, list[TexStatement]]:
-    index: dict[str, list[TexStatement]] = defaultdict(list)
-    for statement in statements:
-        normalized = normalize_label_canonical(statement.display_number)
-        if normalized:
-            index[normalized].append(statement)
-    return index
-
-
 def _ownership_from_title(
     *,
     title: str | None,
     proof_position: TexDocumentPosition,
     label_index: Mapping[SourceLabelKey, list[TexStatement]],
-    number_index: Mapping[str, list[TexStatement]],
 ) -> ProofOwnershipResolution:
     del proof_position  # Exact title claims are authoritative in either orientation.
     if not title:
@@ -351,8 +576,6 @@ def _ownership_from_title(
     explicit = explicit_matches[0] if explicit_matches else None
     claim_label: SourceLabelKey | None = None
     requested_type: str | None = None
-    number: str | None = None
-    owner_type: str | None = None
     if explicit is not None:
         raw_reference = (
             explicit.group(0) if len(explicit_matches) == 1 else title.strip()
@@ -418,65 +641,16 @@ def _ownership_from_title(
                 claim_type=requested_type,
             )
     else:
-        visible = _VISIBLE_OWNER_RE.search(title)
-        if visible is None:
-            return ProofOwnershipResolution(status="none", claim_kind="none")
-        raw_reference = visible.group(0)
-        number = normalize_label_canonical(visible.group("number"))
-        owner_type = normalize_type(visible.group("type"))
-        if number is None or owner_type is None:
-            return ProofOwnershipResolution(status="none", claim_kind="none")
-        number_candidates = list(dict.fromkeys(number_index.get(number, ())))
-        candidates = [
-            statement
-            for statement in number_candidates
-            if (
-                (candidate_type := normalize_type(statement.canonical_type)) is not None
-                and proof_owner_type_is_compatible(
-                    claim_type=owner_type,
-                    owner_type=candidate_type,
-                )
-            )
-        ]
-        if not candidates:
-            return ProofOwnershipResolution(
-                status="failed",
-                claim_kind="visible",
-                failure="wrong_type" if number_candidates else "unresolved",
-                raw_claim=raw_reference,
-                claim_type=owner_type,
-                claim_number=number,
-            )
-        if len(candidates) > 1:
-            return ProofOwnershipResolution(
-                status="failed",
-                claim_kind="visible",
-                failure="ambiguous",
-                raw_claim=raw_reference,
-                claim_type=owner_type,
-                claim_number=number,
-            )
-        owner = candidates[0]
-    if explicit is not None:
-        assert claim_label is not None
-        return ProofOwnershipResolution(
-            status="resolved",
-            claim_kind="source_label",
-            owner_statement_id=owner.tex_id,
-            method="exact_source_label",
-            raw_claim=raw_reference,
-            claim_labels=(claim_label,),
-            claim_type=requested_type,
-        )
-    assert owner_type is not None and number is not None
+        return ProofOwnershipResolution(status="none", claim_kind="none")
+    assert claim_label is not None
     return ProofOwnershipResolution(
         status="resolved",
-        claim_kind="visible",
+        claim_kind="source_label",
         owner_statement_id=owner.tex_id,
-        method="tex_visible",
+        method="exact_source_label",
         raw_claim=raw_reference,
-        claim_type=owner_type,
-        claim_number=number,
+        claim_labels=(claim_label,),
+        claim_type=requested_type,
     )
 
 
@@ -492,7 +666,6 @@ def _proof_contracts(
     coordinates: SourceCoordinateIndex,
 ) -> tuple[TexProofCandidate, ...]:
     label_index = _owner_label_index(statements)
-    number_index = _owner_number_index(statements)
     structural_owners: dict[tuple[str, int, int, int], TexStatement] = {}
     for fact, statement in zip(facts, statements, strict=True):
         if fact.proof_span is not None:
@@ -560,9 +733,20 @@ def _proof_contracts(
             title=title,
             proof_position=position,
             label_index=label_index,
-            number_index=number_index,
         )
-        if explicit_ownership.status != "none":
+        if (
+            structural_owner is not None
+            and explicit_ownership.status == "resolved"
+            and explicit_ownership.owner_statement_id != structural_owner.tex_id
+        ):
+            ownership = replace(
+                explicit_ownership,
+                status="failed",
+                owner_statement_id=None,
+                method=None,
+                failure="conflicting",
+            )
+        elif explicit_ownership.status != "none":
             ownership = explicit_ownership
         elif structural_owner is not None:
             ownership = ProofOwnershipResolution(
@@ -783,12 +967,23 @@ def _parse_owner_mentions(
     proofs: tuple[TexProofCandidate, ...],
     reference_policy: ReferencePolicy,
 ) -> dict[tuple[ReferenceOwnerKind, str], tuple[ReferenceMention, ...]]:
+    source_type_names: dict[str, str] = {}
+    for statement in statements:
+        if statement.type_mapping != "neutral":
+            continue
+        discriminator = normalize_source_statement_type(statement.display_type)
+        if discriminator is None:
+            continue
+        for surface in (statement.display_type, statement.source_environment):
+            if surface:
+                source_type_names[surface] = discriminator
     return {
         (owner_kind, owner_id): tuple(
             replace(mention, metadata=MappingProxyType(dict(mention.metadata)))
             for mention in extract_reference_mentions_from_text(
                 raw_tex,
                 reference_policy=reference_policy,
+                source_type_names=source_type_names,
             )
         )
         for owner_kind, owner_id, raw_tex, _, _ in _reference_owners(statements, proofs)
@@ -1048,6 +1243,10 @@ def prepare_tex_directory(
         statement_facts,
         coordinates=coordinates,
     )
+    statement_number_labels = tuple(
+        _prepared_statement_number_label(fact, source_texts[fact.source_file_rel])
+        for fact in statement_facts
+    )
     effective_policy = reference_policy or ReferencePolicy()
     structural_aux = AuxCompilationResult()
     structural_statements = _canonical_statements(
@@ -1142,6 +1341,11 @@ def prepare_tex_directory(
         source_line_starts=source_line_starts,
         source_comment_masks=source_label_comment_masks,
     )
+    active_label_definition_counts = _active_label_definition_counts(
+        graph=graph,
+        source_texts=source_texts,
+        label_occurrences=label_occurrences,
+    )
     non_math_label_scopes = collect_non_math_label_scopes(label_occurrences)
     reference_facts.extend(collect_non_math_label_objects(label_occurrences))
     reference_facts.extend(build_global_label_index(label_occurrences))
@@ -1170,6 +1374,8 @@ def prepare_tex_directory(
             bibliography_registry.source_key_by_casefold
         ),
         non_math_label_scopes=non_math_label_scopes,
+        statement_number_labels=statement_number_labels,
+        active_label_definition_counts=active_label_definition_counts,
         reference_policy=effective_policy,
         diagnostics=(
             *graph.diagnostics,
@@ -1256,27 +1462,8 @@ def _finalized_proofs(
     prepared: PreparedTexAnalysis,
     statements: tuple[TexStatement, ...],
 ) -> tuple[TexProofCandidate, ...]:
-    if not any(
-        proof.ownership.claim_kind == "visible" for proof in prepared.proof_candidates
-    ):
-        return prepared.proof_candidates
-    number_index = _owner_number_index(statements)
-    proofs: list[TexProofCandidate] = []
-    for proof in prepared.proof_candidates:
-        if proof.ownership.claim_kind != "visible":
-            proofs.append(proof)
-            continue
-        position = proof.document_position or TexDocumentPosition(
-            proof.source_order, proof.span.char_start
-        )
-        ownership = _ownership_from_title(
-            title=proof.title,
-            proof_position=position,
-            label_index={},
-            number_index=number_index,
-        )
-        proofs.append(replace(proof, ownership=ownership))
-    return tuple(proofs)
+    del statements
+    return prepared.proof_candidates
 
 
 def _finalized_statement_reference_facts(
@@ -1320,6 +1507,9 @@ def finalize_tex_analysis(
         prepared.source_texts,
         prepared.source_line_starts,
         aux,
+        number_labels=prepared.statement_number_labels,
+        active_label_definition_counts=prepared.active_label_definition_counts,
+        selected_root=graph.selected_root,
     )
     proofs = _finalized_proofs(prepared, statements)
     parser_source_texts = {
@@ -1385,6 +1575,7 @@ def finalize_tex_analysis(
     # source parser while attaching its immutable result before this context is
     # discarded.
     from doc_processing.tex_source.display_projection import (
+        build_tex_proof_display_projections,
         build_tex_statement_display_projections,
     )
     from doc_processing.tex_source.rendered_text import (
@@ -1397,6 +1588,12 @@ def finalize_tex_analysis(
         result,
         rendered_matching_projection=matching_projection,
         statement_display_projections=build_tex_statement_display_projections(
+            result,
+            source_texts=prepared.source_texts,
+            source_graph=prepared.graph,
+            matching_projection=matching_projection,
+        ),
+        proof_display_projections=build_tex_proof_display_projections(
             result,
             source_texts=prepared.source_texts,
             source_graph=prepared.graph,

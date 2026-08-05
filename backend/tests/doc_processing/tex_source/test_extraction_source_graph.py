@@ -520,12 +520,12 @@ Apply Lemma~\ref{helper} and conclude.
     delayed = next(
         proof for proof in result.proof_candidates if proof.title is not None
     )
-    assert delayed.ownership.status == "resolved"
+    assert delayed.ownership.status == "failed"
     assert delayed.ownership.claim_kind == "source_label"
-    assert delayed.ownership.method == "exact_source_label"
-    assert delayed.ownership.owner_statement_id == result.statements[0].tex_id
+    assert delayed.ownership.method is None
+    assert delayed.ownership.failure == "conflicting"
+    assert delayed.ownership.owner_statement_id is None
     assert delayed.ownership.claim_labels == ("main",)
-    assert delayed.ownership.owner_statement_id == result.statements[0].tex_id
     unowned = next(
         proof for proof in result.proof_candidates if "no named owner" in proof.raw_tex
     )
@@ -626,25 +626,16 @@ def test_statement_source_aliases_are_exact_and_ordered_deduplicated(
         rf"\begin{{theorem}}{declarations}Exact aliases.\end{{theorem}}{proofs}",
         encoding="utf-8",
     )
-    owner_index_calls = {"labels": 0, "numbers": 0}
+    owner_index_calls = {"labels": 0}
     original_label_index = tex_extraction_module._owner_label_index
-    original_number_index = tex_extraction_module._owner_number_index
 
     def counting_label_index(*args: object, **kwargs: object) -> object:
         owner_index_calls["labels"] += 1
         return original_label_index(*args, **kwargs)  # type: ignore[arg-type]
 
-    def counting_number_index(*args: object, **kwargs: object) -> object:
-        owner_index_calls["numbers"] += 1
-        return original_number_index(*args, **kwargs)  # type: ignore[arg-type]
-
     monkeypatch.setattr(
         tex_extraction_module, "_owner_label_index", counting_label_index
     )
-    monkeypatch.setattr(
-        tex_extraction_module, "_owner_number_index", counting_number_index
-    )
-
     result = extract_tex_directory(tmp_path)
     statement = result.statements[0]
 
@@ -662,7 +653,8 @@ def test_statement_source_aliases_are_exact_and_ordered_deduplicated(
     ]
     assert [mention.labels[0] for mention in command_mentions] == list(aliases)
     assert all(mention.resolution_status == "linked" for mention in command_mentions)
-    assert owner_index_calls == {"labels": 1, "numbers": 1}
+    assert owner_index_calls == {"labels": 1}
+    assert not hasattr(tex_extraction_module, "_owner_number_index")
 
 
 def test_case_distinct_source_labels_and_aux_entries_resolve_independently(

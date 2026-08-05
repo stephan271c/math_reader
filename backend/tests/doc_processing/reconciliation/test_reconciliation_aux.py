@@ -15,6 +15,7 @@ from doc_processing.tex_source.extraction import extract_tex_directory
 from tests.doc_processing.reconciliation.scenarios import (
     extract_with_aux as _extract_with_aux,
     llm_statement as _llm,
+    reconcile_with_part_scope as _reconcile_part,
 )
 
 
@@ -379,21 +380,17 @@ def test_aux_rendered_proof_references_select_unique_ocr_proof_without_reownersh
         "# Proof\nBy Lemma 4.2, and again Lemma 4.2, done.\n"
         "# Proof\nBy Lemma 9.9, and again Lemma 9.9, done.\n"
     )
-    owner_start = markdown.index(owner_text)
     llm = [_llm(owner_text, 0, author_label="1")]
-    spans = {0: (owner_start, owner_start + len(owner_text))}
 
-    enriched_result = reconcile_statements(
+    enriched_result = _reconcile_part(
         llm,
         markdown_text=markdown,
         tex_result=enriched,
-        llm_spans=spans,
     )
-    fallback_result = reconcile_statements(
+    fallback_result = _reconcile_part(
         llm,
         markdown_text=markdown,
         tex_result=fallback,
-        llm_spans=spans,
     )
     enriched_proof = enriched_result.proof_decisions[0]
     fallback_proof = fallback_result.proof_decisions[0]

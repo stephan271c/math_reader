@@ -24,6 +24,7 @@ from doc_processing.tex_source.contracts import (
 )
 from tests.doc_processing.reconciliation.scenarios import (
     llm_statement as _llm,
+    reconcile_with_part_scope as _reconcile_part,
     source_span as _span,
     tex_proof as _proof,
     tex_result as _tex,
@@ -139,8 +140,6 @@ def test_reference_alias_repairs_a_truncated_llm_body_from_display_projection() 
     source = _statement(0, source_body, display_number="1")
     target = _statement(1, target_body, display_number="2")
     markdown = f"# Theorem 1\n{source_body}\n# Theorem 2\n{target_fragment}"
-    source_start = markdown.index(source_body)
-    target_start = markdown.index(target_fragment)
     tex_result = replace(
         _tex_with_statement_reference(source, target),
         statement_display_projections={
@@ -149,17 +148,13 @@ def test_reference_alias_repairs_a_truncated_llm_body_from_display_projection() 
         },
     )
 
-    result = reconcile_statements(
+    result = _reconcile_part(
         [
             _llm(source_body, 0, author_label="1"),
             _llm(target_fragment, 1, author_label="2"),
         ],
         markdown_text=markdown,
         tex_result=tex_result,
-        llm_spans={
-            0: (source_start, source_start + len(source_body)),
-            1: (target_start, target_start + len(target_fragment)),
-        },
     )
 
     assert [row["statement"] for row in result.statements] == [source_body, target_body]
@@ -504,7 +499,7 @@ def test_reference_backed_pass_abstains_on_possible_mislabeled_llm_duplicate() -
     assert "possible existing LLM duplicate" in decision.reason
 
 
-def test_reference_backed_pass_corrects_type_only_with_exact_number_and_body() -> None:
+def test_strong_identity_corrects_type_without_reference_backed_rewrite() -> None:
     source_body = "Every finite metric space is compact."
     target_body = "Every closed subset of a compact space is compact."
     source = _statement(0, source_body, display_number="1")
@@ -532,10 +527,8 @@ def test_reference_backed_pass_corrects_type_only_with_exact_number_and_body() -
     )
 
     assert result.statements[1]["type"] == "Corollary"
-    [decision] = result.reference_recovery_decisions
-    assert decision.action == "type_corrected"
-    assert decision.original_type == "Theorem"
-    assert decision.final_type == "Corollary"
+    assert result.reference_recovery_decisions == ()
+    assert result.statement_identity_decisions[1].action == "corrected_type"
     projection = project_reconciled_tex_statement_reference_edges(
         result.statements,
         tex_result=_tex_with_statement_reference(source, target),
@@ -602,12 +595,6 @@ def test_disabled_automatic_admission_records_reference_abstention() -> None:
         [_llm(source_body, 0, author_label="1")],
         markdown_text=markdown,
         tex_result=tex_result,
-        llm_spans={
-            0: (
-                markdown.index(source_body),
-                markdown.index(source_body) + len(source_body),
-            )
-        },
         policy=ReconciliationPolicy(automatic_recovery_enabled=False),
     )
 
@@ -618,17 +605,19 @@ def test_disabled_automatic_admission_records_reference_abstention() -> None:
 
 
 @pytest.mark.parametrize(
-    ("target_body", "llm_body", "author_label"),
+    ("target_body", "llm_body", "author_label", "expected_type"),
     [
         (
             "Every closed subset of a compact space is compact.",
             "Every closed subset of a compact space is compact.",
             "99",
+            "Corollary",
         ),
         (
             "alpha beta gamma delta epsilon zeta eta theta iota kappa",
             "alpha beta gamma delta epsilon zeta eta theta",
             "2",
+            "Theorem",
         ),
     ],
     ids=["different-number", "not-near-identical"],
@@ -637,6 +626,7 @@ def test_reference_type_correction_requires_exact_number_and_near_identity(
     target_body: str,
     llm_body: str,
     author_label: str,
+    expected_type: str,
 ) -> None:
     source_body = "Every finite metric space is compact."
     source = _statement(0, source_body, display_number="1")
@@ -664,12 +654,10 @@ def test_reference_type_correction_requires_exact_number_and_near_identity(
         },
     )
 
-    assert result.statements[1]["type"] == "Theorem"
+    assert result.statements[1]["type"] == expected_type
+    assert result.reference_recovery_decisions == ()
     if author_label == "99":
-        [decision] = result.reference_recovery_decisions
-        assert decision.action == "abstained"
-    else:
-        assert result.reference_recovery_decisions == ()
+        assert result.statements[1]["author_label"] == "2"
 
 
 def test_reference_type_correction_rejects_operator_conflict() -> None:
@@ -821,16 +809,10 @@ def test_overlapping_reference_candidates_all_abstain_in_target_order() -> None:
     )
     markdown = f"# Theorem 1\n{source_body}\n# Theorem 2\n{target_body}"
 
-    result = reconcile_statements(
+    result = _reconcile_part(
         [_llm(source_body, 0, author_label="1")],
         markdown_text=markdown,
         tex_result=tex_result,
-        llm_spans={
-            0: (
-                markdown.index(source_body),
-                markdown.index(source_body) + len(source_body),
-            )
-        },
     )
 
     assert [row.target_tex_index for row in result.reference_recovery_decisions] == [
@@ -909,16 +891,10 @@ def test_reference_admission_rejects_accepted_proof_overlap() -> None:
     )
     markdown = f"# Theorem 1\n{source_body}\n# Theorem 2\n{target_fragment}"
 
-    result = reconcile_statements(
+    result = _reconcile_part(
         [_llm(source_body, 0, author_label="1")],
         markdown_text=markdown,
         tex_result=tex_result,
-        llm_spans={
-            0: (
-                markdown.index(source_body),
-                markdown.index(source_body) + len(source_body),
-            )
-        },
     )
 
     [decision] = result.reference_recovery_decisions

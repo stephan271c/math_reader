@@ -35,6 +35,7 @@ from .statement_linker import (
     StatementLinkTexRow,
     link_statements,
 )
+from .statement_identity import StatementIdentityDecision
 
 __all__ = [
     "ContentGateThresholds",
@@ -60,6 +61,7 @@ __all__ = [
     "StatementLinkLlmRow",
     "StatementLinkRun",
     "StatementLinkTexRow",
+    "StatementIdentityDecision",
     "StatementTextOrigin",
     "apply_statement_body_repair",
     "link_statements",

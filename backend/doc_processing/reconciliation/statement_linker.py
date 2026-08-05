@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence, Set
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
 from time import perf_counter
 from typing import Literal
@@ -17,24 +17,30 @@ from doc_processing.matching.command_evidence import (
     CommandEvidenceSignature,
 )
 from doc_processing.matching.content import (
+    ContentGateThresholds,
     ContentMatchScores,
     PreparedStatementContent,
 )
+from doc_processing.matching.statement_identity import collect_statement_pair_evidence
+from doc_processing.tex_source.contracts import TexStatementNumberAuthority
 from doc_processing.matching.statement_alignment import (
+    AssignmentMethod,
     DEFINITIVE_STATEMENT_ALIGNMENT_POLICY,
     InputOrderContract,
     OrderDisposition,
     OrderedStatementRow,
+    SelectedStatementEdge,
     StatementAlignmentResult,
     UnlinkedStatementRow,
     align_statements,
 )
 
 
-STATEMENT_LINKER_VERSION = "statement-linker-v6"
+STATEMENT_LINKER_VERSION = "statement-linker-v7"
 STATEMENT_LINK_GATE = DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.admission_gates[0]
 STATEMENT_PARTIAL_LINK_GATE = DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.admission_gates[1]
 MAX_LINK_COMMAND_OBSERVATIONS = 16
+STATEMENT_IDENTITY_CORRECTION_MIN_MARGIN = 0.08
 
 StatementLinkOutcome = Literal["linked", "unlinked"]
 StatementLinkMethod = Literal[
@@ -244,6 +250,7 @@ class StatementLinkTexRow:
     sequence_index: int | None = None
     author_label: str | None = None
     canonical_type: str | None = None
+    number_authority: TexStatementNumberAuthority | None = None
 
     def __post_init__(self) -> None:
         if not self.tex_id or self.tex_id.strip() != self.tex_id:
@@ -259,6 +266,10 @@ class StatementLinkTexRow:
             or self.sequence_index < 0
         ):
             raise ValueError("statement-link TeX sequence index must be non-negative")
+        if self.number_authority is not None and not isinstance(
+            self.number_authority, TexStatementNumberAuthority
+        ):
+            raise TypeError("statement-link number authority must be typed")
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,6 +343,9 @@ class StatementLinkDecision:
     identity_conflict: StatementLinkIdentityConflict | None = None
     link_method: StatementLinkMethod = "definitive_alignment"
     linker_version: str = STATEMENT_LINKER_VERSION
+    assignment_method: AssignmentMethod | None = field(default=None, compare=False)
+    order_disposition: OrderDisposition | None = field(default=None, compare=False)
+    correction_margin: float | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         if not self.tex_id or self.tex_id.strip() != self.tex_id:
@@ -358,6 +372,11 @@ class StatementLinkDecision:
                 or self.identity_conflict is not None
             ):
                 raise ValueError("linked statement decision has incomplete evidence")
+            if (
+                self.correction_margin is not None
+                and not 0 <= self.correction_margin <= 1
+            ):
+                raise ValueError("statement correction margin must be within [0, 1]")
             return
         if self.outcome != "unlinked":
             raise ValueError("unknown statement link outcome")
@@ -500,6 +519,88 @@ def _identity_conflict(
     )
 
 
+def _evidence_strength(scores: ContentMatchScores) -> float:
+    return (
+        scores.multiset_recall + scores.multiset_precision + scores.ordered_similarity
+    ) / 3.0
+
+
+def _correction_margin(
+    selected_tex: StatementLinkTexRow,
+    selected_llm: StatementLinkLlmRow,
+    *,
+    tex_rows: Sequence[StatementLinkTexRow],
+    llm_rows: Sequence[StatementLinkLlmRow],
+    selected_scores: ContentMatchScores,
+) -> float:
+    """Return the selected edge's bounded margin over either endpoint's rivals."""
+
+    selected_strength = _evidence_strength(selected_scores)
+    rivals: list[float] = []
+    for llm in llm_rows:
+        if llm.llm_stable_id == selected_llm.llm_stable_id:
+            continue
+        evidence = collect_statement_pair_evidence(
+            selected_tex.content,
+            llm.content,
+            command_source=selected_tex.command_content,
+            raw_command_source=selected_tex.raw_command_content,
+        )
+        if (
+            evidence.command_evidence.category != "explicit_semantic_operator_conflict"
+            and DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.admits(evidence)
+        ):
+            rivals.append(_evidence_strength(evidence.scores))
+    for tex in tex_rows:
+        if tex.tex_id == selected_tex.tex_id:
+            continue
+        evidence = collect_statement_pair_evidence(
+            tex.content,
+            selected_llm.content,
+            command_source=tex.command_content,
+            raw_command_source=tex.raw_command_content,
+        )
+        if (
+            evidence.command_evidence.category != "explicit_semantic_operator_conflict"
+            and DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.admits(evidence)
+        ):
+            rivals.append(_evidence_strength(evidence.scores))
+    return max(0.0, min(1.0, selected_strength - max(rivals, default=0.0)))
+
+
+def _passes_identity_correction_gate(
+    *,
+    edge: SelectedStatementEdge,
+    alignment: StatementAlignmentResult,
+    tex: StatementLinkTexRow,
+    llm: StatementLinkLlmRow,
+    tex_rows: Sequence[StatementLinkTexRow],
+    llm_rows: Sequence[StatementLinkLlmRow],
+) -> tuple[bool, float | None]:
+    """Admit a disagreeing label only under unique exact or strict fuzzy identity."""
+
+    selected = edge
+    evidence = selected.evidence
+    if evidence.command_evidence.category == "explicit_semantic_operator_conflict":
+        return False, None
+    if selected.assignment_method == "exact_anchor":
+        return True, 1.0
+    if (
+        alignment.order_disposition != "trusted_monotonic"
+        or selected.assignment_method != "monotonic_assignment"
+        or not ContentGateThresholds(6, 0.95, 0.95, 0.92).accepts(evidence.scores)
+    ):
+        return False, None
+    margin = _correction_margin(
+        tex,
+        llm,
+        tex_rows=tex_rows,
+        llm_rows=llm_rows,
+        selected_scores=evidence.scores,
+    )
+    return margin >= STATEMENT_IDENTITY_CORRECTION_MIN_MARGIN, margin
+
+
 def link_statements(
     tex_rows: Sequence[StatementLinkTexRow],
     llm_rows: Sequence[StatementLinkLlmRow],
@@ -553,31 +654,56 @@ def link_statements(
         measure_memory=False,
         measure_timings=diagnostics_enabled,
     )
-    identity_conflicts = tuple(
-        conflict
-        for edge in alignment.selected_edges
-        if (
-            conflict := _identity_conflict(
-                tex_by_id[edge.source_id],
-                llm_by_id[edge.candidate_id],
+    rejected_pairs: set[tuple[str, str]] = set()
+    rejected_conflicts: dict[tuple[str, str], StatementLinkIdentityConflict] = {}
+    correction_margins: dict[tuple[str, str], float | None] = {}
+    while True:
+        newly_rejected: set[tuple[str, str]] = set()
+        for edge in alignment.selected_edges:
+            tex = tex_by_id[edge.source_id]
+            llm = llm_by_id[edge.candidate_id]
+            conflict = _identity_conflict(
+                tex,
+                llm,
                 exact_safe=edge.evidence.exact_safe_equal,
                 scores=edge.evidence.scores,
                 command_evidence=edge.evidence.command_evidence,
             )
-        )
-        is not None
-    )
-    if identity_conflicts:
+            if conflict is None:
+                continue
+            if tex.number_authority is None or not tex.number_authority.authoritative:
+                passes, margin = False, None
+            else:
+                passes, margin = _passes_identity_correction_gate(
+                    edge=edge,
+                    alignment=alignment,
+                    tex=tex,
+                    llm=llm,
+                    tex_rows=ordered_tex,
+                    llm_rows=ordered_llm,
+                )
+            correction_margins[(edge.source_id, edge.candidate_id)] = margin
+            if not passes:
+                pair = (edge.source_id, edge.candidate_id)
+                newly_rejected.add(pair)
+                rejected_conflicts[pair] = conflict
+        newly_rejected -= rejected_pairs
+        if not newly_rejected:
+            break
+        rejected_pairs.update(newly_rejected)
         alignment = align_statements(
             source_rows,
             candidate_rows,
             order_contract=order_contract,
             policy=DEFINITIVE_STATEMENT_ALIGNMENT_POLICY,
-            excluded_pairs=_CanonicalLabelConflictPairs(ordered_tex, ordered_llm),
+            excluded_pairs=rejected_pairs,
             collect_diagnostics=diagnostics_enabled,
             measure_memory=False,
             measure_timings=diagnostics_enabled,
         )
+    identity_conflicts = tuple(
+        rejected_conflicts[pair] for pair in sorted(rejected_conflicts)
+    )
     elapsed_seconds = perf_counter() - started if started is not None else 0.0
     edge_by_tex = {edge.source_id: edge for edge in alignment.selected_edges}
     conflict_by_tex = {row.tex_id: row for row in identity_conflicts}
@@ -620,6 +746,25 @@ def link_statements(
                     edge.evidence.command_evidence
                 ),
                 reason=None,
+                assignment_method=edge.assignment_method,
+                order_disposition=alignment.order_disposition,
+                correction_margin=(
+                    correction_margins.get((edge.source_id, edge.candidate_id))
+                    if (edge.source_id, edge.candidate_id) in correction_margins
+                    else _correction_margin(
+                        tex_by_id[edge.source_id],
+                        llm_by_id[edge.candidate_id],
+                        tex_rows=ordered_tex,
+                        llm_rows=ordered_llm,
+                        selected_scores=edge.evidence.scores,
+                    )
+                    if edge.assignment_method == "monotonic_assignment"
+                    and alignment.order_disposition == "trusted_monotonic"
+                    and ContentGateThresholds(6, 0.95, 0.95, 0.92).accepts(
+                        edge.evidence.scores
+                    )
+                    else None
+                ),
             )
         )
     decision_rows = tuple(decisions)

@@ -40,10 +40,10 @@ from .intervals import SpanIndex, conflicting_span_indices
 from .location import OcrLocationIndex, structured_location_candidates
 from .proof_reconciliation import ProofLocationEvidence
 from .statement_linker import StatementLinkDecision
+from .statement_identity import StatementIdentityDecision, resolve_statement_identity
 
 
 _REFERENCE_RECOVERY_LOCATION_GATE = ContentGateThresholds(6, 0.15, 0.75, 0.45)
-_REFERENCE_TYPE_REPAIR_GATE = ContentGateThresholds(6, 0.95, 0.95, 0.92)
 _REFERENCE_ALIAS_GENERAL_GATE = ContentGateThresholds(6, 0.97, 0.50, 0.60)
 _REFERENCE_ALIAS_CONTAINMENT_GATE = ContentGateThresholds(6, 0.99, 0.25, 0.45)
 _REFERENCE_ALIAS_TRUNCATED_GATE = ContentGateThresholds(6, 0.30, 0.97, 0.45)
@@ -151,8 +151,19 @@ def _resolved_reference_proof_owners(
     return resolved
 
 
+def _identity_decision(tex: _TexRow) -> StatementIdentityDecision:
+    identity = tex.identity_decision
+    if identity is None:
+        raise RuntimeError(
+            f"reference recovery requires resolved identity for {tex.statement.tex_id!r}"
+        )
+    return identity
+
+
 def _labels_are_compatible(tex: _TexRow, llm: _LlmRow) -> bool:
-    tex_label = normalize_label_canonical(tex.statement.display_number)
+    tex_label = normalize_label_canonical(
+        _identity_decision(tex).canonical_author_label
+    )
     llm_label = normalize_label_canonical(llm.payload.author_label)
     return tex_label is None or llm_label is None or tex_label == llm_label
 
@@ -192,7 +203,7 @@ def _reference_alias_scores(
     require_same_type: bool,
 ) -> list[tuple[float, ContentMatchScores, _LlmRow]]:
     candidates: list[tuple[float, ContentMatchScores, _LlmRow]] = []
-    tex_type = normalize_type(tex.statement.canonical_type)
+    tex_type = _identity_decision(tex).canonical_type
     raw_tex = PreparedStatementContent.from_text(tex.statement.raw_tex)
     for llm in llm_rows:
         if (
@@ -353,8 +364,18 @@ def _strict_reference_recovery_evidence(
     search_start, search_end, _ = _monotone_statement_bounds(
         tex_rows, row.position, len(markdown_text)
     )
-    display_number = normalize_label_canonical(row.statement.display_number)
+    identity = _identity_decision(row)
+    display_number = normalize_label_canonical(identity.canonical_author_label)
     if display_number is None:
+        return None
+    authoritative_label = (
+        identity.tex_number_authoritative
+        and normalize_label_canonical(identity.tex_display_number) == display_number
+    )
+    ocr_confirmed_label = (
+        normalize_label_canonical(identity.ocr_heading_label) == display_number
+    )
+    if not authoritative_label and not ocr_confirmed_label:
         return None
     candidates = [
         candidate
@@ -363,12 +384,11 @@ def _strict_reference_recovery_evidence(
             start=search_start,
             end=search_end,
             kind="statement",
-            canonical_type=row.statement.canonical_type,
-            display_number=row.statement.display_number,
+            canonical_type=identity.canonical_type,
+            display_number=identity.canonical_author_label,
             location_index=location_index,
         )
-        if normalize_type(candidate.heading_type)
-        == normalize_type(row.statement.canonical_type)
+        if normalize_type(candidate.heading_type) == identity.canonical_type
         and normalize_label_canonical(candidate.heading_label) == display_number
     ]
     scored = sorted(
@@ -509,6 +529,15 @@ def plan_reference_recoveries(
                 runner_up_score=None,
                 reason=None,
             )
+            row.identity_decision = resolve_statement_identity(
+                statement=row.statement,
+                link=row.link_decision,
+                llm_stable_id=llm.stable_id,
+                original_llm_type=llm.payload.type,
+                original_llm_author_label=llm.payload.author_label,
+                ocr_heading_type=row.ocr_heading_type,
+                ocr_heading_label=row.ocr_heading_label,
+            )
             pending.append(
                 _PendingReferenceRecovery(
                     target_tex_index=target_index,
@@ -646,74 +675,6 @@ def plan_reference_recoveries(
     )
 
 
-def _apply_reference_type_corrections(
-    *,
-    tex_result: TexExtractionResult,
-    tex_rows: Sequence[_TexRow],
-    llm_rows: Sequence[_LlmRow],
-    statements: list[ReconciledStatementPayload],
-    mapping: Mapping[int, int],
-    pending: list[_PendingReferenceRecovery],
-    resolved_proof_owners: Mapping[str, int],
-) -> None:
-    """Correct a linked LLM type only under exact label and near-identity evidence."""
-
-    decided_targets = {row.target_tex_index for row in pending}
-    for target_index, support in _reference_backed_target_support(
-        tex_result,
-        tex_rows,
-        represented_tex_indices=set(mapping),
-        resolved_proof_owners=resolved_proof_owners,
-    ).items():
-        if target_index in decided_targets:
-            continue
-        tex = tex_rows[target_index]
-        link = _require_link_decision(tex, phase="reference type correction")
-        if link.outcome != "linked":
-            continue
-        assert link.scores is not None
-        assert link.command_evidence is not None
-        llm_index = tex.decision.llm_index
-        if llm_index is None:
-            raise RuntimeError(
-                "reference type correction requires the linked LLM position for "
-                f"TeX row {tex.statement.tex_id!r}"
-            )
-        final_index = mapping[target_index]
-        llm = llm_rows[llm_index]
-        tex_label = normalize_label_canonical(tex.statement.display_number)
-        llm_label = normalize_label_canonical(llm.payload.author_label)
-        if tex_label is None or tex_label != llm_label:
-            continue
-        tex_type = normalize_type(tex.statement.canonical_type)
-        llm_type = normalize_type(llm.payload.type)
-        if tex_type is None or llm_type is None or tex_type == llm_type:
-            continue
-        if not _REFERENCE_TYPE_REPAIR_GATE.accepts(link.scores):
-            continue
-        if link.command_evidence.category == "explicit_semantic_operator_conflict":
-            continue
-        original_type = statements[final_index]["type"]
-        final_type = tex.statement.canonical_type.title()
-        if original_type == final_type:
-            continue
-        statements[final_index]["type"] = final_type
-        pending.append(
-            _PendingReferenceRecovery(
-                target_tex_index=target_index,
-                action="type_corrected",
-                support=support,
-                llm_index=llm_index,
-                original_type=original_type,
-                final_type=final_type,
-                reason=(
-                    "resolved incoming reference confirmed exact numbering and "
-                    "near-identical linked content with a different statement type"
-                ),
-            )
-        )
-
-
 def _finalize_reference_recovery_decisions(
     *,
     pending: Sequence[_PendingReferenceRecovery],
@@ -751,18 +712,10 @@ def finalize_reference_recoveries(
     plan: _ReferenceRecoveryPlan,
     resolved_proof_owners: Mapping[str, int],
 ) -> tuple[ReferenceRecoveryDecision, ...]:
-    """Apply final type repairs and publish the complete reference decisions."""
+    """Publish reference recovery decisions after identity was finalized once."""
 
     pending = list(plan.pending)
-    _apply_reference_type_corrections(
-        tex_result=tex_result,
-        tex_rows=tex_rows,
-        llm_rows=llm_rows,
-        statements=statements,
-        mapping=mapping,
-        pending=pending,
-        resolved_proof_owners=resolved_proof_owners,
-    )
+    del tex_result, llm_rows, statements, resolved_proof_owners
     return _finalize_reference_recovery_decisions(
         pending=pending,
         tex_rows=tex_rows,

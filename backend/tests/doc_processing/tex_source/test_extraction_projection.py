@@ -148,6 +148,56 @@ def test_aliased_equations_retain_established_reference_target_identity(
     assert mention.target_ids == (target.target_id,)
 
 
+def test_common_label_commands_publish_exact_spans_and_targets(tmp_path: Path) -> None:
+    raw = (
+        "\\documentclass{article}\n"
+        "\\begin{theorem}\\label{first}First.\\end{theorem}\n"
+        "\\begin{theorem}\\label{last}Last.\\end{theorem}\n"
+        "\\begin{remark}See \\crefrange{first}{last}, "
+        "\\cpageref{first}, and \\nameref{last}.\\end{remark}\n"
+    )
+    (tmp_path / "main.tex").write_text(raw, encoding="utf-8")
+
+    result = extract_tex_directory(tmp_path)
+    mentions = [
+        mention
+        for mention in result.reference_mentions
+        if mention.command in {"crefrange", "cpageref", "nameref"}
+    ]
+
+    assert [(mention.command, mention.labels) for mention in mentions] == [
+        ("crefrange", ("first",)),
+        ("crefrange", ("last",)),
+        ("cpageref", ("first",)),
+        ("nameref", ("last",)),
+    ]
+    assert all(mention.resolution_status == "linked" for mention in mentions)
+    assert all(
+        raw[mention.span.char_start : mention.span.char_end] == mention.raw_tex
+        for mention in mentions
+    )
+
+
+def test_dynamic_reference_command_abstains_with_bounded_reason(tmp_path: Path) -> None:
+    raw = (
+        "\\documentclass{article}\n"
+        "\\begin{theorem}\\label{known}Known.\\end{theorem}\n"
+        "\\begin{remark}See \\ref{\\dynamiclabel}.\\end{remark}\n"
+    )
+    (tmp_path / "main.tex").write_text(raw, encoding="utf-8")
+
+    result = extract_tex_directory(tmp_path)
+    mention = next(
+        row
+        for row in result.reference_mentions
+        if row.raw_tex == r"\ref{\dynamiclabel}"
+    )
+
+    assert mention.resolution_status == "unlinked"
+    assert mention.resolution_reason == "unsupported_dynamic_label"
+    assert mention.target_ids == ()
+
+
 def test_proof_contained_aliased_equation_retains_generic_label_target(
     tmp_path: Path,
 ) -> None:

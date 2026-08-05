@@ -101,6 +101,35 @@ def tex_aux_diagnostic_fields(
             "aux_bibliography_mapping_count": len(aux.bibliography_key_to_marker),
         }
     )
+    authority_reasons = [
+        statement.number_authority.reason for statement in result.statements
+    ]
+    payload.update(
+        {
+            "aux_statement_number_authoritative_count": authority_reasons.count(
+                "authoritative"
+            ),
+            "aux_statement_number_non_primary_count": sum(
+                authority_reasons.count(reason)
+                for reason in ("non_primary_label", "ambiguous_primary_labels")
+            ),
+            "aux_statement_number_duplicate_count": authority_reasons.count(
+                "duplicate_or_colliding_label"
+            ),
+            "aux_statement_number_retained_count": authority_reasons.count(
+                "retained_source"
+            ),
+            "aux_statement_number_degraded_count": authority_reasons.count(
+                "degraded_compile"
+            ),
+            "aux_statement_number_missing_mapping_count": authority_reasons.count(
+                "missing_mapping"
+            ),
+            "aux_statement_number_noncanonical_count": authority_reasons.count(
+                "noncanonical_number"
+            ),
+        }
+    )
     runner_profile = aux.metadata.get("runner_profile")
     compilation_profile = aux.metadata.get("compilation_profile")
     policy_version = aux.metadata.get("runner_policy_version")

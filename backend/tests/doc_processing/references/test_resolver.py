@@ -1037,7 +1037,7 @@ def test_structured_statement_and_proof_restatement_collapse_before_locality() -
     assert diagnostic["candidates"][0]["semantic_cluster_indices"] == [0, 1]
 
 
-def test_explicit_proof_projection_collapses_with_named_statement() -> None:
+def test_proof_like_statement_text_does_not_collapse_named_candidates() -> None:
     statements = [
         _resolver_statement(
             index=0,
@@ -1075,8 +1075,12 @@ def test_explicit_proof_projection_collapses_with_named_statement() -> None:
         bbox_anchor_topk=3,
     )
 
-    diagnostic = _resolution_diagnostic(result.statements[2]["references"][0])
-    assert diagnostic["candidates"][0]["semantic_cluster_indices"] == [0, 1]
+    reference = result.statements[2]["references"][0]
+    diagnostic = _resolution_diagnostic(reference)
+    assert reference["resolved_index"] == 1
+    assert sorted(
+        candidate["semantic_cluster_indices"] for candidate in diagnostic["candidates"]
+    ) == [[0], [1]]
 
 
 def test_identical_text_at_distinct_locations_does_not_prove_equivalence() -> None:
