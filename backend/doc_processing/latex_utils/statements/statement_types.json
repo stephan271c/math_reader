@@ -1,5 +1,5 @@
 {
-  "profile_id": "statement-type-v1",
+  "profile_id": "statement-type-v2",
   "identifier_kinds": ["author_label", "system_number", "declared_alias"],
   "edit_distance": {
     "short_canonical_max_length": 7,
@@ -49,6 +49,14 @@
       "aliases": ["assump"],
       "environment_aliases": []
     },
+    { "canonical": "axiom", "aliases": [], "environment_aliases": [] },
+    {
+      "canonical": "construction",
+      "aliases": [],
+      "environment_aliases": []
+    },
+    { "canonical": "convention", "aliases": [], "environment_aliases": [] },
+    { "canonical": "question", "aliases": [], "environment_aliases": [] },
     {
       "canonical": "lemma",
       "aliases": ["lem"],

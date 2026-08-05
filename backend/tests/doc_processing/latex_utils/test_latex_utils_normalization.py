@@ -36,6 +36,10 @@ def test_normalize_type_aliases_and_plural() -> None:
     assert normalize_type("Thm.") == "theorem"
     assert normalize_type("Corollaries") == "corollary"
     assert normalize_type("assump") == "assumption"
+    assert normalize_type("Axioms") == "axiom"
+    assert normalize_type("Constructions") == "construction"
+    assert normalize_type("Conventions") == "convention"
+    assert normalize_type("Questions") == "question"
 
 
 def test_label_normalization_modes() -> None:

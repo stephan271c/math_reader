@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from doc_processing.extraction.contracts import DEFAULT_EXTRACTION_PROMPT_FILE
 from doc_processing.extraction.normalization import (
     EXTRACTION_STATEMENT_TYPES,
     as_normalized_extraction_payload,
@@ -14,7 +16,7 @@ from doc_processing.extraction.normalization import (
 from doc_processing.latex_utils.statements.types import STATEMENT_ENVIRONMENTS
 
 
-PREVIOUS_ACCEPTED_STATEMENT_TYPES = {
+EXPECTED_ACCEPTED_STATEMENT_TYPES = {
     "Definition",
     "Notation",
     "Algorithm",
@@ -30,6 +32,10 @@ PREVIOUS_ACCEPTED_STATEMENT_TYPES = {
     "Claim",
     "Problem",
     "Exercise",
+    "Axiom",
+    "Construction",
+    "Convention",
+    "Question",
 }
 
 
@@ -281,7 +287,7 @@ def test_statement_type_validation_uses_canonical_registry_adapter() -> None:
     assert EXTRACTION_STATEMENT_TYPES == {
         name.title() for name in STATEMENT_ENVIRONMENTS
     }
-    assert EXTRACTION_STATEMENT_TYPES == PREVIOUS_ACCEPTED_STATEMENT_TYPES
+    assert EXTRACTION_STATEMENT_TYPES == EXPECTED_ACCEPTED_STATEMENT_TYPES
 
     normalized = normalize_extraction_completion(
         Path("chunk.md"),
@@ -294,3 +300,14 @@ def test_statement_type_validation_uses_canonical_registry_adapter() -> None:
         _completion([_statement(type="theorem")]),
     )
     assert invalid["response"] == []
+
+
+def test_extraction_prompt_type_enum_matches_canonical_registry() -> None:
+    prompt = DEFAULT_EXTRACTION_PROMPT_FILE.read_text(encoding="utf-8")
+    type_row = next(
+        line for line in prompt.splitlines() if line.startswith("| `type` |")
+    )
+
+    prompt_types = set(re.findall(r"`([A-Z][A-Za-z]+)`", type_row))
+
+    assert prompt_types == EXTRACTION_STATEMENT_TYPES
