@@ -12,6 +12,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import ClassVar
 
+from doc_processing.latex_utils.references.commands import supported_reference_commands
 from doc_processing.latex_utils.statements.normalization import (
     LOSSY_LATEX_COMMAND_FAMILIES,
 )
@@ -46,18 +47,10 @@ _CASE_SENSITIVE_COMMANDS = {
     "Longleftarrow": "impliedby",
     "Leftarrow": "impliedby",
 }
-_REFERENCE_COMMANDS = frozenset(
-    {
-        "cite",
-        "eqref",
-        "ref",
-        "label",
-        "thlabel",
-        "autoref",
-        "cref",
-        "pageref",
-        "vref",
-    }
+# These normalizers consume exactly one braced argument. Citation and label
+# commands share that syntax but are not live reference-mention commands.
+_REFERENCE_COMMANDS = supported_reference_commands(arity=1) | frozenset(
+    {"cite", "label", "thlabel"}
 )
 _NEUTRAL_COMMAND_ARGUMENTS = frozenset({"begin", "end"})
 _SUPERSCRIPT_REPLACEMENTS = {

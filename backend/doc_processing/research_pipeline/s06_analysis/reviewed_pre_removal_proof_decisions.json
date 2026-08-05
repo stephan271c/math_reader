@@ -1,5 +1,5 @@
 {
-  "schema_version": "reviewed-proof-heading-decisions-v1",
+  "schema_version": "reviewed-proof-policy-controls-v2",
   "cases": [
     {
       "case_id": "numbered-heading-no-tex",
@@ -14,7 +14,7 @@
       "control": "bare",
       "tex_available": false,
       "statement_identity": {"type": "theorem", "label": "4"},
-      "heading_identity": null,
+      "heading_identity": {"type": null, "label": null},
       "historical_outcome": "attached"
     },
     {

@@ -126,6 +126,12 @@ def test_reference_backed_pass_aliases_strong_unclaimed_llm_statement() -> None:
     assert decision.action == "aliased"
     assert decision.llm_index == 1
     assert decision.final_index == 1
+    target_identity = reconciliation.statement_identity_decisions[1]
+    assert target_identity.ocr_heading_type == "theorem"
+    assert target_identity.ocr_heading_label == "2"
+    assert target_identity.correction_eligibility is (
+        reconciliation.link_decisions[1].correction_eligibility
+    )
     assert projection.decisions[0].decision == "projected"
     assert projection.statements[0]["references"][0]["resolved_index"] == 1
 
@@ -339,6 +345,42 @@ def test_reference_alias_does_not_require_reconciliation_geometry() -> None:
     assert decision.final_index == 1
     assert "downstream region enrichment will locate geometry" in decision.reason
     assert 1 not in result.statement_locations
+
+
+def test_unlocated_reference_alias_clears_rejected_ocr_heading_identity() -> None:
+    source_body = "Every finite metric space is compact."
+    tex_target_body = "alpha beta gamma delta epsilon zeta eta theta iota kappa"
+    llm_target_body = (
+        f"{tex_target_body} and this explanatory paragraph records the useful "
+        "consequence for later applications"
+    )
+    source = _statement(0, source_body, display_number="1")
+    target = _statement(1, tex_target_body, display_number="2")
+    markdown = f"# Theorem 1\n{source_body}\n# Lemma 99\n{tex_target_body}"
+    source_start = markdown.index(source_body)
+
+    result = reconcile_statements(
+        [
+            _llm(source_body, 0, author_label="1"),
+            _llm(llm_target_body, 1, author_label=None),
+        ],
+        markdown_text=markdown,
+        tex_result=_tex_with_statement_reference(source, target),
+        llm_spans={0: (source_start, source_start + len(source_body))},
+    )
+
+    [decision] = result.reference_recovery_decisions
+    assert decision.action == "aliased"
+    assert decision.llm_index == 1
+    assert 1 not in result.statement_locations
+    target_identity = result.statement_identity_decisions[1]
+    assert target_identity.ocr_heading_type is None
+    assert target_identity.ocr_heading_label is None
+    eligibility = result.link_decisions[1].correction_eligibility
+    assert eligibility is target_identity.correction_eligibility
+    assert eligibility is not None
+    assert eligibility.ocr_type_contradiction is False
+    assert eligibility.ocr_label_contradiction is False
 
 
 def test_disabled_admission_cannot_supply_reference_support() -> None:

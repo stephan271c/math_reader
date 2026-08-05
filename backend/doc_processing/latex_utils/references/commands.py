@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -144,27 +146,71 @@ def _skip_tex_space_and_comments(
     return pos
 
 
-def supported_reference_commands() -> frozenset[str]:
+def supported_reference_command_spellings(
+    *, arity: int | None = None
+) -> frozenset[str]:
+    """Return source spellings from the canonical command registry."""
+
+    return frozenset(
+        spelling
+        for spelling, (_, command_arity) in _REFERENCE_COMMAND_SPECS.items()
+        if arity is None or command_arity == arity
+    )
+
+
+def supported_reference_commands(*, arity: int | None = None) -> frozenset[str]:
     """Return normalized supported command names from the canonical registry."""
 
-    return frozenset(spec[0] for spec in _REFERENCE_COMMAND_SPECS.values())
+    return frozenset(
+        command
+        for command, command_arity in _REFERENCE_COMMAND_SPECS.values()
+        if arity is None or command_arity == arity
+    )
 
 
-def scan_reference_commands(text: str) -> tuple[ReferenceCommandSpan, ...]:
+def scan_reference_commands(
+    text: str,
+    *,
+    ignored_spans: Iterable[tuple[int, int]] = (),
+) -> tuple[ReferenceCommandSpan, ...]:
     """Scan supported reference commands and known wrappers without expansion.
 
     Balanced argument scanning preserves the complete source span for nested
     dynamic labels. A malformed or excessively long command is retained only
     through the bounded scan limit and marked incomplete so callers can abstain.
+    Optional ignored spans apply full-source execution policy without changing
+    the isolated-snippet default.
     """
 
     spans: list[ReferenceCommandSpan] = []
     comments = CommentIndex.from_text(text)
+    ignored = sorted(
+        (max(0, start), min(len(text), end))
+        for start, end in ignored_spans
+        if start < end and end > 0 and start < len(text)
+    )
+    ignored_starts: list[int] = []
+    ignored_prefix_ends: list[int] = []
+    furthest_end = -1
+    for start, end in ignored:
+        ignored_starts.append(start)
+        furthest_end = max(furthest_end, end)
+        ignored_prefix_ends.append(furthest_end)
+
     cursor = 0
     while cursor < len(text):
         command_start = text.find("\\", cursor)
         if command_start < 0:
             break
+        ignored_index = bisect_right(ignored_starts, command_start) - 1
+        ignored_end = (
+            ignored_prefix_ends[ignored_index]
+            if ignored_index >= 0 and command_start < ignored_prefix_ends[ignored_index]
+            else None
+        )
+        if ignored_end is not None:
+            cursor = max(command_start + 1, ignored_end)
+            continue
         if comments.contains(command_start) or _is_escaped_start(text, command_start):
             cursor = command_start + 1
             continue
@@ -243,5 +289,6 @@ __all__ = [
     "LABEL_RE",
     "ReferenceCommandSpan",
     "scan_reference_commands",
+    "supported_reference_command_spellings",
     "supported_reference_commands",
 ]

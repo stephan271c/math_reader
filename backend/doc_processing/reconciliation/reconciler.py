@@ -231,12 +231,15 @@ def _statement_link_llm_row(
     policy: ReconciliationPolicy,
 ) -> StatementLinkLlmRow:
     heading_type, heading_label = _localized_llm_heading(row, location_index)
-    if row.location is None:
+    scope = (
+        row.location_result.prepared_scope if row.location_result is not None else None
+    )
+    if row.location is None and scope is not None:
         recovery = locate_ocr_content(
             location_index.markdown_text,
             row.payload.statement,
-            start=0,
-            end=len(location_index.markdown_text),
+            start=scope.document_start,
+            end=scope.document_end,
             kind="statement",
             canonical_type=None,
             display_number=None,
@@ -249,7 +252,10 @@ def _statement_link_llm_row(
             heading = location_index.enclosing_statement_heading(
                 candidate.start, candidate.end
             )
-            if heading is not None:
+            if (
+                heading is not None
+                and scope.document_start <= heading.start < scope.document_end
+            ):
                 heading_type = heading.statement_type
                 heading_label = heading.label
     return StatementLinkLlmRow(

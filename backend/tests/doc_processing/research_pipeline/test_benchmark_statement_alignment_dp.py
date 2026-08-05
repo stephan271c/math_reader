@@ -26,7 +26,10 @@ def test_alignment_case_loader_preserves_production_shaped_corpus_inputs(
     model_directory.mkdir(parents=True)
     part_name = "paper_part_001"
     (split_directory / f"{part_name}.md").write_text(
-        "before alpha beta gamma between delta epsilon zeta after",
+        "north south east west red blue green orange "
+        "alpha beta gamma cedar birch maple oak pine ash elm fir spruce willow poplar "
+        "beech delta epsilon zeta silver gold copper iron tin zinc lead nickel cobalt "
+        "after finalone finaltwo finalthree finalfour",
         encoding="utf-8",
     )
     (model_directory / f"{part_name}.json").write_text(
@@ -53,6 +56,60 @@ def test_alignment_case_loader_preserves_production_shaped_corpus_inputs(
     assert [case.query for case in cases] == [
         ("alpha", "beta", "gamma"),
         ("delta", "epsilon", "zeta"),
+    ]
+    assert [case.candidate for case in cases] == [
+        (
+            "north",
+            "south",
+            "east",
+            "west",
+            "red",
+            "blue",
+            "green",
+            "orange",
+            "alpha",
+            "beta",
+            "gamma",
+            "cedar",
+            "birch",
+            "maple",
+            "oak",
+            "pine",
+            "ash",
+            "elm",
+            "fir",
+            "spruce",
+            "willow",
+            "poplar",
+        ),
+        (
+            "pine",
+            "ash",
+            "elm",
+            "fir",
+            "spruce",
+            "willow",
+            "poplar",
+            "beech",
+            "delta",
+            "epsilon",
+            "zeta",
+            "silver",
+            "gold",
+            "copper",
+            "iron",
+            "tin",
+            "zinc",
+            "lead",
+            "nickel",
+            "cobalt",
+            "after",
+            "finalone",
+        ),
+    ]
+    assert [case.case_id for case in cases] == [
+        "paper_part_001:0:statement:0",
+        "paper_part_001:0:proof:0",
     ]
     assert all(case.paper_id == "paper" for case in cases)
     assert corpus == {

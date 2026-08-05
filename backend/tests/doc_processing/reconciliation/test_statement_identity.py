@@ -75,6 +75,40 @@ def test_exact_trusted_tex_identity_corrects_type_and_label_once() -> None:
     assert identity.tex_number_authoritative is True
 
 
+def test_locationless_part_cannot_borrow_foreign_ocr_heading_identity() -> None:
+    body = "Every compact metric space admits a finite epsilon net."
+    statement = _authoritative(
+        tex_statement(0, body, statement_type="theorem", display_number="4.5"),
+        "4.5",
+    )
+    foreign_part = f"# Theorem 4.6\n{body}\n\n"
+    markdown = (
+        foreign_part
+        + "# Appendix\nThis extraction part contains no matching theorem body."
+    )
+
+    result = reconcile_with_part_scope(
+        [llm_statement(body, 0, statement_type="Lemma", author_label="4.6")],
+        markdown_text=markdown,
+        tex_result=tex_result((statement,)),
+        part_start=len(foreign_part),
+    )
+
+    assert result.link_decisions[0].outcome == "linked"
+    eligibility = result.link_decisions[0].correction_eligibility
+    assert eligibility is not None
+    assert eligibility.ocr_heading_type is None
+    assert eligibility.ocr_heading_label is None
+    assert eligibility.ocr_type_contradiction is False
+    assert eligibility.ocr_label_contradiction is False
+    assert result.statements[0]["type"] == "Theorem"
+    assert result.statements[0]["author_label"] == "4.5"
+    [identity] = result.statement_identity_decisions
+    assert identity.reason == "strong_tex_identity"
+    assert identity.ocr_heading_type is None
+    assert identity.ocr_heading_label is None
+
+
 def test_credible_ocr_heading_contradiction_abstains_from_number_correction() -> None:
     body = "Every compact metric space admits a finite epsilon net."
     statement = _authoritative(
@@ -310,10 +344,11 @@ def test_heading_boundary_does_not_fuse_body_opening_number() -> None:
     )
     markdown = f"Corollary 2.6. {body}"
 
-    result = reconcile_statements(
+    result = reconcile_with_part_scope(
         [llm_statement(body, 0, statement_type="Corollary", author_label="2.6")],
         markdown_text=markdown,
         tex_result=tex_result((statement,)),
+        part_start=0,
     )
 
     [identity] = result.statement_identity_decisions

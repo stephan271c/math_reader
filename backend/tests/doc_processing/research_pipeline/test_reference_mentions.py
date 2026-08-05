@@ -6,6 +6,9 @@ from doc_processing.latex_utils.references.policy import ReferencePolicy
 from doc_processing.tex_source.latex_utils.references.mentions import (
     extract_reference_mentions_from_text,
 )
+from doc_processing.tex_source.latex_utils.syntax.math_spans import (
+    collect_latex_nonexecuted_spans,
+)
 from doc_processing.research_pipeline.s05_postprocess.reference_mentions import (
     extract_references_from_text,
 )
@@ -253,6 +256,122 @@ def test_commented_and_doubled_slash_commands_emit_no_mentions() -> None:
     assert (
         text[command_mentions[0].char_start : command_mentions[0].char_end]
         == r"\ref{live}"
+    )
+
+
+def test_nonexecuted_reference_commands_emit_no_mentions_but_adjacent_live_ones_do() -> (
+    None
+):
+    text = (
+        r"\ref{before-verbatim}"
+        r"\begin{verbatim}\ref{verbatim}\nameref{verbatim-name}"
+        r"\crefrange{verbatim-first}{verbatim-last}\end{verbatim}"
+        r"\nameref{after-verbatim}"
+        r"\begin{comment}\ref{commented}\nameref{commented-name}"
+        r"\crefrange{comment-first}{comment-last}\end{comment}"
+        r"\newcommand{\hiddenrefs}{\ref{defined}\nameref{defined-name}"
+        r"\crefrange{defined-first}{defined-last}}"
+        "\n"
+        r"\crefrange{live-first}% source note"
+        "\n  {live-last}"
+    )
+
+    mentions = extract_reference_mentions_from_text(
+        text,
+        reference_policy=ReferencePolicy(),
+        ignored_spans=(ignored := collect_latex_nonexecuted_spans(text)),
+    )
+    command_mentions = [mention for mention in mentions if mention.command]
+
+    assert [(mention.command, mention.label) for mention in command_mentions] == [
+        ("ref", "before-verbatim"),
+        ("nameref", "after-verbatim"),
+        ("crefrange", "live-first"),
+        ("crefrange", "live-last"),
+    ]
+    assert all(
+        mention.char_start is not None
+        and mention.char_end is not None
+        and text[mention.char_start : mention.char_end] == mention.raw_text
+        for mention in command_mentions
+    )
+    assert command_mentions[-1].raw_text == (
+        "\\crefrange{live-first}% source note\n  {live-last}"
+    )
+    assert all(
+        mention.char_start is None
+        or mention.char_end is None
+        or (
+            not any(
+                ignored_start <= mention.char_start < ignored_end
+                for ignored_start, ignored_end in ignored
+            )
+            if mention.command is not None
+            else not any(
+                mention.char_start < ignored_end and ignored_start < mention.char_end
+                for ignored_start, ignored_end in ignored
+            )
+        )
+        for mention in mentions
+    )
+
+
+def test_nonexecuted_spans_filter_every_reference_mention_kind() -> None:
+    text = (
+        r"\cite{live-source} Theorem 8 and (10). "
+        r"\begin{verbatim}\cite{hidden-source} Theorem 7 and (9) "
+        r"[Hidden2024]\end{verbatim}"
+    )
+    ignored = collect_latex_nonexecuted_spans(text)
+
+    mentions = extract_reference_mentions_from_text(
+        text,
+        reference_policy=ReferencePolicy(
+            enable_bracket_citations=True,
+            textual_absolute_mode="legacy",
+        ),
+        ignored_spans=ignored,
+    )
+
+    assert mentions
+    assert any("live-source" in mention.raw_text for mention in mentions)
+    assert all(
+        mention.char_start is None
+        or mention.char_end is None
+        or not any(
+            mention.char_start < ignored_end and ignored_start < mention.char_end
+            for ignored_start, ignored_end in ignored
+        )
+        for mention in mentions
+    )
+
+
+def test_hidden_semantic_locator_cannot_suppress_identical_live_textual_reference() -> (
+    None
+):
+    text = (
+        r"\begin{verbatim}Theorem 2.1 [AB16]\end{verbatim} "
+        "Theorem 2.1"
+    )
+    ignored = collect_latex_nonexecuted_spans(text)
+
+    mentions = extract_reference_mentions_from_text(
+        text,
+        reference_policy=ReferencePolicy(textual_absolute_mode="legacy"),
+        ignored_spans=ignored,
+    )
+
+    live_start = text.rindex("Theorem 2.1")
+    assert any(
+        mention.ref_type == "theorem"
+        and mention.locator == "2.1"
+        and mention.char_start == live_start
+        for mention in mentions
+    )
+    assert all(
+        mention.char_start is None
+        or not any(start <= mention.char_start < end for start, end in ignored)
+        for mention in mentions
     )
 
 

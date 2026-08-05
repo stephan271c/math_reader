@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable
 
-from .comments import is_position_commented
+from .comments import CommentIndex, is_position_commented
 
 from .definitions import collect_latex_definition_spans
 from .groups import is_escaped
@@ -68,8 +68,10 @@ def collect_latex_protected_spans(
     tex_content: str,
     *,
     is_commented: Callable[[int], bool] | None = None,
+    ignored_spans: Iterable[tuple[int, int]] = (),
 ) -> list[tuple[int, int]]:
     """Collect verbatim-like regions where TeX syntax should not be parsed."""
+    ignored = merge_spans(ignored_spans)
     names = "|".join(re.escape(name) for name in PROTECTED_ENV_NAMES)
     begin_re = re.compile(
         rf"\\begin{_COMMAND_GROUP_GAP}\{{(?P<env>{names})\}}", re.IGNORECASE
@@ -86,7 +88,11 @@ def collect_latex_protected_spans(
             if is_commented is not None
             else is_position_commented(tex_content, match.start())
         )
-        if commented or is_escaped(tex_content, match.start()):
+        if (
+            commented
+            or is_escaped(tex_content, match.start())
+            or is_position_in_spans(ignored, match.start())
+        ):
             pos = match.end()
             continue
 
@@ -97,8 +103,8 @@ def collect_latex_protected_spans(
         )
         end_match = end_re.search(tex_content, match.end())
         if end_match is None:
-            pos = match.end()
-            continue
+            spans.append((match.start(), len(tex_content)))
+            break
 
         spans.append((match.start(), end_match.end()))
         pos = end_match.end()
@@ -109,9 +115,38 @@ def collect_latex_protected_spans(
 def _default_ignored_spans(
     tex_content: str, is_commented: Callable[[int], bool] | None = None
 ) -> list[tuple[int, int]]:
+    if is_commented is None:
+        return collect_latex_nonexecuted_spans(tex_content)
+    definitions = collect_latex_definition_spans(
+        tex_content,
+        is_commented=is_commented,
+    )
     return merge_spans(
-        collect_latex_definition_spans(tex_content, is_commented=is_commented)
-        + collect_latex_protected_spans(tex_content, is_commented=is_commented)
+        definitions
+        + collect_latex_protected_spans(
+            tex_content,
+            is_commented=is_commented,
+            ignored_spans=definitions,
+        )
+    )
+
+
+def collect_latex_nonexecuted_spans(tex_content: str) -> list[tuple[int, int]]:
+    """Collect comments, protected regions, and definition bodies once."""
+
+    comments = CommentIndex.from_text(tex_content)
+    definitions = collect_latex_definition_spans(
+        tex_content,
+        is_commented=comments.contains,
+    )
+    return merge_spans(
+        list(comments.spans)
+        + definitions
+        + collect_latex_protected_spans(
+            tex_content,
+            is_commented=comments.contains,
+            ignored_spans=definitions,
+        )
     )
 
 
@@ -244,5 +279,6 @@ __all__ = [
     "collect_latex_environment_math_spans",
     "collect_latex_delimited_math_spans",
     "collect_latex_math_spans",
+    "collect_latex_nonexecuted_spans",
     "collect_latex_protected_spans",
 ]

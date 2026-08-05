@@ -11,6 +11,9 @@ from collections.abc import Mapping
 import re
 import unicodedata
 
+from doc_processing.latex_utils.references.commands import (
+    supported_reference_command_spellings,
+)
 from doc_processing.latex_utils.syntax.text import (
     RE as LATEX_TEXT_RE,
     SEMANTIC_LATEX_COMMAND_TOKEN_MAP,
@@ -213,8 +216,15 @@ _SET_TERM_PATTERNS = [
 ]
 
 _MATHBB_RE = re.compile(r"\\mathbb\s*\{\s*([A-Za-z])\s*\}")
+# Retrieval retains one-argument command names and payloads as searchable text.
+# Citation variants and label declarations use the same syntax but are not live
+# reference-mention commands; two-argument ranges intentionally stay generic.
+_ONE_ARGUMENT_REFERENCE_SPELLINGS = "|".join(
+    re.escape(command)
+    for command in sorted(supported_reference_command_spellings(arity=1))
+)
 _REFERENCE_COMMAND_RE = re.compile(
-    r"\\(?P<cmd>eqref|ref|label|thlabel|autoref|cref|Cref|pageref|vref|"
+    rf"\\(?P<cmd>{_ONE_ARGUMENT_REFERENCE_SPELLINGS}|label|thlabel|"
     r"cite[a-zA-Z*]*)\s*\{(?P<arg>[^{}]*)\}"
 )
 _GENERIC_COMMAND_RE = re.compile(r"\\([a-zA-Z]+)\*?")

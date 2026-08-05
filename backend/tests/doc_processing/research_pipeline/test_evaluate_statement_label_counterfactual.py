@@ -11,14 +11,15 @@ import pytest
 from doc_processing.reconciliation import reconcile_statements
 from doc_processing.reconciliation.contracts import ReconciliationResult
 from doc_processing.research_pipeline.s06_analysis.evaluate_statement_label_counterfactual import (
-    COUNTERFACTUAL_SCHEMA_VERSION,
+    CURRENT_EVALUATION_SCHEMA_VERSION,
     _label_relation,
     _mapping_classifications,
     _statement_recoveries,
-    aggregate_counterfactual,
+    aggregate_current_evaluation,
     compare_reviewed_proof_policy_decisions,
+    evaluate_corpus,
     evaluate_current_proof_policy_controls,
-    evaluate_paper_counterfactual,
+    evaluate_current_paper,
     load_reviewed_proof_policy_decisions,
     reviewed_proof_policy_comparison,
 )
@@ -77,19 +78,17 @@ def test_qualified_policy_corrects_reviewed_theorem_48_identity(
         "llm_spans": {0: (start, start + len(body))},
     }
     current = reconcile_statements(llm_rows, **kwargs)
-    baseline = reconcile_statements(llm_rows, **kwargs)
 
-    paper = evaluate_paper_counterfactual(
+    paper = evaluate_current_paper(
         paper_id="2012.40081-reviewed-control",
         tex_result=source,
         llm_rows=llm_rows,
-        baseline_reconciliation=baseline,
-        counterfactual_reconciliation=current,
+        current_reconciliation=current,
     )
 
     assert current.statements[0]["author_label"] == "48"
     assert current.statement_identity_decisions[0].original_llm_author_label == "46"
-    policy = paper["authority_policy"]["qualified_production"]
+    policy = paper["authority_policy"]["current_production"]
     assert policy["aux_identity"] == {
         "qualified": 1,
         "rejected": 0,
@@ -99,11 +98,10 @@ def test_qualified_policy_corrects_reviewed_theorem_48_identity(
     assert policy["statements"]["canonical_label_corrections"] == 1
     assert policy["final_union"]["duplicate_final_mapping_count"] == 0
     assert policy["final_union"]["mapped_tex_statement_count"] == 1
-    assert paper["counts"]["strict_veto_rejections"] == 0
-    assert paper["counts"]["qualified_policy_rejections"] == 0
-    assert paper["counts"]["qualified_links_admitted"] == 0
-    assert paper["counts"]["strict_veto_rejections_recovered"] == 0
-    assert paper["counterfactual"]["admitted_links"] == 0
+    assert paper["counts"]["current_policy_rejections"] == 0
+    assert paper["current"]["rejected_links"] == 0
+    assert "baseline" not in paper
+    assert "counterfactual" not in paper
     serialized = json.dumps(paper, sort_keys=True)
     assert body not in serialized
 
@@ -152,15 +150,14 @@ def test_unsafe_duplicate_and_non_primary_aux_rows_are_separate_cohorts(
         tuple(llm_rows), markdown_text=markdown, tex_result=source, llm_spans=spans
     )
 
-    paper = evaluate_paper_counterfactual(
+    paper = evaluate_current_paper(
         paper_id="unsafe-authority-controls",
         tex_result=source,
         llm_rows=tuple(llm_rows),
-        baseline_reconciliation=result,
-        counterfactual_reconciliation=result,
+        current_reconciliation=result,
     )
 
-    aux = paper["authority_policy"]["qualified_production"]["aux_identity"]
+    aux = paper["authority_policy"]["current_production"]["aux_identity"]
     assert aux["qualified"] == 0
     assert aux["rejected"] == 5
     assert aux["by_cohort"] == {
@@ -169,7 +166,7 @@ def test_unsafe_duplicate_and_non_primary_aux_rows_are_separate_cohorts(
         "duplicate_label": 2,
         "non_primary_nested_label": 1,
     }
-    assert paper["authority_policy"]["qualified_production"]["statements"][
+    assert paper["authority_policy"]["current_production"]["statements"][
         "outcomes"
     ] == {"ambiguous": 1, "rejected": 1, "retained": 3}
 
@@ -193,18 +190,17 @@ def test_ocr_number_contradiction_abstains_from_identity_correction(
         llm_spans={0: (start, start + len(body))},
     )
 
-    paper = evaluate_paper_counterfactual(
+    paper = evaluate_current_paper(
         paper_id="ocr-contradiction-control",
         tex_result=source,
         llm_rows=rows,
-        baseline_reconciliation=result,
-        counterfactual_reconciliation=result,
+        current_reconciliation=result,
     )
 
     identity = result.statement_identity_decisions[0]
     assert identity.reason == "ocr_contradiction"
     assert identity.action == "unchanged"
-    statements = paper["authority_policy"]["qualified_production"]["statements"]
+    statements = paper["authority_policy"]["current_production"]["statements"]
     assert statements["outcomes"] == {"ambiguous": 1}
     assert statements["canonical_type_corrections"] == 0
     assert statements["canonical_label_corrections"] == 0
@@ -212,33 +208,22 @@ def test_ocr_number_contradiction_abstains_from_identity_correction(
 
 def test_aggregate_reports_label_coverage_and_shadow_limitations() -> None:
     paper = {
-        "schema_version": COUNTERFACTUAL_SCHEMA_VERSION,
+        "schema_version": CURRENT_EVALUATION_SCHEMA_VERSION,
         "paper_id": "paper-a",
         "aux_status": "available",
         "aux_mapping_count": 3,
         "counts": {
             "tex_rows": 6,
-            "baseline_definitive_links": 4,
-            "qualified_definitive_links": 4,
+            "current_definitive_links": 4,
             "label_relation:equal": 2,
             "label_relation:unequal": 1,
             "label_relation:unavailable": 1,
-            "qualified_policy_rejections": 1,
-            "qualified_policy_rejections_exact": 0,
-            "qualified_policy_rejections_fuzzy": 1,
+            "current_policy_rejections": 1,
+            "current_policy_rejections_exact": 0,
+            "current_policy_rejections_fuzzy": 1,
             "retained_equal_label_type_mismatches": 1,
         },
-        "baseline": {
-            "mapping_classifications": {
-                "definitive_link": 4,
-                "ordinary_statement_recovery": 1,
-                "reference_alias": 1,
-            },
-            "body_repair_actions": {"keep": 2, "replace": 2},
-            "statement_recoveries": 1,
-            "final_statement_count": 5,
-        },
-        "counterfactual": {
+        "current": {
             "mapping_classifications": {
                 "definitive_link": 3,
                 "ordinary_statement_recovery": 2,
@@ -249,9 +234,7 @@ def test_aggregate_reports_label_coverage_and_shadow_limitations() -> None:
             "final_statement_count": 5,
         },
         "authority_policy": {
-            "previous_strict_veto": {},
-            "qualified_production": {},
-            "deltas": {},
+            "current_production": {},
         },
         "policy_examples": [],
         "rejection_examples": [
@@ -269,13 +252,13 @@ def test_aggregate_reports_label_coverage_and_shadow_limitations() -> None:
         "reason": "fixture failure",
     }
 
-    report = aggregate_counterfactual(
+    report = aggregate_current_evaluation(
         ({"status": "evaluated", "paper": paper}, skipped),
         compile_aux=True,
         requested_paper_count=2,
     )
 
-    assert report["schema_version"] == COUNTERFACTUAL_SCHEMA_VERSION
+    assert report["schema_version"] == CURRENT_EVALUATION_SCHEMA_VERSION
     assert report["scope"]["evaluated_paper_count"] == 1
     assert report["scope"]["skipped_paper_count"] == 1
     assert report["scope"]["papers_with_aux_mappings"] == 1
@@ -290,25 +273,18 @@ def test_aggregate_reports_label_coverage_and_shadow_limitations() -> None:
     assert report["reviewed_proof_policy"]["case_count"] == 4
     assert report["coverage"]["selected_link_label_coverage"] == 0.75
     assert report["coverage"]["retained_equal_label_type_mismatches"] == 1
-    assert report["counterfactual"]["deltas"] == {
-        "mapping_classifications": {
-            "definitive_link": -1,
-            "ordinary_statement_recovery": 1,
-            "reference_alias": 0,
-        },
-        "body_repair_actions": {"keep": 0, "replace": -1},
-        "statement_recoveries": 1,
-        "mapped_tex_statements": 0,
-        "unmapped_tex_statements": 0,
-        "final_statements": 0,
-    }
-    assert report["baseline"]["mapping_classifications"]["reference_alias"] == 1
-    assert report["counterfactual"]["statement_recoveries"] == 2
-    assert report["policy"]["production_changed"] is True
-    assert report["policy"]["reassignment_performed"] is True
-    assert report["policy"]["statement_recovery_replayed"] is True
+    assert report["current"]["mapping_classifications"]["reference_alias"] == 1
+    assert report["current"]["statement_recoveries"] == 2
+    assert report["current"]["rejected_links"] == 1
+    assert report["policy"]["corpus_result"] == "current production replay"
+    assert report["policy"]["current_statement_reconciliation_evaluated"] is True
+    assert "baseline" not in report
+    assert "counterfactual" not in report
+    serialized = json.dumps(report, sort_keys=True)
+    assert "previous_strict_veto" not in serialized
+    assert '"deltas"' not in serialized
 
-    compact = aggregate_counterfactual(
+    compact = aggregate_current_evaluation(
         ({"status": "evaluated", "paper": paper}, skipped),
         compile_aux=True,
         requested_paper_count=2,
@@ -325,17 +301,15 @@ def test_aggregate_reports_label_coverage_and_shadow_limitations() -> None:
     assert compact["papers"] == []
     assert "reason" not in compact["skipped"][0]
 
-    all_skipped = aggregate_counterfactual(
+    all_skipped = aggregate_current_evaluation(
         (skipped,),
         compile_aux=True,
         requested_paper_count=1,
     )
-    assert all_skipped["policy"]["production_changed"] is False
-    assert all_skipped["policy"]["reassignment_performed"] is False
-    assert all_skipped["policy"]["statement_recovery_replayed"] is False
+    assert all_skipped["policy"]["current_statement_reconciliation_evaluated"] is False
 
 
-def test_counterfactual_does_not_treat_malformed_aux_output_as_a_label() -> None:
+def test_current_evaluation_does_not_treat_malformed_aux_output_as_a_label() -> None:
     assert _label_relation("0.1{section}.1", "0.1") == "noncanonical"
     assert _label_relation("7.8", "7.7") == "unequal"
     assert _label_relation("A", "a") == "equal"
@@ -344,11 +318,17 @@ def test_counterfactual_does_not_treat_malformed_aux_output_as_a_label() -> None
 def test_reviewed_proof_policy_controls_report_removed_heading_authority() -> None:
     reviewed = load_reviewed_proof_policy_decisions()
     current = evaluate_current_proof_policy_controls(reviewed)
-    assert current == {
+    assert {case_id: row["outcome"] for case_id, row in current.items()} == {
         "numbered-heading-no-tex": "abstained",
         "bare-heading-no-tex": "abstained",
         "contradictory-heading-existing-proof": "retained",
         "no-tex-unowned-proof": "abstained",
+    }
+    assert {case_id: row["rendered_heading"] for case_id, row in current.items()} == {
+        "numbered-heading-no-tex": "Proof of Theorem 3.",
+        "bare-heading-no-tex": "Proof.",
+        "contradictory-heading-existing-proof": "Proof of Theorem 99.",
+        "no-tex-unowned-proof": None,
     }
 
     report = reviewed_proof_policy_comparison()
@@ -373,6 +353,273 @@ def test_reviewed_proof_policy_controls_report_removed_heading_authority() -> No
     assert compact["current_outcomes"] == report["current_outcomes"]
     serialized = json.dumps(report, sort_keys=True)
     assert "statement" not in serialized.lower().replace("statement_identity", "")
+    assert "raw_tex" not in serialized
+
+
+def test_reviewed_heading_identity_mutations_change_the_constructed_heading() -> None:
+    reviewed = deepcopy(load_reviewed_proof_policy_decisions())
+    cases = cast(list[dict[str, object]], reviewed["cases"])
+    heading = cast(dict[str, object], cases[0]["heading_identity"])
+    heading["type"] = "lemma"
+    heading["label"] = "37"
+    cases[0]["tex_available"] = True
+
+    current = evaluate_current_proof_policy_controls(reviewed)
+
+    control = current["numbered-heading-no-tex"]
+    assert control["rendered_heading"] == "Proof of Lemma 37."
+    assert control["constructed_tex_proof_title"] == "Proof of Lemma 37."
+    assert control["proof_candidate_count"] == 1
+    assert control["proof_decision"] == "attached"
+    assert control["outcome"] == "attached"
+
+
+def test_null_statement_label_constructs_an_unnumbered_heading() -> None:
+    reviewed = deepcopy(load_reviewed_proof_policy_decisions())
+    cases = cast(list[dict[str, object]], reviewed["cases"])
+    identity = cast(dict[str, object], cases[0]["statement_identity"])
+    identity["label"] = None
+    cases[0]["tex_available"] = True
+
+    current = evaluate_current_proof_policy_controls(reviewed)
+
+    control = current["numbered-heading-no-tex"]
+    assert control["constructed_statement_heading"] == "Theorem."
+    assert control["reconciled_author_label"] is None
+    assert control["rendered_heading"] == "Proof of Theorem 3."
+    assert control["constructed_tex_proof_title"] == "Proof of Theorem 3."
+    assert control["attached_candidate_proof"] is True
+    serialized = json.dumps(control, sort_keys=True)
+    assert "Theorem None." not in serialized
+    assert "Every bounded policy control" not in serialized
+    assert "proof witness" not in serialized
+
+    numbered = evaluate_current_proof_policy_controls(
+        load_reviewed_proof_policy_decisions()
+    )["numbered-heading-no-tex"]
+    assert numbered["constructed_statement_heading"] == "Theorem 3."
+    assert cast(str, numbered["constructed_statement_heading"]).count("3") == 1
+
+
+def test_null_heading_constructs_no_heading_and_no_owned_proof() -> None:
+    reviewed = deepcopy(load_reviewed_proof_policy_decisions())
+    cases = cast(list[dict[str, object]], reviewed["cases"])
+    cases[0]["heading_identity"] = None
+    cases[0]["tex_available"] = True
+
+    current = evaluate_current_proof_policy_controls(reviewed)
+
+    control = current["numbered-heading-no-tex"]
+    assert control["rendered_heading"] is None
+    assert control["tex_input_status"] == "available"
+    assert control["proof_candidate_count"] == 0
+    assert control["proof_decision"] is None
+    assert control["outcome"] == "abstained"
+
+
+def test_tex_availability_changes_the_production_input_and_current_outcome() -> None:
+    reviewed = load_reviewed_proof_policy_decisions()
+    without_tex = evaluate_current_proof_policy_controls(reviewed)[
+        "numbered-heading-no-tex"
+    ]
+    with_tex_fixture = deepcopy(reviewed)
+    cases = cast(list[dict[str, object]], with_tex_fixture["cases"])
+    cases[0]["tex_available"] = True
+
+    with_tex = evaluate_current_proof_policy_controls(with_tex_fixture)[
+        "numbered-heading-no-tex"
+    ]
+
+    assert without_tex["tex_input_status"] == "absent"
+    assert without_tex["proof_candidate_count"] == 0
+    assert without_tex["outcome"] == "abstained"
+    assert with_tex["tex_input_status"] == "available"
+    assert with_tex["proof_candidate_count"] == 1
+    assert with_tex["proof_decision"] == "attached"
+    assert with_tex["outcome"] == "attached"
+
+
+def test_contradictory_control_distinguishes_existing_and_candidate_proofs() -> None:
+    reviewed = deepcopy(load_reviewed_proof_policy_decisions())
+    cases = cast(list[dict[str, object]], reviewed["cases"])
+    contradictory = next(case for case in cases if case["control"] == "contradictory")
+    contradictory["tex_available"] = True
+
+    current = evaluate_current_proof_policy_controls(reviewed)[
+        "contradictory-heading-existing-proof"
+    ]
+
+    assert current["proof_decision"] == "attachment_conflict"
+    assert current["retained_existing_proof"] is True
+    assert current["attached_candidate_proof"] is False
+    assert current["outcome"] == "retained"
+
+
+def test_evaluate_corpus_reports_one_current_production_replay(
+    tmp_path: Path,
+) -> None:
+    paper_id = "2012.40012"
+    statement = "Every compact metric space has a finite epsilon net."
+    markdown = f"# Theorem\n\n{statement}\n"
+    data_root = tmp_path / "data"
+    processed_data_root = tmp_path / "processed_data"
+    processed_output_root = tmp_path / "processed_output"
+    historical_path = data_root / "101-200" / paper_id / "statements.json"
+    source_path = historical_path.parent / f"{paper_id}_source" / f"{paper_id}.tex"
+    markdown_path = (
+        processed_data_root
+        / "101-200"
+        / paper_id
+        / paper_id
+        / paper_id
+        / f"{paper_id}.md"
+    )
+    resolved_path = (
+        processed_output_root
+        / "101-200"
+        / paper_id
+        / paper_id
+        / paper_id
+        / "llm_output"
+        / "GLM-5"
+        / "resolved_statements.json"
+    )
+    historical_path.parent.mkdir(parents=True)
+    source_path.parent.mkdir(parents=True)
+    markdown_path.parent.mkdir(parents=True)
+    resolved_path.parent.mkdir(parents=True)
+    historical_path.write_text(
+        json.dumps(
+            {
+                "paper_id": paper_id,
+                "source_files_rel": [f"{paper_id}.tex"],
+                "aux_compile": {
+                    "available": False,
+                    "engine": None,
+                    "attempts": 0,
+                    "had_errors": False,
+                },
+                "statements": [
+                    {
+                        "type": "theorem",
+                        "statement": statement,
+                        "display_number": None,
+                        "source_file_rel": f"{paper_id}.tex",
+                        "line_number": 1,
+                        "references": [],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    source_path.write_text(
+        rf"\begin{{theorem}}{statement}\end{{theorem}}",
+        encoding="utf-8",
+    )
+    markdown_path.write_text(markdown, encoding="utf-8")
+    statement_start = markdown.index(statement)
+    resolved_path.write_text(
+        json.dumps(
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "theorem",
+                        "author_label": None,
+                        "statement": statement,
+                        "part_file": "part-0.json",
+                        "part_statement_index": 0,
+                        "markdown_start_offset": statement_start,
+                        "markdown_end_offset": statement_start + len(statement),
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = evaluate_corpus(
+        data_root=data_root,
+        processed_data_root=processed_data_root,
+        processed_output_root=processed_output_root,
+        workers=1,
+        compile_aux=False,
+    )
+
+    assert report["scope"]["requested_paper_count"] == 1
+    assert report["scope"]["evaluated_paper_count"] == 1
+    assert report["scope"]["skipped_paper_count"] == 0
+    assert report["scope"]["compile_aux"] is False
+    assert report["policy"] == {
+        "corpus_result": "current production replay",
+        "reviewed_comparison_scope": "bounded reviewed proof-policy controls",
+        "historical_proof_heading_implementation_replayed": False,
+        "reviewed_historical_proof_decisions_compared": True,
+        "current_statement_reconciliation_evaluated": True,
+    }
+    [paper] = cast(list[dict[str, object]], report["papers"])
+    assert paper["paper_id"] == paper_id
+    assert paper["current"]["mapping_classifications"] == {"definitive_link": 1}
+    assert paper["current"]["final_statement_count"] == 1
+    paper_policy = paper["authority_policy"]
+    assert set(paper_policy) == {"current_production"}
+    current_policy = paper_policy["current_production"]
+    assert current_policy["final_union"]["mapped_tex_statement_count"] == 1
+    assert current_policy["references"]["projection_totals"]["mentions_considered"] == 0
+    assert report["current"]["mapping_classifications"] == {"definitive_link": 1}
+    assert report["current"]["mapped_tex_statements"] == 1
+    assert report["current"]["final_statement_count"] == 1
+    assert set(report["authority_policy"]) == {"current_production"}
+    assert report["reviewed_proof_policy"]["case_count"] == 4
+
+    def report_keys(value: object) -> set[str]:
+        if isinstance(value, dict):
+            return set(value).union(*(report_keys(child) for child in value.values()))
+        if isinstance(value, list):
+            return set().union(*(report_keys(child) for child in value))
+        return set()
+
+    assert report_keys(report).isdisjoint(
+        {
+            "baseline",
+            "counterfactual",
+            "deltas",
+            "previous_strict_veto",
+            "qualified_production",
+        }
+    )
+    assert statement not in json.dumps(report, sort_keys=True)
+
+
+def test_reviewed_fixture_owns_case_ids_and_historical_outcomes() -> None:
+    reviewed = deepcopy(load_reviewed_proof_policy_decisions())
+    cases = cast(list[dict[str, object]], reviewed["cases"])
+    cases[0]["case_id"] = "reviewed-renamed-numbered-control"
+    cases[0]["historical_outcome"] = "rejected"
+
+    current = evaluate_current_proof_policy_controls(reviewed)
+    report = compare_reviewed_proof_policy_decisions(reviewed, current)
+
+    assert "reviewed-renamed-numbered-control" in current
+    example = next(
+        row
+        for row in cast(list[dict[str, object]], report["examples"])
+        if row["case_id"] == "reviewed-renamed-numbered-control"
+    )
+    assert example["historical_outcome"] == "rejected"
+    assert example["current_outcome"] == "abstained"
+
+
+def test_reviewed_comparison_omits_untrusted_current_control_fields() -> None:
+    reviewed = load_reviewed_proof_policy_decisions()
+    current = evaluate_current_proof_policy_controls(reviewed)
+    current["numbered-heading-no-tex"]["raw_tex"] = "secret proof body"
+
+    report = compare_reviewed_proof_policy_decisions(reviewed, current)
+
+    serialized = json.dumps(report, sort_keys=True)
+    assert "secret proof body" not in serialized
     assert "raw_tex" not in serialized
 
 
@@ -421,28 +668,18 @@ def test_reviewed_proof_policy_reader_rejects_non_bounded_fixtures(
 def test_aggregate_requires_current_v2_counter_names_and_policy_sections() -> None:
     def paper(paper_id: str, counts: dict[str, int]) -> dict[str, object]:
         return {
-            "schema_version": COUNTERFACTUAL_SCHEMA_VERSION,
+            "schema_version": CURRENT_EVALUATION_SCHEMA_VERSION,
             "paper_id": paper_id,
             "aux_status": "available",
             "aux_mapping_count": 0,
             "counts": {"tex_rows": 0, **counts},
-            "baseline": {
+            "current": {
                 "mapping_classifications": {},
                 "body_repair_actions": {},
                 "statement_recoveries": 0,
                 "final_statement_count": 0,
             },
-            "counterfactual": {
-                "mapping_classifications": {},
-                "body_repair_actions": {},
-                "statement_recoveries": 0,
-                "final_statement_count": 0,
-            },
-            "authority_policy": {
-                "previous_strict_veto": {},
-                "qualified_production": {},
-                "deltas": {},
-            },
+            "authority_policy": {"current_production": {}},
             "policy_examples": [],
             "rejection_examples": [],
         }
@@ -450,28 +687,23 @@ def test_aggregate_requires_current_v2_counter_names_and_policy_sections() -> No
     first = paper(
         "first",
         {
-            "baseline_definitive_links": 2,
-            "qualified_definitive_links": 2,
-            "qualified_policy_rejections": 1,
-            "qualified_policy_rejections_exact": 1,
-            "qualified_policy_rejections_fuzzy": 0,
+            "current_definitive_links": 2,
+            "current_policy_rejections": 1,
+            "current_policy_rejections_exact": 1,
+            "current_policy_rejections_fuzzy": 0,
         },
     )
     second = paper(
         "second",
         {
-            "baseline_definitive_links": 3,
-            "qualified_definitive_links": 4,
-            "qualified_policy_rejections": 0,
-            "qualified_policy_rejections_exact": 0,
-            "qualified_policy_rejections_fuzzy": 0,
+            "current_definitive_links": 4,
+            "current_policy_rejections": 0,
+            "current_policy_rejections_exact": 0,
+            "current_policy_rejections_fuzzy": 0,
         },
     )
-    current_counterfactual = cast(dict[str, object], second["counterfactual"])
-    current_counterfactual["admitted_links"] = 1
-    current_counterfactual["strict_veto_rejections_recovered"] = 1
 
-    report = aggregate_counterfactual(
+    report = aggregate_current_evaluation(
         (
             {"status": "evaluated", "paper": first},
             {"status": "evaluated", "paper": second},
@@ -480,23 +712,20 @@ def test_aggregate_requires_current_v2_counter_names_and_policy_sections() -> No
         requested_paper_count=2,
     )
 
-    assert report["coverage"]["baseline_definitive_links"] == 5
-    assert report["coverage"]["qualified_definitive_links"] == 6
-    assert report["counterfactual"]["rejected_links"] == 1
-    assert report["counterfactual"]["rejected_exact_links"] == 1
-    assert report["policy"]["production_changed"] is True
-    assert report["policy"]["reassignment_performed"] is True
+    assert report["coverage"]["current_definitive_links"] == 6
+    assert report["current"]["rejected_links"] == 1
+    assert report["current"]["rejected_exact_links"] == 1
 
     old_counter_names = paper(
         "old-counters",
         {
             "definitive_links": 2,
-            "counterfactual_rejections": 1,
-            "counterfactual_rejections_exact": 1,
+            "qualified_policy_rejections": 1,
+            "qualified_policy_rejections_exact": 1,
         },
     )
-    with pytest.raises(ValueError, match="baseline_definitive_links"):
-        aggregate_counterfactual(
+    with pytest.raises(ValueError, match="current_definitive_links"):
+        aggregate_current_evaluation(
             ({"status": "evaluated", "paper": old_counter_names},),
             compile_aux=False,
             requested_paper_count=1,
@@ -509,74 +738,48 @@ def test_aggregate_rejects_v1_paper_schema_explicitly() -> None:
         "counts": {},
     }
 
-    with pytest.raises(ValueError, match="current v2 shape"):
-        aggregate_counterfactual(
+    with pytest.raises(ValueError, match="current v2 evaluation shape"):
+        aggregate_current_evaluation(
             ({"status": "evaluated", "paper": paper},),
             compile_aux=False,
             requested_paper_count=1,
         )
 
 
-@pytest.mark.parametrize(
-    ("authority_policy", "error"),
-    [
-        pytest.param(None, "authority_policy must be an object", id="missing-policy"),
-        pytest.param([], "authority_policy must be an object", id="non-object-policy"),
-        pytest.param(
-            {"qualified_production": {}, "deltas": {}},
-            "authority_policy.previous_strict_veto",
-            id="missing-previous",
-        ),
-        pytest.param(
-            {
-                "previous_strict_veto": [],
-                "qualified_production": {},
-                "deltas": {},
-            },
-            "authority_policy.previous_strict_veto",
-            id="non-object-previous",
-        ),
-        pytest.param(
-            {"previous_strict_veto": {}, "deltas": {}},
-            "authority_policy.qualified_production",
-            id="missing-qualified",
-        ),
-        pytest.param(
-            {
-                "previous_strict_veto": {},
-                "qualified_production": [],
-                "deltas": {},
-            },
-            "authority_policy.qualified_production",
-            id="non-object-qualified",
-        ),
-        pytest.param(
-            {"previous_strict_veto": {}, "qualified_production": {}},
-            "authority_policy.deltas",
-            id="missing-deltas",
-        ),
-        pytest.param(
-            {
-                "previous_strict_veto": {},
-                "qualified_production": {},
-                "deltas": [],
-            },
-            "authority_policy.deltas",
-            id="non-object-deltas",
-        ),
-    ],
-)
-def test_aggregate_requires_current_v2_authority_policy_sections(
-    authority_policy: object,
-    error: str,
-) -> None:
+def test_aggregate_rejects_old_v2_baseline_counterfactual_shape() -> None:
     paper = {
-        "schema_version": COUNTERFACTUAL_SCHEMA_VERSION,
-        "authority_policy": authority_policy,
+        "schema_version": CURRENT_EVALUATION_SCHEMA_VERSION,
+        "current": {},
+        "baseline": {},
+        "counterfactual": {},
+        "authority_policy": {
+            "previous_strict_veto": {},
+            "qualified_production": {},
+            "deltas": {},
+        },
     }
 
-    with pytest.raises(ValueError, match=error):
-        aggregate_counterfactual(
+    with pytest.raises(ValueError, match="cannot contain baseline/counterfactual"):
+        aggregate_current_evaluation(
+            ({"status": "evaluated", "paper": paper},),
+            compile_aux=False,
+            requested_paper_count=1,
+        )
+
+
+def test_aggregate_rejects_old_v2_authority_policy_shape_independently() -> None:
+    paper = {
+        "schema_version": CURRENT_EVALUATION_SCHEMA_VERSION,
+        "current": {},
+        "authority_policy": {
+            "previous_strict_veto": {},
+            "qualified_production": {},
+            "deltas": {},
+        },
+    }
+
+    with pytest.raises(ValueError, match="misleading old shape"):
+        aggregate_current_evaluation(
             ({"status": "evaluated", "paper": paper},),
             compile_aux=False,
             requested_paper_count=1,

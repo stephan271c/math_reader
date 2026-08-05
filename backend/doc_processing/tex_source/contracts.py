@@ -77,6 +77,15 @@ ReferenceTargetKind = Literal[
 ]
 
 
+def canonical_display_number(raw: object) -> str | None:
+    """Return the safe canonical author-visible form of a display number."""
+
+    canonical = normalize_label_canonical(raw)
+    if canonical is None or _CANONICAL_STATEMENT_NUMBER_RE.fullmatch(canonical) is None:
+        return None
+    return canonical
+
+
 @dataclass(frozen=True, slots=True)
 class ArchiveLimits:
     """Resource and path limits enforced while materializing an archive."""
@@ -595,12 +604,7 @@ class TexStatementNumberAuthority:
             raise ValueError("unlabeled statements cannot have label definitions")
         if self.display_number is not None and not self.display_number.strip():
             raise ValueError("statement display numbers must be non-empty")
-        canonical = normalize_label_canonical(self.display_number)
-        if (
-            canonical is not None
-            and _CANONICAL_STATEMENT_NUMBER_RE.fullmatch(canonical) is None
-        ):
-            canonical = None
+        canonical = canonical_display_number(self.display_number)
         if self.canonical_display_number != canonical:
             raise ValueError("statement canonical display number is inconsistent")
 
@@ -1171,6 +1175,7 @@ __all__ = [
     "AuxCompilationSummary",
     "AuxLabelMappingEvidence",
     "AuxCompiler",
+    "canonical_display_number",
     "ProofOwnershipClaimKind",
     "ProofOwnershipFailure",
     "ProofOwnershipMethod",

@@ -78,6 +78,7 @@ from .location_evidence import (
     StatementLocationPayload,
     apply_statement_highlight_safety_guard,
     normalize_statement_location_atoms,
+    prepared_scope_key,
     project_part_local_proof_atoms,
     statement_location_is_canonical,
     statement_location_payload,
@@ -86,6 +87,7 @@ from .statement_location import (
     CanonicalStatementLocation,
     StatementLocationRequest,
     StatementRowLocationResult,
+    _proof_location_from_decision,
     locate_statement_rows_joint,
 )
 from .prepared_statement_search import (
@@ -154,6 +156,16 @@ class _TrustedProofClaim:
     source_location_method: str
     proof_text_origin: StatementTextOrigin
     decision: ProofDecisionKind
+
+
+@dataclass(frozen=True, slots=True)
+class _TrustedProofAuthority:
+    """One trusted reservation and its final publication decision."""
+
+    source_index: int
+    claim: _TrustedProofClaim
+    reservation: ProofOwnerRequest
+    decision: ProofOwnerDecision
 
 
 @dataclass(slots=True)
@@ -318,7 +330,124 @@ _AdmittedGeometryStatement = tuple[
     str,
     CanonicalStatementLocation | None,
     StatementRowLocationResult | None,
+    _TrustedProofAuthority | None,
 ]
+
+
+def _candidate_spans_overlap(first: tuple[int, int], second: tuple[int, int]) -> bool:
+    return first[0] < second[1] and second[0] < first[1]
+
+
+def _settle_trusted_proof_authority(
+    authorities: Mapping[int, _TrustedProofAuthority],
+) -> dict[int, _TrustedProofAuthority]:
+    """Abstain conflicting trusted owners without releasing their reservations."""
+
+    by_scope: dict[tuple[str, int, int], list[_TrustedProofAuthority]] = {}
+    for authority in authorities.values():
+        by_scope.setdefault(
+            prepared_scope_key(authority.reservation.prepared_scope), []
+        ).append(authority)
+
+    settled = dict(authorities)
+    for scope_key, scoped in by_scope.items():
+        conflict_counts: dict[int, int] = {}
+        for left_index, left in enumerate(scoped):
+            left_candidate = left.reservation.fixed_decision
+            if left_candidate is None or left_candidate.selected_candidate is None:
+                continue
+            for right in scoped[left_index + 1 :]:
+                right_candidate = right.reservation.fixed_decision
+                if (
+                    right_candidate is None
+                    or right_candidate.selected_candidate is None
+                    or not _candidate_spans_overlap(
+                        left_candidate.selected_candidate.document_span,
+                        right_candidate.selected_candidate.document_span,
+                    )
+                ):
+                    continue
+                conflict_counts[left.source_index] = (
+                    conflict_counts.get(left.source_index, 0) + 1
+                )
+                conflict_counts[right.source_index] = (
+                    conflict_counts.get(right.source_index, 0) + 1
+                )
+
+        if not conflict_counts:
+            continue
+        bounded_owner_indices = tuple(sorted(conflict_counts))[:5]
+        logger.warning(
+            "Conflicting trusted proof reservations omitted from final geometry: "
+            "part_key=%s owner_indices=%s owner_count=%d owners_truncated=%s "
+            "overlap_count=%d",
+            scope_key,
+            bounded_owner_indices,
+            len(conflict_counts),
+            len(conflict_counts) > len(bounded_owner_indices),
+            sum(conflict_counts.values()) // 2,
+        )
+        for source_index, conflict_count in conflict_counts.items():
+            authority = settled[source_index]
+            settled[source_index] = replace(
+                authority,
+                decision=ProofOwnerDecision(
+                    owner_index=authority.reservation.owner_index,
+                    selected_candidate=None,
+                    reason="proof_evidence_contended",
+                    tie_count=conflict_count + 1,
+                ),
+            )
+    return settled
+
+
+def _supersede_carried_proof_selection(
+    carried: StatementRowLocationResult,
+    *,
+    source_index: int,
+    trusted_authorities: Sequence[_TrustedProofAuthority],
+) -> StatementRowLocationResult:
+    decision = carried.proof_decision
+    if decision is None or decision.selected_candidate is None:
+        return carried
+    candidate = decision.selected_candidate
+    carried_scope_key = prepared_scope_key(carried.prepared_scope)
+    if not any(
+        authority.source_index != source_index
+        and prepared_scope_key(authority.reservation.prepared_scope)
+        == carried_scope_key
+        and authority.reservation.fixed_decision is not None
+        and authority.reservation.fixed_decision.selected_candidate is not None
+        and _candidate_spans_overlap(
+            candidate.document_span,
+            authority.reservation.fixed_decision.selected_candidate.document_span,
+        )
+        for authority in trusted_authorities
+    ):
+        return carried
+
+    abstention = replace(
+        decision,
+        selected_candidate=None,
+        reason="superseded_by_trusted_proof",
+        direction=None,
+        distance=None,
+    )
+    request = ProofOwnerRequest(
+        owner_index=decision.owner_index,
+        prepared_scope=carried.prepared_scope,
+        proof_text=carried.proof_text or "",
+        owner_span=carried.location.document_span,
+        candidate_result=carried.proof_candidate_result,
+        outside_part_occurrence_count=carried.proof_global_occurrence_count,
+        fixed_decision=abstention,
+    )
+    return replace(
+        carried,
+        proof_location=_proof_location_from_decision(abstention, request),
+        proof_atoms=(),
+        proof_decision=abstention,
+    )
 
 
 def _prepare_location_authority(
@@ -337,10 +466,16 @@ def _prepare_location_authority(
 ]:
     """Carry final decisions and run fallback only for unresolved rows."""
 
-    admitted: list[_AdmittedGeometryStatement] = []
-    joint_positions: list[int] = []
-    joint_requests: list[StatementLocationRequest] = []
-    proof_owner_peers: list[ProofOwnerRequest] = []
+    admitted_inputs: list[
+        tuple[
+            int,
+            ExtractionPart | None,
+            str,
+            CanonicalStatementLocation | None,
+            StatementRowLocationResult | None,
+        ]
+    ] = []
+    trusted_authorities: dict[int, _TrustedProofAuthority] = {}
     for statement_index, statement in enumerate(statements):
         source_index = _required_int_field(
             statement,
@@ -357,7 +492,7 @@ def _prepare_location_authority(
         extraction_part = statement_part_contexts.get(source_index)
         trusted_statement_location = trusted_statement_locations.get(source_index)
         carried_statement_location = carried_statement_locations.get(source_index)
-        admitted.append(
+        admitted_inputs.append(
             (
                 source_index,
                 extraction_part,
@@ -371,31 +506,85 @@ def _prepare_location_authority(
             if source_index in suppressed_proof_locations
             else statement.get("proof")
         )
-        normalized_proof_text = proof_text if isinstance(proof_text, str) else None
-        peer_index = -(statement_index + 1)
-        trusted_proof_claim = trusted_proof_claims.get(source_index)
+        trusted_claim = trusted_proof_claims.get(source_index)
+        if trusted_claim is None or not isinstance(proof_text, str) or not proof_text:
+            continue
         prepared_scope = _prepared_scope_for_part(
             extraction_part=extraction_part,
             document_markdown=document_markdown,
             context=search_context,
         )
-        if trusted_proof_claim is not None and normalized_proof_text:
-            proof_owner_peers.append(
-                _trusted_proof_owner_request(
-                    owner_index=peer_index,
-                    prepared_scope=prepared_scope,
-                    proof_text=normalized_proof_text,
-                    owner_span=(
-                        trusted_statement_location.location.document_span
-                        if trusted_statement_location is not None
-                        else carried_statement_location.location.document_span
-                        if carried_statement_location is not None
-                        else None
-                    ),
-                    trusted_claim=trusted_proof_claim,
-                    context=search_context,
-                )
+        reservation = _trusted_proof_owner_request(
+            owner_index=-(statement_index + 1),
+            prepared_scope=prepared_scope,
+            proof_text=proof_text,
+            owner_span=(
+                trusted_statement_location.location.document_span
+                if trusted_statement_location is not None
+                else carried_statement_location.location.document_span
+                if carried_statement_location is not None
+                else None
+            ),
+            trusted_claim=trusted_claim,
+            context=search_context,
+        )
+        fixed_decision = reservation.fixed_decision
+        if fixed_decision is None:  # Protected by the trusted request constructor.
+            raise AssertionError("trusted proof reservation lost its fixed decision")
+        trusted_authorities[source_index] = _TrustedProofAuthority(
+            source_index=source_index,
+            claim=trusted_claim,
+            reservation=reservation,
+            decision=fixed_decision,
+        )
+
+    trusted_authorities = _settle_trusted_proof_authority(trusted_authorities)
+    trusted_reservations = tuple(trusted_authorities.values())
+    admitted: list[_AdmittedGeometryStatement] = []
+    joint_positions: list[int] = []
+    joint_requests: list[StatementLocationRequest] = []
+    proof_owner_peers: list[ProofOwnerRequest] = []
+    for statement_index, (statement, admitted_input) in enumerate(
+        zip(statements, admitted_inputs, strict=True)
+    ):
+        (
+            source_index,
+            extraction_part,
+            statement_text,
+            trusted_statement_location,
+            carried_statement_location,
+        ) = admitted_input
+        trusted_proof_authority = trusted_authorities.get(source_index)
+        if carried_statement_location is not None:
+            carried_statement_location = _supersede_carried_proof_selection(
+                carried_statement_location,
+                source_index=source_index,
+                trusted_authorities=trusted_reservations,
             )
+        admitted.append(
+            (
+                source_index,
+                extraction_part,
+                statement_text,
+                trusted_statement_location,
+                carried_statement_location,
+                trusted_proof_authority,
+            )
+        )
+        proof_text = (
+            None
+            if source_index in suppressed_proof_locations
+            else statement.get("proof")
+        )
+        normalized_proof_text = proof_text if isinstance(proof_text, str) else None
+        peer_index = -(statement_index + 1)
+        prepared_scope = _prepared_scope_for_part(
+            extraction_part=extraction_part,
+            document_markdown=document_markdown,
+            context=search_context,
+        )
+        if trusted_proof_authority is not None:
+            proof_owner_peers.append(trusted_proof_authority.reservation)
             if (
                 trusted_statement_location is not None
                 or carried_statement_location is not None
@@ -894,6 +1083,7 @@ def _attach_statement_regions(
             CanonicalStatementLocation | None,
             LocatedSpan,
             StatementRowLocationResult | None,
+            _TrustedProofAuthority | None,
         ]
     ] = []
     for statement_index, (
@@ -902,6 +1092,7 @@ def _attach_statement_regions(
         statement_text,
         trusted_statement_location,
         carried_statement_location,
+        trusted_proof_authority,
     ) in enumerate(admitted):
         fallback_result = joint_results.get(statement_index)
         effective_carried_location = (
@@ -946,6 +1137,7 @@ def _attach_statement_regions(
                 trusted_statement_location,
                 initial_statement_span,
                 effective_carried_location,
+                trusted_proof_authority,
             )
         )
 
@@ -968,6 +1160,7 @@ def _attach_statement_regions(
             trusted_statement_location,
             statement_span,
             carried_statement_location,
+            trusted_proof_authority,
         ) = prepared[statement_index]
         trusted_statement_span = (
             trusted_statement_location.span
@@ -1018,7 +1211,12 @@ def _attach_statement_regions(
             if source_index in suppressed_proof_locations
             else statement.get("proof")
         )
-        trusted_proof_claim = (trusted_proof_claims or {}).get(source_index)
+        trusted_proof_claim = (
+            trusted_proof_authority.claim
+            if trusted_proof_authority is not None
+            and trusted_proof_authority.decision.selected_candidate is not None
+            else None
+        )
         needs_statement_recovery = (
             trusted_statement_location is None
             and statement_span_needs_recovery(
@@ -1034,9 +1232,7 @@ def _attach_statement_regions(
             else None
         )
         recovery_proof_span = (
-            carried_proof_span
-            if carried_proof_span is not None
-            else LocatedSpan(
+            LocatedSpan(
                 source_span=None,
                 document_span=(
                     trusted_proof_claim.span.start,
@@ -1052,6 +1248,13 @@ def _attach_statement_regions(
                 ),
             )
             if trusted_proof_claim is not None
+            else _proof_location_from_decision(
+                trusted_proof_authority.decision,
+                trusted_proof_authority.reservation,
+            )
+            if trusted_proof_authority is not None
+            else carried_proof_span
+            if carried_proof_span is not None
             else LocatedSpan(
                 source_span=None,
                 document_span=None,
@@ -1119,7 +1322,7 @@ def _attach_statement_regions(
         # owner's statement highlight eligibility.
         proof_span = LocatedSpan(source_span=None, document_span=None)
         if isinstance(proof_text, str) and proof_text.strip():
-            if trusted_proof_claim is None and not needs_statement_recovery:
+            if trusted_proof_authority is None and not needs_statement_recovery:
                 recovery_proof_span = (
                     carried_statement_location.proof_location
                     if carried_statement_location is not None
@@ -1345,11 +1548,12 @@ def _attach_statement_regions(
 
         carried_proof_atoms = (
             carried_statement_location.proof_atoms
-            if carried_statement_location is not None
+            if trusted_proof_authority is None
+            and carried_statement_location is not None
             and carried_statement_location.proof_text == proof_text
             else ()
         )
-        final_proof_atom_decision = (
+        final_proof_atom_decision = trusted_proof_authority is not None or (
             carried_statement_location is not None
             and carried_statement_location.proof_text == proof_text
             and carried_statement_location.proof_decision is not None

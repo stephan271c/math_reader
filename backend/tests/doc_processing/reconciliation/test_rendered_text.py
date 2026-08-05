@@ -277,6 +277,49 @@ def test_range_with_one_unlinked_endpoint_does_not_render_partially() -> None:
     )
 
 
+def test_range_with_unsafe_display_never_interpolates_raw_tex() -> None:
+    text = r"Use \crefrange{first}{last}."
+    first = _mention(
+        text,
+        r"\crefrange{first}{last}",
+        mention_id="first",
+        command="crefrange",
+        label="first",
+        target_id="first-target",
+    )
+    last = replace(
+        first,
+        mention_id="last",
+        labels=("last",),
+        target_ids=("last-target",),
+    )
+    result = _result(
+        text,
+        (first, last),
+        (
+            TexReferenceTarget(
+                target_id="first-target",
+                target_kind="label",
+                latex_label="first",
+                display_number="2",
+            ),
+            TexReferenceTarget(
+                target_id="last-target",
+                target_kind="label",
+                latex_label="last",
+                display_number=r"\evil{payload}",
+            ),
+        ),
+    )
+
+    rendered = build_rendered_tex_matching_projection(result).statement_text(
+        result.statements[0]
+    )
+
+    assert rendered == text
+    assert r"\evil" not in rendered
+
+
 @pytest.mark.parametrize(
     ("command", "status", "display_number"),
     [

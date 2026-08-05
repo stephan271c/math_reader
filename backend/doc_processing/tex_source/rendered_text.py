@@ -14,6 +14,7 @@ from .contracts import (
     TexReferenceMention,
     TexReferenceTarget,
     TexSourceSpan,
+    canonical_display_number,
 )
 
 
@@ -105,13 +106,14 @@ def _replacement_text(
             return None
         targets = [targets_by_id.get(mention.target_ids[0]) for mention in mentions]
         display_numbers = [
-            target.display_number.strip()
-            if target is not None and isinstance(target.display_number, str)
-            else ""
+            canonical_display_number(target.display_number)
+            if target is not None
+            else None
             for target in targets
         ]
-        if any(not number for number in display_numbers):
+        if any(number is None for number in display_numbers):
             return None
+        assert display_numbers[0] is not None and display_numbers[1] is not None
         return f"{display_numbers[0]}–{display_numbers[1]}"
 
     if parsed_command not in {"ref", "eqref"}:

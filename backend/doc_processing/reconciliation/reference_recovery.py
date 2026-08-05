@@ -503,6 +503,8 @@ def plan_reference_recoveries(
                 llm.normalized,
                 raw_source=PreparedStatementContent.from_text(row.statement.raw_tex),
             )
+            heading_type: str | None = None
+            heading_label: str | None = None
             if canonical_location is not None:
                 span = canonical_location.span
                 heading = location_index.enclosing_statement_heading(
@@ -521,11 +523,10 @@ def plan_reference_recoveries(
                         and scope.document_start <= heading.start < scope.document_end
                     )
                 ):
-                    row.ocr_heading_type = heading.statement_type
-                    row.ocr_heading_label = heading.label
-                else:
-                    row.ocr_heading_type = None
-                    row.ocr_heading_label = None
+                    heading_type = heading.statement_type
+                    heading_label = heading.label
+            row.ocr_heading_type = heading_type
+            row.ocr_heading_label = heading_label
             eligibility = statement_correction_eligibility(
                 tex_id=row.statement.tex_id,
                 llm_stable_id=llm.stable_id,
@@ -541,8 +542,8 @@ def plan_reference_recoveries(
                 correction_margin=None,
                 number_authority=row.statement.number_authority,
                 tex_canonical_type=row.statement.canonical_type,
-                ocr_heading_type=row.ocr_heading_type,
-                ocr_heading_label=row.ocr_heading_label,
+                ocr_heading_type=heading_type,
+                ocr_heading_label=heading_label,
             )
             row.link_decision = StatementLinkDecision(
                 tex_id=row.statement.tex_id,
@@ -577,8 +578,8 @@ def plan_reference_recoveries(
                 llm_stable_id=llm.stable_id,
                 original_llm_type=llm.payload.type,
                 original_llm_author_label=llm.payload.author_label,
-                ocr_heading_type=row.ocr_heading_type,
-                ocr_heading_label=row.ocr_heading_label,
+                ocr_heading_type=heading_type,
+                ocr_heading_label=heading_label,
             )
             pending.append(
                 _PendingReferenceRecovery(

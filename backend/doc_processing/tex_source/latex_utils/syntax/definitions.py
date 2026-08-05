@@ -16,8 +16,8 @@ from .groups import (
     is_escaped,
     read_command_name,
     read_group,
-    read_optional_groups,
     skip_whitespace,
+    skip_tex_whitespace_and_comments,
 )
 from .spans import merge_spans
 
@@ -54,10 +54,10 @@ def _extract_macro_name(raw: str) -> str | None:
 def _parse_command_definition(
     text: str, start: int, pos: int
 ) -> LatexDefinition | None:
-    pos = skip_whitespace(text, pos)
+    pos = skip_tex_whitespace_and_comments(text, pos)
     if pos < len(text) and text[pos] == "*":
         pos += 1
-    pos = skip_whitespace(text, pos)
+    pos = skip_tex_whitespace_and_comments(text, pos)
 
     macro_name: str | None = None
     macro_group = read_group(text, pos, "{", "}")
@@ -70,16 +70,19 @@ def _parse_command_definition(
             return None
         macro_name, pos = command
 
+    pos = skip_tex_whitespace_and_comments(text, pos)
     arg_count: int | None = 0
     arg_group = read_group(text, pos, "[", "]")
     if arg_group is not None:
         _, pos, arg_raw = arg_group
         arg_raw = arg_raw.strip()
         arg_count = int(arg_raw) if arg_raw.isdigit() else None
+        pos = skip_tex_whitespace_and_comments(text, pos)
         default_group = read_group(text, pos, "[", "]")
         if default_group is not None:
             _, pos, _ = default_group
 
+    pos = skip_tex_whitespace_and_comments(text, pos)
     body_group = read_group(text, pos, "{", "}")
     if body_group is None:
         return LatexDefinition(start, pos, macro_name, None, arg_count)
@@ -111,20 +114,28 @@ def _parse_tex_definition(text: str, start: int, pos: int) -> LatexDefinition | 
 def _parse_environment_definition(
     text: str, start: int, pos: int
 ) -> LatexDefinition | None:
-    pos = skip_whitespace(text, pos)
+    pos = skip_tex_whitespace_and_comments(text, pos)
     if pos < len(text) and text[pos] == "*":
         pos += 1
+    pos = skip_tex_whitespace_and_comments(text, pos)
     name_group = read_group(text, pos, "{", "}")
     if name_group is None:
         return None
     _, pos, _ = name_group
-    pos = read_optional_groups(text, pos)
+    for _ in range(2):
+        pos = skip_tex_whitespace_and_comments(text, pos)
+        optional_group = read_group(text, pos, "[", "]")
+        if optional_group is None:
+            break
+        _, pos, _ = optional_group
 
+    pos = skip_tex_whitespace_and_comments(text, pos)
     begin_group = read_group(text, pos, "{", "}")
     if begin_group is None:
         return LatexDefinition(start, pos, None, None)
     _, pos, begin_body = begin_group
 
+    pos = skip_tex_whitespace_and_comments(text, pos)
     end_group = read_group(text, pos, "{", "}")
     if end_group is None:
         return LatexDefinition(start, pos, None, begin_body)

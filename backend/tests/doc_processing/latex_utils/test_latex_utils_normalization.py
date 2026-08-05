@@ -225,6 +225,31 @@ def test_reference_command_scanner_ignores_comments_and_escaped_starts() -> None
     )
 
 
+def test_reference_command_scanner_honors_precomputed_ignored_spans() -> None:
+    before = r"\ref{before}"
+    ignored = (
+        r"\ref{hidden-ref}\nameref{hidden-name}"
+        r"\crefrange{hidden-first}{hidden-last}"
+    )
+    after = r"\nameref{after}"
+    text = f"{before}{ignored}{after}"
+    ignored_start = len(before)
+
+    commands = scan_reference_commands(
+        text,
+        ignored_spans=((ignored_start, ignored_start + len(ignored)),),
+    )
+
+    assert [(command.command, command.arguments) for command in commands] == [
+        ("ref", ("before",)),
+        ("nameref", ("after",)),
+    ]
+    assert [(command.start, command.end) for command in commands] == [
+        (0, len(before)),
+        (len(before) + len(ignored), len(text)),
+    ]
+
+
 def test_reference_range_scanner_preserves_argument_spans_and_bounded_failure() -> None:
     text = r"prefix \Crefrange{first}{last} suffix"
     (command,) = scan_reference_commands(text)

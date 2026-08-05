@@ -11,6 +11,8 @@ from doc_processing.latex_utils.references.normalization import (
 )
 from doc_processing.latex_utils.statements.normalization import analyze_statement_text
 from doc_processing.matching.evidence import (
+    TokenEditCounts,
+    TokenEvidence,
     TokenEvidenceMemo,
     _ordered_match_and_edit_counts,
     collect_token_evidence,
@@ -139,6 +141,24 @@ def test_profiles_preserve_profile_specific_behavior(
     assert rendered.warnings == offsets.warnings == warnings
 
 
+def test_reference_normalization_shares_only_one_argument_scanner_commands() -> None:
+    one_argument = r"See \cpageref{Secret:Page} and \nameref{Secret:Name}."
+    reference_range = r"See \crefrange{first}{last}."
+
+    assert RenderedAlignmentTokens.from_text(one_argument).values == ("see", "and")
+    assert StatementOffsetTokens.from_text(one_argument).values == (
+        "see",
+        "secret",
+        "page",
+        "and",
+        "secret",
+        "name",
+    )
+    range_tokens = RenderedAlignmentTokens.from_text(reference_range)
+    assert range_tokens.values == ("see", "first", "last")
+    assert range_tokens.warnings == ("unknown_command:crefrange",)
+
+
 @pytest.mark.parametrize("value", [None, False, 0, [1], {"alpha": "beta"}])
 @pytest.mark.parametrize(
     "profile_type",
@@ -204,9 +224,18 @@ def test_exact_token_evidence_matches_general_semantics_without_dp(
 
     evidence = collect_token_evidence(tokens, tokens)
 
-    assert evidence.multiset_overlap_count == len(tokens)
-    assert evidence.ordered_match_count == general_ordered == len(tokens)
-    assert evidence.edits == general_edits
+    expected = TokenEvidence(
+        source_token_count=len(tokens),
+        candidate_token_count=len(tokens),
+        multiset_overlap_count=len(tokens),
+        ordered_match_count=len(tokens),
+        edits=TokenEditCounts(0, 0, 0),
+    )
+    assert evidence == expected
+    assert (general_ordered, general_edits) == (
+        expected.ordered_match_count,
+        expected.edits,
+    )
     assert evidence.source_recall == evidence.candidate_precision == 1.0
 
 
@@ -226,14 +255,15 @@ def test_long_repeated_exact_token_evidence_bypasses_quadratic_dp(
 
     evidence = collect_token_evidence(proof_tokens, proof_tokens)
 
-    assert evidence.multiset_overlap_count == len(proof_tokens)
-    assert evidence.ordered_match_count == len(proof_tokens)
+    token_count = len(proof_tokens)
+    assert evidence == TokenEvidence(
+        source_token_count=token_count,
+        candidate_token_count=token_count,
+        multiset_overlap_count=token_count,
+        ordered_match_count=token_count,
+        edits=TokenEditCounts(0, 0, 0),
+    )
     assert evidence.source_recall == evidence.candidate_precision == 1.0
-    assert (
-        evidence.edits.insertions,
-        evidence.edits.deletions,
-        evidence.edits.substitutions,
-    ) == (0, 0, 0)
 
 
 def test_numba_token_evidence_matches_tie_stable_python_reference() -> None:

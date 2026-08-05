@@ -206,3 +206,15 @@ def test_labels_and_references_keep_searchable_tokens() -> None:
     tokens = _tokens(normalize_search_text(r"\label{thm:main} see \ref{lem:aux}"))
 
     assert {"label", "thm", "main", "ref", "lem", "aux"}.issubset(tokens)
+
+
+def test_search_reference_vocabulary_tracks_one_argument_scanner_commands() -> None:
+    tokens = _tokens(
+        normalize_search_text(
+            r"\cpageref{page:key} \nameref{name:key} \crefrange{first}{last}"
+        )
+    )
+
+    assert {"cpageref", "page", "key", "nameref", "name"}.issubset(tokens)
+    assert {"first", "last"}.issubset(tokens)
+    assert "crefrange" not in tokens

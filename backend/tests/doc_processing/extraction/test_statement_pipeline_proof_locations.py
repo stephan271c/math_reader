@@ -659,6 +659,284 @@ def test_trusted_proof_reserves_same_part_evidence_during_final_geometry() -> No
     assert statements[1]["proof_markdown_start_offset"] is None
 
 
+def test_trusted_proof_supersedes_carried_same_part_selection_without_research(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    trusted_text = "The trusted conclusion holds."
+    carried_text = "The carried conclusion holds."
+    fallback_text = "The fallback statement remains independently locatable."
+    proof_text = "The shared derivation establishes the conclusion."
+    markdown = "\n\n".join([trusted_text, carried_text, fallback_text, proof_text])
+    part = _proof_location_part(markdown)
+    [trusted_location] = locate_statement_rows_joint(
+        [StatementLocationRequest(trusted_text, part)],
+        document_markdown=markdown,
+    )
+    [carried_location] = locate_statement_rows_joint(
+        [StatementLocationRequest(carried_text, part, proof_text)],
+        document_markdown=markdown,
+    )
+    assert trusted_location.canonical_location is not None
+    assert carried_location.proof_decision is not None
+    assert carried_location.proof_decision.selected_candidate is not None
+
+    statements = [
+        _statement_payload(statement=trusted_text, proof=proof_text),
+        _statement_payload(statement=carried_text, proof=proof_text),
+        _statement_payload(statement=fallback_text),
+    ]
+    for index, statement in enumerate(statements):
+        statement["index"] = index
+
+    searched_statement_texts: list[str] = []
+    fixed_peer_reasons: list[str] = []
+    original_locate = region_enrichment_module.locate_statement_rows_joint
+
+    def capture_location_authority(requests, **kwargs):  # type: ignore[no-untyped-def]
+        searched_statement_texts.extend(request.statement_text for request in requests)
+        fixed_peer_reasons.extend(
+            peer.fixed_decision.reason
+            for peer in kwargs["proof_owner_peers"]
+            if peer.fixed_decision is not None
+        )
+        return original_locate(requests, **kwargs)
+
+    monkeypatch.setattr(
+        region_enrichment_module,
+        "locate_statement_rows_joint",
+        capture_location_authority,
+    )
+    proof_start = markdown.index(proof_text)
+    _attach_statement_regions(
+        statements,
+        document_markdown=markdown,
+        statement_part_contexts={0: part, 1: part, 2: part},
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=[[_ocr_block(0, markdown)]],
+        ),
+        config=EnrichmentConfig(highlight_max_block_span=1),
+        trusted_statement_locations={0: trusted_location.canonical_location},
+        trusted_proof_claims={
+            0: region_enrichment_module._TrustedProofClaim(
+                span=TextSpan(proof_start, proof_start + len(proof_text)),
+                geometry_method="exact_normalized",
+                source_location_method="exact_tokens",
+                proof_text_origin="llm",
+                decision="already_complete",
+            )
+        },
+        carried_statement_locations={1: carried_location},
+    )
+
+    assert searched_statement_texts == [fallback_text]
+    assert set(fixed_peer_reasons) == {
+        "fixed_llm_already_complete_exact_tokens",
+        "superseded_by_trusted_proof",
+    }
+    assert statements[0]["proof_markdown_start_offset"] == proof_start
+    assert statements[0]["proof_markdown_end_offset"] == proof_start + len(proof_text)
+    [trusted_atom] = statements[0]["proof_location"]["atoms"]
+    assert trusted_atom["method"] == "exact_normalized"
+    assert trusted_atom["anomalies"] == ["fixed_proof_origin:llm:exact_tokens"]
+    assert statements[1]["proof"] == proof_text
+    assert statements[1]["proof_markdown_start_offset"] is None
+    assert statements[1]["proof_markdown_end_offset"] is None
+    assert statements[1]["proof_pdf_regions"] == []
+    assert statements[1]["proof_line_regions"] == []
+    assert statements[1]["proof_location"]["atoms"] == []
+
+
+def test_partial_trusted_proof_overlap_supersedes_carried_selection() -> None:
+    trusted_statement = "The trusted statement holds."
+    carried_statement = "The carried statement holds."
+    trusted_proof = "Trusted derivation with a shared overlap"
+    carried_proof = "shared overlap and a carried ending"
+    proof_source = "Trusted derivation with a shared overlap and a carried ending"
+    markdown = "\n\n".join([trusted_statement, carried_statement, proof_source])
+    part = _proof_location_part(markdown)
+    [trusted_location] = locate_statement_rows_joint(
+        [StatementLocationRequest(trusted_statement, part)],
+        document_markdown=markdown,
+    )
+    [carried_location] = locate_statement_rows_joint(
+        [StatementLocationRequest(carried_statement, part, carried_proof)],
+        document_markdown=markdown,
+    )
+    assert trusted_location.canonical_location is not None
+    assert carried_location.proof_location is not None
+    trusted_start = markdown.index(trusted_proof)
+
+    statements = [
+        _statement_payload(statement=trusted_statement, proof=trusted_proof),
+        _statement_payload(statement=carried_statement, proof=carried_proof),
+    ]
+    for index, statement in enumerate(statements):
+        statement["index"] = index
+
+    _attach_statement_regions(
+        statements,
+        document_markdown=markdown,
+        statement_part_contexts={0: part, 1: part},
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=[[_ocr_block(0, markdown)]],
+        ),
+        config=EnrichmentConfig(highlight_max_block_span=1),
+        trusted_statement_locations={0: trusted_location.canonical_location},
+        trusted_proof_claims={
+            0: region_enrichment_module._TrustedProofClaim(
+                span=TextSpan(trusted_start, trusted_start + len(trusted_proof)),
+                geometry_method="exact_raw",
+                source_location_method="exact_raw",
+                proof_text_origin="ocr",
+                decision="attached",
+            )
+        },
+        carried_statement_locations={1: carried_location},
+    )
+
+    assert statements[0]["proof_markdown_start_offset"] == trusted_start
+    assert statements[0]["proof_markdown_end_offset"] == trusted_start + len(
+        trusted_proof
+    )
+    assert statements[1]["proof_markdown_start_offset"] is None
+    assert statements[1]["proof_location"]["atoms"] == []
+
+
+def test_identical_trusted_and_carried_offsets_in_other_parts_both_publish() -> None:
+    trusted_statement = "The first source statement holds."
+    carried_statement = "The second source statement holds."
+    proof_text = "The shared document derivation is independently owned."
+    markdown = "\n\n".join([trusted_statement, carried_statement, proof_text])
+    trusted_part = _proof_location_part(
+        markdown,
+        part_name="trusted.json",
+        source_chunk_id="trusted",
+    )
+    carried_part = _proof_location_part(
+        markdown,
+        part_name="carried.json",
+        source_chunk_id="carried",
+    )
+    [trusted_location] = locate_statement_rows_joint(
+        [StatementLocationRequest(trusted_statement, trusted_part)],
+        document_markdown=markdown,
+    )
+    [carried_location] = locate_statement_rows_joint(
+        [StatementLocationRequest(carried_statement, carried_part, proof_text)],
+        document_markdown=markdown,
+    )
+    assert trusted_location.canonical_location is not None
+    proof_start = markdown.index(proof_text)
+    statements = [
+        _statement_payload(statement=trusted_statement, proof=proof_text),
+        _statement_payload(statement=carried_statement, proof=proof_text),
+    ]
+    for index, statement in enumerate(statements):
+        statement["index"] = index
+
+    _attach_statement_regions(
+        statements,
+        document_markdown=markdown,
+        statement_part_contexts={0: trusted_part, 1: carried_part},
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=[[_ocr_block(0, markdown)]],
+        ),
+        config=EnrichmentConfig(highlight_max_block_span=1),
+        trusted_statement_locations={0: trusted_location.canonical_location},
+        trusted_proof_claims={
+            0: region_enrichment_module._TrustedProofClaim(
+                span=TextSpan(proof_start, proof_start + len(proof_text)),
+                geometry_method="exact_raw",
+                source_location_method="exact_raw",
+                proof_text_origin="ocr",
+                decision="attached",
+            )
+        },
+        carried_statement_locations={1: carried_location},
+    )
+
+    assert statements[0]["proof_markdown_start_offset"] == proof_start
+    assert statements[1]["proof_markdown_start_offset"] == proof_start
+    assert statements[0]["proof_location"]["atoms"]
+    assert statements[1]["proof_location"]["atoms"]
+
+
+def test_conflicting_trusted_proofs_omit_geometry_with_body_free_diagnostic(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    first_statement = "The first trusted statement holds."
+    second_statement = "The second trusted statement holds."
+    proof_text = "The inconsistent trusted derivation must not choose by order."
+    markdown = "\n\n".join([first_statement, second_statement, proof_text])
+    part = _proof_location_part(markdown)
+    first_location, second_location = locate_statement_rows_joint(
+        [
+            StatementLocationRequest(first_statement, part),
+            StatementLocationRequest(second_statement, part),
+        ],
+        document_markdown=markdown,
+    )
+    assert first_location.canonical_location is not None
+    assert second_location.canonical_location is not None
+    proof_start = markdown.index(proof_text)
+    trusted_claim = region_enrichment_module._TrustedProofClaim(
+        span=TextSpan(proof_start, proof_start + len(proof_text)),
+        geometry_method="exact_raw",
+        source_location_method="exact_raw",
+        proof_text_origin="ocr",
+        decision="attached",
+    )
+    statements = [
+        _statement_payload(statement=first_statement, proof=proof_text),
+        _statement_payload(statement=second_statement, proof=proof_text),
+    ]
+    for index, statement in enumerate(statements):
+        statement["index"] = index
+
+    with caplog.at_level("WARNING"):
+        _attach_statement_regions(
+            statements,
+            document_markdown=markdown,
+            statement_part_contexts={0: part, 1: part},
+            layout_context=_pdf_backed_layout_context(
+                document_id="doc",
+                markdown_text=markdown,
+                ocr_blocks=[[_ocr_block(0, markdown)]],
+            ),
+            config=EnrichmentConfig(highlight_max_block_span=1),
+            trusted_statement_locations={
+                0: first_location.canonical_location,
+                1: second_location.canonical_location,
+            },
+            trusted_proof_claims={0: trusted_claim, 1: trusted_claim},
+        )
+
+    for statement in statements:
+        assert statement["proof"] == proof_text
+        assert statement["proof_markdown_start_offset"] is None
+        assert statement["proof_markdown_end_offset"] is None
+        assert statement["proof_pdf_regions"] == []
+        assert statement["proof_line_regions"] == []
+        assert statement["proof_location"]["atoms"] == []
+    conflict_messages = [
+        record.getMessage()
+        for record in caplog.records
+        if "Conflicting trusted proof reservations" in record.getMessage()
+    ]
+    assert len(conflict_messages) == 1
+    assert "owner_count=2" in conflict_messages[0]
+    assert "overlap_count=1" in conflict_messages[0]
+    assert proof_text not in caplog.text
+    assert first_statement not in caplog.text
+    assert second_statement not in caplog.text
+
+
 def test_trusted_proof_does_not_suppress_fallback_statement_location() -> None:
     statement_text = "The owner statement remains locatable."
     proof_text = "The trusted derivation establishes the conclusion."

@@ -9,7 +9,7 @@ look like ordinary prose.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from typing import Any, Callable
 
@@ -42,6 +42,7 @@ from doc_processing.latex_utils.references.semantics import (
 from doc_processing.latex_utils.statements.types import ABSOLUTE_TYPE_GROUP
 
 from ...reference_linking.mention_contracts import ReferenceMention
+from ..syntax.spans import merge_spans
 
 NormalizeTypeFn = Callable[[Any], str | None]
 NormalizeReferenceLabelFn = Callable[[Any], str | None]
@@ -618,14 +619,38 @@ def parse_reference_mention(
     return None
 
 
+def _mention_is_executed(
+    mention: ReferenceMention,
+    ignored_spans: tuple[tuple[int, int], ...],
+) -> bool:
+    if mention.char_start is None or mention.char_end is None:
+        return True
+    if mention.command is not None:
+        return not any(
+            start <= mention.char_start < end for start, end in ignored_spans
+        )
+    return not any(
+        mention.char_start < end and start < mention.char_end
+        for start, end in ignored_spans
+    )
+
+
 def extract_reference_mentions_from_text(
     text: str,
     *,
     reference_policy: ReferencePolicy,
     source_type_names: Mapping[str, str] | None = None,
+    ignored_spans: Iterable[tuple[int, int]] = (),
 ) -> list[ReferenceMention]:
     """Extract mentions from free text and deduplicate by visible mention key."""
-    scanned_commands = scan_reference_commands(text)
+    ignored = tuple(
+        merge_spans(
+            (max(0, start), min(len(text), end))
+            for start, end in ignored_spans
+            if start < end and end > 0 and start < len(text)
+        )
+    )
+    scanned_commands = scan_reference_commands(text, ignored_spans=ignored)
     mentions: list[ReferenceMention] = []
     semantic_group_mentions: list[ReferenceMention] = []
     for group_mention in _semantic_citation_group_mentions_from_text(text):
@@ -641,6 +666,11 @@ def extract_reference_mentions_from_text(
                     },
                 )
             )
+    semantic_group_mentions = [
+        mention
+        for mention in semantic_group_mentions
+        if _mention_is_executed(mention, ignored)
+    ]
     mentions.extend(semantic_group_mentions)
 
     for command in scanned_commands:
@@ -738,6 +768,9 @@ def extract_reference_mentions_from_text(
             continue
         mentions.append(mention)
 
+    mentions = [
+        mention for mention in mentions if _mention_is_executed(mention, ignored)
+    ]
     mentions = _drop_truncated_group_members(mentions)
 
     for match in EQUATION_MENTION_RE.finditer(text):
@@ -804,6 +837,10 @@ def extract_reference_mentions_from_text(
                         metadata={"target": None},
                     )
                 )
+
+    mentions = [
+        mention for mention in mentions if _mention_is_executed(mention, ignored)
+    ]
 
     deduped: list[ReferenceMention] = []
     seen: set[tuple[object, ...]] = set()

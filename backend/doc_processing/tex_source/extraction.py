@@ -13,7 +13,6 @@ from typing import Literal, cast
 
 from doc_processing.latex_utils.references.normalization import (
     SourceLabelKey,
-    normalize_label_canonical,
     normalize_reference_label_canonical,
     normalize_source_label_key,
     normalize_source_statement_type,
@@ -46,6 +45,7 @@ from .contracts import (
     TexSourceSpan,
     TexStatement,
     TexStatementNumberAuthority,
+    canonical_display_number,
     proof_owner_type_is_compatible,
 )
 from .latex_parser.equation_candidates import extract_equation_candidates
@@ -73,13 +73,11 @@ from .latex_utils.statements.aliases import (
 )
 from .latex_utils.statements.discovery import discover_statement_environment_types
 from .latex_utils.syntax.environments import LatexDocumentScan, scan_latex_document
-from .latex_utils.syntax.comments import CommentIndex
-from .latex_utils.syntax.definitions import collect_latex_definition_spans
 from .latex_utils.syntax.math_spans import (
     EQUATION_ENV_NAMES,
-    collect_latex_protected_spans,
+    collect_latex_nonexecuted_spans,
 )
-from .latex_utils.syntax.spans import is_position_in_spans, merge_spans
+from .latex_utils.syntax.spans import is_position_in_spans
 from .reference_linking.mention_resolver import (
     ReferenceResolutionPolicy,
     resolve_reference_mention,
@@ -101,8 +99,8 @@ _OWNER_TYPE_SUFFIX_RE = re.compile(
     rf"\b(?P<type>{_OWNER_TYPE_PATTERN})(?!\w)\s*[~ ]*$",
     re.I,
 )
+# Proof-title ownership is a semantic subset, not the scanner's syntax vocabulary.
 _PROOF_OWNER_REFERENCE_COMMANDS = frozenset({"ref", "autoref", "cref", "eqref"})
-_CANONICAL_STATEMENT_NUMBER_RE = re.compile(r"^(?:[A-Za-z]?\d+(?:\.\d+)*|[A-Za-z]+)$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -313,43 +311,19 @@ def _prepared_statement_number_label(
     return _PreparedStatementNumberLabel(role="none")
 
 
-def _canonical_statement_number(raw: str | None) -> str | None:
-    normalized = normalize_label_canonical(raw)
-    if (
-        normalized is None
-        or _CANONICAL_STATEMENT_NUMBER_RE.fullmatch(normalized) is None
-    ):
-        return None
-    return normalized
-
-
 def _active_label_definition_counts(
     *,
     graph: SourceGraph,
-    source_texts: Mapping[str, str],
     label_occurrences: tuple[RawLabelOccurrence, ...],
+    nonexecuted_spans: Mapping[str, list[tuple[int, int]]],
 ) -> dict[SourceLabelKey, int]:
     """Count executable label definitions in include-expanded source order."""
-
-    blocked_by_source: dict[str, list[tuple[int, int]]] = {}
-    for source_file, source_text in source_texts.items():
-        comments = CommentIndex.from_text(source_text)
-        blocked_by_source[source_file] = merge_spans(
-            collect_latex_definition_spans(
-                source_text,
-                is_commented=comments.contains,
-            )
-            + collect_latex_protected_spans(
-                source_text,
-                is_commented=comments.contains,
-            )
-        )
 
     counts: dict[SourceLabelKey, int] = defaultdict(int)
     for occurrence in label_occurrences:
         raw_offset = occurrence.char_span[0]
         if is_position_in_spans(
-            blocked_by_source.get(occurrence.source_file_rel, ()),
+            nonexecuted_spans.get(occurrence.source_file_rel, ()),
             raw_offset,
         ):
             continue
@@ -387,7 +361,7 @@ def _statement_number_authority(
     display_number = (
         aux.label_to_display_number.get(label) if label is not None else None
     )
-    canonical = _canonical_statement_number(display_number)
+    canonical = canonical_display_number(display_number)
     evidence = aux.label_mapping_evidence.get(label) if label is not None else None
     reason: StatementNumberAuthorityReason
     if prepared_label.role == "none":
@@ -983,6 +957,7 @@ def _parse_owner_mentions(
     statements: tuple[TexStatement, ...],
     proofs: tuple[TexProofCandidate, ...],
     reference_policy: ReferencePolicy,
+    nonexecuted_spans: Mapping[str, list[tuple[int, int]]],
 ) -> dict[tuple[ReferenceOwnerKind, str], tuple[ReferenceMention, ...]]:
     source_type_names: dict[str, str] = {}
     for statement in statements:
@@ -994,17 +969,28 @@ def _parse_owner_mentions(
         for surface in (statement.display_type, statement.source_environment):
             if surface:
                 source_type_names[surface] = discriminator
-    return {
-        (owner_kind, owner_id): tuple(
+    parsed: dict[tuple[ReferenceOwnerKind, str], tuple[ReferenceMention, ...]] = {}
+    for owner_kind, owner_id, raw_tex, owner_span, _ in _reference_owners(
+        statements, proofs
+    ):
+        relative_ignored_spans = [
+            (
+                max(start, owner_span.char_start) - owner_span.char_start,
+                min(end, owner_span.char_end) - owner_span.char_start,
+            )
+            for start, end in nonexecuted_spans.get(owner_span.source_file, ())
+            if start < owner_span.char_end and owner_span.char_start < end
+        ]
+        parsed[(owner_kind, owner_id)] = tuple(
             replace(mention, metadata=MappingProxyType(dict(mention.metadata)))
             for mention in extract_reference_mentions_from_text(
                 raw_tex,
                 reference_policy=reference_policy,
                 source_type_names=source_type_names,
+                ignored_spans=relative_ignored_spans,
             )
         )
-        for owner_kind, owner_id, raw_tex, _, _ in _reference_owners(statements, proofs)
-    }
+    return parsed
 
 
 def _resolve_owner_mentions(
@@ -1094,8 +1080,7 @@ def _resolve_owner_mentions(
                 for row in rows
             )
             displayable_pair = linked_pair and all(
-                isinstance(row.chosen_target.display_number, str)
-                and bool(row.chosen_target.display_number.strip())
+                canonical_display_number(row.chosen_target.display_number) is not None
                 for row in rows
                 if row.chosen_target is not None
             )
@@ -1283,6 +1268,10 @@ def prepare_tex_directory(
         relative: analysis.files[relative].graph_comment_mask
         for relative in graph.reachable_files
     }
+    nonexecuted_spans = {
+        relative: collect_latex_nonexecuted_spans(text)
+        for relative, text in source_texts.items()
+    }
 
     statement_type_discovery = discover_statement_environment_types(source_texts)
     statement_env_names = list(statement_type_discovery.environment_names)
@@ -1379,6 +1368,7 @@ def prepare_tex_directory(
         structural_statements,
         proof_candidates,
         effective_policy,
+        nonexecuted_spans,
     )
     blocked_spans = _collect_blocked_spans(statement_facts)
     reference_facts: list[ParsedReferenceObjectFact] = []
@@ -1436,8 +1426,8 @@ def prepare_tex_directory(
     )
     active_label_definition_counts = _active_label_definition_counts(
         graph=graph,
-        source_texts=source_texts,
         label_occurrences=label_occurrences,
+        nonexecuted_spans=nonexecuted_spans,
     )
     non_math_label_scopes = collect_non_math_label_scopes(label_occurrences)
     reference_facts.extend(collect_non_math_label_objects(label_occurrences))

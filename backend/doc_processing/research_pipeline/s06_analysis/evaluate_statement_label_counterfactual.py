@@ -39,7 +39,16 @@ from doc_processing.references.tex_overlay import (
     TexReferenceProjectionResult,
     project_reconciled_tex_statement_reference_edges,
 )
-from doc_processing.tex_source.contracts import TexExtractionResult
+from doc_processing.tex_source.contracts import (
+    AuxCompilationResult,
+    ProofOwnershipResolution,
+    TexDocumentPosition,
+    TexExtractionResult,
+    TexProofCandidate,
+    TexSourceSpan,
+    TexStatement,
+    TexStatementDisplayProjection,
+)
 
 from .evaluate_reconciliation_corpus import _paper_id
 from .run_statement_repair_evaluation import (
@@ -48,25 +57,18 @@ from .run_statement_repair_evaluation import (
 )
 
 
-COUNTERFACTUAL_SCHEMA_VERSION = "statement-authority-counterfactual-v2"
+CURRENT_EVALUATION_SCHEMA_VERSION = "statement-authority-counterfactual-v2"
 MAX_REJECTION_EXAMPLES = 24
 MAX_POLICY_EXAMPLES = 12
-REVIEWED_PROOF_DECISION_SCHEMA_VERSION = "reviewed-proof-heading-decisions-v1"
+REVIEWED_PROOF_DECISION_SCHEMA_VERSION = "reviewed-proof-policy-controls-v2"
 _PROOF_CONTROL_NAMES = {"numbered", "bare", "contradictory", "no_tex"}
-_PROOF_OUTCOMES = {"attached", "retained", "rejected", "abstained"}
+_PROOF_HISTORICAL_OUTCOMES = {"attached", "retained", "rejected", "abstained"}
+_PROOF_CURRENT_OUTCOMES = _PROOF_HISTORICAL_OUTCOMES | {
+    "candidate_reattached",
+}
 _REVIEWED_PROOF_DECISIONS_PATH = Path(__file__).with_name(
     "reviewed_pre_removal_proof_decisions.json"
 )
-_REQUIRED_PROOF_CASES = {
-    "numbered-heading-no-tex": ("numbered", False, "attached"),
-    "bare-heading-no-tex": ("bare", False, "attached"),
-    "contradictory-heading-existing-proof": (
-        "contradictory",
-        False,
-        "rejected",
-    ),
-    "no-tex-unowned-proof": ("no_tex", False, "attached"),
-}
 _REVIEWED_PROOF_ROOT_KEYS = {"schema_version", "cases"}
 _REVIEWED_PROOF_CASE_KEYS = {
     "case_id",
@@ -112,11 +114,15 @@ def _reviewed_proof_identity(
         )
     raw_type = value["type"]
     raw_label = value["label"]
-    if not isinstance(raw_type, str) or not raw_type or len(raw_type) > 32:
-        raise ValueError(f"reviewed proof {field_name} type is invalid")
-    canonical_type = normalize_type(raw_type)
-    if canonical_type is None or canonical_type != raw_type:
-        raise ValueError(f"reviewed proof {field_name} type must be canonical")
+    if raw_type is None:
+        if not nullable or raw_label is not None:
+            raise ValueError(f"reviewed proof {field_name} type is invalid")
+    else:
+        if not isinstance(raw_type, str) or not raw_type or len(raw_type) > 32:
+            raise ValueError(f"reviewed proof {field_name} type is invalid")
+        canonical_type = normalize_type(raw_type)
+        if canonical_type is None or canonical_type != raw_type:
+            raise ValueError(f"reviewed proof {field_name} type must be canonical")
     if raw_label is not None:
         if not isinstance(raw_label, str) or not raw_label or len(raw_label) > 32:
             raise ValueError(f"reviewed proof {field_name} label is invalid")
@@ -140,7 +146,7 @@ def _reviewed_proof_cases(
     raw_cases = reviewed["cases"]
     if not isinstance(raw_cases, list):
         raise ValueError("reviewed proof decisions require a case list")
-    if len(raw_cases) != len(_REQUIRED_PROOF_CASES):
+    if len(raw_cases) != len(_PROOF_CONTROL_NAMES):
         raise ValueError("reviewed proof decisions require exact case coverage")
 
     cases: list[dict[str, object]] = []
@@ -159,13 +165,13 @@ def _reviewed_proof_cases(
             raise ValueError("reviewed proof decision requires a case id")
         if case_id in seen_ids:
             raise ValueError("reviewed proof decision case ids must be unique")
-        if control not in _PROOF_CONTROL_NAMES or historical not in _PROOF_OUTCOMES:
+        if (
+            control not in _PROOF_CONTROL_NAMES
+            or historical not in _PROOF_HISTORICAL_OUTCOMES
+        ):
             raise ValueError("reviewed proof decision has an invalid bounded outcome")
         if type(tex_available) is not bool:
             raise ValueError("reviewed proof tex_available must be boolean")
-        required = _REQUIRED_PROOF_CASES.get(case_id)
-        if required is None or (control, tex_available, historical) != required:
-            raise ValueError("reviewed proof decision does not match required coverage")
         if control in seen_controls:
             raise ValueError("reviewed proof decision controls must be unique")
         statement_identity = _reviewed_proof_identity(
@@ -190,7 +196,7 @@ def _reviewed_proof_cases(
                 "historical_outcome": historical,
             }
         )
-    if seen_ids != set(_REQUIRED_PROOF_CASES) or seen_controls != _PROOF_CONTROL_NAMES:
+    if seen_controls != _PROOF_CONTROL_NAMES:
         raise ValueError("reviewed proof decisions require exact case/control coverage")
     return tuple(cases)
 
@@ -205,12 +211,87 @@ def load_reviewed_proof_policy_decisions() -> dict[str, object]:
     return reviewed
 
 
+def _reviewed_control_tex_result(
+    *,
+    index: int,
+    statement_type: str,
+    body: str,
+    candidate_proof: str,
+    rendered_heading: str | None,
+) -> TexExtractionResult:
+    """Build the smallest typed TeX authority needed by one reviewed control."""
+
+    statement_id = f"reviewed-statement-{index + 1}"
+    source_span = TexSourceSpan(
+        "reviewed-proof-policy-control.tex",
+        index * 100,
+        index * 100 + len(body),
+        index + 1,
+        index + 1,
+    )
+    statement = TexStatement(
+        tex_id=statement_id,
+        canonical_type=statement_type,
+        environment_name=statement_type,
+        latex_label=None,
+        display_number=None,
+        raw_tex=body,
+        span=source_span,
+        source_order=index * 2,
+        document_position=TexDocumentPosition(index, 0),
+    )
+    proof_candidates: tuple[TexProofCandidate, ...] = ()
+    proof_display_projections: dict[str, TexStatementDisplayProjection] = {}
+    if rendered_heading is not None:
+        proof_id = f"reviewed-proof-{index + 1}"
+        proof_candidates = (
+            TexProofCandidate(
+                proof_id=proof_id,
+                raw_tex=candidate_proof,
+                span=TexSourceSpan(
+                    "reviewed-proof-policy-control.tex",
+                    index * 100 + len(body) + 1,
+                    index * 100 + len(body) + 1 + len(candidate_proof),
+                    index + 1,
+                    index + 1,
+                ),
+                source_order=index * 2 + 1,
+                title=rendered_heading,
+                ownership=ProofOwnershipResolution(
+                    status="resolved",
+                    claim_kind="structural",
+                    owner_statement_id=statement_id,
+                    method="structural",
+                ),
+                document_position=TexDocumentPosition(index, len(body) + 1),
+            ),
+        )
+        proof_display_projections[proof_id] = TexStatementDisplayProjection(
+            status="rendered",
+            markdown=candidate_proof,
+        )
+    return TexExtractionResult(
+        schema_version=1,
+        status="available",
+        selected_root="reviewed-proof-policy-control.tex",
+        reachable_files=("reviewed-proof-policy-control.tex",),
+        alternative_roots=(),
+        source_tree_hash=f"reviewed-proof-policy-control-{index + 1}",
+        statements=(statement,),
+        proof_candidates=proof_candidates,
+        reference_mentions=(),
+        reference_targets=(),
+        aux=AuxCompilationResult(),
+        proof_display_projections=proof_display_projections,
+    )
+
+
 def evaluate_current_proof_policy_controls(
     reviewed: Mapping[str, object],
-) -> dict[str, str]:
-    """Derive bounded control outcomes through the production reconciliation API."""
+) -> dict[str, dict[str, object]]:
+    """Derive bounded control facts through the production reconciliation API."""
 
-    outcomes: dict[str, str] = {}
+    controls: dict[str, dict[str, object]] = {}
     for index, case in enumerate(_reviewed_proof_cases(reviewed)):
         case_id = str(case["case_id"])
         control = str(case["control"])
@@ -219,20 +300,38 @@ def evaluate_current_proof_policy_controls(
             raise AssertionError("validated statement identity was not retained")
         statement_type = str(identity["type"])
         author_label = identity["label"]
-        body = f"Every bounded policy control {index + 1} has a unique stable witness."
-        proof = f"The bounded production control proof {index + 1} is complete."
-        if control == "numbered":
-            heading = f"Proof of {statement_type.title()} {author_label}."
-        elif control == "bare":
-            heading = "Proof."
-        elif control == "contradictory":
-            heading = "Proof of Theorem 99."
+        heading_identity = case["heading_identity"]
+        if heading_identity is None:
+            rendered_heading = None
         else:
-            heading = "Detached explanatory text."
-        existing_proof = proof if control == "contradictory" else None
-        markdown = (
-            f"{statement_type.title()} {author_label}. {body}\n\n{heading}\n{proof}"
+            if not isinstance(heading_identity, dict):  # Guaranteed by validation.
+                raise AssertionError("validated heading identity was not retained")
+            heading_type = heading_identity["type"]
+            heading_label = heading_identity["label"]
+            if heading_type is None:
+                rendered_heading = "Proof."
+            else:
+                rendered_heading = f"Proof of {str(heading_type).title()}"
+                if heading_label is not None:
+                    rendered_heading += f" {heading_label}"
+                rendered_heading += "."
+        body = f"Every bounded policy control {index + 1} has a unique stable witness."
+        existing_proof = (
+            f"The retained pre-existing proof witness {index + 1} remains authoritative."
+            if control == "contradictory"
+            else None
         )
+        candidate_proof = f"The independently discovered candidate proof witness {index + 1} is complete."
+        statement_heading = statement_type.title()
+        if author_label is not None:
+            statement_heading += f" {author_label}"
+        statement_heading += "."
+        markdown_parts = [
+            f"{statement_heading} {body}",
+            *([rendered_heading] if rendered_heading is not None else []),
+            candidate_proof,
+        ]
+        markdown = "\n\n".join(markdown_parts)
         start = markdown.index(body)
         statement = FlattenedStatement.from_payload(
             {
@@ -249,20 +348,56 @@ def evaluate_current_proof_policy_controls(
                 "part_statement_index": 0,
             }
         )
+        tex_result = (
+            _reviewed_control_tex_result(
+                index=index,
+                statement_type=statement_type,
+                body=body,
+                candidate_proof=candidate_proof,
+                rendered_heading=rendered_heading,
+            )
+            if case["tex_available"] is True
+            else None
+        )
         result = reconcile_statements(
             (statement,),
             markdown_text=markdown,
-            tex_result=None,
+            tex_result=tex_result,
             llm_spans={0: (start, start + len(body))},
         )
         current_proof = result.statements[0]["proof"]
         if existing_proof is not None:
-            outcomes[case_id] = (
-                "retained" if current_proof == existing_proof else "rejected"
-            )
+            if current_proof == existing_proof:
+                outcome = "retained"
+            elif current_proof == candidate_proof:
+                outcome = "candidate_reattached"
+            else:
+                outcome = "rejected"
         else:
-            outcomes[case_id] = "attached" if current_proof is not None else "abstained"
-    return outcomes
+            outcome = "attached" if current_proof == candidate_proof else "abstained"
+        controls[case_id] = {
+            "outcome": outcome,
+            "constructed_statement_heading": statement_heading,
+            "reconciled_author_label": result.statements[0]["author_label"],
+            "rendered_heading": rendered_heading,
+            "tex_input_status": "available" if tex_result is not None else "absent",
+            "proof_candidate_count": (
+                len(tex_result.proof_candidates) if tex_result is not None else 0
+            ),
+            "constructed_tex_proof_title": (
+                tex_result.proof_candidates[0].title
+                if tex_result is not None and len(tex_result.proof_candidates) == 1
+                else None
+            ),
+            "proof_decision": (
+                result.proof_decisions[0].decision if result.proof_decisions else None
+            ),
+            "retained_existing_proof": current_proof == existing_proof
+            if existing_proof is not None
+            else None,
+            "attached_candidate_proof": current_proof == candidate_proof,
+        }
+    return controls
 
 
 def reviewed_proof_policy_comparison(
@@ -280,7 +415,7 @@ def reviewed_proof_policy_comparison(
 
 def compare_reviewed_proof_policy_decisions(
     reviewed: Mapping[str, object],
-    current_outcomes: Mapping[str, str],
+    current_controls: Mapping[str, Mapping[str, object]],
     *,
     include_details: bool = True,
 ) -> dict[str, object]:
@@ -291,8 +426,11 @@ def compare_reviewed_proof_policy_decisions(
         case_id = str(raw["case_id"])
         control = raw["control"]
         historical = raw["historical_outcome"]
-        current = current_outcomes.get(case_id)
-        if current not in _PROOF_OUTCOMES:
+        current_control = current_controls.get(case_id)
+        if not isinstance(current_control, Mapping):
+            raise ValueError(f"current proof control is missing for {case_id!r}")
+        current = current_control.get("outcome")
+        if current not in _PROOF_CURRENT_OUTCOMES:
             raise ValueError(f"current proof outcome is missing for {case_id!r}")
         cases.append(
             {
@@ -306,7 +444,7 @@ def compare_reviewed_proof_policy_decisions(
                 "changed": historical != current,
             }
         )
-    if set(current_outcomes) != {str(case["case_id"]) for case in cases}:
+    if set(current_controls) != {str(case["case_id"]) for case in cases}:
         raise ValueError("current proof outcomes do not match reviewed case identities")
     historical_counts = Counter(str(case["historical_outcome"]) for case in cases)
     current_counts = Counter(str(case["current_outcome"]) for case in cases)
@@ -614,18 +752,6 @@ def _policy_counts(
     }
 
 
-def _numeric_delta(current: object, baseline: object) -> object:
-    if isinstance(current, Mapping) and isinstance(baseline, Mapping):
-        return {
-            str(key): _numeric_delta(current.get(key, 0), baseline.get(key, 0))
-            for key in sorted(set(current) | set(baseline), key=str)
-            if key != "tex_to_final_mapping_sha256"
-        }
-    if isinstance(current, int) and not isinstance(current, bool):
-        return current - (baseline if isinstance(baseline, int) else 0)
-    return current
-
-
 def _policy_examples(
     *, paper_id: str, result: ReconciliationResult
 ) -> list[dict[str, object]]:
@@ -658,66 +784,32 @@ def _policy_examples(
     return examples
 
 
-def evaluate_paper_counterfactual(
+def evaluate_current_paper(
     *,
     paper_id: str,
     tex_result: TexExtractionResult,
     llm_rows: Sequence[FlattenedStatement],
-    baseline_reconciliation: ReconciliationResult,
-    counterfactual_reconciliation: ReconciliationResult,
-    baseline_projection: TexReferenceProjectionResult | None = None,
-    counterfactual_projection: TexReferenceProjectionResult | None = None,
+    current_reconciliation: ReconciliationResult,
+    current_projection: TexReferenceProjectionResult | None = None,
     include_details: bool = True,
 ) -> dict[str, object]:
-    """Compare the former strict veto and complete qualified production policy."""
+    """Summarize one current-production reconciliation without a false baseline."""
 
     llm_by_id = {f"{row.part_file}#{row.part_statement_index}": row for row in llm_rows}
-    baseline_mapping = _mapping_classifications(baseline_reconciliation)
-    current_mapping = _mapping_classifications(counterfactual_reconciliation)
-    baseline_repairs = Counter(
-        row.action for row in baseline_reconciliation.body_repair_decisions
-    )
+    current_mapping = _mapping_classifications(current_reconciliation)
     current_repairs = Counter(
-        row.action for row in counterfactual_reconciliation.body_repair_decisions
+        row.action for row in current_reconciliation.body_repair_decisions
     )
-    baseline_linked_pairs = {
-        (decision.tex_id, decision.llm_stable_id)
-        for decision in baseline_reconciliation.link_decisions
-        if decision.outcome == "linked" and decision.llm_stable_id is not None
-    }
-    current_linked_pairs = {
-        (decision.tex_id, decision.llm_stable_id)
-        for decision in counterfactual_reconciliation.link_decisions
-        if decision.outcome == "linked" and decision.llm_stable_id is not None
-    }
-    baseline_conflict_pairs = {
-        (row.tex_id, row.llm_stable_id)
-        for row in baseline_reconciliation.statement_link_identity_conflicts
-    }
     counts: Counter[str] = Counter()
     counts["tex_rows"] = len(tex_result.statements)
-    counts["strict_veto_rejections"] = len(
-        baseline_reconciliation.statement_link_identity_conflicts
+    counts["current_policy_rejections"] = len(
+        current_reconciliation.statement_link_identity_conflicts
     )
-    counts["qualified_policy_rejections"] = len(
-        counterfactual_reconciliation.statement_link_identity_conflicts
-    )
-    counts["qualified_links_admitted"] = len(
-        current_linked_pairs - baseline_linked_pairs
-    )
-    counts["baseline_links_lost"] = len(baseline_linked_pairs - current_linked_pairs)
-    counts["strict_veto_rejections_recovered"] = len(
-        current_linked_pairs & baseline_conflict_pairs
-    )
-    counts["baseline_definitive_links"] = sum(
-        decision.outcome == "linked" and decision.link_method == "definitive_alignment"
-        for decision in baseline_reconciliation.link_decisions
-    )
-    counts["qualified_definitive_links"] = 0
-    counts["qualified_policy_rejections_exact"] = 0
-    counts["qualified_policy_rejections_fuzzy"] = 0
+    counts["current_definitive_links"] = 0
+    counts["current_policy_rejections_exact"] = 0
+    counts["current_policy_rejections_fuzzy"] = 0
     examples: list[dict[str, object]] = []
-    for tex_index, decision in enumerate(counterfactual_reconciliation.link_decisions):
+    for tex_index, decision in enumerate(current_reconciliation.link_decisions):
         if (
             decision.outcome != "linked"
             or decision.link_method != "definitive_alignment"
@@ -726,23 +818,21 @@ def evaluate_paper_counterfactual(
         assert decision.llm_stable_id is not None and decision.scores is not None
         llm = llm_by_id[decision.llm_stable_id]
         tex = tex_result.statements[tex_index]
-        counts["qualified_definitive_links"] += 1
+        counts["current_definitive_links"] += 1
         relation = _label_relation(tex.display_number, llm.author_label)
         counts[f"label_relation:{relation}"] += 1
         if relation == "equal" and normalize_type(tex.canonical_type) != normalize_type(
             llm.type
         ):
             counts["retained_equal_label_type_mismatches"] += 1
-        if (decision.tex_id, decision.llm_stable_id) not in baseline_linked_pairs:
-            counts["qualified_definitive_links_admitted"] += 1
     tex_index_by_id = {
         statement.tex_id: index for index, statement in enumerate(tex_result.statements)
     }
-    for conflict in counterfactual_reconciliation.statement_link_identity_conflicts:
+    for conflict in current_reconciliation.statement_link_identity_conflicts:
         counts[
-            "qualified_policy_rejections_exact"
+            "current_policy_rejections_exact"
             if conflict.exact_safe
-            else "qualified_policy_rejections_fuzzy"
+            else "current_policy_rejections_fuzzy"
         ] += 1
         if len(examples) < MAX_REJECTION_EXAMPLES:
             tex_index = tex_index_by_id[conflict.tex_id]
@@ -751,7 +841,7 @@ def evaluate_paper_counterfactual(
             repair = next(
                 (
                     row.action
-                    for row in counterfactual_reconciliation.body_repair_decisions
+                    for row in current_reconciliation.body_repair_decisions
                     if row.tex_id == conflict.tex_id
                     and row.llm_stable_id == conflict.llm_stable_id
                 ),
@@ -775,43 +865,23 @@ def evaluate_paper_counterfactual(
                 )
             )
     label_available = counts["label_relation:equal"] + counts["label_relation:unequal"]
-    mapping_delta = {
-        name: current_mapping[name] - baseline_mapping[name]
-        for name in sorted(set(baseline_mapping) | set(current_mapping))
-    }
-    repair_delta = {
-        name: current_repairs[name] - baseline_repairs[name]
-        for name in sorted(set(baseline_repairs) | set(current_repairs))
-    }
-    baseline_recoveries = _statement_recoveries(baseline_mapping)
     current_recoveries = _statement_recoveries(current_mapping)
-    previous_policy = _policy_counts(
+    current_policy = _policy_counts(
         tex_result=tex_result,
-        result=baseline_reconciliation,
-        projection=baseline_projection,
-    )
-    qualified_policy = _policy_counts(
-        tex_result=tex_result,
-        result=counterfactual_reconciliation,
-        projection=counterfactual_projection,
+        result=current_reconciliation,
+        projection=current_projection,
     )
     return {
-        "schema_version": COUNTERFACTUAL_SCHEMA_VERSION,
+        "schema_version": CURRENT_EVALUATION_SCHEMA_VERSION,
         "paper_id": paper_id,
         "aux_status": tex_result.aux.status,
         "aux_mapping_count": len(tex_result.aux.label_to_display_number),
         "counts": dict(sorted(counts.items())),
-        "baseline": {
-            "mapping_classifications": dict(sorted(baseline_mapping.items())),
-            "body_repair_actions": dict(sorted(baseline_repairs.items())),
-            "statement_recoveries": baseline_recoveries,
-            "final_statement_count": len(baseline_reconciliation.statements),
-        },
         "coverage": {
             "selected_links_with_both_labels": label_available,
             "selected_link_label_coverage": (
-                label_available / counts["qualified_definitive_links"]
-                if counts["qualified_definitive_links"]
+                label_available / counts["current_definitive_links"]
+                if counts["current_definitive_links"]
                 else None
             ),
             "equal_labels": counts["label_relation:equal"],
@@ -819,31 +889,18 @@ def evaluate_paper_counterfactual(
             "unavailable_labels": counts["label_relation:unavailable"],
             "noncanonical_labels": counts["label_relation:noncanonical"],
         },
-        "counterfactual": {
+        "current": {
             "mapping_classifications": dict(sorted(current_mapping.items())),
             "body_repair_actions": dict(sorted(current_repairs.items())),
             "statement_recoveries": current_recoveries,
-            "final_statement_count": len(counterfactual_reconciliation.statements),
-            "rejected_links": counts["qualified_policy_rejections"],
-            "admitted_links": counts["qualified_links_admitted"],
-            "strict_veto_rejections_recovered": counts[
-                "strict_veto_rejections_recovered"
-            ],
-            "deltas": {
-                "mapping_classifications": mapping_delta,
-                "body_repair_actions": repair_delta,
-                "statement_recoveries": current_recoveries - baseline_recoveries,
-                "final_statements": len(counterfactual_reconciliation.statements)
-                - len(baseline_reconciliation.statements),
-            },
+            "final_statement_count": len(current_reconciliation.statements),
+            "rejected_links": counts["current_policy_rejections"],
+            "rejected_exact_links": counts["current_policy_rejections_exact"],
+            "rejected_fuzzy_links": counts["current_policy_rejections_fuzzy"],
         },
-        "authority_policy": {
-            "previous_strict_veto": previous_policy,
-            "qualified_production": qualified_policy,
-            "deltas": _numeric_delta(qualified_policy, previous_policy),
-        },
+        "authority_policy": {"current_production": current_policy},
         "policy_examples": (
-            _policy_examples(paper_id=paper_id, result=counterfactual_reconciliation)
+            _policy_examples(paper_id=paper_id, result=current_reconciliation)
             if include_details
             else []
         ),
@@ -863,33 +920,19 @@ def _evaluate_job(job: _EvaluationJob) -> dict[str, object]:
                 compile_aux_enabled=job.compile_aux,
                 aux_timeout_seconds=job.aux_timeout_seconds,
             )
-            # The removed strict-veto implementation is intentionally not kept
-            # executable.  Corpus evaluation uses the current production replay
-            # on both sides; removed proof-heading behavior is compared only
-            # through the bounded reviewed decisions below.
-            baseline = replay.result
-            baseline_projection = project_reconciled_tex_statement_reference_edges(
-                baseline.statements,
+            current_projection = project_reconciled_tex_statement_reference_edges(
+                replay.result.statements,
                 tex_result=replay.tex_result,
-                reconciliation=baseline,
-            )
-            counterfactual_projection = (
-                project_reconciled_tex_statement_reference_edges(
-                    replay.result.statements,
-                    tex_result=replay.tex_result,
-                    reconciliation=replay.result,
-                )
+                reconciliation=replay.result,
             )
         return {
             "status": "evaluated",
-            "paper": evaluate_paper_counterfactual(
+            "paper": evaluate_current_paper(
                 paper_id=job.paper_id,
                 tex_result=replay.tex_result,
                 llm_rows=replay.llm_rows,
-                baseline_reconciliation=baseline,
-                counterfactual_reconciliation=replay.result,
-                baseline_projection=baseline_projection,
-                counterfactual_projection=counterfactual_projection,
+                current_reconciliation=replay.result,
+                current_projection=current_projection,
                 include_details=job.include_details,
             ),
         }
@@ -909,7 +952,7 @@ def _sum_nested_counts(
     for paper in papers:
         values = paper.get(key)
         if not isinstance(values, Mapping):
-            raise ValueError(f"counterfactual paper field {key!r} must be an object")
+            raise ValueError(f"current paper field {key!r} must be an object")
         for name, value in values.items():
             if isinstance(value, int) and not isinstance(value, bool):
                 total[str(name)] += value
@@ -921,27 +964,35 @@ def _sum_required_count(papers: Sequence[Mapping[str, object]], key: str) -> int
     for paper in papers:
         values = paper.get("counts")
         if not isinstance(values, Mapping):
-            raise ValueError("counterfactual paper counts must be an object")
+            raise ValueError("current paper counts must be an object")
         value = values.get(key)
         if not isinstance(value, int) or isinstance(value, bool):
-            raise ValueError(
-                f"current v2 counterfactual count {key!r} must be an integer"
-            )
+            raise ValueError(f"current v2 evaluation count {key!r} must be an integer")
         total += value
     return total
 
 
 def _require_current_v2_paper(paper: Mapping[str, object]) -> None:
-    if paper.get("schema_version") != COUNTERFACTUAL_SCHEMA_VERSION:
+    if paper.get("schema_version") != CURRENT_EVALUATION_SCHEMA_VERSION:
         raise ValueError(
-            "counterfactual paper schema_version must identify the current v2 shape"
+            "paper schema_version must identify the current v2 evaluation shape"
         )
+    misleading = {"baseline", "counterfactual"} & set(paper)
+    if misleading:
+        raise ValueError(
+            "current v2 paper cannot contain baseline/counterfactual fields"
+        )
+    if not isinstance(paper.get("current"), Mapping):
+        raise ValueError("current v2 paper.current must be an object")
     policy = paper.get("authority_policy")
     if not isinstance(policy, Mapping):
         raise ValueError("current v2 authority_policy must be an object")
-    for section in ("previous_strict_veto", "qualified_production", "deltas"):
-        if not isinstance(policy.get(section), Mapping):
-            raise ValueError(f"current v2 authority_policy.{section} must be an object")
+    if {"previous_strict_veto", "qualified_production", "deltas"} & set(policy):
+        raise ValueError("current v2 authority_policy contains a misleading old shape")
+    if not isinstance(policy.get("current_production"), Mapping):
+        raise ValueError(
+            "current v2 authority_policy.current_production must be an object"
+        )
 
 
 def _sum_section_counts(
@@ -951,14 +1002,10 @@ def _sum_section_counts(
     for paper in papers:
         section_value = paper.get(section)
         if not isinstance(section_value, Mapping):
-            raise ValueError(
-                f"counterfactual paper field {section!r} must be an object"
-            )
+            raise ValueError(f"current paper field {section!r} must be an object")
         values = section_value.get(key)
         if not isinstance(values, Mapping):
-            raise ValueError(
-                f"counterfactual paper field {section}.{key} must be an object"
-            )
+            raise ValueError(f"current paper field {section}.{key} must be an object")
         for name, value in values.items():
             if isinstance(value, int) and not isinstance(value, bool):
                 total[str(name)] += value
@@ -979,111 +1026,36 @@ def _add_numeric_tree(
             _add_numeric_tree(child, value)
 
 
-def _aggregate_policy_side(
-    papers: Sequence[Mapping[str, object]], side: str
+def _aggregate_current_policy(
+    papers: Sequence[Mapping[str, object]],
 ) -> dict[str, object]:
     aggregated: dict[str, object] = {}
     for paper in papers:
         policy = paper.get("authority_policy")
-        if not isinstance(policy, Mapping) or not isinstance(policy.get(side), Mapping):
-            raise ValueError(f"current v2 authority_policy.{side} must be an object")
-        _add_numeric_tree(aggregated, policy[side])  # type: ignore[arg-type]
-    return aggregated
-
-
-def _has_nonzero_numeric(value: object) -> bool:
-    if isinstance(value, Mapping):
-        return any(_has_nonzero_numeric(child) for child in value.values())
-    return isinstance(value, int) and not isinstance(value, bool) and value != 0
-
-
-def _paper_policy_changed(paper: Mapping[str, object]) -> bool:
-    if _paper_mapping_changed(paper):
-        return True
-    policy = paper.get("authority_policy")
-    if isinstance(policy, Mapping) and _has_nonzero_numeric(policy.get("deltas")):
-        return True
-    counterfactual = paper.get("counterfactual")
-    if isinstance(counterfactual, Mapping) and _has_nonzero_numeric(
-        counterfactual.get("deltas")
-    ):
-        return True
-    baseline = paper.get("baseline")
-    return (
-        isinstance(baseline, Mapping)
-        and isinstance(counterfactual, Mapping)
-        and any(
-            baseline.get(name) != counterfactual.get(name)
-            for name in (
-                "mapping_classifications",
-                "body_repair_actions",
-                "statement_recoveries",
-                "final_statement_count",
+        if not isinstance(policy, Mapping) or not isinstance(
+            policy.get("current_production"), Mapping
+        ):
+            raise ValueError(
+                "current v2 authority_policy.current_production must be an object"
             )
-        )
-    )
-
-
-def _paper_mapping_changed(paper: Mapping[str, object]) -> bool:
-    counterfactual = paper.get("counterfactual")
-    if isinstance(counterfactual, Mapping) and any(
-        isinstance(counterfactual.get(name), int)
-        and not isinstance(counterfactual.get(name), bool)
-        and counterfactual.get(name) != 0
-        for name in ("admitted_links", "strict_veto_rejections_recovered")
-    ):
-        return True
-    policy = paper.get("authority_policy")
-    if isinstance(policy, Mapping):
-        previous = policy.get("previous_strict_veto")
-        qualified = policy.get("qualified_production")
-        if isinstance(previous, Mapping) and isinstance(qualified, Mapping):
-            previous_union = previous.get("final_union")
-            qualified_union = qualified.get("final_union")
-            if isinstance(previous_union, Mapping) and isinstance(
-                qualified_union, Mapping
-            ):
-                return previous_union.get(
-                    "tex_to_final_mapping_sha256"
-                ) != qualified_union.get("tex_to_final_mapping_sha256")
-    if not isinstance(counterfactual, Mapping):
-        return False
-    deltas = counterfactual.get("deltas")
-    if isinstance(deltas, Mapping) and _has_nonzero_numeric(
-        deltas.get("mapping_classifications")
-    ):
-        return True
-    baseline = paper.get("baseline")
-    return isinstance(baseline, Mapping) and baseline.get(
-        "mapping_classifications"
-    ) != counterfactual.get("mapping_classifications")
-
-
-def _paper_final_count_changed(paper: Mapping[str, object]) -> bool:
-    baseline = paper.get("baseline")
-    counterfactual = paper.get("counterfactual")
-    return (
-        isinstance(baseline, Mapping)
-        and isinstance(counterfactual, Mapping)
-        and baseline.get("final_statement_count")
-        != counterfactual.get("final_statement_count")
-    )
+        _add_numeric_tree(aggregated, policy["current_production"])  # type: ignore[arg-type]
+    return aggregated
 
 
 def _paper_has_duplicate_final_mapping(paper: Mapping[str, object]) -> bool:
     policy = paper.get("authority_policy")
     if not isinstance(policy, Mapping):
         return False
-    qualified = policy.get("qualified_production")
-    if not isinstance(qualified, Mapping):
+    current = policy.get("current_production")
+    if not isinstance(current, Mapping):
         return False
-    final_union = qualified.get("final_union")
+    final_union = current.get("final_union")
     return isinstance(final_union, Mapping) and bool(
         final_union.get("duplicate_final_mapping_count")
     )
 
 
-def aggregate_counterfactual(
+def aggregate_current_evaluation(
     results: Sequence[Mapping[str, object]],
     *,
     compile_aux: bool,
@@ -1096,27 +1068,18 @@ def aggregate_counterfactual(
             continue
         paper = result.get("paper")
         if not isinstance(paper, Mapping):
-            raise ValueError("evaluated counterfactual result requires a paper object")
+            raise ValueError("evaluated result requires a current paper object")
         _require_current_v2_paper(paper)
         papers.append(paper)
     skipped = [dict(result) for result in results if result.get("status") == "skipped"]
     counts = _sum_nested_counts(papers, "counts")
-    baseline_mapping = _sum_section_counts(
-        papers, "baseline", "mapping_classifications"
-    )
-    current_mapping = _sum_section_counts(
-        papers, "counterfactual", "mapping_classifications"
-    )
-    baseline_repairs = _sum_section_counts(papers, "baseline", "body_repair_actions")
-    current_repairs = _sum_section_counts(
-        papers, "counterfactual", "body_repair_actions"
-    )
-    baseline_links = _sum_required_count(papers, "baseline_definitive_links")
-    qualified_links = _sum_required_count(papers, "qualified_definitive_links")
+    current_mapping = _sum_section_counts(papers, "current", "mapping_classifications")
+    current_repairs = _sum_section_counts(papers, "current", "body_repair_actions")
+    current_links = _sum_required_count(papers, "current_definitive_links")
     label_available = counts["label_relation:equal"] + counts["label_relation:unequal"]
-    rejected = _sum_required_count(papers, "qualified_policy_rejections")
-    rejected_exact = _sum_required_count(papers, "qualified_policy_rejections_exact")
-    rejected_fuzzy = _sum_required_count(papers, "qualified_policy_rejections_fuzzy")
+    rejected = _sum_required_count(papers, "current_policy_rejections")
+    rejected_exact = _sum_required_count(papers, "current_policy_rejections_exact")
+    rejected_fuzzy = _sum_required_count(papers, "current_policy_rejections_fuzzy")
     examples = sorted(
         (
             example
@@ -1131,28 +1094,13 @@ def aggregate_counterfactual(
         ),
     )[:MAX_REJECTION_EXAMPLES]
     aux_status_counts = Counter(str(paper["aux_status"]) for paper in papers)
-    baseline_recoveries = _statement_recoveries(baseline_mapping)
     current_recoveries = _statement_recoveries(current_mapping)
-    baseline_mapped = sum(baseline_mapping.values())
     current_mapped = sum(current_mapping.values())
-    mapping_delta = {
-        name: current_mapping[name] - baseline_mapping[name]
-        for name in sorted(set(baseline_mapping) | set(current_mapping))
-    }
-    repair_delta = {
-        name: current_repairs[name] - baseline_repairs[name]
-        for name in sorted(set(baseline_repairs) | set(current_repairs))
-    }
-    baseline_final_count = sum(
-        int(paper["baseline"]["final_statement_count"])  # type: ignore[index]
-        for paper in papers
-    )
     current_final_count = sum(
-        int(paper["counterfactual"]["final_statement_count"])  # type: ignore[index]
+        int(paper["current"]["final_statement_count"])  # type: ignore[index]
         for paper in papers
     )
-    previous_policy = _aggregate_policy_side(papers, "previous_strict_veto")
-    qualified_policy = _aggregate_policy_side(papers, "qualified_production")
+    current_policy = _aggregate_current_policy(papers)
     policy_examples = sorted(
         (
             example
@@ -1167,11 +1115,6 @@ def aggregate_counterfactual(
         ),
     )[:MAX_POLICY_EXAMPLES]
     aux_failure_papers = sum(paper.get("aux_status") != "available" for paper in papers)
-    papers_with_policy_change = sum(_paper_policy_changed(paper) for paper in papers)
-    papers_with_reassignment = sum(_paper_mapping_changed(paper) for paper in papers)
-    papers_with_final_count_change = sum(
-        _paper_final_count_changed(paper) for paper in papers
-    )
     papers_with_duplicate_mapping = sum(
         _paper_has_duplicate_final_mapping(paper) for paper in papers
     )
@@ -1179,19 +1122,14 @@ def aggregate_counterfactual(
         include_details=include_details
     )
     return {
-        "schema_version": COUNTERFACTUAL_SCHEMA_VERSION,
+        "schema_version": CURRENT_EVALUATION_SCHEMA_VERSION,
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "policy": {
-            "baseline": "current production replay",
-            "counterfactual": "current production replay",
-            "comparison_scope": (
-                "current TeX/AUX authority plus bounded reviewed proof-policy controls"
-            ),
+            "corpus_result": "current production replay",
+            "reviewed_comparison_scope": "bounded reviewed proof-policy controls",
             "historical_proof_heading_implementation_replayed": False,
             "reviewed_historical_proof_decisions_compared": True,
-            "production_changed": papers_with_policy_change > 0,
-            "reassignment_performed": papers_with_reassignment > 0,
-            "statement_recovery_replayed": bool(papers),
+            "current_statement_reconciliation_evaluated": bool(papers),
         },
         "scope": {
             "requested_paper_count": requested_paper_count,
@@ -1205,25 +1143,22 @@ def aggregate_counterfactual(
             "aux_mapping_count": sum(
                 int(paper.get("aux_mapping_count", 0)) for paper in papers
             ),
-            "papers_with_policy_change": papers_with_policy_change,
-            "papers_with_reassignment": papers_with_reassignment,
-            "papers_with_final_count_change": papers_with_final_count_change,
             "papers_with_duplicate_final_mapping": papers_with_duplicate_mapping,
             "coverage_limitations": {
                 "papers_skipped": len(skipped),
                 "aux_failures": aux_failure_papers,
                 "statements_without_labels": int(
-                    qualified_policy.get("coverage", {}).get(  # type: ignore[union-attr]
+                    current_policy.get("coverage", {}).get(  # type: ignore[union-attr]
                         "statements_without_labels", 0
                     )
                 ),
                 "mappings_without_fresh_provenance": int(
-                    qualified_policy.get("coverage", {}).get(  # type: ignore[union-attr]
+                    current_policy.get("coverage", {}).get(  # type: ignore[union-attr]
                         "mappings_without_fresh_provenance", 0
                     )
                 ),
                 "proofs_without_safe_display_projection": int(
-                    qualified_policy.get("coverage", {}).get(  # type: ignore[union-attr]
+                    current_policy.get("coverage", {}).get(  # type: ignore[union-attr]
                         "proofs_without_safe_display_projection", 0
                     )
                 ),
@@ -1232,11 +1167,10 @@ def aggregate_counterfactual(
         },
         "reviewed_proof_policy": proof_policy_comparison,
         "coverage": {
-            "baseline_definitive_links": baseline_links,
-            "qualified_definitive_links": qualified_links,
+            "current_definitive_links": current_links,
             "selected_links_with_both_labels": label_available,
             "selected_link_label_coverage": (
-                label_available / qualified_links if qualified_links else None
+                label_available / current_links if current_links else None
             ),
             "equal_labels": counts["label_relation:equal"],
             "unequal_labels": counts["label_relation:unequal"],
@@ -1246,15 +1180,7 @@ def aggregate_counterfactual(
                 "retained_equal_label_type_mismatches"
             ],
         },
-        "baseline": {
-            "mapping_classifications": dict(sorted(baseline_mapping.items())),
-            "body_repair_actions": dict(sorted(baseline_repairs.items())),
-            "statement_recoveries": baseline_recoveries,
-            "mapped_tex_statements": baseline_mapped,
-            "unmapped_tex_statements": counts["tex_rows"] - baseline_mapped,
-            "final_statement_count": baseline_final_count,
-        },
-        "counterfactual": {
+        "current": {
             "mapping_classifications": dict(sorted(current_mapping.items())),
             "body_repair_actions": dict(sorted(current_repairs.items())),
             "statement_recoveries": current_recoveries,
@@ -1264,24 +1190,8 @@ def aggregate_counterfactual(
             "rejected_links": rejected,
             "rejected_exact_links": rejected_exact,
             "rejected_fuzzy_links": rejected_fuzzy,
-            "admitted_links": counts["qualified_links_admitted"],
-            "strict_veto_rejections_recovered": counts[
-                "strict_veto_rejections_recovered"
-            ],
-            "deltas": {
-                "mapping_classifications": mapping_delta,
-                "body_repair_actions": repair_delta,
-                "statement_recoveries": current_recoveries - baseline_recoveries,
-                "mapped_tex_statements": current_mapped - baseline_mapped,
-                "unmapped_tex_statements": baseline_mapped - current_mapped,
-                "final_statements": current_final_count - baseline_final_count,
-            },
         },
-        "authority_policy": {
-            "previous_strict_veto": previous_policy,
-            "qualified_production": qualified_policy,
-            "deltas": _numeric_delta(qualified_policy, previous_policy),
-        },
+        "authority_policy": {"current_production": current_policy},
         "policy_examples": policy_examples if include_details else [],
         "rejection_examples": examples if include_details else [],
         "skipped": (
@@ -1319,7 +1229,7 @@ def evaluate_corpus(
     include_details: bool = True,
 ) -> dict[str, object]:
     if workers < 1:
-        raise ValueError("counterfactual workers must be positive")
+        raise ValueError("evaluation workers must be positive")
     discovered = sorted(
         {
             _paper_id(path)
@@ -1333,7 +1243,7 @@ def evaluate_corpus(
         discovered = [paper_id for paper_id in discovered if paper_id in requested]
     if limit is not None:
         if limit < 1:
-            raise ValueError("counterfactual limit must be positive")
+            raise ValueError("evaluation limit must be positive")
         discovered = discovered[:limit]
     jobs = tuple(
         _EvaluationJob(
@@ -1354,7 +1264,7 @@ def evaluate_corpus(
     else:
         with ProcessPoolExecutor(max_workers=workers) as executor:
             results = tuple(executor.map(_evaluate_job, jobs))
-    return aggregate_counterfactual(
+    return aggregate_current_evaluation(
         results,
         compile_aux=compile_aux,
         requested_paper_count=len(jobs),
@@ -1403,7 +1313,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             {
                 "scope": report["scope"],
                 "coverage": report["coverage"],
-                "counterfactual": report["counterfactual"],
+                "current": report["current"],
             },
             sort_keys=True,
         )
