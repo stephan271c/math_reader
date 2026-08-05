@@ -266,6 +266,23 @@ def test_multiple_following_proof_occurrences_abstain() -> None:
     assert located.anomalies == ("proof_candidate_ambiguous",)
 
 
+def test_repeated_long_exact_proof_occurrences_preserve_abstention_policy() -> None:
+    statement_text = "The long conclusion holds."
+    proof_text = " ".join(f"proofstep{index}" for index in range(160))
+    markdown = "\n\n".join([f"Theorem 3 {statement_text}", proof_text, proof_text])
+
+    located = locate_standalone_proof_span(
+        extraction_part=_proof_location_part(markdown),
+        document_markdown=markdown,
+        proof_text=proof_text,
+        statement_span=_exact_span(markdown, statement_text),
+    )
+
+    assert located.document_span is None
+    assert located.tie_count == 2
+    assert located.anomalies == ("proof_candidate_ambiguous",)
+
+
 async def test_preceding_and_ambiguous_following_proofs_reuse_one_enumeration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

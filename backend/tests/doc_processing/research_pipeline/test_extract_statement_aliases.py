@@ -416,6 +416,20 @@ def test_malformed_spnewtheorem_shared_counter_is_unsupported() -> None:
     assert "result" not in discovery.decisions
 
 
+def test_oversized_malformed_shared_counter_does_not_hide_later_declaration() -> None:
+    tex = (
+        r"\spnewtheorem{broken}["
+        + ("x" * 2_000)
+        + "\n"
+        + r"\spnewtheorem{result}[theorem]{Result}{x}{y}"
+    )
+
+    discovery = discover_statement_environment_types({"paper.tex": tex})
+
+    assert discovery.unsupported_syntax_count == 1
+    assert discovery.decisions["result"].declared_title == "Result"
+
+
 def test_unknown_source_statement_type_maps_to_neutral_other() -> None:
     tex = r"\newtheorem{gadget}{Gadget}\begin{gadget}Body.\end{gadget}"
     discovery = discover_statement_environment_types({"paper.tex": tex})

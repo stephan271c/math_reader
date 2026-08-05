@@ -55,14 +55,20 @@ def read_command_name(text: str, pos: int) -> tuple[str, int] | None:
 
 
 def balanced_group_span(
-    text: str, pos: int, opener: str, closer: str
+    text: str,
+    pos: int,
+    opener: str,
+    closer: str,
+    *,
+    end_at: int | None = None,
 ) -> tuple[int, int] | None:
-    """Return the half-open span of a balanced group at ``pos`` if present."""
+    """Return a balanced group at ``pos`` within an optional scan bound."""
     if pos >= len(text) or text[pos] != opener:
         return None
+    scan_end = len(text) if end_at is None else min(len(text), max(pos, end_at))
     depth = 0
     idx = pos
-    while idx < len(text):
+    while idx < scan_end:
         char = text[idx]
         if char == "\\":
             idx += 2

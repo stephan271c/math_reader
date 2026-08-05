@@ -11,17 +11,17 @@ from time import perf_counter
 
 from doc_processing.extraction.statement_offsets import (
     StatementSemiGlobalAlignment,
-    _align_token_sequences_semi_global_python,
     _converged_proof_endpoint_alignment,
     align_token_sequences_semi_global,
 )
-from doc_processing.matching.evidence import (
-    _ordered_match_and_edit_counts,
-    _ordered_match_and_edit_counts_python,
-)
+from doc_processing.matching.evidence import _ordered_match_and_edit_counts
 from doc_processing.matching.tokens import find_token_sequence_matches
 
 from .benchmark_statement_alignment_dp import AlignmentCase, load_alignment_cases
+from .dp_reference import (
+    align_token_sequences_semi_global_python_reference,
+    ordered_match_and_edit_counts_python_reference,
+)
 
 
 def _span(
@@ -74,7 +74,7 @@ def benchmark_numba_and_proof_endpoints(
 
     started = perf_counter()
     python_results = [
-        _align_token_sequences_semi_global_python(case.query, case.candidate)
+        align_token_sequences_semi_global_python_reference(case.query, case.candidate)
         for case in cases
     ]
     python_seconds = perf_counter() - started
@@ -96,7 +96,7 @@ def benchmark_numba_and_proof_endpoints(
     _ordered_match_and_edit_counts(("warm",), ("warm",))
     started = perf_counter()
     python_evidence = [
-        _ordered_match_and_edit_counts_python(source, candidate)
+        ordered_match_and_edit_counts_python_reference(source, candidate)
         for source, candidate in evidence_pairs
     ]
     python_evidence_seconds = perf_counter() - started

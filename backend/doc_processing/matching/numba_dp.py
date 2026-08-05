@@ -94,7 +94,14 @@ def _semi_global_alignment_kernel(
     query: NDArray[np.int32],
     candidate: NDArray[np.int32],
 ) -> tuple[int, int, NDArray[np.int64], NDArray[np.int64], int]:
-    """Return the exact weighted semi-global selection and reverse traceback."""
+    """Return the exact weighted semi-global selection and reverse traceback.
+
+    Tie contract: each endpoint's DP state first minimizes weighted cost, then
+    maximizes exact matches, then preserves the earlier start. Final endpoint
+    selection uses cost, matches, length delta, start, and end in that order.
+    Keeping the earlier start in each state is intentional: a later start lost
+    there is not resurrected solely because it has a better final length delta.
+    """
 
     query_length = len(query)
     candidate_length = len(candidate)

@@ -17,7 +17,6 @@ from doc_processing.latex_utils.statements.types import (
     ENV_TO_TYPE,
     TYPE_ALIASES,
 )
-from ..syntax.comments import is_position_commented
 from ..syntax.comments import CommentIndex
 from ..syntax.definitions import collect_latex_definition_spans
 from ..syntax.groups import (
@@ -29,6 +28,8 @@ from ..syntax.math_spans import collect_latex_protected_spans
 from ..syntax.spans import is_position_in_spans, merge_spans
 
 SourceTypeMapping = Literal["exact", "alias", "neutral"]
+
+_SHARED_COUNTER_GROUP_MAX_CHARS = 1_024
 
 # Compatibility exports retained for callers that inspect the supported
 # command vocabulary.  Discovery itself uses the bounded reader below.
@@ -76,6 +77,23 @@ def _read_optional_group(text: str, pos: int) -> tuple[int, str | None]:
     if group is None:
         return pos, None
     return group
+
+
+def _read_optional_shared_counter_group(text: str, pos: int) -> tuple[int, str | None]:
+    """Read the short counter name without scanning a malformed file suffix."""
+
+    pos = skip_tex_whitespace_and_comments(text, pos)
+    span = balanced_group_span(
+        text,
+        pos,
+        "[",
+        "]",
+        end_at=pos + _SHARED_COUNTER_GROUP_MAX_CHARS + 2,
+    )
+    if span is None:
+        return pos, None
+    start, end = span
+    return end, text[start + 1 : end - 1]
 
 
 def _declaretheorem_title(options: str) -> str | None:
@@ -157,7 +175,7 @@ def _parse_declaration(
         pos, environment = environment_group
         if name in {"newtheorem", "spnewtheorem"}:
             # Counter sharing may occur before the presentation title.
-            pos, _ = _read_optional_group(text, pos)
+            pos, _ = _read_optional_shared_counter_group(text, pos)
         elif name == "newmdtheoremenv":
             pos, _ = _read_optional_group(text, pos)
         title_group = _read_group(text, pos, "{", "}")
@@ -195,7 +213,7 @@ def discover_statement_environment_types(
             if start < 0:
                 break
             pos = start + 1
-            if is_position_commented(content, start) or is_position_in_spans(
+            if comment_index.contains(start) or is_position_in_spans(
                 ignored_spans, start
             ):
                 continue

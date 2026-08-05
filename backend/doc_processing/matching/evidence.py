@@ -45,86 +45,6 @@ class TokenEvidence:
         )
 
 
-_EDIT_DIAGONAL = 0
-_EDIT_DELETION = 1
-_EDIT_INSERTION = 2
-
-
-def _ordered_match_and_edit_counts_python(
-    source: Sequence[str],
-    candidate: Sequence[str],
-) -> tuple[int, TokenEditCounts]:
-    """Return LCS length and one stable minimum-edit decomposition in one pass.
-
-    Ties prefer a diagonal substitution, then deletion, then insertion.  The
-    total edit distance is invariant; the documented tie order keeps the
-    component serialization deterministic.
-    """
-
-    rows = len(source) + 1
-    columns = len(candidate) + 1
-    previous_distance = list(range(columns))
-    previous_lcs = [0] * columns
-    operations = [bytearray(columns) for _ in range(rows)]
-
-    for source_index in range(1, rows):
-        current_distance = [source_index] + [0] * (columns - 1)
-        current_lcs = [0] * columns
-        operations[source_index][0] = _EDIT_DELETION
-        source_value = source[source_index - 1]
-        for candidate_index in range(1, columns):
-            candidate_value = candidate[candidate_index - 1]
-            equal = source_value == candidate_value
-            if equal:
-                current_lcs[candidate_index] = previous_lcs[candidate_index - 1] + 1
-            else:
-                current_lcs[candidate_index] = max(
-                    previous_lcs[candidate_index],
-                    current_lcs[candidate_index - 1],
-                )
-
-            substitution_cost = int(not equal)
-            diagonal = previous_distance[candidate_index - 1] + substitution_cost
-            deletion = previous_distance[candidate_index] + 1
-            insertion = current_distance[candidate_index - 1] + 1
-            if diagonal <= deletion and diagonal <= insertion:
-                current_distance[candidate_index] = diagonal
-                operations[source_index][candidate_index] = _EDIT_DIAGONAL
-            elif deletion <= insertion:
-                current_distance[candidate_index] = deletion
-                operations[source_index][candidate_index] = _EDIT_DELETION
-            else:
-                current_distance[candidate_index] = insertion
-                operations[source_index][candidate_index] = _EDIT_INSERTION
-        previous_distance = current_distance
-        previous_lcs = current_lcs
-
-    insertions = deletions = substitutions = 0
-    source_index = len(source)
-    candidate_index = len(candidate)
-    while source_index or candidate_index:
-        operation = (
-            operations[source_index][candidate_index]
-            if source_index and candidate_index
-            else _EDIT_DELETION
-            if source_index
-            else _EDIT_INSERTION
-        )
-        if operation == _EDIT_DIAGONAL:
-            substitutions += int(
-                source[source_index - 1] != candidate[candidate_index - 1]
-            )
-            source_index -= 1
-            candidate_index -= 1
-        elif operation == _EDIT_DELETION:
-            deletions += 1
-            source_index -= 1
-        else:
-            insertions += 1
-            candidate_index -= 1
-    return previous_lcs[-1], TokenEditCounts(insertions, deletions, substitutions)
-
-
 def _ordered_match_and_edit_counts(
     source: Sequence[str],
     candidate: Sequence[str],
@@ -144,6 +64,15 @@ def collect_token_evidence(
     """Calculate repetition-preserving and ordered pair evidence."""
     source_values = tuple(source)
     candidate_values = tuple(candidate)
+    if source_values == candidate_values:
+        token_count = len(source_values)
+        return TokenEvidence(
+            source_token_count=token_count,
+            candidate_token_count=token_count,
+            multiset_overlap_count=token_count,
+            ordered_match_count=token_count,
+            edits=TokenEditCounts(0, 0, 0),
+        )
     overlap = sum((Counter(source_values) & Counter(candidate_values)).values())
     ordered_match_count, edits = _ordered_match_and_edit_counts(
         source_values,

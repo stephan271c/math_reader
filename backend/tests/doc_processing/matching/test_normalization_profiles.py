@@ -4,6 +4,7 @@ import random
 
 import pytest
 
+import doc_processing.matching.evidence as evidence_module
 from doc_processing.latex_utils.references.normalization import (
     VisibleStatementNameKey,
     normalize_source_label_key,
@@ -12,12 +13,14 @@ from doc_processing.latex_utils.statements.normalization import analyze_statemen
 from doc_processing.matching.evidence import (
     TokenEvidenceMemo,
     _ordered_match_and_edit_counts,
-    _ordered_match_and_edit_counts_python,
     collect_token_evidence,
 )
 from doc_processing.matching.normalization import (
     RenderedAlignmentTokens,
     StatementOffsetTokens,
+)
+from doc_processing.research_pipeline.s06_analysis.dp_reference import (
+    ordered_match_and_edit_counts_python_reference,
 )
 
 
@@ -180,6 +183,59 @@ def test_collect_token_evidence_handles_empty_sequences() -> None:
     ) == (0, 0, 0)
 
 
+@pytest.mark.parametrize(
+    "tokens",
+    [(), ("alpha",), ("alpha", "beta", "alpha")],
+)
+def test_exact_token_evidence_matches_general_semantics_without_dp(
+    tokens: tuple[str, ...],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    general_ordered, general_edits = _ordered_match_and_edit_counts(tokens, tokens)
+
+    def unexpected_dp(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("exact equality must not enter quadratic evidence DP")
+
+    monkeypatch.setattr(
+        evidence_module,
+        "_ordered_match_and_edit_counts",
+        unexpected_dp,
+    )
+
+    evidence = collect_token_evidence(tokens, tokens)
+
+    assert evidence.multiset_overlap_count == len(tokens)
+    assert evidence.ordered_match_count == general_ordered == len(tokens)
+    assert evidence.edits == general_edits
+    assert evidence.source_recall == evidence.candidate_precision == 1.0
+
+
+def test_long_repeated_exact_token_evidence_bypasses_quadratic_dp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    proof_tokens = ("proof", "repeated", "step") * 2_000
+
+    def unexpected_dp(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("long exact proof must not enter quadratic evidence DP")
+
+    monkeypatch.setattr(
+        evidence_module,
+        "_ordered_match_and_edit_counts",
+        unexpected_dp,
+    )
+
+    evidence = collect_token_evidence(proof_tokens, proof_tokens)
+
+    assert evidence.multiset_overlap_count == len(proof_tokens)
+    assert evidence.ordered_match_count == len(proof_tokens)
+    assert evidence.source_recall == evidence.candidate_precision == 1.0
+    assert (
+        evidence.edits.insertions,
+        evidence.edits.deletions,
+        evidence.edits.substitutions,
+    ) == (0, 0, 0)
+
+
 def test_numba_token_evidence_matches_tie_stable_python_reference() -> None:
     random_source = random.Random(20260805)
 
@@ -196,7 +252,7 @@ def test_numba_token_evidence_matches_tie_stable_python_reference() -> None:
         assert _ordered_match_and_edit_counts(
             source,
             candidate,
-        ) == _ordered_match_and_edit_counts_python(source, candidate)
+        ) == ordered_match_and_edit_counts_python_reference(source, candidate)
 
 
 def test_token_evidence_memo_reuses_equal_prepared_sequence_pairs() -> None:

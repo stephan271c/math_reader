@@ -1,9 +1,9 @@
 # Statement alignment DP experiment
 
-This experiment compares anchored banded semi-global alignment with the exact
-Python reference DP. The reference recurrence remains the correctness oracle;
-the unsafe anchored-band variants live in `benchmark_statement_alignment_dp.py`
-and are not used by the runtime pipeline.
+This record documents the selected Numba kernel and the rejected anchored-band
+experiments. The unsafe anchored/banded/adaptive implementations were removed
+after the corpus measurements and adversarial result below established that
+they were not valid runtime alternatives. Their historical results remain here.
 
 ## Implemented exact and proof-specific optimizations
 
@@ -70,9 +70,10 @@ The largest completed sweep contained:
 - 3,000 alignment windows
 - 60 papers and 191 OCR/LLM parts
 - 1,413 statement queries and 428 proof queries
-- 521,940,646 exact-DP cells
+- 521,940,646 scored token-pair recurrence cells, calculated as
+  `len(query) * len(candidate)` and excluding initialized boundary cells
 
-## Variants and result
+## Rejected variants and historical result
 
 The banded timings below predate the compiled production matcher and are
 retained as historical relaxation results, not as a current optimization
@@ -103,32 +104,13 @@ from 35.73s to 33.72s.
 
 These results are empirical, not a proof of equivalence. The 95% guard rejects
 the difficult OCR/TeX-enrichment cases that make narrow bands unsafe, but a
-strong competing local match could still theoretically converge inside both
-bands while the exact optimum lies elsewhere. A production rollout should keep
-the exact fallback, counters, and a kill switch.
+strong competing local match can still converge inside both bands while the
+exact optimum lies elsewhere.
 
 An adversarial regression demonstrates that remaining risk concretely. A decoy
 span containing the chosen anchor can match 38 of 40 query tokens, while a later
 span matches 39 of 40 but substitutes that anchor. Both bands converge on the
 decoy at exactly 95% supported-pair coverage, so the heuristic returns the
-decoy while exact DP selects the later span. The guarded variant therefore must
-not become the unconditional production default based only on the corpus sweep.
-
-## Reproduce
-
-From `backend`, with the virtual environment active:
-
-```console
-uv run python -m \
-  doc_processing.research_pipeline.s06_analysis.benchmark_statement_alignment_dp \
-  --processed-data-root /path/to/math_reader/processed_data \
-  --processed-output-root /path/to/math_reader/processed_output \
-  --max-papers 300 \
-  --max-cases 3000 \
-  --radii 4,8,16 \
-  --variant-set guarded \
-  --variant converged_bands_4_8_supported_95 \
-  --repeats 1 \
-  --output /tmp/statement-alignment-band-sweep.json \
-  --quiet
-```
+decoy while exact DP selects the later span. The guarded variant was therefore
+rejected; its implementation and mechanics tests are intentionally no longer
+maintained.

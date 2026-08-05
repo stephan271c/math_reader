@@ -1,16 +1,82 @@
-import unittest
 import random
+import unittest
+from itertools import product
 
 from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchContext,
 )
 from doc_processing.extraction.statement_offsets import (
-    _align_token_sequences_semi_global_python,
     align_token_sequences_semi_global,
     enumerate_exact_fragment_span_matches,
     enumerate_proof_recovery_candidates,
     enumerate_statement_recovery_candidates,
 )
+from doc_processing.research_pipeline.s06_analysis.dp_reference import (
+    align_token_sequences_semi_global_python_reference,
+)
+
+
+def _independent_fixed_span_score(
+    query: tuple[str, ...],
+    span: tuple[str, ...],
+) -> tuple[int, int]:
+    """Score one fixed substring without semi-global start-state propagation."""
+
+    previous = [(candidate_index, 0) for candidate_index in range(len(span) + 1)]
+    for query_index, query_value in enumerate(query, start=1):
+        current = [(query_index * 2, 0)]
+        for candidate_index, candidate_value in enumerate(span, start=1):
+            equal = query_value == candidate_value
+            current.append(
+                min(
+                    (
+                        previous[candidate_index - 1][0] + (0 if equal else 2),
+                        previous[candidate_index - 1][1] - int(equal),
+                    ),
+                    (
+                        previous[candidate_index][0] + 2,
+                        previous[candidate_index][1],
+                    ),
+                    (
+                        current[candidate_index - 1][0] + 1,
+                        current[candidate_index - 1][1],
+                    ),
+                )
+            )
+        previous = current
+    return previous[-1]
+
+
+def _independent_exhaustive_span_oracle(
+    query: tuple[str, ...],
+    candidate: tuple[str, ...],
+) -> tuple[int, int] | None:
+    """Enumerate substrings using the production's explicit two-stage tie order."""
+
+    if not query or not candidate:
+        return None
+    endpoint_winners: list[tuple[tuple[int, int, int, int, int], tuple[int, int]]] = []
+    for end in range(1, len(candidate) + 1):
+        cost, negative_matches, start = min(
+            (
+                *_independent_fixed_span_score(query, candidate[start:end]),
+                start,
+            )
+            for start in range(end)
+        )
+        endpoint_winners.append(
+            (
+                (
+                    cost,
+                    negative_matches,
+                    abs((end - start) - len(query)),
+                    start,
+                    end,
+                ),
+                (start, end),
+            )
+        )
+    return min(endpoint_winners)[1]
 
 
 class StatementOffsetsTests(unittest.TestCase):
@@ -75,7 +141,7 @@ class StatementOffsetsTests(unittest.TestCase):
                 self.assertEqual(match.supported_token_count, 8)
                 self.assertEqual(match.candidate_precision, 1.0)
 
-    def test_semi_global_alignment_preserves_stable_tie_breaking(self) -> None:
+    def test_semi_global_alignment_preserves_stable_traceback_ties(self) -> None:
         cases = (
             (
                 ("a", "b"),
@@ -91,6 +157,11 @@ class StatementOffsetsTests(unittest.TestCase):
                 ("a", "a"),
                 ("a", "a", "a"),
                 (0, 2, ((0, 0), (1, 1))),
+            ),
+            (
+                ("a", "a", "b", "b"),
+                ("b", "a", "b", "a", "b"),
+                (0, 5, ((1, 1), (2, 2), (3, 4))),
             ),
         )
 
@@ -109,6 +180,47 @@ class StatementOffsetsTests(unittest.TestCase):
                     expected,
                 )
 
+    def test_semi_global_alignment_matches_independent_bounded_oracle(self) -> None:
+        reproduced_query = ("a", "a", "b", "b")
+        reproduced_candidate = ("b", "a", "b", "a", "b")
+        self.assertEqual(
+            _independent_exhaustive_span_oracle(
+                reproduced_query,
+                reproduced_candidate,
+            ),
+            (0, 5),
+        )
+
+        sequences = [
+            tuple(values)
+            for length in range(4)
+            for values in product("ab", repeat=length)
+        ]
+        candidates = [
+            tuple(values)
+            for length in range(5)
+            for values in product("ab", repeat=length)
+        ]
+
+        for query in sequences:
+            for candidate in candidates:
+                with self.subTest(query=query, candidate=candidate):
+                    alignment = align_token_sequences_semi_global(query, candidate)
+                    actual_span = (
+                        None
+                        if alignment is None
+                        else (alignment.token_start, alignment.token_end)
+                    )
+                    self.assertEqual(
+                        actual_span,
+                        _independent_exhaustive_span_oracle(query, candidate),
+                    )
+
+        no_match = align_token_sequences_semi_global(("a", "a"), ("x", "x"))
+        self.assertIsNotNone(no_match)
+        assert no_match is not None
+        self.assertEqual(no_match.supported_pairs, ())
+
     def test_numba_alignment_matches_reference_on_tie_heavy_inputs(self) -> None:
         random_source = random.Random(20260805)
 
@@ -124,7 +236,7 @@ class StatementOffsetsTests(unittest.TestCase):
 
             self.assertEqual(
                 align_token_sequences_semi_global(query, candidate),
-                _align_token_sequences_semi_global_python(query, candidate),
+                align_token_sequences_semi_global_python_reference(query, candidate),
             )
 
     def test_long_proof_short_circuits_on_full_exact_match(self) -> None:
@@ -149,6 +261,7 @@ class StatementOffsetsTests(unittest.TestCase):
         self.assertEqual(context.counters.proof_boundary_exact_short_circuits, 0)
 
     def test_long_proof_uses_exact_boundary_short_circuit(self) -> None:
+        # This best-effort boundary tier is a corpus-accepted product shortcut.
         proof_tokens = tuple(f"proof{index}" for index in range(160))
         markdown_tokens = (*proof_tokens[:80], "ocrnoise", *proof_tokens[80:])
         markdown = " ".join(markdown_tokens)
@@ -171,6 +284,7 @@ class StatementOffsetsTests(unittest.TestCase):
     def test_long_proof_uses_converged_fuzzy_endpoints_after_boundary_misses(
         self,
     ) -> None:
+        # Converged endpoints are intentionally heuristic for very long proofs.
         proof_tokens = tuple(f"proof{index}" for index in range(160))
         markdown_tokens = ("ocrstart", *proof_tokens[1:-1], "ocrend")
         markdown = " ".join(markdown_tokens)

@@ -491,118 +491,6 @@ def enumerate_exact_fragment_span_matches(
     )
 
 
-def _align_token_sequences_semi_global_python(
-    query: tuple[str, ...],
-    candidate: tuple[str, ...],
-) -> StatementSemiGlobalAlignment | None:
-    """Reference implementation retained for exact differential tests."""
-
-    if not query or not candidate:
-        return None
-    columns = len(candidate) + 1
-    diagonal_operation = 0
-    deletion_operation = 1
-    insertion_operation = 2
-    previous_costs = [0] * columns
-    previous_matches = [0] * columns
-    previous_starts = list(range(columns))
-    operations = [bytearray(columns)]
-    for query_index, query_value in enumerate(query, start=1):
-        current_costs = [query_index * 2] + [0] * (columns - 1)
-        current_matches = [0] * columns
-        current_starts = [0] * columns
-        current_operations = bytearray(columns)
-        current_operations[0] = deletion_operation
-        for candidate_index, candidate_value in enumerate(candidate, start=1):
-            substitution_cost = int(query_value != candidate_value) * 2
-            best_cost = previous_costs[candidate_index - 1] + substitution_cost
-            best_matches = previous_matches[candidate_index - 1] - int(
-                substitution_cost == 0
-            )
-            best_start = previous_starts[candidate_index - 1]
-            operation = diagonal_operation
-
-            deletion_cost = previous_costs[candidate_index] + 2
-            deletion_matches = previous_matches[candidate_index]
-            deletion_start = previous_starts[candidate_index]
-            if (
-                deletion_cost < best_cost
-                or deletion_cost == best_cost
-                and (
-                    deletion_matches < best_matches
-                    or deletion_matches == best_matches
-                    and deletion_start < best_start
-                )
-            ):
-                best_cost = deletion_cost
-                best_matches = deletion_matches
-                best_start = deletion_start
-                operation = deletion_operation
-
-            insertion_cost = current_costs[candidate_index - 1] + 1
-            insertion_matches = current_matches[candidate_index - 1]
-            insertion_start = current_starts[candidate_index - 1]
-            if (
-                insertion_cost < best_cost
-                or insertion_cost == best_cost
-                and (
-                    insertion_matches < best_matches
-                    or insertion_matches == best_matches
-                    and insertion_start < best_start
-                )
-            ):
-                best_cost = insertion_cost
-                best_matches = insertion_matches
-                best_start = insertion_start
-                operation = insertion_operation
-
-            current_costs[candidate_index] = best_cost
-            current_matches[candidate_index] = best_matches
-            current_starts[candidate_index] = best_start
-            current_operations[candidate_index] = operation
-        previous_costs = current_costs
-        previous_matches = current_matches
-        previous_starts = current_starts
-        operations.append(current_operations)
-
-    best_end = min(
-        range(1, columns),
-        key=lambda end: (
-            previous_costs[end],
-            previous_matches[end],
-            abs((end - previous_starts[end]) - len(query)),
-            previous_starts[end],
-            end,
-        ),
-    )
-    start = previous_starts[best_end]
-    if start >= best_end:
-        return None
-
-    supported: list[tuple[int, int]] = []
-    query_index = len(query)
-    candidate_index = best_end
-    while query_index > 0:
-        operation = operations[query_index][candidate_index]
-        if operation == diagonal_operation:
-            if query[query_index - 1] == candidate[candidate_index - 1]:
-                supported.append((query_index - 1, candidate_index - 1))
-            query_index -= 1
-            candidate_index -= 1
-        elif operation == deletion_operation:
-            query_index -= 1
-        elif operation == insertion_operation:
-            candidate_index -= 1
-        else:  # pragma: no cover - every non-origin cell has one operation.
-            raise AssertionError("semi-global traceback lost its operation")
-    supported.reverse()
-    return StatementSemiGlobalAlignment(
-        token_start=start,
-        token_end=best_end,
-        supported_pairs=tuple(supported),
-    )
-
-
 def align_token_sequences_semi_global(
     query: tuple[str, ...],
     candidate: tuple[str, ...],
@@ -1326,7 +1214,13 @@ def enumerate_proof_recovery_candidates(
     max_approximate_candidates: int = 256,
     search_context: PreparedStatementSearchContext | None = None,
 ) -> StatementRecoveryCandidateResult:
-    """Recover proofs with exact boundaries before content-wide fallback work."""
+    """Recover proofs with exact boundaries before content-wide fallback work.
+
+    The long-proof tier order is an empirically accepted best-effort policy:
+    exact content, exact boundaries, converged endpoints, complete alignment,
+    then fragments. Its boundary and endpoint shortcuts deliberately trade
+    adversarial completeness for bounded work and must remain in this order.
+    """
 
     if len(query.token_values) < _LONG_PROOF_ENDPOINT_MIN_TOKENS:
         return enumerate_statement_recovery_candidates(
