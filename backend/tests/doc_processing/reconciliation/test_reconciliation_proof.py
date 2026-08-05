@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 import doc_processing.reconciliation.proof_reconciliation as proof_reconciliation_module
-from doc_processing.extraction.extraction_runner import ExtractionPart
+from doc_processing.extraction.contracts import ExtractionPart
 from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchContext,
 )

@@ -28,7 +28,7 @@ from doc_processing.extraction.statement_location import (
     locate_statement_rows_joint,
     locate_statement_spans_joint,
 )
-from doc_processing.extraction.extraction_runner import ExtractionPart
+from doc_processing.extraction.contracts import ExtractionPart
 from doc_processing.extraction.prepared_statement_search import (
     PreparedStatementSearchContext,
     StatementSearchPreparationCounters,

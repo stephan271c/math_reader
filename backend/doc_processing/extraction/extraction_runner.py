@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import logging
 from pathlib import Path
 from time import perf_counter
-from typing import Any, Protocol, TypedDict
+from typing import Any, Protocol
 from uuid import uuid4
 
 from app.observability.contracts import JsonValue, LlmUsageObserver
@@ -24,11 +24,13 @@ from doc_processing.llm_io.litellm_client import send_llm_request
 from doc_processing.llm_io.payloads import extract_response_text
 
 from .chunks import MarkdownChunk
-from .contracts import ExtractionConfig, NormalizedExtractionPayload
-from .normalization import (
-    as_normalized_extraction_payload,
-    normalize_extraction_completion,
+from .contracts import (
+    ExtractionConfig,
+    ExtractionPart,
+    ExtractionStageResult,
+    NormalizedExtractionPayload,
 )
+from .normalization import normalize_extraction_completion
 from .observability import (
     StatementPipelineObserver,
     StatementTelemetryStage,
@@ -36,7 +38,6 @@ from .observability import (
     duration_ms,
     notify_statement_event,
 )
-from .parts import ExtractionPartPayloadError
 from .progress import (
     ProgressCallback,
     is_progress_milestone,
@@ -73,34 +74,17 @@ class StatementExtractionCache(Protocol):
 
 
 @dataclass(slots=True, frozen=True)
-class ExtractionPart:
-    """Normalized extraction payload plus the source chunk needed for span lookup."""
+class ExtractionCacheContext:
+    """Complete cache-write capability for one extraction run."""
 
-    part_name: str
-    source_chunk_id: str
-    source_text: str
-    source_start: int
-    source_end: int
-    payload: NormalizedExtractionPayload
+    cache: StatementExtractionCache
+    run_key: str
 
-
-class ExtractionSummary(TypedDict):
-    """Bounded response and telemetry summary for one extraction stage."""
-
-    provider: str
-    model: str
-    prompt_file: str
-    processed: int
-    skipped: int
-    errors: int
-
-
-@dataclass(slots=True, frozen=True)
-class ExtractionStageResult:
-    """Owned normalized parts and their response-boundary summary."""
-
-    summary: ExtractionSummary
-    parts: tuple[ExtractionPart, ...]
+    def __post_init__(self) -> None:
+        if self.cache is None:
+            raise ValueError("Extraction cache context requires a cache.")
+        if not self.run_key:
+            raise ValueError("Extraction cache context requires a run key.")
 
 
 def _canonical_json_sha256(payload: dict[str, Any]) -> str:
@@ -142,39 +126,8 @@ def _extraction_part_from_payload(
         source_start=chunk.start,
         source_end=chunk.end,
         payload=payload,
+        source_metadata=dict(chunk.metadata),
     )
-
-
-_MISSING = object()
-
-
-def _payload_type_name(value: object) -> str:
-    return "missing" if value is _MISSING else type(value).__name__
-
-
-def _normalized_fixture_payload(
-    chunk: MarkdownChunk,
-    payload: Mapping[str, Any],
-) -> NormalizedExtractionPayload:
-    part_name = f"{chunk.chunk_id}.json"
-    response = payload.get("response", _MISSING)
-    if not isinstance(response, list):
-        raise ExtractionPartPayloadError(
-            f"Extraction part {part_name} payload['response'] must be a list; "
-            f"got {_payload_type_name(response)}"
-        )
-    for local_idx, item in enumerate(response):
-        if not isinstance(item, Mapping):
-            raise ExtractionPartPayloadError(
-                f"Extraction part {part_name} response[{local_idx}] "
-                f"must be an object; got {type(item).__name__}"
-            )
-    try:
-        return as_normalized_extraction_payload(payload)
-    except ValueError as exc:
-        raise ExtractionPartPayloadError(
-            f"Extraction part {part_name} violates normalized extraction contract: {exc}"
-        ) from exc
 
 
 def _chunk_diagnostic_fields(
@@ -224,8 +177,7 @@ async def _extract_markdown_chunk(
     idx: int,
     total: int,
     provider: str,
-    extraction_cache: StatementExtractionCache | None = None,
-    run_key: str | None = None,
+    cache_context: ExtractionCacheContext | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
     include_diagnostic_details: bool = True,
@@ -257,11 +209,11 @@ async def _extract_markdown_chunk(
         )
         payload["source_file"] = f"{chunk.chunk_id}.md"
         cache_persisted = False
-        if extraction_cache is not None and run_key is not None:
+        if cache_context is not None:
             # This commit is the per-chunk recovery boundary. It precedes
             # enrichment, reference resolution, final storage, and diagnostics.
-            await extraction_cache.store_part(
-                run_key=run_key,
+            await cache_context.cache.store_part(
+                run_key=cache_context.run_key,
                 chunk=chunk,
                 payload=payload,
             )
@@ -332,28 +284,14 @@ async def _run_llm_extraction(
     chunks: list[MarkdownChunk],
     config: ExtractionConfig,
     *,
-    markdown_text: str,
-    chunk_limit: int,
-    extraction_cache: StatementExtractionCache | None = None,
+    system_prompt: str,
+    cached_payloads: Mapping[str, NormalizedExtractionPayload],
+    cache_context: ExtractionCacheContext | None = None,
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
     include_diagnostic_details: bool = True,
 ) -> list[ExtractionPart]:
-    prompt_path = Path(config.prompt_file)
-    system_prompt = load_prompt_file(prompt_path)
-    run_key = build_extraction_run_key(
-        markdown_text=markdown_text,
-        chunk_limit=chunk_limit,
-        system_prompt=system_prompt,
-        config=config,
-    )
-    cached_payloads: Mapping[str, NormalizedExtractionPayload] = {}
-    if extraction_cache is not None:
-        cached_payloads = await extraction_cache.load_parts(
-            run_key=run_key,
-            chunks=chunks,
-        )
     cached_count = len(cached_payloads)
     if observer is not None:
         cache_fields: dict[str, JsonValue] = {
@@ -449,8 +387,7 @@ async def _run_llm_extraction(
                 idx=planned_chunk_indices[chunk.chunk_id],
                 total=len(chunks),
                 provider=config.custom_llm_provider,
-                extraction_cache=extraction_cache,
-                run_key=run_key,
+                cache_context=cache_context,
                 observer=observer,
                 usage_observer=usage_observer,
                 include_diagnostic_details=include_diagnostic_details,
@@ -494,60 +431,49 @@ async def _run_llm_extraction(
     ]
 
 
-async def _run_extraction_async(
+async def run_live_extraction_async(
     chunks: list[MarkdownChunk],
     config: ExtractionConfig,
     *,
     markdown_text: str,
     chunk_limit: int,
-    extraction_payloads: list[dict[str, Any]] | None = None,
     extraction_cache: StatementExtractionCache | None = None,
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
     include_diagnostic_details: bool = True,
 ) -> ExtractionStageResult:
-    if extraction_payloads is not None:
-        if len(extraction_payloads) != len(chunks):
-            raise ValueError(
-                "Fixture extraction payload count must match markdown chunk count."
-            )
-        if progress_callback is not None:
-            await report_required_progress(
-                progress_callback=progress_callback,
-                observer=observer,
-                completed=len(chunks),
-                total=len(chunks),
-            )
-        normalized_payloads = [
-            _normalized_fixture_payload(chunk, payload)
-            for chunk, payload in zip(chunks, extraction_payloads, strict=True)
-        ]
-        return ExtractionStageResult(
-            summary={
-                "provider": "fixture",
-                "model": config.model,
-                "prompt_file": str(config.prompt_file),
-                "processed": len(extraction_payloads),
-                "skipped": 0,
-                "errors": 0,
-            },
-            parts=tuple(
-                _extraction_part_from_payload(chunk, payload)
-                for chunk, payload in zip(chunks, normalized_payloads, strict=True)
-            ),
-        )
+    """Run live provider extraction, allowing credential-free full cache replay."""
 
     provider = config.provider.strip().lower()
     if provider not in {"llm", "litellm", "openrouter"}:
         raise ValueError(f"Unsupported extraction provider: {config.provider}")
 
+    system_prompt = load_prompt_file(Path(config.prompt_file))
+    cached_payloads: Mapping[str, NormalizedExtractionPayload] = {}
+    cache_context: ExtractionCacheContext | None = None
+    if extraction_cache is not None:
+        run_key = build_extraction_run_key(
+            markdown_text=markdown_text,
+            chunk_limit=chunk_limit,
+            system_prompt=system_prompt,
+            config=config,
+        )
+        cache_context = ExtractionCacheContext(
+            cache=extraction_cache,
+            run_key=run_key,
+        )
+        cached_payloads = await extraction_cache.load_parts(
+            run_key=run_key,
+            chunks=chunks,
+        )
+
     parts = await _run_llm_extraction(
         chunks,
         config,
-        markdown_text=markdown_text,
-        chunk_limit=chunk_limit,
-        extraction_cache=extraction_cache,
+        system_prompt=system_prompt,
+        cached_payloads=cached_payloads,
+        cache_context=cache_context,
         progress_callback=progress_callback,
         observer=observer,
         usage_observer=usage_observer,
@@ -564,3 +490,11 @@ async def _run_extraction_async(
         },
         parts=tuple(parts),
     )
+
+
+__all__ = [
+    "ExtractionCacheContext",
+    "StatementExtractionCache",
+    "build_extraction_run_key",
+    "run_live_extraction_async",
+]

@@ -7,14 +7,9 @@ from typing import Any, cast
 import pytest
 
 import doc_processing.extraction.region_enrichment as region_enrichment_module
-from doc_processing.extraction.chunks import build_markdown_chunks
 from doc_processing.extraction.contracts import (
-    ExtractionConfig,
-    StatementPipelineConfig,
-)
-from doc_processing.extraction.extraction_runner import (
     ExtractionStageResult,
-    _run_extraction_async,
+    StatementPipelineConfig,
 )
 from doc_processing.extraction.observability import (
     StatementPipelineTelemetryRecord,
@@ -32,7 +27,9 @@ from doc_processing.extraction.region_enrichment import (
     run_structural_reconciliation_stage,
     run_tex_reference_projection_stage,
 )
-from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
+from doc_processing.extraction.statement_pipeline import (
+    run_post_extraction_pipeline_async,
+)
 from doc_processing.layout.document_layout import PdfBackedDocumentLayoutContext
 from doc_processing.references.resolved_graph import ResolvedReferenceGraph
 from doc_processing.references.stats import ResolutionStats
@@ -52,6 +49,7 @@ from tests.doc_processing.extraction.statement_pipeline_scenarios import (
     _ocr_block,
     _pdf_backed_layout_context,
     _statement_payload,
+    build_test_extraction_stage_result,
 )
 
 
@@ -124,22 +122,7 @@ def _install_stage_fakes(
     outcome: str = "no_tex",
     fail_stage: str | None = None,
 ) -> dict[str, int]:
-    counts = {"extraction_parts": 0, **dict.fromkeys(_STAGES, 0)}
-
-    async def fake_extraction(*args: object, **kwargs: object):
-        del args, kwargs
-        counts["extraction_parts"] += 1
-        return ExtractionStageResult(
-            summary={
-                "provider": "fixture",
-                "model": "test",
-                "prompt_file": "test",
-                "processed": 0,
-                "skipped": 0,
-                "errors": 0,
-            },
-            parts=(),
-        )
+    counts = dict.fromkeys(_STAGES, 0)
 
     def stage_result(stage: str, value: object) -> object:
         counts[stage] += 1
@@ -147,10 +130,6 @@ def _install_stage_fakes(
             raise RuntimeError(f"injected {stage} failure")
         return value
 
-    monkeypatch.setattr(
-        "doc_processing.extraction.statement_pipeline._run_extraction_async",
-        fake_extraction,
-    )
     monkeypatch.setattr(
         "doc_processing.extraction.statement_pipeline."
         "run_structural_reconciliation_stage",
@@ -204,17 +183,21 @@ async def test_stage_failure_is_precise_and_does_not_repeat_prior_work(
 ) -> None:
     observer = _Observer()
     counts = _install_stage_fakes(monkeypatch, fail_stage=fail_stage)
+    extraction = build_test_extraction_stage_result(
+        "One statement.",
+        [_normalized_payload(source_file="chunk_001.md", response=[])],
+    )
 
     with pytest.raises(RuntimeError, match=f"injected {fail_stage} failure"):
-        await run_statement_pipeline_async(
+        await run_post_extraction_pipeline_async(
             document_id="doc",
             markdown_text="One statement.",
             layout_context=cast(PdfBackedDocumentLayoutContext, object()),
             config=StatementPipelineConfig(),
+            extraction=extraction,
             observer=observer,
         )
 
-    assert counts["extraction_parts"] == 1
     failed_position = _STAGES.index(fail_stage)
     assert [counts[stage] for stage in _STAGES] == [
         1 if position <= failed_position else 0
@@ -248,17 +231,22 @@ async def test_publication_mode_is_carried_once_through_the_typed_stages(
 ) -> None:
     observer = _Observer()
     counts = _install_stage_fakes(monkeypatch, outcome=outcome)
+    extraction = build_test_extraction_stage_result(
+        "One statement.",
+        [_normalized_payload(source_file="chunk_001.md", response=[])],
+    )
 
-    result = await run_statement_pipeline_async(
+    result = await run_post_extraction_pipeline_async(
         document_id="doc",
         markdown_text="One statement.",
         layout_context=cast(PdfBackedDocumentLayoutContext, object()),
         config=StatementPipelineConfig(),
+        extraction=extraction,
         observer=observer,
         tex_result=_tex_result() if outcome != "no_tex" else None,
     )
 
-    assert counts == {"extraction_parts": 1, **dict.fromkeys(_STAGES, 1)}
+    assert counts == dict.fromkeys(_STAGES, 1)
     assert result.to_payload()["enrichment"]["publication_outcome"] == outcome
     pipeline_projection_events = [
         event
@@ -372,27 +360,23 @@ def test_mixed_valid_and_conflicting_edges_use_one_degraded_projection_copy(
     ] == [2]
 
 
-async def test_real_stage_functions_return_declared_types_and_restore_locations(
+def test_real_stage_functions_return_declared_types_and_restore_locations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first = "Theorem 1. Every compact metric space is complete."
     proof = "Proof. This follows from compactness."
     second = "Lemma 2. Every finite metric space is compact."
     markdown = f"{first}\n{proof}\n\n{second}"
-    chunks = build_markdown_chunks(markdown, limit=30_000)
-    extraction = await _run_extraction_async(
-        chunks,
-        ExtractionConfig(),
-        markdown_text=markdown,
-        chunk_limit=30_000,
-        extraction_payloads=[
+    extraction = build_test_extraction_stage_result(
+        markdown,
+        [
             _normalized_payload(
                 source_file="chunk_001.md",
                 response=[
                     _statement_payload(statement=first, proof=proof),
                     _statement_payload(statement=second, statement_type="Lemma"),
                 ],
-            )
+            ),
         ],
     )
     layout = _pdf_backed_layout_context(

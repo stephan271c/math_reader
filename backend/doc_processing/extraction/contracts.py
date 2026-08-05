@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
 
 # ── Pipeline-specific defaults (owned here, not imported) ──────────────
 _DEFAULT_MODEL = "GLM-5"
@@ -67,8 +67,46 @@ class NormalizedExtractionPayload(TypedDict):
     response: list[ExtractedStatementPayload]
 
 
+@dataclass(slots=True, frozen=True)
+class ExtractionPart:
+    """Normalized extraction payload plus its source chunk context."""
+
+    part_name: str
+    source_chunk_id: str
+    source_text: str
+    source_start: int
+    source_end: int
+    payload: NormalizedExtractionPayload
+    source_metadata: dict[str, Any] = field(default_factory=dict)
+
+
+class ExtractionSummary(TypedDict):
+    """Bounded response and telemetry summary for one extraction stage."""
+
+    provider: str
+    model: str
+    prompt_file: str
+    processed: int
+    skipped: int
+    errors: int
+
+
+@dataclass(slots=True, frozen=True)
+class ExtractionStageResult:
+    """Typed handoff from live extraction to deterministic processing."""
+
+    summary: ExtractionSummary
+    parts: tuple[ExtractionPart, ...]
+
+
 @dataclass(slots=True)
 class ExtractionConfig:
+    """Live extraction settings.
+
+    ``api_key`` may be absent for a complete cache replay. Any cache miss
+    requires a credential before provider work can be scheduled.
+    """
+
     provider: str = "llm"
     model: str = _DEFAULT_MODEL
     api_key: str | None = None
@@ -79,7 +117,6 @@ class ExtractionConfig:
     concurrency: int = _DEFAULT_CONCURRENCY
     delay_seconds: float = _DEFAULT_DELAY_SECONDS
     delay_after_request: float = _DEFAULT_DELAY_AFTER_REQUEST
-    skip_existing: bool = True
 
 
 @dataclass(slots=True)

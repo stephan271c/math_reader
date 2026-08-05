@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
+from typing import Any
 
 import pymupdf
 
@@ -9,6 +11,10 @@ from doc_processing.layout.artifacts.ocr_blocks import (
     OcrPageBlocks,
     OcrTextBlock,
 )
+from doc_processing.extraction.chunks import build_markdown_chunks
+from doc_processing.extraction.contracts import ExtractionPart, ExtractionStageResult
+from doc_processing.extraction.normalization import as_normalized_extraction_payload
+from doc_processing.extraction.parts import ExtractionPartPayloadError
 from doc_processing.layout.document_layout import (
     PdfBackedDocumentLayoutContext,
     build_document_layout_context,
@@ -56,6 +62,67 @@ def _normalized_payload(*, source_file: str, response: list[object]) -> dict:
         "raw_response_chars": 0,
         "response": response,
     }
+
+
+def build_test_extraction_stage_result(
+    markdown_text: str,
+    extraction_payloads: list[dict[str, Any]],
+    *,
+    chunk_limit: int = 30_000,
+) -> ExtractionStageResult:
+    """Build a strict typed post-extraction input from literal test payloads."""
+
+    chunks = build_markdown_chunks(markdown_text, limit=chunk_limit)
+    if len(extraction_payloads) != len(chunks):
+        raise ValueError(
+            "Test extraction payload count must match markdown chunk count."
+        )
+
+    parts: list[ExtractionPart] = []
+    for chunk, raw_payload in zip(chunks, extraction_payloads, strict=True):
+        part_name = f"{chunk.chunk_id}.json"
+        response = raw_payload.get("response")
+        if not isinstance(response, list):
+            raise ExtractionPartPayloadError(
+                f"Extraction part {part_name} payload['response'] must be a list; "
+                f"got {type(response).__name__}"
+            )
+        for local_index, item in enumerate(response):
+            if not isinstance(item, Mapping):
+                raise ExtractionPartPayloadError(
+                    f"Extraction part {part_name} response[{local_index}] "
+                    f"must be an object; got {type(item).__name__}"
+                )
+        try:
+            payload = as_normalized_extraction_payload(raw_payload)
+        except ValueError as exc:
+            raise ExtractionPartPayloadError(
+                f"Extraction part {part_name} violates normalized extraction "
+                f"contract: {exc}"
+            ) from exc
+        parts.append(
+            ExtractionPart(
+                part_name=part_name,
+                source_chunk_id=chunk.chunk_id,
+                source_text=chunk.source_text,
+                source_start=chunk.start,
+                source_end=chunk.end,
+                payload=payload,
+                source_metadata=dict(chunk.metadata),
+            )
+        )
+
+    return ExtractionStageResult(
+        summary={
+            "provider": "test-fixture",
+            "model": "fixture-model",
+            "prompt_file": "test-owned-fixture",
+            "processed": len(parts),
+            "skipped": 0,
+            "errors": 0,
+        },
+        parts=tuple(parts),
+    )
 
 
 def _empty_reconciliation_summary() -> ReconciliationObservabilitySummary:
@@ -193,4 +260,5 @@ __all__ = (
     "_ocr_blocks_from_lines",
     "_pdf_backed_layout_context",
     "_statement_payload",
+    "build_test_extraction_stage_result",
 )

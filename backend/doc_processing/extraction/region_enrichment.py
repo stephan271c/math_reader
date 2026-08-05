@@ -63,8 +63,7 @@ from doc_processing.statement_span_validation import (
 from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import TexExtractionResult
 
-from .contracts import EnrichmentConfig
-from .extraction_runner import ExtractionPart, ExtractionStageResult
+from .contracts import EnrichmentConfig, ExtractionPart, ExtractionStageResult
 from .parts import FlattenedStatement, flatten_statement_payloads_strict
 from .proof_assignment import ProofOwnerRequest
 from .location_evidence import (

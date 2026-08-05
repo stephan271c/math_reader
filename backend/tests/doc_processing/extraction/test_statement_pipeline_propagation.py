@@ -10,8 +10,7 @@ import doc_processing.extraction.region_enrichment as region_enrichment_module
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.statement_pipeline import (
     StatementPipelineResult,
-    run_statement_pipeline,
-    run_statement_pipeline_async,
+    run_post_extraction_pipeline_async,
 )
 from doc_processing.reconciliation import ReconciliationPolicy
 from doc_processing.tex_source.contracts import AuxCompilationResult
@@ -21,6 +20,7 @@ from tests.doc_processing.extraction.statement_pipeline_scenarios import (
     _ocr_block,
     _pdf_backed_layout_context,
     _statement_payload,
+    build_test_extraction_stage_result,
 )
 
 
@@ -110,7 +110,7 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
     ]
 
     ocr_blocks = [[_ocr_block(1, markdown)]]
-    result = await run_statement_pipeline_async(
+    result = await run_post_extraction_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
         layout_context=_pdf_backed_layout_context(
@@ -119,7 +119,7 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
             ocr_blocks=ocr_blocks,
         ),
         config=StatementPipelineConfig(),
-        extraction_payloads=extraction_payloads,
+        extraction=build_test_extraction_stage_result(markdown, extraction_payloads),
     )
 
     payload = result.to_payload()
@@ -212,7 +212,7 @@ async def test_statement_pipeline_keeps_resolved_references_and_regions() -> Non
             _ocr_block(2, theorem_text, bbox_2d=[10, 40, 200, 60]),
         ]
     ]
-    result = await run_statement_pipeline_async(
+    result = await run_post_extraction_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
         layout_context=_pdf_backed_layout_context(
@@ -221,7 +221,7 @@ async def test_statement_pipeline_keeps_resolved_references_and_regions() -> Non
             ocr_blocks=ocr_blocks,
         ),
         config=StatementPipelineConfig(),
-        extraction_payloads=extraction_payloads,
+        extraction=build_test_extraction_stage_result(markdown, extraction_payloads),
     )
 
     payload = result.to_payload()
@@ -284,7 +284,7 @@ async def test_statement_pipeline_keeps_reference_when_both_rows_are_unlocated()
         ],
     )
 
-    result = await run_statement_pipeline_async(
+    result = await run_post_extraction_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
         layout_context=_pdf_backed_layout_context(
@@ -293,12 +293,15 @@ async def test_statement_pipeline_keeps_reference_when_both_rows_are_unlocated()
             ocr_blocks=[[_ocr_block(1, markdown)]],
         ),
         config=StatementPipelineConfig(),
-        extraction_payloads=[
-            _normalized_payload(
-                source_file="chunk_001.md",
-                response=[target, source],
-            )
-        ],
+        extraction=build_test_extraction_stage_result(
+            markdown,
+            [
+                _normalized_payload(
+                    source_file="chunk_001.md",
+                    response=[target, source],
+                )
+            ],
+        ),
     )
 
     published_target, published_source = result.to_payload()["resolved_statements"][
@@ -310,12 +313,12 @@ async def test_statement_pipeline_keeps_reference_when_both_rows_are_unlocated()
     assert published_target["used_by"][0]["statement_index"] == 1
 
 
-def test_run_statement_pipeline_sync_forwards_layout_context_for_regions() -> None:
+async def test_post_extraction_pipeline_forwards_layout_context_for_regions() -> None:
     statement_text = "Theorem 1. Every compact metric space is bounded."
     markdown = "\n\n".join(["# Section", statement_text])
     ocr_blocks = [[_ocr_block(1, statement_text, bbox_2d=[10, 10, 200, 30])]]
 
-    result = run_statement_pipeline(
+    result = await run_post_extraction_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
         layout_context=_pdf_backed_layout_context(
@@ -324,12 +327,15 @@ def test_run_statement_pipeline_sync_forwards_layout_context_for_regions() -> No
             ocr_blocks=ocr_blocks,
         ),
         config=StatementPipelineConfig(),
-        extraction_payloads=[
-            _normalized_payload(
-                source_file="chunk_001.md",
-                response=[_statement_payload(statement=statement_text, proof=None)],
-            )
-        ],
+        extraction=build_test_extraction_stage_result(
+            markdown,
+            [
+                _normalized_payload(
+                    source_file="chunk_001.md",
+                    response=[_statement_payload(statement=statement_text, proof=None)],
+                )
+            ],
+        ),
     )
 
     payload = result.to_payload()
@@ -347,7 +353,7 @@ def test_run_statement_pipeline_sync_forwards_layout_context_for_regions() -> No
     assert statement["proof_pdf_regions"] == []
 
 
-async def test_statement_pipeline_does_not_mutate_extraction_payload_objects() -> None:
+async def test_statement_pipeline_does_not_mutate_extraction_stage_result() -> None:
     lemma_text = "Lemma 1. Every vector space has a zero vector."
     theorem_text = "Theorem 2. By Lemma 1, the claim follows."
     markdown = "\n\n".join([lemma_text, theorem_text])
@@ -385,10 +391,11 @@ async def test_statement_pipeline_does_not_mutate_extraction_payload_objects() -
             ],
         )
     ]
-    original_payloads = deepcopy(extraction_payloads)
+    extraction = build_test_extraction_stage_result(markdown, extraction_payloads)
+    original_extraction = deepcopy(extraction)
 
     ocr_blocks = [[_ocr_block(1, markdown)]]
-    result = await run_statement_pipeline_async(
+    result = await run_post_extraction_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
         layout_context=_pdf_backed_layout_context(
@@ -397,10 +404,10 @@ async def test_statement_pipeline_does_not_mutate_extraction_payload_objects() -
             ocr_blocks=ocr_blocks,
         ),
         config=StatementPipelineConfig(),
-        extraction_payloads=extraction_payloads,
+        extraction=extraction,
     )
 
-    assert extraction_payloads == original_payloads
+    assert extraction == original_extraction
     payload = result.to_payload()
     resolved_theorem = payload["resolved_statements"]["statements"][1]
     assert resolved_theorem["references"][0]["resolved_index"] == 0
@@ -436,7 +443,7 @@ async def test_statement_pipeline_abstains_from_repeated_proof_in_same_part(
         "locate_statement_rows_joint",
         counting_locate_rows,
     )
-    result = await run_statement_pipeline_async(
+    result = await run_post_extraction_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
         layout_context=_pdf_backed_layout_context(
@@ -445,14 +452,17 @@ async def test_statement_pipeline_abstains_from_repeated_proof_in_same_part(
             ocr_blocks=ocr_blocks,
         ),
         config=StatementPipelineConfig(),
-        extraction_payloads=[
-            _normalized_payload(
-                source_file="chunk_001.md",
-                response=[
-                    _statement_payload(statement=statement_text, proof=proof_text)
-                ],
-            )
-        ],
+        extraction=build_test_extraction_stage_result(
+            markdown,
+            [
+                _normalized_payload(
+                    source_file="chunk_001.md",
+                    response=[
+                        _statement_payload(statement=statement_text, proof=proof_text)
+                    ],
+                )
+            ],
+        ),
     )
 
     payload = result.to_payload()
@@ -484,7 +494,7 @@ async def test_statement_pipeline_accepts_at_most_one_tex_proof_per_owner(
     first_proof, second_proof = tex_result.proof_candidates
     markdown = f"{owner.raw_tex}\n{first_proof.raw_tex}\n{second_proof.raw_tex}"
 
-    result = await run_statement_pipeline_async(
+    result = await run_post_extraction_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
         layout_context=_pdf_backed_layout_context(
@@ -493,12 +503,15 @@ async def test_statement_pipeline_accepts_at_most_one_tex_proof_per_owner(
             ocr_blocks=[[_ocr_block(0, markdown)]],
         ),
         config=StatementPipelineConfig(),
-        extraction_payloads=[
-            _normalized_payload(
-                source_file="chunk_001.md",
-                response=[_statement_payload(statement=owner.raw_tex, proof=None)],
-            )
-        ],
+        extraction=build_test_extraction_stage_result(
+            markdown,
+            [
+                _normalized_payload(
+                    source_file="chunk_001.md",
+                    response=[_statement_payload(statement=owner.raw_tex, proof=None)],
+                )
+            ],
+        ),
         tex_result=tex_result,
     )
 
@@ -545,7 +558,7 @@ async def test_statement_pipeline_matches_aux_rendered_reference_body(
     tex_result = extract_tex_directory(tmp_path, aux_compiler=compile_aux)
     raw_statements = tuple(statement.raw_tex for statement in tex_result.statements)
     rendered = "By Lemma 4.2, the conclusion follows."
-    result = await run_statement_pipeline_async(
+    result = await run_post_extraction_pipeline_async(
         document_id="doc",
         markdown_text=rendered,
         layout_context=_pdf_backed_layout_context(
@@ -554,17 +567,20 @@ async def test_statement_pipeline_matches_aux_rendered_reference_body(
             ocr_blocks=[[_ocr_block(0, rendered)]],
         ),
         config=StatementPipelineConfig(),
-        extraction_payloads=[
-            _normalized_payload(
-                source_file="chunk_001.md",
-                response=[
-                    {
-                        **_statement_payload(statement=rendered),
-                        "author_label": "4.3",
-                    }
-                ],
-            )
-        ],
+        extraction=build_test_extraction_stage_result(
+            rendered,
+            [
+                _normalized_payload(
+                    source_file="chunk_001.md",
+                    response=[
+                        {
+                            **_statement_payload(statement=rendered),
+                            "author_label": "4.3",
+                        }
+                    ],
+                )
+            ],
+        ),
         tex_result=tex_result,
     )
 
@@ -606,7 +622,7 @@ async def test_synthetic_proof_fixture_reuses_canonical_offsets_for_regions(
         counting_locate_rows,
     )
 
-    result = await run_statement_pipeline_async(
+    result = await run_post_extraction_pipeline_async(
         document_id="synthetic-proof-ownership",
         markdown_text=markdown,
         layout_context=_pdf_backed_layout_context(
@@ -615,12 +631,15 @@ async def test_synthetic_proof_fixture_reuses_canonical_offsets_for_regions(
             ocr_blocks=[[_ocr_block(0, markdown)]],
         ),
         config=StatementPipelineConfig(),
-        extraction_payloads=[
-            _normalized_payload(
-                source_file="synthetic-proof-page-4.json",
-                response=[fixture["extraction_statement"]],
-            )
-        ],
+        extraction=build_test_extraction_stage_result(
+            markdown,
+            [
+                _normalized_payload(
+                    source_file="synthetic-proof-page-4.json",
+                    response=[fixture["extraction_statement"]],
+                )
+            ],
+        ),
         tex_result=tex_result,
         reconciliation_policy=ReconciliationPolicy(automatic_recovery_enabled=False),
     )

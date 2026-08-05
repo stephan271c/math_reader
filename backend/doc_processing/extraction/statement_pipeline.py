@@ -16,11 +16,10 @@ from doc_processing.tex_source.contracts import TexExtractionResult
 from app.observability.contracts import JsonValue, LlmUsageObserver
 
 from .chunks import build_markdown_chunks
-from .contracts import StatementPipelineConfig
+from .contracts import ExtractionStageResult, StatementPipelineConfig
 from .extraction_runner import (
-    ExtractionStageResult,
     StatementExtractionCache,
-    _run_extraction_async,
+    run_live_extraction_async,
 )
 from .observability import (
     StatementPipelineObserver,
@@ -117,7 +116,6 @@ async def run_statement_pipeline_async(
     markdown_text: str,
     layout_context: PdfBackedDocumentLayoutContext,
     config: StatementPipelineConfig,
-    extraction_payloads: list[dict[str, Any]] | None = None,
     extraction_cache: StatementExtractionCache | None = None,
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
@@ -151,19 +149,6 @@ async def run_statement_pipeline_async(
                 fields={"chunk_limit": config.extraction_chunk_limit},
             )
             raise
-    chunking = {
-        "limit": config.extraction_chunk_limit,
-        "chunk_count": len(chunks),
-        "chunks": [
-            {
-                "chunk_id": chunk.chunk_id,
-                "char_count": len(chunk.source_text),
-                "source_offsets": {"start": chunk.start, "end": chunk.end},
-                "metadata": chunk.metadata,
-            }
-            for chunk in chunks
-        ],
-    }
     if observer is not None:
         chunk_char_counts = [len(chunk.source_text) for chunk in chunks]
         chunk_planning_fields: dict[str, JsonValue] = {
@@ -189,110 +174,139 @@ async def run_statement_pipeline_async(
             total=len(chunks),
         )
 
-    async def extract_and_enrich() -> tuple[
-        ExtractionStageResult,
-        dict[str, Any],
-        dict[str, Any],
-        ReconciliationObservabilitySummary | None,
-    ]:
-        extraction = await _run_extraction_async(
+    async def extract_and_process() -> StatementPipelineResult:
+        extraction = await run_live_extraction_async(
             chunks,
             config.extraction,
             markdown_text=markdown_text,
             chunk_limit=config.extraction_chunk_limit,
-            extraction_payloads=extraction_payloads,
             extraction_cache=extraction_cache,
             progress_callback=progress_callback,
             observer=observer,
             usage_observer=usage_observer,
             include_diagnostic_details=include_diagnostic_details,
         )
-        structural = await observe_statement_stage(
-            observer,
-            stage=StatementTelemetryStage.STRUCTURAL_RECONCILIATION,
-            fields={"part_count": len(extraction.parts)},
-            operation=lambda: run_structural_reconciliation_stage(
-                extraction,
-                markdown_text=markdown_text,
-                tex_result=tex_result,
-                reconciliation_policy=reconciliation_policy,
-                collect_matcher_diagnostics=(collect_matcher_diagnostics),
-            ),
-        )
-        geometry = await observe_statement_stage(
-            observer,
-            stage=StatementTelemetryStage.GEOMETRY_ENRICHMENT,
-            fields={"statement_count": len(structural.statements)},
-            operation=lambda: run_geometry_enrichment_stage(
-                structural,
-                markdown_text=markdown_text,
-                layout_context=layout_context,
-                config=config.enrichment,
-            ),
-        )
-        base = await observe_statement_stage(
-            observer,
-            stage=StatementTelemetryStage.BASE_REFERENCE_GRAPH,
-            fields={"statement_count": len(geometry.statements)},
-            operation=lambda: run_base_reference_graph_stage(
-                geometry,
-                layout_context=layout_context,
-                config=config.enrichment,
-                tex_result=tex_result,
-            ),
-        )
-        projection = await observe_statement_stage(
-            observer,
-            stage=StatementTelemetryStage.TEX_REFERENCE_PROJECTION,
-            fields={
-                "tex_available": (
-                    tex_result is not None
-                    and tex_result.status in {"available", "partial"}
-                )
-            },
-            operation=lambda: run_tex_reference_projection_stage(
-                base,
-                tex_result=tex_result,
-            ),
-            emit_completed=False,
-        )
-        publication = await observe_statement_stage(
-            observer,
-            stage=StatementTelemetryStage.STATEMENT_PUBLICATION,
-            fields={"publication_outcome": projection.outcome},
-            operation=lambda: run_statement_publication_stage(
-                projection,
-                document_id=document_id,
-                include_diagnostic_details=include_diagnostic_details,
-                build_diagnostic_summary=build_diagnostic_summary,
-            ),
-        )
-        return (
-            extraction,
-            publication.enrichment,
-            publication.resolved_statements,
-            publication.reconciliation_summary,
+        return await run_post_extraction_pipeline_async(
+            document_id=document_id,
+            markdown_text=markdown_text,
+            layout_context=layout_context,
+            config=config,
+            extraction=extraction,
+            observer=observer,
+            tex_result=tex_result,
+            reconciliation_policy=reconciliation_policy,
+            collect_matcher_diagnostics=collect_matcher_diagnostics,
+            include_diagnostic_details=include_diagnostic_details,
+            build_diagnostic_summary=build_diagnostic_summary,
         )
 
-    (
-        extraction,
-        enrichment,
-        resolved_statements,
-        reconciliation_summary,
-    ) = await observe_statement_stage(
+    return await observe_statement_stage(
         observer,
         stage=StatementTelemetryStage.EXTRACTION_PIPELINE,
         fields={"chunk_count": len(chunks)},
-        operation=extract_and_enrich,
+        operation=extract_and_process,
         emit_started=False,
         emit_completed=False,
     )
+
+
+async def run_post_extraction_pipeline_async(
+    *,
+    document_id: str,
+    markdown_text: str,
+    layout_context: PdfBackedDocumentLayoutContext,
+    config: StatementPipelineConfig,
+    extraction: ExtractionStageResult,
+    observer: StatementPipelineObserver | None = None,
+    tex_result: TexExtractionResult | None = None,
+    reconciliation_policy: ReconciliationPolicy | None = None,
+    collect_matcher_diagnostics: bool = False,
+    include_diagnostic_details: bool = True,
+    build_diagnostic_summary: bool = True,
+) -> StatementPipelineResult:
+    """Run deterministic processing from the typed extraction-stage boundary."""
+
+    structural = await observe_statement_stage(
+        observer,
+        stage=StatementTelemetryStage.STRUCTURAL_RECONCILIATION,
+        fields={"part_count": len(extraction.parts)},
+        operation=lambda: run_structural_reconciliation_stage(
+            extraction,
+            markdown_text=markdown_text,
+            tex_result=tex_result,
+            reconciliation_policy=reconciliation_policy,
+            collect_matcher_diagnostics=collect_matcher_diagnostics,
+        ),
+    )
+    geometry = await observe_statement_stage(
+        observer,
+        stage=StatementTelemetryStage.GEOMETRY_ENRICHMENT,
+        fields={"statement_count": len(structural.statements)},
+        operation=lambda: run_geometry_enrichment_stage(
+            structural,
+            markdown_text=markdown_text,
+            layout_context=layout_context,
+            config=config.enrichment,
+        ),
+    )
+    base = await observe_statement_stage(
+        observer,
+        stage=StatementTelemetryStage.BASE_REFERENCE_GRAPH,
+        fields={"statement_count": len(geometry.statements)},
+        operation=lambda: run_base_reference_graph_stage(
+            geometry,
+            layout_context=layout_context,
+            config=config.enrichment,
+            tex_result=tex_result,
+        ),
+    )
+    projection = await observe_statement_stage(
+        observer,
+        stage=StatementTelemetryStage.TEX_REFERENCE_PROJECTION,
+        fields={
+            "tex_available": (
+                tex_result is not None and tex_result.status in {"available", "partial"}
+            )
+        },
+        operation=lambda: run_tex_reference_projection_stage(
+            base,
+            tex_result=tex_result,
+        ),
+        emit_completed=False,
+    )
+    publication = await observe_statement_stage(
+        observer,
+        stage=StatementTelemetryStage.STATEMENT_PUBLICATION,
+        fields={"publication_outcome": projection.outcome},
+        operation=lambda: run_statement_publication_stage(
+            projection,
+            document_id=document_id,
+            include_diagnostic_details=include_diagnostic_details,
+            build_diagnostic_summary=build_diagnostic_summary,
+        ),
+    )
+    chunking = {
+        "limit": config.extraction_chunk_limit,
+        "chunk_count": len(extraction.parts),
+        "chunks": [
+            {
+                "chunk_id": part.source_chunk_id,
+                "char_count": len(part.source_text),
+                "source_offsets": {
+                    "start": part.source_start,
+                    "end": part.source_end,
+                },
+                "metadata": dict(part.source_metadata),
+            }
+            for part in extraction.parts
+        ],
+    }
     return StatementPipelineResult.from_pipeline_data(
         chunking=chunking,
         extraction=extraction.summary,
-        enrichment=enrichment,
-        resolved_statements=resolved_statements,
-        reconciliation_summary=reconciliation_summary,
+        enrichment=publication.enrichment,
+        resolved_statements=publication.resolved_statements,
+        reconciliation_summary=publication.reconciliation_summary,
     )
 
 
@@ -302,7 +316,6 @@ def run_statement_pipeline(
     markdown_text: str,
     layout_context: PdfBackedDocumentLayoutContext,
     config: StatementPipelineConfig,
-    extraction_payloads: list[dict[str, Any]] | None = None,
     extraction_cache: StatementExtractionCache | None = None,
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
@@ -319,7 +332,6 @@ def run_statement_pipeline(
             markdown_text=markdown_text,
             layout_context=layout_context,
             config=config,
-            extraction_payloads=extraction_payloads,
             extraction_cache=extraction_cache,
             progress_callback=progress_callback,
             observer=observer,

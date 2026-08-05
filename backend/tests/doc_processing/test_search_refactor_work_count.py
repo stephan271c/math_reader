@@ -23,7 +23,9 @@ from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.proof_assignment import proof_candidate_hazard_spans
 from doc_processing.extraction.statement_location import StatementLocationWorkCounters
-from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
+from doc_processing.extraction.statement_pipeline import (
+    run_post_extraction_pipeline_async,
+)
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from doc_processing.layout.document_layout import build_document_layout_context
 from doc_processing.retrieval.contracts import RAGChunkingConfig
@@ -41,6 +43,7 @@ from doc_processing.tex_source.latex_parser.statement_extraction import (
 from tests.doc_processing.extraction.statement_pipeline_scenarios import (
     _build_pdf,
     _ocr_block,
+    build_test_extraction_stage_result,
 )
 
 
@@ -539,12 +542,16 @@ async def _run_fixture(
 
     monkeypatch.setattr(ResolvedReferenceGraph, "owned_copy", counted_owned_copy)
 
-    pipeline_result = await run_statement_pipeline_async(
+    pipeline_result = await run_post_extraction_pipeline_async(
         document_id="search-refactor-parity",
         markdown_text=markdown,
         layout_context=layout_context,
         config=StatementPipelineConfig(extraction_chunk_limit=CHUNK_LIMIT),
-        extraction_payloads=extraction_parts,
+        extraction=build_test_extraction_stage_result(
+            markdown,
+            extraction_parts,
+            chunk_limit=CHUNK_LIMIT,
+        ),
         tex_result=tex_result,
     )
     payload = pipeline_result.to_payload()

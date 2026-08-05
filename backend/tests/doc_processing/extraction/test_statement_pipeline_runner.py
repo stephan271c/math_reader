@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import json
 from collections.abc import Mapping
 from dataclasses import replace
@@ -12,13 +13,14 @@ import doc_processing.extraction.statement_location as statement_location_module
 from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import (
     ExtractionConfig,
+    ExtractionStageResult,
     StatementPipelineConfig,
 )
 from doc_processing.extraction.extraction_runner import (
-    ExtractionStageResult,
-    _run_extraction_async,
+    ExtractionCacheContext,
     _run_llm_extraction,
     build_extraction_run_key,
+    run_live_extraction_async,
 )
 from doc_processing.extraction.parts import (
     ExtractionPartPayloadError,
@@ -27,6 +29,8 @@ from doc_processing.extraction.parts import (
 from doc_processing.extraction.region_enrichment import _pre_reconciliation_locations
 from doc_processing.extraction.statement_pipeline import (
     StatementPipelineResult,
+    run_post_extraction_pipeline_async,
+    run_statement_pipeline,
     run_statement_pipeline_async,
 )
 from doc_processing.extraction.statement_spans import (
@@ -47,6 +51,7 @@ from tests.doc_processing.extraction.statement_pipeline_scenarios import (
     _ocr_block,
     _pdf_backed_layout_context,
     _statement_payload,
+    build_test_extraction_stage_result,
 )
 
 
@@ -195,7 +200,7 @@ def test_indexed_next_statement_boundary_skips_unlocated_later_statement() -> No
     assert boundary.start is None
 
 
-async def test_live_pipeline_classifies_admitted_statement_location_once(
+async def test_typed_post_extraction_classifies_admitted_statement_location_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     statement_text = "Theorem 1. Every compact metric space is complete."
@@ -213,8 +218,17 @@ async def test_live_pipeline_classifies_admitted_statement_location_once(
         counting_classification,
     )
     config = StatementPipelineConfig()
+    extraction = build_test_extraction_stage_result(
+        statement_text,
+        [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[_statement_payload(statement=statement_text)],
+            )
+        ],
+    )
 
-    result = await run_statement_pipeline_async(
+    result = await run_post_extraction_pipeline_async(
         document_id="doc",
         markdown_text=statement_text,
         layout_context=_pdf_backed_layout_context(
@@ -223,23 +237,102 @@ async def test_live_pipeline_classifies_admitted_statement_location_once(
             ocr_blocks=[[_ocr_block(0, statement_text)]],
         ),
         config=config,
-        extraction_payloads=[
-            _normalized_payload(
-                source_file="chunk_001.md",
-                response=[_statement_payload(statement=statement_text)],
-            )
-        ],
+        extraction=extraction,
     )
 
     assert calls == 1
-    assert result.to_payload()["extraction"] == {
-        "provider": "fixture",
-        "model": config.extraction.model,
-        "prompt_file": str(config.extraction.prompt_file),
-        "processed": 1,
-        "skipped": 0,
-        "errors": 0,
-    }
+    assert result.to_payload()["extraction"] == extraction.summary
+
+
+def test_public_live_pipeline_signatures_do_not_accept_fixture_payloads() -> None:
+    assert (
+        "extraction_payloads"
+        not in inspect.signature(run_statement_pipeline_async).parameters
+    )
+    assert (
+        "extraction_payloads"
+        not in inspect.signature(run_statement_pipeline).parameters
+    )
+
+
+def test_llm_extraction_accepts_only_complete_cache_context() -> None:
+    parameters = inspect.signature(_run_llm_extraction).parameters
+
+    assert "cache_context" in parameters
+    assert "extraction_cache" not in parameters
+    assert "run_key" not in parameters
+
+    class _Cache:
+        async def load_parts(self, *, run_key, chunks):
+            return {}
+
+        async def store_part(self, *, run_key, chunk, payload):
+            return None
+
+    with pytest.raises(TypeError):
+        ExtractionCacheContext(cache=_Cache())  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        ExtractionCacheContext(run_key="test-run-key")  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="requires a cache"):
+        ExtractionCacheContext(cache=None, run_key="test-run-key")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="requires a run key"):
+        ExtractionCacheContext(cache=_Cache(), run_key="")
+
+
+async def test_live_extraction_without_cache_does_not_build_run_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_llm_extraction(*args, **kwargs):  # type: ignore[no-untyped-def]
+        del args
+        assert kwargs["cached_payloads"] == {}
+        assert kwargs["cache_context"] is None
+        return []
+
+    monkeypatch.setattr(
+        extraction_runner_module,
+        "build_extraction_run_key",
+        lambda **_kwargs: (_ for _ in ()).throw(
+            AssertionError("run keys are cache-only values")
+        ),
+    )
+    monkeypatch.setattr(
+        extraction_runner_module,
+        "_run_llm_extraction",
+        fake_llm_extraction,
+    )
+
+    result = await run_live_extraction_async(
+        [],
+        ExtractionConfig(api_key="key"),
+        markdown_text="",
+        chunk_limit=30_000,
+    )
+
+    assert result.parts == ()
+
+
+async def test_missing_api_key_fails_before_chunk_jobs_are_scheduled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduled = False
+
+    async def fail_if_scheduled(*args, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal scheduled
+        del args, kwargs
+        scheduled = True
+        raise AssertionError("missing credentials must fail before job scheduling")
+
+    monkeypatch.setattr(extraction_runner_module, "run_llm_jobs", fail_if_scheduled)
+
+    with pytest.raises(ValueError, match="API key"):
+        await run_live_extraction_async(
+            [MarkdownChunk("chunk_001", "Theorem 1. Test.", 0, 16, {})],
+            ExtractionConfig(api_key=None),
+            markdown_text="Theorem 1. Test.",
+            chunk_limit=30_000,
+        )
+
+    assert scheduled is False
 
 
 async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> None:
@@ -271,7 +364,7 @@ async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> N
         ),
     )
 
-    parts = await _run_llm_extraction(
+    result = await run_live_extraction_async(
         [
             MarkdownChunk(
                 chunk_id="chunk_001",
@@ -303,17 +396,18 @@ async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> N
     }
     assert captured["request_model"] == "glm-5.1"
     assert captured["closed"] is True
-    assert len(parts) == 1
+    assert len(result.parts) == 1
+    assert result.summary["provider"] == "llm"
 
 
-async def test_fixture_and_provider_extraction_share_owned_stage_result(
+async def test_live_and_test_extraction_share_owned_stage_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    markdown = "First.\n\nSecond."
     chunks = [
-        MarkdownChunk("chunk_001", "First.", 0, 6, {}),
-        MarkdownChunk("chunk_002", "Second.", 7, 14, {}),
+        MarkdownChunk("chunk_001", "First.\n", 0, 7, {}),
+        MarkdownChunk("chunk_002", "Second.", 8, 15, {}),
     ]
-    fixture_config = ExtractionConfig()
     payloads = [
         _normalized_payload(
             source_file=f"{chunk.chunk_id}.md",
@@ -321,12 +415,10 @@ async def test_fixture_and_provider_extraction_share_owned_stage_result(
         )
         for chunk in chunks
     ]
-    fixture_result = await _run_extraction_async(
-        chunks,
-        fixture_config,
-        markdown_text="First.\nSecond.",
-        chunk_limit=30_000,
-        extraction_payloads=payloads,
+    fixture_result = build_test_extraction_stage_result(
+        markdown,
+        payloads,
+        chunk_limit=7,
     )
 
     async def fake_llm_extraction(*args, **kwargs):  # type: ignore[no-untyped-def]
@@ -337,11 +429,11 @@ async def test_fixture_and_provider_extraction_share_owned_stage_result(
         "doc_processing.extraction.extraction_runner._run_llm_extraction",
         fake_llm_extraction,
     )
-    provider_result = await _run_extraction_async(
+    provider_result = await run_live_extraction_async(
         chunks,
         ExtractionConfig(provider="llm"),
-        markdown_text="First.\nSecond.",
-        chunk_limit=30_000,
+        markdown_text=markdown,
+        chunk_limit=7,
     )
 
     assert isinstance(fixture_result, ExtractionStageResult)
@@ -353,9 +445,9 @@ async def test_fixture_and_provider_extraction_share_owned_stage_result(
         "chunk_002",
     ]
     assert fixture_result.summary == {
-        "provider": "fixture",
-        "model": fixture_config.model,
-        "prompt_file": str(fixture_config.prompt_file),
+        "provider": "test-fixture",
+        "model": "fixture-model",
+        "prompt_file": "test-owned-fixture",
         "processed": 2,
         "skipped": 0,
         "errors": 0,
@@ -404,6 +496,7 @@ async def test_all_invalid_provider_candidates_cache_an_empty_part(
         fake_send_llm_request,
     )
 
+    cache = _FakeCache()
     parts = await _run_llm_extraction(
         [MarkdownChunk("chunk_001", "Theorem 1. Invalid.", 0, 19, {})],
         ExtractionConfig(
@@ -413,9 +506,9 @@ async def test_all_invalid_provider_candidates_cache_an_empty_part(
             delay_seconds=0,
             delay_after_request=0,
         ),
-        markdown_text="Theorem 1. Invalid.",
-        chunk_limit=30_000,
-        extraction_cache=_FakeCache(),
+        system_prompt="Extract statements.",
+        cached_payloads={},
+        cache_context=ExtractionCacheContext(cache=cache, run_key="test-run-key"),
     )
 
     assert [chunk_id for chunk_id, _payload in cache_writes] == ["chunk_001"]
@@ -443,28 +536,14 @@ async def test_all_invalid_provider_candidates_cache_an_empty_part(
         ),
     ],
 )
-async def test_malformed_fixture_payload_fails_before_cache_use(
+def test_malformed_fixture_payload_fails_in_test_stage_result_builder(
     payload,
     message: str,
 ) -> None:
-    class _FailIfUsedCache:
-        async def load_parts(self, *, run_key, chunks):
-            raise AssertionError("fixture validation must happen before cache use")
-
-        async def clear_parts(self, *, run_key, chunks):
-            raise AssertionError("fixture validation must happen before cache use")
-
-        async def store_part(self, *, run_key, chunk, payload):
-            raise AssertionError("fixture validation must happen before cache use")
-
     with pytest.raises(ExtractionPartPayloadError, match=message):
-        await _run_extraction_async(
-            [MarkdownChunk("chunk_001", "Statement text.", 0, 15, {})],
-            ExtractionConfig(),
-            markdown_text="Statement text.",
-            chunk_limit=30_000,
-            extraction_payloads=[payload],
-            extraction_cache=_FailIfUsedCache(),
+        build_test_extraction_stage_result(
+            "Statement text.",
+            [payload],
         )
 
 
@@ -520,6 +599,7 @@ async def test_llm_extraction_resume_calls_provider_only_for_missing_parts(
     ]
 
     try:
+        cache = _FakeCache()
         await _run_llm_extraction(
             chunks,
             ExtractionConfig(
@@ -529,9 +609,11 @@ async def test_llm_extraction_resume_calls_provider_only_for_missing_parts(
                 delay_seconds=0,
                 delay_after_request=0,
             ),
-            markdown_text="First chunk.\nSecond chunk.",
-            chunk_limit=30_000,
-            extraction_cache=_FakeCache(),
+            system_prompt="Extract statements.",
+            cached_payloads=await cache.load_parts(
+                run_key="test-run-key", chunks=chunks
+            ),
+            cache_context=ExtractionCacheContext(cache=cache, run_key="test-run-key"),
         )
     except RuntimeError as exc:
         assert str(exc) == "provider failed"
@@ -541,6 +623,8 @@ async def test_llm_extraction_resume_calls_provider_only_for_missing_parts(
     assert list(stored) == ["chunk_001"]
     assert stored["chunk_001"]["source_file"] == "chunk_001.md"
 
+    cache = _FakeCache()
+    cached_payloads = await cache.load_parts(run_key="test-run-key", chunks=chunks)
     parts = await _run_llm_extraction(
         chunks,
         ExtractionConfig(
@@ -550,9 +634,9 @@ async def test_llm_extraction_resume_calls_provider_only_for_missing_parts(
             delay_seconds=0,
             delay_after_request=0,
         ),
-        markdown_text="First chunk.\nSecond chunk.",
-        chunk_limit=30_000,
-        extraction_cache=_FakeCache(),
+        system_prompt="Extract statements.",
+        cached_payloads=cached_payloads,
+        cache_context=ExtractionCacheContext(cache=cache, run_key="test-run-key"),
     )
 
     assert provider_calls == ["First chunk.", "Second chunk.", "Second chunk."]
@@ -607,6 +691,8 @@ async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:
         MarkdownChunk("chunk_002", "Second chunk.", 13, 26, {}),
     ]
 
+    cache = _FakeCache()
+    cached_payloads = await cache.load_parts(run_key="test-run-key", chunks=chunks)
     parts = await _run_llm_extraction(
         chunks,
         ExtractionConfig(
@@ -616,9 +702,9 @@ async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:
             delay_seconds=0,
             delay_after_request=0,
         ),
-        markdown_text="First chunk.\nSecond chunk.",
-        chunk_limit=30_000,
-        extraction_cache=_FakeCache(),
+        system_prompt="Extract statements.",
+        cached_payloads=cached_payloads,
+        cache_context=ExtractionCacheContext(cache=cache, run_key="test-run-key"),
     )
 
     assert calls == ["Second chunk."]
@@ -647,7 +733,7 @@ async def test_llm_extraction_full_cache_hit_never_constructs_provider(
         "doc_processing.extraction.extraction_runner.get_client",
         fail_provider_construction,
     )
-    [part] = await _run_llm_extraction(
+    result = await run_live_extraction_async(
         [MarkdownChunk("chunk_001", "Cached chunk.", 0, 13, {})],
         ExtractionConfig(),
         markdown_text="Cached chunk.",
@@ -655,6 +741,7 @@ async def test_llm_extraction_full_cache_hit_never_constructs_provider(
         extraction_cache=_FullCache(),
     )
 
+    [part] = result.parts
     assert part.payload == payload
 
 

@@ -8,7 +8,7 @@ from app.statement_index.repository import (
     StatementIndexRepository,
     serialize_statement_index_record,
 )
-from doc_processing.extraction.extraction_runner import ExtractionPart
+from doc_processing.extraction.contracts import ExtractionPart
 from doc_processing.extraction.location_evidence import (
     StatementLocationAtom,
     statement_location_payload,

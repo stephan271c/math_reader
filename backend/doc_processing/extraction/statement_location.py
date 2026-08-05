@@ -26,7 +26,7 @@ from doc_processing.statement_span_validation import (
 from doc_processing.text_spans import TextSpan, clamp_span, trim_text_span
 
 from . import location_evidence
-from .extraction_runner import ExtractionPart
+from .contracts import ExtractionPart
 from .prepared_statement_search import (
     PreparedStatementSearchContext,
     PreparedStatementSearchQuery,

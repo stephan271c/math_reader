@@ -26,7 +26,7 @@ from doc_processing.statement_span_validation import (
     classify_statement_span_offsets,
 )
 
-from .extraction_runner import ExtractionPart
+from .contracts import ExtractionPart
 from .prepared_statement_search import (
     PreparedStatementSearchContext,
     PreparedStatementSearchScope,

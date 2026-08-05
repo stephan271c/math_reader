@@ -12,7 +12,10 @@ from doc_processing.extraction.contracts import (
     ExtractionConfig,
     StatementPipelineConfig,
 )
-from doc_processing.extraction.extraction_runner import _run_llm_extraction
+from doc_processing.extraction.extraction_runner import (
+    ExtractionCacheContext,
+    _run_llm_extraction,
+)
 from doc_processing.extraction.observability import (
     StatementPipelineTelemetryRecord,
     StatementTelemetryStage,
@@ -20,12 +23,20 @@ from doc_processing.extraction.observability import (
     notify_statement_observer,
 )
 from doc_processing.extraction.statement_pipeline import (
+    run_post_extraction_pipeline_async,
     run_statement_pipeline_async,
 )
 from doc_processing.llm_io.jobs import LLMJobResult
 from doc_processing.layout.artifacts.ocr_blocks import OcrTextBlock
 from doc_processing.layout.document_layout import build_document_layout_context
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
+from tests.app.statement_pipeline_fakes import (
+    deterministic_extraction_config,
+    install_statement_litellm_transport,
+)
+from tests.doc_processing.extraction.statement_pipeline_scenarios import (
+    build_test_extraction_stage_result,
+)
 
 
 def _statement_payload(
@@ -267,8 +278,8 @@ async def test_llm_extraction_without_observer_skips_per_chunk_observability(
             delay_seconds=0,
             delay_after_request=0,
         ),
-        markdown_text="First chunk.",
-        chunk_limit=30_000,
+        system_prompt="Test extraction prompt.",
+        cached_payloads={},
         observer=None,
     )
 
@@ -344,6 +355,11 @@ async def test_llm_extraction_explicitly_omits_standard_chunk_details(
         MarkdownChunk("chunk_001", "First chunk.", 0, 12, {}),
         MarkdownChunk("chunk_002", "Second chunk.", 13, 26, {}),
     ]
+    cached_payload = _normalized_payload(
+        source_file="chunk_001.md",
+        response=[_statement_payload(statement="cached")],
+    )
+    cache = _FakeCache()
     parts = await _run_llm_extraction(
         chunks,
         ExtractionConfig(
@@ -353,9 +369,9 @@ async def test_llm_extraction_explicitly_omits_standard_chunk_details(
             delay_seconds=0,
             delay_after_request=0,
         ),
-        markdown_text="First chunk.\nSecond chunk.",
-        chunk_limit=30_000,
-        extraction_cache=_FakeCache(),
+        system_prompt="Test extraction prompt.",
+        cached_payloads={"chunk_001": cached_payload},
+        cache_context=ExtractionCacheContext(cache=cache, run_key="test-run-key"),
         progress_callback=lambda completed, total: progress_calls.append(
             (completed, total)
         ),
@@ -431,6 +447,11 @@ async def test_llm_extraction_observer_records_one_completed_event_per_new_chunk
         MarkdownChunk("chunk_001", "First chunk.", 0, 12, {}),
         MarkdownChunk("chunk_002", "Second chunk.", 13, 26, {}),
     ]
+    cached_payload = _normalized_payload(
+        source_file="chunk_001.md",
+        response=[_statement_payload(statement="cached")],
+    )
+    cache = _FakeCache()
     await _run_llm_extraction(
         chunks,
         ExtractionConfig(
@@ -442,9 +463,9 @@ async def test_llm_extraction_observer_records_one_completed_event_per_new_chunk
             delay_seconds=0,
             delay_after_request=0,
         ),
-        markdown_text="First chunk.\nSecond chunk.",
-        chunk_limit=30_000,
-        extraction_cache=_FakeCache(),
+        system_prompt="Test extraction prompt.",
+        cached_payloads={"chunk_001": cached_payload},
+        cache_context=ExtractionCacheContext(cache=cache, run_key="test-run-key"),
         observer=_Observer(),
     )
 
@@ -524,8 +545,8 @@ async def test_llm_extraction_chunk_events_share_usage_llm_call_metadata(
             delay_seconds=0,
             delay_after_request=0,
         ),
-        markdown_text=chunk.source_text,
-        chunk_limit=30_000,
+        system_prompt="Test extraction prompt.",
+        cached_payloads={},
         observer=observer,
     )
 
@@ -585,6 +606,7 @@ async def test_completed_chunk_survives_diagnostic_event_failure(
         ),
     )
 
+    cache = _FakeCache()
     parts = await _run_llm_extraction(
         [MarkdownChunk("chunk_001", "First chunk.", 0, 12, {})],
         ExtractionConfig(
@@ -594,9 +616,9 @@ async def test_completed_chunk_survives_diagnostic_event_failure(
             delay_seconds=0,
             delay_after_request=0,
         ),
-        markdown_text="First chunk.",
-        chunk_limit=30_000,
-        extraction_cache=_FakeCache(),
+        system_prompt="Test extraction prompt.",
+        cached_payloads={},
+        cache_context=ExtractionCacheContext(cache=cache, run_key="test-run-key"),
         observer=_FailingChunkObserver(),
     )
 
@@ -672,8 +694,8 @@ async def test_llm_extraction_serializes_concurrent_per_chunk_progress(
                 delay_seconds=0,
                 delay_after_request=0,
             ),
-            markdown_text="First chunk.\nSecond chunk.",
-            chunk_limit=30_000,
+            system_prompt="Test extraction prompt.",
+            cached_payloads={},
             progress_callback=progress_callback,
             observer=observer,
         )
@@ -738,8 +760,8 @@ async def test_llm_extraction_reports_each_large_job_completion(
             delay_seconds=0,
             delay_after_request=0,
         ),
-        markdown_text="\n".join(chunk.source_text for chunk in chunks),
-        chunk_limit=30_000,
+        system_prompt="Test extraction prompt.",
+        cached_payloads={},
         progress_callback=lambda completed, total: progress_calls.append(
             (completed, total)
         ),
@@ -789,8 +811,8 @@ async def test_llm_extraction_per_chunk_progress_failure_aborts_extraction(
                 delay_seconds=0,
                 delay_after_request=0,
             ),
-            markdown_text="First chunk.",
-            chunk_limit=30_000,
+            system_prompt="Test extraction prompt.",
+            cached_payloads={},
             progress_callback=progress_callback,
             observer=observer,
         )
@@ -882,8 +904,8 @@ async def test_llm_extraction_terminal_progress_failure_blocks_waiting_callbacks
                 delay_seconds=0,
                 delay_after_request=0,
             ),
-            markdown_text="First chunk.\nSecond chunk.",
-            chunk_limit=30_000,
+            system_prompt="Test extraction prompt.",
+            cached_payloads={},
             progress_callback=progress_callback,
             observer=observer,
         )
@@ -904,40 +926,13 @@ async def test_llm_extraction_cached_progress_failure_aborts_extraction(
 ) -> None:
     observer = _RecordingObserver()
 
-    class _FakeCache:
-        async def load_parts(self, *, run_key, chunks):
-            return {
-                "chunk_001": _normalized_payload(
-                    source_file="chunk_001.md",
-                    response=[_statement_payload(statement="cached")],
-                )
-            }
-
-        async def clear_parts(self, *, run_key, chunks):
-            return None
-
-        async def store_part(self, *, run_key, chunk, payload):
-            return None
-
-    client_closed = False
-
-    class _FakeClient:
-        async def close(self) -> None:
-            nonlocal client_closed
-            client_closed = True
-            return None
-
     async def progress_callback(completed: int, total: int) -> None:
         assert (completed, total) == (1, 1)
         raise RuntimeError("progress backend unavailable")
 
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.get_client",
-        lambda **kwargs: _FakeClient(),
-    )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.send_llm_request",
-        lambda *args, **kwargs: pytest.fail("cached chunks should not call LLM"),
+        lambda **kwargs: pytest.fail("cached chunks should not construct a client"),
     )
 
     with pytest.raises(RuntimeError, match="progress backend unavailable"):
@@ -950,9 +945,13 @@ async def test_llm_extraction_cached_progress_failure_aborts_extraction(
                 delay_seconds=0,
                 delay_after_request=0,
             ),
-            markdown_text="First chunk.",
-            chunk_limit=30_000,
-            extraction_cache=_FakeCache(),
+            system_prompt="Test extraction prompt.",
+            cached_payloads={
+                "chunk_001": _normalized_payload(
+                    source_file="chunk_001.md",
+                    response=[_statement_payload(statement="cached")],
+                )
+            },
             progress_callback=progress_callback,
             observer=observer,
         )
@@ -963,7 +962,6 @@ async def test_llm_extraction_cached_progress_failure_aborts_extraction(
     assert progress_failure["status"] == "failed"
     assert progress_failure["level"] == "error"
     assert progress_failure["fields"] == {"completed": 1, "total": 1}
-    assert client_closed is True
 
 
 async def test_statement_pipeline_initial_progress_callback_failure_aborts() -> None:
@@ -985,14 +983,6 @@ async def test_statement_pipeline_initial_progress_callback_failure_aborts() -> 
                 ocr_blocks=ocr_blocks,
             ),
             config=StatementPipelineConfig(),
-            extraction_payloads=[
-                _normalized_payload(
-                    source_file="chunk_001.md",
-                    response=[
-                        _statement_payload(statement=statement_text),
-                    ],
-                )
-            ],
             progress_callback=progress_callback,
             observer=observer,
         )
@@ -1006,14 +996,12 @@ async def test_statement_pipeline_initial_progress_callback_failure_aborts() -> 
     assert progress_failures[0]["fields"] == {"completed": 0, "total": 1}
 
 
-async def test_statement_pipeline_has_no_skipped_telemetry_status_for_fixture_path() -> (
-    None
-):
+async def test_typed_post_extraction_has_no_skipped_telemetry_status() -> None:
     statement_text = "Theorem 1. Every compact group is bounded."
     observer = _RecordingObserver()
     ocr_blocks = [[_ocr_block(1, statement_text)]]
 
-    result = await run_statement_pipeline_async(
+    result = await run_post_extraction_pipeline_async(
         document_id="doc",
         markdown_text=statement_text,
         layout_context=_pdf_backed_layout_context(
@@ -1022,14 +1010,17 @@ async def test_statement_pipeline_has_no_skipped_telemetry_status_for_fixture_pa
             ocr_blocks=ocr_blocks,
         ),
         config=StatementPipelineConfig(),
-        extraction_payloads=[
-            _normalized_payload(
-                source_file="chunk_001.md",
-                response=[
-                    _statement_payload(statement=statement_text),
-                ],
-            )
-        ],
+        extraction=build_test_extraction_stage_result(
+            statement_text,
+            [
+                _normalized_payload(
+                    source_file="chunk_001.md",
+                    response=[
+                        _statement_payload(statement=statement_text),
+                    ],
+                )
+            ],
+        ),
         observer=observer,
     )
 
@@ -1038,7 +1029,9 @@ async def test_statement_pipeline_has_no_skipped_telemetry_status_for_fixture_pa
     assert all(event["status"] != "skipped" for event in observer.events)
 
 
-async def test_statement_pipeline_fixture_progress_failure_aborts() -> None:
+async def test_statement_pipeline_live_extraction_progress_failure_aborts(
+    monkeypatch,
+) -> None:
     statement_text = "Theorem 1. Every compact group is bounded."
     markdown = "\n\n".join(["# Section", statement_text])
     observer = _RecordingObserver()
@@ -1046,6 +1039,11 @@ async def test_statement_pipeline_fixture_progress_failure_aborts() -> None:
     async def progress_callback(completed: int, total: int) -> None:
         if completed == total:
             raise RuntimeError("progress backend unavailable")
+
+    transport_calls = install_statement_litellm_transport(
+        monkeypatch,
+        statements=[_statement_payload(statement=statement_text)],
+    )
 
     with pytest.raises(RuntimeError, match="progress backend unavailable"):
         ocr_blocks = [[_ocr_block(1, statement_text)]]
@@ -1057,15 +1055,9 @@ async def test_statement_pipeline_fixture_progress_failure_aborts() -> None:
                 markdown_text=markdown,
                 ocr_blocks=ocr_blocks,
             ),
-            config=StatementPipelineConfig(),
-            extraction_payloads=[
-                _normalized_payload(
-                    source_file="chunk_001.md",
-                    response=[
-                        _statement_payload(statement=statement_text),
-                    ],
-                )
-            ],
+            config=StatementPipelineConfig(
+                extraction=deterministic_extraction_config()
+            ),
             progress_callback=progress_callback,
             observer=observer,
         )
@@ -1077,6 +1069,7 @@ async def test_statement_pipeline_fixture_progress_failure_aborts() -> None:
     assert progress_failures[-1]["status"] == "failed"
     assert progress_failures[-1]["level"] == "error"
     assert progress_failures[-1]["fields"] == {"completed": 1, "total": 1}
+    assert len(transport_calls) == 1
 
 
 async def test_statement_pipeline_records_chunks_planned_failed_without_pipeline_overlap(
@@ -1104,9 +1097,6 @@ async def test_statement_pipeline_records_chunks_planned_failed_without_pipeline
                 ocr_blocks=ocr_blocks,
             ),
             config=StatementPipelineConfig(),
-            extraction_payloads=[
-                _normalized_payload(source_file="chunk_001.md", response=[])
-            ],
             observer=observer,
         )
 
@@ -1114,12 +1104,12 @@ async def test_statement_pipeline_records_chunks_planned_failed_without_pipeline
     assert event_types == ["chunks_planned.failed"]
 
 
-async def test_statement_pipeline_records_extraction_pipeline_failed_after_planning() -> (
+async def test_statement_pipeline_records_live_extraction_failure_after_planning() -> (
     None
 ):
     observer = _RecordingObserver()
 
-    with pytest.raises(ValueError, match="Fixture extraction payload count"):
+    with pytest.raises(ValueError, match="API key must be dynamically provided"):
         markdown = "\n\n".join(["Theorem 1. Test.", "Theorem 2. Test."])
         ocr_blocks = [[_ocr_block(1, "Theorem 1. Test.")]]
         await run_statement_pipeline_async(
@@ -1131,9 +1121,6 @@ async def test_statement_pipeline_records_extraction_pipeline_failed_after_plann
                 ocr_blocks=ocr_blocks,
             ),
             config=StatementPipelineConfig(extraction_chunk_limit=20),
-            extraction_payloads=[
-                _normalized_payload(source_file="chunk_001.md", response=[])
-            ],
             observer=observer,
             include_diagnostic_details=False,
         )
@@ -1152,36 +1139,10 @@ async def test_normalization_failure_emits_only_aggregate_failure(
 ) -> None:
     observer = _RecordingObserver()
 
-    class _FakeClient:
-        async def close(self) -> None:
-            return None
-
-    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
-        return {
-            "choices": [
-                {
-                    "finish_reason": "stop",
-                    "message": {
-                        "content": [
-                            {"text": "not valid"},
-                            {"text": "extraction json"},
-                        ]
-                    },
-                }
-            ]
-        }
-
     def fail_normalize(*args, **kwargs):
         raise ValueError("normalization failed")
 
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
-        lambda **kwargs: _FakeClient(),
-    )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.send_llm_request",
-        fake_send_llm_request,
-    )
+    transport_calls = install_statement_litellm_transport(monkeypatch)
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
         fail_normalize,
@@ -1199,17 +1160,12 @@ async def test_normalization_failure_emits_only_aggregate_failure(
                 ocr_blocks=ocr_blocks,
             ),
             config=StatementPipelineConfig(
-                extraction=ExtractionConfig(
-                    api_key="key",
-                    base_url="https://example.test",
-                    concurrency=1,
-                    delay_seconds=0,
-                    delay_after_request=0,
-                )
+                extraction=deterministic_extraction_config()
             ),
             observer=observer,
         )
 
+    assert len(transport_calls) == 1
     event_types = [f"{event['stage']}.{event['status']}" for event in observer.events]
     assert not _terminal_chunk_events(observer.events)
     assert "extraction_pipeline.failed" in event_types
@@ -1239,28 +1195,7 @@ async def test_cache_failure_emits_only_aggregate_failure(
         async def store_part(self, *, run_key, chunk, payload):
             raise RuntimeError("cache store failed")
 
-    class _FakeClient:
-        async def close(self) -> None:
-            return None
-
-    async def fake_send_llm_request(client, content, system_prompt, model, **kwargs):
-        return {
-            "choices": [
-                {
-                    "finish_reason": "stop",
-                    "message": {"content": '{"response": []}'},
-                }
-            ]
-        }
-
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
-        lambda **kwargs: _FakeClient(),
-    )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.send_llm_request",
-        fake_send_llm_request,
-    )
+    transport_calls = install_statement_litellm_transport(monkeypatch)
 
     with pytest.raises(RuntimeError, match="cache store failed"):
         markdown = "Theorem 1. Test."
@@ -1274,18 +1209,13 @@ async def test_cache_failure_emits_only_aggregate_failure(
                 ocr_blocks=ocr_blocks,
             ),
             config=StatementPipelineConfig(
-                extraction=ExtractionConfig(
-                    api_key="key",
-                    base_url="https://example.test",
-                    concurrency=1,
-                    delay_seconds=0,
-                    delay_after_request=0,
-                )
+                extraction=deterministic_extraction_config()
             ),
             extraction_cache=_FakeCache(),
             observer=observer,
         )
 
+    assert len(transport_calls) == 1
     event_types = [f"{event['stage']}.{event['status']}" for event in observer.events]
     assert not _terminal_chunk_events(observer.events)
     assert "extraction_pipeline.failed" in event_types
@@ -1295,21 +1225,29 @@ async def test_provider_failure_emits_only_aggregate_failure(
     monkeypatch,
 ) -> None:
     observer = _RecordingObserver()
+    transport_calls: list[dict[str, object]] = []
 
-    class _FakeClient:
-        async def close(self) -> None:
-            return None
+    class _ProviderFailure(RuntimeError):
+        status_code = None
 
-    async def fail_send_llm_request(client, content, system_prompt, model, **kwargs):
-        raise RuntimeError("provider failed")
+    class _ConnectionFailure(RuntimeError):
+        pass
+
+    class _RateLimitFailure(RuntimeError):
+        pass
+
+    async def fail_acompletion(**kwargs):
+        transport_calls.append(kwargs)
+        raise _ProviderFailure("provider failed")
 
     monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
-        lambda **kwargs: _FakeClient(),
-    )
-    monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.send_llm_request",
-        fail_send_llm_request,
+        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+        lambda: (
+            fail_acompletion,
+            _ConnectionFailure,
+            _ProviderFailure,
+            _RateLimitFailure,
+        ),
     )
 
     with pytest.raises(RuntimeError, match="provider failed"):
@@ -1324,17 +1262,12 @@ async def test_provider_failure_emits_only_aggregate_failure(
                 ocr_blocks=ocr_blocks,
             ),
             config=StatementPipelineConfig(
-                extraction=ExtractionConfig(
-                    api_key="key",
-                    base_url="https://example.test",
-                    concurrency=1,
-                    delay_seconds=0,
-                    delay_after_request=0,
-                )
+                extraction=deterministic_extraction_config()
             ),
             observer=observer,
         )
 
+    assert len(transport_calls) == 1
     event_types = [f"{event['stage']}.{event['status']}" for event in observer.events]
     assert not _terminal_chunk_events(observer.events)
     assert "extraction_pipeline.failed" in event_types
