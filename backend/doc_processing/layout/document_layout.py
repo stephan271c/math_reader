@@ -48,7 +48,11 @@ def build_document_layout_context(
     pdf_line_index: PdfLineIndex,
     alignment_index: SelectionAlignmentIndex | None = None,
 ) -> PdfBackedDocumentLayoutContext:
-    bbox_index = _build_bbox_index(document_id=document_id, ocr_blocks=ocr_blocks)
+    bbox_index = _build_bbox_index(
+        document_id=document_id,
+        markdown_text=markdown_text,
+        ocr_blocks=ocr_blocks,
+    )
 
     return PdfBackedDocumentLayoutContext(
         bbox_index=bbox_index,
@@ -87,7 +91,11 @@ def build_text_document_layout_context(
     markdown_text: str,
     ocr_blocks: OcrBlocksView | None,
 ) -> TextDocumentLayoutContext:
-    bbox_index = _build_bbox_index(document_id=document_id, ocr_blocks=ocr_blocks)
+    bbox_index = _build_bbox_index(
+        document_id=document_id,
+        markdown_text=markdown_text,
+        ocr_blocks=ocr_blocks,
+    )
     return TextDocumentLayoutContext(
         bbox_index=bbox_index,
         region_resolver=TextLayoutRegionResolver(
@@ -100,10 +108,15 @@ def build_text_document_layout_context(
 def _build_bbox_index(
     *,
     document_id: str,
+    markdown_text: str,
     ocr_blocks: OcrBlocksView | None,
 ) -> DocumentBboxIndex | None:
     return (
-        build_document_statement_bbox_index(document_id, ocr_blocks)
+        build_document_statement_bbox_index(
+            document_id,
+            ocr_blocks,
+            markdown_text=markdown_text,
+        )
         if ocr_blocks is not None
         else None
     )

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Literal, TypedDict
 
 from doc_processing.latex_utils.references.parsing import TAG_RE
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
+from doc_processing.matching.text_spans import find_strict_full_text_span_match
 from doc_processing.references.equation_locator import canonical_equation_label
 
 from .ocr_blocks import (
@@ -40,6 +42,17 @@ class PreparedOcrBlockWindow:
     block_positions: tuple[int, ...]
     norm: str
     normalization_profile_id: str = STATEMENT_OCR_NORMALIZATION_PROFILE_ID
+
+
+@dataclass(frozen=True, slots=True)
+class OcrMarkdownBlockSpan:
+    """One retained OCR block's monotonic half-open Markdown interval."""
+
+    global_block_index: int
+    page_index: int
+    start: int
+    end: int
+    match_strategy: str
 
 
 @dataclass(slots=True)
@@ -90,6 +103,8 @@ class DocumentBboxIndex(_BboxIndexBase):
     statement_window_by_positions: dict[tuple[int, ...], PreparedOcrBlockWindow]
     statement_window_views: dict[int, tuple[PreparedOcrBlockWindow, ...]]
     statement_window_counts: OcrWindowPreparationCounts
+    markdown_block_spans: tuple[OcrMarkdownBlockSpan, ...]
+    markdown_block_span_ends: tuple[int, ...]
 
 
 class PageLocalBboxIndex(_BboxIndexBase):
@@ -173,6 +188,8 @@ def _empty_document_index(document_id: str) -> DocumentBboxIndex:
         "statement_window_by_positions": {},
         "statement_window_views": {},
         "statement_window_counts": OcrWindowPreparationCounts(),
+        "markdown_block_spans": (),
+        "markdown_block_span_ends": (),
         "mode": "document",
     }
 
@@ -193,6 +210,8 @@ def _empty_page_local_index(document_id: str) -> PageLocalBboxIndex:
 def build_document_statement_bbox_index(
     document_id: str,
     payload: OcrBlocksView,
+    *,
+    markdown_text: str | None = None,
 ) -> DocumentBboxIndex:
     index = _empty_document_index(document_id)
     tag_to_blocks: dict[str, list[int]] = defaultdict(list)
@@ -233,7 +252,55 @@ def build_document_statement_bbox_index(
     index["block_position_in_page"] = block_position_in_page
     index["tag_to_blocks"] = dict(tag_to_blocks)
     index["paren_eq_to_blocks"] = dict(paren_eq_to_blocks)
+    if markdown_text:
+        markdown_block_spans: list[OcrMarkdownBlockSpan] = []
+        cursor = 0
+        for block in blocks:
+            match = find_strict_full_text_span_match(
+                markdown_text,
+                block["content"],
+                start_at=cursor,
+            )
+            if match is None:
+                continue
+            start, end = match.span
+            markdown_block_spans.append(
+                OcrMarkdownBlockSpan(
+                    global_block_index=block["global_block_index"],
+                    page_index=block["page_index"],
+                    start=start,
+                    end=end,
+                    match_strategy=match.strategy,
+                )
+            )
+            cursor = end
+        index["markdown_block_spans"] = tuple(markdown_block_spans)
+        index["markdown_block_span_ends"] = tuple(
+            span.end for span in markdown_block_spans
+        )
     return index
+
+
+def block_positions_for_markdown_span(
+    index: DocumentBboxIndex,
+    *,
+    start: int,
+    end: int,
+) -> tuple[int, ...]:
+    """Return retained OCR block positions overlapping a Markdown interval."""
+
+    if start < 0 or end <= start:
+        return ()
+    spans = index["markdown_block_spans"]
+    position = bisect_right(index["markdown_block_span_ends"], start)
+    overlaps: list[int] = []
+    while position < len(spans):
+        span = spans[position]
+        if span.start >= end:
+            break
+        overlaps.append(span.global_block_index)
+        position += 1
+    return tuple(overlaps)
 
 
 def prepare_statement_bbox_windows(
