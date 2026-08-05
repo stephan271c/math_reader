@@ -91,7 +91,7 @@ function ThreadActionMenu({
         </DropdownMenuTrigger>
       </div>
       <DropdownMenuContent
-        align="end"
+        align="start"
         collisionPadding={8}
         loop
         onClick={stopRowClick}

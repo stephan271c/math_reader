@@ -1,8 +1,7 @@
 "use client";
 
-import { X } from "lucide-react";
-
 import { cn } from "@/lib/utils";
+import { DocumentActionMenu } from "./document-action-menu";
 import { DocumentListActionButton } from "./document-list-action-button";
 import type { ProjectDocumentListItem } from "./project-document-list-contracts";
 
@@ -47,16 +46,12 @@ export function ProjectDocumentCard(props: ProjectDocumentCardProps) {
             )}
           </div>
 
-          {props.item.closeAction && (
-            <button
-              type="button"
-              className="pointer-events-auto rounded-full p-1 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
-              onClick={props.item.closeAction.onClick}
-              aria-label={props.item.closeAction.label}
-            >
-              <X className="size-4" />
-            </button>
-          )}
+          <DocumentActionMenu
+            closeAction={props.item.closeAction}
+            disabled={props.item.actionsDisabled}
+            documentTitle={props.item.title}
+            removeAction={props.item.removeAction}
+          />
         </div>
 
         {props.item.retryActions.length > 0 && (

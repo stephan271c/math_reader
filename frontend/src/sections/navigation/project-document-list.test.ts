@@ -81,6 +81,8 @@ function projectDocumentListProps(
     openDocument: async () => {},
     pendingArxivImports: [],
     projectDocuments: [],
+    removingDocumentId: null,
+    requestRemoveDocument: () => {},
     retryingDocumentIds: new Set(),
     retryUpload: () => {},
     viewerIdentity: navigationViewerIdentity(viewerState),
@@ -262,6 +264,7 @@ test("ProjectDocumentList renders pending arXiv imports as processing cards", ()
 test("buildProjectDocumentListItems opens unopened documents through the card action", () => {
   const document = documentFixture("doc-1");
   const openedDocumentIds: string[] = [];
+  const removedDocumentIds: string[] = [];
   const viewerState: ViewerState = {
     activeDocumentId: null,
     documents: {},
@@ -271,6 +274,8 @@ test("buildProjectDocumentListItems opens unopened documents through the card ac
   const [item] = buildProjectDocumentListItems({
     activateDocument: () => {},
     closeDocument: () => {},
+    onRemoveDocument: (targetDocument) =>
+      removedDocumentIds.push(targetDocument.id),
     onRetryProcessing: () => {},
     openDocument: (targetDocument) => openedDocumentIds.push(targetDocument.id),
     projectDocuments: [document],
@@ -280,10 +285,47 @@ test("buildProjectDocumentListItems opens unopened documents through the card ac
   });
 
   assert.equal(item.cardAction.label, "Open doc-1.pdf");
+  assert.equal(item.closeAction, undefined);
+  assert.equal(item.removeAction.label, "Remove doc-1.pdf");
 
   item.cardAction.onClick();
+  item.removeAction.onClick();
 
   assert.deepEqual(openedDocumentIds, ["doc-1"]);
+  assert.deepEqual(removedDocumentIds, ["doc-1"]);
+});
+
+test("buildProjectDocumentListItems only exposes close for an ID in the rendered open state", () => {
+  const document = documentFixture("doc-1");
+  const viewerState: ViewerState = {
+    activeDocumentId: null,
+    documents: {
+      "doc-1": createProjectViewerDocumentSnapshot({
+        id: "doc-1",
+        name: "doc-1.pdf",
+        status: "loaded",
+        error: null,
+      }),
+    },
+    openDocumentIds: [],
+  };
+
+  const [item] = buildProjectDocumentListItems({
+    activateDocument: () => {},
+    closeDocument: () => {},
+    onRetryProcessing: () => {},
+    openDocument: () => {},
+    projectDocuments: [document],
+    retryingDocumentIds: new Set(),
+    viewerIdentity: {
+      backendDocumentIdForViewerId: (viewerDocumentId) => viewerDocumentId,
+      openViewerDocumentIdForBackendId: () => "doc-1",
+    },
+    viewerState,
+  });
+
+  assert.equal(item.cardAction.label, "Open doc-1.pdf");
+  assert.equal(item.closeAction, undefined);
 });
 
 test("buildProjectDocumentListItems activates documents already open in the viewer", () => {

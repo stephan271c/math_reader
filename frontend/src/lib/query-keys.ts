@@ -139,4 +139,6 @@ export const mutationKeys = {
     ["backend", apiUrl, "projects", "documents", "arxiv-import"] as const,
   uploadDocument: (apiUrl: string) =>
     ["backend", apiUrl, "projects", "documents", "upload"] as const,
+  removeProjectDocument: (apiUrl: string) =>
+    ["backend", apiUrl, "projects", "documents", "remove"] as const,
 };

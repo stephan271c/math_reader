@@ -190,6 +190,152 @@ async def test_project_routes_return_404_for_missing_project(
     assert response.json()["error"]["code"] == "project_not_found"
 
 
+async def test_remove_project_document_preserves_shared_document(
+    client,
+    session_factory,
+) -> None:
+    target_project_id = uuid4()
+    other_project_id = uuid4()
+    document_id = uuid4()
+    async with session_factory() as session:
+        session.add_all(
+            [
+                Project(id=target_project_id, name="Remove membership"),
+                Project(id=other_project_id, name="Keep membership"),
+            ]
+        )
+        await _add_document_with_metadata(session, document_id, "Shared")
+        session.add_all(
+            [
+                ProjectDocument(
+                    project_id=target_project_id,
+                    document_id=document_id,
+                ),
+                ProjectDocument(
+                    project_id=other_project_id,
+                    document_id=document_id,
+                ),
+            ]
+        )
+        await session.commit()
+
+    response = await client.delete(
+        f"/api/v1/projects/{target_project_id}/documents/{document_id}"
+    )
+
+    assert response.status_code == 204
+    async with session_factory() as session:
+        assert await session.get(Document, document_id) is not None
+        assert (
+            await session.get(
+                ProjectDocument,
+                (target_project_id, document_id),
+            )
+            is None
+        )
+        assert (
+            await session.get(
+                ProjectDocument,
+                (other_project_id, document_id),
+            )
+            is not None
+        )
+        await _assert_document_metadata_count(session, document_id, 1)
+
+
+async def test_remove_project_document_deletes_orphaned_document_metadata(
+    client,
+    session_factory,
+) -> None:
+    project_id = uuid4()
+    document_id = uuid4()
+    thread_id = uuid4()
+    message_id = uuid4()
+    anchor_id = uuid4()
+    async with session_factory() as session:
+        session.add(Project(id=project_id, name="Delete orphan"))
+        await _add_document_with_metadata(session, document_id, "Exclusive")
+        session.add(
+            ExtractionPipelineConfigRecord(
+                document_id=document_id,
+                source="request",
+                api_key="request-key",
+                model="request-model",
+                provider="openrouter",
+                base_url="https://request.test/v1",
+                chunk_limit=10000,
+                expires_at=datetime.now(UTC) + timedelta(hours=1),
+            )
+        )
+        session.add_all(
+            [
+                ProjectDocument(project_id=project_id, document_id=document_id),
+                ChatThread(
+                    id=thread_id,
+                    project_id=project_id,
+                    title="Keep chat history",
+                ),
+                ChatMessage(
+                    id=message_id,
+                    thread_id=thread_id,
+                    role=ChatMessageRole.human,
+                    content="Discuss the exclusive document",
+                ),
+                DocumentChatAnchor(
+                    id=anchor_id,
+                    document_id=document_id,
+                    thread_id=thread_id,
+                    message_id=message_id,
+                    selected_text="related document asset",
+                    pages_json=[],
+                ),
+            ]
+        )
+        await session.commit()
+
+    response = await client.delete(
+        f"/api/v1/projects/{project_id}/documents/{document_id}"
+    )
+
+    assert response.status_code == 204
+    async with session_factory() as session:
+        assert await session.get(Document, document_id) is None
+        assert await session.get(DocumentChatAnchor, anchor_id) is None
+        assert await session.get(ChatThread, thread_id) is not None
+        assert await session.get(ChatMessage, message_id) is not None
+        await _assert_document_metadata_count(session, document_id, 0)
+        assert (
+            await _count(
+                session,
+                ExtractionPipelineConfigRecord,
+                ExtractionPipelineConfigRecord.document_id == document_id,
+            )
+            == 0
+        )
+
+
+async def test_remove_project_document_requires_current_membership(
+    client,
+    session_factory,
+) -> None:
+    project_id = uuid4()
+    document_id = uuid4()
+    async with session_factory() as session:
+        session.add(Project(id=project_id, name="Unrelated project"))
+        await _add_document_with_metadata(session, document_id, "Unrelated")
+        await session.commit()
+
+    response = await client.delete(
+        f"/api/v1/projects/{project_id}/documents/{document_id}"
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "document_not_found"
+    async with session_factory() as session:
+        assert await session.get(Document, document_id) is not None
+        await _assert_document_metadata_count(session, document_id, 1)
+
+
 async def test_delete_project_removes_project_threads_and_orphaned_documents(
     client,
     session_factory,

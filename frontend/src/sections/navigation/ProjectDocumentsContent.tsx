@@ -1,5 +1,8 @@
 "use client";
 
+import { useState } from "react";
+
+import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
 import { useProjectDocuments } from "@/hooks/use-server-state";
 import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
@@ -8,6 +11,8 @@ import { DocumentUpload } from "@/sections/navigation/document-upload";
 import { ImportArxivDocument } from "@/sections/navigation/import-arxiv-document";
 import { useDocumentProcessingRetry } from "@/sections/navigation/document-processing-retry";
 import { ProjectDocumentList } from "@/sections/navigation/project-document-list";
+import { DocumentRemoveDialog } from "@/sections/navigation/document-remove-dialog";
+import { useProjectDocumentRemove } from "@/sections/navigation/hooks/use-project-document-remove";
 import { usePendingArxivImports } from "@/sections/navigation/use-import-arxiv-document";
 
 export function ProjectDocumentsContent({
@@ -19,11 +24,17 @@ export function ProjectDocumentsContent({
   className?: string;
   projectId: string;
 }) {
+  const [pendingRemoval, setPendingRemoval] = useState<{
+    apiUrl: string;
+    document: ProjectDocumentSummaryRead;
+    projectId: string;
+  } | null>(null);
   const projectDocumentsQuery = useProjectDocuments(apiUrl, projectId);
   const projectDocuments = projectDocumentsQuery.data ?? [];
   const {
     activateDocument,
     closeDocument,
+    getViewerSnapshot,
     openDocument,
     viewerIdentity,
     viewerState,
@@ -37,40 +48,86 @@ export function ProjectDocumentsContent({
     extractionSettings,
     projectId,
   });
+  const { removeDocument, removingDocumentId } = useProjectDocumentRemove({
+    apiUrl,
+    closeDocument,
+    getViewerSnapshot,
+  });
+  const visiblePendingRemoval =
+    pendingRemoval?.apiUrl === apiUrl && pendingRemoval.projectId === projectId
+      ? pendingRemoval
+      : null;
+
+  const confirmRemoval = async () => {
+    if (!visiblePendingRemoval || removingDocumentId) return;
+    const submittedRemoval = visiblePendingRemoval;
+    const document = submittedRemoval.document;
+    try {
+      await removeDocument({
+        apiUrl: submittedRemoval.apiUrl,
+        documentId: document.id,
+        documentTitle: document.title,
+        projectId: submittedRemoval.projectId,
+        viewerDocumentId: viewerIdentity.openViewerDocumentIdForBackendId(
+          document.id,
+        ),
+      });
+      setPendingRemoval((current) =>
+        current === submittedRemoval ? null : current,
+      );
+    } catch {
+      // The removal hook owns user-visible failure handling.
+    }
+  };
 
   return (
-    <div className={className}>
-      <DocumentUpload
-        onFileSelected={(file) => {
-          void openLocalDocument(file);
-        }}
-      />
-      <ImportArxivDocument
-        apiUrl={apiUrl}
-        extractionSettings={extractionSettings}
-        onImported={(document) => {
-          void openDocument(document);
-        }}
-        projectId={projectId}
-      />
+    <>
+      <div className={className}>
+        <DocumentUpload
+          onFileSelected={(file) => {
+            void openLocalDocument(file);
+          }}
+        />
+        <ImportArxivDocument
+          apiUrl={apiUrl}
+          extractionSettings={extractionSettings}
+          onImported={(document) => {
+            void openDocument(document);
+          }}
+          projectId={projectId}
+        />
 
-      <ProjectDocumentList
-        activateDocument={activateDocument}
-        closeDocument={closeDocument}
-        hasMore={projectDocumentsQuery.hasMore}
-        isFetchingMore={projectDocumentsQuery.isFetchingMore}
-        loadMore={projectDocumentsQuery.loadMore}
-        loadMoreError={projectDocumentsQuery.loadMoreError}
-        localUploadRowStateByViewerId={localUploadRowStateByViewerId}
-        openDocument={openDocument}
-        pendingArxivImports={pendingArxivImports}
-        projectDocuments={projectDocuments}
-        retryingDocumentIds={retryingDocumentIds}
-        retryUpload={retryUpload}
-        viewerIdentity={viewerIdentity}
-        viewerState={viewerState}
-        onRetryProcessing={retryProcessing}
+        <ProjectDocumentList
+          activateDocument={activateDocument}
+          closeDocument={closeDocument}
+          hasMore={projectDocumentsQuery.hasMore}
+          isFetchingMore={projectDocumentsQuery.isFetchingMore}
+          loadMore={projectDocumentsQuery.loadMore}
+          loadMoreError={projectDocumentsQuery.loadMoreError}
+          localUploadRowStateByViewerId={localUploadRowStateByViewerId}
+          openDocument={openDocument}
+          pendingArxivImports={pendingArxivImports}
+          projectDocuments={projectDocuments}
+          removingDocumentId={removingDocumentId}
+          requestRemoveDocument={(document) =>
+            setPendingRemoval({ apiUrl, document, projectId })
+          }
+          retryingDocumentIds={retryingDocumentIds}
+          retryUpload={retryUpload}
+          viewerIdentity={viewerIdentity}
+          viewerState={viewerState}
+          onRetryProcessing={retryProcessing}
+        />
+      </div>
+
+      <DocumentRemoveDialog
+        document={visiblePendingRemoval?.document ?? null}
+        removing={removingDocumentId !== null}
+        onConfirm={() => void confirmRemoval()}
+        onOpenChange={(open) => {
+          if (!open && !removingDocumentId) setPendingRemoval(null);
+        }}
       />
-    </div>
+    </>
   );
 }

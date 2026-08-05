@@ -16,6 +16,10 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ("delete", "/api/v1/projects/{project_id}"): "deleteProject",
         ("get", "/api/v1/projects/{project_id}/documents"): "listProjectDocuments",
         (
+            "delete",
+            "/api/v1/projects/{project_id}/documents/{document_id}",
+        ): "removeProjectDocument",
+        (
             "post",
             "/api/v1/projects/{project_id}/documents/upload",
         ): "uploadProjectDocument",
@@ -49,6 +53,10 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
             "get",
             "/api/v1/documents/{document_id}/chat-anchors",
         ): "listDocumentChatAnchors",
+        (
+            "get",
+            "/api/v1/documents/{document_id}/chat-threads/{thread_id}/selection-highlights",
+        ): "listDocumentChatThreadSelectionHighlights",
         (
             "post",
             "/api/v1/documents/{document_id}/statements/resume",
@@ -97,7 +105,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 31
+    assert len(actual) == 33
 
 
 def test_openapi_omits_dead_document_and_project_crud(openapi_schema: dict) -> None:
@@ -106,7 +114,6 @@ def test_openapi_omits_dead_document_and_project_crud(openapi_schema: dict) -> N
         ("get", "/api/v1/documents/{document_id}"),
         ("get", "/api/v1/projects/{project_id}"),
         ("post", "/api/v1/projects/{project_id}/documents/link-existing"),
-        ("delete", "/api/v1/projects/{project_id}/documents/{document_id}"),
     }
     actual = {
         (method, path) for method, path, _operation in iter_operations(openapi_schema)

@@ -3670,6 +3670,64 @@ export type UploadProjectDocumentResponses = {
 
 export type UploadProjectDocumentResponse = UploadProjectDocumentResponses[keyof UploadProjectDocumentResponses];
 
+export type RemoveProjectDocumentData = {
+    body?: never;
+    path: {
+        /**
+         * Project Id
+         */
+        project_id: string;
+        /**
+         * Document Id
+         */
+        document_id: string;
+    };
+    query?: never;
+    url: '/api/v1/projects/{project_id}/documents/{document_id}';
+};
+
+export type RemoveProjectDocumentErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type RemoveProjectDocumentError = RemoveProjectDocumentErrors[keyof RemoveProjectDocumentErrors];
+
+export type RemoveProjectDocumentResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type RemoveProjectDocumentResponse = RemoveProjectDocumentResponses[keyof RemoveProjectDocumentResponses];
+
 export type GetOcrSettingsData = {
     body?: never;
     path?: never;

@@ -66,6 +66,7 @@ test("thread cards keep the title primary and isolate the overflow menu from sel
 
   await user.click(actionsButton);
   const menu = view.getByRole("menu");
+  assert.equal(menu.getAttribute("data-align"), "start");
   assert.deepEqual(
     within(menu)
       .getAllByRole("menuitem")

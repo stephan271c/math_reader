@@ -24,12 +24,14 @@ interface ProjectDocumentListProps {
   localUploadRowStateByViewerId?: LocalDocumentUploadListStateByViewerId;
   pendingArxivImports: PendingArxivImport[];
   projectDocuments: ProjectDocumentSummaryRead[];
+  removingDocumentId: string | null;
   retryingDocumentIds: Set<string>;
   viewerIdentity: NavigationViewerIdentity;
   viewerState: ViewerState;
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => Promise<void>;
   openDocument: (document: ProjectDocumentSummaryRead) => Promise<void>;
+  requestRemoveDocument: (document: ProjectDocumentSummaryRead) => void;
   retryUpload: (viewerDocumentId: string) => void;
   onRetryProcessing: (intent: DocumentProcessingRetryIntent) => Promise<void>;
 }
@@ -40,6 +42,7 @@ export function ProjectDocumentList(props: ProjectDocumentListProps) {
     closeDocument: (documentId) => {
       void props.closeDocument(documentId);
     },
+    onRemoveDocument: props.requestRemoveDocument,
     onRetryProcessing: (intent) => {
       void props.onRetryProcessing(intent);
     },
@@ -48,6 +51,7 @@ export function ProjectDocumentList(props: ProjectDocumentListProps) {
     },
     projectDocuments: props.projectDocuments,
     retryingDocumentIds: props.retryingDocumentIds,
+    removingDocumentId: props.removingDocumentId,
     viewerIdentity: props.viewerIdentity,
     viewerState: props.viewerState,
   });

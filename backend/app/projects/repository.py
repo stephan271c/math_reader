@@ -287,3 +287,16 @@ class ProjectsRepository:
             ProjectDocument(project_id=project_id, document_id=document_id)
         )
         await self.session.flush()
+
+    async def remove_document(self, project_id: UUID, document_id: UUID) -> bool:
+        """Remove one membership and report whether the link still existed."""
+
+        membership = await self.session.get(
+            ProjectDocument,
+            (project_id, document_id),
+        )
+        if membership is None:
+            return False
+        await self.session.delete(membership)
+        await self.session.flush()
+        return True

@@ -26,6 +26,7 @@ from app.chat.runs.retained import get_retained_chat_run_manager
 from app.core.config import PipelineDiagnosticDetail
 from app.core.error_responses import error_response_metadata
 from app.core.request_id import get_request_id
+from app.documents.exceptions import DocumentNotFoundError
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.progress import DocumentProcessingProgress
 from app.documents.models import Document
@@ -231,6 +232,45 @@ async def list_project_documents(
         items=[_document_summary(document) for document in documents],
         next_cursor=next_cursor,
     )
+
+
+@router.delete(
+    "/projects/{project_id}/documents/{document_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    operation_id="removeProjectDocument",
+)
+async def remove_project_document(
+    project_id: UUID,
+    document_id: UUID,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> None:
+    """Remove one membership and delete the document only when it becomes orphaned."""
+
+    projects = ProjectsRepository(session)
+    authority = get_chat_mutation_authority(request)
+    manager = get_retained_chat_run_manager(request)
+    await _require_project(projects, project_id)
+    if not await projects.has_document(project_id, document_id):
+        raise DocumentNotFoundError()
+    await session.rollback()
+
+    async with manager.quiesce_project(project_id):
+        async with authority.local_chat_mutation():
+            try:
+                session.expire_all()
+                projects = ProjectsRepository(session)
+                await _require_project(projects, project_id)
+                documents = DocumentsRepository(session)
+                if await documents.lock_for_membership_removal(document_id) is None:
+                    raise DocumentNotFoundError()
+                if not await projects.remove_document(project_id, document_id):
+                    raise DocumentNotFoundError()
+                await documents.delete_orphaned_documents([document_id])
+                await session.commit()
+            except BaseException:
+                await session.rollback()
+                raise
 
 
 @router.post(

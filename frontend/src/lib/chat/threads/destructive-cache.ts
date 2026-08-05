@@ -42,7 +42,7 @@ function removeSingleChatThread(
   });
 }
 
-function removeDocumentCaches(
+export function removeDocumentCaches(
   queryClient: QueryClient,
   apiUrl: string,
   documentId: string,

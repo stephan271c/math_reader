@@ -113,6 +113,13 @@ class DocumentsRepository:
     async def get_basic(self, document_id: UUID) -> Document | None:
         return await self.session.get(Document, document_id)
 
+    async def lock_for_membership_removal(self, document_id: UUID) -> Document | None:
+        """Serialize membership removals that may orphan this document."""
+
+        return await self.session.scalar(
+            select(Document).where(Document.id == document_id).with_for_update()
+        )
+
     async def get_for_ocr_source_load(self, document_id: UUID) -> Document | None:
         """Load source payloads and version metadata for the current generation."""
 

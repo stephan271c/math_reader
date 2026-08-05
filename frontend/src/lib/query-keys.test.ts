@@ -182,6 +182,13 @@ test("mutation keys include backend api url and operation scope", () => {
     "documents",
     "arxiv-import",
   ]);
+  assert.deepEqual(mutationKeys.removeProjectDocument("http://api-a.test"), [
+    "backend",
+    "http://api-a.test",
+    "projects",
+    "documents",
+    "remove",
+  ]);
   assert.deepEqual(mutationKeys.ocrSettings("http://api-a.test"), [
     "backend",
     "http://api-a.test",

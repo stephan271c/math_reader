@@ -25,6 +25,7 @@ interface DocumentCardAction {
 
 export interface ProjectDocumentListItem {
   active: boolean;
+  actionsDisabled: boolean;
   cardAction: DocumentCardAction;
   closeAction?: {
     label: string;
@@ -32,6 +33,10 @@ export interface ProjectDocumentListItem {
   };
   error?: string | null;
   id: string;
+  removeAction: {
+    label: string;
+    onClick: () => void;
+  };
   retryActions: DocumentRetryAction[];
   statusLabel: string | null;
   title: string;
@@ -152,16 +157,23 @@ function retryActionForIntent(
 export function buildProjectDocumentListItems(options: {
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => void;
+  onRemoveDocument?: (document: ProjectDocumentSummaryRead) => void;
   onRetryProcessing: (intent: DocumentProcessingRetryIntent) => void;
   openDocument: (document: ProjectDocumentSummaryRead) => void;
   projectDocuments: ProjectDocumentSummaryRead[];
   retryingDocumentIds: Set<string>;
+  removingDocumentId?: string | null;
   viewerIdentity: NavigationViewerIdentity;
   viewerState: ViewerState;
 }): ProjectDocumentListItem[] {
   return options.projectDocuments.map((document) => {
-    const openDocumentViewerId =
+    const resolvedOpenDocumentViewerId =
       options.viewerIdentity.openViewerDocumentIdForBackendId(document.id);
+    const openDocumentViewerId =
+      resolvedOpenDocumentViewerId &&
+      options.viewerState.openDocumentIds.includes(resolvedOpenDocumentViewerId)
+        ? resolvedOpenDocumentViewerId
+        : null;
     const active =
       options.viewerState.activeDocumentId === openDocumentViewerId;
     const viewerDocument = openDocumentViewerId
@@ -179,6 +191,7 @@ export function buildProjectDocumentListItems(options: {
 
     return {
       active,
+      actionsDisabled: options.removingDocumentId === document.id,
       cardAction,
       closeAction: openDocumentViewerId
         ? {
@@ -188,6 +201,10 @@ export function buildProjectDocumentListItems(options: {
         : undefined,
       error: viewerDocument?.error,
       id: document.id,
+      removeAction: {
+        label: `Remove ${document.title}`,
+        onClick: () => options.onRemoveDocument?.(document),
+      },
       retryActions: projectDocumentRetryActions({
         document,
         retrying: options.retryingDocumentIds.has(document.id),

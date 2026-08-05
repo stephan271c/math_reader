@@ -1,8 +1,9 @@
 "use client";
 
-import { CheckCircle2, Loader2, RefreshCw, X } from "lucide-react";
+import { CheckCircle2, Loader2, RefreshCw } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import { DocumentActionMenu } from "./document-action-menu";
 import type { LocalDocumentListItem } from "./project-document-list-contracts";
 
 interface LocalDocumentCardProps {
@@ -56,14 +57,10 @@ export function LocalDocumentCard(props: LocalDocumentCardProps) {
             {props.item.statusLabel}
           </p>
         </div>
-        <button
-          type="button"
-          className="pointer-events-auto rounded-full p-1 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
-          onClick={props.item.closeAction.onClick}
-          aria-label={props.item.closeAction.label}
-        >
-          <X className="size-4" />
-        </button>
+        <DocumentActionMenu
+          closeAction={props.item.closeAction}
+          documentTitle={props.item.title ?? "Local document"}
+        />
       </div>
     </div>
   );
