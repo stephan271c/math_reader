@@ -9,6 +9,7 @@ import math
 from typing import Literal
 
 from doc_processing.matching.evidence import TokenEvidence, collect_token_evidence
+from doc_processing.matching.numba_dp import align_token_sequences_numba
 from doc_processing.matching.tokens import find_token_sequence_matches
 from doc_processing.statement_location_contracts import (
     BoundaryEvidence,
@@ -141,6 +142,13 @@ class StatementRecoveryCandidateResult:
     @property
     def candidate_truncated(self) -> bool:
         return bool(self.truncated_tiers)
+
+
+_LONG_PROOF_ENDPOINT_MIN_TOKENS = 128
+_PROOF_ENDPOINT_TOKEN_COUNTS = (16, 24)
+_PROOF_ENDPOINT_MIN_SUPPORT_RATIO = 0.50
+_PROOF_ENDPOINT_MIN_LENGTH_RATIO = 0.50
+_PROOF_ENDPOINT_MAX_LENGTH_RATIO = 1.50
 
 
 _STRATEGY_RANK = {
@@ -482,11 +490,11 @@ def enumerate_exact_fragment_span_matches(
     )
 
 
-def align_token_sequences_semi_global(
+def _align_token_sequences_semi_global_python(
     query: tuple[str, ...],
     candidate: tuple[str, ...],
 ) -> StatementSemiGlobalAlignment | None:
-    """Align a whole query into one candidate substring with free outer edges."""
+    """Reference implementation retained for exact differential tests."""
 
     if not query or not candidate:
         return None
@@ -591,6 +599,23 @@ def align_token_sequences_semi_global(
         token_start=start,
         token_end=best_end,
         supported_pairs=tuple(supported),
+    )
+
+
+def align_token_sequences_semi_global(
+    query: tuple[str, ...],
+    candidate: tuple[str, ...],
+) -> StatementSemiGlobalAlignment | None:
+    """Align a whole query into one candidate substring with free outer edges."""
+
+    alignment = align_token_sequences_numba(query, candidate)
+    if alignment is None:
+        return None
+    start, end, supported_pairs = alignment
+    return StatementSemiGlobalAlignment(
+        token_start=start,
+        token_end=end,
+        supported_pairs=supported_pairs,
     )
 
 
@@ -717,6 +742,109 @@ def _alignment_group(
     )
 
 
+def _converged_proof_endpoint_alignment(
+    query: tuple[str, ...],
+    candidate: tuple[str, ...],
+) -> StatementSemiGlobalAlignment | None:
+    """Locate a long proof by convergent prefix/suffix alignments."""
+
+    if len(query) < _LONG_PROOF_ENDPOINT_MIN_TOKENS:
+        return None
+    alignments: list[
+        tuple[StatementSemiGlobalAlignment, StatementSemiGlobalAlignment]
+    ] = []
+    spans: list[tuple[int, int]] = []
+    for token_count in _PROOF_ENDPOINT_TOKEN_COUNTS:
+        prefix = align_token_sequences_semi_global(
+            query[:token_count],
+            candidate,
+        )
+        suffix = align_token_sequences_semi_global(
+            query[-token_count:],
+            candidate,
+        )
+        minimum_support = math.ceil(token_count * _PROOF_ENDPOINT_MIN_SUPPORT_RATIO)
+        if (
+            prefix is None
+            or suffix is None
+            or prefix.token_start >= suffix.token_end
+            or len(prefix.supported_pairs) < minimum_support
+            or len(suffix.supported_pairs) < minimum_support
+        ):
+            return None
+        alignments.append((prefix, suffix))
+        spans.append((prefix.token_start, suffix.token_end))
+
+    if spans[0] != spans[1]:
+        return None
+    token_start, token_end = spans[0]
+    span_length = token_end - token_start
+    if not (
+        math.ceil(len(query) * _PROOF_ENDPOINT_MIN_LENGTH_RATIO)
+        <= span_length
+        <= math.floor(len(query) * _PROOF_ENDPOINT_MAX_LENGTH_RATIO)
+    ):
+        return None
+
+    prefix, suffix = alignments[-1]
+    suffix_query_start = len(query) - _PROOF_ENDPOINT_TOKEN_COUNTS[-1]
+    supported_pairs = (
+        *prefix.supported_pairs,
+        *(
+            (suffix_query_start + query_index, candidate_index)
+            for query_index, candidate_index in suffix.supported_pairs
+        ),
+    )
+    return StatementSemiGlobalAlignment(
+        token_start=token_start,
+        token_end=token_end,
+        supported_pairs=tuple(supported_pairs),
+    )
+
+
+def _proof_endpoint_candidate(
+    scope: PreparedStatementSearchScope,
+    query: PreparedStatementSearchQuery,
+    *,
+    window_start: int,
+    window_values: tuple[str, ...],
+    minimum_group_support: int,
+    truncated: bool,
+    search_context: PreparedStatementSearchContext | None,
+) -> StatementRecoveryCandidate | None:
+    alignment = _converged_proof_endpoint_alignment(
+        query.token_values,
+        window_values,
+    )
+    if alignment is None:
+        return None
+    group = _alignment_group(scope, alignment, window_start=window_start)
+    group_values = scope.token_values[
+        group.source_token_span[0] : group.source_token_span[1]
+    ]
+    evidence = (
+        search_context.token_evidence.collect(query.token_values, group_values)
+        if search_context is not None
+        else collect_token_evidence(query.token_values, group_values)
+    )
+    if evidence.ordered_match_count < minimum_group_support:
+        return None
+    return StatementRecoveryCandidate(
+        span=group.span,
+        method="aligned_two_sided",
+        start_evidence="prefix_anchor",
+        end_evidence="suffix_anchor",
+        token_evidence=evidence,
+        strategy="proof_endpoints_16_24",
+        tier="semi_global",
+        document_start=scope.document_start,
+        supported_token_count=evidence.ordered_match_count,
+        candidate_precision=evidence.candidate_precision,
+        alignment_group=group,
+        tier_truncated=truncated,
+    )
+
+
 def _enumerate_approximate_candidates(
     scope: PreparedStatementSearchScope,
     query: PreparedStatementSearchQuery,
@@ -725,6 +853,7 @@ def _enumerate_approximate_candidates(
     end_at: int | None,
     max_candidates: int,
     search_context: PreparedStatementSearchContext | None,
+    use_proof_endpoint_fast_path: bool,
 ) -> StatementRecoveryCandidateResult:
     query_values = query.token_values
     if len(query_values) < 3 or not scope.token_values or max_candidates < 1:
@@ -784,6 +913,29 @@ def _enumerate_approximate_candidates(
         window_overlap = sum((query_counts & Counter(window_values)).values())
         if window_overlap < minimum_alignment_support:
             continue
+        if (
+            use_proof_endpoint_fast_path
+            and len(query_values) >= _LONG_PROOF_ENDPOINT_MIN_TOKENS
+        ):
+            endpoint_candidate = _proof_endpoint_candidate(
+                scope,
+                query,
+                window_start=window_start,
+                window_values=window_values,
+                minimum_group_support=minimum_group_support,
+                truncated=truncated,
+                search_context=search_context,
+            )
+            if endpoint_candidate is not None:
+                if endpoint_candidate.alignment_group_id not in seen_groups:
+                    assert endpoint_candidate.alignment_group_id is not None
+                    seen_groups.add(endpoint_candidate.alignment_group_id)
+                    candidates.append(endpoint_candidate)
+                if search_context is not None:
+                    search_context.counters.proof_endpoint_fast_paths += 1
+                continue
+            if search_context is not None:
+                search_context.counters.proof_endpoint_full_fallbacks += 1
         alignment = align_token_sequences_semi_global(
             query_values,
             window_values,
@@ -1041,6 +1193,7 @@ def enumerate_statement_recovery_candidates(
     max_approximate_candidates: int = 256,
     tiers: frozenset[StatementRecoveryCandidateTier] | None = None,
     search_context: PreparedStatementSearchContext | None = None,
+    use_proof_endpoint_fast_path: bool = False,
 ) -> StatementRecoveryCandidateResult:
     """Prepare every shared evidence tier without applying consumer policy.
 
@@ -1139,6 +1292,7 @@ def enumerate_statement_recovery_candidates(
             end_at=end_at,
             max_candidates=max_approximate_candidates,
             search_context=search_context,
+            use_proof_endpoint_fast_path=use_proof_endpoint_fast_path,
         )
         candidates.extend(
             candidate

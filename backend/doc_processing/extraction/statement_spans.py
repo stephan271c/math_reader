@@ -716,6 +716,7 @@ def locate_standalone_proof_span(
         scope,
         query,
         search_context=context,
+        use_proof_endpoint_fast_path=True,
     )
     global_occurrence_count = len(candidate_result.candidates)
     if extraction_part is not None and not candidate_result.candidates:

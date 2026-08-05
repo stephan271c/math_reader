@@ -543,6 +543,7 @@ def _proof_candidates(
         scope,
         proof_query,
         search_context=context,
+        use_proof_endpoint_fast_path=True,
     )
 
 

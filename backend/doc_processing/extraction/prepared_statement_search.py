@@ -31,6 +31,8 @@ class StatementSearchPreparationCounters:
     query_preparations: int = 0
     bounded_projection_queries: int = 0
     bounded_token_queries: int = 0
+    proof_endpoint_fast_paths: int = 0
+    proof_endpoint_full_fallbacks: int = 0
 
 
 @dataclass(frozen=True, slots=True)
