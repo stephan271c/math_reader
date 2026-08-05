@@ -27,6 +27,7 @@ from .statement_body_repair import (
 )
 from .statement_linker import (
     STATEMENT_LINKER_VERSION,
+    StatementCorrectionEligibility,
     StatementLinkDecision,
     StatementLinkDiagnostics,
     StatementLinkIdentityConflict,
@@ -55,6 +56,7 @@ __all__ = [
     "StatementBodyRepairAction",
     "StatementBodyRepairDecision",
     "StatementBodyRepairLlmRow",
+    "StatementCorrectionEligibility",
     "StatementLinkDecision",
     "StatementLinkDiagnostics",
     "StatementLinkIdentityConflict",

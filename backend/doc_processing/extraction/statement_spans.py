@@ -82,6 +82,9 @@ class NextStatementBoundaryIndex:
         return boundary
 
 
+StatementBoundaryScopeKey = tuple[str, str, int, int]
+
+
 @dataclass(slots=True, frozen=True)
 class _SuffixRecoveryWindow:
     search_start: int
@@ -451,30 +454,48 @@ def build_next_statement_boundary_index(
     *,
     statements: Sequence[Mapping[str, object]],
     statement_spans: Sequence[LocatedSpan],
+    statement_scope_keys: Sequence[StatementBoundaryScopeKey] | None = None,
 ) -> NextStatementBoundaryIndex:
     if len(statements) != len(statement_spans):
         raise ValueError("statement boundary inputs must have equal lengths")
-    accepted_spans = [
-        span.document_span
-        for statement, span in zip(statements, statement_spans, strict=True)
-        if isinstance(statement.get("statement"), str)
-        and bool(str(statement["statement"]).strip())
-        and span.document_span is not None
-    ]
-    if any(
-        left[1] > right[0]
-        for left, right in zip(accepted_spans, accepted_spans[1:], strict=False)
+    if statement_scope_keys is None:
+        scope_keys: Sequence[StatementBoundaryScopeKey] = (
+            ("document", "document", 0, 0),
+        ) * len(statements)
+    else:
+        if len(statements) != len(statement_scope_keys):
+            raise ValueError("statement boundary scope inputs must have equal lengths")
+        scope_keys = statement_scope_keys
+
+    accepted_by_scope: dict[StatementBoundaryScopeKey, list[tuple[int, int]]] = {}
+    for statement, span, scope_key in zip(
+        statements, statement_spans, scope_keys, strict=True
     ):
-        raise ValueError("accepted statement spans must be monotonic and disjoint")
+        if (
+            isinstance(statement.get("statement"), str)
+            and bool(str(statement["statement"]).strip())
+            and span.document_span is not None
+        ):
+            accepted_by_scope.setdefault(scope_key, []).append(span.document_span)
+    for accepted_spans in accepted_by_scope.values():
+        if any(
+            left[1] > right[0]
+            for left, right in zip(accepted_spans, accepted_spans[1:], strict=False)
+        ):
+            raise ValueError(
+                "accepted statement spans must be monotonic and disjoint within scope"
+            )
     boundaries = [
         _NextStatementBoundary(has_later_statement=False, start=None)
         for _ in statements
     ]
-    next_boundary = _NextStatementBoundary(
-        has_later_statement=False,
-        start=None,
-    )
+    next_by_scope: dict[StatementBoundaryScopeKey, _NextStatementBoundary] = {}
     for index in range(len(statements) - 1, -1, -1):
+        scope_key = scope_keys[index]
+        next_boundary = next_by_scope.get(
+            scope_key,
+            _NextStatementBoundary(has_later_statement=False, start=None),
+        )
         boundaries[index] = next_boundary
         candidate_text = statements[index].get("statement")
         if not isinstance(candidate_text, str) or not candidate_text.strip():
@@ -482,7 +503,7 @@ def build_next_statement_boundary_index(
         candidate_span = statement_spans[index].document_span
         if candidate_span is None:
             continue
-        next_boundary = _NextStatementBoundary(
+        next_by_scope[scope_key] = _NextStatementBoundary(
             has_later_statement=True,
             start=candidate_span[0],
         )

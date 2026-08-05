@@ -18,6 +18,9 @@ from types import MappingProxyType
 from typing import NoReturn
 
 from doc_processing.latex_utils.syntax.text import SEMANTIC_LATEX_COMMAND_TOKEN_MAP
+from doc_processing.latex_utils.references.commands import (
+    scan_reference_commands,
+)
 from .contracts import (
     RenderedTexMatchingProjection,
     SourceGraph,
@@ -129,7 +132,7 @@ _DISPLAY_ENVS = frozenset(
     "equation equation* displaymath align align* gather gather* multline multline*".split()
 )
 _LIST_ENVS = frozenset({"itemize", "enumerate"})
-_TEXT_BLOCK_ENVS = frozenset({"quote", "quotation"})
+_TEXT_BLOCK_ENVS = frozenset({"proof", "quote", "quotation"})
 _MATH_ENVS = frozenset(
     "aligned alignedat gathered split cases matrix pmatrix bmatrix Bmatrix "
     "vmatrix Vmatrix smallmatrix array subarray".split()
@@ -169,9 +172,7 @@ _TEXT_DROP = frozenset(
     "noindent indent smallskip medskip bigskip pagebreak newpage clearpage "
     "hfill vfill centering displaystyle bf it rm sl sc".split()
 )
-_REF_COMMANDS = frozenset(
-    "ref eqref autoref cref Cref cite citep citet parencite textcite".split()
-)
+_CITATION_COMMANDS = frozenset("cite citep citet parencite textcite".split())
 _ESCAPED_TEXT = {
     "%": "%",
     "_": "_",
@@ -262,6 +263,32 @@ def _best_effort_markdown(text: str) -> str:
     )
     projected = re.sub(r"\\(?:par|newline)\b", "\n\n", projected)
 
+    for command in reversed(scan_reference_commands(projected)):
+        if command.kind == "wrapper":
+            replacement = "[unsupported reference wrapper]"
+        elif command.kind == "range":
+            replacement = "[unresolved reference range]"
+        elif (
+            not command.complete
+            or not command.arguments
+            or any(char in command.arguments[0] for char in "\\{}")
+        ):
+            replacement = "[unresolved reference]"
+        else:
+            labels = ", ".join(
+                item
+                for item in (part.strip() for part in command.arguments[0].split(","))
+                if item
+            )
+            replacement = (
+                f"[unresolved equation reference: {labels}]"
+                if command.command == "eqref"
+                else f"[unresolved reference: {labels}]"
+            )
+        projected = (
+            f"{projected[: command.start]}{replacement}{projected[command.end :]}"
+        )
+
     unwrap = "|".join(sorted(_TEXT_UNWRAP, key=len, reverse=True))
     simple_group = re.compile(rf"\\(?:{unwrap})\s*\{{([^{{}}]*)\}}")
     while (updated := simple_group.sub(r"\1", projected)) != projected:
@@ -276,16 +303,6 @@ def _best_effort_markdown(text: str) -> str:
     projected = re.sub(
         r"\\(?:begin|end)\s*\{(?P<name>[^{}]+)\}",
         retain_math_environment,
-        projected,
-    )
-    projected = re.sub(
-        r"\\eqref\s*\{([^{}]+)\}",
-        lambda match: f"[unresolved equation reference: {match.group(1).strip()}]",
-        projected,
-    )
-    projected = re.sub(
-        r"\\(?:ref|autoref|cref|Cref)\s*\{([^{}]+)\}",
-        lambda match: f"[unresolved reference: {match.group(1).strip()}]",
         projected,
     )
     projected = re.sub(
@@ -393,6 +410,7 @@ class _Projector:
     def render(self, text: str) -> str:
         _validate_group_balance(text)
         scan = _scan(text)
+        references = {item.start: item for item in scan_reference_commands(text)}
         environments = {item.start: item for item in scan.environments}
         math_spans = {start: end for start, end in scan.math_spans}
         parts: list[str] = []
@@ -418,6 +436,37 @@ class _Projector:
                     continue
                 parts.append(" " if text[pos] == "~" else text[pos])
                 pos += 1
+                continue
+            reference = references.get(pos)
+            if reference is not None:
+                if not reference.complete:
+                    _raise(
+                        "malformed_reference_command",
+                        "reference command syntax is incomplete",
+                    )
+                if reference.kind == "wrapper":
+                    _raise(
+                        "unsupported_reference_wrapper",
+                        "reference wrapper is not display-safe",
+                    )
+                if reference.kind == "range":
+                    _raise(
+                        "unresolved_reference_range",
+                        "reference range endpoints are not safely renderable",
+                    )
+                label = ", ".join(
+                    item
+                    for item in (
+                        part.strip() for part in reference.arguments[0].split(",")
+                    )
+                    if item
+                )
+                parts.append(
+                    f"[unresolved equation reference: {label}]"
+                    if reference.command == "eqref"
+                    else f"[unresolved reference: {label}]"
+                )
+                pos = reference.end
                 continue
             match = _COMMAND_RE.match(text, pos)
             if match is None:
@@ -449,9 +498,9 @@ class _Projector:
                     pos += 1
             elif name == "S":
                 parts.append("§")
-            elif name in _REF_COMMANDS:
-                pos, reference = self._reference(text, pos, name)
-                parts.append(reference)
+            elif name in _CITATION_COMMANDS:
+                pos, citation = self._citation(text, pos, name)
+                parts.append(citation)
             elif name in {"begin", "end"}:
                 _raise("malformed_environment", "unmatched environment boundary")
             else:
@@ -467,7 +516,7 @@ class _Projector:
         return end, body
 
     @classmethod
-    def _reference(cls, text: str, pos: int, name: str) -> tuple[int, str]:
+    def _citation(cls, text: str, pos: int, name: str) -> tuple[int, str]:
         if pos < len(text) and text[pos] == "*":
             pos += 1
         while True:
@@ -481,11 +530,7 @@ class _Projector:
         label = ", ".join(
             item for item in (part.strip() for part in body.split(",")) if item
         )
-        if name == "eqref":
-            return end, f"[unresolved equation reference: {label}]"
-        if name in {"cite", "citep", "citet", "parencite", "textcite"}:
-            return end, f"[unresolved citation: {label}]"
-        return end, f"[unresolved reference: {label}]"
+        return end, f"[unresolved citation: {label}]"
 
     def _delimited_math(self, raw: str) -> str:
         if raw.startswith(r"\(") and raw.endswith(r"\)"):
@@ -568,8 +613,40 @@ class _Projector:
     def _math(self, body: str) -> str:
         parts: list[str] = []
         cursor = 0
+        references = {item.start: item for item in scan_reference_commands(body)}
         for match in _COMMAND_RE.finditer(body):
+            if match.start() < cursor:
+                continue
             name = match.group("name")
+            reference_span = references.get(match.start())
+            if reference_span is not None:
+                parts.append(body[cursor : match.start()])
+                if not reference_span.complete:
+                    _raise(
+                        "malformed_reference_command",
+                        "reference command syntax is incomplete",
+                    )
+                if reference_span.kind == "range":
+                    _raise(
+                        "unresolved_reference_range",
+                        "reference range endpoints are not safely renderable",
+                    )
+                label = ", ".join(
+                    item
+                    for item in (
+                        part.strip() for part in reference_span.arguments[0].split(",")
+                    )
+                    if item
+                )
+                unresolved = (
+                    f"[unresolved equation reference: {label}]"
+                    if reference_span.command == "eqref"
+                    else f"[unresolved reference: {label}]"
+                )
+                escaped = unresolved.replace("_", r"\_")
+                parts.append(rf"\text{{{escaped}}}")
+                cursor = reference_span.end
+                continue
             parts.append(body[cursor : match.start()])
             if name in {"label", "tag"}:
                 end, _ = self._group(body, match.end(), name)
@@ -578,9 +655,9 @@ class _Projector:
             if name in {"notag", "nonumber"}:
                 cursor = match.end()
                 continue
-            if name in _REF_COMMANDS:
-                cursor, reference = self._reference(body, match.end(), name)
-                escaped = reference.replace("_", r"\_")
+            if name in _CITATION_COMMANDS:
+                cursor, citation = self._citation(body, match.end(), name)
+                escaped = citation.replace("_", r"\_")
                 parts.append(rf"\text{{{escaped}}}")
                 continue
             if name not in _MATH_COMMANDS and name not in _MATH_PUNCTUATION:
@@ -857,14 +934,7 @@ def build_tex_statement_display_projections(
     work_counters: TexDisplayScopeWorkCounters | None = None,
 ) -> Mapping[str, TexStatementDisplayProjection]:
     """Build projections while include-ordered source and graph facts coexist."""
-    if (
-        tex_result.selected_root != source_graph.selected_root
-        or tex_result.source_tree_hash != source_graph.source_tree_hash
-        or tex_result.reachable_files != source_graph.reachable_files
-    ):
-        raise TexDisplayProjectionContextError(
-            "TeX extraction result and source graph identities disagree"
-        )
+    _validate_display_context(tex_result, source_graph)
     counters = work_counters or TexDisplayScopeWorkCounters()
     display_scope = _prepare_display_scope(source_texts, source_graph, counters)
     references = matching_projection or build_rendered_tex_matching_projection(
@@ -893,14 +963,7 @@ def build_tex_proof_display_projections(
 ) -> Mapping[str, TexStatementDisplayProjection]:
     """Build proof projections with the same bounded renderer as statements."""
 
-    if (
-        tex_result.selected_root != source_graph.selected_root
-        or tex_result.source_tree_hash != source_graph.source_tree_hash
-        or tex_result.reachable_files != source_graph.reachable_files
-    ):
-        raise TexDisplayProjectionContextError(
-            "TeX extraction result and source graph identities disagree"
-        )
+    _validate_display_context(tex_result, source_graph)
     counters = work_counters or TexDisplayScopeWorkCounters()
     display_scope = _prepare_display_scope(source_texts, source_graph, counters)
     references = matching_projection or build_rendered_tex_matching_projection(
@@ -919,12 +982,70 @@ def build_tex_proof_display_projections(
     )
 
 
+def _validate_display_context(
+    tex_result: TexExtractionResult, source_graph: SourceGraph
+) -> None:
+    if (
+        tex_result.selected_root != source_graph.selected_root
+        or tex_result.source_tree_hash != source_graph.source_tree_hash
+        or tex_result.reachable_files != source_graph.reachable_files
+    ):
+        raise TexDisplayProjectionContextError(
+            "TeX extraction result and source graph identities disagree"
+        )
+
+
+def build_tex_display_projections(
+    tex_result: TexExtractionResult,
+    *,
+    source_texts: Mapping[str, str],
+    source_graph: SourceGraph,
+    matching_projection: RenderedTexMatchingProjection | None = None,
+    work_counters: TexDisplayScopeWorkCounters | None = None,
+) -> tuple[
+    Mapping[str, TexStatementDisplayProjection],
+    Mapping[str, TexStatementDisplayProjection],
+]:
+    """Project statements and proofs through one immutable prepared source scope."""
+
+    _validate_display_context(tex_result, source_graph)
+    counters = work_counters or TexDisplayScopeWorkCounters()
+    display_scope = _prepare_display_scope(source_texts, source_graph, counters)
+    references = matching_projection or build_rendered_tex_matching_projection(
+        tex_result
+    )
+    statement_projections = MappingProxyType(
+        {
+            statement.tex_id: _project(
+                statement,
+                references.statement_text(statement),
+                source_texts,
+                display_scope,
+            )
+            for statement in tex_result.statements
+        }
+    )
+    proof_projections = MappingProxyType(
+        {
+            proof.proof_id: _project(
+                proof,
+                references.proof_text(proof),
+                source_texts,
+                display_scope,
+            )
+            for proof in tex_result.proof_candidates
+        }
+    )
+    return statement_projections, proof_projections
+
+
 __all__ = [
     "TEX_DISPLAY_PROJECTOR_VERSION",
     "TexDisplayProjectionContextError",
     "TexDisplayScopeWorkCounters",
     "TexDisplayDiagnostic",
     "TexStatementDisplayProjection",
+    "build_tex_display_projections",
     "build_tex_statement_display_projections",
     "build_tex_proof_display_projections",
 ]

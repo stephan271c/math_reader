@@ -97,6 +97,40 @@ The referenced result.
         matching.statement_text_by_id[result.statements[0].tex_id] = "changed"  # type: ignore[index]
 
 
+def test_finalization_prepares_one_display_scope_for_statements_and_proofs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write(
+        tmp_path / "main.tex",
+        r"""\documentclass{article}
+\newtheorem{theorem}{Theorem}
+\newcommand{\R}{\mathbb{R}}
+\begin{document}
+\begin{theorem}\label{owner}The set $\R$ is complete.\end{theorem}
+\begin{proof}Completeness follows over $\R$.\end{proof}
+\end{document}
+""",
+    )
+    original_collect = display_projection.collect_latex_definitions
+    collection_calls = 0
+
+    def counted_collect(text: str):
+        nonlocal collection_calls
+        collection_calls += 1
+        return original_collect(text)
+
+    monkeypatch.setattr(
+        display_projection, "collect_latex_definitions", counted_collect
+    )
+
+    result = extract_tex_directory(tmp_path)
+
+    assert result.statements
+    assert result.proof_candidates
+    assert collection_calls == 1
+
+
 def test_finalization_retains_best_effort_text_for_used_complex_macro(
     tmp_path: Path,
 ) -> None:

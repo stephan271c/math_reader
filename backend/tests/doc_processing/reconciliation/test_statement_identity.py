@@ -2,13 +2,27 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
+from doc_processing.matching.content import (
+    ContentGateThresholds,
+    PreparedStatementContent,
+)
 from doc_processing.reconciliation import reconcile_statements
+from doc_processing.reconciliation import statement_linker as linker_module
+from doc_processing.reconciliation.statement_identity import resolve_statement_identity
+from doc_processing.reconciliation.statement_linker import (
+    StatementLinkLlmRow,
+    StatementLinkTexRow,
+    link_statements,
+)
 from doc_processing.tex_source.contracts import (
     TexStatement,
     TexStatementNumberAuthority,
 )
 from tests.doc_processing.reconciliation.scenarios import (
     llm_statement,
+    reconcile_with_part_scope,
     tex_result,
     tex_statement,
 )
@@ -82,6 +96,166 @@ def test_credible_ocr_heading_contradiction_abstains_from_number_correction() ->
     [identity] = result.statement_identity_decisions
     assert identity.reason == "ocr_contradiction"
     assert identity.ocr_heading_label == "4.6"
+
+
+def test_duplicate_body_uses_linked_ocr_heading_to_veto_tex_number() -> None:
+    body = "Every compact metric space admits a finite epsilon net."
+    statement = _authoritative(
+        tex_statement(0, body, statement_type="theorem", display_number="4.5"),
+        "4.5",
+    )
+    markdown = f"# Theorem 1.1\n{body}\n\n# Theorem 4.6\n{body}"
+    part_start = markdown.index("# Theorem 4.6")
+
+    result = reconcile_with_part_scope(
+        [llm_statement(body, 0, statement_type="Lemma", author_label="4.6")],
+        markdown_text=markdown,
+        tex_result=tex_result((statement,)),
+        part_start=part_start,
+    )
+
+    assert result.link_decisions[0].outcome == "linked"
+    assert result.statements[0]["type"] == "Theorem"
+    assert result.statements[0]["author_label"] == "4.6"
+    [identity] = result.statement_identity_decisions
+    assert identity.reason == "ocr_contradiction"
+    assert identity.ocr_heading_label == "4.6"
+    assert identity.correction_eligibility is (
+        result.link_decisions[0].correction_eligibility
+    )
+    assert identity.correction_eligibility is not None
+    assert identity.correction_eligibility.label_correction_eligible is False
+
+
+def test_duplicate_body_uses_linked_ocr_heading_to_accept_tex_number() -> None:
+    body = "Every compact metric space admits a finite epsilon net."
+    statement = _authoritative(
+        tex_statement(0, body, statement_type="theorem", display_number="4.5"),
+        "4.5",
+    )
+    markdown = f"# Theorem 1.1\n{body}\n\n# Theorem 4.5\n{body}"
+    part_start = markdown.index("# Theorem 4.5")
+
+    result = reconcile_with_part_scope(
+        [llm_statement(body, 0, statement_type="Lemma", author_label="4.6")],
+        markdown_text=markdown,
+        tex_result=tex_result((statement,)),
+        part_start=part_start,
+    )
+
+    assert result.statements[0]["author_label"] == "4.5"
+    [identity] = result.statement_identity_decisions
+    assert identity.reason == "strong_tex_identity"
+    assert identity.ocr_heading_label == "4.5"
+    assert identity.correction_eligibility is not None
+    assert identity.correction_eligibility.label_correction_eligible is True
+
+
+def test_linked_ocr_heading_type_vetoes_tex_type_correction() -> None:
+    body = "Every compact metric space admits a finite epsilon net."
+    statement = _authoritative(
+        tex_statement(0, body, statement_type="theorem", display_number="4.5"),
+        "4.5",
+    )
+    markdown = f"# Theorem 1.1\n{body}\n\n# Lemma 4.5\n{body}"
+    part_start = markdown.index("# Lemma 4.5")
+
+    result = reconcile_with_part_scope(
+        [llm_statement(body, 0, statement_type="Lemma", author_label="4.5")],
+        markdown_text=markdown,
+        tex_result=tex_result((statement,)),
+        part_start=part_start,
+    )
+
+    assert result.statements[0]["type"] == "Lemma"
+    [identity] = result.statement_identity_decisions
+    assert identity.reason == "ocr_contradiction"
+    assert identity.correction_eligibility is not None
+    assert identity.correction_eligibility.ocr_type_contradiction is True
+    assert identity.correction_eligibility.type_correction_eligible is False
+
+
+def test_unlinked_tex_row_uses_unique_secondary_body_location() -> None:
+    body = "Every compact metric space admits a finite epsilon net."
+    statement = _authoritative(
+        tex_statement(0, body, statement_type="theorem", display_number="4.5"),
+        "4.5",
+    )
+
+    result = reconcile_statements(
+        [],
+        markdown_text=f"# Theorem 4.5\n{body}",
+        tex_result=tex_result((statement,)),
+    )
+
+    assert result.statements[0]["author_label"] == "4.5"
+    assert result.statement_identity_decisions[0].ocr_heading_label == "4.5"
+
+
+def test_unlinked_ambiguous_secondary_body_location_abstains() -> None:
+    body = "Every compact metric space admits a finite epsilon net."
+    statement = _authoritative(
+        tex_statement(0, body, statement_type="theorem", display_number="4.5"),
+        "4.5",
+    )
+
+    result = reconcile_statements(
+        [],
+        markdown_text=f"# Theorem 1.1\n{body}\n\n# Theorem 4.5\n{body}",
+        tex_result=tex_result((statement,)),
+    )
+
+    assert result.statements == ()
+    assert result.link_decisions[0].outcome == "unlinked"
+
+
+def test_identity_consumes_linkers_stored_counterfactual_gate_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tex_body = " ".join(f"token{index}" for index in range(30))
+    llm_body = tex_body.replace("token29", "replacement29")
+    statement = _authoritative(
+        tex_statement(0, tex_body, statement_type="theorem", display_number="4.5"),
+        "4.5",
+    )
+    [link] = link_statements(
+        (
+            StatementLinkTexRow(
+                statement.tex_id,
+                PreparedStatementContent.from_text(tex_body),
+                author_label="4.5",
+                canonical_type="theorem",
+                number_authority=statement.number_authority,
+            ),
+        ),
+        (
+            StatementLinkLlmRow(
+                "part.json#0",
+                PreparedStatementContent.from_text(llm_body),
+                author_label="4.6",
+                canonical_type="lemma",
+            ),
+        ),
+    ).decisions
+    assert link.correction_eligibility is not None
+    assert link.correction_eligibility.content_eligible is True
+
+    monkeypatch.setattr(
+        linker_module,
+        "STATEMENT_IDENTITY_CORRECTION_GATE",
+        ContentGateThresholds(100, 1.0, 1.0, 1.0),
+    )
+    identity = resolve_statement_identity(
+        statement=statement,
+        link=link,
+        llm_stable_id="part.json#0",
+        original_llm_type="Lemma",
+        original_llm_author_label="4.6",
+    )
+
+    assert identity.correction_eligibility is link.correction_eligibility
+    assert identity.canonical_type == "theorem"
+    assert identity.canonical_author_label == "4.5"
 
 
 def test_untrusted_aux_preserves_ocr_visible_label_but_not_llm_type() -> None:
@@ -193,5 +367,8 @@ def test_unknown_source_environment_stays_neutral_other_after_matching() -> None
 
     assert result.statements[0]["type"] == "Other"
     [identity] = result.statement_identity_decisions
+    assert identity.canonical_type == "other"
+    assert identity.original_llm_type == "Algorithm"
     assert identity.tex_display_type == "Gadget"
+    assert identity.tex_canonical_type == "other"
     assert identity.tex_type_mapping == "neutral"

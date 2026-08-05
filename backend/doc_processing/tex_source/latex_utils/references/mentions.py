@@ -122,9 +122,11 @@ def _textual_confidence_tier(raw_match: str, parsed_label: str) -> str:
     return "low"
 
 
-def _mask_textual_commands(text: str) -> str:
+def _mask_textual_commands(
+    text: str, commands: tuple[ReferenceCommandSpan, ...]
+) -> str:
     chars = list(text)
-    for command in scan_reference_commands(text):
+    for command in commands:
         for idx in range(command.start, command.end):
             chars[idx] = " "
     for pattern in (CITE_COMMAND_RE,):
@@ -134,9 +136,11 @@ def _mask_textual_commands(text: str) -> str:
     return "".join(chars)
 
 
-def _mask_structured_reference_commands(text: str) -> str:
+def _mask_structured_reference_commands(
+    text: str, commands: tuple[ReferenceCommandSpan, ...]
+) -> str:
     chars = list(text)
-    for command in scan_reference_commands(text):
+    for command in commands:
         for idx in range(command.start, command.end):
             chars[idx] = " "
     for pattern in (LABEL_RE, CITE_COMMAND_RE):
@@ -164,6 +168,7 @@ def _find_absolute_references(
     mode: str = "legacy",
     normalize_type_fn: NormalizeTypeFn,
     normalize_reference_label_fn: NormalizeReferenceLabelFn,
+    commands: tuple[ReferenceCommandSpan, ...] = (),
 ) -> list[dict[str, str | int]]:
     """Find prose references under the configured textual-reference policy."""
     if not isinstance(raw_text, str):
@@ -174,7 +179,9 @@ def _find_absolute_references(
         return []
 
     scan_text = (
-        raw_text if mode == "legacy" else _mask_structured_reference_commands(raw_text)
+        raw_text
+        if mode == "legacy"
+        else _mask_structured_reference_commands(raw_text, commands)
     )
     matches: list[dict[str, str | int]] = []
     for match in ABSOLUTE_REFERENCE_RE.finditer(scan_text):
@@ -224,12 +231,15 @@ def _find_absolute_references(
 
 
 def _find_grouped_textual_reference_mentions(
-    text: str, *, mode: str
+    text: str,
+    *,
+    mode: str,
+    commands: tuple[ReferenceCommandSpan, ...] = (),
 ) -> list[ReferenceMention]:
     if mode == "off":
         return []
 
-    scan_text = _mask_textual_commands(text) if mode == "guarded" else text
+    scan_text = _mask_textual_commands(text, commands) if mode == "guarded" else text
     refs: list[ReferenceMention] = []
     for match in GROUPED_TEXTUAL_REFERENCE_RE.finditer(scan_text):
         matched_text = text[match.start() : match.end()]
@@ -274,6 +284,7 @@ def _find_source_typed_reference_mentions(
     *,
     mode: str,
     source_type_names: Mapping[str, str],
+    commands: tuple[ReferenceCommandSpan, ...] = (),
 ) -> list[ReferenceMention]:
     """Find bounded typed prose for source-declared neutral statement types."""
 
@@ -294,7 +305,7 @@ def _find_source_typed_reference_mentions(
         rf"(?:s)?\b\.?\s*[:#]?\s*(?P<label>{TEXTUAL_LABEL_TOKEN})",
         re.IGNORECASE,
     )
-    scan_text = _mask_textual_commands(text) if mode == "guarded" else text
+    scan_text = _mask_textual_commands(text, commands) if mode == "guarded" else text
     mentions: list[ReferenceMention] = []
     for match in pattern.finditer(scan_text):
         raw_type = " ".join(match.group("type").split())
@@ -614,6 +625,7 @@ def extract_reference_mentions_from_text(
     source_type_names: Mapping[str, str] | None = None,
 ) -> list[ReferenceMention]:
     """Extract mentions from free text and deduplicate by visible mention key."""
+    scanned_commands = scan_reference_commands(text)
     mentions: list[ReferenceMention] = []
     semantic_group_mentions: list[ReferenceMention] = []
     for group_mention in _semantic_citation_group_mentions_from_text(text):
@@ -631,7 +643,7 @@ def extract_reference_mentions_from_text(
             )
     mentions.extend(semantic_group_mentions)
 
-    for command in scan_reference_commands(text):
+    for command in scanned_commands:
         raw_command = text[command.start : command.end]
         if command.kind == "wrapper":
             mentions.append(
@@ -646,7 +658,11 @@ def extract_reference_mentions_from_text(
             )
             continue
 
-        for argument in command.arguments:
+        arguments = (
+            *command.arguments,
+            *("",) * (command.arity - len(command.arguments)),
+        )
+        for argument_index, argument in enumerate(arguments):
             dynamic = _is_dynamic_reference_argument(argument, command=command)
             labels = [argument] if dynamic else _split_source_label_list(argument)
             if not labels and not command.complete:
@@ -667,7 +683,17 @@ def extract_reference_mentions_from_text(
                                 if command.kind == "range"
                                 else {}
                             ),
+                            **(
+                                {"range_endpoint_index": argument_index}
+                                if command.kind == "range"
+                                else {}
+                            ),
                             **({"unsupported_dynamic_label": True} if dynamic else {}),
+                            **(
+                                {"reference_command_reason": command.reason}
+                                if command.reason is not None
+                                else {}
+                            ),
                         },
                     )
                 )
@@ -676,6 +702,7 @@ def extract_reference_mentions_from_text(
         _find_grouped_textual_reference_mentions(
             text,
             mode=reference_policy.textual_absolute_mode,
+            commands=scanned_commands,
         )
     )
     mentions.extend(
@@ -683,6 +710,7 @@ def extract_reference_mentions_from_text(
             text,
             mode=reference_policy.textual_absolute_mode,
             source_type_names=source_type_names or {},
+            commands=scanned_commands,
         )
     )
 
@@ -691,6 +719,7 @@ def extract_reference_mentions_from_text(
         mode=reference_policy.textual_absolute_mode,
         normalize_type_fn=normalize_type,
         normalize_reference_label_fn=normalize_reference_label_verbatim,
+        commands=scanned_commands,
     ):
         confidence_tier = _textual_confidence_tier(
             str(parsed["raw"]), str(parsed["parsed_label"])

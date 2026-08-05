@@ -66,16 +66,19 @@ def reconcile_with_part_scope(
     markdown_text: str,
     tex_result: TexExtractionResult,
     policy: ReconciliationPolicy | None = None,
+    part_start: int = 0,
+    part_end: int | None = None,
 ) -> ReconciliationResult:
     """Reconcile with the prepared originating-part evidence used in production."""
 
     rows = list(statements)
+    resolved_part_end = len(markdown_text) if part_end is None else part_end
     part = ExtractionPart(
         part_name="part.json",
         source_chunk_id="part",
-        source_text=markdown_text,
-        source_start=0,
-        source_end=len(markdown_text),
+        source_text=markdown_text[part_start:resolved_part_end],
+        source_start=part_start,
+        source_end=resolved_part_end,
         payload={"response": []},
     )
     carried = _pre_reconciliation_locations(

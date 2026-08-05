@@ -23,7 +23,7 @@ from tests.doc_processing.tex_source.extraction_scenarios import (
 
 
 @pytest.mark.parametrize("canonical_type", CANONICAL_STATEMENT_TYPES)
-def test_visible_proof_owner_titles_accept_every_canonical_statement_type(
+def test_visible_proof_titles_do_not_override_structural_owner_for_every_type(
     tmp_path: Path,
     canonical_type: str,
 ) -> None:
@@ -48,16 +48,18 @@ def test_visible_proof_owner_titles_accept_every_canonical_statement_type(
     ownership = result.proof_candidates[0].ownership
 
     assert ownership.status == "resolved"
-    assert ownership.claim_kind == "visible"
-    assert ownership.claim_type == canonical_type
-    assert ownership.owner_statement_id == result.statements[0].tex_id
+    assert ownership.claim_kind == "structural"
+    assert ownership.claim_type is None
+    assert ownership.raw_claim is None
+    assert ownership.method == "structural"
+    assert ownership.owner_statement_id == result.statements[1].tex_id
 
 
 @pytest.mark.parametrize(
     "alias",
     sorted(set(TYPE_ALIASES) - set(CANONICAL_STATEMENT_TYPES)),
 )
-def test_visible_proof_owner_titles_reject_statement_type_aliases(
+def test_visible_proof_title_aliases_have_no_owner_authority(
     tmp_path: Path,
     alias: str,
 ) -> None:
@@ -76,14 +78,13 @@ def test_visible_proof_owner_titles_reject_statement_type_aliases(
         )
     )
 
-    ownership = (
-        extract_tex_directory(tmp_path, aux_compiler=compiler)
-        .proof_candidates[0]
-        .ownership
-    )
+    result = extract_tex_directory(tmp_path, aux_compiler=compiler)
+    ownership = result.proof_candidates[0].ownership
 
-    assert ownership.claim_kind != "visible"
+    assert ownership.status == "resolved"
+    assert ownership.claim_kind == "structural"
     assert ownership.raw_claim is None
+    assert ownership.owner_statement_id == result.statements[1].tex_id
 
 
 def test_proof_owner_type_compatibility_is_exact_except_theorem_claim() -> None:
@@ -118,6 +119,17 @@ def test_extraction_result_rejects_unsupported_schema(schema_version: object) ->
 def test_extraction_result_rejects_unknown_status(status: object) -> None:
     with pytest.raises(ValueError, match="unknown TeX extraction status"):
         _tex_result(status=status)
+
+
+@pytest.mark.parametrize(
+    "count",
+    [True, -1, 1.5, "1"],
+)
+def test_extraction_result_rejects_invalid_unsupported_declaration_count(
+    count: object,
+) -> None:
+    with pytest.raises(ValueError, match="declaration count"):
+        _tex_result(unsupported_statement_declaration_count=count)
 
 
 def test_statement_source_type_provenance_rejects_contradictory_claims(

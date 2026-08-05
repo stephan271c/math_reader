@@ -1,14 +1,14 @@
 from __future__ import annotations
 
-from dataclasses import replace
+from copy import deepcopy
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import patch
 
-from doc_processing.latex_utils.references.normalization import SourceLabelKey
+import pytest
+
 from doc_processing.reconciliation import reconcile_statements
-from doc_processing.reconciliation import statement_linker
 from doc_processing.reconciliation.contracts import ReconciliationResult
 from doc_processing.research_pipeline.s06_analysis.evaluate_statement_label_counterfactual import (
     COUNTERFACTUAL_SCHEMA_VERSION,
@@ -16,129 +16,216 @@ from doc_processing.research_pipeline.s06_analysis.evaluate_statement_label_coun
     _mapping_classifications,
     _statement_recoveries,
     aggregate_counterfactual,
+    compare_reviewed_proof_policy_decisions,
+    evaluate_current_proof_policy_controls,
     evaluate_paper_counterfactual,
+    load_reviewed_proof_policy_decisions,
+    reviewed_proof_policy_comparison,
 )
-from doc_processing.tex_source.contracts import AuxCompilationResult
+from doc_processing.tex_source import (
+    AuxCompilationResult,
+    AuxLabelMappingEvidence,
+    extract_tex_directory,
+)
 from tests.doc_processing.reconciliation.scenarios import (
     llm_statement,
-    tex_result,
-    tex_statement,
 )
 
 
-def test_counterfactual_rejects_only_unequal_canonical_labels() -> None:
-    mismatched_body = (
-        "Every compact alpha space admits a finite beta cover with stable content."
-    )
-    type_correction_body = (
-        "Every bounded gamma sequence has a convergent delta subsequence."
-    )
-    first = tex_statement(
-        0,
-        mismatched_body,
-        statement_type="example",
-        display_number="7.8",
-    )
-    second = tex_statement(
-        1,
-        type_correction_body,
-        statement_type="corollary",
-        display_number="7.9",
-    )
-    source = replace(
-        tex_result((first, second)),
-        aux=AuxCompilationResult(
+def _extract(tmp_path: Path, tex: str, labels: dict[str, str]):
+    (tmp_path / "paper.tex").write_text(tex, encoding="utf-8")
+    evidence = {
+        label: AuxLabelMappingEvidence(
+            source_label=label,
+            display_number=number,
+            origin="fresh_success",
+            aux_file="paper.aux",
+            compile_target="paper.tex",
+            engine="pdflatex",
+            attempt_ordinal=1,
+            internally_consistent=True,
+        )
+        for label, number in labels.items()
+    }
+    return extract_tex_directory(
+        tmp_path,
+        aux_compiler=lambda _root: AuxCompilationResult(
             status="available",
             attempt_count=1,
-            engine="fixture",
-            label_to_display_number={
-                SourceLabelKey("thm:0"): "7.8",
-                SourceLabelKey("thm:1"): "7.9",
-            },
+            engine="pdflatex",
+            label_to_display_number=labels,
+            label_mapping_evidence=evidence,
         ),
     )
-    llm_rows = (
-        llm_statement(
-            mismatched_body,
-            0,
-            statement_type="Remark",
-            author_label="7.7",
-        ),
-        llm_statement(
-            type_correction_body,
-            1,
-            statement_type="Theorem",
-            author_label="7.9",
-        ),
+
+
+def test_qualified_policy_corrects_reviewed_theorem_48_identity(
+    tmp_path: Path,
+) -> None:
+    body = "Every admissible extension has a unique minimal representative."
+    source = _extract(
+        tmp_path,
+        rf"\begin{{theorem}}\label{{reviewed:48}}{body}\end{{theorem}}",
+        {"reviewed:48": "48"},
     )
-    markdown = f"{mismatched_body}\n\n{type_correction_body}"
-    second_start = markdown.index(type_correction_body)
-    reconciliation = reconcile_statements(
-        llm_rows,
-        markdown_text=markdown,
-        tex_result=source,
-        llm_spans={
-            0: (0, len(mismatched_body)),
-            1: (second_start, second_start + len(type_correction_body)),
-        },
-    )
-    with patch.object(statement_linker, "_identity_conflict", return_value=None):
-        baseline = reconcile_statements(
-            llm_rows,
-            markdown_text=markdown,
-            tex_result=source,
-            llm_spans={
-                0: (0, len(mismatched_body)),
-                1: (second_start, second_start + len(type_correction_body)),
-            },
-        )
+    llm_rows = (llm_statement(body, 0, statement_type="Theorem", author_label="46"),)
+    markdown = f"Theorem 48. {body}"
+    start = markdown.index(body)
+    kwargs = {
+        "markdown_text": markdown,
+        "tex_result": source,
+        "llm_spans": {0: (start, start + len(body))},
+    }
+    current = reconcile_statements(llm_rows, **kwargs)
+    baseline = reconcile_statements(llm_rows, **kwargs)
 
     paper = evaluate_paper_counterfactual(
-        paper_id="paper-labels",
+        paper_id="2012.40081-reviewed-control",
         tex_result=source,
         llm_rows=llm_rows,
         baseline_reconciliation=baseline,
-        counterfactual_reconciliation=reconciliation,
+        counterfactual_reconciliation=current,
     )
 
-    assert paper["coverage"] == {
-        "selected_links_with_both_labels": 2,
-        "selected_link_label_coverage": 1.0,
-        "equal_labels": 1,
-        "unequal_labels": 1,
-        "unavailable_labels": 0,
-        "noncanonical_labels": 0,
+    assert current.statements[0]["author_label"] == "48"
+    assert current.statement_identity_decisions[0].original_llm_author_label == "46"
+    policy = paper["authority_policy"]["qualified_production"]
+    assert policy["aux_identity"] == {
+        "qualified": 1,
+        "rejected": 0,
+        "by_reason": {"authoritative": 1},
+        "by_cohort": {"clean_unique": 1},
     }
-    assert paper["counts"]["retained_equal_label_type_mismatches"] == 1
-    assert paper["counterfactual"]["rejected_links"] == 1
-    assert paper["counterfactual"]["deltas"]["mapping_classifications"] == {
-        "definitive_link": -1,
-    }
-    assert paper["counterfactual"]["deltas"]["statement_recoveries"] == 0
-    [example] = paper["rejection_examples"]
-    assert example["tex_label"] == "7.8"
-    assert example["llm_label"] == "7.7"
-    assert example["tex_type"] == "example"
-    assert example["llm_type"] == "remark"
-    assert example["evidence"] == "canonical_unequal_display_labels"
+    assert policy["statements"]["canonical_label_corrections"] == 1
+    assert policy["final_union"]["duplicate_final_mapping_count"] == 0
+    assert policy["final_union"]["mapped_tex_statement_count"] == 1
+    assert paper["counts"]["strict_veto_rejections"] == 0
+    assert paper["counts"]["qualified_policy_rejections"] == 0
+    assert paper["counts"]["qualified_links_admitted"] == 0
+    assert paper["counts"]["strict_veto_rejections_recovered"] == 0
+    assert paper["counterfactual"]["admitted_links"] == 0
     serialized = json.dumps(paper, sort_keys=True)
-    assert mismatched_body not in serialized
-    assert type_correction_body not in serialized
+    assert body not in serialized
+
+
+def test_unsafe_duplicate_and_non_primary_aux_rows_are_separate_cohorts(
+    tmp_path: Path,
+) -> None:
+    bodies = (
+        "Every compact alpha object has the first stable property.",
+        "Every compact beta object has the second stable property.",
+        "Every compact gamma object has the third stable property.",
+        "Every compact delta object has the fourth stable property.",
+        "Every compact epsilon object has the fifth stable property.",
+    )
+    source = _extract(
+        tmp_path,
+        rf"\begin{{theorem}}\label{{shared:statement}}{bodies[0]}\end{{theorem}}"
+        rf"\begin{{theorem}}\label{{shared:statement}}{bodies[1]}\end{{theorem}}"
+        rf"\begin{{theorem}}\begin{{equation}}\label{{nested:equation}}x=1"
+        rf"\end{{equation}}{bodies[2]}\end{{theorem}}"
+        rf"\begin{{theorem}}\label{{shared:figure-statement}}{bodies[3]}"
+        rf"\end{{theorem}}\begin{{figure}}\label{{shared:figure-statement}}"
+        rf"\end{{figure}}"
+        rf"\begin{{theorem}}\label{{ambiguous:one}}\label{{ambiguous:two}}"
+        rf"{bodies[4]}\end{{theorem}}",
+        {
+            "shared:statement": "1",
+            "nested:equation": "3",
+            "shared:figure-statement": "4",
+            "ambiguous:one": "5",
+            "ambiguous:two": "5",
+        },
+    )
+    llm_rows = [
+        llm_statement(
+            body, index, statement_type="Theorem", author_label=str(index + 1)
+        )
+        for index, body in enumerate(bodies)
+    ]
+    markdown = "\n\n".join(bodies)
+    spans = {
+        index: (markdown.index(body), markdown.index(body) + len(body))
+        for index, body in enumerate(bodies)
+    }
+    result = reconcile_statements(
+        tuple(llm_rows), markdown_text=markdown, tex_result=source, llm_spans=spans
+    )
+
+    paper = evaluate_paper_counterfactual(
+        paper_id="unsafe-authority-controls",
+        tex_result=source,
+        llm_rows=tuple(llm_rows),
+        baseline_reconciliation=result,
+        counterfactual_reconciliation=result,
+    )
+
+    aux = paper["authority_policy"]["qualified_production"]["aux_identity"]
+    assert aux["qualified"] == 0
+    assert aux["rejected"] == 5
+    assert aux["by_cohort"] == {
+        "ambiguous_aux_identity": 1,
+        "cross_object_label_collision": 1,
+        "duplicate_label": 2,
+        "non_primary_nested_label": 1,
+    }
+    assert paper["authority_policy"]["qualified_production"]["statements"][
+        "outcomes"
+    ] == {"ambiguous": 1, "rejected": 1, "retained": 3}
+
+
+def test_ocr_number_contradiction_abstains_from_identity_correction(
+    tmp_path: Path,
+) -> None:
+    body = "Every admissible object has a uniquely determined compact closure."
+    source = _extract(
+        tmp_path,
+        rf"\begin{{theorem}}\label{{reviewed:48}}{body}\end{{theorem}}",
+        {"reviewed:48": "48"},
+    )
+    rows = (llm_statement(body, 0, statement_type="Lemma", author_label="46"),)
+    markdown = f"Lemma 46. {body}"
+    start = markdown.index(body)
+    result = reconcile_statements(
+        rows,
+        markdown_text=markdown,
+        tex_result=source,
+        llm_spans={0: (start, start + len(body))},
+    )
+
+    paper = evaluate_paper_counterfactual(
+        paper_id="ocr-contradiction-control",
+        tex_result=source,
+        llm_rows=rows,
+        baseline_reconciliation=result,
+        counterfactual_reconciliation=result,
+    )
+
+    identity = result.statement_identity_decisions[0]
+    assert identity.reason == "ocr_contradiction"
+    assert identity.action == "unchanged"
+    statements = paper["authority_policy"]["qualified_production"]["statements"]
+    assert statements["outcomes"] == {"ambiguous": 1}
+    assert statements["canonical_type_corrections"] == 0
+    assert statements["canonical_label_corrections"] == 0
 
 
 def test_aggregate_reports_label_coverage_and_shadow_limitations() -> None:
     paper = {
+        "schema_version": COUNTERFACTUAL_SCHEMA_VERSION,
         "paper_id": "paper-a",
         "aux_status": "available",
         "aux_mapping_count": 3,
         "counts": {
             "tex_rows": 6,
-            "definitive_links": 4,
+            "baseline_definitive_links": 4,
+            "qualified_definitive_links": 4,
             "label_relation:equal": 2,
             "label_relation:unequal": 1,
             "label_relation:unavailable": 1,
-            "counterfactual_rejections": 1,
-            "counterfactual_rejections_fuzzy": 1,
+            "qualified_policy_rejections": 1,
+            "qualified_policy_rejections_exact": 0,
+            "qualified_policy_rejections_fuzzy": 1,
             "retained_equal_label_type_mismatches": 1,
         },
         "baseline": {
@@ -161,6 +248,12 @@ def test_aggregate_reports_label_coverage_and_shadow_limitations() -> None:
             "statement_recoveries": 2,
             "final_statement_count": 5,
         },
+        "authority_policy": {
+            "previous_strict_veto": {},
+            "qualified_production": {},
+            "deltas": {},
+        },
+        "policy_examples": [],
         "rejection_examples": [
             {
                 "paper_id": "paper-a",
@@ -186,6 +279,15 @@ def test_aggregate_reports_label_coverage_and_shadow_limitations() -> None:
     assert report["scope"]["evaluated_paper_count"] == 1
     assert report["scope"]["skipped_paper_count"] == 1
     assert report["scope"]["papers_with_aux_mappings"] == 1
+    assert report["policy"]["historical_proof_heading_implementation_replayed"] is False
+    assert report["policy"]["reviewed_historical_proof_decisions_compared"] is True
+    assert (
+        report["scope"]["coverage_limitations"][
+            "historical_proof_heading_implementation_unavailable"
+        ]
+        is True
+    )
+    assert report["reviewed_proof_policy"]["case_count"] == 4
     assert report["coverage"]["selected_link_label_coverage"] == 0.75
     assert report["coverage"]["retained_equal_label_type_mismatches"] == 1
     assert report["counterfactual"]["deltas"] == {
@@ -206,11 +308,174 @@ def test_aggregate_reports_label_coverage_and_shadow_limitations() -> None:
     assert report["policy"]["reassignment_performed"] is True
     assert report["policy"]["statement_recovery_replayed"] is True
 
+    compact = aggregate_counterfactual(
+        ({"status": "evaluated", "paper": paper}, skipped),
+        compile_aux=True,
+        requested_paper_count=2,
+        include_details=False,
+    )
+    assert compact["coverage"] == report["coverage"]
+    assert compact["policy_examples"] == []
+    assert compact["rejection_examples"] == []
+    assert compact["reviewed_proof_policy"]["examples"] == []
+    assert (
+        compact["reviewed_proof_policy"]["current_outcomes"]
+        == report["reviewed_proof_policy"]["current_outcomes"]
+    )
+    assert compact["papers"] == []
+    assert "reason" not in compact["skipped"][0]
+
+    all_skipped = aggregate_counterfactual(
+        (skipped,),
+        compile_aux=True,
+        requested_paper_count=1,
+    )
+    assert all_skipped["policy"]["production_changed"] is False
+    assert all_skipped["policy"]["reassignment_performed"] is False
+    assert all_skipped["policy"]["statement_recovery_replayed"] is False
+
 
 def test_counterfactual_does_not_treat_malformed_aux_output_as_a_label() -> None:
     assert _label_relation("0.1{section}.1", "0.1") == "noncanonical"
     assert _label_relation("7.8", "7.7") == "unequal"
     assert _label_relation("A", "a") == "equal"
+
+
+def test_reviewed_proof_policy_controls_report_removed_heading_authority() -> None:
+    reviewed = load_reviewed_proof_policy_decisions()
+    current = evaluate_current_proof_policy_controls(reviewed)
+    assert current == {
+        "numbered-heading-no-tex": "abstained",
+        "bare-heading-no-tex": "abstained",
+        "contradictory-heading-existing-proof": "retained",
+        "no-tex-unowned-proof": "abstained",
+    }
+
+    report = reviewed_proof_policy_comparison()
+
+    assert report["case_count"] == 4
+    assert report["changed_count"] == 4
+    assert report["no_tex_recall_loss_count"] == 3
+    assert report["controls"] == {
+        "bare": 1,
+        "contradictory": 1,
+        "no_tex": 1,
+        "numbered": 1,
+    }
+    assert report["historical_outcomes"] == {"attached": 3, "rejected": 1}
+    assert report["current_outcomes"] == {"abstained": 3, "retained": 1}
+    compact = compare_reviewed_proof_policy_decisions(
+        reviewed,
+        current,
+        include_details=False,
+    )
+    assert compact["examples"] == []
+    assert compact["current_outcomes"] == report["current_outcomes"]
+    serialized = json.dumps(report, sort_keys=True)
+    assert "statement" not in serialized.lower().replace("statement_identity", "")
+    assert "raw_tex" not in serialized
+
+
+@pytest.mark.parametrize(
+    "defect",
+    (
+        "missing_case",
+        "duplicate_case_id",
+        "wrong_control",
+        "non_boolean_tex_available",
+        "body_field",
+        "non_scalar_label",
+        "noncanonical_type",
+        "extra_root_key",
+    ),
+)
+def test_reviewed_proof_policy_reader_rejects_non_bounded_fixtures(
+    defect: str,
+) -> None:
+    reviewed = deepcopy(load_reviewed_proof_policy_decisions())
+    cases = cast(list[dict[str, object]], reviewed["cases"])
+    if defect == "missing_case":
+        cases.pop()
+    elif defect == "duplicate_case_id":
+        cases[-1] = deepcopy(cases[0])
+    elif defect == "wrong_control":
+        cases[0]["control"] = "bare"
+    elif defect == "non_boolean_tex_available":
+        cases[0]["tex_available"] = 0
+    elif defect == "body_field":
+        identity = cast(dict[str, object], cases[0]["statement_identity"])
+        identity["raw_tex"] = r"\begin{theorem}hidden body\end{theorem}"
+    elif defect == "non_scalar_label":
+        identity = cast(dict[str, object], cases[0]["statement_identity"])
+        identity["label"] = ["3"]
+    elif defect == "noncanonical_type":
+        identity = cast(dict[str, object], cases[0]["statement_identity"])
+        identity["type"] = "Theorem"
+    else:
+        reviewed["notes"] = "not part of the bounded schema"
+
+    with pytest.raises(ValueError):
+        evaluate_current_proof_policy_controls(reviewed)
+
+
+def test_aggregate_requires_current_v2_counter_names_and_policy_sections() -> None:
+    def paper(paper_id: str, counts: dict[str, int]) -> dict[str, object]:
+        return {
+            "paper_id": paper_id,
+            "aux_status": "available",
+            "aux_mapping_count": 0,
+            "counts": {"tex_rows": 0, **counts},
+            "baseline": {
+                "mapping_classifications": {},
+                "body_repair_actions": {},
+                "statement_recoveries": 0,
+                "final_statement_count": 0,
+            },
+            "counterfactual": {
+                "mapping_classifications": {},
+                "body_repair_actions": {},
+                "statement_recoveries": 0,
+                "final_statement_count": 0,
+            },
+            "rejection_examples": [],
+        }
+
+    legacy = paper(
+        "legacy",
+        {
+            "definitive_links": 2,
+            "counterfactual_rejections": 1,
+            "counterfactual_rejections_exact": 1,
+        },
+    )
+    current = paper(
+        "current",
+        {
+            "baseline_definitive_links": 3,
+            "qualified_definitive_links": 4,
+            "qualified_policy_rejections": 0,
+            "qualified_policy_rejections_fuzzy": 0,
+        },
+    )
+    current_counterfactual = cast(dict[str, object], current["counterfactual"])
+    current_counterfactual["admitted_links"] = 1
+    current_counterfactual["strict_veto_rejections_recovered"] = 1
+
+    report = aggregate_counterfactual(
+        (
+            {"status": "evaluated", "paper": legacy},
+            {"status": "evaluated", "paper": current},
+        ),
+        compile_aux=False,
+        requested_paper_count=2,
+    )
+
+    assert report["coverage"]["baseline_definitive_links"] == 5
+    assert report["coverage"]["qualified_definitive_links"] == 6
+    assert report["counterfactual"]["rejected_links"] == 1
+    assert report["counterfactual"]["rejected_exact_links"] == 1
+    assert report["policy"]["production_changed"] is True
+    assert report["policy"]["reassignment_performed"] is True
 
 
 def test_mapping_classification_separates_aliases_from_real_recoveries() -> None:

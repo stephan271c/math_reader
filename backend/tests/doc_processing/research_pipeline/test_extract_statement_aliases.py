@@ -359,6 +359,63 @@ def test_statement_declarations_accept_legal_space_and_comments(
     assert tex[statement.statement_span[0] : statement.statement_span[1]] == "Body."
 
 
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        pytest.param(
+            r"\spnewtheorem{result}[theorem]{Result}{x}{y}",
+            id="plain",
+        ),
+        pytest.param(
+            "\\spnewtheorem % command\n"
+            " {result} % environment\n"
+            " [theorem] % shared counter\n"
+            " {Result}{x}{y}",
+            id="comments",
+        ),
+        pytest.param(
+            r"\spnewtheorem*{result}[theorem]{Result}{x}{y}",
+            id="starred",
+        ),
+    ],
+)
+def test_spnewtheorem_accepts_shared_counter_before_title(
+    declaration: str,
+) -> None:
+    tex = declaration + r"\begin{result}Body.\end{result}"
+
+    discovery = discover_statement_environment_types({"paper.tex": tex})
+    decision = discovery.decisions["result"]
+    statements = parse_statement_facts(
+        tex,
+        Path("paper.tex"),
+        statement_env_names=list(discovery.environment_names),
+        statement_env_to_type={
+            key: value.canonical_type for key, value in discovery.decisions.items()
+        },
+        statement_type_decisions=discovery.decisions,
+    )
+
+    assert discovery.unsupported_syntax_count == 0
+    assert decision.source_environment == "result"
+    assert decision.declared_title == "Result"
+    assert decision.display_type == "Result"
+    assert decision.canonical_type == "other"
+    assert decision.mapping == "neutral"
+    assert len(statements) == 1
+    statement = statements[0]
+    assert tex[statement.statement_span[0] : statement.statement_span[1]] == "Body."
+
+
+def test_malformed_spnewtheorem_shared_counter_is_unsupported() -> None:
+    discovery = discover_statement_environment_types(
+        {"paper.tex": r"\spnewtheorem{result}[theorem{Result}{x}{y}"}
+    )
+
+    assert discovery.unsupported_syntax_count == 1
+    assert "result" not in discovery.decisions
+
+
 def test_unknown_source_statement_type_maps_to_neutral_other() -> None:
     tex = r"\newtheorem{gadget}{Gadget}\begin{gadget}Body.\end{gadget}"
     discovery = discover_statement_environment_types({"paper.tex": tex})

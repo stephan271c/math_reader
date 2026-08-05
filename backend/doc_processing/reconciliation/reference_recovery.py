@@ -39,7 +39,10 @@ from .contracts import (
 from .intervals import SpanIndex, conflicting_span_indices
 from .location import OcrLocationIndex, structured_location_candidates
 from .proof_reconciliation import ProofLocationEvidence
-from .statement_linker import StatementLinkDecision
+from .statement_linker import (
+    StatementLinkDecision,
+    statement_correction_eligibility,
+)
 from .statement_identity import StatementIdentityDecision, resolve_statement_identity
 
 
@@ -59,12 +62,10 @@ class _ReferenceSupport:
 @dataclass(frozen=True, slots=True)
 class _PendingReferenceRecovery:
     target_tex_index: int
-    action: Literal["aliased", "admitted", "type_corrected", "abstained"]
+    action: Literal["aliased", "admitted", "abstained"]
     support: _ReferenceSupport
     reason: str
     llm_index: int | None = None
-    original_type: str | None = None
-    final_type: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -503,6 +504,47 @@ def plan_reference_recoveries(
                 llm.normalized,
                 raw_source=PreparedStatementContent.from_text(row.statement.raw_tex),
             )
+            if canonical_location is not None:
+                span = canonical_location.span
+                heading = location_index.enclosing_statement_heading(
+                    span.start, span.end
+                )
+                scope = (
+                    llm.location_result.prepared_scope
+                    if llm.location_result is not None
+                    else None
+                )
+                if heading is not None and (
+                    scope is None
+                    or (
+                        scope.document_start <= span.start
+                        and span.end <= scope.document_end
+                        and scope.document_start <= heading.start < scope.document_end
+                    )
+                ):
+                    row.ocr_heading_type = heading.statement_type
+                    row.ocr_heading_label = heading.label
+                else:
+                    row.ocr_heading_type = None
+                    row.ocr_heading_label = None
+            eligibility = statement_correction_eligibility(
+                tex_id=row.statement.tex_id,
+                llm_stable_id=llm.stable_id,
+                link_method="reference_recovery",
+                assignment_method=None,
+                order_disposition=None,
+                exact_safe=(
+                    row.normalized.exact_key is not None
+                    and row.normalized.exact_key == llm.normalized.exact_key
+                ),
+                scores=scores,
+                command_evidence=commands,
+                correction_margin=None,
+                number_authority=row.statement.number_authority,
+                tex_canonical_type=row.statement.canonical_type,
+                ocr_heading_type=row.ocr_heading_type,
+                ocr_heading_label=row.ocr_heading_label,
+            )
             row.link_decision = StatementLinkDecision(
                 tex_id=row.statement.tex_id,
                 outcome="linked",
@@ -515,6 +557,7 @@ def plan_reference_recoveries(
                 tie_break_id=f"{row.statement.tex_id}|{llm.stable_id}",
                 command_evidence=commands,
                 reason=None,
+                correction_eligibility=eligibility,
                 link_method="reference_recovery",
             )
             llm.tex_index = row.position
@@ -695,8 +738,6 @@ def _finalize_reference_recovery_decisions(
                     mapping[row.target_tex_index] if row.action != "abstained" else None
                 ),
                 llm_index=row.llm_index,
-                original_type=row.original_type,
-                final_type=row.final_type,
             )
         )
     return tuple(decisions)

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
+
+from doc_processing.latex_utils.references.commands import scan_reference_commands
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -126,15 +128,8 @@ RE = {
     "spaced_letters": re.compile(r"\b(?:[a-zA-Z]\s+){2,}[a-zA-Z]\b"),
     "latex_comment": re.compile(r"(?<!\\)%.*$"),
     "latex_cite": re.compile(r"\\cite[a-zA-Z*]*\{[^}]*\}"),
+    "latex_label": re.compile(r"\\(?:label|thlabel)\s*\{[^}]*\}"),
     "bracket_cite": re.compile(r"\[(?:\s*\d+\s*(?:,\s*\d+\s*)*)\]"),
-    "latex_ref": re.compile(
-        r"\\(?:eqref|ref|label|thlabel|autoref|cref|Cref|pageref|vref|Vref)"
-        r"\*?\s*\{[^}]*\}"
-    ),
-    "latex_ref_range": re.compile(
-        r"\\(?:crefrange|Crefrange|refrange|cpagerefrange|Cpagerefrange)"
-        r"\*?\s*\{[^}]*\}\s*\{[^}]*\}"
-    ),
     "generic_cmd": re.compile(r"\\([a-zA-Z]+)\*?"),
 }
 
@@ -191,7 +186,9 @@ def mask_latex_comments(text: str) -> str:
 
 
 def strip_citations_and_refs(text: str) -> str:
-    for key in ("latex_cite", "bracket_cite", "latex_ref_range", "latex_ref"):
+    for command in reversed(scan_reference_commands(text)):
+        text = f"{text[: command.start]} {text[command.end :]}"
+    for key in ("latex_cite", "latex_label", "bracket_cite"):
         text = RE[key].sub(" ", text)
     return text
 

@@ -19,7 +19,10 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_source_statement_type,
     normalize_type,
 )
-from doc_processing.latex_utils.references.commands import LABEL_RE
+from doc_processing.latex_utils.references.commands import (
+    LABEL_RE,
+    scan_reference_commands,
+)
 from doc_processing.latex_utils.references.parsing import TAG_RE
 from doc_processing.latex_utils.references.policy import ReferencePolicy
 from doc_processing.latex_utils.statements.types import CANONICAL_STATEMENT_TYPES
@@ -81,6 +84,7 @@ from .reference_linking.mention_resolver import (
     ReferenceResolutionPolicy,
     resolve_reference_mention,
 )
+from .reference_linking.contracts import ReferenceResolutionResult
 from .reference_linking.mention_contracts import ReferenceMention
 from .reference_linking.target_index import (
     ReferenceTargetIndex,
@@ -90,18 +94,14 @@ from .source_graph import SourceCoordinateIndex, _analyze_source_tree, _line_sta
 
 
 _MAX_DIAGNOSTICS = 100
-_OWNER_REF_RE = re.compile(
-    r"\\(?:ref|autoref|cref|Cref|eqref)\*?\s*\{([^{}]+)\}",
-    re.I,
-)
 _OWNER_TYPE_PATTERN = "|".join(
     re.escape(name) for name in sorted(CANONICAL_STATEMENT_TYPES, key=len, reverse=True)
 )
-_OWNER_TYPE_REF_RE = re.compile(
-    rf"\b(?P<type>{_OWNER_TYPE_PATTERN})(?!\w)\s*[~ ]*"
-    r"\\(?:ref|autoref|cref|Cref)\*?\s*\{",
+_OWNER_TYPE_SUFFIX_RE = re.compile(
+    rf"\b(?P<type>{_OWNER_TYPE_PATTERN})(?!\w)\s*[~ ]*$",
     re.I,
 )
+_PROOF_OWNER_REFERENCE_COMMANDS = frozenset({"ref", "autoref", "cref", "eqref"})
 _CANONICAL_STATEMENT_NUMBER_RE = re.compile(r"^(?:[A-Za-z]?\d+(?:\.\d+)*|[A-Za-z]+)$")
 
 
@@ -137,6 +137,7 @@ class PreparedTexAnalysis:
     statement_number_labels: tuple[_PreparedStatementNumberLabel, ...]
     active_label_definition_counts: Mapping[SourceLabelKey, int]
     reference_policy: ReferencePolicy
+    unsupported_statement_declaration_count: int
     diagnostics: tuple[TexSourceDiagnostic, ...]
 
     def __post_init__(self) -> None:
@@ -572,23 +573,31 @@ def _ownership_from_title(
     del proof_position  # Exact title claims are authoritative in either orientation.
     if not title:
         return ProofOwnershipResolution(status="none", claim_kind="none")
-    explicit_matches = list(_OWNER_REF_RE.finditer(title))
-    explicit = explicit_matches[0] if explicit_matches else None
+    explicit_commands = [
+        command
+        for command in scan_reference_commands(title)
+        if command.kind == "label"
+        and command.complete
+        and command.command in _PROOF_OWNER_REFERENCE_COMMANDS
+    ]
+    explicit = explicit_commands[0] if explicit_commands else None
     claim_label: SourceLabelKey | None = None
     requested_type: str | None = None
     if explicit is not None:
         raw_reference = (
-            explicit.group(0) if len(explicit_matches) == 1 else title.strip()
+            title[explicit.start : explicit.end]
+            if len(explicit_commands) == 1
+            else title.strip()
         )
-        requested_type_match = _OWNER_TYPE_REF_RE.search(title)
+        requested_type_match = _OWNER_TYPE_SUFFIX_RE.search(title[: explicit.start])
         requested_type = (
             normalize_type(requested_type_match.group("type"))
             if requested_type_match is not None
             else None
         )
         requested_labels: list[SourceLabelKey] = []
-        for match in explicit_matches:
-            for raw_label in match.group(1).split(","):
+        for command in explicit_commands:
+            for raw_label in command.arguments[0].split(","):
                 label = normalize_source_label_key(raw_label)
                 if label:
                     requested_labels.append(label)
@@ -931,6 +940,14 @@ type _ReferenceOwner = tuple[
 ]
 
 
+@dataclass(frozen=True, slots=True)
+class _PreparedMentionResolution:
+    mention: ReferenceMention
+    resolution: ReferenceResolutionResult
+    span: TexSourceSpan
+    chosen_target: TexReferenceTarget | None
+
+
 def _reference_owners(
     statements: tuple[TexStatement, ...],
     proofs: tuple[TexProofCandidate, ...],
@@ -1014,6 +1031,7 @@ def _resolve_owner_mentions(
     for owner_kind, owner_id, raw_tex, owner_span, owner_position in _reference_owners(
         statements, proofs
     ):
+        prepared_rows: list[_PreparedMentionResolution] = []
         for mention in owner_mentions[(owner_kind, owner_id)]:
             if mention.char_start is None or mention.char_end is None:
                 raise ValueError("reference parser did not provide a raw source span")
@@ -1038,25 +1056,101 @@ def _resolve_owner_mentions(
                 owner_span.char_start + mention.char_start,
                 owner_span.char_start + mention.char_end,
             )
-            target_ids: tuple[str, ...] = ()
+            chosen_target: TexReferenceTarget | None = None
             linked_target = resolution.target
             if resolution.status == "linked" and linked_target is not None:
-                chosen = target_index.target_for_occurrence(
+                chosen_target = target_index.target_for_occurrence(
                     linked_target,
                     source_file=owner_span.source_file,
                     source_occurrence=owner_position.source_occurrence,
                     owner_position=owner_position,
                 )
-                target_ids = (chosen.target_id,)
-            status: ReferenceResolutionStatus = (
-                "ambiguous"
-                if resolution.reason == "ambiguous"
-                else "linked"
-                if resolution.status == "linked" and target_ids
-                else "out_of_scope"
-                if resolution.status == "out_of_scope"
-                else "unlinked"
+            prepared_rows.append(
+                _PreparedMentionResolution(mention, resolution, span, chosen_target)
             )
+
+        range_groups: defaultdict[
+            tuple[int, int, str], list[_PreparedMentionResolution]
+        ] = defaultdict(list)
+        for row in prepared_rows:
+            mention = row.mention
+            if mention.metadata.get("range_endpoint") is not True:
+                continue
+            assert mention.char_start is not None and mention.char_end is not None
+            range_groups[
+                (mention.char_start, mention.char_end, mention.command or "")
+            ].append(row)
+
+        range_dispositions: dict[
+            tuple[int, int, str], tuple[bool, ReferenceResolutionStatus, str | None]
+        ] = {}
+        for key, rows in range_groups.items():
+            endpoint_indices = {
+                row.mention.metadata.get("range_endpoint_index") for row in rows
+            }
+            complete_pair = len(rows) == 2 and endpoint_indices == {0, 1}
+            linked_pair = complete_pair and all(
+                row.resolution.status == "linked" and row.chosen_target is not None
+                for row in rows
+            )
+            displayable_pair = linked_pair and all(
+                isinstance(row.chosen_target.display_number, str)
+                and bool(row.chosen_target.display_number.strip())
+                for row in rows
+                if row.chosen_target is not None
+            )
+            if displayable_pair:
+                range_dispositions[key] = (True, "linked", None)
+            elif any(row.resolution.reason == "ambiguous" for row in rows):
+                range_dispositions[key] = (
+                    False,
+                    "ambiguous",
+                    "range_endpoint_ambiguous",
+                )
+            elif any(row.resolution.status == "out_of_scope" for row in rows):
+                range_dispositions[key] = (
+                    False,
+                    "out_of_scope",
+                    "range_endpoint_out_of_scope",
+                )
+            elif linked_pair:
+                range_dispositions[key] = (
+                    False,
+                    "unlinked",
+                    "range_endpoint_not_displayable",
+                )
+            else:
+                range_dispositions[key] = (
+                    False,
+                    "unlinked",
+                    "range_endpoint_unresolved",
+                )
+
+        for row in prepared_rows:
+            mention = row.mention
+            resolution = row.resolution
+            span = row.span
+            target_ids = (
+                (row.chosen_target.target_id,) if row.chosen_target is not None else ()
+            )
+            range_reason: str | None = None
+            if mention.metadata.get("range_endpoint") is True:
+                assert mention.char_start is not None and mention.char_end is not None
+                range_safe, status, range_reason = range_dispositions[
+                    (mention.char_start, mention.char_end, mention.command or "")
+                ]
+                if not range_safe:
+                    target_ids = ()
+            else:
+                status = (
+                    "ambiguous"
+                    if resolution.reason == "ambiguous"
+                    else "linked"
+                    if resolution.status == "linked" and target_ids
+                    else "out_of_scope"
+                    if resolution.status == "out_of_scope"
+                    else "unlinked"
+                )
             labels = (
                 (mention.label,)
                 if mention.label
@@ -1087,7 +1181,7 @@ def _resolve_owner_mentions(
                     equation_labels=mention.equation_labels,
                     confidence_tier=mention.confidence_tier,
                     candidate_count=resolution.candidate_count,
-                    resolution_reason=resolution.reason,
+                    resolution_reason=range_reason or resolution.reason,
                     scope_reason=(
                         str(resolution.metadata["scope_reason"])
                         if resolution.metadata.get("scope_reason") is not None
@@ -1104,7 +1198,6 @@ def _resolve_owner_mentions(
         key=lambda mention: (
             mention.document_position is None,
             mention.document_position or TexDocumentPosition(0, 0),
-            mention.mention_id,
         )
     )
     targets = tuple(
@@ -1354,6 +1447,14 @@ def prepare_tex_directory(
         for facts in bibliography_registry.candidates_by_key.values()
         for fact in facts
     )
+    unsupported_statement_declaration_count = (
+        statement_type_discovery.unsupported_syntax_count
+    )
+    unsupported_diagnostic_capacity = max(0, _MAX_DIAGNOSTICS - len(graph.diagnostics))
+    unsupported_diagnostic_count = min(
+        unsupported_statement_declaration_count,
+        unsupported_diagnostic_capacity,
+    )
 
     return PreparedTexAnalysis(
         graph=graph,
@@ -1377,18 +1478,17 @@ def prepare_tex_directory(
         statement_number_labels=statement_number_labels,
         active_label_definition_counts=active_label_definition_counts,
         reference_policy=effective_policy,
+        unsupported_statement_declaration_count=(
+            unsupported_statement_declaration_count
+        ),
         diagnostics=(
             *graph.diagnostics,
-            *(
-                tuple(
-                    TexSourceDiagnostic(
-                        code="unsupported_statement_declaration_syntax",
-                        message="statement declaration used unsupported literal syntax",
-                    )
-                    for _ in range(statement_type_discovery.unsupported_syntax_count)
+            *tuple(
+                TexSourceDiagnostic(
+                    code="unsupported_statement_declaration_syntax",
+                    message="statement declaration used unsupported literal syntax",
                 )
-                if statement_type_discovery.unsupported_syntax_count
-                else ()
+                for _ in range(unsupported_diagnostic_count)
             ),
         ),
     )
@@ -1568,6 +1668,9 @@ def finalize_tex_analysis(
         reference_mentions=mentions,
         reference_targets=targets,
         aux=aux,
+        unsupported_statement_declaration_count=(
+            prepared.unsupported_statement_declaration_count
+        ),
         diagnostics=_bounded_diagnostics([*prepared.diagnostics, *aux.diagnostics]),
     )
     # Display projection needs finalized graph references and extraction-local
@@ -1575,30 +1678,25 @@ def finalize_tex_analysis(
     # source parser while attaching its immutable result before this context is
     # discarded.
     from doc_processing.tex_source.display_projection import (
-        build_tex_proof_display_projections,
-        build_tex_statement_display_projections,
+        build_tex_display_projections,
     )
     from doc_processing.tex_source.rendered_text import (
         build_rendered_tex_matching_projection,
     )
 
     matching_projection = build_rendered_tex_matching_projection(result)
+    statement_projections, proof_projections = build_tex_display_projections(
+        result,
+        source_texts=prepared.source_texts,
+        source_graph=prepared.graph,
+        matching_projection=matching_projection,
+    )
 
     return replace(
         result,
         rendered_matching_projection=matching_projection,
-        statement_display_projections=build_tex_statement_display_projections(
-            result,
-            source_texts=prepared.source_texts,
-            source_graph=prepared.graph,
-            matching_projection=matching_projection,
-        ),
-        proof_display_projections=build_tex_proof_display_projections(
-            result,
-            source_texts=prepared.source_texts,
-            source_graph=prepared.graph,
-            matching_projection=matching_projection,
-        ),
+        statement_display_projections=statement_projections,
+        proof_display_projections=proof_projections,
     )
 
 

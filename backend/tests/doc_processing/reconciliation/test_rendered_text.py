@@ -197,6 +197,86 @@ def test_duplicate_rows_for_one_span_render_once_but_multi_label_abstains() -> N
     assert rendered == r"Use 1 and \ref{a,b}."
 
 
+def test_linked_range_renders_both_endpoints_atomically() -> None:
+    text = r"Use \crefrange{first}{last}."
+    first = _mention(
+        text,
+        r"\crefrange{first}{last}",
+        mention_id="first",
+        command="crefrange",
+        label="first",
+        target_id="first-target",
+    )
+    last = replace(
+        first,
+        mention_id="last",
+        labels=("last",),
+        target_ids=("last-target",),
+    )
+    result = _result(
+        text,
+        (first, last),
+        (
+            TexReferenceTarget(
+                target_id="first-target",
+                target_kind="label",
+                latex_label="first",
+                display_number="2",
+            ),
+            TexReferenceTarget(
+                target_id="last-target",
+                target_kind="label",
+                latex_label="last",
+                display_number="5",
+            ),
+        ),
+    )
+
+    rendered = build_rendered_tex_matching_projection(result).statement_text(
+        result.statements[0]
+    )
+
+    assert rendered == "Use 2–5."
+
+
+def test_range_with_one_unlinked_endpoint_does_not_render_partially() -> None:
+    text = r"Use \crefrange{first}{last}."
+    first = _mention(
+        text,
+        r"\crefrange{first}{last}",
+        mention_id="first",
+        command="crefrange",
+        label="first",
+        target_id="first-target",
+    )
+    last = replace(
+        first,
+        mention_id="last",
+        labels=("last",),
+        resolution_status="unlinked",
+        target_ids=(),
+    )
+    result = _result(
+        text,
+        (first, last),
+        (
+            TexReferenceTarget(
+                target_id="first-target",
+                target_kind="label",
+                latex_label="first",
+                display_number="2",
+            ),
+        ),
+    )
+
+    assert (
+        build_rendered_tex_matching_projection(result).statement_text(
+            result.statements[0]
+        )
+        == text
+    )
+
+
 @pytest.mark.parametrize(
     ("command", "status", "display_number"),
     [

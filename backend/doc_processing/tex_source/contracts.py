@@ -931,6 +931,7 @@ class TexExtractionResult:
     proof_display_projections: Mapping[str, TexStatementDisplayProjection] = field(
         default_factory=dict
     )
+    unsupported_statement_declaration_count: int = 0
     diagnostics: tuple[TexSourceDiagnostic, ...] = ()
     rendered_matching_projection: RenderedTexMatchingProjection | None = None
 
@@ -945,6 +946,14 @@ class TexExtractionResult:
             raise ValueError("unsupported TeX extraction schema version")
         if self.status not in {"available", "partial", "unavailable", "invalid"}:
             raise ValueError(f"unknown TeX extraction status: {self.status!r}")
+        if (
+            not isinstance(self.unsupported_statement_declaration_count, int)
+            or isinstance(self.unsupported_statement_declaration_count, bool)
+            or self.unsupported_statement_declaration_count < 0
+        ):
+            raise ValueError(
+                "unsupported statement declaration count must be a non-negative integer"
+            )
         for field_name, paths in (
             ("reachable file", self.reachable_files),
             ("alternative root", self.alternative_roots),

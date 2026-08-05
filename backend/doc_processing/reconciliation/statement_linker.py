@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence, Set
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 import re
 from time import perf_counter
@@ -36,11 +36,12 @@ from doc_processing.matching.statement_alignment import (
 )
 
 
-STATEMENT_LINKER_VERSION = "statement-linker-v7"
+STATEMENT_LINKER_VERSION = "statement-linker-v8"
 STATEMENT_LINK_GATE = DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.admission_gates[0]
 STATEMENT_PARTIAL_LINK_GATE = DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.admission_gates[1]
 MAX_LINK_COMMAND_OBSERVATIONS = 16
 STATEMENT_IDENTITY_CORRECTION_MIN_MARGIN = 0.08
+STATEMENT_IDENTITY_CORRECTION_GATE = ContentGateThresholds(6, 0.95, 0.95, 0.92)
 
 StatementLinkOutcome = Literal["linked", "unlinked"]
 StatementLinkMethod = Literal[
@@ -53,6 +54,15 @@ StatementNoLinkReason = Literal[
     "admissible_pair_assigned_elsewhere",
     "label_identity_conflict",
 ]
+StatementCorrectionReason = Literal[
+    "eligible",
+    "semantic_conflict",
+    "weak_content",
+    "untrusted_order",
+    "insufficient_margin",
+    "untrusted_tex_authority",
+    "ocr_contradiction",
+]
 
 _CANONICAL_AUTHOR_LABEL_RE = re.compile(r"^(?:[A-Za-z]?\d+(?:\.\d+)*|[A-Za-z]+)$")
 
@@ -64,46 +74,6 @@ def canonical_author_label(raw_label: object) -> str | None:
     if label is None or _CANONICAL_AUTHOR_LABEL_RE.fullmatch(label) is None:
         return None
     return label
-
-
-class _CanonicalLabelConflictPairs(Set[tuple[str, str]]):
-    """Lazy pair set used only when a selected conflict requires reassignment."""
-
-    def __init__(
-        self,
-        tex_rows: Sequence[StatementLinkTexRow],
-        llm_rows: Sequence[StatementLinkLlmRow],
-    ) -> None:
-        self._tex_labels = {
-            row.tex_id: label
-            for row in tex_rows
-            if (label := canonical_author_label(row.author_label)) is not None
-        }
-        self._llm_labels = {
-            row.llm_stable_id: label
-            for row in llm_rows
-            if (label := canonical_author_label(row.author_label)) is not None
-        }
-
-    def __contains__(self, value: object) -> bool:
-        if not isinstance(value, tuple) or len(value) != 2:
-            return False
-        tex_label = self._tex_labels.get(value[0])
-        llm_label = self._llm_labels.get(value[1])
-        return (
-            tex_label is not None and llm_label is not None and tex_label != llm_label
-        )
-
-    def __iter__(self) -> Iterator[tuple[str, str]]:
-        return (
-            (tex_id, llm_id)
-            for tex_id, tex_label in self._tex_labels.items()
-            for llm_id, llm_label in self._llm_labels.items()
-            if tex_label != llm_label
-        )
-
-    def __len__(self) -> int:
-        return sum(1 for _ in self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -283,6 +253,8 @@ class StatementLinkLlmRow:
     canonical_type: str | None = None
     start_offset: int | None = None
     end_offset: int | None = None
+    ocr_heading_type: str | None = None
+    ocr_heading_label: str | None = None
 
     def __post_init__(self) -> None:
         if not self.llm_stable_id or self.llm_stable_id.strip() != self.llm_stable_id:
@@ -306,6 +278,71 @@ class StatementLinkLlmRow:
             or self.start_offset >= self.end_offset
         ):
             raise ValueError("statement-link LLM offsets are invalid")
+
+
+@dataclass(frozen=True, slots=True)
+class StatementCorrectionEligibility:
+    """One body-free decision shared by linking and identity reconciliation."""
+
+    tex_id: str
+    llm_stable_id: str
+    link_method: StatementLinkMethod
+    assignment_method: AssignmentMethod | None
+    order_disposition: OrderDisposition | None
+    exact_safe: bool
+    scores: ContentMatchScores
+    content_threshold_passed: bool
+    correction_margin: float | None
+    margin_passed: bool | None
+    tex_authority_qualified: bool
+    tex_canonical_type: str | None
+    ocr_heading_type: str | None
+    ocr_heading_label: str | None
+    ocr_type_contradiction: bool
+    ocr_label_contradiction: bool
+    content_eligible: bool
+    type_correction_eligible: bool
+    label_correction_eligible: bool
+    reason: StatementCorrectionReason
+
+    def __post_init__(self) -> None:
+        if not self.tex_id or not self.llm_stable_id:
+            raise ValueError("correction eligibility requires stable link identities")
+        if not isinstance(self.scores, ContentMatchScores):
+            raise TypeError("correction eligibility requires typed content scores")
+        if self.correction_margin is not None and not 0 <= self.correction_margin <= 1:
+            raise ValueError("correction eligibility margin must be within [0, 1]")
+        if self.margin_passed is not None and self.correction_margin is None:
+            raise ValueError("correction margin outcome requires a measured margin")
+        if self.type_correction_eligible != (
+            self.content_eligible and not self.ocr_type_contradiction
+        ):
+            raise ValueError("type correction eligibility disagrees with its facts")
+        if self.label_correction_eligible != (
+            self.content_eligible
+            and self.tex_authority_qualified
+            and not self.ocr_label_contradiction
+        ):
+            raise ValueError("label correction eligibility disagrees with its facts")
+
+    def to_payload(self) -> dict[str, object]:
+        """Serialize bounded identity evidence without statement bodies."""
+
+        return {
+            "tex_id": self.tex_id,
+            "llm_stable_id": self.llm_stable_id,
+            "content_method": self.assignment_method or self.link_method,
+            "exact_safe": self.exact_safe,
+            "content_threshold_passed": self.content_threshold_passed,
+            "correction_margin": self.correction_margin,
+            "margin_passed": self.margin_passed,
+            "tex_authority_qualified": self.tex_authority_qualified,
+            "ocr_type_contradiction": self.ocr_type_contradiction,
+            "ocr_label_contradiction": self.ocr_label_contradiction,
+            "type_correction_eligible": self.type_correction_eligible,
+            "label_correction_eligible": self.label_correction_eligible,
+            "reason": self.reason,
+        }
 
 
 def _bounded_signature(
@@ -341,11 +378,13 @@ class StatementLinkDecision:
     command_evidence: CommandEvidence | None
     reason: StatementNoLinkReason | None
     identity_conflict: StatementLinkIdentityConflict | None = None
+    correction_eligibility: StatementCorrectionEligibility | None = field(
+        default=None, compare=False
+    )
     link_method: StatementLinkMethod = "definitive_alignment"
     linker_version: str = STATEMENT_LINKER_VERSION
     assignment_method: AssignmentMethod | None = field(default=None, compare=False)
     order_disposition: OrderDisposition | None = field(default=None, compare=False)
-    correction_margin: float | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         if not self.tex_id or self.tex_id.strip() != self.tex_id:
@@ -372,11 +411,12 @@ class StatementLinkDecision:
                 or self.identity_conflict is not None
             ):
                 raise ValueError("linked statement decision has incomplete evidence")
-            if (
-                self.correction_margin is not None
-                and not 0 <= self.correction_margin <= 1
+            if self.correction_eligibility is not None and (
+                self.correction_eligibility.tex_id != self.tex_id
+                or self.correction_eligibility.llm_stable_id != self.llm_stable_id
+                or self.correction_eligibility.link_method != self.link_method
             ):
-                raise ValueError("statement correction margin must be within [0, 1]")
+                raise ValueError("linked correction eligibility has the wrong identity")
             return
         if self.outcome != "unlinked":
             raise ValueError("unknown statement link outcome")
@@ -386,6 +426,7 @@ class StatementLinkDecision:
             or self.scores is not None
             or self.tie_break_id is not None
             or self.command_evidence is not None
+            or self.correction_eligibility is not None
             or self.reason
             not in {
                 "no_admissible_pair",
@@ -420,6 +461,11 @@ class StatementLinkDecision:
             "identity_conflict": (
                 self.identity_conflict.to_payload()
                 if self.identity_conflict is not None
+                else None
+            ),
+            "correction_eligibility": (
+                self.correction_eligibility.to_payload()
+                if self.correction_eligibility is not None
                 else None
             ),
         }
@@ -568,7 +614,123 @@ def _correction_margin(
     return max(0.0, min(1.0, selected_strength - max(rivals, default=0.0)))
 
 
-def _passes_identity_correction_gate(
+def statement_correction_eligibility(
+    *,
+    tex_id: str,
+    llm_stable_id: str,
+    link_method: StatementLinkMethod,
+    assignment_method: AssignmentMethod | None,
+    order_disposition: OrderDisposition | None,
+    exact_safe: bool,
+    scores: ContentMatchScores,
+    command_evidence: CommandEvidence,
+    correction_margin: float | None,
+    number_authority: TexStatementNumberAuthority | None,
+    tex_canonical_type: str | None,
+    ocr_heading_type: str | None,
+    ocr_heading_label: str | None,
+) -> StatementCorrectionEligibility:
+    """Evaluate identity correction once for every accepted link."""
+
+    threshold_passed = STATEMENT_IDENTITY_CORRECTION_GATE.accepts(scores)
+    semantic_conflict = (
+        command_evidence.category == "explicit_semantic_operator_conflict"
+    )
+    margin_passed = (
+        correction_margin >= STATEMENT_IDENTITY_CORRECTION_MIN_MARGIN
+        if correction_margin is not None
+        else None
+    )
+    if semantic_conflict:
+        content_eligible = False
+        content_reason: StatementCorrectionReason = "semantic_conflict"
+    elif assignment_method == "exact_anchor" or (
+        link_method != "definitive_alignment" and exact_safe
+    ):
+        content_eligible = True
+        content_reason = "eligible"
+    elif link_method != "definitive_alignment":
+        content_eligible = threshold_passed
+        content_reason = "eligible" if content_eligible else "weak_content"
+    elif (
+        assignment_method != "monotonic_assignment"
+        or order_disposition != "trusted_monotonic"
+    ):
+        content_eligible = False
+        content_reason = "untrusted_order"
+    elif not threshold_passed:
+        content_eligible = False
+        content_reason = "weak_content"
+    elif margin_passed is not True:
+        content_eligible = False
+        content_reason = "insufficient_margin"
+    else:
+        content_eligible = True
+        content_reason = "eligible"
+
+    heading_type = normalize_type(ocr_heading_type)
+    source_type = normalize_type(tex_canonical_type)
+    heading_label = canonical_author_label(ocr_heading_label)
+    authority_qualified = bool(
+        number_authority is not None and number_authority.authoritative
+    )
+    trusted_label = (
+        canonical_author_label(number_authority.display_number)
+        if authority_qualified and number_authority is not None
+        else None
+    )
+    label_contradiction = bool(
+        trusted_label is not None
+        and heading_label is not None
+        and trusted_label != heading_label
+    )
+    type_contradiction = bool(
+        source_type is not None
+        and source_type != "other"
+        and heading_type is not None
+        and heading_type != "other"
+        and source_type != heading_type
+    )
+    # Source type mapping remains independent of AUX number authority. OCR type
+    # is retained as evidence, while only a visible number contradiction vetoes
+    # the qualified TeX/AUX identity correction.
+    type_eligible = content_eligible and not type_contradiction
+    label_eligible = (
+        content_eligible and authority_qualified and not label_contradiction
+    )
+    if content_reason != "eligible":
+        reason = content_reason
+    elif type_contradiction or label_contradiction:
+        reason = "ocr_contradiction"
+    elif not authority_qualified:
+        reason = "untrusted_tex_authority"
+    else:
+        reason = "eligible"
+    return StatementCorrectionEligibility(
+        tex_id=tex_id,
+        llm_stable_id=llm_stable_id,
+        link_method=link_method,
+        assignment_method=assignment_method,
+        order_disposition=order_disposition,
+        exact_safe=exact_safe,
+        scores=scores,
+        content_threshold_passed=threshold_passed,
+        correction_margin=correction_margin,
+        margin_passed=margin_passed,
+        tex_authority_qualified=authority_qualified,
+        tex_canonical_type=source_type,
+        ocr_heading_type=heading_type,
+        ocr_heading_label=heading_label,
+        ocr_type_contradiction=type_contradiction,
+        ocr_label_contradiction=label_contradiction,
+        content_eligible=content_eligible,
+        type_correction_eligible=type_eligible,
+        label_correction_eligible=label_eligible,
+        reason=reason,
+    )
+
+
+def _edge_correction_eligibility(
     *,
     edge: SelectedStatementEdge,
     alignment: StatementAlignmentResult,
@@ -576,29 +738,38 @@ def _passes_identity_correction_gate(
     llm: StatementLinkLlmRow,
     tex_rows: Sequence[StatementLinkTexRow],
     llm_rows: Sequence[StatementLinkLlmRow],
-) -> tuple[bool, float | None]:
-    """Admit a disagreeing label only under unique exact or strict fuzzy identity."""
-
-    selected = edge
-    evidence = selected.evidence
-    if evidence.command_evidence.category == "explicit_semantic_operator_conflict":
-        return False, None
-    if selected.assignment_method == "exact_anchor":
-        return True, 1.0
-    if (
-        alignment.order_disposition != "trusted_monotonic"
-        or selected.assignment_method != "monotonic_assignment"
-        or not ContentGateThresholds(6, 0.95, 0.95, 0.92).accepts(evidence.scores)
-    ):
-        return False, None
-    margin = _correction_margin(
-        tex,
-        llm,
-        tex_rows=tex_rows,
-        llm_rows=llm_rows,
-        selected_scores=evidence.scores,
+) -> StatementCorrectionEligibility:
+    evidence = edge.evidence
+    margin = (
+        1.0
+        if edge.assignment_method == "exact_anchor"
+        else _correction_margin(
+            tex,
+            llm,
+            tex_rows=tex_rows,
+            llm_rows=llm_rows,
+            selected_scores=evidence.scores,
+        )
+        if edge.assignment_method == "monotonic_assignment"
+        and alignment.order_disposition == "trusted_monotonic"
+        and STATEMENT_IDENTITY_CORRECTION_GATE.accepts(evidence.scores)
+        else None
     )
-    return margin >= STATEMENT_IDENTITY_CORRECTION_MIN_MARGIN, margin
+    return statement_correction_eligibility(
+        tex_id=tex.tex_id,
+        llm_stable_id=llm.llm_stable_id,
+        link_method="definitive_alignment",
+        assignment_method=edge.assignment_method,
+        order_disposition=alignment.order_disposition,
+        exact_safe=evidence.exact_safe_equal,
+        scores=evidence.scores,
+        command_evidence=evidence.command_evidence,
+        correction_margin=margin,
+        number_authority=tex.number_authority,
+        tex_canonical_type=tex.canonical_type,
+        ocr_heading_type=llm.ocr_heading_type,
+        ocr_heading_label=llm.ocr_heading_label,
+    )
 
 
 def link_statements(
@@ -656,12 +827,25 @@ def link_statements(
     )
     rejected_pairs: set[tuple[str, str]] = set()
     rejected_conflicts: dict[tuple[str, str], StatementLinkIdentityConflict] = {}
-    correction_margins: dict[tuple[str, str], float | None] = {}
+    correction_eligibility_by_pair: dict[
+        tuple[str, str], StatementCorrectionEligibility
+    ] = {}
     while True:
         newly_rejected: set[tuple[str, str]] = set()
         for edge in alignment.selected_edges:
             tex = tex_by_id[edge.source_id]
             llm = llm_by_id[edge.candidate_id]
+            eligibility = _edge_correction_eligibility(
+                edge=edge,
+                alignment=alignment,
+                tex=tex,
+                llm=llm,
+                tex_rows=ordered_tex,
+                llm_rows=ordered_llm,
+            )
+            correction_eligibility_by_pair[(edge.source_id, edge.candidate_id)] = (
+                eligibility
+            )
             conflict = _identity_conflict(
                 tex,
                 llm,
@@ -671,19 +855,9 @@ def link_statements(
             )
             if conflict is None:
                 continue
-            if tex.number_authority is None or not tex.number_authority.authoritative:
-                passes, margin = False, None
-            else:
-                passes, margin = _passes_identity_correction_gate(
-                    edge=edge,
-                    alignment=alignment,
-                    tex=tex,
-                    llm=llm,
-                    tex_rows=ordered_tex,
-                    llm_rows=ordered_llm,
-                )
-            correction_margins[(edge.source_id, edge.candidate_id)] = margin
-            if not passes:
+            if not (
+                eligibility.content_eligible and eligibility.tex_authority_qualified
+            ):
                 pair = (edge.source_id, edge.candidate_id)
                 newly_rejected.add(pair)
                 rejected_conflicts[pair] = conflict
@@ -746,25 +920,11 @@ def link_statements(
                     edge.evidence.command_evidence
                 ),
                 reason=None,
+                correction_eligibility=correction_eligibility_by_pair[
+                    (edge.source_id, edge.candidate_id)
+                ],
                 assignment_method=edge.assignment_method,
                 order_disposition=alignment.order_disposition,
-                correction_margin=(
-                    correction_margins.get((edge.source_id, edge.candidate_id))
-                    if (edge.source_id, edge.candidate_id) in correction_margins
-                    else _correction_margin(
-                        tex_by_id[edge.source_id],
-                        llm_by_id[edge.candidate_id],
-                        tex_rows=ordered_tex,
-                        llm_rows=ordered_llm,
-                        selected_scores=edge.evidence.scores,
-                    )
-                    if edge.assignment_method == "monotonic_assignment"
-                    and alignment.order_disposition == "trusted_monotonic"
-                    and ContentGateThresholds(6, 0.95, 0.95, 0.92).accepts(
-                        edge.evidence.scores
-                    )
-                    else None
-                ),
             )
         )
     decision_rows = tuple(decisions)
@@ -788,6 +948,7 @@ __all__ = [
     "MAX_LINK_COMMAND_OBSERVATIONS",
     "STATEMENT_LINKER_VERSION",
     "STATEMENT_LINK_GATE",
+    "StatementCorrectionEligibility",
     "StatementLinkIdentityConflict",
     "StatementLinkDecision",
     "StatementLinkDiagnostics",
@@ -797,4 +958,5 @@ __all__ = [
     "StatementLinkTexRow",
     "canonical_author_label",
     "link_statements",
+    "statement_correction_eligibility",
 ]

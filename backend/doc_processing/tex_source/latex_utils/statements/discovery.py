@@ -155,7 +155,7 @@ def _parse_declaration(
         if environment_group is None:
             return None
         pos, environment = environment_group
-        if name == "newtheorem":
+        if name in {"newtheorem", "spnewtheorem"}:
             # Counter sharing may occur before the presentation title.
             pos, _ = _read_optional_group(text, pos)
         elif name == "newmdtheoremenv":

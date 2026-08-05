@@ -158,7 +158,16 @@ def test_common_label_commands_publish_exact_spans_and_targets(tmp_path: Path) -
     )
     (tmp_path / "main.tex").write_text(raw, encoding="utf-8")
 
-    result = extract_tex_directory(tmp_path)
+    compiler = FakeAuxCompiler(
+        AuxCompilationResult(
+            status="available",
+            attempt_count=1,
+            engine="fixture",
+            label_to_display_number={"first": "1", "last": "2"},
+        )
+    )
+
+    result = extract_tex_directory(tmp_path, aux_compiler=compiler)
     mentions = [
         mention
         for mention in result.reference_mentions
@@ -176,6 +185,127 @@ def test_common_label_commands_publish_exact_spans_and_targets(tmp_path: Path) -
         raw[mention.span.char_start : mention.span.char_end] == mention.raw_tex
         for mention in mentions
     )
+    owner = next(
+        statement for statement in result.statements if "crefrange" in statement.raw_tex
+    )
+    projection = result.statement_display_projections[owner.tex_id]
+    assert projection.status == "rendered"
+    assert "1–2" in (projection.markdown or "")
+
+
+def test_range_with_one_missing_endpoint_publishes_no_partial_edge(
+    tmp_path: Path,
+) -> None:
+    raw = (
+        "\\documentclass{article}\n"
+        "\\begin{theorem}\\label{first}First.\\end{theorem}\n"
+        "\\begin{remark}See \\crefrange{first}{missing}.\\end{remark}\n"
+    )
+    (tmp_path / "main.tex").write_text(raw, encoding="utf-8")
+    compiler = FakeAuxCompiler(
+        AuxCompilationResult(
+            status="available",
+            attempt_count=1,
+            engine="fixture",
+            label_to_display_number={"first": "1"},
+        )
+    )
+
+    result = extract_tex_directory(tmp_path, aux_compiler=compiler)
+    mentions = [
+        mention
+        for mention in result.reference_mentions
+        if mention.command == "crefrange"
+    ]
+
+    assert len(mentions) == 2
+    assert all(mention.target_ids == () for mention in mentions)
+    assert all(mention.resolution_status == "unlinked" for mention in mentions)
+    assert {mention.resolution_reason for mention in mentions} == {
+        "range_endpoint_unresolved"
+    }
+    owner = next(
+        statement for statement in result.statements if "crefrange" in statement.raw_tex
+    )
+    projection = result.statement_display_projections[owner.tex_id]
+    assert projection.status == "best_effort"
+    assert r"\crefrange" not in (projection.markdown or "")
+    assert "[unresolved reference range]" in (projection.markdown or "")
+
+
+def test_fully_linked_range_keeps_tex_proof_projection_safe(tmp_path: Path) -> None:
+    raw = (
+        "\\documentclass{article}\n"
+        "\\begin{theorem}\\label{first}First.\\end{theorem}\n"
+        "\\begin{theorem}\\label{last}Last.\\end{theorem}\n"
+        "\\begin{proof}By \\crefrange{first}{last}, done.\\end{proof}\n"
+    )
+    (tmp_path / "main.tex").write_text(raw, encoding="utf-8")
+    compiler = FakeAuxCompiler(
+        AuxCompilationResult(
+            status="available",
+            attempt_count=1,
+            engine="fixture",
+            label_to_display_number={"first": "1", "last": "2"},
+        )
+    )
+
+    result = extract_tex_directory(tmp_path, aux_compiler=compiler)
+
+    assert len(result.proof_candidates) == 1
+    proof = result.proof_candidates[0]
+    projection = result.proof_display_projections[proof.proof_id]
+    assert projection.status == "rendered"
+    assert projection.markdown == "By 1–2, done."
+    range_mentions = [
+        mention
+        for mention in result.reference_mentions
+        if mention.owner_kind == "proof" and mention.command == "crefrange"
+    ]
+    assert len(range_mentions) == 2
+    assert all(mention.resolution_status == "linked" for mention in range_mentions)
+    assert all(len(mention.target_ids) == 1 for mention in range_mentions)
+
+
+def test_range_endpoint_order_is_stable_across_two_digit_mention_ids(
+    tmp_path: Path,
+) -> None:
+    preceding = " ".join(r"\ref{first}" for _ in range(9))
+    raw = (
+        "\\documentclass{article}\n"
+        "\\begin{theorem}\\label{first}First.\\end{theorem}\n"
+        "\\begin{theorem}\\label{last}Last.\\end{theorem}\n"
+        f"\\begin{{remark}}{preceding} "
+        "\\crefrange{first}{last}.\\end{remark}\n"
+    )
+    (tmp_path / "main.tex").write_text(raw, encoding="utf-8")
+    compiler = FakeAuxCompiler(
+        AuxCompilationResult(
+            status="available",
+            attempt_count=1,
+            engine="fixture",
+            label_to_display_number={"first": "1", "last": "2"},
+        )
+    )
+
+    result = extract_tex_directory(tmp_path, aux_compiler=compiler)
+    range_mentions = [
+        mention
+        for mention in result.reference_mentions
+        if mention.command == "crefrange"
+    ]
+
+    assert [mention.mention_id for mention in range_mentions] == [
+        "tex-mention-9",
+        "tex-mention-10",
+    ]
+    assert [mention.labels for mention in range_mentions] == [("first",), ("last",)]
+    owner = next(
+        statement for statement in result.statements if "crefrange" in statement.raw_tex
+    )
+    projection = result.statement_display_projections[owner.tex_id]
+    assert projection.status == "rendered"
+    assert "1–2" in (projection.markdown or "")
 
 
 def test_dynamic_reference_command_abstains_with_bounded_reason(tmp_path: Path) -> None:

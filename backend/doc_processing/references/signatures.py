@@ -6,7 +6,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
-from doc_processing.latex_utils.references.commands import REF_COMMAND_RE
+from doc_processing.latex_utils.references.commands import scan_reference_commands
 from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
 )
@@ -122,7 +122,9 @@ class ReferenceSignature:
 
 def normalize_reference_raw(value: Any) -> str:
     text = unicodedata.normalize("NFKC", str(value or ""))
-    text = REF_COMMAND_RE.sub(lambda match: f" {match.group('labels')} ", text)
+    for command in reversed(scan_reference_commands(text)):
+        labels = " ".join(command.arguments) if command.complete else ""
+        text = f"{text[: command.start]} {labels} {text[command.end :]}"
     text = text.replace("\\", " ")
     text = text.lower()
     text = re.sub(r"[^a-z0-9.]+", " ", text)
@@ -162,9 +164,13 @@ def equation_command_labels(raw: Any) -> list[str]:
         return []
     labels: list[str] = []
     seen: set[str] = set()
-    for match in REF_COMMAND_RE.finditer(raw):
-        command = match.group("cmd").lower()
-        for item in match.group("labels").split(","):
+    for command_span in scan_reference_commands(raw):
+        if not command_span.complete or command_span.kind == "wrapper":
+            continue
+        command = command_span.command
+        for item in (
+            item for argument in command_span.arguments for item in argument.split(",")
+        ):
             normalized = normalize_reference_label_canonical(item)
             if not normalized:
                 continue

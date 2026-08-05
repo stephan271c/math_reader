@@ -174,7 +174,10 @@
       "equations": [],
       "index": 0,
       "origin": "llm",
-      "proof": "This delayed proof belongs to the first statement but occurs after the barrier.",
+      "proof_identity": {
+        "length": 79,
+        "sha256": "9da5b0e7a552f26642b706bdad41e647918c48a9de155c11da7ac90c186ce474"
+      },
       "proof_location": [
         {
           "anomalies": [],
@@ -202,7 +205,10 @@
       ],
       "proof_regions": [],
       "references": [],
-      "statement": "The first exact statement has a stable source surface.",
+      "statement_identity": {
+        "length": 54,
+        "sha256": "f0c9bf93da4e9a31d9700498a36356e62ba89e392f8abed43293c25bc465130a"
+      },
       "statement_lines": [
         {
           "bbox_2d": [
@@ -264,7 +270,7 @@
       "equations": [],
       "index": 1,
       "origin": "llm",
-      "proof": null,
+      "proof_identity": null,
       "proof_location": null,
       "proof_offsets": [
         null,
@@ -272,7 +278,10 @@
       ],
       "proof_regions": [],
       "references": [],
-      "statement": "The intervening lemma blocks proof ownership from crossing it.",
+      "statement_identity": {
+        "length": 62,
+        "sha256": "4c63ddedb4d9b5f85df240c73f8e40f8d4c5fac20533ade6a86634029925da08"
+      },
       "statement_lines": [
         {
           "bbox_2d": [
@@ -334,7 +343,10 @@
       "equations": [],
       "index": 2,
       "origin": "llm",
-      "proof": "The preceding proof establishes the early phase conclusion.",
+      "proof_identity": {
+        "length": 59,
+        "sha256": "960773d0f646fc81c437915ac79f3d8fec08ace7cfd5730611c41f959ef000b1"
+      },
       "proof_location": [
         {
           "anomalies": [],
@@ -373,7 +385,10 @@
         }
       ],
       "references": [],
-      "statement": "The early phase conclusion is owned by the bounded preceding proof.",
+      "statement_identity": {
+        "length": 67,
+        "sha256": "8dcd07a10850f6ab0aba82bae319355c0ced0124a1018075b58ebba1b28c12f7"
+      },
       "statement_lines": [
         {
           "bbox_2d": [
@@ -433,7 +448,10 @@
           "references": [
             {
               "kind": "absolute",
-              "raw": "Theorem 3",
+              "raw_identity": {
+                "length": 9,
+                "sha256": "c59e55a1843bd96048429ebbfc48c1e2291a7adeaefc7b66ce84ff38d6e5e123"
+              },
               "resolution_method": "exact_unique_author_label",
               "resolved_type": "Theorem"
             }
@@ -447,7 +465,7 @@
       "equations": [],
       "index": 3,
       "origin": "llm",
-      "proof": null,
+      "proof_identity": null,
       "proof_location": null,
       "proof_offsets": [
         null,
@@ -455,7 +473,10 @@
       ],
       "proof_regions": [],
       "references": [],
-      "statement": "An identical extracted theorem remains ambiguous in this part.",
+      "statement_identity": {
+        "length": 62,
+        "sha256": "e0191b4349a641a45b202d876bcd0a3f3897b6a171a77d5fdc3ed38c3501ed2f"
+      },
       "statement_lines": [],
       "statement_location": [],
       "statement_offsets": [
@@ -472,7 +493,7 @@
       "equations": [],
       "index": 4,
       "origin": "llm",
-      "proof": null,
+      "proof_identity": null,
       "proof_location": null,
       "proof_offsets": [
         null,
@@ -480,7 +501,10 @@
       ],
       "proof_regions": [],
       "references": [],
-      "statement": "The cross-part theorem has its exact authoritative remote wording.",
+      "statement_identity": {
+        "length": 66,
+        "sha256": "3722fb1e02debf3a7f1307ef098b148d5dd7a7bb59f5e5d73d5023f3fb168733"
+      },
       "statement_lines": [],
       "statement_location": [],
       "statement_offsets": [
@@ -497,7 +521,7 @@
       "equations": [],
       "index": 5,
       "origin": "llm",
-      "proof": null,
+      "proof_identity": null,
       "proof_location": null,
       "proof_offsets": [
         null,
@@ -505,7 +529,10 @@
       ],
       "proof_regions": [],
       "references": [],
-      "statement": "The late phase conclusion remains an ordinary exact statement.",
+      "statement_identity": {
+        "length": 62,
+        "sha256": "189c68ed42541f4ded885c003c9ce040edd08a001633a14d7072ce2af9359664"
+      },
       "statement_lines": [],
       "statement_location": [
         {
@@ -557,7 +584,7 @@
       ],
       "index": 6,
       "origin": "llm",
-      "proof": null,
+      "proof_identity": null,
       "proof_location": null,
       "proof_offsets": [
         null,
@@ -568,7 +595,10 @@
         {
           "analysis_status": "success",
           "kind": "absolute",
-          "raw": "Theorem 3",
+          "raw_identity": {
+            "length": 9,
+            "sha256": "c59e55a1843bd96048429ebbfc48c1e2291a7adeaefc7b66ce84ff38d6e5e123"
+          },
           "resolution_method": "exact_unique_author_label",
           "resolved_index": 2,
           "resolved_type": "Theorem",
@@ -587,9 +617,7 @@
               "method": "tex_aux_equation_target",
               "status": "resolved_target",
               "target_identity": {
-                "content_excerpt": "\\label{eq:energy}\nE = m c^2",
                 "provenance": "source_registry",
-                "raw_tex": "\\begin{equation}\\label{eq:energy}\nE = m c^2\n\\end{equation}",
                 "semantic_id": "equation:part-a.tex:454:512",
                 "source_label": "eq:energy",
                 "target_id": "tex-target-equation:part-a.tex:454:512"
@@ -599,7 +627,10 @@
           },
           "equation_reference": true,
           "kind": "absolute",
-          "raw": "\\eqref{eq:energy}",
+          "raw_identity": {
+            "length": 17,
+            "sha256": "960934318d8b4090b75dd501b9faca4091b78ff87054589a144bd7494d85026b"
+          },
           "resolution_method": "not_found",
           "resolved_index": null,
           "resolved_type": null,
@@ -607,7 +638,10 @@
           "tex_mention_id": "tex-mention-3"
         }
       ],
-      "statement": "By Theorem~\\ref{thm:future} and again Theorem~\\ref{thm:future}, the\nequation~\\eqref{eq:energy} supplies the final reference conclusion.",
+      "statement_identity": {
+        "length": 135,
+        "sha256": "3eb1b6dcb63d59aab58276e8001707c9b1fba02e96ef47d72ffd1639ba6fce0d"
+      },
       "statement_lines": [
         {
           "bbox_2d": [
@@ -684,33 +718,7 @@
         "mismatch": 0,
         "partial": 0
       },
-      "skipped_count": 2,
-      "skipped_examples": [
-        {
-          "char_similarity": null,
-          "kind": "invalid_offsets",
-          "len_ratio": null,
-          "name": "Theorem 4",
-          "reason": "invalid markdown offsets: start=None, end=None, text_length=814",
-          "span_length": null,
-          "statement_index": 3,
-          "statement_length": 62,
-          "token_precision": null,
-          "token_recall": null
-        },
-        {
-          "char_similarity": null,
-          "kind": "invalid_offsets",
-          "len_ratio": null,
-          "name": "Theorem 5",
-          "reason": "invalid markdown offsets: start=None, end=None, text_length=814",
-          "span_length": null,
-          "statement_index": 4,
-          "statement_length": 66,
-          "token_precision": null,
-          "token_recall": null
-        }
-      ]
+      "skipped_count": 2
     },
     "reconciliation": {
       "body_repair_counts": {
@@ -738,23 +746,42 @@
         "ambiguous": 0,
         "attached": 0,
         "before_owner": 0,
+        "exact_label_owned": 1,
+        "llm_text": 1,
         "located": 0,
+        "location_abstained": 1,
+        "ocr_text": 0,
         "owned": 1,
+        "structural_owned": 0,
+        "tex_text": 0,
         "unowned": 0
       },
       "reference_projection_outcome": "full_tex_projection",
       "reference_projection_totals": {
+        "bibliography_targets": 0,
         "conflicts": 0,
         "corrected_existing_edges": 0,
         "corroborated_existing_edges": 2,
+        "custom_references_retained": 0,
+        "custom_references_skipped": 0,
         "eligible_statement_edges": 2,
         "equation_targets_retained": 1,
+        "figure_targets": 0,
+        "genuine_non_statement_targets": 0,
+        "item_targets": 0,
+        "label_targets": 0,
         "mentions_considered": 4,
         "missing_or_excluded_targets": 0,
+        "neutral_type_projections": 0,
         "newly_projected_edges": 0,
+        "non_math_targets": 0,
         "non_statement_targets_dropped": 0,
+        "represented_custom_targets": 0,
+        "section_targets": 0,
         "self_targets_dropped": 1,
         "skipped_conflicts": 0,
+        "table_targets": 0,
+        "unrepresented_custom_targets": 0,
         "valid_statement_edges": 2
       }
     },
@@ -830,35 +857,50 @@
     "statements": [
       {
         "label": "thm:duplicate",
-        "markdown": "The first exact statement has a stable source surface.",
+        "projection_identity": {
+          "length": 54,
+          "sha256": "f0c9bf93da4e9a31d9700498a36356e62ba89e392f8abed43293c25bc465130a"
+        },
         "projection_status": "rendered",
         "tex_id": "tex-statement-0",
         "type": "theorem"
       },
       {
         "label": "thm:duplicate",
-        "markdown": "The intervening lemma blocks proof ownership from crossing it.",
+        "projection_identity": {
+          "length": 62,
+          "sha256": "4c63ddedb4d9b5f85df240c73f8e40f8d4c5fac20533ade6a86634029925da08"
+        },
         "projection_status": "rendered",
         "tex_id": "tex-statement-1",
         "type": "lemma"
       },
       {
         "label": "thm:future",
-        "markdown": "The early phase conclusion is owned by the bounded preceding proof.",
+        "projection_identity": {
+          "length": 67,
+          "sha256": "8dcd07a10850f6ab0aba82bae319355c0ced0124a1018075b58ebba1b28c12f7"
+        },
         "projection_status": "rendered",
         "tex_id": "tex-statement-2",
         "type": "theorem"
       },
       {
         "label": "lem:late",
-        "markdown": "The late phase conclusion remains an ordinary exact statement.",
+        "projection_identity": {
+          "length": 62,
+          "sha256": "189c68ed42541f4ded885c003c9ce040edd08a001633a14d7072ce2af9359664"
+        },
         "projection_status": "rendered",
         "tex_id": "tex-statement-3",
         "type": "lemma"
       },
       {
         "label": "prop:references",
-        "markdown": "By Theorem [unresolved reference: thm:future] and again Theorem [unresolved reference: thm:future], the\nequation [unresolved equation reference: eq:energy] supplies the final reference conclusion.",
+        "projection_identity": {
+          "length": 196,
+          "sha256": "a2af68bca76faa30a36551c3d59b5503331dd6129853b4f9d6155333d21eacc6"
+        },
         "projection_status": "rendered",
         "tex_id": "tex-statement-4",
         "type": "proposition"

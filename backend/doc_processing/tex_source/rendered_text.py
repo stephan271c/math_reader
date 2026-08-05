@@ -6,7 +6,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 import re
 
-from doc_processing.latex_utils.references.commands import REF_COMMAND_RE
+from doc_processing.latex_utils.references.commands import scan_reference_commands
 from .contracts import (
     ReferenceOwnerKind,
     RenderedTexMatchingProjection,
@@ -58,23 +58,63 @@ def _replacement_text(
             return None
         return f"[{', '.join(markers)}]"
 
-    match = REF_COMMAND_RE.fullmatch(raw_tex)
-    if match is None:
+    scanned = scan_reference_commands(raw_tex)
+    command_span = scanned[0] if len(scanned) == 1 else None
+    if (
+        command_span is None
+        or command_span.start != 0
+        or command_span.end != len(raw_tex)
+        or not command_span.complete
+        or command_span.kind == "wrapper"
+    ):
         return None
-    parsed_command = match.group("cmd").lower()
-    if match.group("star") is not None and parsed_command != "ref":
+    parsed_command = command_span.command
+    if command_span.starred and parsed_command != "ref":
         return None
-    parsed_labels = tuple(label for label in match.group("labels").split(",") if label)
-    canonical_labels = tuple(
-        dict.fromkeys(label for mention in mentions for label in mention.labels)
+    parsed_labels = tuple(
+        label
+        for argument in command_span.arguments
+        for label in argument.split(",")
+        if label
+    )
+    mention_labels = tuple(label for mention in mentions for label in mention.labels)
+    canonical_labels = (
+        mention_labels
+        if command_span.kind == "range"
+        else tuple(dict.fromkeys(mention_labels))
     )
     if not parsed_labels or parsed_labels != canonical_labels:
         return None
 
     commands = {mention.command for mention in mentions}
-    if commands != {parsed_command} or parsed_command not in {"ref", "eqref"}:
+    if commands != {parsed_command}:
         return None
     if any(mention.resolution_status != "linked" for mention in mentions):
+        return None
+
+    if command_span.kind == "range":
+        if (
+            parsed_command != "crefrange"
+            or len(command_span.arguments) != 2
+            or len(mentions) != 2
+            or any(len(mention.labels) != 1 for mention in mentions)
+            or tuple(mention.labels[0] for mention in mentions)
+            != command_span.arguments
+            or any(len(mention.target_ids) != 1 for mention in mentions)
+        ):
+            return None
+        targets = [targets_by_id.get(mention.target_ids[0]) for mention in mentions]
+        display_numbers = [
+            target.display_number.strip()
+            if target is not None and isinstance(target.display_number, str)
+            else ""
+            for target in targets
+        ]
+        if any(not number for number in display_numbers):
+            return None
+        return f"{display_numbers[0]}–{display_numbers[1]}"
+
+    if parsed_command not in {"ref", "eqref"}:
         return None
 
     # One raw multi-label command produces multiple canonical rows with the same

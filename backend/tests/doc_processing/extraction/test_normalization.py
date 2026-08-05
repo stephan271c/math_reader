@@ -36,6 +36,7 @@ EXPECTED_ACCEPTED_STATEMENT_TYPES = {
     "Construction",
     "Convention",
     "Question",
+    "Other",
 }
 
 
@@ -291,9 +292,10 @@ def test_statement_type_validation_uses_canonical_registry_adapter() -> None:
 
     normalized = normalize_extraction_completion(
         Path("chunk.md"),
-        _completion([_statement(type="Theorem")]),
+        _completion([_statement(type="Theorem"), _statement(type="Other")]),
     )
     assert normalized["response"][0]["type"] == "Theorem"
+    assert normalized["response"][1]["type"] == "Other"
 
     invalid = normalize_extraction_completion(
         Path("chunk.md"),
@@ -302,7 +304,7 @@ def test_statement_type_validation_uses_canonical_registry_adapter() -> None:
     assert invalid["response"] == []
 
 
-def test_extraction_prompt_type_enum_matches_canonical_registry() -> None:
+def test_extraction_prompt_is_canonical_subset_without_neutral_other() -> None:
     prompt = DEFAULT_EXTRACTION_PROMPT_FILE.read_text(encoding="utf-8")
     type_row = next(
         line for line in prompt.splitlines() if line.startswith("| `type` |")
@@ -310,4 +312,14 @@ def test_extraction_prompt_type_enum_matches_canonical_registry() -> None:
 
     prompt_types = set(re.findall(r"`([A-Z][A-Za-z]+)`", type_row))
 
-    assert prompt_types == EXTRACTION_STATEMENT_TYPES
+    assert prompt_types < EXTRACTION_STATEMENT_TYPES
+    assert EXTRACTION_STATEMENT_TYPES - prompt_types == {"Other"}
+    # TeX enrichment needs neutral Other when preserved source identity and a
+    # matched LLM type disagree; the prompt need not request that fallback.
+    assert "Other" not in prompt_types
+    for statement_type in prompt_types:
+        normalized = normalize_extraction_completion(
+            Path("chunk.md"),
+            _completion([_statement(type=statement_type)]),
+        )
+        assert normalized["response"][0]["type"] == statement_type

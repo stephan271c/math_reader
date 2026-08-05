@@ -239,6 +239,42 @@ def test_common_label_commands_retain_exact_spans_and_range_endpoints() -> None:
     )
 
 
+def test_commented_and_doubled_slash_commands_emit_no_mentions() -> None:
+    text = "% \\nameref{commented}\n" r"\\ref{escaped} \ref{live}"
+
+    mentions = extract_reference_mentions_from_text(
+        text, reference_policy=ReferencePolicy()
+    )
+    command_mentions = [mention for mention in mentions if mention.command]
+
+    assert [(mention.command, mention.label) for mention in command_mentions] == [
+        ("ref", "live")
+    ]
+    assert (
+        text[command_mentions[0].char_start : command_mentions[0].char_end]
+        == r"\ref{live}"
+    )
+
+
+def test_malformed_range_is_bounded_and_keeps_two_abstaining_endpoints() -> None:
+    text = r"See \crefrange{first}{unterminated"
+
+    mentions = extract_reference_mentions_from_text(
+        text, reference_policy=ReferencePolicy()
+    )
+    command_mentions = [mention for mention in mentions if mention.command]
+
+    assert len(command_mentions) == 2
+    assert all(
+        mention.metadata.get("reference_command_reason") == "unclosed_argument"
+        for mention in command_mentions
+    )
+    assert all(
+        mention.metadata.get("unsupported_dynamic_label") is True
+        for mention in command_mentions
+    )
+
+
 def test_dynamic_labels_and_unsupported_wrappers_are_bounded_abstentions() -> None:
     text = r"See \ref{\dynamiclabel} and \hyperref[target]{dynamic text}."
 

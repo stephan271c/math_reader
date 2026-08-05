@@ -54,9 +54,8 @@ def tex_extraction_diagnostic_fields(
             }
             for diagnostic in result.diagnostics
         ),
-        "tex_unsupported_syntax_count": sum(
-            diagnostic.code == "unsupported_statement_declaration_syntax"
-            for diagnostic in result.diagnostics
+        "tex_unsupported_syntax_count": (
+            result.unsupported_statement_declaration_count
         ),
     }
     if include_details:

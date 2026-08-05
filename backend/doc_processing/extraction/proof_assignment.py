@@ -245,33 +245,25 @@ def _initial_proposals(
 
 def _assign_scope(
     requests: Sequence[ProofOwnerRequest],
-    *,
-    fixed_claims: Sequence[ProofOwnerRequest] = (),
 ) -> tuple[ProofOwnerDecision, ...]:
     decisions: dict[int, ProofOwnerDecision] = {}
     proposal_sets: list[_OwnerProposals] = []
     accepted: list[_Proposal] = []
-    target_scope = requests[0].prepared_scope
-    for fixed_request in fixed_claims:
-        fixed = fixed_request.fixed_decision
-        if fixed is None or fixed.selected_candidate is None:
-            continue
-        if _scope_key(fixed_request.prepared_scope) != _scope_key(target_scope):
-            continue
-        direction, distance = _direction(fixed_request, fixed.selected_candidate)
-        accepted.append(
-            _Proposal(
-                request=fixed_request,
-                candidate=fixed.selected_candidate,
-                evidence_key=_evidence_key(fixed.selected_candidate),
-                direction=direction,
-                distance=distance,
-            )
-        )
     for request in requests:
         fixed = request.fixed_decision
         if fixed is not None:
             decisions[request.owner_index] = fixed
+            if fixed.selected_candidate is not None:
+                direction, distance = _direction(request, fixed.selected_candidate)
+                accepted.append(
+                    _Proposal(
+                        request=request,
+                        candidate=fixed.selected_candidate,
+                        evidence_key=_evidence_key(fixed.selected_candidate),
+                        direction=direction,
+                        distance=distance,
+                    )
+                )
             continue
         proposals, decision = _initial_proposals(request)
         if proposals is not None:
@@ -396,19 +388,10 @@ def assign_part_local_proofs(
         seen_indices.add(request.owner_index)
         grouped.setdefault(_scope_key(request.prepared_scope), []).append(request)
     by_index: dict[int, ProofOwnerDecision] = {}
-    fixed_claims = tuple(
-        request
-        for request in requests
-        if request.fixed_decision is not None
-        and request.fixed_decision.selected_candidate is not None
-    )
     for scoped_requests in grouped.values():
         by_index.update(
             (decision.owner_index, decision)
-            for decision in _assign_scope(
-                scoped_requests,
-                fixed_claims=fixed_claims,
-            )
+            for decision in _assign_scope(scoped_requests)
         )
     return tuple(by_index[request.owner_index] for request in requests)
 

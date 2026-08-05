@@ -376,6 +376,24 @@ def test_custom_environment_observability_does_not_require_a_title(
     assert fields["tex_neutral_type_decision_count"] == 1
 
 
+def test_unsupported_syntax_observability_uses_exact_total_not_examples() -> None:
+    result = replace(
+        _tex_result(),
+        unsupported_statement_declaration_count=250,
+        diagnostics=tuple(
+            TexSourceDiagnostic(
+                code="unsupported_statement_declaration_syntax",
+                message="bounded example",
+            )
+            for _ in range(100)
+        ),
+    )
+
+    fields = tex_extraction_diagnostic_fields(result)
+
+    assert fields["tex_unsupported_syntax_count"] == 250
+
+
 async def test_cancelled_tex_load_retains_preparation_and_retries_aux(
     session_factory,
     app_factory,

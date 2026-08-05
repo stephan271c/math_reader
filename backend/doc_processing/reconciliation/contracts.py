@@ -23,8 +23,8 @@ if TYPE_CHECKING:
     from doc_processing.extraction.statement_location import CanonicalStatementLocation
 
 
-RECONCILIATION_SCHEMA_VERSION = 6
-RECONCILIATION_POLICY_VERSION = "statement-identity-v1"
+RECONCILIATION_SCHEMA_VERSION = 7
+RECONCILIATION_POLICY_VERSION = "statement-identity-v2"
 
 ProofDecisionKind = Literal[
     "attached",
@@ -40,7 +40,6 @@ StatementTextOrigin = Literal["llm", "ocr", "tex"]
 ReferenceRecoveryAction = Literal[
     "aliased",
     "admitted",
-    "type_corrected",
     "abstained",
 ]
 MergedRowRecoveryAction = Literal["split_recovered", "abstained"]
@@ -274,8 +273,6 @@ class ReferenceRecoveryDecision:
     reason: str
     final_index: int | None = None
     llm_index: int | None = None
-    original_type: str | None = None
-    final_type: str | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -318,35 +315,13 @@ class ReferenceRecoveryDecision:
         ):
             raise ValueError("reference recovery LLM index must be non-negative")
         if self.action in {"aliased", "admitted"}:
-            if self.final_index is None or any(
-                value is not None
-                for value in (
-                    self.original_type,
-                    self.final_type,
-                )
-            ):
+            if self.final_index is None:
                 raise ValueError("recovered reference target has invalid provenance")
             if (self.action == "aliased") != (self.llm_index is not None):
                 raise ValueError("only an aliased target names an LLM row")
             return
-        if self.action == "type_corrected":
-            if (
-                self.final_index is None
-                or self.llm_index is None
-                or not self.original_type
-                or not self.final_type
-                or self.original_type == self.final_type
-            ):
-                raise ValueError("type correction has incomplete provenance")
-            return
         if self.action != "abstained" or any(
-            value is not None
-            for value in (
-                self.final_index,
-                self.llm_index,
-                self.original_type,
-                self.final_type,
-            )
+            value is not None for value in (self.final_index, self.llm_index)
         ):
             raise ValueError("abstained reference recovery cannot claim mutation")
 
@@ -593,13 +568,6 @@ class ReconciliationResult:
                 raise ValueError(
                     "reference admission must originate from an unlinked row"
                 )
-            if (
-                row.action == "type_corrected"
-                and mapping.get(row.target_tex_index) != row.final_index
-            ):
-                raise ValueError("type correction disagrees with TeX mapping")
-            if row.action == "type_corrected" and target_link.outcome != "linked":
-                raise ValueError("type correction requires an authoritative link")
         if any(
             index not in mapping
             for index, link in enumerate(self.link_decisions)

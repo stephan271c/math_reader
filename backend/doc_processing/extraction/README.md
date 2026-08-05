@@ -100,9 +100,11 @@ which loads current OCR/layout and optional TeX data, implements
 - Proof rows use the shared typed candidate tiers but a distinct, nonmonotonic
   part-local joint assignment. A located owner searches from at most 20,000
   characters before its anchor through the end of its originating part; an
-  unlocated owner may use the whole part. Evidence strength and an explicit
-  local proof heading can resolve contention, while neighboring statement
-  boundaries and provider row order do not bound or globally assign proofs.
+  unlocated owner may use the whole part. Admission is content-only: OCR text
+  beginning with `Proof`, including numbered or `Proof of ...` forms, never
+  resolves ownership or contention and never creates a search boundary.
+  Neighboring statement boundaries and provider row order likewise do not bound
+  or globally assign proofs.
 - Reconciliation preserves the proof candidate's real boundary method. Complete
   validated exact and accepted two-sided matches may carry canonical proof and
   automatic reference authority. Fragments, ambiguous/contended candidates, and

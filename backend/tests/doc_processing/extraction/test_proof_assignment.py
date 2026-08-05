@@ -294,6 +294,54 @@ def test_fixed_winner_does_not_contend_with_another_part() -> None:
     assert other_part.selected_candidate == candidate
 
 
+def test_fixed_winner_reserves_overlapping_evidence_in_same_part() -> None:
+    scope = _scope("x" * 80)
+    fixed_candidate = _candidate((10, 30))
+    fallback_candidate = _candidate((20, 40))
+    fixed_request = _request(1, scope=scope, candidate=fixed_candidate)
+    fixed_decision = ProofOwnerDecision(1, fixed_candidate, "selected", tie_count=1)
+
+    fixed, fallback = assign_part_local_proofs(
+        (
+            ProofOwnerRequest(
+                owner_index=fixed_request.owner_index,
+                prepared_scope=fixed_request.prepared_scope,
+                proof_text=fixed_request.proof_text,
+                owner_span=fixed_request.owner_span,
+                candidate_result=fixed_request.candidate_result,
+                fixed_decision=fixed_decision,
+            ),
+            _request(2, scope=scope, candidate=fallback_candidate),
+        )
+    )
+
+    assert fixed is fixed_decision
+    assert fallback.selected_candidate is None
+    assert fallback.reason == "proof_evidence_contended"
+
+
+def test_fixed_abstention_is_not_searched_again() -> None:
+    scope = _scope("x" * 80)
+    candidate = _candidate((10, 30))
+    request = _request(1, scope=scope, candidate=candidate)
+    abstention = ProofOwnerDecision(1, None, "proof_candidate_ambiguous", tie_count=2)
+
+    [decision] = assign_part_local_proofs(
+        (
+            ProofOwnerRequest(
+                owner_index=request.owner_index,
+                prepared_scope=request.prepared_scope,
+                proof_text=request.proof_text,
+                owner_span=request.owner_span,
+                candidate_result=request.candidate_result,
+                fixed_decision=abstention,
+            ),
+        )
+    )
+
+    assert decision is abstention
+
+
 def test_stronger_owner_releases_other_owners_tied_compatible_candidate() -> None:
     scope = _scope("x" * 120)
     shared = _candidate((10, 30), tier="fuzzy_fragment")

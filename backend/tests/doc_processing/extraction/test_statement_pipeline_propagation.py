@@ -594,7 +594,7 @@ async def test_statement_pipeline_matches_aux_rendered_reference_body(
     )
 
 
-async def test_synthetic_proof_fixture_reuses_canonical_offsets_for_regions(
+async def test_visible_proof_heading_alone_does_not_attach_or_publish_geometry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fixture_root = Path(__file__).parents[2] / "fixtures"
@@ -650,10 +650,78 @@ async def test_synthetic_proof_fixture_reuses_canonical_offsets_for_regions(
         "proof_counts"
     ]
     assert len(statements) == 1
-    assert proof_counts["attached"] == 1
+    assert proof_counts["attached"] == 0
     assert proof_counts["already_complete"] == 0
-    assert statements[0]["proof"] == markdown[slice(*fixture["proof_span"])]
-    assert statements[0]["proof_markdown_start_offset"] == fixture["proof_span"][0]
-    assert statements[0]["proof_markdown_end_offset"] == fixture["proof_span"][1]
-    assert statements[0]["proof_pdf_regions"]
+    assert proof_counts["unowned"] == 1
+    assert statements[0]["proof"] is None
+    assert statements[0]["proof_markdown_start_offset"] is None
+    assert statements[0]["proof_markdown_end_offset"] is None
+    assert statements[0]["proof_pdf_regions"] == []
     assert location_batch_calls == 1
+
+
+async def test_exact_tex_reference_owns_proof_with_wrong_ocr_heading(
+    tmp_path: Path,
+) -> None:
+    owner_body = "Every violet token has one compact mirror property."
+    proof_body = (
+        "First observe that independent compactness supplies the complete "
+        "exact owner proof."
+    )
+    (tmp_path / "paper.tex").write_text(
+        rf"\begin{{theorem}}\label{{owner}}{owner_body}\end{{theorem}}"
+        rf"Detached source prose."
+        rf"\begin{{proof}}[Proof of Theorem~\ref{{owner}}]"
+        rf"{proof_body}\end{{proof}}",
+        encoding="utf-8",
+    )
+    tex_result = extract_tex_directory(tmp_path)
+    owner = tex_result.statements[0]
+    proof = tex_result.proof_candidates[0]
+    ocr_proof = proof.raw_tex.replace(
+        r"Proof of Theorem~\ref{owner}",
+        "Proof of Theorem 999",
+    )
+    assert ocr_proof != proof.raw_tex
+    markdown = f"{owner.raw_tex}\n{ocr_proof}"
+
+    result = await run_post_extraction_pipeline_async(
+        document_id="exact-proof-owner",
+        markdown_text=markdown,
+        layout_context=_pdf_backed_layout_context(
+            document_id="exact-proof-owner",
+            markdown_text=markdown,
+            ocr_blocks=[[_ocr_block(0, markdown)]],
+        ),
+        config=StatementPipelineConfig(),
+        extraction=build_test_extraction_stage_result(
+            markdown,
+            [
+                _normalized_payload(
+                    source_file="chunk_001.md",
+                    response=[
+                        _statement_payload(
+                            statement=owner.raw_tex,
+                            proof=ocr_proof,
+                        )
+                    ],
+                )
+            ],
+        ),
+        tex_result=tex_result,
+    )
+
+    payload = result.to_payload()
+    statement = payload["resolved_statements"]["statements"][0]
+    proof_counts = payload["resolved_statements"]["summary"]["reconciliation"][
+        "proof_counts"
+    ]
+    assert proof.ownership.method == "exact_source_label"
+    assert proof_counts["exact_label_owned"] == 1
+    assert proof_counts["attached"] == 0
+    assert proof_counts["already_complete"] == 1
+    assert proof_counts["llm_text"] == 1
+    assert statement["proof"] == ocr_proof
+    assert statement["proof_markdown_start_offset"] == markdown.index(ocr_proof)
+    assert statement["proof_markdown_end_offset"] == len(markdown)
+    assert statement["proof_pdf_regions"]

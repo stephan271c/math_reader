@@ -424,6 +424,27 @@ def test_retains_an_unresolved_reference_without_abstaining_the_whole_projection
     assert projection.markdown == "Use [unresolved equation reference: missing]."
 
 
+def test_best_effort_uses_canonical_scanner_for_all_single_reference_commands() -> None:
+    raw = (
+        r"Use \vref{v}, \pageref{page}, \cpageref{cp}, and \nameref{name}. "
+        r"\unknowncommand"
+    )
+    statement, result, source, graph = _fixture(raw)
+
+    projection = _project(
+        statement,
+        result,
+        source_texts={"paper.tex": source},
+        source_graph=graph,
+    )
+
+    assert projection.status == "best_effort"
+    assert projection.markdown is not None
+    for command in ("vref", "pageref", "cpageref", "nameref"):
+        assert rf"\{command}" not in projection.markdown
+    assert projection.markdown.count("[unresolved reference:") == 4
+
+
 def test_projects_common_presentation_commands_and_quote_blocks() -> None:
     raw = (
         r"\begin{quote}For $x \in \langle A\rangle$,"

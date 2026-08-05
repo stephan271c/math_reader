@@ -8,7 +8,7 @@ from doc_processing.latex_utils.references.commands import (
     BIBITEM_RE,
     CITE_COMMAND_RE,
     LABEL_RE,
-    REF_COMMAND_RE,
+    scan_reference_commands,
 )
 from doc_processing.latex_utils.references.labels import (
     infer_non_math_label_reason,
@@ -192,14 +192,77 @@ def test_reference_fallback_drops_starred_spaced_and_unsupported_ranges() -> Non
 
 def test_shared_latex_command_patterns_match_optional_spacing() -> None:
     assert LABEL_RE.search(r"\label {thm:1}").group(1) == "thm:1"
-    assert REF_COMMAND_RE.search(r"\eqref {eq:main}").group("labels") == "eq:main"
-    starred = REF_COMMAND_RE.search(r"\ref* {Exact:Key}")
-    assert starred is not None
-    assert starred.group("cmd") == "ref"
-    assert starred.group("star") == "*"
-    assert starred.group("labels") == "Exact:Key"
+    eqref, starred = scan_reference_commands(r"\eqref {eq:main} then \ref* {Exact:Key}")
+    assert eqref.command == "eqref"
+    assert eqref.arguments == ("eq:main",)
+    assert starred.command == "ref"
+    assert starred.starred is True
+    assert starred.arguments == ("Exact:Key",)
     assert (
         CITE_COMMAND_RE.search(r"\cite [p. 1] {AB12, CD34}").group("keys")
         == "AB12, CD34"
     )
     assert BIBITEM_RE.search(r"\bibitem [X] {ref:key}").group(1) == "ref:key"
+
+
+def test_reference_command_scanner_ignores_comments_and_escaped_starts() -> None:
+    text = (
+        "% \\nameref{commented}\n"
+        r"\\ref{escaped} "
+        r"\nameref{name:key} \ref{ref:key} \cref{cref:key} \Cref{upper:key}"
+    )
+
+    commands = scan_reference_commands(text)
+
+    assert [(command.command, command.arguments) for command in commands] == [
+        ("nameref", ("name:key",)),
+        ("ref", ("ref:key",)),
+        ("cref", ("cref:key",)),
+        ("cref", ("upper:key",)),
+    ]
+    assert all(
+        text[command.start : command.end].startswith("\\") for command in commands
+    )
+
+
+def test_reference_range_scanner_preserves_argument_spans_and_bounded_failure() -> None:
+    text = r"prefix \Crefrange{first}{last} suffix"
+    (command,) = scan_reference_commands(text)
+
+    assert command.command == "crefrange"
+    assert command.arity == 2
+    assert command.arguments == ("first", "last")
+    assert tuple(text[start:end] for start, end in command.argument_spans) == (
+        "first",
+        "last",
+    )
+    assert command.complete is True
+    assert command.reason is None
+
+    (malformed,) = scan_reference_commands(r"\crefrange{first}{unterminated")
+    assert malformed.complete is False
+    assert malformed.reason == "unclosed_argument"
+    assert len(malformed.arguments) == 2
+
+    (comment_spaced,) = scan_reference_commands(
+        "\\crefrange{first}% source note\n{last}"
+    )
+    assert comment_spaced.complete is True
+    assert comment_spaced.arguments == ("first", "last")
+
+    inline = "\\ref{thm:% source note\none}"
+    (inline_command,) = scan_reference_commands(inline)
+    assert inline_command.arguments == ("thm:one",)
+    assert (
+        inline[
+            inline_command.argument_spans[0][0] : inline_command.argument_spans[0][1]
+        ]
+        == "thm:% source note\none"
+    )
+
+    inline_range = "\\crefrange{first% note\n:a}{last% note\n:b}"
+    (range_command,) = scan_reference_commands(inline_range)
+    assert range_command.arguments == ("first:a", "last:b")
+    assert tuple(
+        inline_range[start:end] for start, end in range_command.argument_spans
+    ) == ("first% note\n:a", "last% note\n:b")

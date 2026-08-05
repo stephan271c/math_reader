@@ -43,7 +43,9 @@ from doc_processing.references.tex_overlay import (
 )
 from doc_processing.reconciliation import ReconciliationPolicy, ReconciliationResult
 from doc_processing.reconciliation.contracts import (
+    ProofDecisionKind,
     ReconciledStatementPayload,
+    StatementTextOrigin,
 )
 from doc_processing.reconciliation.reconciler import _reconcile_admitted_statements
 from doc_processing.reconciliation.observability import (
@@ -53,8 +55,11 @@ from doc_processing.reconciliation.statement_body_repair import (
     StatementBodyRepairDecision,
 )
 from doc_processing.statement_location_contracts import (
+    BoundaryEvidence,
     MAX_LOCATION_ATOM_REGIONS,
+    STATEMENT_LOCATION_METHODS,
     STRUCTURAL_PAGE_GAP_ANOMALY,
+    StatementLocationMethod,
 )
 from doc_processing.statement_span_validation import (
     STATEMENT_SPAN_MATCH_KINDS,
@@ -65,13 +70,15 @@ from doc_processing.tex_source.contracts import TexExtractionResult
 
 from .contracts import EnrichmentConfig, ExtractionPart, ExtractionStageResult
 from .parts import FlattenedStatement, flatten_statement_payloads_strict
-from .proof_assignment import ProofOwnerRequest
+from .proof_assignment import ProofOwnerDecision, ProofOwnerRequest
 from .location_evidence import (
     LocationAtomSourceKind,
+    PartLocalAtomProjection,
     StatementLocationAtom,
     StatementLocationPayload,
     apply_statement_highlight_safety_guard,
     normalize_statement_location_atoms,
+    project_part_local_proof_atoms,
     statement_location_is_canonical,
     statement_location_payload,
 )
@@ -81,15 +88,23 @@ from .statement_location import (
     StatementRowLocationResult,
     locate_statement_rows_joint,
 )
-from .prepared_statement_search import PreparedStatementSearchContext
+from .prepared_statement_search import (
+    PreparedStatementSearchContext,
+    PreparedStatementSearchScope,
+)
 from .statement_spans import (
     LocatedSpan,
+    StatementBoundaryScopeKey,
     build_next_statement_boundary_index,
     recover_partial_statement_span,
     statement_span_needs_recovery,
     validate_statement_span,
 )
-from .statement_offsets import StatementRecoveryCandidateResult
+from .statement_offsets import (
+    StatementRecoveryCandidateResult,
+    StatementRecoverySpanMatch,
+    statement_recovery_candidate_from_match,
+)
 
 RegionEnrichmentStatement = InternalReferenceResolverStatementPayload
 StatementSpanCounts = dict[str, int]
@@ -130,6 +145,324 @@ class GeometryEnrichmentStageResult:
     highlighted_statements: int
     statement_span_counts: Mapping[str, int]
     proof_span_counts: Mapping[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class _TrustedProofClaim:
+    span: TextSpan
+    geometry_method: StatementLocationMethod
+    source_location_method: str
+    proof_text_origin: StatementTextOrigin
+    decision: ProofDecisionKind
+
+
+@dataclass(slots=True)
+class _DeferredProofAttachment:
+    statement: RegionEnrichmentStatement
+    proof_text: str | None
+    prepared_scope: PreparedStatementSearchScope
+    statement_atoms: tuple[StatementLocationAtom, ...]
+    proof_atoms: tuple[StatementLocationAtom, ...]
+    proof_span: LocatedSpan
+    canonical_proof_span: LocatedSpan
+    proof_pdf_regions: list[PdfRegion]
+    proof_line_regions: list[LineRegion]
+    proof_validation: StatementSpanValidation | None
+
+
+def _publish_final_proof_attachments(
+    attachments: Sequence[_DeferredProofAttachment],
+    *,
+    document_markdown: str,
+    layout_context: PdfBackedDocumentLayoutContext,
+    config: EnrichmentConfig,
+    search_context: PreparedStatementSearchContext,
+) -> None:
+    projected_proof_atoms = project_part_local_proof_atoms(
+        tuple(
+            PartLocalAtomProjection(
+                prepared_scope=attachment.prepared_scope,
+                proof_text=attachment.proof_text,
+                statement_atoms=attachment.statement_atoms,
+                proof_atoms=attachment.proof_atoms,
+            )
+            for attachment in attachments
+        ),
+        context=search_context,
+    )
+    for attachment, proof_atoms in zip(attachments, projected_proof_atoms, strict=True):
+        attach_proof_location(
+            attachment.statement,
+            proof_span=attachment.canonical_proof_span,
+            proof_pdf_regions=attachment.proof_pdf_regions,
+            proof_line_regions=attachment.proof_line_regions,
+            validation=attachment.proof_validation,
+            location_evidence_span=attachment.proof_span,
+            atoms=_atoms_with_geometry(
+                proof_atoms,
+                document_markdown=document_markdown,
+                layout_context=layout_context,
+                config=config,
+            ),
+        )
+
+
+def _prepared_scope_for_part(
+    *,
+    extraction_part: ExtractionPart | None,
+    document_markdown: str,
+    context: PreparedStatementSearchContext,
+) -> PreparedStatementSearchScope:
+    if extraction_part is None:
+        return context.prepare_scope(
+            scope_id="document",
+            raw_text=document_markdown,
+            document_start=0,
+        )
+    return context.prepare_scope(
+        scope_id=(
+            f"part:{extraction_part.part_name}:{extraction_part.source_chunk_id}"
+        ),
+        raw_text=extraction_part.source_text,
+        document_start=extraction_part.source_start,
+    )
+
+
+def _statement_boundary_scope_key(
+    extraction_part: ExtractionPart | None,
+    *,
+    document_length: int,
+) -> StatementBoundaryScopeKey:
+    if extraction_part is None:
+        return ("document", "document", 0, document_length)
+    return (
+        extraction_part.part_name,
+        extraction_part.source_chunk_id,
+        extraction_part.source_start,
+        extraction_part.source_end,
+    )
+
+
+def _trusted_boundary_evidence(
+    claim: _TrustedProofClaim,
+) -> BoundaryEvidence:
+    if claim.source_location_method == "heading":
+        return "paragraph_boundary"
+    if claim.geometry_method == "exact_raw":
+        return "raw_exact"
+    if claim.geometry_method == "exact_normalized":
+        return "normalized_token"
+    return "ordered_alignment"
+
+
+def _trusted_geometry_method(source_method: str) -> StatementLocationMethod:
+    if source_method in STATEMENT_LOCATION_METHODS:
+        return cast(StatementLocationMethod, source_method)
+    if source_method == "exact_tokens":
+        return "exact_normalized"
+    if source_method in {"edge_tokens", "heading", "internal_tokens"}:
+        return "aligned_two_sided"
+    raise ValueError(f"unsupported trusted proof location method: {source_method}")
+
+
+def _trusted_proof_owner_request(
+    *,
+    owner_index: int,
+    prepared_scope: PreparedStatementSearchScope,
+    proof_text: str,
+    owner_span: tuple[int, int] | None,
+    trusted_claim: _TrustedProofClaim,
+    context: PreparedStatementSearchContext,
+) -> ProofOwnerRequest:
+    source_start = trusted_claim.span.start - prepared_scope.document_start
+    source_end = trusted_claim.span.end - prepared_scope.document_start
+    if not (0 <= source_start < source_end <= len(prepared_scope.raw_text)):
+        raise ValueError("trusted proof span must belong to its originating part")
+    boundary_evidence = _trusted_boundary_evidence(trusted_claim)
+    candidate = replace(
+        statement_recovery_candidate_from_match(
+            prepared_scope,
+            context.prepare_query(proof_text),
+            StatementRecoverySpanMatch(
+                span=(source_start, source_end),
+                strategy="direct",
+                is_prefix_fallback=False,
+            ),
+            tier="light_exact",
+        ),
+        method=trusted_claim.geometry_method,
+        start_evidence=boundary_evidence,
+        end_evidence=boundary_evidence,
+    )
+    return ProofOwnerRequest(
+        owner_index=owner_index,
+        prepared_scope=prepared_scope,
+        proof_text=proof_text,
+        owner_span=owner_span,
+        candidate_result=StatementRecoveryCandidateResult((candidate,)),
+        fixed_decision=ProofOwnerDecision(
+            owner_index=owner_index,
+            selected_candidate=candidate,
+            reason=(
+                f"fixed_{trusted_claim.proof_text_origin}_{trusted_claim.decision}_"
+                f"{trusted_claim.source_location_method}"
+            ),
+            tie_count=1,
+        ),
+    )
+
+
+_AdmittedGeometryStatement = tuple[
+    int,
+    ExtractionPart | None,
+    str,
+    CanonicalStatementLocation | None,
+    StatementRowLocationResult | None,
+]
+
+
+def _prepare_location_authority(
+    statements: Sequence[RegionEnrichmentStatement],
+    *,
+    document_markdown: str,
+    statement_part_contexts: Mapping[int, ExtractionPart],
+    trusted_statement_locations: Mapping[int, CanonicalStatementLocation],
+    trusted_proof_claims: Mapping[int, _TrustedProofClaim],
+    carried_statement_locations: Mapping[int, StatementRowLocationResult],
+    suppressed_proof_locations: frozenset[int],
+    search_context: PreparedStatementSearchContext,
+) -> tuple[
+    list[_AdmittedGeometryStatement],
+    dict[int, StatementRowLocationResult],
+]:
+    """Carry final decisions and run fallback only for unresolved rows."""
+
+    admitted: list[_AdmittedGeometryStatement] = []
+    joint_positions: list[int] = []
+    joint_requests: list[StatementLocationRequest] = []
+    proof_owner_peers: list[ProofOwnerRequest] = []
+    for statement_index, statement in enumerate(statements):
+        source_index = _required_int_field(
+            statement,
+            position=statement_index,
+            field_name="index",
+            context="region enrichment statement",
+        )
+        statement_text = _required_str_field(
+            statement,
+            position=statement_index,
+            field_name="statement",
+            context="region enrichment statement",
+        )
+        extraction_part = statement_part_contexts.get(source_index)
+        trusted_statement_location = trusted_statement_locations.get(source_index)
+        carried_statement_location = carried_statement_locations.get(source_index)
+        admitted.append(
+            (
+                source_index,
+                extraction_part,
+                statement_text,
+                trusted_statement_location,
+                carried_statement_location,
+            )
+        )
+        proof_text = (
+            None
+            if source_index in suppressed_proof_locations
+            else statement.get("proof")
+        )
+        normalized_proof_text = proof_text if isinstance(proof_text, str) else None
+        peer_index = -(statement_index + 1)
+        trusted_proof_claim = trusted_proof_claims.get(source_index)
+        prepared_scope = _prepared_scope_for_part(
+            extraction_part=extraction_part,
+            document_markdown=document_markdown,
+            context=search_context,
+        )
+        if trusted_proof_claim is not None and normalized_proof_text:
+            proof_owner_peers.append(
+                _trusted_proof_owner_request(
+                    owner_index=peer_index,
+                    prepared_scope=prepared_scope,
+                    proof_text=normalized_proof_text,
+                    owner_span=(
+                        trusted_statement_location.location.document_span
+                        if trusted_statement_location is not None
+                        else carried_statement_location.location.document_span
+                        if carried_statement_location is not None
+                        else None
+                    ),
+                    trusted_claim=trusted_proof_claim,
+                    context=search_context,
+                )
+            )
+            if (
+                trusted_statement_location is not None
+                or carried_statement_location is not None
+            ):
+                continue
+            joint_positions.append(statement_index)
+            joint_requests.append(
+                StatementLocationRequest(statement_text, extraction_part, None)
+            )
+            continue
+        if (
+            carried_statement_location is not None
+            and carried_statement_location.proof_text == normalized_proof_text
+        ):
+            proof_owner_peers.append(
+                ProofOwnerRequest(
+                    owner_index=peer_index,
+                    prepared_scope=carried_statement_location.prepared_scope,
+                    proof_text=carried_statement_location.proof_text or "",
+                    owner_span=carried_statement_location.location.document_span,
+                    candidate_result=carried_statement_location.proof_candidate_result,
+                    outside_part_occurrence_count=(
+                        carried_statement_location.proof_global_occurrence_count
+                    ),
+                    fixed_decision=(
+                        replace(
+                            carried_statement_location.proof_decision,
+                            owner_index=peer_index,
+                        )
+                        if carried_statement_location.proof_decision is not None
+                        else None
+                    ),
+                )
+            )
+            continue
+        if trusted_statement_location is not None and (
+            not isinstance(proof_text, str) or not proof_text.strip()
+        ):
+            proof_owner_peers.append(
+                ProofOwnerRequest(
+                    owner_index=peer_index,
+                    prepared_scope=prepared_scope,
+                    proof_text="",
+                    owner_span=trusted_statement_location.location.document_span,
+                    candidate_result=StatementRecoveryCandidateResult(()),
+                )
+            )
+            continue
+        joint_positions.append(statement_index)
+        joint_requests.append(
+            StatementLocationRequest(
+                statement_text,
+                extraction_part,
+                proof_text if isinstance(proof_text, str) else None,
+            )
+        )
+    fallback_rows = (
+        locate_statement_rows_joint(
+            joint_requests,
+            document_markdown=document_markdown,
+            search_context=search_context,
+            proof_owner_peers=proof_owner_peers,
+        )
+        if joint_requests
+        else ()
+    )
+    return admitted, dict(zip(joint_positions, fallback_rows, strict=True))
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,7 +610,9 @@ def _reconciled_part_contexts(
     global_context_indices = {
         proof.owner_final_index
         for proof in reconciliation_result.proof_decisions
-        if proof.decision == "attached" and proof.owner_final_index is not None
+        if proof.decision == "attached"
+        and proof.proof_text_origin == "tex"
+        and proof.owner_final_index is not None
     }
     for position, statement in enumerate(statements):
         source_index = _required_int_field(
@@ -528,7 +863,7 @@ def _attach_statement_regions(
     layout_context: PdfBackedDocumentLayoutContext,
     config: EnrichmentConfig,
     trusted_statement_locations: Mapping[int, CanonicalStatementLocation] | None = None,
-    trusted_proof_spans: Mapping[int, TextSpan] | None = None,
+    trusted_proof_claims: Mapping[int, _TrustedProofClaim] | None = None,
     carried_statement_locations: Mapping[int, StatementRowLocationResult] | None = None,
     suppressed_proof_locations: frozenset[int] = frozenset(),
     search_context: PreparedStatementSearchContext | None = None,
@@ -537,173 +872,19 @@ def _attach_statement_regions(
     span_counts = _empty_span_counts()
     proof_span_counts = _empty_proof_span_counts()
 
-    joint_positions: list[int] = []
-    joint_requests: list[StatementLocationRequest] = []
-    proof_owner_peers: list[ProofOwnerRequest] = []
     joint_search_context = search_context or PreparedStatementSearchContext()
     trusted_locations = trusted_statement_locations or {}
     carried_locations = carried_statement_locations or {}
-    admitted: list[
-        tuple[
-            int,
-            ExtractionPart | None,
-            str,
-            CanonicalStatementLocation | None,
-            StatementRowLocationResult | None,
-        ]
-    ] = []
-    for statement_index, statement in enumerate(statements):
-        source_index = _required_int_field(
-            statement,
-            position=statement_index,
-            field_name="index",
-            context="region enrichment statement",
-        )
-        statement_text = _required_str_field(
-            statement,
-            position=statement_index,
-            field_name="statement",
-            context="region enrichment statement",
-        )
-        extraction_part = statement_part_contexts.get(source_index)
-        trusted_statement_location = trusted_locations.get(source_index)
-        carried_statement_location = carried_locations.get(source_index)
-        admitted.append(
-            (
-                source_index,
-                extraction_part,
-                statement_text,
-                trusted_statement_location,
-                carried_statement_location,
-            )
-        )
-        proof_text = (
-            None
-            if source_index in suppressed_proof_locations
-            else statement.get("proof")
-        )
-        if (
-            carried_statement_location is not None
-            and carried_statement_location.proof_text
-            == (proof_text if isinstance(proof_text, str) else None)
-        ):
-            peer_index = -(statement_index + 1)
-            proof_owner_peers.append(
-                ProofOwnerRequest(
-                    owner_index=peer_index,
-                    prepared_scope=carried_statement_location.prepared_scope,
-                    proof_text=carried_statement_location.proof_text or "",
-                    owner_span=carried_statement_location.location.document_span,
-                    candidate_result=(
-                        carried_statement_location.proof_candidate_result
-                    ),
-                    outside_part_occurrence_count=(
-                        carried_statement_location.proof_global_occurrence_count
-                    ),
-                    fixed_decision=(
-                        replace(
-                            carried_statement_location.proof_decision,
-                            owner_index=peer_index,
-                        )
-                        if carried_statement_location.proof_decision is not None
-                        else None
-                    ),
-                )
-            )
-            continue
-        if trusted_statement_location is not None and (
-            not isinstance(proof_text, str)
-            or not proof_text.strip()
-            or source_index in (trusted_proof_spans or {})
-        ):
-            prepared_scope = (
-                joint_search_context.prepare_scope(
-                    scope_id="document",
-                    raw_text=document_markdown,
-                    document_start=0,
-                )
-                if extraction_part is None
-                else joint_search_context.prepare_scope(
-                    scope_id=(
-                        f"part:{extraction_part.part_name}:"
-                        f"{extraction_part.source_chunk_id}"
-                    ),
-                    raw_text=extraction_part.source_text,
-                    document_start=extraction_part.source_start,
-                )
-            )
-            proof_owner_peers.append(
-                ProofOwnerRequest(
-                    owner_index=-(statement_index + 1),
-                    prepared_scope=prepared_scope,
-                    proof_text="",
-                    owner_span=(
-                        trusted_statement_location.location.document_span
-                        if trusted_statement_location is not None
-                        else None
-                    ),
-                    candidate_result=StatementRecoveryCandidateResult(()),
-                )
-            )
-            continue
-        joint_positions.append(statement_index)
-        joint_requests.append(
-            StatementLocationRequest(
-                statement_text=statement_text,
-                extraction_part=extraction_part,
-                proof_text=proof_text if isinstance(proof_text, str) else None,
-            )
-        )
-    if any(request.extraction_part is None for request in joint_requests):
-        document_scope = joint_search_context.prepare_scope(
-            scope_id="document",
-            raw_text=document_markdown,
-            document_start=0,
-        )
-        document_peers: list[ProofOwnerRequest] = []
-        for offset, peer in enumerate(tuple(proof_owner_peers), start=1):
-            if (
-                peer.prepared_scope.scope_id == document_scope.scope_id
-                and peer.prepared_scope.document_start == document_scope.document_start
-                and peer.prepared_scope.document_end == document_scope.document_end
-            ):
-                continue
-            peer_index = -(len(statements) + offset)
-            fixed = peer.fixed_decision
-            if fixed is not None and fixed.selected_candidate is not None:
-                candidate = fixed.selected_candidate
-                candidate = replace(
-                    candidate,
-                    span=candidate.document_span,
-                    document_start=0,
-                )
-                fixed = replace(
-                    fixed,
-                    owner_index=peer_index,
-                    selected_candidate=candidate,
-                )
-            elif fixed is not None:
-                fixed = replace(fixed, owner_index=peer_index)
-            document_peers.append(
-                replace(
-                    peer,
-                    owner_index=peer_index,
-                    prepared_scope=document_scope,
-                    fixed_decision=fixed,
-                )
-            )
-        proof_owner_peers.extend(document_peers)
-    fallback_rows = (
-        locate_statement_rows_joint(
-            joint_requests,
-            document_markdown=document_markdown,
-            search_context=joint_search_context,
-            proof_owner_peers=proof_owner_peers,
-        )
-        if joint_requests
-        else ()
+    admitted, joint_results = _prepare_location_authority(
+        statements,
+        document_markdown=document_markdown,
+        statement_part_contexts=statement_part_contexts,
+        trusted_statement_locations=trusted_locations,
+        trusted_proof_claims=trusted_proof_claims or {},
+        carried_statement_locations=carried_locations,
+        suppressed_proof_locations=suppressed_proof_locations,
+        search_context=joint_search_context,
     )
-    joint_results = dict(zip(joint_positions, fallback_rows, strict=True))
 
     prepared: list[
         tuple[
@@ -771,7 +952,14 @@ def _attach_statement_regions(
     boundary_index = build_next_statement_boundary_index(
         statements=statements,
         statement_spans=[row[4] for row in prepared],
+        statement_scope_keys=[
+            _statement_boundary_scope_key(
+                row[1], document_length=len(document_markdown)
+            )
+            for row in prepared
+        ],
     )
+    deferred_proof_attachments: list[_DeferredProofAttachment] = []
     for statement_index, statement in enumerate(statements):
         (
             source_index,
@@ -830,7 +1018,7 @@ def _attach_statement_regions(
             if source_index in suppressed_proof_locations
             else statement.get("proof")
         )
-        trusted_proof_span = (trusted_proof_spans or {}).get(source_index)
+        trusted_proof_claim = (trusted_proof_claims or {}).get(source_index)
         needs_statement_recovery = (
             trusted_statement_location is None
             and statement_span_needs_recovery(
@@ -850,12 +1038,20 @@ def _attach_statement_regions(
             if carried_proof_span is not None
             else LocatedSpan(
                 source_span=None,
-                document_span=(trusted_proof_span.start, trusted_proof_span.end),
-                location_method="exact_raw",
-                start_evidence="raw_exact",
-                end_evidence="raw_exact",
+                document_span=(
+                    trusted_proof_claim.span.start,
+                    trusted_proof_claim.span.end,
+                ),
+                location_method=trusted_proof_claim.geometry_method,
+                start_evidence=_trusted_boundary_evidence(trusted_proof_claim),
+                end_evidence=_trusted_boundary_evidence(trusted_proof_claim),
+                anomalies=(
+                    "fixed_proof_origin:"
+                    f"{trusted_proof_claim.proof_text_origin}:"
+                    f"{trusted_proof_claim.source_location_method}",
+                ),
             )
-            if trusted_proof_span is not None
+            if trusted_proof_claim is not None
             else LocatedSpan(
                 source_span=None,
                 document_span=None,
@@ -923,7 +1119,7 @@ def _attach_statement_regions(
         # owner's statement highlight eligibility.
         proof_span = LocatedSpan(source_span=None, document_span=None)
         if isinstance(proof_text, str) and proof_text.strip():
-            if trusted_proof_span is None and not needs_statement_recovery:
+            if trusted_proof_claim is None and not needs_statement_recovery:
                 recovery_proof_span = (
                     carried_statement_location.proof_location
                     if carried_statement_location is not None
@@ -1158,30 +1354,45 @@ def _attach_statement_regions(
             and carried_statement_location.proof_text == proof_text
             and carried_statement_location.proof_decision is not None
         )
-        proof_atoms = _atoms_with_geometry(
-            _publication_atoms(
-                carried_atoms=carried_proof_atoms,
-                source_kind="proof",
-                location=proof_span,
-                canonical=proof_span_is_canonical,
-                final_atom_decision=final_proof_atom_decision,
-            ),
-            document_markdown=document_markdown,
-            layout_context=layout_context,
-            config=config,
-        )
-        attach_proof_location(
-            statement,
-            proof_span=canonical_proof_span,
-            proof_pdf_regions=proof_pdf_regions,
-            proof_line_regions=proof_line_regions,
-            validation=proof_validation,
-            location_evidence_span=proof_span,
-            atoms=proof_atoms,
+        deferred_proof_attachments.append(
+            _DeferredProofAttachment(
+                statement=statement,
+                proof_text=proof_text if isinstance(proof_text, str) else None,
+                prepared_scope=(
+                    carried_statement_location.prepared_scope
+                    if carried_statement_location is not None
+                    else _prepared_scope_for_part(
+                        extraction_part=extraction_part,
+                        document_markdown=document_markdown,
+                        context=joint_search_context,
+                    )
+                ),
+                statement_atoms=statement_atoms,
+                proof_atoms=_publication_atoms(
+                    carried_atoms=carried_proof_atoms,
+                    source_kind="proof",
+                    location=proof_span,
+                    canonical=proof_span_is_canonical,
+                    final_atom_decision=final_proof_atom_decision,
+                ),
+                proof_span=proof_span,
+                canonical_proof_span=canonical_proof_span,
+                proof_pdf_regions=proof_pdf_regions,
+                proof_line_regions=proof_line_regions,
+                proof_validation=proof_validation,
+            )
         )
 
         if pdf_regions or line_regions or proof_pdf_regions or proof_line_regions:
             highlighted_count += 1
+
+    _publish_final_proof_attachments(
+        deferred_proof_attachments,
+        document_markdown=document_markdown,
+        layout_context=layout_context,
+        config=config,
+        search_context=joint_search_context,
+    )
 
     return highlighted_count, span_counts, proof_span_counts
 
@@ -1269,16 +1480,24 @@ def run_geometry_enrichment_stage(
     statements = list(deepcopy(structural.statements))
 
     trusted_statement_locations = dict(reconciliation_result.statement_locations)
-    trusted_proof_spans = {
-        proof.owner_final_index: TextSpan(
-            proof.markdown_start_offset,
-            proof.markdown_end_offset,
+    trusted_proof_claims = {
+        proof.owner_final_index: _TrustedProofClaim(
+            span=TextSpan(
+                proof.markdown_start_offset,
+                proof.markdown_end_offset,
+            ),
+            geometry_method=_trusted_geometry_method(proof.location_method),
+            source_location_method=proof.location_method,
+            proof_text_origin=proof.proof_text_origin,
+            decision=proof.decision,
         )
         for proof in reconciliation_result.proof_decisions
         if proof.owner_final_index is not None
         and proof.markdown_start_offset is not None
         and proof.markdown_end_offset is not None
         and proof.decision in {"attached", "already_complete"}
+        and proof.location_method is not None
+        and proof.proof_text_origin is not None
     }
     tex_origin_proof_indices = frozenset(
         proof.owner_final_index
@@ -1299,7 +1518,7 @@ def run_geometry_enrichment_stage(
         layout_context=layout_context,
         config=config,
         trusted_statement_locations=trusted_statement_locations,
-        trusted_proof_spans=trusted_proof_spans,
+        trusted_proof_claims=trusted_proof_claims,
         carried_statement_locations=structural.statement_location_results,
         suppressed_proof_locations=tex_origin_proof_indices,
         search_context=structural.statement_search_context,

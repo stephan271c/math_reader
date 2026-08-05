@@ -1,0 +1,37 @@
+{
+  "schema_version": "reviewed-proof-heading-decisions-v1",
+  "cases": [
+    {
+      "case_id": "numbered-heading-no-tex",
+      "control": "numbered",
+      "tex_available": false,
+      "statement_identity": {"type": "theorem", "label": "3"},
+      "heading_identity": {"type": "theorem", "label": "3"},
+      "historical_outcome": "attached"
+    },
+    {
+      "case_id": "bare-heading-no-tex",
+      "control": "bare",
+      "tex_available": false,
+      "statement_identity": {"type": "theorem", "label": "4"},
+      "heading_identity": null,
+      "historical_outcome": "attached"
+    },
+    {
+      "case_id": "contradictory-heading-existing-proof",
+      "control": "contradictory",
+      "tex_available": false,
+      "statement_identity": {"type": "theorem", "label": "5"},
+      "heading_identity": {"type": "theorem", "label": "99"},
+      "historical_outcome": "rejected"
+    },
+    {
+      "case_id": "no-tex-unowned-proof",
+      "control": "no_tex",
+      "tex_available": false,
+      "statement_identity": {"type": "lemma", "label": "6"},
+      "heading_identity": null,
+      "historical_outcome": "attached"
+    }
+  ]
+}

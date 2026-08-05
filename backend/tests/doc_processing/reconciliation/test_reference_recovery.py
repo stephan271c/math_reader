@@ -499,7 +499,7 @@ def test_reference_backed_pass_abstains_on_possible_mislabeled_llm_duplicate() -
     assert "possible existing LLM duplicate" in decision.reason
 
 
-def test_strong_identity_corrects_type_without_reference_backed_rewrite() -> None:
+def test_linked_ocr_type_contradiction_vetoes_source_type_correction() -> None:
     source_body = "Every finite metric space is compact."
     target_body = "Every closed subset of a compact space is compact."
     source = _statement(0, source_body, display_number="1")
@@ -526,15 +526,19 @@ def test_strong_identity_corrects_type_without_reference_backed_rewrite() -> Non
         },
     )
 
-    assert result.statements[1]["type"] == "Corollary"
+    assert result.statements[1]["type"] == "Theorem"
+    identity = result.statement_identity_decisions[1]
+    assert identity.reason == "ocr_contradiction"
+    assert identity.correction_eligibility is not None
+    assert identity.correction_eligibility.ocr_type_contradiction is True
     assert result.reference_recovery_decisions == ()
-    assert result.statement_identity_decisions[1].action == "corrected_type"
+    assert result.statement_identity_decisions[1].action == "unchanged"
     projection = project_reconciled_tex_statement_reference_edges(
         result.statements,
         tex_result=_tex_with_statement_reference(source, target),
         reconciliation=result,
     )
-    assert projection.decisions[0].decision == "projected"
+    assert projection.decisions[0].decision == "target_identity_conflict"
 
 
 def test_template_source_cannot_support_reference_backed_alias() -> None:
@@ -611,7 +615,7 @@ def test_disabled_automatic_admission_records_reference_abstention() -> None:
             "Every closed subset of a compact space is compact.",
             "Every closed subset of a compact space is compact.",
             "99",
-            "Corollary",
+            "Theorem",
         ),
         (
             "alpha beta gamma delta epsilon zeta eta theta iota kappa",
@@ -620,7 +624,7 @@ def test_disabled_automatic_admission_records_reference_abstention() -> None:
             "Theorem",
         ),
     ],
-    ids=["different-number", "not-near-identical"],
+    ids=["ocr-type-contradiction", "not-near-identical"],
 )
 def test_reference_type_correction_requires_exact_number_and_near_identity(
     target_body: str,

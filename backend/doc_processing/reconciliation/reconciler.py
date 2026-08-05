@@ -225,10 +225,52 @@ def _statement_link_order_contract(
     return "trusted"
 
 
+def _statement_link_llm_row(
+    row: _LlmRow,
+    location_index: OcrLocationIndex,
+    policy: ReconciliationPolicy,
+) -> StatementLinkLlmRow:
+    heading_type, heading_label = _localized_llm_heading(row, location_index)
+    if row.location is None:
+        recovery = locate_ocr_content(
+            location_index.markdown_text,
+            row.payload.statement,
+            start=0,
+            end=len(location_index.markdown_text),
+            kind="statement",
+            canonical_type=None,
+            display_number=None,
+            policy=policy,
+            location_index=location_index,
+        )
+        accepted = recovery.accepted
+        if accepted is not None:
+            candidate = accepted.candidate
+            heading = location_index.enclosing_statement_heading(
+                candidate.start, candidate.end
+            )
+            if heading is not None:
+                heading_type = heading.statement_type
+                heading_label = heading.label
+    return StatementLinkLlmRow(
+        llm_stable_id=row.stable_id,
+        content=row.normalized,
+        sequence_index=row.position,
+        author_label=row.payload.author_label,
+        canonical_type=row.canonical_type,
+        start_offset=row.span.start if row.span is not None else None,
+        end_offset=row.span.end if row.span is not None else None,
+        ocr_heading_type=heading_type,
+        ocr_heading_label=heading_label,
+    )
+
+
 def _claim_links(
     tex_rows: list[_TexRow],
     llm_rows: list[_LlmRow],
     tex_result: TexExtractionResult,
+    location_index: OcrLocationIndex,
+    policy: ReconciliationPolicy,
     *,
     diagnostics_enabled: bool,
 ) -> tuple[tuple[StatementLinkDecision, ...], StatementLinkDiagnostics | None]:
@@ -260,18 +302,7 @@ def _claim_links(
             )
             for row in tex_rows
         ),
-        tuple(
-            StatementLinkLlmRow(
-                llm_stable_id=row.stable_id,
-                content=row.normalized,
-                sequence_index=row.position,
-                author_label=row.payload.author_label,
-                canonical_type=row.canonical_type,
-                start_offset=row.span.start if row.span is not None else None,
-                end_offset=row.span.end if row.span is not None else None,
-            )
-            for row in llm_rows
-        ),
+        tuple(_statement_link_llm_row(row, location_index, policy) for row in llm_rows),
         order_contract=_statement_link_order_contract(tex_rows, tex_result),
         diagnostics_enabled=diagnostics_enabled,
     )
@@ -488,7 +519,10 @@ def _locate_statement_ocr_evidence(
 def _localized_statement_heading(
     row: _TexRow,
     location_index: OcrLocationIndex | None = None,
+    linked_llm: _LlmRow | None = None,
 ) -> tuple[str | None, str | None]:
+    if linked_llm is not None:
+        return _localized_llm_heading(linked_llm, location_index)
     if location_index is None:
         return row.ocr_heading_type, row.ocr_heading_label
     decision = row.location_decision
@@ -498,6 +532,32 @@ def _localized_statement_heading(
     candidate = accepted.candidate
     heading = location_index.enclosing_statement_heading(candidate.start, candidate.end)
     if heading is None:
+        return None, None
+    return heading.statement_type, heading.label
+
+
+def _localized_llm_heading(
+    row: _LlmRow,
+    location_index: OcrLocationIndex | None,
+) -> tuple[str | None, str | None]:
+    """Read exact heading evidence only from the accepted linked OCR location."""
+
+    if location_index is None or row.location is None:
+        return None, None
+    span = row.location.span
+    carried = row.location_result
+    if carried is not None:
+        scope = carried.prepared_scope
+        if not (scope.document_start <= span.start and span.end <= scope.document_end):
+            return None, None
+    heading = location_index.enclosing_statement_heading(span.start, span.end)
+    if heading is None:
+        return None, None
+    if carried is not None and not (
+        carried.prepared_scope.document_start
+        <= heading.start
+        < carried.prepared_scope.document_end
+    ):
         return None, None
     return heading.statement_type, heading.label
 
@@ -530,7 +590,11 @@ def _resolve_linked_identities(
         if llm_index is None:
             raise RuntimeError("linked statement identity has no LLM owner")
         llm = llm_by_position[llm_index]
-        heading_type, heading_label = _localized_statement_heading(row, location_index)
+        eligibility = link.correction_eligibility
+        if eligibility is None:
+            raise RuntimeError("linked statement has no correction eligibility")
+        heading_type = eligibility.ocr_heading_type
+        heading_label = eligibility.ocr_heading_label
         row.ocr_heading_type = heading_type
         row.ocr_heading_label = heading_label
         row.identity_decision = resolve_statement_identity(
@@ -1059,6 +1123,8 @@ def _reconcile_statements(
         tex_rows,
         llm_rows,
         tex_result,
+        location_index,
+        selected_policy,
         diagnostics_enabled=collect_matcher_diagnostics,
     )
     _locate_statement_ocr_evidence(
@@ -1088,6 +1154,7 @@ def _reconcile_statements(
         tex_rows=tex_rows,
         llm_rows=llm_rows,
         markdown_text=markdown_text,
+        location_index=location_index,
         proof_spans=proof_spans,
         automatic_recovery_enabled=selected_policy.automatic_recovery_enabled,
     )

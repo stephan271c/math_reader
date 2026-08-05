@@ -22,10 +22,12 @@ from .contracts import (
     MergedRowSegmentEvidence,
     MergedRowSegmentRole,
 )
+from .location import OcrLocationIndex
 from .statement_linker import (
     StatementLinkDecision,
     _bounded_command_evidence,
     canonical_author_label,
+    statement_correction_eligibility,
 )
 from .statement_identity import resolve_statement_identity
 
@@ -156,6 +158,7 @@ def _apply_split(
     recoveries: Sequence[tuple[_TexRow, TextSpan]],
     owner_span: TextSpan,
     markdown_text: str,
+    location_index: OcrLocationIndex,
 ) -> None:
     owner_payload = dict(llm.payload.to_payload())
     owner_payload["statement"] = markdown_text[owner_span.start : owner_span.end]
@@ -167,6 +170,41 @@ def _apply_split(
         command_source=owner.normalized,
         raw_command_source=PreparedStatementContent.from_text(owner.statement.raw_tex),
     )
+    command_evidence = _bounded_command_evidence(pair.command_evidence)
+    heading = location_index.enclosing_statement_heading(
+        owner_span.start, owner_span.end
+    )
+    scope = (
+        llm.location_result.prepared_scope if llm.location_result is not None else None
+    )
+    if heading is not None and (
+        scope is None
+        or (
+            scope.document_start <= owner_span.start
+            and owner_span.end <= scope.document_end
+            and scope.document_start <= heading.start < scope.document_end
+        )
+    ):
+        heading_type = heading.statement_type
+        heading_label = heading.label
+    else:
+        heading_type = None
+        heading_label = None
+    eligibility = statement_correction_eligibility(
+        tex_id=owner.statement.tex_id,
+        llm_stable_id=llm.stable_id,
+        link_method="merged_row_recovery",
+        assignment_method=None,
+        order_disposition=None,
+        exact_safe=pair.exact_safe_equal,
+        scores=pair.scores,
+        command_evidence=command_evidence,
+        correction_margin=None,
+        number_authority=owner.statement.number_authority,
+        tex_canonical_type=owner.statement.canonical_type,
+        ocr_heading_type=heading_type,
+        ocr_heading_label=heading_label,
+    )
     link = StatementLinkDecision(
         tex_id=owner.statement.tex_id,
         outcome="linked",
@@ -174,8 +212,9 @@ def _apply_split(
         exact_safe=pair.exact_safe_equal,
         scores=pair.scores,
         tie_break_id=f"{owner.statement.tex_id}|{llm.stable_id}",
-        command_evidence=_bounded_command_evidence(pair.command_evidence),
+        command_evidence=command_evidence,
         reason=None,
+        correction_eligibility=eligibility,
         link_method="merged_row_recovery",
     )
     location = CanonicalStatementLocation.from_exact_document_span(
@@ -193,7 +232,11 @@ def _apply_split(
         llm_stable_id=llm.stable_id,
         original_llm_type=shortened.type,
         original_llm_author_label=shortened.author_label,
+        ocr_heading_type=heading_type,
+        ocr_heading_label=heading_label,
     )
+    owner.ocr_heading_type = heading_type
+    owner.ocr_heading_label = heading_label
     owner.canonical_location = location
     owner.decision = replace(
         owner.decision,
@@ -358,6 +401,7 @@ def recover_merged_llm_rows(
     tex_rows: list[_TexRow],
     llm_rows: list[_LlmRow],
     markdown_text: str,
+    location_index: OcrLocationIndex,
     proof_spans: Sequence[TextSpan],
     automatic_recovery_enabled: bool,
 ) -> tuple[MergedRowRecoveryDecision, ...]:
@@ -533,6 +577,7 @@ def recover_merged_llm_rows(
             recoveries=recoveries,
             owner_span=owner_span,
             markdown_text=markdown_text,
+            location_index=location_index,
         )
         decisions.append(
             _decision(

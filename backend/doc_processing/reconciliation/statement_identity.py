@@ -9,11 +9,10 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical,
     normalize_type,
 )
-from doc_processing.matching.content import ContentGateThresholds, ContentMatchScores
 from doc_processing.tex_source.contracts import TexStatement
 
 from .statement_linker import (
-    STATEMENT_IDENTITY_CORRECTION_MIN_MARGIN,
+    StatementCorrectionEligibility,
     StatementLinkDecision,
     canonical_author_label,
 )
@@ -36,8 +35,6 @@ IdentityReason = Literal[
     "ocr_contradiction",
     "ambiguous_conflict",
 ]
-
-_NEAR_IDENTITY_GATE = ContentGateThresholds(6, 0.95, 0.95, 0.92)
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,12 +60,7 @@ class StatementIdentityDecision:
     ocr_heading_label: str | None
     action: IdentityAction
     reason: IdentityReason
-    exact_safe: bool | None = None
-    scores: ContentMatchScores | None = None
-    command_evidence_category: str | None = None
-    assignment_method: str | None = None
-    order_disposition: str | None = None
-    correction_margin: float | None = None
+    correction_eligibility: StatementCorrectionEligibility | None = None
 
     def __post_init__(self) -> None:
         if normalize_type(self.canonical_type) != self.canonical_type:
@@ -152,6 +144,11 @@ class StatementIdentityDecision:
                 raise ValueError("original LLM identity requires an LLM statement")
         elif self.original_llm_type is None:
             raise ValueError("an LLM statement requires its original type")
+        if self.correction_eligibility is not None and (
+            self.correction_eligibility.tex_id != self.tex_id
+            or self.correction_eligibility.llm_stable_id != self.llm_stable_id
+        ):
+            raise ValueError("identity correction eligibility names another link")
 
         original_type = normalize_type(self.original_llm_type) or "other"
         original_label = (
@@ -193,12 +190,10 @@ class StatementIdentityDecision:
             if not self.tex_number_authoritative:
                 raise ValueError("strong TeX identity requires an authoritative number")
         elif self.reason == "ocr_contradiction":
-            if (
-                not self.tex_number_authoritative
-                or normalize_label_canonical(self.tex_display_number) is None
-                or normalize_label_canonical(self.ocr_heading_label) is None
-                or normalize_label_canonical(self.tex_display_number)
-                == normalize_label_canonical(self.ocr_heading_label)
+            eligibility = self.correction_eligibility
+            if eligibility is None or not (
+                eligibility.ocr_type_contradiction
+                or eligibility.ocr_label_contradiction
             ):
                 raise ValueError("OCR contradiction reason disagrees with source facts")
         elif self.reason != expected_untrusted_reason:
@@ -227,40 +222,12 @@ class StatementIdentityDecision:
             "ocr_heading_label": self.ocr_heading_label,
             "action": self.action,
             "reason": self.reason,
-            "exact_safe": self.exact_safe,
-            "scores": (
-                {
-                    "overlap_count": self.scores.overlap_count,
-                    "tex_recall": self.scores.multiset_recall,
-                    "llm_precision": self.scores.multiset_precision,
-                    "ordered_similarity": self.scores.ordered_similarity,
-                }
-                if self.scores is not None
+            "correction_eligibility": (
+                self.correction_eligibility.to_payload()
+                if self.correction_eligibility is not None
                 else None
             ),
-            "command_evidence_category": self.command_evidence_category,
-            "assignment_method": self.assignment_method,
-            "order_disposition": self.order_disposition,
-            "correction_margin": self.correction_margin,
         }
-
-
-def _strong_identity(link: StatementLinkDecision) -> bool:
-    if link.outcome != "linked" or link.command_evidence is None or link.scores is None:
-        return False
-    if link.command_evidence.category == "explicit_semantic_operator_conflict":
-        return False
-    if link.assignment_method == "exact_anchor":
-        return True
-    if link.link_method != "definitive_alignment":
-        return link.exact_safe is True or _NEAR_IDENTITY_GATE.accepts(link.scores)
-    return (
-        link.assignment_method == "monotonic_assignment"
-        and link.order_disposition == "trusted_monotonic"
-        and _NEAR_IDENTITY_GATE.accepts(link.scores)
-        and link.correction_margin is not None
-        and link.correction_margin >= STATEMENT_IDENTITY_CORRECTION_MIN_MARGIN
-    )
 
 
 def _untrusted_reason(statement: TexStatement) -> IdentityReason:
@@ -323,7 +290,22 @@ def resolve_statement_identity(
             reason="llm_only",
         )
 
-    strong = link is None or _strong_identity(link)
+    eligibility = link.correction_eligibility if link is not None else None
+    if link is not None:
+        if eligibility is None:
+            raise RuntimeError(
+                "linked statement identity requires correction eligibility"
+            )
+        if (
+            eligibility.ocr_heading_type != heading_type
+            or eligibility.ocr_heading_label != heading_label
+        ):
+            raise RuntimeError(
+                "linked OCR heading disagrees with correction eligibility"
+            )
+    strong = link is None or (
+        eligibility is not None and eligibility.type_correction_eligible
+    )
     canonical_type = statement.canonical_type if strong else llm_type or "other"
     authority = statement.number_authority
     trusted_label = (
@@ -331,23 +313,33 @@ def resolve_statement_identity(
         if authority.authoritative and authority.display_number is not None
         else None
     )
-    contradiction = (
-        llm_stable_id is not None
-        and link is not None
-        and trusted_label is not None
-        and heading_label is not None
-        and normalize_label_canonical(trusted_label)
-        != normalize_label_canonical(heading_label)
+    contradiction = bool(
+        eligibility is not None and eligibility.ocr_label_contradiction
     )
-    if contradiction:
+    label_eligible = link is None or (
+        eligibility is not None and eligibility.label_correction_eligible
+    )
+    if eligibility is not None and eligibility.ocr_label_contradiction:
         canonical_label = llm_label or heading_label
         reason: IdentityReason = "ocr_contradiction"
-    elif strong and trusted_label is not None:
+    elif label_eligible and trusted_label is not None:
         canonical_label = trusted_label
-        reason = "strong_tex_identity"
+        reason = (
+            "ocr_contradiction"
+            if contradiction
+            or (eligibility is not None and eligibility.ocr_type_contradiction)
+            else "strong_tex_identity"
+        )
     else:
         canonical_label = llm_label or heading_label
-        reason = _untrusted_reason(statement) if strong else "weak_link"
+        reason = (
+            "ocr_contradiction"
+            if contradiction
+            or (eligibility is not None and eligibility.ocr_type_contradiction)
+            else _untrusted_reason(statement)
+            if eligibility is None or eligibility.content_eligible
+            else "weak_link"
+        )
 
     type_changed = canonical_type != (llm_type or "other")
     label_changed = canonical_label != llm_label
@@ -382,16 +374,7 @@ def resolve_statement_identity(
         ocr_heading_label=heading_label,
         action=action,
         reason=reason,
-        exact_safe=link.exact_safe if link is not None else None,
-        scores=link.scores if link is not None else None,
-        command_evidence_category=(
-            link.command_evidence.category
-            if link is not None and link.command_evidence is not None
-            else None
-        ),
-        assignment_method=link.assignment_method if link is not None else None,
-        order_disposition=link.order_disposition if link is not None else None,
-        correction_margin=link.correction_margin if link is not None else None,
+        correction_eligibility=eligibility,
     )
 
 

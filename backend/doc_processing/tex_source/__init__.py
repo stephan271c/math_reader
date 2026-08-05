@@ -45,6 +45,7 @@ from .aux_compiler import (
 from .display_projection import (
     TEX_DISPLAY_PROJECTOR_VERSION,
     TexDisplayProjectionContextError,
+    build_tex_display_projections,
     build_tex_proof_display_projections,
     build_tex_statement_display_projections,
 )
@@ -95,6 +96,7 @@ __all__ = [
     "TexStatementDisplayProjection",
     "TRUSTED_ARXIV_LOCAL_PROFILE",
     "compile_aux",
+    "build_tex_display_projections",
     "build_tex_proof_display_projections",
     "build_tex_statement_display_projections",
     "extract_tex_directory",

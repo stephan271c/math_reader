@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-import json
 from copy import deepcopy
 from dataclasses import asdict, replace
+import hashlib
+import json
 from pathlib import Path
 from typing import Any, Callable
 
@@ -74,7 +75,7 @@ def _instrumented_tex_extraction(
 
     original_parse = tex_extraction_module.parse_statement_facts
     original_scan = tex_extraction_module.scan_latex_document
-    original_display = display_projection_module.build_tex_statement_display_projections
+    original_display = display_projection_module.build_tex_display_projections
     original_rendered = rendered_text_module.build_rendered_tex_matching_projection
 
     def counted_parse(*args: Any, **kwargs: Any) -> Any:
@@ -99,7 +100,7 @@ def _instrumented_tex_extraction(
     monkeypatch.setattr(tex_extraction_module, "scan_latex_document", counted_scan)
     monkeypatch.setattr(
         display_projection_module,
-        "build_tex_statement_display_projections",
+        "build_tex_display_projections",
         counted_display,
     )
     monkeypatch.setattr(
@@ -237,11 +238,26 @@ def _region_snapshot(regions: object) -> list[dict[str, object]]:
     return output
 
 
+def _text_identity(value: object) -> dict[str, object] | None:
+    if not isinstance(value, str):
+        return None
+    return {
+        "length": len(value),
+        "sha256": hashlib.sha256(value.encode("utf-8")).hexdigest(),
+    }
+
+
+def _target_identity_snapshot(identity: object) -> dict[str, object] | None:
+    if not isinstance(identity, dict):
+        return None
+    keys = ("provenance", "semantic_id", "source_label", "target_id")
+    return {key: identity[key] for key in keys if key in identity}
+
+
 def _reference_snapshot(references: object) -> list[dict[str, object]]:
     if not isinstance(references, list):
         return []
     keys = (
-        "raw",
         "kind",
         "target",
         "resolved_index",
@@ -259,6 +275,7 @@ def _reference_snapshot(references: object) -> list[dict[str, object]]:
         if not isinstance(reference, dict):
             continue
         item = {key: reference[key] for key in keys if key in reference}
+        item["raw_identity"] = _text_identity(reference.get("raw"))
         equation_link = reference.get("equation_link")
         if isinstance(equation_link, dict):
             semantic = equation_link.get("semantic_resolution")
@@ -269,7 +286,9 @@ def _reference_snapshot(references: object) -> list[dict[str, object]]:
                     {
                         "status": semantic.get("status"),
                         "method": semantic.get("method"),
-                        "target_identity": semantic.get("target_identity"),
+                        "target_identity": _target_identity_snapshot(
+                            semantic.get("target_identity")
+                        ),
                     }
                     if isinstance(semantic, dict)
                     else None
@@ -286,6 +305,19 @@ def _reference_snapshot(references: object) -> list[dict[str, object]]:
             }
         output.append(item)
     return output
+
+
+def _used_by_snapshot(usages: object) -> list[dict[str, object]]:
+    if not isinstance(usages, list):
+        return []
+    return [
+        {
+            "statement_index": usage.get("statement_index"),
+            "references": _reference_snapshot(usage.get("references")),
+        }
+        for usage in usages
+        if isinstance(usage, dict)
+    ]
 
 
 def _reconciliation_snapshot(summary: object) -> object:
@@ -344,9 +376,11 @@ def _semantic_snapshot(run: dict[str, Any]) -> dict[str, object]:
                     "projection_status": tex_result.statement_display_projections[
                         statement.tex_id
                     ].status,
-                    "markdown": tex_result.statement_display_projections[
-                        statement.tex_id
-                    ].markdown,
+                    "projection_identity": _text_identity(
+                        tex_result.statement_display_projections[
+                            statement.tex_id
+                        ].markdown
+                    ),
                 }
                 for statement in tex_result.statements
             ],
@@ -369,9 +403,9 @@ def _semantic_snapshot(run: dict[str, Any]) -> dict[str, object]:
                 "type": statement.get("type"),
                 "author_label": statement.get("author_label"),
                 "system_number": statement.get("system_number"),
-                "statement": statement.get("statement"),
+                "statement_identity": _text_identity(statement.get("statement")),
                 "origin": statement.get("statement_text_origin"),
-                "proof": statement.get("proof"),
+                "proof_identity": _text_identity(statement.get("proof")),
                 "statement_offsets": [
                     statement.get("markdown_start_offset"),
                     statement.get("markdown_end_offset"),
@@ -389,7 +423,7 @@ def _semantic_snapshot(run: dict[str, Any]) -> dict[str, object]:
                 "proof_location": _location_snapshot(statement.get("proof_location")),
                 "equations": statement.get("equations"),
                 "references": _reference_snapshot(statement.get("references")),
-                "used_by": statement.get("used_by"),
+                "used_by": _used_by_snapshot(statement.get("used_by")),
             }
             for statement in statements
         ],
@@ -444,9 +478,13 @@ def _semantic_snapshot(run: dict[str, Any]) -> dict[str, object]:
             "reconciliation": _reconciliation_snapshot(
                 payload["resolved_statements"]["summary"]["reconciliation"]
             ),
-            "rag_statement_span_validation": (
-                rag.statement_span_validation.to_manifest_metadata()
-            ),
+            "rag_statement_span_validation": {
+                key: value
+                for key, value in (
+                    rag.statement_span_validation.to_manifest_metadata()
+                ).items()
+                if key != "skipped_examples"
+            },
         },
     }
 
@@ -616,9 +654,17 @@ async def test_representative_production_pipeline_matches_reviewed_golden_twice(
         "part-a.tex",
         "part-b.tex",
     ]
-    assert [row["markdown"] for row in first_snapshot["tex"]["statements"]][2:4] == [
-        "The early phase conclusion is owned by the bounded preceding proof.",
-        "The late phase conclusion remains an ordinary exact statement.",
+    assert [row["projection_identity"] for row in first_snapshot["tex"]["statements"]][
+        2:4
+    ] == [
+        {
+            "length": 67,
+            "sha256": "8dcd07a10850f6ab0aba82bae319355c0ced0124a1018075b58ebba1b28c12f7",
+        },
+        {
+            "length": 62,
+            "sha256": "189c68ed42541f4ded885c003c9ce040edd08a001633a14d7072ce2af9359664",
+        },
     ]
     assert (
         sum(
@@ -650,6 +696,57 @@ async def test_representative_production_pipeline_matches_reviewed_golden_twice(
     assert totals["corroborated_existing_edges"] == 2
     assert totals["equation_targets_retained"] == 1
     assert totals["self_targets_dropped"] == 1
+    assert {
+        key: totals[key]
+        for key in (
+            "custom_references_retained",
+            "custom_references_skipped",
+            "represented_custom_targets",
+            "unrepresented_custom_targets",
+            "neutral_type_projections",
+            "genuine_non_statement_targets",
+            "non_math_targets",
+            "bibliography_targets",
+            "figure_targets",
+            "item_targets",
+            "label_targets",
+            "section_targets",
+            "table_targets",
+        )
+    } == {
+        "custom_references_retained": 0,
+        "custom_references_skipped": 0,
+        "represented_custom_targets": 0,
+        "unrepresented_custom_targets": 0,
+        "neutral_type_projections": 0,
+        "genuine_non_statement_targets": 0,
+        "non_math_targets": 0,
+        "bibliography_targets": 0,
+        "figure_targets": 0,
+        "item_targets": 0,
+        "label_targets": 0,
+        "section_targets": 0,
+        "table_targets": 0,
+    }
+    proof_counts = first_snapshot["summary"]["reconciliation"]["proof_counts"]
+    assert {
+        key: proof_counts[key]
+        for key in (
+            "structural_owned",
+            "exact_label_owned",
+            "ocr_text",
+            "tex_text",
+            "llm_text",
+            "location_abstained",
+        )
+    } == {
+        "structural_owned": 0,
+        "exact_label_owned": 1,
+        "ocr_text": 0,
+        "tex_text": 0,
+        "llm_text": 1,
+        "location_abstained": 1,
+    }
     owned_indices = {
         index for chunk in first_snapshot["rag"] for index in chunk["statement_indices"]
     }

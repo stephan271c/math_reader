@@ -200,6 +200,82 @@ def test_indexed_next_statement_boundary_skips_unlocated_later_statement() -> No
     assert boundary.start is None
 
 
+def test_next_statement_boundaries_are_part_local() -> None:
+    statements: list[Mapping[str, object]] = [
+        {"statement": "First part statement"},
+        {"statement": "Other part statement"},
+        {"statement": "First part successor"},
+    ]
+    spans = [
+        LocatedSpan(
+            source_span=None,
+            document_span=(0, 10),
+            location_method="exact_raw",
+            start_evidence="raw_exact",
+            end_evidence="raw_exact",
+        ),
+        LocatedSpan(
+            source_span=None,
+            document_span=(0, 10),
+            location_method="exact_raw",
+            start_evidence="raw_exact",
+            end_evidence="raw_exact",
+        ),
+        LocatedSpan(
+            source_span=None,
+            document_span=(20, 30),
+            location_method="exact_raw",
+            start_evidence="raw_exact",
+            end_evidence="raw_exact",
+        ),
+    ]
+    first_part = ("first.json", "first", 0, 30)
+    other_part = ("other.json", "other", 0, 10)
+
+    boundary_index = build_next_statement_boundary_index(
+        statements=statements,
+        statement_spans=spans,
+        statement_scope_keys=(first_part, other_part, first_part),
+    )
+
+    assert boundary_index.after(0, start_at=0).start == 20
+    assert boundary_index.after(1, start_at=0).has_later_statement is False
+
+
+def test_next_statement_boundaries_reject_overlap_within_one_part() -> None:
+    statements: list[Mapping[str, object]] = [
+        {"statement": "First"},
+        {"statement": "Second"},
+    ]
+    spans = [
+        LocatedSpan(
+            source_span=None,
+            document_span=(0, 20),
+            location_method="exact_raw",
+            start_evidence="raw_exact",
+            end_evidence="raw_exact",
+        ),
+        LocatedSpan(
+            source_span=None,
+            document_span=(10, 30),
+            location_method="exact_raw",
+            start_evidence="raw_exact",
+            end_evidence="raw_exact",
+        ),
+    ]
+    same_part = ("part.json", "part", 0, 30)
+
+    with pytest.raises(
+        ValueError,
+        match="monotonic and disjoint within scope",
+    ):
+        build_next_statement_boundary_index(
+            statements=statements,
+            statement_spans=spans,
+            statement_scope_keys=(same_part, same_part),
+        )
+
+
 async def test_typed_post_extraction_classifies_admitted_statement_location_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -147,6 +147,16 @@ class StatementLocationAtom:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class PartLocalAtomProjection:
+    """Final statement authority and unprojected proof atoms for one owner."""
+
+    prepared_scope: PreparedStatementSearchScope
+    proof_text: str | None
+    statement_atoms: tuple[StatementLocationAtom, ...]
+    proof_atoms: tuple[StatementLocationAtom, ...]
+
+
 def _atom_strength(atom: StatementLocationAtom) -> tuple[int, int]:
     return int(atom.canonical), _METHOD_RANK[atom.method]
 
@@ -442,37 +452,37 @@ def _qualified_proof_residual(
     return projected if projected.atomic_chunk_protection else None
 
 
-def resolve_part_local_atom_conflicts(
-    row_results: Sequence[StatementRowLocationResult],
+def project_part_local_proof_atoms(
+    rows: Sequence[PartLocalAtomProjection],
     *,
     context: PreparedStatementSearchContext,
-) -> list[StatementRowLocationResult]:
-    """Project weak proof atoms around other owners' canonical statements."""
+) -> tuple[tuple[StatementLocationAtom, ...], ...]:
+    """Project unowned proof fragments around final same-part statements."""
 
-    resolved = list(row_results)
+    resolved = [row.proof_atoms for row in rows]
     indices_by_scope: dict[tuple[str, int, int], list[int]] = {}
-    for owner_index, result in enumerate(row_results):
-        indices_by_scope.setdefault(
-            prepared_scope_key(result.prepared_scope), []
-        ).append(owner_index)
+    for owner_index, row in enumerate(rows):
+        indices_by_scope.setdefault(prepared_scope_key(row.prepared_scope), []).append(
+            owner_index
+        )
 
     for part_key, owner_indices in indices_by_scope.items():
         canonical_statements = [
             (owner_index, atom)
             for owner_index in owner_indices
-            for atom in row_results[owner_index].statement_atoms
+            for atom in rows[owner_index].statement_atoms
             if atom.canonical
         ]
         overlap_count = 0
         removed_character_count = 0
         retained_residual_count = 0
         for owner_index in owner_indices:
-            result = row_results[owner_index]
-            if not result.proof_atoms or not result.proof_text:
+            row = rows[owner_index]
+            if not row.proof_atoms or not row.proof_text:
                 continue
-            query = context.prepare_query(result.proof_text)
+            query = context.prepare_query(row.proof_text)
             projected_atoms: list[StatementLocationAtom] = []
-            for atom in result.proof_atoms:
+            for atom in row.proof_atoms:
                 if atom.canonical:
                     projected_atoms.append(atom)
                     continue
@@ -495,19 +505,16 @@ def resolve_part_local_atom_conflicts(
                     residual_atom = _qualified_proof_residual(
                         atom,
                         residual,
-                        scope=result.prepared_scope,
+                        scope=row.prepared_scope,
                         query=query,
                     )
                     if residual_atom is not None:
                         retained.append(residual_atom)
                 retained_residual_count += len(retained)
                 projected_atoms.extend(retained)
-            resolved[owner_index] = replace(
-                result,
-                proof_atoms=normalize_statement_location_atoms(
-                    projected_atoms,
-                    part_key=part_key,
-                ),
+            resolved[owner_index] = normalize_statement_location_atoms(
+                projected_atoms,
+                part_key=part_key,
             )
         if overlap_count:
             logger.info(
@@ -519,7 +526,32 @@ def resolve_part_local_atom_conflicts(
                 removed_character_count,
                 retained_residual_count,
             )
-    return resolved
+    return tuple(resolved)
+
+
+def resolve_part_local_atom_conflicts(
+    row_results: Sequence[StatementRowLocationResult],
+    *,
+    context: PreparedStatementSearchContext,
+) -> list[StatementRowLocationResult]:
+    """Project weak proof atoms around other owners' canonical statements."""
+
+    projected = project_part_local_proof_atoms(
+        tuple(
+            PartLocalAtomProjection(
+                prepared_scope=result.prepared_scope,
+                proof_text=result.proof_text,
+                statement_atoms=result.statement_atoms,
+                proof_atoms=result.proof_atoms,
+            )
+            for result in row_results
+        ),
+        context=context,
+    )
+    return [
+        replace(result, proof_atoms=proof_atoms)
+        for result, proof_atoms in zip(row_results, projected, strict=True)
+    ]
 
 
 def statement_location_is_canonical(
@@ -590,11 +622,13 @@ __all__ = [
     "SHORT_MISMATCH_SOURCE_TOKEN_LIMIT",
     "LocationAtomFragmentShape",
     "LocationAtomSourceKind",
+    "PartLocalAtomProjection",
     "StatementLocationAtom",
     "StatementLocationPayload",
     "apply_statement_highlight_safety_guard",
     "atoms_for_selected_candidate",
     "normalize_statement_location_atoms",
+    "project_part_local_proof_atoms",
     "prepared_scope_key",
     "resolve_part_local_atom_conflicts",
     "statement_location_is_canonical",

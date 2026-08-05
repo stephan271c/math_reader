@@ -112,17 +112,17 @@ def test_proof_occurrence_found_by_both_profiles_is_deduplicated() -> None:
     assert counters.proof_token_exact_queries == 1
 
 
-def test_proof_rows_are_jointly_assigned_to_two_explicit_local_headings() -> None:
+def test_repeated_proof_content_abstains_without_semantic_owner_inputs() -> None:
     first = "Theorem 1. The first conclusion holds."
     second = "Theorem 2. The second conclusion holds."
     proof = "The shared derivation supplies all required identities."
     markdown = "\n\n".join(
         [
             first,
-            "# Proof of Theorem 1",
+            "Neutral separator one.",
             proof,
             second,
-            "# Proof of Theorem 2",
+            "Neutral separator two.",
             proof,
         ]
     )
@@ -137,23 +137,23 @@ def test_proof_rows_are_jointly_assigned_to_two_explicit_local_headings() -> Non
 
     rows = locate_statement_rows_joint(
         [
-            StatementLocationRequest(first, part, proof, "Theorem", "1"),
-            StatementLocationRequest(second, part, proof, "Theorem", "2"),
+            StatementLocationRequest(first, part, proof),
+            StatementLocationRequest(second, part, proof),
         ],
         document_markdown=markdown,
     )
 
-    assert rows[0].proof_location is not None
-    assert rows[1].proof_location is not None
-    assert rows[0].proof_location.document_span == (
-        markdown.index(proof),
-        markdown.index(proof) + len(proof),
+    assert all(
+        row.proof_location is not None and row.proof_location.document_span is None
+        for row in rows
     )
-    second_proof_start = markdown.rindex(proof)
-    assert rows[1].proof_location.document_span == (
-        second_proof_start,
-        second_proof_start + len(proof),
-    )
+    assert [row.proof_decision.reason for row in rows if row.proof_decision] == [
+        "proof_evidence_contended",
+        "proof_evidence_contended",
+    ]
+    request = StatementLocationRequest(first, part, proof)
+    assert not hasattr(request, "owner_type")
+    assert not hasattr(request, "owner_label")
 
 
 def test_joint_location_prepares_shared_scope_and_query_once() -> None:

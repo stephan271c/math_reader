@@ -124,7 +124,8 @@ def test_unique_exact_identity_can_link_despite_unequal_author_labels() -> None:
     assert decision.reason is None
     assert decision.identity_conflict is None
     assert decision.assignment_method == "exact_anchor"
-    assert decision.correction_margin == 1.0
+    assert decision.correction_eligibility is not None
+    assert decision.correction_eligibility.correction_margin == 1.0
 
 
 @pytest.mark.parametrize(
@@ -235,8 +236,9 @@ def test_unique_near_identity_passes_the_label_correction_gate() -> None:
     assert decision.outcome == "linked"
     assert decision.exact_safe is False
     assert decision.assignment_method == "monotonic_assignment"
-    assert decision.correction_margin is not None
-    assert decision.correction_margin >= 0.08
+    assert decision.correction_eligibility is not None
+    assert decision.correction_eligibility.correction_margin is not None
+    assert decision.correction_eligibility.correction_margin >= 0.08
 
 
 def test_untrusted_number_keeps_the_unequal_label_veto() -> None:

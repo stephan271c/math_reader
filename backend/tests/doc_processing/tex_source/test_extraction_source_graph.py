@@ -92,6 +92,50 @@ def test_source_graph_only_expands_exact_include_control_words(
     )
 
 
+def test_unsupported_statement_diagnostics_are_bounded_before_preparation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    declaration_count = 250
+    (tmp_path / "main.tex").write_text(
+        "\\documentclass{article}\n"
+        + "\n".join(r"\spnewtheorem" for _ in range(declaration_count)),
+        encoding="utf-8",
+    )
+    original_diagnostic = TexSourceDiagnostic
+    prepared_diagnostic_allocations = 0
+
+    def counted_diagnostic(**kwargs: object) -> TexSourceDiagnostic:
+        nonlocal prepared_diagnostic_allocations
+        prepared_diagnostic_allocations += 1
+        return original_diagnostic(**kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(
+        tex_extraction_module,
+        "TexSourceDiagnostic",
+        counted_diagnostic,
+    )
+
+    prepared = tex_extraction_module.prepare_tex_directory(tmp_path)
+
+    assert prepared is not None
+    assert prepared.unsupported_statement_declaration_count == declaration_count
+    assert prepared_diagnostic_allocations <= tex_extraction_module._MAX_DIAGNOSTICS
+    assert len(prepared.diagnostics) <= tex_extraction_module._MAX_DIAGNOSTICS
+    assert all(
+        diagnostic.code == "unsupported_statement_declaration_syntax"
+        for diagnostic in prepared.diagnostics
+    )
+
+    result = tex_extraction_module.finalize_tex_analysis(
+        prepared,
+        AuxCompilationResult(),
+    )
+
+    assert result.unsupported_statement_declaration_count == declaration_count
+    assert len(result.diagnostics) <= tex_extraction_module._MAX_DIAGNOSTICS
+
+
 def test_source_graph_traverses_reachable_style_and_ltx_dependencies(
     tmp_path: Path,
 ) -> None:

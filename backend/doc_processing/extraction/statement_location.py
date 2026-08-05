@@ -1792,9 +1792,6 @@ def _locate_statement_rows_and_spans(
             )
             for index, result in enumerate(row_results)
         ]
-    row_results = location_evidence.resolve_part_local_atom_conflicts(
-        row_results, context=context
-    )
     return output, row_results
 
 
